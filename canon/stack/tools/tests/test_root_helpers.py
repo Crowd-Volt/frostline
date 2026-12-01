@@ -308,22 +308,5 @@ class KillrunArgs(unittest.TestCase):
         self.assertIn("if OWNER is not None and real_uid(p) != OWNER:", src)
 
 
-class InstallerSudoersDraft(unittest.TestCase):
-    """R6: the sudoers draft is a mktemp file, never /tmp/frostline-sudoers.$$. review 20: the apply-phase candidate is a
-    hidden sibling of the destination, validated there and renamed into place, so no cross-filesystem move can expose a
-    window with no file or a half-written one."""
-
-    def test_mktemp(self):
-        src = (TOOLS.parent / 'kit' / 'install.sh').read_text()
-        self.assertNotIn('frostline-sudoers.$$', src)
-        self.assertIn('SUDOERS_TMP=$(mktemp /tmp/frostline-sudoers.XXXXXXXX)', src)   # the plan/check draft
-        self.assertIn('SUDOERS_TMP=$(mktemp "$(dirname "$SUDOERS")/.frostline-sudoers.XXXXXXXX")', src)
-        self.assertIn('visudo -c -f "$1"', src)
-        self.assertIn('os.replace(tmp, dst)', src)
-        self.assertNotIn('&& mv $SUDOERS_TMP $SUDOERS', src)
-        r = subprocess.run(['bash', '-n', str(TOOLS.parent / 'kit' / 'install.sh')], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-
-
 if __name__ == '__main__':
     unittest.main()

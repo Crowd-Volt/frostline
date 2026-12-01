@@ -54,7 +54,7 @@ func openRegular(ctx context.Context, path string, open func(string, int, os.Fil
 
 // Snapshot packs a directory into a private, anonymous, read-only descriptor.
 // Archive names are relative to the transferred directory.
-func Snapshot(ctx context.Context, path, home string, team bool) (*os.File, error) {
+func Snapshot(ctx context.Context, path, home string, strict bool) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -62,7 +62,7 @@ func Snapshot(ctx context.Context, path, home string, team bool) (*os.File, erro
 	if err != nil {
 		return nil, err
 	}
-	if team {
+	if strict {
 		if treeErr := checkTree(path, home); treeErr != nil {
 			return nil, treeErr
 		}
@@ -91,7 +91,7 @@ func Snapshot(ctx context.Context, path, home string, team bool) (*os.File, erro
 		return nil, errors.Join(errInputType, statErr)
 	}
 	writer := tar.NewWriter(&budgetWriter{target: tmp, remaining: maxTreeBytes})
-	walkErr := archiveTree(ctx, root, writer, team)
+	walkErr := archiveTree(ctx, root, writer, strict)
 	closeErr := errors.Join(writer.Close(), tmp.Close())
 	if err := errors.Join(walkErr, closeErr); err != nil {
 		_ = reader.Close()
@@ -141,7 +141,7 @@ func (w *budgetWriter) Write(data []byte) (int, error) {
 	return n, err
 }
 
-func archiveTree(ctx context.Context, root *os.Root, writer *tar.Writer, team bool) error {
+func archiveTree(ctx context.Context, root *os.Root, writer *tar.Writer, strict bool) error {
 	count := 0
 	return fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -178,14 +178,14 @@ func archiveTree(ctx context.Context, root *os.Root, writer *tar.Writer, team bo
 			return err
 		}
 		if info.Mode().IsRegular() {
-			return archiveFile(ctx, root, writer, name, team)
+			return archiveFile(ctx, root, writer, name, strict)
 		}
 		header := &tar.Header{Name: name + "/", Typeflag: tar.TypeDir, Mode: int64(info.Mode().Perm()), Format: tar.FormatPAX}
 		return writer.WriteHeader(header)
 	})
 }
 
-func archiveFile(ctx context.Context, root *os.Root, writer *tar.Writer, name string, team bool) error {
+func archiveFile(ctx context.Context, root *os.Root, writer *tar.Writer, name string, strict bool) error {
 	file, err := openRegular(ctx, name, root.OpenFile)
 	if err != nil {
 		return err
@@ -195,7 +195,7 @@ func archiveFile(ctx context.Context, root *os.Root, writer *tar.Writer, name st
 	if err != nil {
 		return err
 	}
-	if team && info.Mode().Perm() == 0o600 {
+	if strict && info.Mode().Perm() == 0o600 {
 		return privateRefusal(ctx, name)
 	}
 	header := &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: int64(info.Mode().Perm()), Size: info.Size(), Format: tar.FormatPAX}

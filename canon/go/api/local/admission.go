@@ -1,61 +1,87 @@
 package local
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"os"
 
 	"frostline/api/wire"
 	"frostline/domain/principal"
-	"frostline/ports"
 )
 
-// Admission is service.Admission over the kernel's peer credentials, the box's callers policy and its account database.
+// Admission is service.Admission over the kernel's peer credentials: the core runs as one account and admits that account's
+// own processes, except the ones that are, or may be, inside a device.
+//
+// A peer is admitted when, in this order of the checks, all of these hold:
+//
+//	its uid is the core's uid          (no other account, and not root, is the core's user)
+//	no thread has NoNewPrivs           (a device's processes and sandboxed callers cannot gain privileges; a caller that can
+//	                                    set the flag has nothing to gain here either)
+//	it has not exited (pidfd)          (its pid may already be another process's)
+//	it is not in a device's cgroup     (every process of a device tree is untrusted)
+//
+// There is no mount-namespace row. The core runs inside the user's holder namespace so it sees the device mounts; the user's
+// shell, the front and an MCP server run outside it. The core holds no capability there, so it cannot read another
+// namespace's /proc/PID/ns links (ptrace_may_access): the row could not tell them from a device. It does not need to. A device
+// tree always has NoNewPrivs (the launcher sets it before the tree's first exec, and its Landlock guard needs it) and always
+// lives in its launch unit's cgroup; it can clear neither.
 type Admission struct {
-	policies PolicySource
-	accounts Accounts
+	account string
+	uid     uint32
 }
 
-// NewAdmission admits connections by the policy source's current policy, resolving accounts through accounts.
-func NewAdmission(policies PolicySource, accounts Accounts) *Admission {
-	return &Admission{policies: policies, accounts: accounts}
+// NewAdmission admits the processes of uid (the core's own), named account.
+func NewAdmission(uid uint32, account string) *Admission {
+	return &Admission{uid: uid, account: account}
 }
 
 // PeerUID is the kernel's uid for the connection.
 func (a *Admission) PeerUID(raw *net.UnixConn) (uint32, error) { return PeerUID(raw) }
 
-// Current is the policy in force now, as one snapshot.
-func (a *Admission) Current() (ports.Admitter, error) {
-	pol, err := a.policies.Current()
-	if err != nil {
-		return nil, err
-	}
-	return snapshot{pol: pol, accounts: a.accounts}, nil
-}
-
-// snapshot is one reading of the policy.
-type snapshot struct {
-	accounts Accounts
-	pol      Policy
-}
-
-func (s snapshot) Team() bool { return s.pol.UsersGID != nil }
-
-func (s snapshot) AdmitConn(raw *net.UnixConn) (principal.Principal, error) {
+// AdmitConn admits the connecting process.
+func (a *Admission) AdmitConn(raw *net.UnixConn) (principal.Principal, error) {
 	peer, err := ReadPeer(raw)
 	if err != nil {
 		return principal.Principal{}, err
 	}
-	return s.pol.Admit(peer, s.accounts)
+	return a.Admit(peer)
 }
 
-func (s snapshot) AdmitSender(pid int32, uid, gid uint32, pidfd *os.File) (principal.Principal, error) {
+// AdmitSender admits the process that wrote a call.
+func (a *Admission) AdmitSender(pid int32, uid, gid uint32, pidfd *os.File) (principal.Principal, error) {
 	peer, err := InspectSender(&wire.Sender{Pidfd: pidfd, PID: pid, UID: uid, GID: gid})
 	if err != nil {
 		return principal.Principal{}, err
 	}
-	return s.pol.Admit(peer, s.accounts)
+	return a.Admit(peer)
 }
 
-func (s snapshot) Delegate(p principal.Principal, actingFor string) (principal.Principal, error) {
-	return s.pol.Delegate(p, actingFor, s.accounts)
+// Refusal is a connection the admission refuses. Message is what the front prints; the exit status is principal.RefusedExit.
+type Refusal struct {
+	Reason  string // for the core's log
+	Message string
+}
+
+func (r *Refusal) Error() string { return r.Reason }
+
+// Admit applies the table above to a peer.
+func (a *Admission) Admit(p Peer) (principal.Principal, error) {
+	deny := func(reason string) (principal.Principal, error) {
+		return principal.Principal{}, &Refusal{Reason: reason, Message: principal.RefusedMessage}
+	}
+	switch {
+	case p.UID != a.uid:
+		return deny(fmt.Sprintf("uid %d pid %d is not the core's account (uid %d)", p.UID, p.PID, a.uid))
+	case p.NoNewPrivs:
+		return deny(fmt.Sprintf("uid %d pid %d has NoNewPrivs set", p.UID, p.PID))
+	case !p.Alive:
+		return deny(fmt.Sprintf("uid %d pid %d exited before it was authenticated", p.UID, p.PID))
+	case p.DeviceCgroup:
+		return deny(fmt.Sprintf("pid %d runs inside a device unit", p.PID))
+	}
+	if a.account == "" {
+		return principal.Principal{}, errors.New("admission has no account name")
+	}
+	return principal.Principal{UID: p.UID, GID: p.GID, PID: p.PID, Account: a.account}, nil
 }

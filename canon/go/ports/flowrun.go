@@ -20,11 +20,9 @@ type FlowStep struct {
 	Commit func() error // the last admission check, made right before the engine starts
 	// Tree copies the flow's folder, a tar of plain folders and files, into dst: at most limit bytes, from a descriptor the caller
 	// cannot change under the copy.
-	Tree func(dst io.Writer, limit int64) (int64, error)
-	// Account is the caller the engine runs for; "" is the service's own account.
-	Account string
-	Output  string // "json" or "human"
-	Device  string
+	Tree   func(dst io.Writer, limit int64) (int64, error)
+	Output string // "json" or "human"
+	Device string
 	// Args are the flow's own words after the verb: the file, its flags.
 	Args []string
 	Cols int

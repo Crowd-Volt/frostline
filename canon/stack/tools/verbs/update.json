@@ -176,24 +176,9 @@
         "nargs": 0,
         "default": false,
         "required": false,
-        "help": "wait for the background warm-up after the switch (the default on team boxes)",
+        "help": "wait for the background warm-up after the switch",
         "metavar": null,
         "const": true
-      },
-      {
-        "name": "warm_timeout",
-        "flags": [
-          "--warm-timeout"
-        ],
-        "action": "store",
-        "type": "int",
-        "choices": null,
-        "nargs": null,
-        "default": null,
-        "required": false,
-        "help": "team update cache wait (1 to 7200 seconds, default 2700)",
-        "metavar": "SECONDS",
-        "const": null
       },
       {
         "name": "no_warm",
@@ -312,8 +297,7 @@
           11,
           12,
           13,
-          14,
-          15
+          14
         ]
       }
     ],

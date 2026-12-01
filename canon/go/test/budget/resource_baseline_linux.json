@@ -4,7 +4,7 @@
     "look": {"syscalls": 61, "allocations": 6717}
   },
   "arm64": {
-    "tap": {"syscalls": 61, "allocations": 7066},
-    "look": {"syscalls": 61, "allocations": 6684}
+    "tap": {"syscalls": 52, "allocations": 7066},
+    "look": {"syscalls": 52, "allocations": 6684}
   }
 }

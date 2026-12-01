@@ -7,7 +7,6 @@
 The watcher's own latency is measured in `fwd_guard_ns.py` S8 (real nft, real netlink, in a namespace)."""
 import json
 import os
-import subprocess
 import sys
 import tempfile
 
@@ -17,6 +16,8 @@ def _tmpdir(prefix='tmp'):
     _TEMP_DIRS.append(d)
     return d
 import atexit as _atexit
+
+
 @_atexit.register
 def _clean_tmp_dirs():
     import shutil as _sh
@@ -31,9 +32,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, '..')
 KIT = os.path.join(HERE, '..', '..', 'kit')
 sys.path.insert(0, TOOLS)
-import frostline_forward_lease as FL    # noqa: E402
-import frostline_hostcheck as HC        # noqa: E402
-import frostline_update as U            # noqa: E402
+import frostline_forward_lease as FL  # noqa: E402
+import frostline_hostcheck as HC  # noqa: E402
 
 
 class GuardCheck(unittest.TestCase):
@@ -226,109 +226,6 @@ class DoctorGuard(unittest.TestCase):
 
     def test_a_kit_without_the_guard_is_not_reported(self):
         self.assertIsNone(HC.guard_check(self.cfg(verb=False)))
-
-
-class UpdateRollbackUnits(unittest.TestCase):
-    """review 16: the units live outside the kit; a rollback to a pre-guard kit must remove them, and one to a supporting
-    kit must ensure them and run the guard once"""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.units = Path(self.tmp.name) / 'system'
-        self.units.mkdir()
-        self.home = Path(self.tmp.name) / 'frostline'
-        (self.home / 'stack' / 'tools').mkdir(parents=True)
-        self.calls = []
-        self.enter = mock.patch.multiple(U, GUARD_UNIT_DIR=str(self.units),
-                                         _root=lambda argv, interactive: self.calls.append(argv) or 0)
-        self.enter.start()
-        self.addCleanup(self.enter.stop)
-
-    def write_mount(self, verb=True):
-        (self.home / 'stack' / 'tools' / 'frostline_mount.py').write_text('argv == [%r]\n' % 'forward-guard' if verb else 'plain')
-
-    def write_units(self):
-        for name in U.GUARD_UNIT_FILES:
-            (self.units / name).write_text('[Unit]\n')
-
-    def test_supported_kit_enables_the_units_and_arms_the_guard_once(self):
-        self.write_mount(True)
-        self.write_units()
-        out = U.guard_units_reconcile(self.home, False)
-        self.assertEqual(out['action'], 'ensured')
-        self.assertIn(['systemctl', 'enable', '--now', 'frostline-forward-guard.service', 'frostline-forward-guard-monitor.service',
-                       'frostline-forward-guard.timer'], self.calls)
-        self.assertIn(['systemctl', 'start', 'frostline-forward-guard-refresh.service'], self.calls)
-
-    def test_unsupported_kit_disables_removes_and_drops_the_table(self):
-        self.write_mount(False)
-        self.write_units()
-        with mock.patch.object(U, 'guard_maintenance', lambda home, remove=False: {'table': True, 'fwd_rules': 0, 'removed': True}):
-            out = U.guard_units_reconcile(self.home, False)
-        self.assertEqual(out, {'action': 'removed', 'units': list(U.GUARD_UNIT_FILES), 'table': 'dropped'})
-        for name in U.GUARD_UNIT_FILES:
-            self.assertIn(['systemctl', 'disable', '--now', name], self.calls)
-            self.assertFalse((self.units / name).exists())
-        self.assertIn(['systemctl', 'daemon-reload'], self.calls)
-
-    def test_a_live_forward_keeps_the_units_and_the_table(self):
-        self.write_mount(False)
-        self.write_units()
-        with mock.patch.object(U, 'guard_maintenance',
-                               lambda home, remove=False: {'table': True, 'fwd_rules': 2, 'removed': False}):
-            out = U.guard_units_reconcile(self.home, False)
-        self.assertEqual(out['action'], 'kept')
-        self.assertEqual(out['fwd_rules'], 2)
-        self.assertEqual(self.calls, [])                                       # nothing was changed at all
-        for name in U.GUARD_UNIT_FILES:
-            self.assertTrue((self.units / name).exists())
-
-    def test_an_inspection_failure_keeps_the_units(self):
-        self.write_mount(False)
-        self.write_units()
-        with mock.patch.object(U, 'guard_maintenance', lambda home, remove=False: {'error': 'nft refused'}):
-            out = U.guard_units_reconcile(self.home, False)
-        self.assertEqual(out['action'], 'kept')
-        self.assertIn('nft refused', out['error'])
-        self.assertEqual(self.calls, [])
-
-    def test_supporting_kit_without_units_says_to_run_its_installer(self):
-        self.write_mount(True)
-        out = U.guard_units_reconcile(self.home, False)
-        self.assertEqual(out['action'], 'none')
-        self.assertIn('installer', out['detail'])
-        self.assertEqual(self.calls, [])
-
-    def test_nothing_installed_and_nothing_to_remove_is_quiet(self):
-        self.write_mount(False)
-        out = U.guard_units_reconcile(self.home, False)
-        self.assertEqual(out, {'action': 'none', 'units': [], 'detail': 'no guard units installed and this kit does not support them'})
-
-
-class InstallerText(unittest.TestCase):
-    def test_the_uninstall_block_and_the_helper_conditions(self):
-        sh = Path(KIT, 'install.sh').read_text()
-        self.assertIn('--uninstall', sh)
-        self.assertIn('ConditionPathExists=$PREFIX/stack/tools/frostline_mount.py', sh)
-        i = sh.index('if [ "$MODE" = uninstall ]')
-        block = sh[i:i + 2000]
-        self.assertIn('frostline_guard_uninstall.py', block)                  # review 19: installer-only entry point
-        self.assertNotIn('forward-guard --uninstall-units', block)             # review 19: the helper no longer carries it
-        self.assertIn('exit 1', block)
-
-    def test_the_guard_units_are_ordered_before_user_logins(self):
-        sh = Path(KIT, 'install.sh').read_text()
-        for var in ('GUARD_UNIT', 'GUARD_MONITOR'):
-            i = sh.index(var + '="[Unit]')
-            unit = sh[i:i + 600]
-            self.assertIn('Before=systemd-user-sessions.service', unit)          # review 17: the target that gates logins
-            self.assertNotIn('ssh.socket', unit)                                 # ...never a unit that can depend back on us
-
-    def test_mount_has_the_maintenance_verbs(self):
-        mount = Path(TOOLS, 'frostline_mount.py').read_text()
-        self.assertIn("argv[1:] in (['--inspect'], ['--remove'])", mount)
-        self.assertIn('guard_inspect', mount)
 
 
 if __name__ == '__main__':

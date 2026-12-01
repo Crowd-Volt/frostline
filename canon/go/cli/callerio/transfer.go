@@ -75,17 +75,20 @@ type Transfer struct {
 }
 
 // Prepare opens input descriptors, canonicalizes path arguments, and records output targets.
-func Prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, home string, team bool) (*Transfer, error) {
-	return prepare(ctx, grammar, args, home, team, false)
+//
+// strict applies the tree rules a call that leaves the machine has (home and / refused, mode-0600 files left out): the front passes
+// false for a call to its own core.
+func Prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, home string, strict bool) (*Transfer, error) {
+	return prepare(ctx, grammar, args, home, strict, false)
 }
 
 // PrepareRemote is Prepare for a call that goes over a remote context. A directory is not archived: it becomes a Bundle
-// the transport sends by content. The tree rules are those of team mode.
+// the transport sends by content. The tree rules are those of strict mode.
 func PrepareRemote(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, home string) (*Transfer, error) {
 	return prepare(ctx, grammar, args, home, true, true)
 }
 
-func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, home string, team, bundles bool) (*Transfer, error) {
+func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, home string, strict, bundles bool) (*Transfer, error) {
 	result := &Transfer{destinations: make(map[wire.SlotName]*destination), bundles: bundles}
 	if grammar == nil {
 		return result, nil
@@ -113,7 +116,7 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 		if kind == "" || len(raw) == 0 || string(raw) == "null" {
 			continue
 		}
-		value, err := result.prepareValue(ctx, kind, argument, raw, home, team)
+		value, err := result.prepareValue(ctx, kind, argument, raw, home, strict)
 		if err != nil {
 			result.Close()
 			var refusal *InputRefusal
@@ -174,14 +177,14 @@ func checkRecordFolder(target *destination) error {
 	}
 }
 
-func (t *Transfer) prepareValue(ctx context.Context, kind schema.IOKind, argument *schema.Argument, raw json.RawMessage, home string, team bool) (json.RawMessage, error) {
+func (t *Transfer) prepareValue(ctx context.Context, kind schema.IOKind, argument *schema.Argument, raw json.RawMessage, home string, strict bool) (json.RawMessage, error) {
 	if len(raw) > 0 && raw[0] == '[' {
 		var paths []string
 		if err := json.Unmarshal(raw, &paths); err != nil {
 			return nil, err
 		}
 		for i, path := range paths {
-			prepared, err := t.preparePath(ctx, kind, argument.Name+"-"+strconv.Itoa(i), path, home, team)
+			prepared, err := t.preparePath(ctx, kind, argument.Name+"-"+strconv.Itoa(i), path, home, strict)
 			if err != nil {
 				return nil, err
 			}
@@ -193,14 +196,14 @@ func (t *Transfer) prepareValue(ctx context.Context, kind schema.IOKind, argumen
 	if err := json.Unmarshal(raw, &path); err != nil {
 		return nil, err
 	}
-	prepared, err := t.preparePath(ctx, kind, argument.Name, path, home, team)
+	prepared, err := t.preparePath(ctx, kind, argument.Name, path, home, strict)
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(prepared)
 }
 
-func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, value, home string, team bool) (string, error) {
+func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, value, home string, strict bool) (string, error) {
 	if t.push {
 		if prepared, handled, err := t.preparePush(ctx, name, value, home); handled {
 			return prepared, err
@@ -214,7 +217,7 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 		return "", err
 	}
 	if kind == schema.FlowTree {
-		return t.prepareFlowTree(ctx, name, path, suffix, home, team)
+		return t.prepareFlowTree(ctx, name, path, suffix, home, strict)
 	}
 	if kind == schema.AppOrPath {
 		info, statErr := os.Stat(path)
@@ -260,7 +263,7 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 			bundle, openErr = PrepareBundle(ctx, path, home)
 			fdKind = wire.FDInDir
 		default:
-			file, fdKind, openErr = openInput(ctx, kind, path, home, team)
+			file, fdKind, openErr = openInput(ctx, kind, path, home, strict)
 		}
 		if openErr != nil {
 			return "", openErr
@@ -303,7 +306,7 @@ func absoluteValue(kind schema.IOKind, name, value, home string) (string, string
 	return absolute, suffix, err
 }
 
-func openInput(ctx context.Context, kind schema.IOKind, path, home string, team bool) (*os.File, wire.FDKind, error) {
+func openInput(ctx context.Context, kind schema.IOKind, path, home string, strict bool) (*os.File, wire.FDKind, error) {
 	switch kind {
 	case schema.InFile, schema.EnvFile:
 		fdKind := wire.FDInFile
@@ -320,7 +323,7 @@ func openInput(ctx context.Context, kind schema.IOKind, path, home string, team 
 			file, err := OpenFile(ctx, path)
 			return file, wire.FDInFile, err
 		}
-		file, err := Snapshot(ctx, path, home, team)
+		file, err := Snapshot(ctx, path, home, strict)
 		return file, wire.FDInDir, err
 	case schema.AppOrPath, schema.OutFile, schema.OutDir, schema.DeferredOutDir, schema.FlowTree:
 		return nil, "", errInputType

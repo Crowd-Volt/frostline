@@ -28,7 +28,7 @@ type remoteCaller interface {
 	Call(ctx context.Context, call *wire.Call, t *callerio.Transfer, streams local.Streams, interrupts <-chan os.Signal, artifacts local.ArtifactSink) (wire.Exit, error)
 }
 
-const contextsRefused = "contexts are for your own account: root and the service user never use them"
+const contextsRefused = "contexts are for your own account: root never uses them"
 
 const (
 	loginUsage   = "frostline login INVITE [--address HOST:PORT] [--name NAME] [--default-device DEVICE] [--set-origin]   |   frostline login URL --pin PIN [--core-key FP] [--name NAME] [--default-device DEVICE] [--token-file FILE]"
@@ -61,12 +61,8 @@ func takeContext(argv []string) ([]string, string, bool) {
 	return argv, "", true
 }
 
-// contextsAllowed reports whether this identity may use remote contexts. Root and the service user never do: HTTPS and
-// tokens never run as the service uid (ruling 5), and every service-uid process may be a device tree's (ruling 2), which
-// could plant a context under the service user's home. Neither identity opens a context store.
-func (app *frontend) contextsAllowed() bool {
-	return (app.uid == nil || app.uid() != 0) && (app.isService == nil || !app.isService())
-}
+// contextsAllowed reports whether this identity may use remote contexts. Root never does: HTTPS and tokens never run as root.
+func (app *frontend) contextsAllowed() bool { return app.uid == nil || app.uid() != 0 }
 
 func (app *frontend) configDir() (string, error) {
 	if app.confDir != nil {

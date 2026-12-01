@@ -242,7 +242,7 @@ func TestADelegatedCallsTailResultGoesToTheAccountItWasMadeFor(t *testing.T) {
 	t.Parallel()
 	d, _ := testDevices(t)
 	as := func(acct string) device.Sender {
-		return senderOf(principal.Principal{UID: svcUID, Account: acct, Delegated: true})
+		return senderOf(principal.Principal{UID: svcUID, Account: acct})
 	}
 	call := func(by device.Sender) device.Call {
 		return device.Call{ID: rand.Text(), Sender: by, Class: Shared, Screen: true, Carries: true}

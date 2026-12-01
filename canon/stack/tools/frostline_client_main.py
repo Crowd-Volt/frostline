@@ -134,9 +134,8 @@ def dispatch_argv(args, interactive, device=None):
     tail = (['--device', dev] if dev else []) + list(args)
     if verb in catalog:
         return [FRONT, '_dispatch', '--', *tail]
-    base = [SUDO] + ([] if interactive else ['-n']) + ['-u', SVC, '-H', BIN]
     mark = ['--run-owner-only'] if os.environ.get('FROSTLINE_RUN_ID') else []
-    return base + mark + tail
+    return [BIN] + mark + tail   # the account is the one that runs the CLI: no hand-over to another user
 
 
 def code_mode_command(args):
@@ -434,30 +433,19 @@ def share_tree(top, write=True):
 
 
 def not_service_user():
-    """lab 4 DOGFOOD-1 #2: any account other than the service user (a member, an admin, or anyone on a box without the users
-    group): the commands run as the service user, and what they write for you must land where you can read it"""
-    try:
-        import pwd
-        return pwd.getpwuid(os.getuid()).pw_name != SVC
-    except (KeyError, ImportError):
-        return False
+    """there is no service user in this release: every account that runs this client is a caller"""
+    return True
 
 
 def team_member():
-    """whether this box is a shared one (group frostline-users) and you are not its service user"""
-    try:
-        import grp
-        import pwd
-        grp.getgrnam('frostline-users')
-        return pwd.getpwuid(os.getuid()).pw_name != SVC
-    except (KeyError, ImportError):
-        return False
+    """no team in this release: the account that runs the CLI owns everything it touches"""
+    return False
 
 
 def must_stage(path):
     """lab 4 L4-0233 (#438 second review N3/N6): on a shared box the CLI reads a member's input paths only from their stage
     (through a stage fd), so every input is staged; on a single-user box only what the service user cannot read"""
-    return team_member() or not others_can_read_tree(path)
+    return False
 
 
 def private_stage(prefix='out-'):

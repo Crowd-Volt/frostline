@@ -8,6 +8,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 
@@ -32,9 +35,33 @@ type Streams struct {
 // the descriptor when the callback returns.
 type ArtifactSink func(context.Context, wire.Artifact, *os.File) error
 
+// CoreSocketUnit is the user unit that holds the core's socket: connecting to it starts the core.
+const CoreSocketUnit = "frostline-core.socket"
+
 // Client connects once per invocation, with no retries after a request is sent.
 type Client struct {
+	// Wake starts the core's socket unit when nothing answers on Socket (the user manager is up but the unit is not, or the
+	// socket is gone). It is tried once per call, before the request is sent.
+	Wake   func(ctx context.Context) error
 	Socket string
+}
+
+// DefaultClient is the account's own front to its core: the socket in its runtime directory, woken through systemd.
+func DefaultClient() Client { return Client{Socket: CoreSocketPath(), Wake: StartCoreSocket} }
+
+// CoreSocketPath is the account's core socket: $XDG_RUNTIME_DIR/frostline/core.sock (the runtime directory of the account's
+// session manager when the variable is unset).
+func CoreSocketPath() string {
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	if dir == "" {
+		dir = "/run/user/" + strconv.Itoa(os.Getuid())
+	}
+	return filepath.Join(dir, "frostline", "core.sock")
+}
+
+// StartCoreSocket is the Wake of a front on a host with systemd: it starts the account's frostline-core.socket.
+func StartCoreSocket(ctx context.Context) error {
+	return exec.CommandContext(ctx, "systemctl", "--user", "start", CoreSocketUnit).Run() //nolint:gosec // a fixed command
 }
 
 // Call returns the terminal server frame. The first interrupt requests
@@ -44,13 +71,23 @@ func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, str
 	defer cancel(nil)
 	var dialer net.Dialer
 	socket, err := dialer.DialContext(ctx, "unix", c.Socket)
+	if err != nil && c.Wake != nil && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
+		if wakeErr := c.Wake(ctx); wakeErr == nil {
+			socket, err = dialer.DialContext(ctx, "unix", c.Socket)
+		}
+	}
 	if err != nil {
-		return wire.Exit{}, fmt.Errorf("connect to Frostline core: %w", err)
+		return wire.Exit{}, fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit)
 	}
 	unix, ok := socket.(*net.UnixConn)
 	if !ok {
 		_ = socket.Close()
 		return wire.Exit{}, fmt.Errorf("%w: dial returned a non-Unix connection", wire.ErrProtocol)
+	}
+	// Environment, working folder, descriptors and stdin go to whatever listens here: only the account's own core may.
+	if !servedByThisAccount(unix) {
+		_ = unix.Close()
+		return wire.Exit{}, fmt.Errorf("%w: the socket %s is not served by your account", wire.ErrProtocol, c.Socket)
 	}
 	conn := wire.NewClientConn(unix)
 	defer func() { _ = conn.Close() }()

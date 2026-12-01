@@ -8,8 +8,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"os/user"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,27 +26,12 @@ func (app *frontend) serveHome() (string, error) {
 	return os.UserHomeDir() //nolint:wrapcheck // the caller names the failure
 }
 
-func (app *frontend) serveAccount() (string, error) {
-	uid := os.Getuid()
-	if app.uid != nil {
-		uid = app.uid()
-	}
-	if app.account != nil {
-		return app.account(uid)
-	}
-	u, err := user.LookupId(strconv.Itoa(uid))
-	if err != nil {
-		return "", fmt.Errorf("find this account's name: %w", err)
-	}
-	return u.Username, nil
-}
-
 func (app *frontend) serveError(jsonMode bool, kind render.ClientErrorKind, message, next string, code int) int {
 	return writeCommandError(app.stdout, app.stderr, "serve", jsonMode, kind, message, next, code)
 }
 
-// runServe is `frostline serve [--listen IP:PORT] [--i-understand-public]` and `serve token ...`, run by a member. tokens starts at
-// "serve". Its exit code is the process's.
+// runServe is `frostline serve [--listen IP:PORT] [--i-understand-public]` and `frostline serve token ...`, run by a member
+// (the caller already refused root). tokens starts at "serve". Its exit code is the process's.
 func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, jsonMode bool) int {
 	home, err := app.serveHome()
 	if err != nil || home == "" {
@@ -75,25 +58,6 @@ func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, 
 		}
 	}
 	in.Interfaces = serve.SystemInterfaces
-	if app.isTeam != nil && app.isTeam() {
-		// A team box gives each member a port in the admin's map; a member never picks one, and no entry means no serve.
-		name, aerr := app.serveAccount()
-		if aerr != nil {
-			return app.serveError(jsonMode, render.ClientPermission, aerr.Error(), "run frostline serve from your own login", 2)
-		}
-		ports := app.servePortsFile
-		if ports == "" {
-			ports = serve.PortsPath
-		}
-		if in.Port, err = serve.MemberPort(ports, app.portsOwner, name); err != nil {
-			return app.serveError(jsonMode, render.ClientPermission, err.Error(), "ask an administrator to run: sudo frostline team add "+name, 2)
-		}
-		if in.Spec == "" { // the unit passes no --listen: the admin's file is how a team box serves a LAN or VPN address
-			if in.Spec, err = app.serveListenSpec(); err != nil {
-				return app.serveError(jsonMode, render.ClientUsage, err.Error(), "fix or remove "+serve.ListenPath+" (as root)", 2)
-			}
-		}
-	}
 	listen, err := serve.ResolveListen(in)
 	if err != nil {
 		return app.serveError(jsonMode, render.ClientUsage, err.Error(), "frostline serve --listen 127.0.0.1:7400", 2)

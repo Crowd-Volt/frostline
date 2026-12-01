@@ -216,7 +216,7 @@ func (h *Down) supervisorGone(ctx context.Context, r *downRec, until time.Time) 
 }
 
 func target(c *service.Request, device string) ports.RunAs {
-	return ports.RunAs{Device: device, Account: c.StepAccount(), Env: c.Env}
+	return ports.RunAs{Device: device, Env: c.Env}
 }
 
 // Handle answers one down call.
@@ -391,23 +391,20 @@ func (h *Down) ask(ctx context.Context, tgt ports.RunAs, key, device string, ask
 	return nil, asked, nil
 }
 
-// all is `down --all` (_down_all): every live device of the caller (a member's own on a shared box, never the runtime's own
-// device), each stopped by the session its listing saw, then the check that none of their processes is left.
+// all is `down --all` (_down_all): every live device (never the runtime's own device), each stopped by the session its listing saw, then the check that none of their processes is left.
 func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o downOpts) (service.Reply, error) {
-	w := h.who(c)
-	member := w.Team && w.Account != "" && !w.Admin
 	tgt := target(c, "")
 	tgt.Solo = true
 	withdrawn, err := h.Stopper.AllBegin(ctx, tgt) // before the snapshot, so no refill starts after it
 	if err != nil {
 		return h.refuse(c, started, failureOf(err)), nil
 	}
-	rows, err := h.rows(ctx, w)
+	rows, err := h.rows(ctx)
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's session records could not be read; nothing was done")
 	}
-	mine, _ := lifecycle.DownAllScope(rows, w.Account, member)
-	child := downOpts{why: "down --all", timeout: o.timeout, noRefill: true, force: w.Admin}
+	mine, _ := lifecycle.DownAllScope(rows, "", false)
+	child := downOpts{why: "down --all", timeout: o.timeout, noRefill: true}
 	stopped := make([]map[string]any, 0, len(mine))
 	for i := range mine {
 		r := &mine[i]
@@ -460,12 +457,8 @@ func truthy(v any) bool {
 }
 
 // rows are the live sessions as `down --all` lists them (frostline_sessions.live without the runtime's own devices).
-func (h *Down) rows(ctx context.Context, w who) ([]lifecycle.DownRow, error) {
+func (h *Down) rows(ctx context.Context) ([]lifecycle.DownRow, error) {
 	all, err := h.load(ctx)
-	if err != nil {
-		return nil, err
-	}
-	owners, err := h.owners(ctx, w)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +471,7 @@ func (h *Down) rows(ctx context.Context, w who) ([]lifecycle.DownRow, error) {
 		if a, ok := s.doc["app"].(map[string]any); ok {
 			app = str(a, "app_name")
 		}
-		rows = append(rows, lifecycle.DownRow{Device: s.device(), Session: str(s.doc, "id"), Owner: owners.of(s), State: str(s.doc, "state"),
+		rows = append(rows, lifecycle.DownRow{Device: s.device(), Session: str(s.doc, "id"), State: str(s.doc, "state"),
 			Launch: str(s.doc, "prefix"), App: app})
 	}
 	return rows, nil

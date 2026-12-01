@@ -33,31 +33,14 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		res := map[string]any{"ok": true, "default": lifecycle.DefaultDeviceType, "types": types}
 		return h.reply(c, "devices", started, res, func(status.Marks) []string { return typeLines(types) })
 	}
-	w := h.who(c)
 	all, err := h.load(ctx)
-	var owners ownerBook
-	if err == nil {
-		owners, err = h.owners(ctx, w)
-	}
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's session records could not be read; nothing was done")
 	}
 	profiles, _ := h.Profiles()
 	var rows []map[string]any
 	for _, s := range all {
-		if h.readDenial(c, w, s, owners) != nil {
-			continue
-		}
-		rows = append(rows, h.deviceRow(s, owners, profiles, w))
-	}
-	if c.RunOwnerOnly && w.Team {
-		kept := rows[:0]
-		for _, r := range rows {
-			if w.Account != "" && r["owner"] == w.Account && r["internal"] != true {
-				kept = append(kept, r)
-			}
-		}
-		rows = kept
+		rows = append(rows, h.deviceRow(s, profiles))
 	}
 	h.pause(rows)
 	live := 0
@@ -90,19 +73,16 @@ func nonNil(r []map[string]any) []map[string]any {
 }
 
 // deviceRow is one row of `devices` for a stored session.
-func (h *Devices) deviceRow(s *stored, owners ownerBook, profiles []status.Profile, w who) map[string]any {
+func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any {
 	state := str(s.doc, "state")
 	shown := state
 	if !s.alive && !terminal(state) {
 		shown = "orphaned"
 	}
 	dname := s.device()
-	var device, owner any
+	var device any
 	if dname != "" {
 		device = dname
-		if o, ok := owners.device[dname]; ok && w.Team {
-			owner = o
-		}
 	}
 	label := any(nil)
 	if s.alive && !terminal(state) && state != "orphaned" {
@@ -126,15 +106,10 @@ func (h *Devices) deviceRow(s *stored, owners ownerBook, profiles []status.Profi
 	if b, ok := s.doc["cpu_budget"].(map[string]any); ok && len(b) > 0 && !terminal(state) {
 		budget = map[string]any{"mode": b["mode"], "cpus": b["cpus"], "pool_cpus": b["pool_cpus"]}
 	}
-	row := map[string]any{"device": device, "session": nilIfEmpty(str(s.doc, "id")), "label": label, "owner": owner,
+	row := map[string]any{"device": device, "session": nilIfEmpty(str(s.doc, "id")), "label": label, "owner": nil,
 		"internal": dname == bgDevice, "state": shown, "orphaned": !s.alive && !terminal(state), "app": app,
 		"device_type": h.deviceType(s, profiles), "prefix": nilIfEmpty(str(s.doc, "prefix")), "run": nilIfEmpty(str(s.doc, "run")),
 		"profile": profile, "cpu_budget": budget}
-	if o, ok := owner.(string); ok && dname != "" {
-		if name := h.shownDevice(o, dname); name != dname {
-			row["name"] = name
-		}
-	}
 	return row
 }
 
@@ -143,18 +118,6 @@ func nilIfEmpty(s string) any {
 		return nil
 	}
 	return s
-}
-
-// shownDevice is frostline_users.shown_device: u<uid>-NAME is NAME to its owner.
-func (h *Devices) shownDevice(owner, device string) string {
-	uid, ok, err := h.Facts.UID(owner)
-	if err != nil || !ok {
-		return device
-	}
-	if name, found := strings.CutPrefix(device, "u"+strconv.FormatUint(uint64(uid), 10)+"-"); found {
-		return name
-	}
-	return device
 }
 
 // deviceType is session_device_type on the host-owned record.

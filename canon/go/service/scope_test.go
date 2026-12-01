@@ -8,10 +8,8 @@ import (
 	"slices"
 	"testing"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/model"
-	"frostline/domain/principal"
 	"frostline/service/authz"
 )
 
@@ -136,60 +134,6 @@ func TestScopeGivesAMemberTheSameGrantAndTheDeviceTheyMean(t *testing.T) {
 			}
 			if string(call.Device) != tc.wantDevice || verb.Impl != tc.wantImpl {
 				t.Fatalf("device %q impl %q, want %q %q", call.Device, verb.Impl, tc.wantDevice, tc.wantImpl)
-			}
-		})
-	}
-}
-
-// The commit check decides again: a run that changed hands after admission ends the Go call's positive grant.
-func TestCommitRefusesACodeModeCallWhoseRunChangedHands(t *testing.T) {
-	t.Parallel()
-	sessions := &scopeSessions{runs: map[string]string{"alice": "alice"}}
-	server := &Server{cfg: Config{Facts: scopeFacts{map[string]string{"alice": "alice"}}, Sessions: sessions,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Natives: liveNatives(t, nil)}}
-	verb := &Verb{Name: "tap", Impl: ImplGo}
-	call := &wire.Call{Verb: "tap", Device: "alice", RunOwnerOnly: true}
-	group := uint32(1)
-	policy := admitterOf(local.Policy{UsersGID: &group})
-	member := principal.Principal{Account: "alice", Role: principal.RoleMember}
-	if err := server.reauthorize(policy, member, verb, call, noArgs{}); err != nil {
-		t.Fatalf("own run refused at commit: %v", err)
-	}
-	sessions.runs = map[string]string{"alice": "bob"}
-	if err := server.reauthorize(policy, member, verb, call, noArgs{}); err == nil {
-		t.Fatal("a run another member owns passed the commit check")
-	}
-}
-
-// actionArgs are the arguments of a call that names a subcommand.
-type actionArgs struct {
-	noArgs
-	action string
-}
-
-func (a actionArgs) Sub() string { return a.action }
-
-// `snapshot list` was refused with two devices up (it was taken for the thread snapshot, which follows the one live device): an
-// action on saved data acts on the caller's own default device, whatever they have up.
-func TestTheActionsOfSnapshotNeverFollowTheLiveDevice(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, action, want string
-		wantDevice         string
-	}{
-		{name: "list, two devices up", action: "list", want: "allowed", wantDevice: "alice"},
-		{name: "save, one device up elsewhere", action: "save", want: "allowed", wantDevice: "alice"},
-		{name: "the thread snapshot, two devices up", action: "", want: "several"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			server := &Server{cfg: Config{Facts: scopeFacts{map[string]string{"alice": "alice", "alice-2": "alice"}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-				Sessions: &scopeSessions{live: map[string][]string{"alice": {"alice", "alice-2"}}},
-				Natives:  liveNatives(t, func(Args, bool, map[string]string) (Impl, error) { return ImplGo, nil })}}
-			call := &wire.Call{Verb: "snapshot"}
-			_, _, _, refusal := server.permit(authz.Caller{Account: "alice", Team: true}, &Verb{Name: "snapshot", Impl: ImplGo}, call, actionArgs{action: tc.action})
-			if (refusal != nil) != (tc.want == "several") || string(call.Device) != tc.wantDevice {
-				t.Fatalf("refusal %v, device %q", refusal, call.Device)
 			}
 		})
 	}

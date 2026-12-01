@@ -27,7 +27,6 @@ const (
 	MaxFlowEnvJSON    = 32 << 10 // encoded value of either typed secret map
 	MaxPath           = 4096
 	MaxDeadline       = 24 * 60 * 60 * 1000 // ms
-	MaxActingFor      = 256                 // bytes of an account name an acting_for member carries (the service decides if it is one)
 	MaxMessage        = 64 << 10
 )
 
@@ -159,17 +158,11 @@ type Call struct {
 	Reply         ReplyMode         `json:"reply"`
 	Output        OutputMode        `json:"output"`
 	Cwd           string            `json:"cwd"`
-	// ActingFor names the account a call is made for, when its sender is the service account itself: the service-side CLI
-	// (run by sudo, or by the core for a member's verb) that calls the core through the installed front for the member it
-	// serves. The service honours it from the service principal only, from no one else, and then decides the call under that
-	// account's rules, as if the account had made it (so it only narrows what the service account could do). A call that
-	// names nobody is the kit's own job. The front sets it from SUDO_USER, which sudo or the core wrote, never the caller.
-	ActingFor  string          `json:"acting_for,omitempty"`
-	Args       json.RawMessage `json:"args"`
-	FDs        []FDSpec        `json:"fds"`
-	TTY        TTY             `json:"tty"`
-	V          int             `json:"v"`
-	DeadlineMS int64           `json:"deadline_ms,omitempty"`
+	Args          json.RawMessage   `json:"args"`
+	FDs           []FDSpec          `json:"fds"`
+	TTY           TTY               `json:"tty"`
+	V             int               `json:"v"`
+	DeadlineMS    int64             `json:"deadline_ms,omitempty"`
 	// RunOwnerOnly narrows the call to the run's own device and records (a Code Mode inner call, set by the front's
 	// broker). It can only take authority away, so the service honours it from any caller; absent means false.
 	RunOwnerOnly bool `json:"run_owner_only,omitempty"`
@@ -325,8 +318,6 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 		return refuse("invalid device name")
 	case c.Solo && c.Device != "":
 		return refuse("solo excludes a device")
-	case len(c.ActingFor) > MaxActingFor || strings.ContainsFunc(c.ActingFor, func(r rune) bool { return r < ' ' || r == 0x7f }):
-		return refuse("invalid acting_for")
 	case c.DeadlineMS < 0 || c.DeadlineMS > MaxDeadline:
 		return refuse("deadline_ms out of range")
 	case c.Reply != ReplyText && c.Reply != ReplyTyped:

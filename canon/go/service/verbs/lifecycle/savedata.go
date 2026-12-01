@@ -11,41 +11,22 @@ import (
 	"frostline/domain/lifecycle"
 	"frostline/ports"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
-// dataKey is frostline_core.app_data_device: the key of the saved app data of the device a call acts on. An admin's --force acts on
-// the data of the device's owner.
-func (r *Reads) dataKey(ctx context.Context, w who, device string, force bool) string {
-	key := lifecycle.PushDataKey(w.Team, w.Account, device, authz.DefaultDevice(w.Account, r.Facts))
-	if w.Team && force && w.Admin {
-		if owners, err := r.Owners(ctx); err == nil && owners[device] != "" {
-			key = lifecycle.PushDataKey(true, owners[device], device, authz.DefaultDevice(owners[device], r.Facts))
-		}
-	}
-	return key
-}
+// dataKey is frostline_core.app_data_device: the key of the saved app data of the device a call acts on.
+func dataKey(device string) string { return lifecycle.PushDataKey(device) }
 
-// snapshotMember is whose snapshots a call sees: the account's own on a team box, the local user's otherwise.
-func (r *Reads) snapshotMember(w who) string {
-	if w.Team && w.Account != "" {
-		return "@" + w.Account
-	}
-	return "local"
-}
+// snapshotMember is whose snapshots a call sees: the local user's.
+const snapshotMember = "local"
 
 // bundleOf is the bundle id of the app a caller names: the registry's own answer for a name of theirs or a shared app (the
 // Info.plist's id), else the word itself, taken as a bundle id. A registry app whose id cannot be read is a refusal.
-func (r *Reads) bundleOf(w who, name string) (bundle string, refusal *ports.AppError, err error) {
-	owner := ""
-	if w.Team {
-		owner = w.Account
-	}
-	listed, err := r.Apps(owner)
+func (r *Reads) bundleOf(name string) (bundle string, refusal *ports.AppError, err error) {
+	listed, err := r.Apps("")
 	if err != nil {
 		return "", nil, fmt.Errorf("list the apps: %w", err)
 	}
-	hit, found := lifecycle.ResolveApp(listed, name, owner, true)
+	hit, found := lifecycle.ResolveApp(listed, name, "", true)
 	if !found {
 		return name, nil, nil
 	}

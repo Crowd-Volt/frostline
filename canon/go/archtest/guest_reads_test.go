@@ -16,16 +16,13 @@ import (
 func hostReadHelper(file, function string) bool {
 	switch file + ":" + function {
 	case "service/servicetest/golden.go:Check", // host: a test's own record of what a family's refusals answer (testdata)
-		"api/local/listen.go:systemdListener",                            // host: the socket systemd passed
+		"api/local/listen.go:SystemdListener",                            // host: the socket systemd passed (its path is checked, below)
+		"api/local/listen.go:CheckSocketPath",                            // host: the core socket's own folder chain and inode, every level checked
+		"api/local/listen.go:trustedDir",                                 // host: the account's or root's folders (the overflow uid as ancestors in the launcher's namespace), every level checked
 		"api/local/peer.go:statusIdentity",                               // host: /proc status of a connected peer, by pidfd
 		"api/local/peer.go:readCgroup",                                   // host: /proc cgroup of a connected peer
 		"api/local/peer.go:taskIDs",                                      // host: /proc task list of a connected peer
-		"api/local/peer.go:sameMountNS",                                  // host: /proc mount namespace of a connected peer
 		"api/local/peer.go:noNewPrivs",                                   // host: /proc status of a connected peer
-		"api/local/policy.go:TrustedDir",                                 // host: root-owned policy folders, every level checked
-		"api/local/policy.go:loadPolicy",                                 // host: the root-owned policy file
-		"api/local/policy.go:check",                                      // host: the root-owned policy file
-		"api/local/policy.go:load",                                       // host: the root-owned policy file
 		"adapters/autopsy/folder_linux.go:rootFD",                        // host: a retained run's folder, pinned and checked to be the one listed
 		"adapters/autopsy/folder_linux.go:leadsTo",                       // host: /proc says which file a descriptor of the run folder is
 		"adapters/autopsy/folder_linux.go:mountID",                       // host: /proc says which mount a descriptor of the run folder is on
@@ -77,6 +74,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/hostfacts.go:passwd",                         // host: the host's passwd file
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
+		"cli/local/namespace.go:InNamespace",                             // host: the account's own core unit, to see whether it runs under the launcher
+		"adapters/workspace/namespace_linux.go:readLauncherRecord",       // host: the launcher's own record in the core's namespace
+		"adapters/workspace/namespace_linux.go:inspect",                  // host: /proc mount table of a device process, by pinned directory
 		"adapters/workspace/written.go:Stamp",                            // host: lists a --same-path copy the core staged, before any device sees it
 		"adapters/workspace/written.go:Add",                              // host: a staged copy the device wrote (test --same-path-rw), through os.Root: no link leads out, plain one-name files
 		"adapters/workspace/workspace.go:sweepFolders",                   // host: lists the core-owned device root to remove what a stopped core left
@@ -237,13 +237,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/lforward/files.go:OpenLog",                                  // host: the client's own private forward file
 		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
 		"cli/serve/forwardbroker.go:peerCgroup",                          // host: /proc cgroup of the connected peer (the member's serve unit)
-		"cli/team/served.go:serviceAccount",                              // host: /etc/frostline/user
-		"cli/team/served.go:killCgroup",                                  // host: cgroup.kill of a removed member's served slice
-		"cli/team/served.go:populated",                                   // host: cgroup.events of that slice
 		"cli/serve/ports.go:adminFile",                                   // host: a root-written setting (serve-ports, serve-listen), checked root-owned after opening
-		"cli/team/team.go:account",                                       // host: the admin-owned service-account record
-		"cli/team/team.go:lock",                                          // host: the admin's lock beside the member-to-port map
-		"cli/team/team.go:writeFileAtomic",                               // host: the directory of an admin-owned file, synced after a rename
 		"api/signedmanifest/signed.go:LoadPins",                          // host: the kit's own client-build pin files
 		"api/signedmanifest/signed.go:createKey",                         // host: the core's own manifest-signing key, O_NOFOLLOW, 0600
 		"api/signedmanifest/signed.go:readSmall",                         // host: the core's own state files, O_NOFOLLOW, small, regular

@@ -24,8 +24,8 @@ func TestUpNamesAndAppsLines(t *testing.T) {
 		{Name: "T3Code", Owner: str1("amelia"), Shared: true},
 		{Name: "Wikipedia", Shared: true},
 	}
-	got := withUpNames(apps, "amelia", true)
-	if *got[0].Up != "T3Code" || got[1].Up != nil || got[1].Note == "" || *got[2].Up != "Wikipedia" {
+	got := withUpNames(apps)
+	if *got[0].Up != "amelia/T3Code" || *got[1].Up != "T3Code" || *got[2].Up != "Wikipedia" {
 		t.Fatalf("up names %+v", got)
 	}
 	lines := appsLines(got)
@@ -65,10 +65,8 @@ func psReads(t *testing.T, docs map[string]string) Reads {
 			}
 			return out, nil
 		},
-		Owners:    func(context.Context) (map[string]string, error) { return map[string]string{}, nil },
-		RunOwners: func(context.Context) (map[string]string, error) { return map[string]string{}, nil },
-		Judge:     func() service.Judge { return service.Judge{Procfs: proc, Now: now} },
-		Profiles:  func() ([]status.Profile, error) { return nil, nil },
+		Judge:    func() service.Judge { return service.Judge{Procfs: proc, Now: now} },
+		Profiles: func() ([]status.Profile, error) { return nil, nil },
 		Procs: func(context.Context, lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) {
 			return []lifecycle.DeviceProc{{PID: 3, Comm: "mldr", Folder: "/s/dn-aaaaaa/p"}, {PID: 7, Comm: "mldr", Folder: "/s/dn-bbbbbb/p"},
 				{PID: 8, Comm: "darlingserver", Folder: "/s/dn-bbbbbb/p"}}, nil
@@ -86,7 +84,7 @@ func TestPsTableLeftoverAndEmpty(t *testing.T) {
 	// the supervisor grace (supervisor_t within 3 s of now) keeps the record alive without a /proc entry
 	live := `{"id":"s1","device":"d1","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
 	h := &Ps{Reads: psReads(t, map[string]string{"d1": live})}
-	row, left := h.table(mustLive(t, h), mustProcs(t, h), ownerBook{}, who{}, 1100)
+	row, left := h.table(mustLive(t, h), mustProcs(t, h), 1100)
 	if len(row) != 1 || row[0]["age_s"] != 100.0 || row[0]["remaining_s"] != 200.0 || row[0]["processes"] != 1 {
 		t.Fatalf("row %+v", row)
 	}
@@ -178,7 +176,7 @@ func TestPsPidsAreNotCapped(t *testing.T) {
 		procs = append(procs, lifecycle.DeviceProc{PID: pid, Comm: "mldr", Folder: "/s/dn-aaaaaa/p"},
 			lifecycle.DeviceProc{PID: 1000 + pid, Comm: "mldr", Folder: "/s/dn-bbbbbb/p"})
 	}
-	row, left := h.table(mustLive(t, h), procs, ownerBook{}, who{}, 1100)
+	row, left := h.table(mustLive(t, h), procs, 1100)
 	if got, _ := row[0]["pids"].([]int); len(got) != 120 || row[0]["processes"] != 120 {
 		t.Fatalf("device pids %d, processes %v", len(got), row[0]["processes"])
 	}

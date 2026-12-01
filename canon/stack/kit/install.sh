@@ -1,0 +1,1599 @@
+#!/usr/bin/env bash
+# Frostline installer. Target: a fresh Ubuntu 24.04 LTS arm64 machine (VM or bare metal).
+#
+#   sudo ./install.sh                      show what it will do, ask once, install for the account that ran sudo
+#   sudo ./install.sh --yes                the same without the question (CI, scripts, agents)
+#   ./install.sh --check                   report only; changes nothing (no sudo needed)
+#
+# Frostline runs as YOU. There is no service user and no sudo rule: the core is a systemd user service (lingering on) of the
+# account that installed it, its state is ~/.local/state/frostline, and its socket is $XDG_RUNTIME_DIR/frostline/core.sock. Root is
+# needed here only for packages, kernel settings, the kit under /opt and the runtime image mount.
+#
+# Options:
+#   --kit FILE        the kit archive (.tar or .tar.zst, defaults to the newest kit next to this script)
+#                     For .tar.zst, install zstd before running this script.
+#   --prefix DIR      code root, FROSTLINE_HOME (default /opt/frostline; root-owned, read-only)
+#   --user NAME       the account Frostline is installed for (default: the account that ran sudo; a root install names one)
+#   --state DIR       the account's state root, FROSTLINE_STATE (default ~NAME/.local/state/frostline; never under /run or /tmp)
+#   --no-setup        skip `frostline setup` (the iOS runtime from Apple, about 12 min) at the end
+#   --image FILE      canon4.26 (CI): set the runtime up from a kit-pinned runtime image (`frostline setup --export-image`
+#                     on a set-up machine) instead of downloading it: about 13 GB of disk instead of 80, mounted read-only;
+#                     - reads it from stdin (curl URL | sudo ./install.sh --yes --image -), so it is on disk only once
+#   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead)
+#   --keep-prev       on an upgrade, keep the previous kit (PREFIX-kits/prev) even when no device uses it any more
+#   --single-owner    one person (or one CI job) owns every device on this box: start the kernel's page merging (ksmd) at
+#                     boot and let devices join it (about twice as many idle devices fit in the same memory).
+#                     --no-single-owner turns it off again. The choice is kept on upgrade.
+#   --no-low-ports    with the kit's device-namespace launcher: do not let accounts bind ports 80 and up (net.ipv4.ip_unprivileged_port_start)
+#   --no-code-mode    turn Code Mode (`frostline run`, MCP execute) off: writes `off` to /etc/frostline/run (root's, 0644). It is
+#                     on by default. The choice is kept on upgrade; `echo off | sudo tee /etc/frostline/run` does the same later.
+#   -v, --verbose     every check and every command's output (the log always has them)
+#   --force           continue although a platform check failed (unsupported; for experiments)
+#   --lab-validation  Frostline developers only: install beside a Frostline lab tree
+#
+# Upgrade: run the new kit's installer the same way. Kits are versioned directories, PREFIX-kits/<release>-<content sha>,
+# and PREFIX is a link to the active one (root ruling 9). The new kit is unpacked beside the old one and PREFIX is flipped
+# in one rename: running devices are not stopped and keep the kit they launched with (the CLI exports the resolved kit
+# path to everything it starts) until their next launch. A retired kit is removed only when no process uses it any more:
+# after an install, and before the disk check of an upgrade that is short of space. One that stays is named with the processes.
+# The state (the iOS runtime, your apps, their data) is kept; setup reuses the runtime and rebuilds only what changed.
+# A box that still runs the service-user layout (4.38 and older: the `frostline` account, /var/lib/frostline, sudoers) is moved to
+# this one in one step, with every device down: your apps and their data are copied to your own state, the old units, sudo rules
+# and caller policy are removed, and the old state is left where it is, untouched, for you to delete.
+#
+# What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.8 with PROCMAP_QUERY (6.11+), 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
+# >= 45 GB free for a first install: the floors are one block, FLOOR_MEM_MIB .. FLOOR_DISK_GB, below), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
+# binutils; in the background, optional: mesa-vulkan-drivers libllvm19 for Metal; after the install: clang-19/llvm-19 for
+# Metal shaders, ffmpeg for record --video, build-essential for the DNS-SD fallback build), raises fs.inotify.max_user_watches and max_user_instances, turns lingering on for the account,
+# unpacks the kit, adds the `frostline` command, the core's user units and the account's daily cleanup timer, then runs `frostline setup` and `frostline selftest`.
+set -euo pipefail
+
+LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
+INSTALL_ARGS=("$@")
+LOWPORTS=1; VERBOSE=0; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) MODE=check ;;
+    --yes|-y) MODE=install ;;
+    --uninstall) MODE=uninstall ;;   # review 16 (lab 5 r24): remove the guard units this installer wrote
+    --prefix) PREFIX="$2"; shift ;;
+    --state) STATE="$2"; shift ;;
+    --user) ACCOUNT="$2"; shift ;;
+    --kit) KIT="$2"; shift ;;
+    --no-setup) RUN_SETUP=0 ;;
+    --image) IMAGE="$2"; shift ;;
+    --no-prewarm) PREWARM=0 ;;
+    --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
+    --single-owner) SINGLE_OWNER=1 ;;   # lab 5 r34: KSM page merging of devices (root's ruling: single-owner boxes only)
+    --no-single-owner) SINGLE_OWNER=0 ;;
+    --no-warm) ;;   # accepted for the canary's bootstrap install: there is no team update that waits for a shared cache
+    --no-low-ports) LOWPORTS=0 ;;   # the account's device namespace: do not let accounts bind ports 80 and up (userns-setup.sh)
+    --no-code-mode) CODE_MODE=0 ;;   # Code Mode is on by default; this writes the admin's `off`
+    --force) FORCE=1 ;;
+    -v|--verbose) VERBOSE=1 ;;
+    --lab-validation) LABVAL=1 ;;
+    -h|--help) sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "install.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+# canon4.26: --image - keeps the streamed image on fd 3; nothing else in the installer may read it
+if [ "$IMAGE" = - ]; then exec 3<&0 0</dev/null; fi
+if [ -z "$MODE" ]; then
+  if [ -t 0 ] && [ -t 1 ]; then MODE=install; ASK=1
+  else echo "install.sh: pass --yes to install without a terminal (or --check to only report)" >&2; exit 2; fi
+fi
+# The account: who Frostline is installed for. The one that ran sudo, unless --user names another; a bare root install must name it.
+# Its home, uid and the state folder are facts the whole installer uses; nothing below reads /etc/frostline/user or a service user.
+if [ -z "$ACCOUNT" ]; then ACCOUNT="${SUDO_USER:-}"; fi
+if [ -z "$ACCOUNT" ] || [ "$ACCOUNT" = root ]; then
+  [ "$MODE" = check ] && ACCOUNT=$(id -un) || { echo "install.sh: Frostline runs as an ordinary account: run it with sudo from that account, or pass --user NAME" >&2; exit 2; }
+fi
+if [ "$ACCOUNT" = root ] || ! id "$ACCOUNT" >/dev/null 2>&1; then echo "install.sh: --user $ACCOUNT is not an ordinary account on this box" >&2; exit 2; fi
+ACCOUNT_UID=$(id -u "$ACCOUNT"); ACCOUNT_HOME=$(getent passwd "$ACCOUNT" | cut -d: -f6)
+if [ "$ACCOUNT_UID" -lt 1000 ] && [ "${FROSTLINE_ALLOW_SYSTEM_ACCOUNT:-0}" != 1 ]; then echo "install.sh: $ACCOUNT is a system account (uid $ACCOUNT_UID); Frostline runs as a person's account" >&2; exit 2; fi
+case "$ACCOUNT_HOME" in (/*) ;; (*) echo "install.sh: $ACCOUNT has no home folder" >&2; exit 2;; esac
+[ -n "$STATE" ] || STATE="$ACCOUNT_HOME/.local/state/frostline"
+case "$STATE" in (/run/*|/tmp/*|/dev/shm/*) echo "install.sh: --state $STATE is a tmpfs here and empties on reboot; use a disk path (default ~/.local/state/frostline)" >&2; exit 2;; esac
+case "$STATE" in (/*) ;; (*) echo "install.sh: --state must be an absolute path" >&2; exit 2;; esac
+ROOT_UID=0
+# REVIEW-1430 F1/F5: the kit prefix: the kits are root's and run by the account, so every folder above the kit prefix must be
+# owned by root and not group/other-writable, and the name itself plain (no whitespace, globs, quotes, "&" or backslash).
+# PREFIX may be a link (a versioned kit); its parent must not.
+state_parents_ok() {   # state_parents_ok DIR: prints the first unsafe parent and returns 1, or returns 0
+  local d=$1 p st
+  case "$d" in (/*) ;; (*) echo "$d (not an absolute path)"; return 1;; esac
+  p=$(realpath -m -- "$d") || { echo "$d (cannot be resolved)"; return 1; }
+  [ "$p" = "$d" ] || { echo "$d (it resolves to $p; pass that path)"; return 1; }
+  while [ "$p" != / ]; do
+    p=$(dirname -- "$p")
+    [ -e "$p" ] || continue
+    st=$(stat -c '%u %a' -- "$p") || { echo "$p (cannot be read)"; return 1; }
+    if [ "${st%% *}" != "$ROOT_UID" ] || [ $(( 8#${st#* } & 8#022 )) -ne 0 ]; then
+      echo "$p (owner uid ${st%% *}, mode ${st#* }: must be root-owned and not writable by group or others)"; return 1; fi
+  done
+  return 0
+}
+prefix_parents_ok() {   # prefix_parents_ok PREFIX: prints why it is refused and returns 1, or returns 0
+  local d=$1 parent
+  [[ "$d" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "$d" != */ ]] && [[ "$d" != *//* ]] && [[ "/$d/" != */./* ]] && [[ "/$d/" != */../* ]] \
+    || { echo "$d (use an absolute path of letters, digits, '.', '_', '-' and '/')"; return 1; }
+  parent=$(dirname -- "$d")
+  [ "$d" != / ] && [ "$parent" != "$d" ] || { echo "$d (not a folder below /)"; return 1; }
+  state_parents_ok "$parent/x" >/dev/null || { state_parents_ok "$parent/x"; return 1; }
+  [ "$(realpath -m -- "$parent")" = "$parent" ] || { echo "$parent (it resolves elsewhere; pass the resolved path)"; return 1; }
+  return 0
+}
+if ! bad_prefix=$(prefix_parents_ok "$PREFIX"); then
+  echo "install.sh: --prefix $PREFIX is refused: $bad_prefix. Every folder above the kit prefix must be root-owned and writable only by root (default /opt/frostline)" >&2; exit 2
+fi
+# The account's user manager: units of its own, owned and run by it. The installer reaches it as root with the account's own
+# bus address (no password, no sudo rule): this is also how it asks for the core to be held, restarted and enabled.
+user_ctl() { sudo -n -u "$ACCOUNT" -H env XDG_RUNTIME_DIR="/run/user/$ACCOUNT_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$ACCOUNT_UID/bus" systemctl --user "$@"; }
+as_account() { sudo -n -u "$ACCOUNT" -H env XDG_RUNTIME_DIR="/run/user/$ACCOUNT_UID" "$@"; }
+# the box's old service-user layout (4.38 and older): the facts that mean this install moves it. See "5. the service-user layout".
+OLD_LAYOUT=0
+if [ -e /etc/frostline/user ] || [ -e /etc/sudoers.d/frostline ] || [ -e /etc/systemd/system/frostline-core.service ]; then OLD_LAYOUT=1; fi
+if [ "$MODE" = uninstall ]; then
+  [ "$(id -u)" = 0 ] || { echo "install.sh --uninstall must run as root: sudo bash install.sh --uninstall" >&2; exit 2; }
+  user_ctl disable --now frostline-core.socket frostline-core.service frostline-gc.timer frostline-readahead.service frostline-ns.service >/dev/null 2>&1 || true
+  rm -f /etc/systemd/user/frostline-core.socket /etc/systemd/user/frostline-core.service /etc/systemd/user/frostline-gc.service \
+    /etc/systemd/user/frostline-gc.timer /etc/systemd/user/frostline-readahead.service /etc/frostline/core-switch.lock
+  user_ctl daemon-reload >/dev/null 2>&1 || true
+  echo "install.sh: the core's user units are removed for $ACCOUNT"
+  echo "install.sh: the kit ($PREFIX, ${PREFIX}-kits), your state ($STATE) and /usr/local/bin/frostline stay; remove them by hand for a full uninstall."
+  exit 0
+fi
+if [ -z "$KIT" ]; then   # the newest kit next to this script, then in the current directory
+  KIT=$(ls -t -- "$(dirname "$0")"/frostline-kit-*.tar{,.zst} ./frostline-kit-*.tar{,.zst} 2>/dev/null | head -1 || true)
+fi
+
+# ---- output: one line per step; details in the log ----------------------------------------------------------------
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then G=$'\e[32m'; R=$'\e[31m'; Y=$'\e[33m'; D=$'\e[2m'; B=$'\e[1m'; N=$'\e[0m'; else G=; R=; Y=; D=; B=; N=; fi
+case "${LANG:-}${LC_ALL:-}" in (*UTF-8*|*utf8*) OKM='✓'; BADM='✗'; WARNM='!';; (*) OKM='+'; BADM='x'; WARNM='!';; esac
+LOG=/var/log/frostline-install.log
+if [ "$MODE" = install ] && [ "$(id -u)" -ne 0 ]; then echo "install.sh: run it with sudo: sudo $0 $*" >&2; exit 2; fi
+
+# The state, wrappers and units are host-wide: one installer at a time.
+if [ "$MODE" = install ]; then
+  exec {install_lock}>>/run/frostline-install.lock
+  if ! flock -n "$install_lock"; then
+    # flock(1)'s PID can be gone while its open file description is still locked.
+    holder=$(python3 -I - "$install_lock" 2>/dev/null <<'PY'
+import glob
+import os
+from pathlib import Path
+import re
+import sys
+
+info = os.fstat(int(sys.argv[1]))
+expected = os.major(info.st_dev), os.minor(info.st_dev), info.st_ino
+holders = {}
+for name in glob.iglob("/proc/[0-9]*/fdinfo/[0-9]*"):
+    fd = Path(name)
+    pid = int(fd.parts[2])
+    if pid in holders:
+        continue
+    try:
+        for line in fd.read_text().splitlines():
+            fields = line.split()
+            if fields[:1] != ["lock:"] or fields[2] != "FLOCK":
+                continue
+            major, minor, inode = fields[6].split(":")
+            if (int(major, 16), int(minor, 16), int(inode)) != expected:
+                continue
+            try:
+                groups = Path(f"/proc/{pid}/cgroup").read_text()
+            except OSError:
+                groups = ""
+            units = re.findall(r"/([A-Za-z0-9_.@-]+\.(?:service|scope))(?=/|$)", groups, re.M)
+            holders[pid] = units[-1] if units else ""
+            break
+    except (OSError, ValueError, IndexError):
+        continue
+if holders:
+    pid = min(holders, key=lambda p: (not holders[p].startswith("frostline-team-update."), p))
+    unit = holders[pid]
+    print(f"pid {pid}" + (f", unit {unit}" if unit else ""))
+PY
+    )
+    printf 'install.sh: another Frostline install or update is already running%s\n' "${holder:+ ($holder)}" >&2
+    exit 1
+  fi
+fi
+# canon4.35.2 (review): the fallback log is a fresh mktemp file, never a fixed /tmp name a local user could create (or link) first
+# and every file derived from it ($LOG.optional.sh, which root runs, $LOG.packages, $LOG.metal ...) lives in a private mktemp
+# folder (review of N1: a predictable sibling of a visible log name could be planted and run as root)
+if [ "$MODE" = install ]; then
+  if ! : > "$LOG" 2>/dev/null; then LOGDIR=$(mktemp -d /tmp/frostline-install.XXXXXXXX) && LOG=$LOGDIR/install.log && : > "$LOG" || LOG=/dev/null; fi
+else LOG=/dev/null; fi
+T0=$(date +%s)
+FAIL=0; WOULD=0; WARNS=()
+log()  { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
+say()  { # say STATUS NAME DETAIL: OK lines only with -v or --check; WARN/FAIL always
+  log "$1 $2 ${3:-}"
+  case "$1" in
+    OK)   [ "$VERBOSE" = 1 ] || [ "$MODE" = check ] && printf '  %s%s%s %-30s %s%s%s\n' "$G" "$OKM" "$N" "$2" "$D" "${3:-}" "$N"; true ;;
+    INFO) [ "$VERBOSE" = 1 ] || [ "$MODE" = check ] && printf '  %s·%s %-30s %s%s%s\n' "$D" "$N" "$2" "$D" "${3:-}" "$N"; true ;;
+    WARN) printf '  %s%s%s %-30s %s\n' "$Y" "$WARNM" "$N" "$2" "${3:-}"; WARNS+=("$2") ;;
+    FAIL) printf '  %s%s%s %-30s %s\n' "$R" "$BADM" "$N" "$2" "${3:-}" ;;
+    WOULD) printf '  %s→%s %-30s %s%s%s\n' "$D" "$N" "$2" "$D" "${3:-}" "$N" ;;
+  esac
+}
+ok()   { say OK "$1" "${2:-}"; }
+bad()  { say FAIL "$1" "${2:-}"; FAIL=$((FAIL+1)); }
+would(){ say WOULD "$1" "${2:-}"; WOULD=$((WOULD+1)); }
+warn() { say WARN "$1" "${2:-}"; }
+PHASE=preflight
+doit() { # doit "what" cmd...: in the install phase run it (output to the log) and print one line; else report
+  local d="$1"; shift
+  if [ "$PHASE" != apply ]; then would "$d" "$*"; return 0; fi
+  local t=$(date +%s); log "RUN $d: $*"
+  if [ "$VERBOSE" = 1 ]; then "$@" 2>&1 | tee -a "$LOG"; rc=${PIPESTATUS[0]}; else "$@" >> "$LOG" 2>&1; rc=$?; fi
+  if [ "$rc" = 0 ]; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
+  else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"; tail -n 8 "$LOG" | sed 's/^/      /'
+       printf '    %sLog:%s %s\n    %sNext:%s %s\n' "$D" "$N" "$LOG" "$D" "$N" "${DOIT_NEXT:-fix the error above, then run this installer again (it resumes)}"; exit 1; fi
+}
+# canon4.35.2 (review): stop the background shared-cache job named in the service user's holder file. The file is read with
+# O_NOFOLLOW (a regular file only); the PID is pinned with a pidfd first, then checked (the service user's frostline.py
+# _cache-build), then signalled through the pidfd: a PID reused after the check is never hit. Exit 0 when there is nothing to stop.
+# The versioned-kit switch (root ruling 9). adopt PREFIX KITS ID: an unversioned PREFIX directory becomes KITS/ID and
+# PREFIX a link to it. activate PREFIX KITS ID: KITS/ID.partial (just unpacked) becomes KITS/ID, the active kit is
+# remembered as KITS/prev, and PREFIX is flipped to KITS/ID in one rename. prune PREFIX KITS KEEP_PREV: every other kit
+# directory that no process uses (exe, cwd, root, an open file, a mapping, or FROSTLINE_HOME in its environment) is
+# removed; one in use is kept for a later install. Prints one JSON line.
+KIT_SWITCH_PY='
+import json, os, pwd, re, shutil, stat, sys, tempfile
+
+# REVIEW-1430: every path this helper trusts is checked, never assumed.
+#   - names: PREFIX matches PATH_RE (absolute, no whitespace, globs, quotes, "&" or backslash), kit basenames NAME_RE;
+#   - KITS and every kit directory: a real directory (lstat: never a link), owned by OWNER (root: install.sh passes 0),
+#     not writable by group or others, and KITS is its own canonical path;
+PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
+NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+def fail(msg):
+    print(json.dumps({"ok": False, "error": msg}))
+    raise SystemExit(1)
+
+def good_path(p):
+    return bool(PATH_RE.match(p)) and "//" not in p and not p.endswith("/") and all(c not in (".", "..") for c in p.split("/")[1:])
+
+def owned_dir(p, owner):
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == owner and not (st.st_mode & 0o022)
+
+def check_kits(kits, owner, create=False):
+    if not good_path(kits):
+        fail("%r is not an allowed kit folder path" % kits)
+    if not os.path.lexists(kits):
+        if not create:
+            return False
+        os.mkdir(kits, 0o755)
+        os.chmod(kits, 0o755)
+    if not owned_dir(kits, owner):
+        fail("%s must be a real directory owned by uid %d and writable only by its owner" % (kits, owner))
+    if os.path.realpath(kits) != kits:
+        fail("%s is not its own canonical path" % kits)
+    return True
+
+def kit_dirs(kits, owner):
+    out = []
+    for name in sorted(os.listdir(kits)):
+        path = os.path.join(kits, name)
+        if name == "prev" or name.endswith(".partial") or not NAME_RE.match(name) or name in (".", ".."):
+            continue
+        if os.path.islink(path) or not os.path.isdir(path):
+            continue
+        if not owned_dir(path, owner):
+            print("frostline: %s is not owned by uid %d or is writable by others: not authorized" % (path, owner), file=sys.stderr)
+            continue
+        out.append(path)
+    return out
+
+def flip(link, target):
+    tmp = link + ".new"
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    os.symlink(target, tmp)
+    os.replace(tmp, link)
+
+def under(path, root):
+    path = os.path.normpath(path)
+    return path == root or path.startswith(root + "/")
+
+# users: PIDs of processes that use anything under root: exe, cwd, root, any open fd, any mapping, any cmdline word (a
+# sudo-run helper names its script there), or FROSTLINE_HOME; each read on its own (one unreadable item never hides the
+# others) and compared as strings (never resolved as root: an untrusted path is never followed).
+def users(root):
+    found = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        base = "/proc/" + pid
+        hit = False
+        for name in ("exe", "cwd", "root"):
+            try:
+                hit = hit or under(os.readlink(base + "/" + name), root)
+            except OSError:
+                pass
+        try:
+            fds = os.listdir(base + "/fd")
+        except OSError:
+            fds = []
+        for fd in fds:
+            if hit:
+                break
+            try:
+                hit = under(os.readlink(base + "/fd/" + fd), root)
+            except OSError:
+                pass
+        for item, sep in (("maps", b"\n"), ("cmdline", b"\0"), ("environ", b"\0")):
+            if hit:
+                break
+            try:
+                with open(base + "/" + item, "rb") as f:
+                    data = f.read(1 << 20)
+            except OSError:
+                continue
+            for word in data.split(sep):
+                text = word.decode(errors="replace")
+                if item == "maps":
+                    parts = text.split(None, 5)
+                    text = parts[5].strip() if len(parts) == 6 else ""
+                elif item == "environ":
+                    if not text.startswith("FROSTLINE_HOME="):
+                        continue
+                    text = text[len("FROSTLINE_HOME="):]
+                if text.startswith("/") and under(text, root):
+                    hit = True
+                    break
+        if hit:
+            found.append(int(pid))
+    return found
+
+def mounted(root):
+    """whether anything is mounted at or below root (mount points as /proc/self/mountinfo spells them)"""
+    with open("/proc/self/mountinfo", "rb") as f:
+        rows = f.read().decode(errors="surrogateescape").splitlines()
+    for row in rows:
+        point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), row.split()[4])
+        if under(point, root):
+            return True
+    return False
+
+def describe(pid):
+    """PID, account and command name of a process, as far as they can still be read"""
+    try:
+        with open("/proc/%d/comm" % pid, "rb") as f:
+            comm = f.read(64).decode(errors="replace").strip()
+        uid = os.stat("/proc/%d" % pid).st_uid
+    except OSError:
+        return "PID %d, ended since" % pid
+    try:
+        account = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        account = str(uid)
+    return "PID %d %s of %s" % (pid, comm, account)
+
+cmd = sys.argv[1]
+out = {"cmd": cmd, "ok": True}
+if cmd == "kits":            # kits KITS OWNER: check (and make, 0755) the kit folder
+    check_kits(sys.argv[2], int(sys.argv[3]), create=True)
+elif cmd == "adopt":         # adopt PREFIX KITS ID OWNER: an unversioned PREFIX directory becomes KITS/ID, PREFIX a link
+    prefix, kits, kid, owner = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+    if not NAME_RE.match(kid):
+        fail("bad kit id %r" % kid)
+    check_kits(kits, owner, create=True)
+    dest = os.path.join(kits, kid)
+    if os.path.lexists(dest):
+        fail("adopt: %s exists" % dest)
+    os.rename(prefix, dest)
+    flip(prefix, dest)
+    out["adopted"] = dest
+elif cmd == "kept":          # kept KITS ID SHA OWNER: exit 0 when KITS/ID may be reused as is (else unpack it again)
+    kits, kid, sha, owner = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+    dest = os.path.join(kits, kid)
+    if not NAME_RE.match(kid) or not check_kits(kits, owner) or not owned_dir(dest, owner):
+        raise SystemExit(1)
+    try:
+        with open(os.path.join(dest, "stack", "KIT-FILES.json"), "rb") as f:
+            if json.load(f).get("content_sha256") != sha:
+                raise SystemExit(1)
+        for top, dirs, files in os.walk(dest):   # REVIEW-1430 r2: every entry root-owned, nothing group/world writable
+            for n in dirs + files:
+                st = os.lstat(os.path.join(top, n))
+                if st.st_uid != owner or (not stat.S_ISLNK(st.st_mode) and st.st_mode & 0o022):
+                    raise SystemExit(1)
+    except (OSError, ValueError):
+        raise SystemExit(1)
+    raise SystemExit(0)
+elif cmd == "place":         # place KITS ID OWNER: KITS/ID.partial (just unpacked) becomes KITS/ID
+    kits, kid, owner = sys.argv[2], sys.argv[3], int(sys.argv[4])
+    if not NAME_RE.match(kid):
+        fail("bad kit id %r" % kid)
+    check_kits(kits, owner)
+    dest = os.path.join(kits, kid)
+    if os.path.isdir(dest + ".partial") and not os.path.islink(dest + ".partial"):
+        if os.path.lexists(dest):
+            shutil.rmtree(dest)
+        os.rename(dest + ".partial", dest)
+    if not owned_dir(dest, owner):
+        fail("place: %s is not an unpacked kit owned by uid %d" % (dest, owner))
+    out["placed"] = dest
+elif cmd == "activate":      # activate PREFIX KITS ID OWNER: remember the active kit as KITS/prev, flip PREFIX to KITS/ID
+    prefix, kits, kid, owner = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+    restore_prev = sys.argv[6] if len(sys.argv) > 6 else None
+    if not NAME_RE.match(kid) or not good_path(prefix):
+        fail("bad kit id or prefix")
+    check_kits(kits, owner)
+    dest = os.path.join(kits, kid)
+    if not owned_dir(dest, owner):
+        fail("activate: %s is not an unpacked kit owned by uid %d" % (dest, owner))
+    old = os.path.realpath(prefix) if os.path.islink(prefix) else None
+    prevlink = os.path.join(kits, "prev")
+    if restore_prev == "-":
+        if os.path.islink(prevlink):
+            os.unlink(prevlink)
+    elif restore_prev is not None:
+        retained = os.path.join(kits, restore_prev)
+        if retained not in kit_dirs(kits, owner):
+            fail("restore: previous kit %s is not a checked kit directory" % retained)
+        flip(prevlink, retained)
+    elif old and old != dest:
+        flip(prevlink, old)
+    flip(prefix, dest)
+    out.update(active=dest, prev=os.path.realpath(prevlink) if os.path.islink(prevlink) else None)
+elif cmd == "prev-id":       # prev-id KITS OWNER: remember a checked rollback target before activation
+    kits, owner = sys.argv[2], int(sys.argv[3])
+    prevlink = os.path.join(kits, "prev")
+    prev = os.path.realpath(prevlink) if os.path.islink(prevlink) else ""
+    print(os.path.basename(prev) if check_kits(kits, owner) and prev in kit_dirs(kits, owner) else "-")
+    raise SystemExit(0)
+elif cmd == "prune":         # prune PREFIX KITS KEEP_PREV OWNER [KEEP_ID]: remove the retired kits no process uses
+    prefix, kits, keep_prev, owner = sys.argv[2], sys.argv[3], sys.argv[4] == "1", int(sys.argv[5])
+    staged = os.path.join(kits, sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] else None
+    if not check_kits(kits, owner):
+        fail("no kit folder")
+    active = os.path.realpath(prefix)
+    prevlink = os.path.join(kits, "prev")
+    prev = os.path.realpath(prevlink) if os.path.islink(prevlink) else None
+    removed, in_use, failed = [], {}, {}
+    for path in kit_dirs(kits, owner):
+        if os.path.dirname(path) != kits or path in (active, staged) or (keep_prev and path == prev):
+            continue
+        pids = users(path)
+        if pids:
+            in_use[path] = pids[:8]
+            continue
+        if mounted(path):   # rmtree would go into the mount and delete what is mounted there
+            failed[path] = "something is mounted below it"
+            continue
+        try:
+            shutil.rmtree(path)
+        except OSError as error:
+            failed[path] = str(error)
+            continue
+        removed.append(path)
+    if prev and not os.path.isdir(prev):
+        os.unlink(prevlink)
+    out.update(removed=removed, in_use=in_use, failed=failed, active=active)
+elif cmd == "held":          # held, a prune answer on stdin: one line for each retired kit that stays, and why
+    lines = sys.stdin.read().strip().splitlines()
+    try:
+        answer = json.loads(lines[-1])
+        held, failed = answer["in_use"], answer["failed"]
+    except (IndexError, KeyError, ValueError):
+        print("the retired kits could not be pruned: " + (lines[-1][:300] if lines else "no answer"))
+        sys.exit(0)
+    for path, pids in sorted(held.items()):
+        print("%s stays: a process still uses it (%s); an install after it ends removes it"
+              % (path, ", ".join(describe(pid) for pid in pids)))
+    for path, why in sorted(failed.items()):
+        print("%s stays: %s" % (path, why))
+    sys.exit(0)
+else:
+    fail("usage: kits|adopt|kept|place|activate|prev-id|prune|held")
+print(json.dumps(out))
+'
+STOP_BG_PY='
+import contextlib, fcntl, json, os, pwd, select, signal, stat, sys
+holder, svc = sys.argv[1:3]
+keep_kit = sys.argv[3] if len(sys.argv) > 3 else ""
+KEPT = -1
+try:
+    dfd = os.open(os.path.dirname(holder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+except Exception as e:
+    print("nothing to stop (%s)" % e.__class__.__name__); sys.exit(0)
+
+
+def stop_holder():
+    # Stop the cache job named in the holder file: its pid, None when there is nothing of the service user to stop, KEPT for the staged kit.
+    try:
+        fd = os.open(os.path.basename(holder), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            print("holder is not a regular file: left alone"); return None
+        pid = int(json.loads(os.read(fd, 65536) or b"{}").get("pid") or 0)
+        if not 1 < pid < 1 << 22:
+            return None
+        pfd = os.pidfd_open(pid)
+    except Exception as e:
+        print("nothing to stop (%s)" % e.__class__.__name__); return None
+    try:
+        uid = os.stat("/proc/%d" % pid).st_uid
+        argv = open("/proc/%d/cmdline" % pid, "rb").read().split(b"\0")
+    except OSError:
+        return None
+    if uid != pwd.getpwnam(svc).pw_uid or b"_cache-build" not in argv or not any(x.endswith(b"frostline.py") for x in argv):
+        print("pid %d is not a cache job of the service user: left alone" % pid); return None
+    if keep_kit and os.fsencode(os.path.join(keep_kit, "stack/tools/frostline.py")) in argv:
+        print("kept pid %d for cache admission on retry" % pid); return KEPT
+    with contextlib.suppress(ProcessLookupError):
+        signal.pidfd_send_signal(pfd, signal.SIGTERM)
+        # Foreground launches can freeze the worker. Let it receive SIGTERM.
+        signal.pidfd_send_signal(pfd, signal.SIGCONT)
+    poll = select.poll()
+    poll.register(pfd, select.POLLIN)
+    if not poll.poll(10000):
+        with contextlib.suppress(ProcessLookupError):
+            signal.pidfd_send_signal(pfd, signal.SIGKILL)
+        if not poll.poll(5000):
+            sys.exit("the old shared-cache worker did not exit after SIGTERM and SIGKILL")
+    return pid
+
+
+pid = stop_holder()
+if pid is None or pid == KEPT:
+    sys.exit(0)
+
+# The path remains in place: removing a flock file can create two independent locks.
+try:
+    lock = os.open("bgcache.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+except FileNotFoundError:
+    lock = None
+if lock is not None:
+    if not stat.S_ISREG(os.fstat(lock).st_mode):
+        sys.exit("the shared-cache lock is not a regular file")
+    for attempt in range(3):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            # The old kit can start another worker between the first one dying and our flock: stop that one too, up to twice.
+            if attempt == 2 or stop_holder() in (None, KEPT):
+                sys.exit("another shared-cache worker acquired the lock during reconciliation")
+for name in ("bgcache.holder", "bgcache.starting", "bgcache.want"):
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(name, dir_fd=dfd)
+# A completed receipt for the staged kit is still useful on retry, even if an old worker owned the lock.
+record_kit = None
+with contextlib.suppress(OSError, ValueError, AttributeError):
+    with os.fdopen(os.open("bgcache.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd), "rb") as record:
+        if stat.S_ISREG(os.fstat(record.fileno()).st_mode):
+            record_kit = json.loads(record.read(1 << 20)).get("kit")
+if not keep_kit or record_kit != keep_kit:
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink("bgcache.json", dir_fd=dfd)
+print("stopped pid %d and released the shared-cache lock" % pid)
+'
+# The warm-up session record of the kit being replaced, read as the service user (the owner of both), read-only, from the
+# state store (the only place a session lives).
+BG_SESSION_DOC_PY='
+import os, sqlite3, sys
+state = sys.argv[1]
+try:
+    db = sqlite3.connect("file:%s?mode=ro" % os.path.join(state, "control-socket/tap-state.sqlite"), uri=True)
+    row = db.execute("SELECT doc FROM session_docs WHERE device = ?", ("bgcache",)).fetchone()
+except sqlite3.Error:
+    row = None
+if row:
+    print(row[0])
+'
+# Where the kit in DIR keeps who is up and who owns what: a kit with the state store (frostline-core's _session, _owner) in the
+# "store", a kit from before it in session.json and owner.json "files". The installer never moves anything between the two.
+kit_session_source(){ if grep -q '"_session"' "$1/stack/tools/verbs.json" 2>/dev/null; then echo store; else echo files; fi; }
+STOP_BG_SESSION_PY='
+import json, os, pwd, re, stat, sys
+agent, svc, keep_kit, owner = sys.argv[1:5]
+owner, roots = int(owner), sys.argv[5:]
+try:
+    s = json.loads(sys.stdin.read())
+    sid, pid = s["id"], int(s["supervisor_pid"])
+    # Every job the kit itself runs on bgcache: the cache build, the launch-services prep, prewarm and its order recording (canary
+    # 11-29: an order recording the old kit started 2 min before the update was skipped here, then refused the update as live).
+    if (not re.fullmatch(r"(?:bgcache|lsprep)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}", sid)
+            or s.get("state") in ("ended", "failed") or not 1 < pid < 1 << 22):
+        sys.exit(0)
+    pfd = os.pidfd_open(pid)
+    uid = os.stat("/proc/%d" % pid).st_uid
+    argv = open("/proc/%d/cmdline" % pid, "rb").read().split(b"\0")
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(0)
+cli = next((x for x in argv if x.endswith(b"/stack/tools/frostline.py")), None)
+if uid != pwd.getpwnam(svc).pw_uid or b"_supervise" not in argv or os.fsencode(sid) not in argv or cli is None:
+    sys.exit(0)
+if keep_kit and cli == os.fsencode(os.path.join(keep_kit, "stack/tools/frostline.py")):
+    print("note: kept the warm-up %s of the staged kit" % sid); sys.exit(0)
+# The service user chose that path (its session file, its process argv): only a kit directory the installer itself lists as a root
+# kit, with the whole chain to bin/frostline owned by root (OWNER) and closed to group and others, is ever run.
+kit = os.path.realpath(os.path.dirname(os.path.dirname(os.path.dirname(os.fsdecode(cli)))))
+def closed(path, kind):
+    st = os.lstat(path)
+    return kind(st.st_mode) and st.st_uid == owner and not st.st_mode & 0o022
+rel = "bin/frostline"
+try:
+    ok = kit in roots and closed(kit, stat.S_ISDIR)
+    if ok:
+        try:   # a kit whose core serves `down` has none in its CLI (that refuses it): the client front is the way in
+            # root reads it, so it must be a root file: every folder of the way and the file closed to group and others and
+            # owned by root, never through a link (a link to elsewhere, or a FIFO, is no kit file), the file by the descriptor
+            # that was checked (REVIEW-1787 N1)
+            for part in ("stack", "stack/tools"):
+                if not closed(os.path.join(kit, part), stat.S_ISDIR):
+                    raise OSError(part)
+            fd = os.open(os.path.join(kit, "stack/tools/core-dispatch.json"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as f:
+                st = os.fstat(f.fileno())
+                if not (stat.S_ISREG(st.st_mode) and st.st_uid == owner and not st.st_mode & 0o022 and st.st_size < 1 << 20):
+                    raise OSError("core-dispatch.json")
+                if "down" in json.loads(f.read()).get("go", ()):
+                    rel = "libexec/frostline-client/frostline-linux-" + {"aarch64": "arm64", "arm64": "arm64", "x86_64": "amd64"}[os.uname().machine]
+        except (OSError, ValueError, KeyError, AttributeError):
+            pass
+        here = kit
+        for part in rel.split("/")[:-1]:
+            here = os.path.join(here, part)
+            ok = ok and closed(here, stat.S_ISDIR)
+        ok = ok and closed(os.path.join(kit, rel), stat.S_ISREG)
+except OSError:
+    ok = False
+if not ok:
+    print("note: the warm-up %s runs from %s, which is not a root-owned kit: left alone" % (sid, kit)); sys.exit(0)
+print("STOP\t%s\t%s\t%s" % (os.path.join(kit, rel), sid, kit))
+'
+# REVIEW-1559: stopping the old worker leaves the warm-up session it started on bgcache (an `up` supervisor of the old kit, up to
+# 23 min). Take it down with the old kit own `down`, as the service user, so the new kit worker finds the device free. The session
+# is read from its record (BG_SESSION_DOC_PY) and its supervisor pinned by pidfd and checked (service user, `_supervise`, that session id, a
+# kit frostline.py) before anything runs. Best effort: a refusal is a warning, the update goes on.
+prune_retired_kits() {   # prune_retired_kits KEEP_PREV [KEEP_ID]: removes the retired kits no process uses; says why one stays
+  local answer line
+  answer=$(python3 -I -c "$KIT_SWITCH_PY" prune "$PREFIX" "$KITS" "$1" "$ROOT_UID" "${2:-}" 2>&1)
+  log "upgrade: $answer"
+  while IFS= read -r line; do
+    [ -z "$line" ] || warn "retired kit" "$line"
+  done < <(printf '%s\n' "$answer" | python3 -I -c "$KIT_SWITCH_PY" held)
+}
+
+stop_old_cache_session() {   # stop_old_cache_session AGENT_DIR SVC_USER KEEP_KIT   (STATE, PREFIX, KITS, ROOT_UID from the installer)
+  local out line bin sid kit
+  local -a roots
+  mapfile -t roots < <(python3 -I -c "$KIT_SWITCH_PY" roots "$PREFIX" "$KITS" "$ROOT_UID") || roots=()
+  [ "${#roots[@]}" -gt 0 ] || { echo "warning: no root-owned kit directory to take the old warm-up from: left to end by itself"; return 0; }
+  local doc; doc=$(sudo -n -u "$2" -H python3 -I -c "$BG_SESSION_DOC_PY" "${OLD_STATE:-$STATE}") || { echo "warning: could not read the shared-cache warm-up session"; return 0; }
+  out=$(printf '%s' "$doc" | python3 -I -c "$STOP_BG_SESSION_PY" "$1" "$2" "$3" "$ROOT_UID" "${roots[@]}") || { echo "warning: could not read the shared-cache warm-up session"; return 0; }
+  printf '%s\n' "$out" | grep -v '^STOP' || true
+  line=$(printf '%s\n' "$out" | grep '^STOP' | head -n 1 || true)
+  [ -n "$line" ] || return 0
+  bin=$(printf '%s' "$line" | cut -f2); sid=$(printf '%s' "$line" | cut -f3); kit=$(printf '%s' "$line" | cut -f4)
+  # As the other service-user calls above: sudo -H with the caller identity and the kit and state named explicitly, so the kit that
+  # runs is the old one whatever FROSTLINE_HOME the installer inherited; a new session and no stdin, so no terminal of the admin.
+  if timeout 240 setsid -w sudo -n -u "$2" -H env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND -u FROSTLINE_CALLER -u FROSTLINE_DEVICE \
+      FROSTLINE_HOME="$kit" FROSTLINE_STATE="${OLD_STATE:-$STATE}" FROSTLINE_OUTPUT=json "$bin" --device bgcache down --session "$sid" \
+      --why "kit update: the old kit warm-up" < /dev/null; then
+    echo "stopped the old kit warm-up $sid"
+  else
+    echo "warning: could not stop the old kit warm-up $sid (rc=$?): it ends by itself within its 23 minutes"
+  fi
+  return 0
+}
+# The state folders belong to the account, which may already own (and so can replace) any entry under STATE. They are made by the
+# account itself, never by root (mkdir never follows a link; nothing is chowned), and an existing entry is never chowned or chmod'ed:
+# a link or a non-directory, or a folder the account does not own, is refused with a clear error.
+state_dirs() {   # state_dirs STATE SUB...: STATE and each SUB inside it, made by the account (STATE's own parents as the account, too)
+  local d top=$1
+  for d in "$@"; do
+    if [ -L "$d" ]; then echo "install.sh: refusing: $d is a symbolic link (remove it and run the installer again)" >&2; return 1; fi
+    if [ -e "$d" ]; then
+      [ -d "$d" ] || { echo "install.sh: refusing: $d exists and is not a folder" >&2; return 1; }
+      [ "$(stat -c %u -- "$d")" = "$ACCOUNT_UID" ] || { echo "install.sh: refusing: $d exists and is not owned by $ACCOUNT" >&2; return 1; }
+      continue
+    fi
+    if [ "$d" = "$top" ]; then as_account mkdir -p -- "$(dirname -- "$d")" && as_account mkdir -m 0700 -- "$d" || return 1
+    else as_account mkdir -m 0700 -- "$d" || return 1; fi
+  done
+}
+set +e   # doit handles exit codes itself
+trap 'printf "\n  %sStopped.%s Run the installer again to resume.\n" "$Y" "$N"; exit 130' INT
+
+echo "${B}Frostline installer${N} ${D}($([ "$MODE" = check ] && echo 'check only: nothing will change' || echo "log: $LOG"))${N}"
+
+KITS="${PREFIX}-kits"
+
+# ---- 0. kit and machine identity -------------------------------------------------------------------------------------
+if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/frostline/lab ]; then
+  if [ "$MODE" = install ] && [ "$LABVAL" = 1 ]; then warn "not a Frostline lab" "lab tree detected; --lab-validation: installing beside it"
+  elif [ "$MODE" = install ]; then bad "not a Frostline lab" "lab tree detected: refusing to install here"; exit 1
+  else warn "not a Frostline lab" "lab tree detected: an install would refuse"; fi
+else ok "not a Frostline lab"; fi
+KIT_SHA=""; KIT_VER=""; KIT_DIR=0
+# REVIEW-1430 r2: the one kit name (KIT-FILES.json on stdin): "canon X.Y.Z" from the release, else the format version. Every kit
+# id (kit_id below) comes from it: the kit being installed, an unpacked --kit DIR and an adopted unversioned kit alike.
+kit_name(){ python3 -c 'import json,re,sys;d=json.load(sys.stdin);m=re.search(r"canon(\d+\.\d+(?:\.\d+){0,2})",str(d.get("release") or ""));print("canon "+m.group(1) if m else d.get("version",""))'; }
+if [ -n "$KIT" ] && [ -d "$KIT" ]; then
+  # REVIEW-1430 F4: an already unpacked kit in PREFIX-kits (frostline update --rollback re-activates the previous one): a
+  # checked kit directory there whose own content hash names it; nothing is unpacked, the rest of the install runs as usual.
+  kd=$(realpath -e -- "$KIT" 2>/dev/null || true); kst=$(stat -c '%u %a' -- "$kd" 2>/dev/null || true)
+  if [ -n "$kd" ] && [ -n "$kst" ] && [ "$(dirname -- "$kd")" = "${PREFIX}-kits" ] && [ ! -L "$KIT" ] && \
+     [ "${kst%% *}" = "$ROOT_UID" ] && [ $(( 8#${kst#* } & 8#022 )) -eq 0 ] && [ -f "$kd/stack/KIT-FILES.json" ]; then
+    KIT_SHA=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$kd/stack/KIT-FILES.json")
+    KIT_VER=$(kit_name < "$kd/stack/KIT-FILES.json")
+    KIT="$kd"; KIT_DIR=1
+    ok "kit" "$(basename "$kd") (unpacked in ${PREFIX}-kits, $KIT_VER, content ${KIT_SHA:0:12})"
+  else bad "kit" "$KIT is not an unpacked kit directory in ${PREFIX}-kits owned by root"; fi
+elif [ -n "$KIT" ]; then
+  if [ -f "$KIT" ]; then
+    if [ "$(od -An -tx1 -N4 -- "$KIT" | tr -d '[:space:]')" = 28b52ffd ] && ! command -v zstd >/dev/null; then
+      echo "install.sh: this kit needs zstd. Run sudo apt-get install -y zstd, then retry." >&2
+      exit 2
+    fi
+    members=$(tar -tf "$KIT" 2>/dev/null) || { bad "kit" "$KIT is not a readable tar"; members=""; }
+    missing_k=()
+    for m in ./bin/frostline ./stack/tools/frostline.py ./stack/tools/kit_verify.py ./stack/tools/frostline_derive.py \
+             ./stack/tools/frostline_runtimes.py ./stack/runtimes/runtime_descriptor.py \
+             ./stack/KIT-FILES.json ./stack/core.json ./install/systemd/frostline-gc.service ./install/systemd/frostline-gc.timer; do
+      grep -qxF -- "$m" <<< "$members" || missing_k+=("$m")
+    done
+    grep -q '^\./stack/setup/manifests/' <<< "$members" || missing_k+=("./stack/setup/manifests/*")
+    grep -q '^\./stack/runtimes/ios-.*\.json$' <<< "$members" || missing_k+=("./stack/runtimes/ios-*.json")   # #1255 review R3
+    if [ ${#missing_k[@]} -eq 0 ]; then
+      KIT_SHA=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["content_sha256"])')
+      KIT_VER=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | kit_name)
+      ok "kit" "$(basename "$KIT") ($(du -h "$KIT" | cut -f1), $KIT_VER, content ${KIT_SHA:0:12})"
+    else bad "kit" "$KIT lacks: ${missing_k[*]}"; fi
+  else bad "kit" "$KIT not found"; fi
+else
+  [ "$MODE" = install ] && bad "kit" "no frostline-kit-*.tar or .tar.zst next to install.sh: pass --kit FILE" || warn "kit" "no kit found: kit checks skipped (pass --kit FILE)"
+fi
+RESUME=0; UPGRADE=0; LEGACY=0; OLD_ID=""
+kit_id(){ printf '%s-%s' "${1:-kit}" "${2:0:12}" | tr -c 'A-Za-z0-9._-' '-'; }
+KIT_ID=$(kit_id "$KIT_VER" "$KIT_SHA")
+if [ "$KIT_DIR" = 1 ] && [ "$(basename -- "$KIT")" != "$KIT_ID" ]; then bad "kit" "$KIT is not named for its content ($KIT_ID)"; fi
+if [ -e "$PREFIX" ]; then
+  cur=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
+  if [ -n "$cur" ] && [ "$cur" = "$KIT_SHA" ]; then RESUME=1; ok "prefix" "$PREFIX holds this kit: resuming"
+  elif [ -n "$cur" ] && [ -n "$KIT_SHA" ] && [ -x "$PREFIX/bin/frostline" ]; then   # canon4.23: upgrade in place
+    UPGRADE=1; curver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or d.get("version",""))' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)   # canon4.37.6 (DOGFOOD-2 N4): the release (canon4.37.5), not the kit format number (4.12.0)
+    ok "prefix" "$PREFIX holds Frostline ${curver:-${cur:0:12}}: upgrading beside it (runtime, apps and state kept)"
+  else bad "prefix" "$PREFIX holds another install (remove it, or pass --prefix DIR)"; fi
+  if [ "$UPGRADE" = 1 ] && [ ! -L "$PREFIX" ]; then   # an unversioned kit (a plain directory): adopted into KITS once
+    LEGACY=1; OLD_ID=$(kit_id "$(kit_name < "$PREFIX/stack/KIT-FILES.json")" "$cur")
+    warn "prefix" "$PREFIX is an unversioned kit: this one upgrade stops the running devices (later ones do not)"
+  fi
+else ok "prefix" "$PREFIX (new)"; fi
+
+WRAP=/usr/local/bin/frostline
+# REVIEW-1430 r2: the wrapper carries a marker line naming its PREFIX (WRAP_MARK); a wrapper from before versioned kits names
+# "$PREFIX/" in its exec lines instead. The marker ends in "/" so that an older installer (whose ours() looks for "$PREFIX/"
+# and the "frostline (install.sh)" line) still recognises this wrapper: going back to an older kit by its tarball works.
+WRAP_MARK="# frostline-wrapper prefix=$PREFIX/"
+ours(){ [ -f "$1" ] && [ ! -L "$1" ] && grep -qF 'frostline (install.sh)' "$1" && { grep -qxF "$WRAP_MARK" "$1" || grep -qF "$PREFIX/" "$1"; }; }
+ours_old(){ [ -f "$1" ] && [ ! -L "$1" ] && grep -qF "exec $PREFIX/bin/frostline" "$1"; }
+if [ -e "$WRAP" ] || [ -L "$WRAP" ]; then
+  if ours "$WRAP" || ours_old "$WRAP"; then ok "command" "$WRAP (this install's)"
+  elif [ "$LABVAL" = 1 ]; then WRAP=/usr/local/sbin/frostline
+    if { [ -e "$WRAP" ] || [ -L "$WRAP" ]; } && ! ours "$WRAP" && ! ours_old "$WRAP"; then bad "command" "$WRAP exists and is not this install's"
+    else warn "command" "/usr/local/bin/frostline is the lab's; --lab-validation: $WRAP"; fi
+  else bad "command" "$WRAP exists and is not Frostline's ($(readlink "$WRAP" 2>/dev/null || echo file)): remove it first"; fi
+else ok "command" "$WRAP (new)"; fi
+
+# ---- 1. platform -----------------------------------------------------------------------------------------------------
+arch=$(uname -m); [ "$arch" = aarch64 ] && ok "arch" "$arch" || bad "arch" "$arch (Frostline runs on arm64 Linux only)"
+. /etc/os-release 2>/dev/null || true
+[ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] && ok "os" "$PRETTY_NAME" || warn "os" "${PRETTY_NAME:-unknown} (tested: Ubuntu 24.04 LTS)"
+kv=$(uname -r); kmaj=${kv%%.*}; krest=${kv#*.}; kmin=${krest%%.*}
+{ [ "$kmaj" -gt 6 ] || { [ "$kmaj" -eq 6 ] && [ "$kmin" -ge 8 ]; }; } && ok "kernel" "$kv" || bad "kernel" "$kv (needs 6.8 or newer)"
+# lab 3 v161 (MEASURED on Ubuntu 24.04 6.8.0-1073-azure): without the PROCMAP_QUERY ioctl (Linux 6.11+) no app ever draws:
+# mldr's VM guard and the TPIDRRO emulation fail closed. Ask the running kernel (a backport passes); frostline_hostcheck.py
+# procmap_query_check is the same probe for `frostline doctor --host`.
+pq=$(python3 -c 'import errno,fcntl,os,struct
+try:
+    fd=os.open("/proc/self/maps",os.O_RDONLY)
+    fcntl.ioctl(fd,0xC0686611,bytearray(struct.pack("<QQQ",104,0x10,0)+bytes(80)),True); print("ok")
+except OSError as e: print("missing" if e.errno in (errno.ENOTTY,errno.EINVAL,errno.EOPNOTSUPP) else "unknown:"+(e.strerror or "?"))' 2>/dev/null || echo "unknown:no python3")
+case "${kv##*-}" in azure) kpkg=linux-azure;; aws) kpkg=linux-aws;; gcp) kpkg=linux-gcp;; oracle) kpkg=linux-oracle;; *) kpkg=linux-generic-hwe-24.04;; esac
+case "$pq" in
+  ok) ok "kernel PROCMAP_QUERY" "answered" ;;
+  missing) bad "kernel PROCMAP_QUERY" "$kv lacks it (Linux 6.11+; Ubuntu 24.04's 6.8 GA and -lts-24.04 kernels lack it): sudo apt-get install -y $kpkg && sudo reboot, then run this installer again" ;;
+  *) warn "kernel PROCMAP_QUERY" "could not probe (${pq#unknown:})" ;;
+esac
+# gpu trial (MEASURED on AWS g5g, Graviton2): Frostline's core and Apple's JavaScriptCore use instructions an ARMv8.2 CPU
+# lacks; every launch then dies with SIGILL. Stop here with the reason (frostline_hostcheck.py CPU_REQUIRED is the same list).
+if [ "$arch" = aarch64 ]; then
+  feats=" $(awk -F: '/^Features/{print $2; exit}' /proc/cpuinfo 2>/dev/null) "; cpumiss=""
+  for f in ilrcpc jscvt atomics asimdrdm lrcpc; do case "$feats" in *" $f "*) ;; *) cpumiss="$cpumiss $f" ;; esac; done
+  cpupart=$(awk -F: '/^CPU part/{gsub(/ /,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null)
+  if [ "$feats" = "  " ]; then warn "cpu features" "no feature list in /proc/cpuinfo"
+  elif [ -n "$cpumiss" ]; then bad "cpu features" "CPU part ${cpupart:-?} lacks:$cpumiss (needs ARMv8.4 at Apple M1 level: Neoverse N2/V2 or newer, e.g. Azure Dpsv6, AWS Graviton4; Graviton2, Ampere Altra and Cortex-A7x boards cannot run Frostline)"
+  else ok "cpu features" "ilrcpc jscvt (part ${cpupart:-?})"; fi
+fi
+ps=$(getconf PAGESIZE); [ "$ps" = 4096 ] && ok "page size" "$ps" || bad "page size" "$ps (needs 4 KiB pages; 16K/64K kernels can't run Darling arm64)"
+ncpu=$(nproc --all)
+if [ "$ncpu" -ge 4 ]; then ok "cpus" "$ncpu"
+elif [ "$ncpu" -ge 2 ]; then warn "cpus" "$ncpu (works; launches are faster with 4+)"
+else bad "cpus" "$ncpu (needs 2 or more)"; fi
+# canon4.37.9 (setup 5): the machine floors, in this one block. frostline_hostcheck.py carries the same two memory numbers and
+# tools/tests/test_floors.py compares them with these lines. MEASURED on fresh VMs with 4.37.8.2: setup peaks at 6.0 GiB of
+# memory and 35 GB of disk; installs forced at 7.8 GiB and at 41 GB free completed and launched apps. Memory is compared in
+# MiB of MemTotal, because a machine sold as 8 GiB reports about 7.7 GiB and one sold as 12 GiB about 11.6 GiB.
+FLOOR_MEM_MIB=7400    # an 8 GiB machine: below this the install is refused
+WARN_MEM_MIB=11400    # below a 12 GiB machine: a warning, not a refusal
+FLOOR_DISK_GB=45      # free space for a first install (no runtime on this machine yet)
+SETUP_KEEP_FREE_GB=15 # what `frostline setup` must leave free on a first install. It was 30: with that, setup refused a machine
+                      # this block had just accepted ("setup needs 17.8 GB with 30.0 GB kept free; 42.7 GB free"). The largest ask of
+                      # setup is 26.3 GB (the disk image 8.5 GB + the runtime 17.8 GB, when setup needs a DMG); tests/test_floors.py checks
+                      # that this number and that ask fit under FLOOR_DISK_GB
+mem_mib=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo); mem=$(awk '/MemTotal/{printf "%.1f", $2/1048576}' /proc/meminfo)
+if [ "$mem_mib" -ge "$WARN_MEM_MIB" ]; then ok "memory" "${mem} GiB"
+elif [ "$mem_mib" -ge "$FLOOR_MEM_MIB" ]; then warn "memory" "${mem} GiB (works; 12 GiB or more is recommended, 16 GiB is the tested size)"
+else bad "memory" "${mem} GiB (needs an 8 GiB machine or larger)"; fi
+dfp="$STATE"; while [ ! -e "$dfp" ] && [ "$dfp" != / ]; do dfp=$(dirname "$dfp"); done   # canon4.26: STATE may be its own disk
+free_gb=$(df --output=avail -BG "$dfp" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
+if [ -n "$IMAGE" ] && [ "$IMAGE" != - ] && [ ! -r "$IMAGE" ]; then bad "image" "$IMAGE is not a readable file"; fi
+if [ -d "$STATE/cache/runtimes/ios-26.5-23F77-arm64" ]; then need_gb=20; why_gb="the runtime is already here; launches need about 5 GB each"
+elif [ -n "$IMAGE" ]; then need_gb=13; why_gb="the 8.7 GB runtime image, 3.2 GB derived inputs, plus a launch"
+else need_gb=$FLOOR_DISK_GB; why_gb="17 GB runtime, about 18 GB more while setting up, plus launches"; fi
+# alpha-4.38.5 team box: 21 GB free against the 20 GB floor. The prune that follows an install comes too late for an upgrade
+# that is short of space, so such an upgrade prunes first: never the active kit, the rollback target or the kit being installed.
+if [ "$MODE" = install ] && [ "$FAIL" -eq 0 ] && [ "$free_gb" -lt "$need_gb" ] && [ -L "$PREFIX" ] && [ -d "$KITS" ]; then
+  short_gb=$free_gb
+  prune_retired_kits 1 "$KIT_ID"
+  free_gb=$(df --output=avail -BG "$dfp" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
+  # said on the terminal: a team update runs again in its own unit and starts the log afresh
+  warn "retired kits" "only ${short_gb} GB were free, so the retired kits no process uses were removed first: ${free_gb} GB free now"
+fi
+[ "$free_gb" -ge "$need_gb" ] && ok "disk" "${free_gb} GB free for $STATE" || bad "disk" "${free_gb} GB free for $STATE (needs $need_gb: $why_gb)"
+command -v systemctl >/dev/null && [ -d /run/systemd/system ] && ok "systemd" "$(systemctl --version | head -1)" || bad "systemd" "systemd must be PID 1 (launches are systemd --user units)"
+# lab 4 L4-0246 (review #5 N5): with user_allow_other, a FUSE mount in a launch folder can make the root helpers wait forever
+if grep -qs '^[[:space:]]*user_allow_other' /etc/fuse.conf; then warn "fuse" "/etc/fuse.conf has user_allow_other: a FUSE mount in a launch folder can hang frostline snapshot and the image helper; remove it unless you need it"; fi
+
+# ---- 2. packages -----------------------------------------------------------------------------------------------------
+# canon4.15 (lab 3 v34 0223): the kit carries prebuilt DNS-SD and LZFSE helpers, so a C compiler is optional (local fallbacks only)
+# lab 4 t90 (clean-box dogfood: `frostline flow` on a scoreboard .json flow failed "drawn check failed: No module named 'PIL'"):
+# flows check pixels (drawn content, colour, frame motion) with Pillow and numpy; they install with binutils in the background.
+PKGS=(python3 git xz-utils zstd curl ca-certificates iproute2 util-linux binutils python3-pil python3-numpy)
+OPT=(gdb strace bpftrace)   # canon4.35.1: build-essential installs after the install (below)
+missing=(); for p in "${PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
+pyv=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0); python3 -c 'import sys;sys.exit(sys.version_info<(3,10))' 2>/dev/null && ok "python" "$pyv" || bad "python" "$pyv (needs 3.10+)"
+mo=(); for p in "${OPT[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mo+=("$p"); done
+[ ${#mo[@]} -eq 0 ] && ok "diagnostics (optional)" "${OPT[*]}" || say INFO "diagnostics (optional)" "not installed: ${mo[*]} (frostline snapshot / doctor --sigtrace)"
+
+# ---- 3. kernel settings ----------------------------------------------------------------------------------------------
+SYSCTL_FILE=/etc/sysctl.d/60-frostline.conf; want=(); floors=()
+SYSCTL_DIRS=(/etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d /lib/sysctl.d); SYSCTL_CONF=/etc/sysctl.conf
+chk() {
+  local k=$1 min=$2 cur
+  cur=$(sysctl -n "$k" 2>/dev/null) || cur=0
+  if [[ "$cur" =~ ^[0-9]+$ ]] && [ "$cur" -ge "$min" ]; then
+    ok "sysctl $k" "$cur"
+    floors+=("$k = $cur")
+  else
+    want+=("$k")
+    floors+=("$k = $min")
+  fi
+}
+chk fs.inotify.max_user_watches 262144
+# MEASURED on lab 5: the shared service user exhausted the default 128 at 22 devices. Later devices' displays fell
+# back to 60 Hz polling. MEASURED with the idle stack (11-22, lab 5, Settings): about 9 instances per device (111 at 12,
+# 201 at 22 devices for the service user), so the default 128 runs out near 14 devices; 8192 leaves ample headroom for
+# dense hosts and other users of inotify. This is a ceiling, not an allocation.
+chk fs.inotify.max_user_instances 8192
+chk vm.max_map_count 1048576
+chk kernel.pid_max 4194304
+
+sysctl_config() {
+  local input=$SYSCTL_FILE
+  [ -e "$input" ] || input=/dev/null
+  awk -v newfile="$([ "$input" = /dev/null ] && echo 1)" -v settings="$(printf '%s\n' "${floors[@]}")" '
+    BEGIN {
+      n = split(settings, rows, "\n")
+      for (i = 1; i <= n; i++) {
+        split(rows[i], fields, " = ")
+        keys[i] = fields[1]
+        floor[fields[1]] = fields[2]
+      }
+      if (newfile) print "# Frostline (install.sh)"
+    }
+    /^[[:space:]]*[^#;=[:space:]][^=]*=/ {
+      eq = index($0, "=")
+      key = substr($0, 1, eq - 1)
+      gsub(/^[[:space:]]*-?[[:space:]]*|[[:space:]]+$/, "", key)
+      # sysctl treats slash-first keys as path syntax.
+      if (index(key, "/") && !index(key, ".")) gsub(/\//, ".", key)
+      if (key in floor) {
+        seen[key] = 1
+        rhs = substr($0, eq + 1)
+        value = rhs
+        sub(/[;#].*$/, "", value)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+        if (value !~ /^[0-9]+$/ || value + 0 < floor[key] + 0) {
+          suffix = match(rhs, /[[:space:]]*[;#]/) ? substr(rhs, RSTART) : ""
+          $0 = substr($0, 1, eq) " " floor[key] suffix
+        }
+      }
+    }
+    { print }
+    END {
+      for (i = 1; i <= n; i++) if (!(keys[i] in seen)) print rows[i]
+    }
+  ' "$input"
+}
+
+# Persisted settings that sysctl --system would replay AFTER our file and that set a managed key below its floor.
+# Read-only: prints "file:line: key = value" for each one. Order follows sysctl --system: drop-ins sorted by name
+# (the first directory wins for a repeated name), then /etc/sysctl.conf last.
+sysctl_later_overrides() {
+  local LC_ALL=C dir f base seen=" " rows="" later=()
+  for dir in "${SYSCTL_DIRS[@]}"; do
+    for f in "$dir"/*.conf; do
+      [ -f "$f" ] || continue
+      base=${f##*/}
+      case "$seen" in *" $base "*) continue ;; esac
+      seen+="$base "
+      [[ "$base" > "${SYSCTL_FILE##*/}" ]] && rows+="$base"$'\t'"$f"$'\n'
+    done
+  done
+  while IFS=$'\t' read -r base f; do [ -n "$f" ] && later+=("$f"); done < <(printf '%s' "$rows" | sort -t $'\t' -k1,1)
+  [ -f "$SYSCTL_CONF" ] && later+=("$SYSCTL_CONF")
+  [ ${#later[@]} -gt 0 ] || return 0
+  awk -v settings="$(printf '%s\n' "${floors[@]}")" '
+    BEGIN { n = split(settings, rows, "\n"); for (i = 1; i <= n; i++) { split(rows[i], f, " = "); floor[f[1]] = f[2] } }
+    /^[[:space:]]*[^#;=[:space:]][^=]*=/ {
+      eq = index($0, "="); key = substr($0, 1, eq - 1); gsub(/^[[:space:]]*-?[[:space:]]*|[[:space:]]+$/, "", key)
+      if (index(key, "/") && !index(key, ".")) gsub(/\//, ".", key)
+      value = substr($0, eq + 1); sub(/[;#].*$/, "", value); gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+      if ((key in floor) && value ~ /^[0-9]+$/) { last[key] = FILENAME ":" FNR ": " key " = " value; lastv[key] = value + 0 }
+    }
+    END { for (k in last) if (lastv[k] < floor[k] + 0) print last[k] }
+  ' "${later[@]}" 2>/dev/null | sort
+}
+
+# Raises the persisted floors in Frostline's own drop-in and, for each managed key whose live value is below its floor,
+# that key alone with sysctl -w. It never runs sysctl --system or -p (that replays every drop-in on the box and can
+# change settings Frostline does not own), and it never replaces a symlink or any file other than its own.
+apply_sysctl_floors() {
+  local tmp entry key minimum actual rc=0 changed=0 line
+  if [ -L "$SYSCTL_FILE" ] || { [ -e "$SYSCTL_FILE" ] && [ ! -f "$SYSCTL_FILE" ]; }; then
+    printf '%s is %s, not a regular file. Frostline will not replace it or write through it, so nothing was changed. Remove it or make it a regular file, then run the installer again; the settings Frostline needs are:\n' \
+      "$SYSCTL_FILE" "$([ -L "$SYSCTL_FILE" ] && echo "a symlink to $(readlink -- "$SYSCTL_FILE")" || echo "not a regular file")" >&2
+    printf '  %s\n' "${floors[@]}" >&2
+    return 1
+  fi
+  if ! cmp -s "$SYSCTL_FILE" <(sysctl_config); then
+    tmp=$(mktemp "$SYSCTL_FILE.XXXXXX") || return 1
+    if ! { sysctl_config > "$tmp" &&
+           { if [ -e "$SYSCTL_FILE" ]; then
+               chown --reference="$SYSCTL_FILE" "$tmp" && chmod --reference="$SYSCTL_FILE" "$tmp"
+             else
+               chmod 0644 "$tmp"
+             fi; } &&
+           mv -f -- "$tmp" "$SYSCTL_FILE"; }; then
+      rm -f -- "$tmp"
+      return 1
+    fi
+    echo "sysctl: updated $SYSCTL_FILE"
+    changed=1
+  fi
+  for entry in "${floors[@]}"; do
+    key=${entry%% = *}
+    minimum=${entry##* = }
+    actual=$(sysctl -n "$key" 2>/dev/null) || actual=unavailable
+    if ! [[ "$actual" =~ ^[0-9]+$ ]] || [ "$actual" -lt "$minimum" ]; then
+      if sysctl -w "$key=$minimum" >/dev/null; then
+        echo "sysctl: raised $key from $actual to $minimum"
+        changed=1
+      else
+        printf 'sysctl -w %s=%s failed\n' "$key" "$minimum" >&2
+        rc=1
+      fi
+    fi
+  done
+  for entry in "${floors[@]}"; do
+    key=${entry%% = *}
+    minimum=${entry##* = }
+    actual=$(sysctl -n "$key" 2>/dev/null) || actual=unavailable
+    if ! [[ "$actual" =~ ^[0-9]+$ ]] || [ "$actual" -lt "$minimum" ]; then
+      printf 'sysctl %s is %s after setting it (needs at least %s).\n' "$key" "$actual" "$minimum" >&2
+      rc=1
+    fi
+  done
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    key=${line##*: }; key=${key%% = *}
+    for entry in "${floors[@]}"; do [ "${entry%% = *}" = "$key" ] && minimum=${entry##* = }; done
+    printf 'sysctl: %s is loaded after %s and sets a value below the floor (needs at least %s); it would lower the setting again at boot. Raise or remove it.\n' \
+      "$line" "$SYSCTL_FILE" "$minimum" >&2
+    rc=1
+  done < <(sysctl_later_overrides)
+  [ "$changed" = 1 ] || echo "sysctl: nothing to change"
+  return "$rc"
+}
+
+stage_kit() {
+  doit "Kit folder $KITS" python3 -I -c "$KIT_SWITCH_PY" kits "$KITS" "$ROOT_UID"
+  if python3 -I -c "$KIT_SWITCH_PY" kept "$KITS" "$KIT_ID" "$KIT_SHA" "$ROOT_UID" >/dev/null 2>&1; then
+    ok "Files in $KITS/$KIT_ID" "kept (checked: root-owned, not group or world writable)"
+  elif [ "$KIT_DIR" = 1 ]; then
+    printf 'install.sh: the unpacked kit is no longer protected or complete: %s\n' "$KIT" >&2
+    exit 1
+  else
+    doit "Unpack $KITS/$KIT_ID" bash -c '
+      set -e
+      rm -rf -- "$1"
+      mkdir -m 0755 -- "$1"
+      tar -xf "$2" -C "$1" --no-same-owner
+      chown -R root:root "$1"
+      chmod -R a+rX,go-w "$1"
+    ' _ "$KITS/$KIT_ID.partial" "$KIT"
+  fi
+  doit "Kit in place: $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" place "$KITS" "$KIT_ID" "$ROOT_UID"
+}
+
+# ---- preflight result: stop before any change ---------------------------------------------------------------------------
+if [ "$FAIL" -gt 0 ]; then
+  echo; echo "  ${R}${BADM}${N} ${B}This machine can't run Frostline yet${N} ($FAIL problem$([ $FAIL = 1 ] || echo s) above). Nothing was changed."
+  [ "$MODE" = install ] && [ "$FORCE" = 0 ] && { echo "    ${D}Next:${N} fix them and run the installer again (or --force for an unsupported experiment)"; exit 1; }
+fi
+CPU_MODEL=$(lscpu 2>/dev/null | awk -F: '/Model name/{gsub(/^ +/,"",$2);print $2;exit}')
+[ "$FAIL" = 0 ] && echo "  ${G}${OKM}${N} This machine is ready  ${D}(arm64 · ${PRETTY_NAME:-Linux} · kernel ${kv%%-*} · ${ncpu} CPUs · ${mem} GiB · ${free_gb} GB free)${N}"
+if [ "$MODE" = install ] && [ "$ASK" = 1 ]; then
+  echo
+  echo "  It will install Frostline ${KIT_VER} into $PREFIX, keep its state in $STATE (account \"$ACCOUNT\"),"
+  [ "$RUN_SETUP" = 1 ] && echo "  then download Apple's iOS 26.5 simulator runtime (8.5 GB, anonymous) and check every file, then build this machine's shared cache once. About 12 minutes."
+  printf "  Go ahead? [Y/n] "; read -r ans || ans=n
+  case "$ans" in (''|y|Y|yes|YES) ;; (*) echo "  Nothing was changed."; exit 0;; esac
+fi
+[ "$MODE" = install ] && PHASE=apply
+echo
+export DEBIAN_FRONTEND=noninteractive
+# canon4.21 goal 3: binutils (readelf/nm, first needed by setup's first launch, ~10 min later) installs in the background while
+# setup downloads and unpacks; setup's first launch waits for /run/frostline-install-packages.pending to go (MEASURED canon4.21
+# r1 VMs: "Packages (binutils)" 15-23 s in the foreground). Everything else setup needs from the start stays in the foreground.
+LATE=(binutils python3-pil python3-numpy); early=(); late=()
+for p in "${missing[@]}"; do case " ${LATE[*]} " in (*" $p "*) late+=("$p");; (*) early+=("$p");; esac; done
+PKG_MARK=/run/frostline-install-packages.pending; PKG_RC=/run/frostline-install-packages.rc; PKG_PID=""
+# canon4.37.9 (setup 6): refresh the package lists once before the first install, whenever a package is missing. MEASURED on a
+# fresh VM with zstd removed and stale lists: apt-get ended with "has no installation candidate" and no next step. A refresh
+# that fails does not stop the install (one unreachable extra source must not block packages the main archive serves): it is
+# said and logged, and the install goes on with the lists this machine has. A package step that fails names the command to run.
+pkg_next() { echo "sudo apt-get update && sudo apt-get install -y $*   then run this installer again (it resumes)"; }
+if [ ${#missing[@]} -gt 0 ] && [ "$PHASE" = apply ]; then
+  log "RUN Package lists: apt-get update -qq"
+  apt-get update -qq >> "$LOG" 2>&1 || { log "apt-get update failed; going on with the package lists this machine has"; warn "package lists" "could not be refreshed (apt-get update failed); going on with the lists this machine has"; }
+fi
+if [ ${#early[@]} -gt 0 ]; then DOIT_NEXT=$(pkg_next "${early[*]}"); doit "Packages (${early[*]})" apt-get install -y -qq --no-install-recommends "${early[@]}"; unset DOIT_NEXT; fi
+if [ ${#late[@]} -gt 0 ] && [ "$PHASE" = apply ] && [ "$RUN_SETUP" = 1 ]; then
+  rm -f "$PKG_RC"; : > "$PKG_MARK"; log "RUN Packages (${late[*]}), in the background: apt-get install ${late[*]}"
+  # canon4.37.2 r3: a new VM image's package index can name a version the archive no longer has (MEASURED on a pristine
+  # Ubuntu 24.04 VM: python3-pil 404, apt-get rc 100, the install ended with exit 1). One `apt-get update`, then once more.
+  ( apt_late() { apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "${late[@]}" >> "$LOG.packages" 2>&1; }
+    apt_late || { echo "retry after apt-get update" >> "$LOG.packages"; apt-get update -qq >> "$LOG.packages" 2>&1; apt_late; }
+    echo $? > "$PKG_RC"; rm -f "$PKG_MARK" ) &
+  PKG_PID=$!; PKG_T0=$(date +%s)
+  printf '  %s%s%s %-30s %sin the background%s\n' "$G" "$OKM" "$N" "Packages (${late[*]})" "$D" "$N"
+elif [ ${#late[@]} -gt 0 ]; then DOIT_NEXT=$(pkg_next "${late[*]}"); doit "Packages (${late[*]})" sh -c 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@" || { apt-get update -qq; apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@"; }' sh "${late[@]}"; unset DOIT_NEXT
+fi
+[ ${#missing[@]} -eq 0 ] && ok "packages" "${PKGS[*]}"
+# canon4.22 goal 1: Flutter apps draw through the Indium Metal layer, which needs the host's Vulkan driver (lavapipe) and LLVM 19.
+# Optional and in the background after the packages above (one dpkg lock): never gates setup, never fails the install; without
+# them a Flutter app launches without Metal and `frostline up` says so. FROSTLINE_NO_METAL_LIBS=1 skips it.
+METAL_PKGS=(mesa-vulkan-drivers libllvm19); mm=(); for p in "${METAL_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mm+=("$p"); done
+if [ ${#mm[@]} -gt 0 ] && [ "${FROSTLINE_NO_METAL_LIBS:-0}" != 1 ] && [ "$PHASE" = apply ]; then
+  log "RUN Metal libraries (${mm[*]}), in the background, optional"
+  ( while [ -e "$PKG_MARK" ]; do sleep 2; done
+    apt-get install -y -qq --no-install-recommends "${mm[@]}" >> "$LOG.metal" 2>&1 && echo ok > "$LOG.metal.rc" || echo fail > "$LOG.metal.rc" ) &
+  METAL_PID=$!
+  printf '  %s%s%s %-30s %sin the background (Flutter apps; optional)%s\n' "$G" "$OKM" "$N" "Metal libraries" "$D" "$N"
+elif [ ${#mm[@]} -gt 0 ]; then say INFO "Metal libraries (optional)" "not installed: ${mm[*]} (Flutter apps launch without Metal)"; fi
+# canon4.35 (alpha dogfood 4.34: React Native Skia blank on a fresh install, "MSL source compilation is not configured"): run-time
+# Metal shader compilation needs clang-19, llvm-19, llvm-19-dev (universe), pinned to the build the labs run (the MSL compiler
+# plugin is built against it; root); the current build when the archive no longer has it. Its own optional step after the Metal
+# libraries: a fresh cloud image may not have universe's package lists yet (MEASURED canon4.35 r3 VM: "Unable to locate package
+# clang-19" took the Metal libraries down with it when they shared one apt call), so the lists are refreshed first when needed.
+# FROSTLINE_NO_SHADER_COMPILER=1 skips it.
+# canon4.35 r8 (MEASURED r5 VMs: with these apt steps running during the runtime unpack, "Unpack and check" took 6m32s instead
+# of about 5m and the install 693-716 s): they run AFTER the install, detached (frostline selftest warns until they land).
+LLVM_PIN="1:19.1.1-1ubuntu1~24.04.2"
+SHADER_PKGS=(clang-19 llvm-19 llvm-19-dev); sm=(); for p in "${SHADER_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || sm+=("$p"); done
+[ "${FROSTLINE_NO_SHADER_COMPILER:-0}" = 1 ] && sm=()
+# lab 4 L4-0189 (dogfood 4.34 #5): `frostline record --video` encodes with ffmpeg; FROSTLINE_NO_FFMPEG=1 skips it.
+VIDEO_PKGS=(ffmpeg); vm=(); for p in "${VIDEO_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || vm+=("$p"); done
+[ "${FROSTLINE_NO_FFMPEG:-0}" = 1 ] && vm=()
+# canon4.35.1 (root: the team box's fresh 4.34 install had no gcc, so `frostline doctor` failed "no gcc"): launches use the kit's
+# prebuilt DNS-SD daemon, and gcc is only the fallback build when it does not fit; build-essential installs with the packages
+# above, after the install. FROSTLINE_NO_BUILD_ESSENTIAL=1 skips it.
+BUILD_PKGS=(build-essential); bm=(); for p in "${BUILD_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || bm+=("$p"); done
+[ "${FROSTLINE_NO_BUILD_ESSENTIAL:-0}" = 1 ] && bm=()
+optional_after_install(){   # writes and starts the detached optional-packages job (shader compiler, video encoder, C compiler)
+  local job="$LOG.optional.sh"
+  { printf '#!/bin/bash\n# Frostline install: optional packages after the install (shader compiler: pinned LLVM 19; video encoder)\n'
+    printf 'exec >> %q 2>&1\n' "$LOG.optional"
+    printf 'echo "$(date -u +%%FT%%TZ) start"\n'
+    printf 'apt-cache show clang-19 >/dev/null 2>&1 && apt-cache show ffmpeg >/dev/null 2>&1 || apt-get update -qq\n'
+    if [ ${#sm[@]} -gt 0 ]; then
+      printf 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s || { echo "LLVM 19 %s is not in the archive; installing the current build"; apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s; } && echo "shader compiler: ok" || echo "shader compiler: FAILED (sudo apt install %s)"\n' \
+        "$(for p in "${sm[@]}"; do printf '%s=%s ' "$p" "$LLVM_PIN"; done)" "$LLVM_PIN" "${sm[*]}" "${sm[*]}"
+    fi
+    if [ ${#vm[@]} -gt 0 ]; then
+      printf 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s && echo "video encoder: ok" || echo "video encoder: FAILED (sudo apt install %s)"\n' "${vm[*]}" "${vm[*]}"
+    fi
+    if [ ${#bm[@]} -gt 0 ]; then
+      printf 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s && echo "C compiler: ok" || echo "C compiler: FAILED (sudo apt install %s)"\n' "${bm[*]}" "${bm[*]}"
+    fi
+    printf 'echo "$(date -u +%%FT%%TZ) done"\n'; } > "$job"
+  chmod 0700 "$job"
+  (
+    if [ -n "${install_lock:-}" ]; then exec {install_lock}>&-; fi
+    exec setsid nohup bash "$job"
+  ) > /dev/null 2>&1 < /dev/null &
+}
+if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ] && [ "$PHASE" = apply ]; then
+  printf '  %s%s%s %-30s %safter the install, in the background (run-time Metal shaders, record --video, C compiler; optional)%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "$N"
+elif [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then say INFO "Shader compiler, video, gcc (optional)" "after the install: ${sm[*]} ${vm[*]} ${bm[*]}"; fi
+if [ ${#want[@]} -gt 0 ] || ! cmp -s "$SYSCTL_FILE" <(sysctl_config); then
+  doit "Kernel settings (inotify, map count, pids)" apply_sysctl_floors
+fi
+
+# ---- 4. the account and lingering --------------------------------------------------------------------------------------
+# Frostline runs in the account's own systemd user manager, which must run without a login: lingering. A person may turn it on for
+# themselves (polkit set-self-linger); the installer does it for them.
+ok "account" "$ACCOUNT (uid $ACCOUNT_UID, $ACCOUNT_HOME)"
+lg=$(loginctl show-user "$ACCOUNT" -p Linger --value 2>/dev/null || echo no)
+[ "$lg" = yes ] && ok "lingering" "$ACCOUNT" || doit "Lingering for $ACCOUNT (systemd --user)" loginctl enable-linger "$ACCOUNT"
+if [ "$PHASE" = apply ] && ! [ -S "/run/user/$ACCOUNT_UID/bus" ]; then
+  doit "The user manager of $ACCOUNT" sh -c "systemctl start user@$ACCOUNT_UID.service && for i in 1 2 3 4 5 6 7 8 9 10; do [ -S /run/user/$ACCOUNT_UID/bus ] && exit 0; sleep 1; done; exit 1"
+fi
+
+# ---- 5. the service-user layout (4.38 and older) ------------------------------------------------------------------------
+# Until 4.38 Frostline ran as a `frostline` service user behind a sudoers file, a root-owned caller policy and system units. A box
+# in that layout is moved here, once and in this order: the state is read as it is (never chowned: its views share inodes with the
+# sealed kit), every device must be down, the old units, sudo rules and policy go, and the apps and their data are COPIED into the
+# account's own state. The old state folder is left untouched for the person to delete. Nothing is kept as a way back: a rollback
+# below this kit across this move is refused.
+OLD_STATE=""; OLD_SVC=""
+if [ "$OLD_LAYOUT" = 1 ]; then
+  OLD_STATE=$(head -1 /etc/frostline/state 2>/dev/null || true); OLD_STATE=${OLD_STATE:-/var/lib/frostline}
+  OLD_SVC=$(head -1 /etc/frostline/user 2>/dev/null || true); OLD_SVC=${OLD_SVC:-frostline}
+  if [ "$OLD_SVC" = "$ACCOUNT" ]; then bad "service user" "$ACCOUNT is the old service user itself: install for a person's account (--user NAME)"; fi
+  if getent group frostline-users >/dev/null 2>&1; then
+    bad "team box" "this box is a team install (group frostline-users): its members' devices and apps move to their own accounts in a later release. This kit installs one person's box only; the team box stays on its release"
+  fi
+  warn "old layout" "the $OLD_SVC service user's layout is moved to $ACCOUNT's own (state copied from $OLD_STATE; every device must be down)"
+fi
+# ---- 6. files ---------------------------------------------------------------------------------------------------------
+# The core is held for the whole switch by a root-owned lock, then stopped, socket included. Both user units carry
+# ConditionPathExists=!/etc/frostline/core-switch.lock and frostline-core refuses to serve while it exists, so no start, by a
+# connection, a dependency or by hand, runs against a half-replaced kit, whether it was running or not. The units step below removes
+# the lock only after the new units are written. A failed install leaves the lock, so the core stays down, across reboots too, until
+# the next install (fail closed). /etc/frostline holds only this lock and the admin's switches (run, ksm, probe-origins).
+CORE_HOLD_SH='set -e
+install -d -o root -g root -m 0755 /etc/frostline
+install -o root -g root -m 0644 /dev/null /etc/frostline/core-switch.lock'
+hold_core() { sh -c "$CORE_HOLD_SH" && { user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true; }; }
+# The old service-user layout moves only with every device down: the records of its state store, judged by the rule the core uses
+# (service.Judge; frostline_core.read_session and supervisor_alive). Read as the account that owns them, read-only. Prints the
+# devices that are live.
+OLD_LAYOUT_LIVE_PY='
+import json, os, sqlite3, sys, time
+state, source, scope = sys.argv[1:4]
+def records():
+    path = os.path.join(state, "control-socket/tap-state.sqlite")
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return
+    db = sqlite3.connect("file:%s?mode=ro" % path, uri=True)   # any failure exits non-zero: the move is refused
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", ("session_docs",)).fetchone():
+        yield from db.execute("SELECT device, doc FROM session_docs ORDER BY device")
+def number(x):
+    return x if isinstance(x, (int, float)) else None
+def proc(pid, name):
+    try:
+        with open("/proc/%d/%s" % (pid, name), "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+def live(s):
+    if s.get("state") in ("ended", "failed"):
+        return False
+    with open("/proc/sys/kernel/random/boot_id") as f:
+        boot = f.read().strip()
+    if s.get("boot_id") and s["boot_id"] != boot:
+        return False
+    pid, now = s.get("supervisor_pid"), time.time()
+    if not isinstance(pid, int) or pid <= 0:   # an up between its record and its supervisor, for 600 s
+        t = number(s.get("t_up"))
+        return t is not None and now - t < 600
+    argv = proc(pid, "cmdline").split(bytes(1))
+    if any(a.endswith(b"frostline.py") for a in argv) and b"_supervise" in argv and str(s.get("id")).encode() in argv:
+        return True
+    t = number(s.get("supervisor_t"))   # 3 s of grace for a supervisor just started: any live process, not a zombie
+    stat = proc(pid, "stat")
+    return t is not None and 0 <= now - t < 3 and stat[stat.rfind(b")") + 2:][:1] not in (b"Z", b"X", b"")
+for device, doc in records():
+    if scope == "members" and device in ("bgcache", "bgls"):   # the host own jobs: the installer stops them itself
+        continue
+    try:
+        s = json.loads(doc)
+    except ValueError:
+        continue
+    if isinstance(s, dict) and live(s):
+        print(device)
+'
+# ROOT-RULING-engine-1130 "State: SQLite only": owners and sessions live in the state store and nowhere else. The one-time move
+# of a kit's owner.json and session.json files into it, and the export back for a rollback, are gone, so a switch between a
+# kit with the store (alpha-4.38.8 and newer; kit_session_source) and a kit without it can carry nothing across: it is refused,
+# before anything is touched (the core is not held yet).
+refuse_store_crossing(){ # OLD_KIT_DIR NEW_KIT_DIR ("" = a tarball of this installer kit, which has the store)
+  local old new=store way why
+  old=$(kit_session_source "$1")
+  [ -z "$2" ] || new=$(kit_session_source "$2")
+  case "$old $new" in
+    "files store") way=upgrade why="update to alpha-4.38.8 (or newer) first: the one-time move of owner.json/session.json into the state store is gone" ;;
+    "store files") way=rollback why="cannot roll back below the state store (alpha-4.38.8 and newer keep owners and sessions in it)" ;;
+    *) return 0 ;;
+  esac
+  bad "$way" "$why"
+  exit 1
+}
+# The app registry's records (who added a shared app, the build it came from, its launch recipe) are rows of the state store in this
+# kit, and three files beside each app in a kit before it (alpha-4.38.x). Rolling back to such a kit writes the rows out as the files and
+# empties the table, in one transaction (as the service user, the core being held), so the older kit finds its apps as it left them
+# and the next start of this kit imports whatever the files hold by then (the older kit's changes win). A kit that has the records is
+# recognised by its core: only it holds the table's name. Delete this with the last kit that reads the files.
+APPS_TO_FILES_PY='
+import json, os, sqlite3, sys
+state = sys.argv[1]
+path = os.path.join(state, "control-socket/tap-state.sqlite")
+if not os.path.exists(path):
+    print("no state store: nothing to write"); sys.exit(0)
+db = sqlite3.connect(path, timeout=30, isolation_level=None)
+db.execute("BEGIN IMMEDIATE")
+if not db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", ("app_records",)).fetchone():
+    print("no app records: nothing to write"); sys.exit(0)
+apps = os.path.join(state, "apps")
+def put(path, text):
+    tmp = "%s.%d" % (path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(json.loads(text), sort_keys=True) + "\n")
+        f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, path)
+n = 0
+for entry, by, source, launch in db.execute("SELECT entry, added_by, source, launch FROM app_records").fetchall():
+    parts = entry.split("/")
+    if len(parts) > 2 or any(p in ("", ".", "..") or p.startswith(".") for p in parts):
+        continue
+    folder = os.path.join(apps, *parts[:-1])
+    if os.path.islink(folder) or not os.path.isdir(os.path.join(folder, parts[-1] + ".app")):
+        continue   # the app is gone, or its owner folder is a link
+    stem = os.path.join(folder, parts[-1])
+    if by is not None:
+        put(stem + ".added.json", json.dumps({"by": by}))
+    if source is not None:
+        put(stem + ".source.json", source)
+    if launch is not None:
+        put(stem + ".launch.json", launch)
+    n += 1
+db.execute("DELETE FROM app_records")
+db.execute("DELETE FROM meta WHERE key = ?", ("legacy_apps_imported",))   # the next start of the newer kit takes the files in
+db.execute("COMMIT")
+print("app records written to files: %d" % n)
+'
+apps_for_old_kit(){ # OLD_KIT_DIR NEW_KIT_DIR: the kit being replaced has the records in the store, the kit being activated reads files
+  grep -aq app_records "$1/libexec/frostline-core" 2>/dev/null || return 0
+  ! grep -aq app_records "$2/libexec/frostline-core" 2>/dev/null || return 0
+  doit "App records to files for $(basename -- "$2")" sudo -n -u "$RUN_ACCOUNT" python3 -I -c "$APPS_TO_FILES_PY" "$RUN_STATE"
+}
+old_kit=''; new_kit=''; [ "$KIT_DIR" != 1 ] || new_kit=$KIT
+if [ "$PHASE" = apply ] && [ -e "$PREFIX" ]; then old_kit=$(readlink -f -- "$PREFIX"); fi
+[ -z "$old_kit" ] || refuse_store_crossing "$old_kit" "$new_kit"   # before anything is touched
+if [ "$OLD_LAYOUT" = 1 ] && [ "$PHASE" = apply ]; then   # the old service user's devices: all down before the layout moves
+  if live=$(sudo -n -u "$OLD_SVC" python3 -I -c "$OLD_LAYOUT_LIVE_PY" "$OLD_STATE" store members 2>/dev/null); then
+    [ -z "$live" ] || { bad "devices up" "the old layout moves only with every device down (frostline down --all); up now: ${live//$'\n'/ }"; exit 1; }
+  else bad "devices up" "the old layout's session records could not be read ($OLD_STATE), so it is not moved"; exit 1; fi
+fi
+# The kit being replaced runs, and keeps its records, in the state of whoever owns the box now: the old service user on the old layout.
+RUN_STATE=${OLD_STATE:-$STATE}; RUN_ACCOUNT=${OLD_SVC:-$ACCOUNT}; RUN_UID=$(id -u "$RUN_ACCOUNT" 2>/dev/null || echo "$ACCOUNT_UID")
+if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, on an unversioned kit, its devices)
+  # canon4.34: the background shared-cache job setup starts runs outside that manager and outlived it: after an update it kept the
+  # background lock (reorder passes, ~30 min), so the new kit's cache never built and every launch ran uncached beside its launches
+  # (MEASURED fresh VM, 65-75 s per app). Stop it by the PID in its own holder file, after checking that PID is that job.
+  # canon4.35.2 (review): the holder file is the service user's, so root reads it without following a link and signals a pidfd
+  # opened BEFORE the identity check (that job, that user), never a bare PID that could be reused after the check.
+  BGH="$RUN_STATE/frostline-agent/bgcache.holder"
+  if [ -e "$BGH" ] || [ -L "$BGH" ]; then
+    # A recovering update keeps the worker for the staged kit. Retrying that kit also keeps its existing worker.
+    doit "Reconcile the background shared-cache job" python3 -I -c "$STOP_BG_PY" "$BGH" "$RUN_ACCOUNT" ""
+  fi
+  doit "Stop the old kit shared-cache warm-up" stop_old_cache_session "$RUN_STATE/frostline-agent" "$RUN_ACCOUNT" ""
+fi
+doit "Hold the Frostline core for the switch" hold_core
+if [ "$UPGRADE" = 1 ]; then
+  if [ -f /etc/systemd/system/frostline-readahead.service ]; then
+    doit "Stop runtime page prefetch" systemctl stop frostline-readahead.service
+  fi
+  if [ -f /etc/systemd/user/frostline-readahead.service ]; then
+    doit "Stop runtime page prefetch" user_ctl stop frostline-readahead.service
+  fi
+  doit "Clear the previous kit's boot replay selection" sudo -n -u "$RUN_ACCOUNT" rm -f -- "$RUN_STATE/protected/readahead/.gen-last.json"
+  # root ruling 9: running devices are not stopped; they keep their kit. Only an unversioned kit's devices are, once.
+  if [ "$LEGACY" = 1 ]; then
+    doit "Stop the running Frostline (once: unversioned kit)" systemctl stop "user@$RUN_UID.service"
+    doit "Old kit to $KITS/$OLD_ID" python3 -I -c "$KIT_SWITCH_PY" adopt "$PREFIX" "$KITS" "$OLD_ID" "$ROOT_UID"
+    doit "Start the user manager again" systemctl start "user@$RUN_UID.service"
+  fi
+fi
+# The old service-user layout (4.38 and older) is moved after the new kit is in place (see move_old_layout).
+if [ "$PHASE" != apply ]; then
+  :
+elif [ "$RESUME" = 0 ]; then
+  if [ -L "$PREFIX" ] || [ ! -e "$PREFIX" ]; then   # versioned: unpack beside the active kit, then flip PREFIX
+    stage_kit
+    if [ -L "$PREFIX" ]; then apps_for_old_kit "$(readlink -f -- "$PREFIX")" "$KITS/$KIT_ID"; fi
+    doit "Active kit: $PREFIX -> $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" "$KIT_ID" "$ROOT_UID"
+  else bad "prefix" "$PREFIX is still a directory: the switch to versioned kits did not happen"; exit 1; fi
+fi
+# The move from the old service-user layout (4.38 and older), done by root, in this order: every old unit off and removed, then the
+# sudo rules and the caller policy, then the per-person data COPIED (as new files, chowned afterwards: only what was just
+# written is ever chowned, never the old tree, whose views share inodes with the sealed kit) into the account's own state.
+# The runtime (cache) does NOT come with them: its sealed base layer is custody-checked against the owner that sealed it, so a copy
+# owned by the account fails its first check ("base layer metadata changed since sealing"). Setup downloads and seals it again
+# for the account (the same twelve minutes as a fresh box). What is not copied (derived caches, protected views, device folders, the
+# old core.json) is rebuilt by setup and the next launches. The old state stays where it is.
+MOVE_DIRS="apps appdata appdata-snapshots snapshots runs logs"
+move_old_layout() {
+  local u unit
+  for u in frostline-core.socket frostline-core.service frostline-readahead.service frostline-image.service \
+           frostline-forward-guard.timer frostline-forward-guard-refresh.service frostline-forward-guard-monitor.service frostline-forward-guard.service; do
+    systemctl disable --now "$u" >/dev/null 2>&1 || true
+  done
+  for unit in $(systemctl list-units "frostline-serve@*" "frostline-forward@*" "frostline-mcp@*" --all --plain --no-legend | cut -d" " -f1); do
+    systemctl disable --now "$unit" >/dev/null 2>&1 || true
+  done
+  if [ -f "$PREFIX/stack/tools/frostline_guard_uninstall.py" ]; then   # the kernel table of the forward guard, when no forward is live
+    /usr/bin/env -u SUDO_UID -u SUDO_USER -u SUDO_GID /usr/bin/python3 -I -B "$PREFIX/stack/tools/frostline_guard_uninstall.py" >/dev/null 2>&1 || true
+  fi
+  rm -f /etc/systemd/system/frostline-core.socket /etc/systemd/system/frostline-core.service /etc/systemd/system/frostline-readahead.service \
+    /etc/systemd/system/frostline-image.service /etc/systemd/system/frostline-forward-guard*.service /etc/systemd/system/frostline-forward-guard.timer \
+    /etc/systemd/system/frostline-serve@.service /etc/systemd/system/frostline-mcp@.service /etc/systemd/system/frostline-mcp@.socket \
+    /etc/systemd/system/frostline-forward@.service /etc/systemd/system/frostline-forward@.socket \
+    /etc/systemd/system/frostline-gc.service /etc/systemd/system/frostline-gc.timer /etc/systemd/system/timers.target.wants/frostline-gc.timer
+  systemctl disable --now frostline-gc.timer >/dev/null 2>&1 || true
+  rm -f /etc/sudoers.d/frostline /etc/frostline/callers.json /etc/frostline/state /etc/frostline/user /etc/frostline/wrapper \
+    /etc/tmpfiles.d/frostline.conf /etc/frostline/serve-ports
+  rm -rf /run/frostline
+  # the old wrapper in /usr/local/sbin runs the CLI as the service user and comes before /usr/local/bin in a shell's PATH
+  if grep -q '^# frostline (install.sh)' /usr/local/sbin/frostline 2>/dev/null; then rm -f /usr/local/sbin/frostline; fi
+  systemctl daemon-reload
+  [ -d "$OLD_STATE" ] || return 0
+  if bad_parent=$(state_parents_ok "$OLD_STATE"); then :; else echo "the old state's folders are not root's alone: $bad_parent" >&2; return 1; fi
+  as_account mkdir -p -- "$STATE" || return 1
+  # The old service user READS its own tree (tar stores links as links and never follows them; a hard link to a file it cannot read
+  # reads nothing) and the account WRITES its own folders: root never reads the old tree and never creates, chowns or chmods
+  # anything inside a folder the account controls, so nothing in the old tree (an app ran as that user) or planted by the account
+  # can redirect a root write or carry a root-only file across.
+  for u in $MOVE_DIRS; do
+    [ -d "$OLD_STATE/$u" ] && [ ! -L "$OLD_STATE/$u" ] || continue
+    as_account test ! -e "$STATE/$u" && as_account test ! -L "$STATE/$u" || continue   # never over what the account already has
+    as_account rm -rf -- "$STATE/$u.moving" && as_account mkdir -m 0700 -- "$STATE/$u.moving" || return 1
+    sudo -n -u "$OLD_SVC" tar --sparse -C "$OLD_STATE" -cf - -- "$u" | as_account tar --strip-components=1 --no-same-owner --no-same-permissions -C "$STATE/$u.moving" -xf - || return 1
+    as_account chmod 0700 -- "$STATE/$u.moving" && as_account mv -T -- "$STATE/$u.moving" "$STATE/$u" || return 1
+  done
+  echo "moved: $MOVE_DIRS from $OLD_STATE to $STATE (the old state is untouched)"
+}
+# The updater and the old tools find the kit by /etc/frostline/home (root's, the kit prefix). Nothing else lives in /etc/frostline
+# but the admin's switches (run, ksm, probe-origins) and the switch lock: the account, its state and its socket are not recorded there.
+doit "The kit prefix in /etc/frostline/home" sh -c "install -d -o root -g root -m 0755 /etc/frostline && printf '%s\n' '$PREFIX' > /etc/frostline/home && chmod 0644 /etc/frostline/home"
+if [ "$OLD_LAYOUT" = 1 ] && [ "$PHASE" = apply ]; then doit "Move the service-user layout of $OLD_SVC to $ACCOUNT" move_old_layout; fi
+doit "State folders in $STATE" state_dirs "$STATE" "$STATE/cache" "$STATE/apps" "$STATE/logs" "$STATE/core-io"
+WRAPPER="#!/bin/sh
+# frostline (install.sh): the active kit's pinned Go front. It talks to YOUR core, a user service.
+$WRAP_MARK
+K=\$(readlink -f $PREFIX) || exit 1
+exec \"\$K/libexec/frostline-client/frostline-linux-arm64\" \"\$@\"
+"
+# REVIEW-1430 r2: written without any shell quoting of its text (printf of a variable to a new temp file), checked (sh -n, the
+# marker, the exact text), then renamed over WRAP; any failure fails the install
+write_wrapper(){
+  local t; t=$(mktemp "$WRAP.tmp.XXXXXX") || return 1
+  if printf '%s' "$WRAPPER" > "$t" && chmod 0755 "$t" && sh -n "$t" && ours "$t" && [ "$(cat -- "$t"; printf x)" = "${WRAPPER}x" ] \
+     && mv -f -- "$t" "$WRAP"; then return 0; fi
+  rm -f -- "$t"; echo "install.sh: could not write $WRAP" >&2; return 1
+}
+doit "The frostline command" write_wrapper
+# `frostline update` runs outside the kit, so it works from whichever kit is active after a rollback
+if [ "$PHASE" = preflight ] || [ -f "$PREFIX/stack/tools/frostline_commands/defaults.py" ]; then
+  doit "The frostline update defaults" sh -c "install -d -m 0755 /usr/local/lib/frostline/frostline_commands &&
+    install -m 0644 '$PREFIX/stack/tools/frostline_commands/__init__.py' '$PREFIX/stack/tools/frostline_commands/defaults.py' /usr/local/lib/frostline/frostline_commands"
+fi
+if [ "$PHASE" = preflight ] || [ -f "$PREFIX/stack/tools/frostline_update.py" ]; then
+  doit "The frostline update command" sh -c "install -d -m 0755 /usr/local/lib/frostline && install -m 0644 '$PREFIX/stack/tools/frostline_update.py' /usr/local/lib/frostline/frostline_update.py"
+fi
+
+# ---- 6b. the account's device namespace (the kit's launcher) ------------------------------------------------------------
+# A kit that ships the no-root launcher (stack/tools/frostline_launch.py) gives the account its own user+mount namespace for the
+# core and its devices: root only prepares the host once here (the AppArmor profile that lets the launcher make a namespace, the
+# empty mount points it binds over, ports 80 and up). A kit without it runs the core directly. USERNS_OK says which one this install is.
+USERNS_OK=0
+if [ "$PHASE" = apply ] && [ -f "$PREFIX/install/userns-setup.sh" ] && [ -f "$PREFIX/stack/tools/frostline_launch.py" ]; then
+  doit "The account's device namespace" bash "$PREFIX/install/userns-setup.sh" --account "$ACCOUNT" --kits "$KITS" --kit "$(readlink -f -- "$PREFIX")" $([ "$LOWPORTS" = 1 ] || echo --no-low-ports)
+  USERNS_OK=1
+  # The runtime, its derived inputs and the machine record are built ONCE, by root, into the shared store the account's namespace
+  # mounts read-only (frostline_store.py build); the account's view of it must exist before its namespace (and so its core) starts.
+  [ -z "$IMAGE" ] || { bad "image" "--image is not supported with the shared store yet"; exit 1; }
+  log "RUN frostline_store.py build"
+  if ! python3 -B "$PREFIX/stack/tools/frostline_store.py" build --min-free-gb "$SETUP_KEEP_FREE_GB"; then
+    printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
+  fi
+  doit "The account's view of the shared store" python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"
+fi
+# ---- 7. the account's units: the core and the daily cleanup -----------------------------------------------------------
+# User units, in /etc/systemd/user (root's, read-only to everyone), enabled in the account's own manager. A restart drains
+# frostline-core (5 s) while systemd keeps the socket, so callers wait instead of being refused; devices are launch units of the
+# account's manager and are not touched. The units' kit path is the resolved kit (never the PREFIX link).
+install_user_units() {
+  local kit f
+  kit=$(readlink -f -- "$PREFIX") || return 1
+  install -d -o root -g root -m 0755 /etc/systemd/user || return 1
+  for f in frostline-core.socket frostline-core.service frostline-gc.service frostline-gc.timer; do
+    [ -f "$kit/install/systemd/$f" ] || { echo "the kit has no unit $f" >&2; return 1; }
+    sed -e "s|@PREFIX@|$kit|g" "$kit/install/systemd/$f" > "/etc/systemd/user/$f.new" || return 1
+    # in the account's device namespace the core is started by the launcher, which execs it in place (socket fd and pid kept)
+    if [ "$f" = frostline-core.service ] && [ "$USERNS_OK" = 1 ]; then
+      sed -i -e "s|^ExecStart=.*|ExecStart=$kit/stack/tools/frostline_launch.py core --state %h/.local/state/frostline -- serve|" "/etc/systemd/user/$f.new" || return 1
+    fi
+    chmod 0644 "/etc/systemd/user/$f.new" && mv -f -- "/etc/systemd/user/$f.new" "/etc/systemd/user/$f" || return 1
+  done
+  if [ -f "$kit/stack/tools/readahead.py" ] && grep -q "boot-replay" "$kit/stack/tools/readahead.py"; then
+    printf '%s' "[Unit]
+Description=Frostline: prefetch recorded runtime pages
+ConditionPathExists=%h/.local/state/frostline/protected/dyld/kit-generations.json
+
+[Service]
+Type=simple
+Nice=19
+IOSchedulingClass=idle
+IOWeight=10
+CPUQuota=100%
+RuntimeMaxSec=90
+TimeoutStopSec=2
+MemoryMax=4G
+NoNewPrivileges=yes
+Environment=FROSTLINE_READAHEAD_QD=8 FROSTLINE_READAHEAD_CHUNK_KB=1024 FROSTLINE_READAHEAD_BUDGET=3221225472
+ExecStart=/usr/bin/python3 -I -B $kit/stack/tools/readahead.py boot-replay %h/.local/state/frostline $kit
+
+[Install]
+WantedBy=default.target
+" > /etc/systemd/user/frostline-readahead.service && chmod 0644 /etc/systemd/user/frostline-readahead.service || return 1
+  fi
+  user_ctl daemon-reload || return 1
+  user_ctl enable frostline-core.socket frostline-gc.timer || return 1
+  if [ -f /etc/systemd/user/frostline-readahead.service ]; then user_ctl enable frostline-readahead.service || return 1; fi
+  rm -f /etc/frostline/core-switch.lock
+  user_ctl start frostline-core.socket frostline-gc.timer || return 1
+  user_ctl restart frostline-core.service
+}
+if [ "$PHASE" = preflight ] || [ -f "$PREFIX/install/systemd/frostline-core.service" ]; then
+  doit "Frostline core service (user unit, $STATE)" install_user_units
+else
+  doit "Release the Frostline core switch lock" rm -f /etc/frostline/core-switch.lock
+  warn "systemd" "the kit has no frostline-core units: the core is not installed"
+fi
+# canon4.26: a runtime image (setup --import-image) is mounted again at boot by the kit's mount helper (root, loop, ro). The unit is
+# root's and runs before any user manager; the folder the image lives in is root's too (the shared store). It is written only
+# when the kit's helper has the verb.
+if [ -d "$STATE/images" ] || [ -n "$IMAGE" ]; then
+  if [ "$PHASE" = preflight ] || grep -q "image-boot" "$PREFIX/stack/tools/frostline_mount.py" 2>/dev/null; then
+    IMG_UNIT="[Unit]
+Description=Frostline: mount the runtime image read-only
+After=local-fs.target
+RequiresMountsFor=$STATE
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-boot
+
+[Install]
+WantedBy=multi-user.target
+"
+    doit "Runtime image mount at boot" sh -c "printf '%s' '$IMG_UNIT' > /etc/systemd/system/frostline-image.service && systemctl daemon-reload && systemctl enable frostline-image.service"
+  fi
+fi
+
+# ---- 8. runtime: setup prints its own progress (one line per stage) ----------------------------------------------------
+if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
+  # A shared stable view outlives its devices, and the mount helper never lets a launch replace a view others may use: an update
+  # whose view differs under the same key would have its first launch refused while the old one holds the path. Release the
+  # ones no launch uses (best effort: the tool always exits 0; a launch that still finds the path held keeps its private view).
+  # Never fatal: a rollback runs this with the OLDER kit's tool (PREFIX already points at the target), which does not know the flag
+  # (or stable roots at all), and the release is best effort in any case.
+  doit "Release unused shared stable views" sh -c 'sudo -n -u "$1" -H env -u SUDO_USER python3 -B "$2" --release-stable || true' _ "$ACCOUNT" "$PREFIX/stack/tools/frostline_views.py"
+  echo
+  log "RUN frostline setup"
+  setup_since=$(date +%s)
+  if [ "$USERNS_OK" = 1 ]; then   # inside the account's namespace: the state path every cache key holds is /var/lib/frostline
+    setup_ok(){ sudo -n -u "$ACCOUNT" -H env FROSTLINE_OUTPUT=human "$WRAP" setup $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v); }
+  elif [ -n "$IMAGE" ]; then   # canon4.26: root reads the image; setup hands it to the mount helper, which checks the kit pin
+    sud=(sudo -n -u "$ACCOUNT" -H env FROSTLINE_OUTPUT=human "$WRAP" setup --cache-dir "$STATE/cache" --import-image - --min-free-gb 1)
+    [ "$PREWARM" = 1 ] || sud+=(--no-prewarm); [ "$VERBOSE" = 1 ] && sud+=(-v)
+    if [ "$IMAGE" = - ]; then setup_ok(){ "${sud[@]}" <&3; }; else setup_ok(){ "${sud[@]}" < "$IMAGE"; }; fi   # - : streamed in (CI)
+  else
+    setup_ok(){ sudo -n -u "$ACCOUNT" -H env FROSTLINE_OUTPUT=human ${FROSTLINE_SETUP_CACHE:+FROSTLINE_SETUP_CACHE=$FROSTLINE_SETUP_CACHE} "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb $SETUP_KEEP_FREE_GB $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v); }
+  fi
+  if ! setup_ok; then
+    [ -n "$PKG_PID" ] && wait "$PKG_PID"
+    printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
+  fi
+  if [ -n "$PKG_PID" ]; then wait "$PKG_PID"; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$LOG.packages" >> "$LOG" 2>/dev/null; rm -f "$LOG.packages" "$PKG_MARK"
+    [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
+  if [ -n "${METAL_PID:-}" ]; then wait "$METAL_PID"; cat "$LOG.metal" >> "$LOG" 2>/dev/null; rm -f "$LOG.metal"   # canon4.22 (optional)
+    [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
+  doit "Self-test" sudo -n -u "$ACCOUNT" -H "$WRAP" selftest --json
+  if [ "$USERNS_OK" = 1 ]; then   # the views and shared caches the account's first launches built move into the store (root's, read-only to it)
+    doit "The account's own views in the store" sh -c 'python3 -B "$1" publish --account "$2" && python3 -B "$1" attach --account "$2"' _ "$PREFIX/stack/tools/frostline_store.py" "$ACCOUNT"
+  fi
+  if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then optional_after_install   # canon4.35 r8: detached, after everything above
+    printf '  %s%s%s %-30s %sstarted (%s); log: %s%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "${sm[*]} ${vm[*]} ${bm[*]}" "$LOG.optional" "$N"; fi
+elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5, about 12 min) + selftest"
+else
+  say INFO "runtime" "skipped (--no-setup); later: frostline setup"
+  if [ "$PHASE" = apply ] && [ -f "$STATE/machine.json" ] && [ -f "$PREFIX/stack/tools/frostline_setup.py" ]; then
+    doit "Base-layer custody" sudo -n -u "$ACCOUNT" -H env FROSTLINE_HOME="$(readlink -f "$PREFIX")" FROSTLINE_STATE="$STATE" /usr/bin/nice -n 19 /usr/bin/python3 -B "$(readlink -f "$PREFIX")/stack/tools/frostline_setup.py" --refresh-custody --json
+  fi
+fi
+
+# lab 5 r34 (root's ruling on #1183): device page merging (KSM). MEASURED lab 5 r33: 12-15 -> 23-24 idle devices in 14 GiB.
+# Merged pages are copy-on-write, so a write fault's timing tells a device whether another device holds the same page: a
+# side channel between devices. On a box one person owns that is no secret to keep, so it is on where the admin says so
+# (--single-owner, kept in /etc/frostline/ksm); launch.py's auto mode reads the same file.
+KSM_FILE=/etc/frostline/ksm; KSM_NOW=$(cat "$KSM_FILE" 2>/dev/null || true)
+if [ "$SINGLE_OWNER" = 1 ] || { [ -z "$SINGLE_OWNER" ] && [ "$KSM_NOW" = single-owner ]; }; then  doit "Page merging for devices (single-owner box)" sh -c "printf 'single-owner\n' > '$KSM_FILE' && chmod 0644 '$KSM_FILE' && python3 -B '$PREFIX/stack/tools/frostline_ksm.py' enable --persist"
+elif [ "$SINGLE_OWNER" = 0 ] && [ "$KSM_NOW" = single-owner ]; then
+  doit "Page merging off (--no-single-owner)" sh -c "printf 'shared\n' > '$KSM_FILE' && chmod 0644 '$KSM_FILE' && python3 -B '$PREFIX/stack/tools/frostline_ksm.py' disable --no-persist"
+fi
+# Code Mode is on by default (no file); --no-code-mode writes the admin's `off`. The file is root's, and an upgrade keeps it.
+if [ "$CODE_MODE" = 0 ]; then
+  doit "Code Mode off (--no-code-mode)" sh -c "printf 'off\n' > /etc/frostline/run && chown root:root /etc/frostline/run && chmod 0644 /etc/frostline/run"
+fi
+echo
+if [ "$MODE" = check ]; then
+  echo "  ${D}$WOULD change$([ $WOULD = 1 ] || echo s) would be made. Nothing was changed.${N}"; [ "$FAIL" -eq 0 ]; exit $?
+fi
+# Once versioned, the legacy rollback directory must not survive a restore.
+if [ -L "$PREFIX" ] && [ -d "$KITS" ]; then
+  doit "Remove the unversioned rollback directory" rm -rf -- "$PREFIX.prev"
+fi
+if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then
+  prune_retired_kits "$KEEP_PREV"
+fi
+ELAPSED=$(( $(date +%s) - T0 ))
+newver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or "")' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
+[ "$UPGRADE" = 1 ] && echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${newver:+ to $newver}${N}  ${D}(your apps and their data are kept)${N}"
+echo "${G}${OKM}${N} ${B}Frostline is installed${N}  ${D}($((ELAPSED/60))m $(printf %02d $((ELAPSED%60)))s)${N}"
+echo "  ${D}$ACCOUNT runs frostline directly; the core is $ACCOUNT's own user service (systemctl --user status frostline-core).${N}"
+cat <<EOF
+
+  Next:
+    frostline add MyApp.app      ${D}install your iOS simulator build (.app, .zip or .tar.gz)${N}
+    frostline up MyApp           ${D}launch it and wait for its first screen${N}
+    frostline up settings        ${D}no app handy? open iOS Settings${N}
+
+  Agents:  from a laptop, over ssh (this works today; put this box's name or tailnet address after the @):
+             claude mcp add frostline -- ssh $ACCOUNT@BOX frostline mcp
+EOF

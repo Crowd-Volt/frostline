@@ -347,7 +347,7 @@ class UpdateAndDownRelease(unittest.TestCase):
             old_tool.write_text(
                 "import argparse\nap = argparse.ArgumentParser()\nap.add_argument('--dry-run')\nap.parse_args()\n"
             )
-            plain = snippet.replace('sudo -u "$1" -H env -u SUDO_USER ', "")
+            plain = snippet.replace('sudo -n -u "$1" -H env -u SUDO_USER ', "")
             ran = subprocess.run(
                 ["sh", "-c", plain, "_", "frostline", str(old_tool)],
                 capture_output=True,

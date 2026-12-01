@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"frostline/api/wire"
-	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -48,13 +47,13 @@ type reportRun struct {
 	handed bool
 }
 
-func serveReport(t *testing.T, host ports.LogHost, w *oracleWorld, args string, who principal.Principal, team bool, redact string) reportRun {
+func serveReport(t *testing.T, host ports.LogHost, w *oracleWorld, args, redact string) reportRun {
 	t.Helper()
-	return serveReportWith(t, host, w, &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}, args, who, team, redact)
+	return serveReportWith(t, host, w, &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}, args, redact)
 }
 
 // serveReportWith is serveReport with the autopsy engine the box has (nil: none).
-func serveReportWith(t *testing.T, host ports.LogHost, w *oracleWorld, engine ports.AutopsyEngine, args string, who principal.Principal, team bool, redact string) reportRun {
+func serveReportWith(t *testing.T, host ports.LogHost, w *oracleWorld, engine ports.AutopsyEngine, args, redact string) reportRun {
 	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
@@ -67,7 +66,7 @@ func serveReportWith(t *testing.T, host ports.LogHost, w *oracleWorld, engine po
 	var out bytes.Buffer
 	var run reportRun
 	call := &service.Request{
-		Caller: service.Caller{Principal: who, Team: team},
+		Caller: service.Caller{},
 		Verb:   "report",
 		Args:   decoded,
 		Stdout: &out,
@@ -166,7 +165,7 @@ func openWorld(w *oracleWorld) *worldHost { return &worldHost{w: w, alive: true,
 func TestReportBundlesWhatARunLeftAndHidesWhatItMust(t *testing.T) {
 	t.Parallel()
 	w := reportWorld()
-	run := serveReport(t, openWorld(w), w, `{"out":"/tmp/o","run":"r-live","shots":2}`, principal.Principal{Role: principal.RoleService}, false, "")
+	run := serveReport(t, openWorld(w), w, `{"out":"/tmp/o","run":"r-live","shots":2}`, "")
 	if string(run.body["ok"]) != "true" || !run.handed {
 		t.Fatalf("answer %v", run.body)
 	}
@@ -218,7 +217,7 @@ func TestReportRedactsTheValuesOfTheRedactFile(t *testing.T) {
 	t.Parallel()
 	w := reportWorld()
 	w.World["runs/r-live/supervisor.log"] = reviewWorld(map[string]string{"x": "ptrs-in-the-log is a plain word\n"}).World["x"]
-	run := serveReport(t, openWorld(w), w, `{"out":"/tmp/o","run":"r-live","redact":"/r.json"}`, principal.Principal{Role: principal.RoleService}, false, `{"a":"ptrs-in-the-log","b":0}`)
+	run := serveReport(t, openWorld(w), w, `{"out":"/tmp/o","run":"r-live","redact":"/r.json"}`, `{"a":"ptrs-in-the-log","b":0}`)
 	if !run.handed {
 		t.Fatalf("answer %v", run.body)
 	}
@@ -237,36 +236,15 @@ func TestReportRefusals(t *testing.T) {
 		{`{"out":"/tmp/o","run":"r-none"}`, "not-found"},
 		{`{"out":"/tmp/o","run":"r-live","max_mb":0.0000001}`, "audit"},
 	} {
-		run := serveReport(t, openWorld(w), w, c.args, principal.Principal{Role: principal.RoleService}, false, "")
+		run := serveReport(t, openWorld(w), w, c.args, "")
 		var kind string
 		_ = json.Unmarshal(run.body["error"], &kind)
 		if run.handed || kind != c.kind || string(run.body["ok"]) != "false" {
 			t.Errorf("%s: handed %v, answered %v", c.args, run.handed, run.body)
 		}
 	}
-	if run := serveReport(t, openWorld(w), w, `{"out":"/tmp/o","run":"r-live","max_mb":0.0000001}`, principal.Principal{Role: principal.RoleService}, false, ""); run.reply.Code != 14 {
+	if run := serveReport(t, openWorld(w), w, `{"out":"/tmp/o","run":"r-live","max_mb":0.0000001}`, ""); run.reply.Code != 14 {
 		t.Errorf("an audit failure exits %d, not 14", run.reply.Code)
-	}
-}
-
-// A member of a team box reads only runs they own: another member's run answers as one that is not there, and the newest run of
-// the box is never offered to them.
-func TestReportKeepsToTheCallersOwnRuns(t *testing.T) {
-	t.Parallel()
-	w := reportWorld()
-	w.Owners["r-live"] = "alice"
-	bob := principal.Principal{Role: principal.RoleMember, Account: "bob"}
-	for _, args := range []string{`{"out":"/tmp/o","run":"r-live"}`, `{"out":"/tmp/o"}`, `{"out":"/tmp/o","run":"last"}`} {
-		run := serveReport(t, openWorld(w), w, args, bob, true, "")
-		var kind string
-		_ = json.Unmarshal(run.body["error"], &kind)
-		if run.handed || kind != "not-found" || strings.Contains(string(run.body["message"]), "r-live") && args != `{"out":"/tmp/o","run":"r-live"}` {
-			t.Errorf("bob asked %s: handed %v, answered %v", args, run.handed, run.body)
-		}
-	}
-	alice := principal.Principal{Role: principal.RoleMember, Account: "alice"}
-	if run := serveReport(t, openWorld(w), w, `{"out":"/tmp/o","run":"r-live"}`, alice, true, ""); !run.handed || string(run.body["ok"]) != "true" {
-		t.Errorf("the owner is refused: %v", run.body)
 	}
 }
 
@@ -276,7 +254,7 @@ func TestReportRefusesRedactionsThatWouldGrowTheBundle(t *testing.T) {
 	t.Parallel()
 	w := reportWorld()
 	for _, values := range []string{`["e","d","a","r"]`, `["redact"]`, `{"a":"<red"}`, `["abcde"]`} {
-		run := serveReport(t, openWorld(w), w, `{"out":"/tmp/o","run":"r-live","redact":"/r.json"}`, principal.Principal{Role: principal.RoleService}, false, values)
+		run := serveReport(t, openWorld(w), w, `{"out":"/tmp/o","run":"r-live","redact":"/r.json"}`, values)
 		var kind string
 		_ = json.Unmarshal(run.body["error"], &kind)
 		if run.handed || kind != "usage" {
@@ -290,7 +268,7 @@ func TestReportScrubsAFileWhateverItIsCalled(t *testing.T) {
 	t.Parallel()
 	w := reportWorld()
 	w.World["runs/r-live/run/leak.gz"] = reviewWorld(map[string]string{"x": "token=" + secretToken + "\n"}).World["x"]
-	run := serveReport(t, openWorld(w), w, `{"out":"/tmp/o","run":"r-live"}`, principal.Principal{Role: principal.RoleService}, false, "")
+	run := serveReport(t, openWorld(w), w, `{"out":"/tmp/o","run":"r-live"}`, "")
 	if !run.handed {
 		t.Fatalf("answer %v", run.body)
 	}

@@ -35,18 +35,6 @@ func TestAnAllowlistThatNamesANeverVariableIsRefused(t *testing.T) {
 	}
 }
 
-func TestMemberChildEnvKeepsSwitchesAndDropsPaths(t *testing.T) {
-	env := map[string]string{"FROSTLINE_CHILD_ENV_A": "1", "FROSTLINE_UITEST_B": "/home/x", "FROSTLINE_UITARGET_C": "a b",
-		"NO_COLOR": "/x"}
-	note := DropMemberChildEnv(env)
-	if _, ok := env["FROSTLINE_CHILD_ENV_A"]; !ok || len(env) != 2 || env["NO_COLOR"] != "/x" {
-		t.Fatal(env)
-	}
-	if !strings.HasSuffix(note, "dropped: FROSTLINE_UITARGET_C, FROSTLINE_UITEST_B\n") {
-		t.Fatal(note)
-	}
-}
-
 func TestLocaleValuesAreCheckedByTheCore(t *testing.T) {
 	k, err := ParseEnvKeep([]byte(`["LANG","LC_ALL","LC_CTYPE"]`))
 	if err != nil {

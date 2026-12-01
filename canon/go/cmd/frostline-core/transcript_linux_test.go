@@ -64,7 +64,7 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 			return service.Reply{Started: true}, nil
 		},
 	}
-	b = newBoxWith(t, false, 0, native)
+	b = newBoxWith(t, 0, native)
 	state = b.state
 	close(boxed)
 	run := filepath.Join(state, "runs", "r1")
@@ -217,7 +217,7 @@ func TestATapIsInTheRunTranscriptOnce(t *testing.T) {
 		"to Python":    {native: noSession, rows: 0, legacy: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := newBoxWith(t, false, 0, test.native)
+			b := newBoxWith(t, 0, test.native)
 			state := b.state
 			run := filepath.Join(state, "runs", "r1")
 			must(t, os.MkdirAll(run, 0o700))

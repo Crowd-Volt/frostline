@@ -41,9 +41,9 @@ func readsWith(r ports.Reader) Reads {
 	return Reads{State: r, Now: time.Now}
 }
 
-func memberCall(t *testing.T, verb, args string, role principal.Role, account string, out *statusOut, output wire.OutputMode) *service.Request {
+func memberCall(t *testing.T, verb, args, account string, out *statusOut, output wire.OutputMode) *service.Request {
 	t.Helper()
-	return &service.Request{Caller: service.Caller{Principal: principal.Principal{Account: account, Role: role}}, Args: decoded(t, verb, args), Stdout: out, Stderr: &statusOut{}, Output: output}
+	return &service.Request{Caller: service.Caller{Principal: principal.Principal{Account: account}}, Args: decoded(t, verb, args), Stdout: out, Stderr: &statusOut{}, Output: output}
 }
 
 func rawObject(t *testing.T, text string) map[string]json.RawMessage {
@@ -75,20 +75,20 @@ func TestDoctorChecksTheMachineForTheMemberAndExitsOneWhenItFails(t *testing.T) 
 	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "fail")}}
 	h := &Doctor{Reads: readsWith(rec)}
 	var out statusOut
-	c := memberCall(t, "doctor", `{"host":true}`, principal.RoleMember, "alice", &out, wire.OutputJSON)
+	c := memberCall(t, "doctor", `{"host":true}`, "alice", &out, wire.OutputJSON)
 	c.RunOwnerOnly = true
 	reply, err := h.Handle(t.Context(), c)
 	if err != nil || reply.Code != 1 || reply.Err == nil {
 		t.Fatalf("%+v %v", reply, err)
 	}
-	if len(rec.got) != 1 || rec.got[0].phase != "doctor" || rec.got[0].target.Account != "alice" || !rec.got[0].target.RunOwnerOnly {
+	if len(rec.got) != 1 || rec.got[0].phase != "doctor" || !rec.got[0].target.RunOwnerOnly {
 		t.Fatalf("%+v", rec.got)
 	}
 	if obj := jsonOut(t, &out); obj["status"] != "fail" || obj["mode"] != "host" || obj["cmd"] != "doctor" {
 		t.Fatalf("%v", obj)
 	}
 	out.Reset()
-	c = memberCall(t, "doctor", `{"host":true}`, principal.RoleMember, "alice", &out, wire.OutputHuman)
+	c = memberCall(t, "doctor", `{"host":true}`, "alice", &out, wire.OutputHuman)
 	if _, err := h.Handle(t.Context(), c); err != nil || !strings.Contains(out.String(), "Fix the items marked") || !strings.Contains(out.String(), "do x") {
 		t.Fatalf("%v %q", err, out.String())
 	}
@@ -99,7 +99,7 @@ func TestDoctorAsTheServiceReadsTheMachineAndExplainsARun(t *testing.T) {
 	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "warn")}}
 	h := &Doctor{Reads: readsWith(rec)}
 	var out statusOut
-	c := memberCall(t, "doctor", `{}`, principal.RoleService, "", &out, wire.OutputHuman)
+	c := memberCall(t, "doctor", `{}`, "", &out, wire.OutputHuman)
 	reply, err := h.Handle(t.Context(), c)
 	if err != nil || reply.Code != 0 || len(rec.got) != 1 || !strings.Contains(out.String(), "Ready, with the warnings above.") {
 		t.Fatalf("%+v %v %d %q", reply, err, len(rec.got), out.String())
@@ -107,7 +107,7 @@ func TestDoctorAsTheServiceReadsTheMachineAndExplainsARun(t *testing.T) {
 	rec.answers["doctor"] = rawObject(t, `{"tool":"frostline-doctor","runs":[{"outcome":"crashed","findings":[{"title":"the app aborted"}],"limits_hit":["frames cap"],"report":"/r/doctor.md"}],`+
 		`"run_dir":"/runs/r1","disk":[{"what":"state tmp","path":"/s/tmp","free_gb":3.5,"inodes_free_pct":90}],"_exit":1}`)
 	out.Reset()
-	reply, err = h.Handle(t.Context(), memberCall(t, "doctor", `{"run":"r1"}`, principal.RoleService, "", &out, wire.OutputHuman))
+	reply, err = h.Handle(t.Context(), memberCall(t, "doctor", `{"run":"r1"}`, "", &out, wire.OutputHuman))
 	got := out.String()
 	if err != nil || reply.Code != 1 || !strings.Contains(got, "Launch r1: crashed") || !strings.Contains(got, "· the app aborted") ||
 		!strings.Contains(got, "Disk    state tmp /s/tmp: 3.50 GB free, 90% of inodes") || !strings.Contains(got, "Report  /r/doctor.md") {
@@ -121,7 +121,7 @@ func TestDoctorAsksTheRuntimeWithTheCallsOwnWords(t *testing.T) {
 	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}
 	h := &Doctor{Reads: readsWith(rec)}
 	var out statusOut
-	c := memberCall(t, "doctor", `{"run":"agent-1","stdout":true,"bisect":true,"max_launches":5}`, principal.RoleMember, "alice", &out, wire.OutputJSON)
+	c := memberCall(t, "doctor", `{"run":"agent-1","stdout":true,"bisect":true,"max_launches":5}`, "", &out, wire.OutputJSON)
 	if _, err := h.Handle(t.Context(), c); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestDoctorAsksTheRuntimeWithTheCallsOwnWords(t *testing.T) {
 		t.Fatalf("%+v", rec.got)
 	}
 	out.Reset()
-	if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{"last":true}`, principal.RoleMember, "alice", &out, wire.OutputJSON)); err != nil || !rec.got[1].query.Last || rec.got[1].query.Host {
+	if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{"last":true}`, "", &out, wire.OutputJSON)); err != nil || !rec.got[1].query.Last || rec.got[1].query.Host {
 		t.Fatalf("%v %+v", err, rec.got)
 	}
 }

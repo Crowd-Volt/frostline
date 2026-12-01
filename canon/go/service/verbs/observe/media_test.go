@@ -33,7 +33,6 @@ type mediaCase struct {
 	env     map[string]string
 	device  string
 	account string
-	role    principal.Role // the caller's role (default: the service user)
 	input   []byte
 	owner   bool
 }
@@ -51,12 +50,8 @@ func (m *mediaCase) serve(t *testing.T, verbs *Verbs, verb, args string) (servic
 	}
 	var out bytes.Buffer
 	var artifacts []sent
-	role := m.role
-	if role == "" {
-		role = principal.RoleService
-	}
 	call := &service.Request{
-		Caller: service.Caller{Principal: principal.Principal{Role: role}, RunOwnerOnly: m.owner},
+		Caller: service.Caller{Principal: principal.Principal{}, RunOwnerOnly: m.owner},
 		Verb:   wire.VerbName(verb),
 		Args:   decoded,
 		Stdout: &out,
@@ -73,7 +68,7 @@ func (m *mediaCase) serve(t *testing.T, verbs *Verbs, verb, args string) (servic
 		},
 	}
 	if m.account != "" {
-		call.Team, call.Principal = true, principal.Principal{Account: m.account, Role: principal.RoleMember, UID: 1001}
+		call.Principal = principal.Principal{Account: m.account, UID: 1001}
 	}
 	if m.input != nil {
 		file, ferr := os.CreateTemp(t.TempDir(), "in-*.tar")
@@ -257,47 +252,6 @@ func TestNoAudioSaysWhich(t *testing.T) {
 	}
 }
 
-// A member reads the audio of a device that is theirs, not another member's.
-func TestAudioRefusesAnotherMembersDevice(t *testing.T) {
-	t.Parallel()
-	w := audioWorld(t)
-	w.Owners["bobdev"] = "bob"
-	m := &mediaCase{account: "alice", device: "bobdev"}
-	reply, got, _ := m.serve(t, mediaVerbs(w, nil), "audio", `{}`)
-	if text(t, got["error"]) != "permission" || reply.Code != 2 || strings.Contains(string(got["message"]), "/s/frames-live") {
-		t.Errorf("another member's device: %v (exit %d)", got, reply.Code)
-	}
-}
-
-// A take names the session it was recorded from; on a team box only the stored session record counts.
-func TestAudioMuxRefusesATakeThatNamesAnotherMembersSession(t *testing.T) {
-	t.Parallel()
-	w := audioWorld(t)
-	w.Owners["bobdev"] = "bob"
-	take := func(session string) []byte {
-		ident, _ := json.Marshal(map[string]string{"session": session, "run": "/s/runs/r-live", "frames": "/s/frames-live"})
-		return tarOf(t, map[string]string{"session.json": string(ident), "frames.json": `{"frames":[]}`})
-	}
-	for name, session := range map[string]string{"another member's": "s1", "forged": "not-the-run-session"} {
-		m := &mediaCase{account: "alice", device: "alicedev", input: take(session)}
-		verbs := mediaVerbs(w, nil)
-		// the stored record is bob's: the run belongs to a device alice does not own
-		w.Owners["alicedev"] = "alice"
-		reply, got, artifacts := m.serve(t, verbs, "audio", `{"mux":"/home/a/take","out":"/home/a/m.mp4"}`)
-		if text(t, got["error"]) != "permission" || reply.Code != 2 || len(artifacts) != 0 {
-			t.Errorf("%s: %v (exit %d, %d artifacts)", name, got, reply.Code, len(artifacts))
-		}
-		if strings.Contains(string(got["message"]), "/s/frames-live") {
-			t.Errorf("%s: the refusal names the other member's folder: %s", name, got["message"])
-		}
-	}
-	m := &mediaCase{}
-	reply, got, _ := m.serve(t, mediaVerbs(w, nil), "audio", `{"mux":"/home/a/take","out":"/home/a/m.mp4"}`)
-	if text(t, got["error"]) != "permission" || text(t, got["message"]) != "The recording has no verifiable source session." || reply.Code != 2 {
-		t.Errorf("no folder: %v", got)
-	}
-}
-
 // --mux needs somewhere to put the video.
 func TestAudioMuxNeedsAnOut(t *testing.T) {
 	t.Parallel()
@@ -439,25 +393,6 @@ func TestMotionStartAnswersAndSaysWhenTheObserverCannot(t *testing.T) {
 	}
 }
 
-// A code-mode run reads only the runs its caller owns; a device with no session is no-session, never a silent success.
-func TestMotionStartRefusesWhatIsNotTheCallers(t *testing.T) {
-	t.Parallel()
-	w := reviewWorld(nil)
-	other := &fakeMedia{reply: `{"status":"ok","verb":"motion","on":true}`, owner: "bob"}
-	m := &mediaCase{account: "alice", owner: true}
-	reply, got, _ := m.serve(t, mediaVerbs(w, other.opener()), "motion", `{"action":"start"}`)
-	if text(t, got["error"]) != "permission" || reply.Code != 2 || len(other.sent) != 0 {
-		t.Errorf("another member's run: %v (exit %d, sent %v)", got, reply.Code, other.sent)
-	}
-	none := &worldHost{w: w, session: ""}
-	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
-	idle := &fakeMedia{reply: `{}`}
-	reply, got, _ = (&mediaCase{}).serve(t, &Verbs{Logs: none, Facts: worldFacts{owners: w.Owners}, Clock: clock, Media: idle.opener()}, "motion", `{"action":"stop","dir":"/home/a/out"}`)
-	if text(t, got["error"]) != "no-session" || reply.Code != 3 || len(idle.sent) != 0 {
-		t.Errorf("no session: %v (exit %d)", got, reply.Code)
-	}
-}
-
 // stop merges the ring, keeps the labels, gives the caller the folder, and the readers that name none read it.
 func TestMotionStopDeliversTheExportAndKeepsItForTheReaders(t *testing.T) {
 	t.Parallel()
@@ -496,11 +431,6 @@ func TestMotionStopDeliversTheExportAndKeepsItForTheReaders(t *testing.T) {
 	_, got, _ = m.serve(t, verbs, "motion", `{"action":"list"}`)
 	if text(t, got["dir"]) != "/home/a/out" || string(got["frames"]) != "240" {
 		t.Errorf("last stop: %v", got)
-	}
-	// another caller has none
-	other := &mediaCase{account: "alice"}
-	if _, got, _ := other.serve(t, verbs, "motion", `{"action":"list"}`); got["dir"] != nil || got["frames"] != nil {
-		t.Errorf("another caller read %v", got)
 	}
 }
 

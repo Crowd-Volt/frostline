@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -9,10 +10,12 @@ import (
 	"strconv"
 	"strings"
 
+	"frostline/internal/devicecg"
+
 	"golang.org/x/sys/unix"
 )
 
-var errUnmaskedCoreIO = errors.New("private caller I/O is unavailable while a service process has an unmasked mount namespace")
+var errUnmaskedCoreIO = errors.New("private caller I/O is unavailable while a device process has an unmasked mount namespace")
 
 // ProtectProcess makes the core process non-dumpable, so no other process of the box can read its memory.
 func ProtectProcess() error {
@@ -22,9 +25,13 @@ func ProtectProcess() error {
 	return nil
 }
 
-// CheckNamespaces refuses private staging while another process of the box sees target through a mount namespace the core's mask does not
-// cover: a process of the same user that could read what the core stages.
+// CheckNamespaces refuses private staging while a device process (a process of the core's account in a device launch unit) sees
+// target through a mount namespace the core's mask does not cover: it could read what the core stages.
 func CheckNamespaces(proc, target string, uid int) error {
+	launcher, err := readLauncherRecord()
+	if err != nil {
+		return err
+	}
 	host := filepath.Join(proc, "self")
 	hostNS, err := os.Readlink(filepath.Join(host, "ns", "mnt"))
 	if err != nil {
@@ -51,7 +58,7 @@ func CheckNamespaces(proc, target string, uid int) error {
 	if !ok {
 		return errUnmaskedCoreIO
 	}
-	core := coreIOMountView{mounts: hostMounts, root: hostRoot, state: stateMount, mountNS: hostNS, userNS: userNS, initialMaps: fullIdentityMaps(host), coverage: mountCoverage(hostMounts, target)}
+	core := coreIOMountView{launcher: launcher, mounts: hostMounts, root: hostRoot, state: stateMount, mountNS: hostNS, userNS: userNS, initialMaps: fullIdentityMaps(host), coverage: mountCoverage(hostMounts, target)}
 	uidText := strconv.Itoa(uid)
 	for _, pid := range pids {
 		if _, parseErr := strconv.ParseUint(pid.Name(), 10, 32); parseErr != nil {
@@ -79,6 +86,7 @@ func CheckNamespaces(proc, target string, uid int) error {
 }
 
 type coreIOMountView struct {
+	launcher    *launcherRecord
 	root        os.FileInfo
 	mountNS     string
 	userNS      string
@@ -145,6 +153,22 @@ func inspectCoreIOProcess(dir, target, uid string, core *coreIOMountView) error 
 	}
 	if !service || zombie {
 		return nil
+	}
+	// Only a device's own processes are held to the mask. The account's other processes (its shell, its session manager, the core's
+	// steps) are the account itself: they read what the core stages as the account may. A device tree is the one thing in the
+	// account the core keeps its staging from, and every process of one runs in a device launch unit.
+	cgroup, cgErr := os.ReadFile(filepath.Join(dir, "cgroup")) //nolint:gosec // fixed procfs entry in a numeric process directory
+	if processGone(cgErr) {
+		return nil
+	}
+	if cgErr != nil {
+		return fmt.Errorf("%w: read process cgroup: %w", errUnmaskedCoreIO, cgErr)
+	}
+	if !devicecg.InText(string(cgroup)) {
+		return nil
+	}
+	if core.launcher != nil {
+		return core.launcher.inspect(dir, string(status), target)
 	}
 	ns, nsErr := os.Readlink(filepath.Join(dir, "ns", "mnt"))
 	if errors.Is(nsErr, unix.ESRCH) {
@@ -472,4 +496,62 @@ func overlayLayerUsesState(layer, state string) bool {
 	_, containsState := relativeMountPath(layer, state)
 	_, insideState := relativeMountPath(state, layer)
 	return containsState || insideState
+}
+
+// userNamespaceRecord is the file the user-namespace launcher writes inside its holder namespace, and nowhere else.
+var userNamespaceRecord = "/etc/frostline/userns.json" //nolint:gochecknoglobals // a test points it elsewhere
+
+// launcherRecord is what the launcher says about the namespace the core runs in.
+type launcherRecord struct {
+	RealState string `json:"real_state"` // the state folder's real path: the launcher binds it at the in-namespace state path
+}
+
+// readLauncherRecord returns nil when the core does not run in a launcher namespace. A record that cannot be read or understood
+// refuses private staging: the core cannot tell which namespace it is in.
+func readLauncherRecord() (*launcherRecord, error) {
+	data, err := os.ReadFile(userNamespaceRecord)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil //nolint:nilnil // no launcher namespace
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: read the launcher's record: %w", errUnmaskedCoreIO, err)
+	}
+	var rec launcherRecord
+	if json.Unmarshal(data, &rec) != nil || !filepath.IsAbs(rec.RealState) || filepath.Clean(rec.RealState) != rec.RealState {
+		return nil, fmt.Errorf("%w: the launcher's record has no real state folder", errUnmaskedCoreIO)
+	}
+	return &rec, nil
+}
+
+// capSysAdmin is bit 21 of the capability sets.
+const capSysAdmin = 1 << 21
+
+// inspect holds a device-unit process to the launcher's masks. The core runs capless inside the holder, so it cannot read the
+// namespace links of a process that is not dumpable, and the mount-alias analysis does not hold: the state is bind-mounted at a
+// fixed path, so the root file system always offers a second path to it. What the launcher guarantees instead: every process of
+// a launch tree has, in its own mount table, exactly one tmpfs mask (frostline-nsguard) at core-io under both paths of the
+// state, and cannot make a mount or a user namespace of its own (no capability, user.max_user_namespaces=0 in the holder).
+// The launcher's supervisor alone holds CAP_SYS_ADMIN (ambient, which makes it not dumpable): kit code that masks both paths
+// itself. A process the core may not read at all is one of those launcher or kit processes: it cannot have left the masks.
+func (l *launcherRecord) inspect(dir, status, target string) error {
+	for line := range strings.SplitSeq(status, "\n") {
+		if fields, ok := strings.CutPrefix(line, "CapEff:"); ok {
+			if eff, err := strconv.ParseUint(strings.TrimSpace(fields), 16, 64); err == nil && eff&capSysAdmin != 0 {
+				return nil
+			}
+		}
+	}
+	mounts, err := os.ReadFile(filepath.Join(dir, "mountinfo")) //nolint:gosec // fixed procfs entry in a numeric process directory
+	if processGone(err) || errors.Is(err, unix.EINVAL) || errors.Is(err, os.ErrPermission) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: read process mount table: %w", errUnmaskedCoreIO, err)
+	}
+	for _, masked := range []string{target, filepath.Join(l.RealState, "core-io")} {
+		if !hasCoreIOMask(mounts, masked) || !maskReachesRoot(mounts, masked) {
+			return errUnmaskedCoreIO
+		}
+	}
+	return nil
 }

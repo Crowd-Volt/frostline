@@ -44,9 +44,6 @@ func (app *frontend) routeCompare(ctx context.Context, tokens []string, jsonMode
 	if app.uid != nil && app.uid() == 0 {
 		return fail(&compare.Error{Kind: "usage", Message: "run this workflow as your own account without sudo", Code: 2})
 	}
-	if app.isService != nil && app.isService() {
-		return fail(&compare.Error{Kind: "usage", Message: "run this workflow from your own account", Code: 2})
-	}
 	options, problem := compare.Parse(tokens[1:])
 	if problem != nil {
 		return fail(problem)

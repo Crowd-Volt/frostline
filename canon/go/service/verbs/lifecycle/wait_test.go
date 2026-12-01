@@ -37,8 +37,8 @@ func newWaitRig(t *testing.T, session map[string]any, sessErr error, steps map[s
 	r.h = &Wait{
 		Files: &fakeFileWatch{},
 		Reads: Reads{
-			Facts: statusFacts{owners: map[string]string{"alice": "alice"}, members: []string{"alice", "bob"}}, StatusHost: host,
-			Now: func() time.Time { return r.clock },
+			StatusHost: host,
+			Now:        func() time.Time { return r.clock },
 			State: stepReader(func(phase string, flags []string) (map[string]json.RawMessage, error) {
 				r.asked = append(r.asked, phase+" "+strings.Join(flags, " "))
 				return steps[phase], nil
@@ -50,16 +50,13 @@ func newWaitRig(t *testing.T, session map[string]any, sessErr error, steps map[s
 	return r
 }
 
-func (r *waitRig) run(t *testing.T, account string, team bool, device, args string) (service.Reply, map[string]any, string) {
+// run is one wait call of the box's own account.
+func (r *waitRig) run(t *testing.T, args string) (service.Reply, map[string]any, string) {
 	t.Helper()
 	c := &service.Request{
-		Caller: service.Caller{Principal: principal.Principal{Account: account, Role: principal.RoleMember}, Team: team},
+		Caller: service.Caller{Principal: principal.Principal{}},
 		Args:   decoded(t, "wait", args),
-		Device: wire.DeviceID(device),
 		Output: wire.OutputJSON,
-	}
-	if account == "" {
-		c.Principal.Role = principal.RoleService
 	}
 	var out, errOut statusOut
 	c.Stdout, c.Stderr = &out, &errOut
@@ -107,7 +104,7 @@ func TestWaitRefusesWhatItCannotMean(t *testing.T) {
 		`{"cond":["ready"],"hold":5}`:     "--hold S (seconds, 0 or more) goes with --for quiet",
 		`{"cond":["quiet"],"hold":-1}`:    "--hold S (seconds, 0 or more) goes with --for quiet",
 	} {
-		o, obj, text := r.run(t, "", false, "", args)
+		o, obj, text := r.run(t, args)
 		if o.Code != 2 || o.Err == nil || obj["error"] != "usage" || !strings.Contains(text, want) || obj["cmd"] != "wait" || obj["next"] == nil {
 			t.Errorf("%s: %+v %q", args, o, text)
 		}
@@ -118,7 +115,7 @@ func TestWaitForReadyAnswersWhatItSaw(t *testing.T) {
 	t.Parallel()
 	r := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7,
 		"t_up": 900.0, "first_ui": true, "boot_id": "b"}, nil, nil)
-	o, obj, text := r.run(t, "", false, "", `{"cond":["ready"]}`)
+	o, obj, text := r.run(t, `{"cond":["ready"]}`)
 	seen, _ := obj["seen"].(map[string]any)
 	if o.Err != nil || obj["ok"] != true || obj["for"] != "ready" || obj["cmd"] != "wait" || seen["state"] != "ready" || seen["first_ui"] != true || seen["up_for_s"] != 100.0 {
 		t.Fatalf("%+v %q", o, text)
@@ -129,7 +126,7 @@ func TestWaitForReadyTimesOutWithTheLastThingSeenAndWhatToRunNext(t *testing.T) 
 	t.Parallel()
 	r := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "launching", "supervisor_pid": 7,
 		"t_up": 900.0, "boot_id": "b"}, nil, nil)
-	o, obj, text := r.run(t, "", false, "", `{"cond":["ready"],"timeout":2}`)
+	o, obj, text := r.run(t, `{"cond":["ready"],"timeout":2}`)
 	if o.Code != 5 || obj["error"] != "timeout" || obj["timeout_s"] != 2.0 || obj["for"] != "ready" || obj["next"] != waitNext["ready"] ||
 		obj["message"] != "ready did not happen within 2 s (wall time); last seen: state=launching, first_ui=False, up_for_s=102.0" {
 		t.Fatalf("%+v %q", o, text)
@@ -140,14 +137,14 @@ func TestWaitForReadyTimesOutWithTheLastThingSeenAndWhatToRunNext(t *testing.T) 
 func TestWaitForReadySaysWhyNothingIsRunningAfterTheGrace(t *testing.T) {
 	t.Parallel()
 	r := newWaitRig(t, nil, os.ErrNotExist, nil)
-	o, obj, text := r.run(t, "", false, "", `{"cond":["first-ui"],"timeout":60}`)
+	o, obj, text := r.run(t, `{"cond":["first-ui"],"timeout":60}`)
 	if o.Code != 3 || obj["error"] != "no-session" || obj["why"] != "never-started" || obj["for"] != "first-ui" ||
 		obj["message"] != "no app is running: nothing has been started on this box" || obj["waited_s"].(float64) < waitGraceS { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%+v %q", o, text)
 	}
 	failed := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "failed", "reason": "boom", "supervisor_pid": 7,
 		"t_up": 900.0, "boot_id": "b", "app": map[string]any{"app_name": "Demo.app"}}, nil, nil)
-	o, obj, text = failed.run(t, "", false, "", `{"cond":["ready"],"timeout":60}`)
+	o, obj, text = failed.run(t, `{"cond":["ready"],"timeout":60}`)
 	if o.Code != 3 || obj["why"] != "launch-failed" || !strings.Contains(obj["message"].(string), "the launch of Demo failed: boom") || //nolint:forcetypeassert // a test reads the JSON it asked for
 		!strings.HasPrefix(obj["next"].(string), "frostline doctor --last") { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%+v %q", o, text)
@@ -158,29 +155,16 @@ func TestWaitForDeviceGoneChecksTheAppProcessOfALiveSession(t *testing.T) {
 	t.Parallel()
 	ended := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ended", "supervisor_pid": 7,
 		"t_up": 900.0, "boot_id": "b"}, nil, nil)
-	if o, obj, text := ended.run(t, "", false, "", `{"cond":["device-gone"]}`); o.Err != nil || obj["ok"] != true || len(ended.asked) != 0 {
+	if o, obj, text := ended.run(t, `{"cond":["device-gone"]}`); o.Err != nil || obj["ok"] != true || len(ended.asked) != 0 {
 		t.Fatalf("%+v %q %v", o, text, ended.asked)
 	}
 	live := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7,
 		"t_up": 900.0, "boot_id": "b", "frames": "/state/p/frames"}, nil,
 		map[string]map[string]json.RawMessage{"app-pid": {"app_pid": json.RawMessage(`4242`)}})
-	o, obj, text := live.run(t, "", false, "", `{"cond":["device-gone"],"timeout":1}`)
+	o, obj, text := live.run(t, `{"cond":["device-gone"],"timeout":1}`)
 	seen, _ := obj["seen"].(map[string]any)
 	if o.Code != 5 || seen["app_pid"] != 4242.0 || seen["supervisor_alive"] != true || len(live.asked) == 0 {
 		t.Fatalf("%+v %q", o, text)
-	}
-}
-
-// A member waits only on a device the read gate lets them read.
-func TestWaitRefusesAnotherMembersDevice(t *testing.T) {
-	t.Parallel()
-	r := newWaitRig(t, nil, ports.ErrStatusOwner, nil)
-	o, obj, text := r.run(t, "bob", true, "alice", `{"cond":["ready"]}`)
-	if o.Code != 2 || obj["error"] != "permission" || obj["message"] != "Device alice is private to its owner." || obj["cmd"] != "wait" {
-		t.Fatalf("%+v %q", o, text)
-	}
-	if len(r.asked) != 0 {
-		t.Fatalf("the device runtime was asked: %v", r.asked)
 	}
 }
 
@@ -191,7 +175,7 @@ func TestWaitForCacheReadyKnowsWhenItWillNeverBe(t *testing.T) {
 		"shared_cache": json.RawMessage(`{"background":"failed","note":"cache: failed (no disk)","next":"frostline setup --x"}`),
 		"ready":        json.RawMessage(`false`), "devices_up": json.RawMessage(`0`)}}
 	r := newWaitRig(t, nil, os.ErrNotExist, steps)
-	o, obj, text := r.run(t, "", false, "", `{"cond":["cache"],"timeout":60}`)
+	o, obj, text := r.run(t, `{"cond":["cache"],"timeout":60}`)
 	if o.Code != 1 || obj["error"] != "internal" || obj["original_error"] != "error" || obj["why"] != "cache-failed" ||
 		obj["message"] != "cache: failed (no disk)" || obj["next"] != "frostline setup --x" || obj["for"] != "cache-ready" {
 		t.Fatalf("%+v %q", o, text)
@@ -199,14 +183,14 @@ func TestWaitForCacheReadyKnowsWhenItWillNeverBe(t *testing.T) {
 	setBackground(steps, "ready", json.RawMessage(`true`))
 	setBackground(steps, "shared_cache", json.RawMessage(`{"background":"done","admitted_key":"k1"}`))
 	r = newWaitRig(t, nil, os.ErrNotExist, steps)
-	o, obj, text = r.run(t, "", false, "", `{"cond":["cache-ready"]}`)
+	o, obj, text = r.run(t, `{"cond":["cache-ready"]}`)
 	seen, _ := obj["seen"].(map[string]any)
 	if o.Err != nil || obj["ok"] != true || seen["admitted_key"] != "k1" || seen["background_running"] != false {
 		t.Fatalf("%+v %q", o, text)
 	}
 	setBackground(steps, "ready", json.RawMessage(`null`))
 	r = newWaitRig(t, nil, os.ErrNotExist, steps)
-	if _, obj, _ = r.run(t, "", false, "", `{"cond":["cache-ready"]}`); obj["why"] != "lab-route" {
+	if _, obj, _ = r.run(t, `{"cond":["cache-ready"]}`); obj["why"] != "lab-route" {
 		t.Fatalf("%v", obj)
 	}
 }
@@ -217,14 +201,14 @@ func TestWaitQuietHoldsUntilTheBoxStaysQuiet(t *testing.T) {
 		"background": json.RawMessage(`{"job":null,"running":false,"queued":false}`), "shared_cache": json.RawMessage(`{}`),
 		"ready": json.RawMessage(`true`), "devices_up": json.RawMessage(`0`)}}
 	r := newWaitRig(t, nil, os.ErrNotExist, steps)
-	o, obj, text := r.run(t, "", false, "", `{"cond":["quiet"],"hold":3,"timeout":60}`)
+	o, obj, text := r.run(t, `{"cond":["quiet"],"hold":3,"timeout":60}`)
 	seen, _ := obj["seen"].(map[string]any)
 	if o.Err != nil || obj["ok"] != true || seen["quiet"] != true || seen["held_s"].(float64) < 3 || seen["hold_s"] != 3.0 { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%+v %q", o, text)
 	}
 	setBackground(steps, "devices_up", json.RawMessage(`2`))
 	r = newWaitRig(t, nil, os.ErrNotExist, steps)
-	o, obj, text = r.run(t, "", false, "", `{"cond":["quiet"],"timeout":2}`)
+	o, obj, text = r.run(t, `{"cond":["quiet"],"timeout":2}`)
 	seen, _ = obj["seen"].(map[string]any)
 	if o.Code != 5 || seen["busy"] != "2 device(s) up" || seen["quiet"] != false {
 		t.Fatalf("%+v %q", o, text)
@@ -237,7 +221,7 @@ func TestWaitStopsAtOnceOnAJobThatWillNotFinish(t *testing.T) {
 		"background":   json.RawMessage(`{"job":"shared-cache build","running":true,"queued":false,"holder_pid":77,"holder_alive":false}`),
 		"shared_cache": json.RawMessage(`{}`), "ready": json.RawMessage(`false`), "devices_up": json.RawMessage(`0`)}}
 	r := newWaitRig(t, nil, os.ErrNotExist, steps)
-	o, obj, text := r.run(t, "", false, "", `{"cond":["background-idle"],"timeout":600}`)
+	o, obj, text := r.run(t, `{"cond":["background-idle"],"timeout":600}`)
 	if o.Code != 1 || obj["error"] != "internal" || obj["original_error"] != "stalled" || obj["why"] != "stalled" ||
 		!strings.HasPrefix(obj["message"].(string), "the shared-cache build lock is held, but the process that took it (pid 77) is gone: waiting longer") { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%+v %q", o, text)
@@ -249,7 +233,7 @@ func TestWaitForARunAsksTheRuntime(t *testing.T) {
 	t.Parallel()
 	ok := map[string]map[string]json.RawMessage{"run-done": {"done": json.RawMessage(`true`), "seen": json.RawMessage(`{"run":"agent-1","state":"ended","cause":"down"}`)}}
 	r := newWaitRig(t, nil, os.ErrNotExist, ok)
-	o, obj, text := r.run(t, "", false, "", `{"cond":["run-done","agent-1"]}`)
+	o, obj, text := r.run(t, `{"cond":["run-done","agent-1"]}`)
 	seen, _ := obj["seen"].(map[string]any)
 	if o.Err != nil || obj["arg"] != "agent-1" || seen["state"] != "ended" {
 		t.Fatalf("%+v %q", o, text)
@@ -259,7 +243,7 @@ func TestWaitForARunAsksTheRuntime(t *testing.T) {
 	}
 	gone := map[string]map[string]json.RawMessage{"run-done": {"stop": json.RawMessage(`{"message":"run agent-1 has no session record, so its end cannot be seen","why":"no-session-record"}`), "run": json.RawMessage(`"agent-1"`)}}
 	r = newWaitRig(t, nil, os.ErrNotExist, gone)
-	if _, obj, _ = r.run(t, "", false, "", `{"cond":["run-done","agent-1"]}`); obj["next"] != "frostline run show agent-1" {
+	if _, obj, _ = r.run(t, `{"cond":["run-done","agent-1"]}`); obj["next"] != "frostline run show agent-1" {
 		t.Fatalf("%v", obj)
 	}
 }
@@ -294,7 +278,7 @@ func TestWaitForCacheReadyWithNoBuildSaysSo(t *testing.T) {
 		"shared_cache": json.RawMessage(`{"background":"none"}`),
 		"ready":        json.RawMessage(`false`), "devices_up": json.RawMessage(`0`)}}
 	r := newWaitRig(t, nil, os.ErrNotExist, steps)
-	o, obj, text := r.run(t, "", false, "", `{"cond":["cache-ready"],"timeout":60}`)
+	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
 	if o.Code != 1 || obj["why"] != "no-build" || obj["message"] != "no shared-cache build is running or queued" || obj["next"] != cacheRetry { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%+v %q", o, text)
 	}

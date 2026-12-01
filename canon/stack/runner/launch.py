@@ -25,7 +25,7 @@ from pathlib import Path
 # (runs, prefixes, caches, derived inputs), FROSTLINE_CACHE = the frostline setup runtime cache. Unset = the main lab.
 INSTALLED = bool(os.environ.get('FROSTLINE_HOME'))
 FL_HOME = Path(os.environ.get('FROSTLINE_HOME') or '/run/ios-linux-lab-1000/frostline-canon3')
-FL_STATE = Path(os.environ.get('FROSTLINE_STATE') or ('/var/lib/frostline' if INSTALLED else '/run/ios-linux-lab-1000'))
+FL_STATE = Path(os.environ.get('FROSTLINE_STATE') or (os.path.expanduser('~/.local/state/frostline') if INSTALLED else '/run/ios-linux-lab-1000'))
 FL_CACHE = Path(os.environ.get('FROSTLINE_CACHE') or (FL_STATE / 'cache'))
 FL_TMP = FL_STATE / 'tmp' if INSTALLED else Path('/run/ios-linux-lab-1000/tmp')
 

@@ -460,54 +460,6 @@
   "started": false
  },
  {
-  "name": "owner/denied/json",
-  "stdout": "",
-  "stderr": "",
-  "wire_code": "denied",
-  "wire_message": "_owner is for the Frostline service and frostline-admin only",
-  "wire_effect": "none",
-  "row": "",
-  "wire_data": null,
-  "exit": 2,
-  "started": false
- },
- {
-  "name": "owner/denied/human",
-  "stdout": "",
-  "stderr": "",
-  "wire_code": "denied",
-  "wire_message": "_owner is for the Frostline service and frostline-admin only",
-  "wire_effect": "none",
-  "row": "",
-  "wire_data": null,
-  "exit": 2,
-  "started": false
- },
- {
-  "name": "enroll/denied/json",
-  "stdout": "",
-  "stderr": "",
-  "wire_code": "denied",
-  "wire_message": "_owner is for the Frostline service and frostline-admin only",
-  "wire_effect": "none",
-  "row": "",
-  "wire_data": null,
-  "exit": 2,
-  "started": false
- },
- {
-  "name": "enroll/denied/human",
-  "stdout": "",
-  "stderr": "",
-  "wire_code": "denied",
-  "wire_message": "_owner is for the Frostline service and frostline-admin only",
-  "wire_effect": "none",
-  "row": "",
-  "wire_data": null,
-  "exit": 2,
-  "started": false
- },
- {
   "name": "owner/device/json",
   "stdout": "",
   "stderr": "",

@@ -97,25 +97,9 @@ def _group(name):
 
 
 def member_process_problem() -> str | None:
-    uid = os.geteuid()
-    if not uid:
+    """Code Mode and the other caller-side workflows run as the account itself (there is no service user); root is refused."""
+    if not os.geteuid():
         return 'run this workflow as your own account without sudo'
-    account_file = Path('/etc/frostline/user')
-    installed = Path('/opt/frostline/bin/frostline').exists()
-    try:
-        name = account_file.read_text().strip()
-        service_uid = pwd.getpwnam(name).pw_uid
-    except (OSError, KeyError):
-        if installed or os.path.lexists(account_file):
-            return 'the installed Frostline service account could not be verified'
-        service_uid = None
-    names = {'frostline', os.environ.get('FROSTLINE_SERVICE_USER')}
-    try:
-        caller = pwd.getpwuid(uid).pw_name
-    except KeyError:
-        return 'the caller account could not be verified'
-    if uid == service_uid or caller in names:
-        return 'run this workflow from your own account'
     return None
 
 
@@ -306,7 +290,7 @@ def reserved_by(device):
 # service-only SQLite store (cmd/frostline-core owner_store.go), reached through the core socket's internal verb _owner.
 # Device code can read the state tree, so no file in it (the older kits' owner.json) is ever read for ownership. A store
 # that cannot answer raises OwnerStoreError: never "no owner", which would leave a device free to claim.
-CORE_SOCKET = '/run/frostline/core.sock'
+CORE_SOCKET = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or '/run/user/%d' % os.getuid(), 'frostline', 'core.sock')   # the account's own core
 OWNER_CALL_TIMEOUT_S = 10.0
 OWNER_FRAME_MAX = 1 << 20
 CORE_CALL_MAX = 64 << 10   # wire.MaxRequest: the core hangs up on a longer call, which would read as an outage

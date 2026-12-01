@@ -13,13 +13,6 @@ import (
 type LifecycleHost interface {
 	// Sessions is every stored session record, by store key, read at one moment.
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
-	// DeviceOwners is the owner of every device that has one.
-	DeviceOwners(ctx context.Context) (map[string]string, error)
-	// ClaimDevice records account as the owner of device when nothing owns it (one statement: another account's record is never
-	// replaced) and answers whether account owns it afterwards.
-	ClaimDevice(ctx context.Context, device, account string) (owned bool, err error)
-	// RunOwners is the owner of every run that has one, by run id.
-	RunOwners(ctx context.Context) (map[string]string, error)
 	// Profiles are the kit's device profiles.
 	Profiles() ([]status.Profile, error)
 	// DeviceTypes are the device types `devices types` lists.

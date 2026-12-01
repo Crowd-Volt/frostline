@@ -12,13 +12,13 @@ import (
 
 // Capturer runs one internal step of the Python CLI and returns what it printed (Runner.Capture).
 type Capturer interface {
-	Capture(ctx context.Context, argv []string, env map[string]string, account string) ([]byte, error)
+	Capture(ctx context.Context, argv []string, env map[string]string) ([]byte, error)
 }
 
 // StdinCapturer runs one internal step of the Python CLI with its standard input and returns what it printed
 // (Runner.CaptureStdin).
 type StdinCapturer interface {
-	CaptureStdin(ctx context.Context, argv []string, env map[string]string, account string, stdin io.Reader) ([]byte, error)
+	CaptureStdin(ctx context.Context, argv []string, env map[string]string, stdin io.Reader) ([]byte, error)
 }
 
 // nonNil is v, or an empty slice for none: encoding/json writes a nil slice as null.

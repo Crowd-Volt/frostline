@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -87,7 +86,7 @@ func exitOf(w *wire.Conn, c wire.Call) int { //nolint:gocritic // a test helper
 // A connection handed to a sandboxed process carries no authority: the call it writes is refused.
 func TestAConnectionHandedToASandboxedChildIsRefused(t *testing.T) {
 	t.Parallel()
-	b := newBox(t, false, time.Second)
+	b := newBox(t, time.Second)
 	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: b.sock, Net: "unix"})
 	must(t, err)
 	f, err := c.File()
@@ -114,7 +113,7 @@ func errorsAs(err error, ee **exec.ExitError) bool {
 func TestASenderThatSandboxesItselfWhileQueuedIsRefusedAtDispatch(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
+	b := newBoxWith(t, time.Second, map[string]service.Handler{
 		"tap": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			if c.Device == "held" {
 				<-release
@@ -143,46 +142,20 @@ func TestASenderThatSandboxesItselfWhileQueuedIsRefusedAtDispatch(t *testing.T) 
 	}
 }
 
-// A native handler runs only on a positive grant: a call only the legacy CLI may decide is refused for a Go verb.
-func TestANativeHandlerNeverRunsOnADeferral(t *testing.T) {
+func TestRunOwnerOnlyReachesTheCLI(t *testing.T) {
 	t.Parallel()
-	ran := false
-	var mu sync.Mutex
-	b := newBoxWith(t, true, time.Second, map[string]service.Handler{
-		"tap": func(context.Context, *service.Request) (service.Reply, error) {
-			mu.Lock()
-			ran = true
-			mu.Unlock()
-			return service.Reply{Code: 0}, nil
-		},
-	})
-	r := roundTrip(t, b.sock, call("tap", "free1", `{}`, nil)) // unowned, unreserved: live state decides
-	mu.Lock()
-	defer mu.Unlock()
-	if ran || r.exit == nil || r.exit.Code != 2 || r.exit.Error.Code != wire.CodeDenied {
-		t.Fatalf("ran %v, reply %+v", ran, r)
-	}
-}
-
-func TestRunOwnerOnlyReachesTheCLIAndTheGate(t *testing.T) {
-	t.Parallel()
-	b := newBox(t, false, time.Second)
+	b := newBox(t, time.Second)
 	c := call("tap", "d1", `{}`, nil)
 	c.RunOwnerOnly = true
 	r := roundTrip(t, b.sock, c)
 	if r.exit == nil || !strings.HasPrefix(r.out, "argv:--run-owner-only --device d1 tap") {
 		t.Fatalf("%+v", r)
 	}
-	team := newBox(t, true, time.Second)
-	c.Device = "free1"
-	if r := roundTrip(t, team.sock, c); r.exit == nil || r.exit.Code != 3 || r.accepted || !strings.Contains(r.out, `"error":"no-session"`) {
-		t.Fatalf("a run reached an unowned device, or its refusal is not the no-session class: %+v", r)
-	}
 }
 
 func TestDeviceNamesAreValidatedBeforeAnythingIsQueued(t *testing.T) {
 	t.Parallel()
-	b := newBox(t, false, time.Second)
+	b := newBox(t, time.Second)
 	for _, d := range []string{"abcdefghijklmnopq", "a_b", "x.y"} {
 		r := roundTrip(t, b.sock, call("tap", d, `{}`, nil))
 		if r.exit == nil || r.exit.Error.Code != wire.CodeUsage || r.accepted {
@@ -205,7 +178,7 @@ func TestTenThousandSequentialCallsDoNotGrow(t *testing.T) {
 	if inOwnProcess(t, "GOMAXPROCS=2") {
 		return
 	}
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
+	b := newBoxWith(t, time.Second, map[string]service.Handler{
 		"tap": func(context.Context, *service.Request) (service.Reply, error) { return service.Reply{Code: 0}, nil },
 	})
 	warm := func(n int) {
@@ -233,6 +206,9 @@ func TestTenThousandSequentialCallsDoNotGrow(t *testing.T) {
 	if after := runtime.NumGoroutine(); after > before+5 {
 		t.Fatalf("goroutines %d → %d", before, after)
 	}
+	for b.srv.DeviceActors() != 0 && time.Now().Before(deadline) { // the last call's actor ends just after its reply
+		time.Sleep(50 * time.Millisecond)
+	}
 	if n := b.srv.DeviceActors(); n != 0 {
 		t.Fatalf("%d scheduler entries after 10k calls", n)
 	}
@@ -242,7 +218,7 @@ func TestTenThousandSequentialCallsDoNotGrow(t *testing.T) {
 func TestStopRacesWithArrivingConnections(t *testing.T) {
 	t.Parallel()
 	for range 5 {
-		b := newBoxWith(t, false, 200*time.Millisecond, map[string]service.Handler{
+		b := newBoxWith(t, 200*time.Millisecond, map[string]service.Handler{
 			"tap": func(context.Context, *service.Request) (service.Reply, error) { return service.Reply{Code: 0}, nil },
 		})
 		var wg sync.WaitGroup
@@ -282,7 +258,7 @@ var _ = json.RawMessage{}
 // reader is never blocked on the handler.
 func TestCancelIsReadWhileStdinIsBackedUp(t *testing.T) {
 	t.Parallel()
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
+	b := newBoxWith(t, time.Second, map[string]service.Handler{
 		"mcp": func(ctx context.Context, _ *service.Request) (service.Reply, error) {
 			<-ctx.Done() // never reads stdin
 			return service.Reply{Code: 130}, nil
@@ -309,55 +285,19 @@ func TestCancelIsReadWhileStdinIsBackedUp(t *testing.T) {
 	}
 }
 
-// The commit check decides admission and authorization from ONE snapshot of the caller policy: a policy change between
-// two reads (a revoked principal, a different team flag) can never be split across the two halves.
-func TestTheCommitCheckReadsThePolicyOnce(t *testing.T) {
-	t.Parallel()
-	type seen struct {
-		err   error
-		reads int64
-	}
-	got := make(chan seen, 1)
-	var reads atomic.Pointer[countingPolicy] // set once the box exists, before the call is sent
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
-		"tap": func(_ context.Context, c *service.Request) (service.Reply, error) {
-			n := reads.Load()
-			before := n.n.Load()
-			err := c.Commit()
-			got <- seen{err, n.n.Load() - before}
-			return service.Reply{Code: 0}, nil
-		},
-	})
-	reads.Store(b.reads)
-	c := dial(t, b.sock)
-	must(t, c.Send(call("tap", "alice", `{}`, nil)))
-	for {
-		f, _, err := c.Recv()
-		if err != nil || f == nil {
-			t.Fatal(err)
-		}
-		if f.Type() == wire.TExit {
-			break
-		}
-	}
-	if r := <-got; r.err != nil || r.reads != 1 {
-		t.Fatalf("the commit check read the policy %d times (%v)", r.reads, r.err)
-	}
-}
-
-// A start during a kit switch (the installer's lock exists) is refused before the policy, the kit or the socket is used.
+// A start during a kit switch (the installer's lock exists) is refused before the kit or the socket is used.
 func TestServeIsRefusedDuringAKitSwitch(t *testing.T) {
 	dir := t.TempDir()
 	lock := filepath.Join(dir, "core-switch.lock")
 	must(t, os.WriteFile(lock, nil, 0o600))
 	defer func(old string) { SwitchLock = old }(SwitchLock)
 	SwitchLock = lock
-	err := serve([]string{"--callers", filepath.Join(dir, "absent.json"), "--home", dir, "--state", dir})
+	err := serve([]string{"--home", dir, "--state", dir})
 	if !errors.Is(err, errSwitching) {
 		t.Fatalf("serve during a kit switch: %v", err)
 	}
 	must(t, os.Remove(lock))
-	if err := serve([]string{"--callers", filepath.Join(dir, "absent.json"), "--home", dir, "--state", dir}); errors.Is(err, errSwitching) {
+	if err := serve([]string{"--home", dir, "--state", dir}); errors.Is(err, errSwitching) {
 		t.Fatal("refused with no switch in progress")
 	}
 }
@@ -367,7 +307,7 @@ func TestServeIsRefusedDuringAKitSwitch(t *testing.T) {
 func TestAHandedConnectionIsRefusedBeforeItIsQueued(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
+	b := newBoxWith(t, time.Second, map[string]service.Handler{
 		"tap": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			if c.Device == "held" {
 				<-release
@@ -398,19 +338,9 @@ func TestAHandedConnectionIsRefusedBeforeItIsQueued(t *testing.T) {
 	}
 }
 
-func TestCodeModeOriginForcesTheLiveCustodyCheck(t *testing.T) {
-	t.Parallel()
-	b := newBox(t, true, time.Second)
-	c := call("tap", "free1", `{}`, nil)
-	c.Origin = wire.OriginCodeMode
-	if r := roundTrip(t, b.sock, c); r.exit == nil || r.exit.Code != 3 || r.accepted {
-		t.Fatalf("Code Mode origin reached an unowned device: %+v", r)
-	}
-}
-
 func TestRestrictedOriginRefusesForward(t *testing.T) {
 	t.Parallel()
-	b := newBox(t, false, time.Second)
+	b := newBox(t, time.Second)
 	for _, origin := range []wire.Origin{wire.OriginServe, wire.OriginCodeMode, wire.OriginMCP,
 		wire.OriginSSHForced, wire.OriginJournal, wire.OriginGated, wire.OriginExtension} {
 		c := call("forward", "", `{}`, nil)
@@ -424,7 +354,7 @@ func TestRestrictedOriginRefusesForward(t *testing.T) {
 
 func TestSoloIsRefusedUntilAVerbMapsIt(t *testing.T) {
 	t.Parallel()
-	b := newBox(t, false, time.Second)
+	b := newBox(t, time.Second)
 	c := call("devices", "", `{}`, nil)
 	c.Solo = true
 	if r := roundTrip(t, b.sock, c); r.exit == nil || r.exit.Code != 2 || r.accepted {

@@ -135,7 +135,7 @@ class Which(unittest.TestCase):
             )
             assert fn, "apps_for_old_kit not found in install.sh"
             script = (
-                'SVC_USER=svc STATE=/state APPS_TO_FILES_PY=PY\ndoit(){ shift; printf "%s\\n" "$*"; }\n'
+                'RUN_ACCOUNT=svc RUN_STATE=/state APPS_TO_FILES_PY=PY\ndoit(){ shift; printf "%s\\n" "$*"; }\n'
                 + fn.group(0)
                 + f'apps_for_old_kit "{kits["old"]}" "{kits["new"]}"\n'
             )
@@ -146,7 +146,7 @@ class Which(unittest.TestCase):
 
     def test_only_a_rollback_below_the_records_exports(self) -> None:
         self.assertEqual(
-            self.run_switch(True, False), ["sudo -u svc python3 -I -c PY /state"]
+            self.run_switch(True, False), ["sudo -n -u svc python3 -I -c PY /state"]
         )
         for old, new in ((True, True), (False, False), (False, True)):
             self.assertEqual(self.run_switch(old, new), [], (old, new))

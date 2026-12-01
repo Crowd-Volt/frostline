@@ -6602,14 +6602,8 @@ def _doctor_shared_cache() -> dict | None:
         if missing:
             fix = CACHE_TOOLS_REPAIR
         else:
-            try:
-                service = Path('/etc/frostline/user').read_text().strip() or 'frostline'
-            except OSError:
-                service = 'frostline'
             wrapper = os.environ.get('FROSTLINE_WRAPPER', '/usr/local/bin/frostline')
-            fix = 'run as a box admin: ' + shlex.join([
-                'sudo', '-u', service, '-H', 'env', '-u', 'SUDO_USER', wrapper, '_warm-wait', '--timeout',
-                str(TEAM_CACHE_WARM_TIMEOUT_S), '--json'])
+            fix = shlex.join([wrapper, '_warm-wait', '--timeout', str(TEAM_CACHE_WARM_TIMEOUT_S), '--json'])
     note = 'cache: failed (%s), launches are uncached' % reason if failed else sc['note']
     return dict(sc, note=note, reason=reason, next=fix, check_status='fail' if failed else 'warn')
 
@@ -15008,11 +15002,10 @@ def _record_io(a, words):
     instance bind the recorder and its worker to this take, a.out is the folder the recorder writes; the worker keeps its parent's gate"""
     core_io = os.environ.pop('FROSTLINE_CORE_IO_DIR', '')
     try:
-        service = Path('/etc/frostline/user').read_text().strip()
         work = Path(core_io)
         parent = (R / 'core-io').resolve(strict=True)
         st = work.lstat()
-        if ((GATED and os.environ.get('FROSTLINE_RECORD_WORKER') != '1') or os.getuid() != USERS.user_uid(service) or os.geteuid() != os.getuid()
+        if ((GATED and os.environ.get('FROSTLINE_RECORD_WORKER') != '1') or os.geteuid() != os.getuid()
                 or not work.name.startswith('take-') or work.parent != parent
                 or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid()
                 or stat.S_IMODE(st.st_mode) != 0o700):
@@ -15376,11 +15369,10 @@ def _member_io(a):
             'flow': ('archive-', 'plan.yaml'),
         }[a.cmd]
         try:
-            service = Path('/etc/frostline/user').read_text().strip()
             work = Path(core_io)
             parent = (R / 'core-io').resolve(strict=True)
             st = work.lstat()
-            if (GATED or os.getuid() != USERS.user_uid(service) or os.geteuid() != os.getuid()
+            if (GATED or os.geteuid() != os.getuid()
                     or not work.name.startswith(prefix) or work.parent != parent
                     or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid()
                     or stat.S_IMODE(st.st_mode) != 0o700):

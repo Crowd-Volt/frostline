@@ -109,7 +109,7 @@ func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			call := &service.Request{
-				Caller: service.Caller{Principal: principal.Principal{UID: uid, Role: principal.RoleService}},
+				Caller: service.Caller{Principal: principal.Principal{UID: uid}},
 				Verb:   wire.VerbName(verb),
 				Args:   args,
 				Reply:  wire.ReplyText,

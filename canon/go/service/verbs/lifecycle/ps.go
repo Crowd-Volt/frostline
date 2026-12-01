@@ -13,7 +13,6 @@ import (
 	"frostline/domain/lifecycle"
 	"frostline/domain/status"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // psDeadline bounds the device-process query (frostline_commands/host_reads.ps: 5 s).
@@ -34,43 +33,27 @@ func leftoverNext(pids []int) string {
 		"frostline doctor   (it names them), and kill by exact PID as the service user: kill " + strings.Join(words, " ")
 }
 
-// scope is the cgroups a caller's ps looks in.
-func (h *Ps) scope(w who) lifecycle.ProcScope {
-	sc := lifecycle.ProcScope{UIDs: []uint32{h.ServiceUID}}
-	if w.Account == "" {
-		sc.AllServed = true
-		return sc
-	}
-	if uid, ok, err := h.Facts.UID(w.Account); err == nil && ok {
-		sc.ServedUIDs = []uint32{uid}
-		if w.Admin || !w.Team {
-			sc.UIDs = append(sc.UIDs, uid)
-		}
-	}
-	return sc
+// scope is the cgroups ps looks in: the core's own account's.
+func (h *Ps) scope() lifecycle.ProcScope {
+	return lifecycle.ProcScope{UIDs: []uint32{h.ServiceUID}, AllServed: true}
 }
 
 // Handle answers one ps call.
 func (h *Ps) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
-	w := h.who(c)
 	all, err := h.load(ctx)
-	var owners ownerBook
-	if err == nil {
-		owners, err = h.owners(ctx, w)
-	}
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's session records could not be read; nothing was done")
 	}
 	var live []*stored
 	for _, s := range all {
-		if !terminal(str(s.doc, "state")) && s.alive && h.readDenial(c, w, s, owners) == nil {
+		if !terminal(str(s.doc, "state")) && s.alive {
 			live = append(live, s)
 		}
 	}
 	qctx, cancel := context.WithTimeout(ctx, psDeadline)
 	defer cancel()
-	procs, err := h.Procs(qctx, h.scope(w))
+	procs, err := h.Procs(qctx, h.scope())
 	if errors.Is(err, lifecycle.ErrProcDeadline) || qctx.Err() != nil {
 		return psFailure(c, service.ClassTimeout, "process inspection did not finish within 5 seconds", "retry frostline ps"), nil
 	}
@@ -78,12 +61,12 @@ func (h *Ps) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return psFailure(c, service.ClassInternal, "cannot inspect the host process table", "frostline doctor"), nil
 	}
 	now := float64(h.now().UnixNano()) / 1e9
-	devices, leftover := h.table(live, procs, owners, w, now)
-	if w.Team && w.Account != "" || c.RunOwnerOnly {
+	devices, leftover := h.table(live, procs, now)
+	if c.RunOwnerOnly {
 		leftover = []map[string]any{} // no readable provenance for a path with no authorized session (Code Mode never has one)
 	}
 	for _, d := range devices {
-		if fw := h.forwards(d, w, owners); len(fw) > 0 {
+		if fw := h.forwards(d); len(fw) > 0 {
 			d["forwards"] = fw
 		}
 	}
@@ -99,7 +82,7 @@ func (h *Ps) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		res["status"] = "running"
 	}
 	if res["status"] == "empty" {
-		h.launchFailed(c, w, all, owners, res)
+		h.launchFailed(c, all, res)
 	}
 	if len(leftover) > 0 {
 		var pids []int
@@ -124,13 +107,10 @@ func pyBool(b bool) string {
 }
 
 // launchFailed is `ps`'s answer for an empty box whose selected device's last launch failed (not orphaned, readable).
-func (h *Ps) launchFailed(c *service.Request, w who, all []*stored, owners ownerBook, res map[string]any) {
+func (h *Ps) launchFailed(c *service.Request, all []*stored, res map[string]any) {
 	key := string(c.Device)
 	if key == "" {
 		key = soloKey
-		if w.Team && w.Account != "" {
-			key = authz.DefaultDevice(w.Account, h.Facts)
-		}
 	}
 	for _, s := range all {
 		if s.key != key {
@@ -141,7 +121,7 @@ func (h *Ps) launchFailed(c *service.Request, w who, all []*stored, owners owner
 		failed := state == "failed" || ((state == "launching" || state == "ready") && exited)
 		judge := h.Judge()
 		orphaned := !terminal(state) && judge.Judge(&s.rec) != service.Alive
-		if failed && !orphaned && h.readDenial(c, w, s, owners) == nil {
+		if failed && !orphaned {
 			res["status"] = "launch-failed"
 			res["launch_failure"] = map[string]any{"session": nilIfEmpty(str(s.doc, "id")), "device": nilIfEmpty(s.device())}
 			res["next"] = "frostline doctor --last"
@@ -152,7 +132,7 @@ func (h *Ps) launchFailed(c *service.Request, w who, all []*stored, owners owner
 
 // table is frostline_ps.table: each live device with its age, time left and process count; the processes whose prefix
 // belongs to no live session, grouped by prefix.
-func (h *Ps) table(live []*stored, procs []lifecycle.DeviceProc, owners ownerBook, w who, now float64) ([]map[string]any, []map[string]any) {
+func (h *Ps) table(live []*stored, procs []lifecycle.DeviceProc, now float64) ([]map[string]any, []map[string]any) {
 	byPrefix := map[string][]lifecycle.DeviceProc{}
 	for _, p := range procs {
 		byPrefix[p.Folder] = append(byPrefix[p.Folder], p)
@@ -173,17 +153,11 @@ func (h *Ps) table(live []*stored, procs []lifecycle.DeviceProc, owners ownerBoo
 			slices.Sort(pids)
 		}
 		dname := s.device()
-		var owner any
-		if w.Team && dname != "" {
-			if o, ok := owners.device[dname]; ok {
-				owner = o
-			}
-		}
 		var app any
 		if a, ok := s.doc["app"].(map[string]any); ok && str(a, "app_name") != "" {
 			app = str(a, "app_name")
 		}
-		row := map[string]any{"device": nilIfEmpty(dname), "owner": owner, "session": nilIfEmpty(str(s.doc, "id")), "app": app,
+		row := map[string]any{"device": nilIfEmpty(dname), "owner": nil, "session": nilIfEmpty(str(s.doc, "id")), "app": app,
 			"state": nilIfEmpty(str(s.doc, "state")), "age_s": nil, "remaining_s": nil, "processes": count, "pids": pids, "prefix": nilIfEmpty(prefix),
 			"supervisor_pid": s.doc["supervisor_pid"]}
 		if t, ok := s.doc["t_up"].(float64); ok && t != 0 {
@@ -194,9 +168,6 @@ func (h *Ps) table(live []*stored, procs []lifecycle.DeviceProc, owners ownerBoo
 		}
 		if dname == bgDevice {
 			row["internal"] = true
-		}
-		if w.Team {
-			row["mine"] = owner != nil && owner == w.Account
 		}
 		devices = append(devices, row)
 	}
@@ -238,19 +209,12 @@ func sortKey(prefix string) string {
 	return prefix
 }
 
-// forwards is the forwards of a device as ps shows them: the host names a member maps go to the device's owner and to
-// admins only (review 9 I1).
-func (h *Ps) forwards(row map[string]any, w who, owners ownerBook) []map[string]any {
+// forwards is the forwards of a device as ps shows them.
+func (h *Ps) forwards(row map[string]any) []map[string]any {
 	device, _ := row["device"].(string)
-	list := h.Forwards(device)
-	mine := !w.Team || w.Admin || w.Account == "" || (device != "" && owners.device[device] == w.Account)
 	var out []map[string]any
-	for _, f := range list {
-		r := map[string]any{"id": f.ID, "reach": f.Reach}
-		if mine {
-			r["name"], r["name_mapped"] = f.Name, f.NameMapped
-		}
-		out = append(out, r)
+	for _, f := range h.Forwards(device) {
+		out = append(out, map[string]any{"id": f.ID, "reach": f.Reach, "name": f.Name, "name_mapped": f.NameMapped})
 	}
 	return out
 }

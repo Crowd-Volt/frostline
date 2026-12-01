@@ -29,7 +29,7 @@ func TestServeBlobsAreTheCoreStore(t *testing.T) {
 		return
 	}
 	s, _ := testBlobStore(t, 1<<30)
-	b := newBoxWith(t, true, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
 	uid, _, _ := me(t)
 	blobs := memberserve.NewBlobs(b.sock)
 	ctx := t.Context()
@@ -94,7 +94,7 @@ func TestServeBlobsSpaceRefusal(t *testing.T) {
 		return
 	}
 	s, _ := testBlobStore(t, 0)
-	b := newBoxWith(t, true, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
 	data := bytes.Repeat([]byte("y"), 1<<20)
 	_, err := memberserve.NewBlobs(b.sock).Write(t.Context(), sha256.Sum256(data), int64(len(data)), 0, bytes.NewReader(data))
 	var refused *https.BlobError
@@ -110,7 +110,7 @@ func TestServeUploadAndCallThroughTheCore(t *testing.T) {
 		return
 	}
 	s, _ := testBlobStore(t, 1<<30)
-	b := newBoxWith(t, true, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
 	dir := filepath.Join(t.TempDir(), "tls")
 	must(t, os.Mkdir(dir, 0o700))
 	id, err := https.LoadIdentity(t.Context(), dir, time.Now())
@@ -205,7 +205,7 @@ func (admitAll) Admit(context.Context, https.Grant, *wire.Call) error { return n
 func TestServeRefusesMidBodyOverHTTPS(t *testing.T) {
 	t.Parallel()
 	s, _ := testBlobStore(t, 0)
-	b := newBoxWith(t, true, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
 	dir := filepath.Join(t.TempDir(), "tls")
 	must(t, os.Mkdir(dir, 0o700))
 	id, err := https.LoadIdentity(t.Context(), dir, time.Now())

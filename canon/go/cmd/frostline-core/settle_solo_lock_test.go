@@ -49,7 +49,7 @@ func TestASwipeNamingNoDeviceHoldsTheSoloSettleLock(t *testing.T) {
 	solo := statelayout.DeviceRoot(state, "")
 	named := statelayout.DeviceRoot(state, "d1")
 	must(t, os.MkdirAll(named, 0o700))
-	srv, err := service.NewServer(&service.Config{Admission: local.NewAdmission(local.StaticPolicy(local.Policy{SvcUID: uid}), local.SystemAccounts()),
+	srv, err := service.NewServer(&service.Config{Admission: local.NewAdmission(uid, "test"),
 		Facts: hostfacts.Host{State: state}, Reads: newStatusDeps("", state, hostfacts.Host{State: state}, testOwners(t)), Verbs: verbs, Decoders: decoders, EnvKeep: keep, Natives: natives,
 		CallLog: calllog.New(&walkRuns{}), Log: slog.New(slog.NewTextHandler(&lockedBuffer{}, nil)), SettleHold: hostfacts.SettleHolder(state)})
 	if err != nil || srv == nil {

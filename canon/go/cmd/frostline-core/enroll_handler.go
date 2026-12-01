@@ -8,13 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/user"
 	"regexp"
-	"strconv"
 	"time"
 
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
 	"frostline/api/signedmanifest"
 	"frostline/api/wire"
 	"frostline/schema"
@@ -32,52 +29,21 @@ type enrollStore interface {
 	RedeemEnrollCode(ctx context.Context, uid uint32, code string) error
 }
 
-// enrollAccount names who an invite may be minted for: the account's uid, or an error when NAME is not a member of this
-// box (the admin, or an account in frostline-users).
+// enrollAccount names who an invite may be minted for: the account's uid, or an error when NAME is not this core's account.
 type enrollAccount func(name string) (uint32, error)
 
 var (
-	errEnrollTarget = errors.New("that account is not a member of this box")
-	enrollNameRE    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
+	errEnrollTarget = errors.New("that is not the account this core runs as")
 	enrollCodeRE    = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
 )
 
-// boxMember resolves NAME against the passwd file and the caller policy now in force: the recorded admin or an account
-// that the live group database lists in users_gid.
-func boxMember(policies local.PolicySource, accounts local.Accounts) enrollAccount {
+// ownAccount resolves NAME: only the account the core runs as.
+func ownAccount(account string, uid uint32) enrollAccount {
 	return func(name string) (uint32, error) {
-		if !enrollNameRE.MatchString(name) {
+		if name != account {
 			return 0, errEnrollTarget
 		}
-		u, err := user.Lookup(name)
-		if err != nil {
-			return 0, errEnrollTarget
-		}
-		n, err := strconv.ParseUint(u.Uid, 10, 32)
-		if err != nil || n == 0 {
-			return 0, errEnrollTarget
-		}
-		uid := uint32(n)
-		pol, err := policies.Current()
-		if err != nil {
-			return 0, fmt.Errorf("caller policy: %w", err)
-		}
-		if pol.AdminUID != nil && *pol.AdminUID == uid {
-			return uid, nil
-		}
-		if pol.UsersGID == nil {
-			return 0, errEnrollTarget
-		}
-		gids, err := accounts.GroupIDs(uid)
-		if err != nil {
-			return 0, errEnrollTarget
-		}
-		for _, g := range gids {
-			if g == *pol.UsersGID {
-				return uid, nil
-			}
-		}
-		return 0, errEnrollTarget
+		return uid, nil
 	}
 }
 
@@ -101,13 +67,12 @@ func enrollCodeFrom(r io.Reader) (string, error) {
 // enrollHandler serves the verb _enroll (design W2-serve §4):
 //
 //	_enroll mint NAME     → {"name","code","id","expires","core"}  core = fingerprint of the key that signs client manifests
-//	_enroll manifest client    → the signed client manifest of the kit this core runs from   an admin or root for any member; a member only for itself
+//	_enroll manifest client    → the signed client manifest of the kit this core runs from
 //	_enroll check CODE    → {"account"}                 whether the caller could redeem CODE now; spends nothing
 //	_enroll redeem CODE   → {"account"}                 the caller redeems a code minted for ITS OWN uid
 //
-// A member's serve calls check and redeem as that member, so a code is useless on any other account's serve. A code minted for
-// another account, an unknown, expired or used one, are one answer and the code is not burned by a wrong account. The
-// service account never mints or redeems.
+// The account's serve calls check and redeem as that account, so a code is useless on any other account's serve. A code minted for
+// another account, an unknown, expired or used one, are one answer and the code is not burned by a wrong account.
 func enrollHandler(store enrollStore, member enrollAccount, sign manifestSigner) service.Handler {
 	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
 		args, ok := service.TypedArguments(c.Args).(*schema.InternalEnrollArgs)
@@ -138,9 +103,6 @@ func enrollManifest(sign manifestSigner) service.Reply {
 }
 
 func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, caller *service.Caller, action, value string) service.Reply {
-	if !caller.Enrolls() {
-		return enrollRefusal(wire.CodeDenied, errors.New("_enroll is for the box's people, not the service"))
-	}
 	switch action {
 	case "mint":
 		// A code becomes a 90-day token on the member's serve, so minting is a direct-shell act like forward changes are: a
@@ -148,13 +110,13 @@ func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, s
 		if caller.Origin.Restricted() {
 			return enrollRefusal(wire.CodeDenied, errors.New("invites require a direct shell as your Unix account"))
 		}
-		return enrollMint(ctx, store, member, sign, caller, value)
+		return enrollMint(ctx, store, member, sign, value)
 	case "manifest":
 		// The core-signed client manifest (REVIEW-1690 B2): any caller the core admits may ask, from any origin; serve relays
 		// it to a laptop whose invite carried the fingerprint of the key that signs it.
 		return enrollManifest(sign)
 	case "revoke":
-		return enrollRevoke(ctx, store, caller, value)
+		return enrollRevoke(ctx, store, value)
 	case "check", "redeem":
 		if !enrollCodeRE.MatchString(value) {
 			return enrollRefusal(wire.CodeDenied, sqlite.ErrEnrollCode)
@@ -175,10 +137,7 @@ func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, s
 	}
 }
 
-func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, caller *service.Caller, name string) service.Reply {
-	if caller.Member() && name != caller.Principal.Account {
-		return enrollRefusal(wire.CodeDenied, errors.New("a member may invite only itself; an admin invites others"))
-	}
+func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, name string) service.Reply {
 	uid, err := member(name)
 	if err != nil {
 		if errors.Is(err, errEnrollTarget) {
@@ -212,12 +171,9 @@ func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, si
 	return enrollResult(map[string]any{"name": name, "code": code, "id": sqlite.EnrollID(code), "expires": expires.Unix(), "core": fingerprint, "pinset": pinset, "seq": seq})
 }
 
-// enrollRevoke withdraws an unused code by the id its mint printed. Only an administrator does: a member who lost a code asks
-// its admin, and a withdrawn code is one the box no longer knows (redeem says what it says for any unknown code).
-func enrollRevoke(ctx context.Context, store enrollStore, caller *service.Caller, id string) service.Reply {
-	if !caller.Administrator() {
-		return enrollRefusal(wire.CodeDenied, errors.New("only an administrator withdraws an invite"))
-	}
+// enrollRevoke withdraws an unused code by the id its mint printed: a withdrawn code is one the core no longer knows (redeem says
+// what it says for any unknown code).
+func enrollRevoke(ctx context.Context, store enrollStore, id string) service.Reply {
 	if !sqlite.ValidEnrollID(id) {
 		return enrollRefusal(wire.CodeUsage, errUsageEnroll)
 	}

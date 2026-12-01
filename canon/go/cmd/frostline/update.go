@@ -122,7 +122,7 @@ func (app *frontend) pinOrigin() bool {
 }
 
 // contextChosen reports whether a call runs through a context: one named by --context or FROSTLINE_CONTEXT, else the saved
-// current one (never for what serve runs on the box, and never as root or the service user).
+// current one (never for what serve runs on the box, and never as root).
 func (app *frontend) contextChosen(name string) bool {
 	if !app.contextsAllowed() {
 		return false

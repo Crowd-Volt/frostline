@@ -17,13 +17,12 @@ type Runtime interface {
 	Reader
 }
 
-// RunAs is who a runtime call runs as and on which device: the caller's account ("" for the service), the device ("" is the solo
-// one), the environment the caller's call carried, and the gates the runtime applies itself.
+// RunAs is on which device a runtime call runs: the device ("" is the solo one), the environment the caller's call carried, and the
+// gates the runtime applies itself.
 type RunAs struct {
-	Env     map[string]string
-	Device  string // "" is the caller's own default device, or the solo device when Solo says so
-	Account string
-	Force   bool // an admin's --all stops every device of the box, others' too: the runtime is told it may (the owner gate)
+	Env    map[string]string
+	Device string // "" is the caller's own default device, or the solo device when Solo says so
+	Force  bool   // an admin's --all stops every device of the box, others' too: the runtime is told it may (the owner gate)
 	// Solo names the box's solo session when Device is "": a stop's scope decides it (`down`); a launch never asks for it.
 	Solo bool
 	// RunOwnerOnly is a Code Mode call's mark: the runtime rechecks that the run it reads is the caller's own.

@@ -138,11 +138,6 @@ class F2ImagesDirCreation(_Image):
         with mock.patch('sys.stderr'), self.assertRaises(SystemExit):
             self.fm.images_fd(self.state)
 
-    def test_installer_makes_the_store(self):
-        src = (TOOLS.parent / 'kit' / 'install.sh').read_text()
-        self.assertIn("mkdir -m 0755 '$STATE/images'", src)
-
-
 class F3ImageMountUmountRemove(_Image):
     def test_mount_uses_the_checked_inode_after_a_swap(self):
         self.installed()

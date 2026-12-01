@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +24,7 @@ func TestSocketLaunchSecretsAdmission(t *testing.T) {
 		received <- c.LaunchSecrets
 		return service.Reply{}, nil
 	}}
-	b := newBoxWith(t, false, time.Second, handlers)
+	b := newBoxWith(t, time.Second, handlers)
 	for name, tc := range map[string]struct {
 		values map[string]string
 		args   string
@@ -106,15 +105,6 @@ func TestSocketLaunchSecretsAdmission(t *testing.T) {
 	default:
 		t.Fatal("valid launch did not reach the handler")
 	}
-	if os.Geteuid() != 0 {
-		team := newBoxWith(t, true, time.Second, handlers)
-		c := call("up", "", `{"app_arg":[{"secret":"key"}]}`, nil)
-		c.LaunchSecrets = valid.LaunchSecrets
-		r := roundTrip(t, team.sock, c)
-		if r.accepted || r.exit == nil || r.exit.Code != 2 || !strings.Contains(r.out, "use --secret-env") {
-			t.Fatalf("team secret argument not refused: %+v", r)
-		}
-	}
 }
 
 // lab 5 r19: a member's uploaded app folder, over the socket, reaches the Go `up` and `relaunch` with its descriptor (the admission
@@ -134,7 +124,7 @@ func TestSocketAnAppFolderReachesTheGoLaunchVerbs(t *testing.T) {
 			return service.Reply{}, nil
 		}
 	}
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{"up": handler("up"), "relaunch": handler("relaunch")})
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"up": handler("up"), "relaunch": handler("relaunch")})
 	path := filepath.Join(t.TempDir(), "source.tar")
 	must(t, os.WriteFile(path, []byte("an app folder as a tar"), 0o600))
 	input, err := os.Open(path) //nolint:gosec // test fixture

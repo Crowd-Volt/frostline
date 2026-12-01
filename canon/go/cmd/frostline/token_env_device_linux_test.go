@@ -18,8 +18,7 @@ import (
 // `frostline token create --name ci --scope admin` without --device gets a token pinned to that device, with admin dropped,
 // and nothing says so.
 func TestTokenCreateIgnoresTheEnvironmentDevice(t *testing.T) {
-	app, out, errs, _ := serveApp(t, map[string]string{"FROSTLINE_DEVICE": "lap1"}, 1000, false)
-	app.isTeam = func() bool { return true }
+	app, out, errs, _ := serveApp(t, map[string]string{"FROSTLINE_DEVICE": "lap1"}, 1000)
 	app.lookupEnv = func(string) (string, bool) { return "", false }
 	if code := app.run(context.Background(), []string{"token", "create", "--name", "wide", "--scope", "drive"}); code != 0 || !strings.HasPrefix(out.String(), "flt_") {
 		t.Fatalf("create without --device, FROSTLINE_DEVICE=lap1: %d %q %q", code, out.String(), errs.String())
@@ -33,8 +32,7 @@ func TestTokenCreateIgnoresTheEnvironmentDevice(t *testing.T) {
 
 // Two pins arrive as two pins: the front takes the first --device, the verb reads the second, and the fix puts the first back.
 func TestTokenCreateKeepsTwoPins(t *testing.T) {
-	app, out, _, _ := serveApp(t, nil, 1000, false)
-	app.isTeam = func() bool { return true }
+	app, out, _, _ := serveApp(t, nil, 1000)
 	app.lookupEnv = func(string) (string, bool) { return "", false }
 	if code := app.run(context.Background(), []string{"token", "create", "--name", "two", "--scope", "drive", "--device", "d1", "--device", "d2"}); code != 0 || !strings.HasPrefix(out.String(), "flt_") {
 		t.Fatalf("create: %d %q", code, out.String())

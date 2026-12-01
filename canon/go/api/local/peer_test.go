@@ -3,14 +3,12 @@ package local
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -118,21 +116,19 @@ func peerOf(t *testing.T, mode string) (Peer, *exec.Cmd) {
 	return p, cmd
 }
 
-func u32(v uint32) *uint32 { return &v }
+func me() uint32 { return uint32(os.Getuid()) } //nolint:gosec // a uid
 
-// fakeAccounts names every uid acctUID and puts it in the groups listed for it.
-type fakeAccounts map[uint32][]uint32
+func admitter() *Admission { return NewAdmission(me(), "me") }
 
-func (fakeAccounts) Name(uid uint32) (string, error) { return "acct" + strconv.Itoa(int(uid)), nil }
-func (fakeAccounts) UID(name string) (uint32, error) {
-	n, err := strconv.ParseUint(strings.TrimPrefix(name, "acct"), 10, 32)
-	return uint32(n), err
+func refused(t *testing.T, a *Admission, p Peer, why string) {
+	t.Helper()
+	var r *Refusal
+	if _, err := a.Admit(p); !errors.As(err, &r) {
+		t.Fatalf("%s: admitted (%v)", why, err)
+	} else if r.Message != principal.RefusedMessage {
+		t.Fatalf("%s: the refused caller heard %q", why, r.Message)
+	}
 }
-func (f fakeAccounts) GroupIDs(uid uint32) ([]uint32, error) {
-	return append([]uint32{uid}, f[uid]...), nil
-}
-
-var names = fakeAccounts{1001: {500}, 1002: {500}}
 
 func TestPeerCredentialsOfALiveNativeProcess(t *testing.T) {
 	p, cmd := peerOf(t, "plain")
@@ -145,34 +141,21 @@ func TestPeerCredentialsOfALiveNativeProcess(t *testing.T) {
 	if p.NoNewPrivs || !p.Alive {
 		t.Fatalf("%+v", p)
 	}
-	groups, _ := os.Getgroups()
-	if len(p.Groups) != len(groups) {
-		t.Fatalf("groups %v, want %v", p.Groups, groups)
+	got, err := admitter().Admit(p)
+	if err != nil || got.UID != me() || got.Account != "me" {
+		t.Fatalf("a live process of the core's account in its namespace was refused: %+v %v", got, err)
 	}
 }
 
-func TestServiceUIDWithNoNewPrivsIsRefused(t *testing.T) {
+func TestNoNewPrivsPeerIsRefused(t *testing.T) {
 	if os.Getuid() == 0 {
-		t.Skip("known-root-env: fixture needs a non-root peer to exercise the service UID policy")
+		t.Skip("known-root-env: the table has no row for root")
 	}
 	p, _ := peerOf(t, "nnp")
 	if !p.NoNewPrivs {
 		t.Fatalf("NoNewPrivs not seen: %+v", p)
 	}
-	pol := Policy{SvcUID: p.UID}
-	var r *Refusal
-	if _, err := pol.Admit(p, names); !errors.As(err, &r) {
-		t.Fatalf("a guest-like service-uid peer was admitted: %v", err)
-	}
-	if r.Message != principal.RefusedMessage {
-		t.Fatal(r.Message)
-	}
-	// The same uid, as a member or the admin, is refused too: NoNewPrivs is refused for every uid but root.
-	for _, pol := range []Policy{{SvcUID: 1, AdminUID: u32(p.UID)}, {SvcUID: 1, UsersGID: u32(p.GID)}} {
-		if _, err := pol.Admit(p, names); !errors.As(err, &r) {
-			t.Fatalf("NoNewPrivs peer admitted by %+v", pol)
-		}
-	}
+	refused(t, admitter(), p, "a peer that cannot gain privileges (a device's process, a sandbox)")
 }
 
 func TestExitedPeerIsRefusedPidReuse(t *testing.T) {
@@ -180,136 +163,55 @@ func TestExitedPeerIsRefusedPidReuse(t *testing.T) {
 	if p.Alive {
 		t.Fatalf("an exited peer reads alive: %+v", p)
 	}
-	pol := Policy{SvcUID: uint32(os.Getuid())} //nolint:gosec // a uid
-	if _, err := pol.Admit(p, names); err == nil {
+	if _, err := admitter().Admit(p); err == nil {
 		t.Fatal("a peer whose pid is gone was admitted")
 	}
 }
 
-func TestAdmissionTable(t *testing.T) {
-	live := func(uid, gid uint32, groups ...uint32) Peer {
-		return Peer{PID: 10, UID: uid, GID: gid, Groups: groups, Alive: true, SameMountNS: true}
-	}
-	pol := Policy{SvcUID: 999, AdminUID: u32(1000), UsersGID: u32(500)}
-	cases := []struct {
-		pol  Policy
-		name string
-		role principal.Role
-		peer Peer
-	}{
-		{name: "root", pol: pol, peer: live(0, 0), role: principal.RoleRoot},
-		{name: "root with NoNewPrivs", pol: pol, peer: Peer{PID: 10, Alive: true, NoNewPrivs: true}, role: principal.RoleRoot},
-		{name: "service user", pol: pol, peer: live(999, 999), role: principal.RoleService},
-		{name: "service user NNP", pol: pol, peer: Peer{PID: 10, UID: 999, Alive: true, NoNewPrivs: true, SameMountNS: true}, role: ""},
-		{name: "service user in a device unit", pol: pol, peer: Peer{PID: 10, UID: 999, Alive: true, SameMountNS: true, DeviceCgroup: true}, role: ""},
-		{name: "service user in another mount namespace", pol: pol, peer: Peer{PID: 10, UID: 999, Alive: true}, role: ""},
-		{name: "member removed from the group since login", pol: pol, peer: live(1003, 1003, 500), role: ""},
-		{name: "member in a device unit is still a member", pol: pol, peer: Peer{PID: 10, UID: 1001, GID: 1001, Groups: []uint32{500}, Alive: true, DeviceCgroup: true}, role: principal.RoleMember},
-		{name: "service user exited", pol: pol, peer: Peer{PID: 10, UID: 999}, role: ""},
-		{name: "admin", pol: pol, peer: live(1000, 1000), role: principal.RoleAdmin},
-		{name: "admin on a single-user box", pol: Policy{SvcUID: 999, AdminUID: u32(1000)}, peer: live(1000, 1000), role: principal.RoleAdmin},
-		{name: "member by supplementary group", pol: pol, peer: live(1001, 1001, 27, 500), role: principal.RoleMember},
-		{name: "member by primary group", pol: pol, peer: live(1002, 500), role: principal.RoleMember},
-		{name: "member by live database only (no login vector)", pol: pol, peer: live(1002, 1002), role: ""},
-		{name: "member NNP", pol: pol, peer: Peer{PID: 10, UID: 1001, Groups: []uint32{500}, Alive: true, NoNewPrivs: true}, role: ""},
-		{name: "stranger", pol: pol, peer: live(1004, 1004, 27), role: ""},
-		{name: "group member on a single-user box", pol: Policy{SvcUID: 999, AdminUID: u32(1000)}, peer: live(1001, 500, 500), role: ""},
-		{name: "nobody on a box with no admin", pol: Policy{SvcUID: 999}, peer: live(1000, 1000), role: ""},
-	}
-	for _, c := range cases {
-		got, err := c.pol.Admit(c.peer, names)
-		if c.role == "" {
-			var r *Refusal
-			if !errors.As(err, &r) {
-				t.Errorf("%s: admitted as %s", c.name, got.Role)
-			}
-			continue
-		}
-		if err != nil || got.Role != c.role || got.UID != c.peer.UID || got.Account != "acct"+strconv.Itoa(int(c.peer.UID)) {
-			t.Errorf("%s: %+v %v", c.name, got, err)
-		}
-	}
-	if _, err := pol.Admit(live(1000, 1000), noAccounts{}); err == nil {
-		t.Fatal("a uid without an account name was admitted")
-	}
-}
-
-func TestParsePolicy(t *testing.T) {
-	good := []string{
-		`{"admin_uid":1000,"users_gid":null,"svc_uid":999}`,
-		`{"admin_uid":null,"users_gid":500,"svc_uid":999}`,
-	}
-	for _, g := range good {
-		if _, err := ParsePolicy([]byte(g)); err != nil {
-			t.Fatalf("%s: %v", g, err)
-		}
-	}
-	bad := []string{
-		`{"admin_uid":1000,"users_gid":null}`,
-		`{"admin_uid":1000,"users_gid":null,"svc_uid":999,"extra":1}`,
-		`{"admin_uid":1000,"admin_uid":1001,"users_gid":null,"svc_uid":999}`,
-		`{"admin_uid":0,"users_gid":null,"svc_uid":999}`,
-		`{"admin_uid":999,"users_gid":null,"svc_uid":999}`,
-		`{"admin_uid":null,"users_gid":null,"svc_uid":0}`,
-		`{"admin_uid":null,"users_gid":null,"svc_uid":null}`,
-		`{"admin_uid":-1,"users_gid":null,"svc_uid":999}`,
-		`{"admin_uid":"1000","users_gid":null,"svc_uid":999}`,
-	}
-	for _, b := range bad {
-		if _, err := ParsePolicy([]byte(b)); err == nil {
-			t.Fatalf("accepted %s", b)
-		}
-	}
-}
-
-func TestLoadPolicyRefusesAFileRootDoesNotOwn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "callers.json")
-	if err := os.WriteFile(path, []byte(`{"admin_uid":null,"users_gid":null,"svc_uid":999}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if os.Getuid() != 0 {
-		if _, err := LoadPolicy(path); err == nil {
-			t.Fatal("a callers.json owned by a non-root user was accepted")
-		}
-	}
-	link := filepath.Join(t.TempDir(), "link.json")
-	if err := os.Symlink(path, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadPolicy(link); err == nil {
-		t.Fatal("a symlinked callers.json was accepted")
-	}
-}
-
-type noAccounts struct{}
-
-func (noAccounts) Name(uint32) (string, error)       { return "", errors.New("no such user") }
-func (noAccounts) UID(string) (uint32, error)        { return 0, errors.New("no such user") }
-func (noAccounts) GroupIDs(uint32) ([]uint32, error) { return nil, errors.New("no such user") }
-
 func TestAThreadWithNoNewPrivsIsRefused(t *testing.T) {
 	if os.Getuid() == 0 {
-		t.Skip("known-root-env: fixture needs a non-root peer to exercise the service UID policy")
+		t.Skip("known-root-env: the table has no row for root")
 	}
 	p, _ := peerOf(t, "thread-nnp")
 	if !p.NoNewPrivs {
 		t.Fatalf("a sandboxed thread was not seen: %+v", p)
 	}
-	if _, err := (Policy{SvcUID: p.UID}).Admit(p, names); err == nil {
-		t.Fatal("admitted")
+	refused(t, admitter(), p, "a process with one sandboxed thread")
+}
+
+func TestAdmissionTable(t *testing.T) {
+	self := me()
+	live := Peer{PID: 10, UID: self, GID: self, Alive: true}
+	with := func(change func(*Peer)) Peer { p := live; change(&p); return p }
+	if _, err := admitter().Admit(live); err != nil {
+		t.Fatalf("the account's own process was refused: %v", err)
+	}
+	for name, p := range map[string]Peer{
+		"another account":      with(func(p *Peer) { p.UID = self + 1 }),
+		"root":                 with(func(p *Peer) { p.UID = 0 }),
+		"root with NoNewPrivs": with(func(p *Peer) { p.UID, p.NoNewPrivs = 0, true }),
+		"NoNewPrivs":           with(func(p *Peer) { p.NoNewPrivs = true }),
+		"exited":               with(func(p *Peer) { p.Alive = false }),
+		"inside a device unit": with(func(p *Peer) { p.DeviceCgroup = true }),
+	} {
+		if self == 0 && name != "another account" {
+			continue // a test run as root has no row to refuse
+		}
+		refused(t, admitter(), p, name)
+	}
+	if _, err := NewAdmission(self, "").Admit(live); err == nil {
+		t.Fatal("an admission with no account name admitted a caller")
 	}
 }
 
-func TestServiceUIDInAnotherMountNamespaceIsRefused(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("known-root-env: fixture needs a non-root peer to exercise the service UID policy")
-	}
+func peerInNewMountNamespace(t *testing.T, mode string) Peer {
+	t.Helper()
 	if err := exec.CommandContext(t.Context(), "unshare", "-Urm", "true").Run(); err != nil {
 		t.Skipf("no unprivileged user namespaces here: %v", err)
 	}
 	l, path := listener(t)
 	cmd := exec.CommandContext(t.Context(), "unshare", "-Urm", os.Args[0], "-test.run=^$") //nolint:gosec // the test binary
-	cmd.Env = append(os.Environ(), "FROSTLINE_TEST_PEER=plain", "FROSTLINE_TEST_SOCK="+path)
+	cmd.Env = append(os.Environ(), "FROSTLINE_TEST_PEER="+mode, "FROSTLINE_TEST_SOCK="+path)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -326,97 +228,41 @@ func TestServiceUIDInAnotherMountNamespaceIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if int(p.UID) != os.Getuid() || p.SameMountNS || !p.Alive || p.NoNewPrivs {
-		t.Fatalf("%+v", p)
-	}
-	if _, err := (Policy{SvcUID: p.UID}).Admit(p, names); err == nil {
-		t.Fatal("a service-uid process in another mount namespace was admitted")
-	}
+	return p
 }
 
-// The legacy CLI the core runs is not dumpable, so its /proc/PID/ns/mnt is hidden from the core: a service-uid peer of
-// the core's own namespace is still recognised (by its mount table) and admitted as the service.
-func TestNondumpableServicePeerInTheCoresNamespaceIsAdmitted(t *testing.T) {
+// The core runs inside the holder's namespace; its user's shell and front do not, and the core cannot read their namespace
+// links. The mount namespace is no part of admission: a process of the account in a namespace of its own is admitted, and what
+// keeps a device tree out is its NoNewPrivs and its cgroup.
+func TestAPeerInAnotherMountNamespaceIsAdmittedLikeAnyOtherOfTheAccount(t *testing.T) {
 	if os.Getuid() == 0 {
-		t.Skip("known-root-env: fixture needs a non-root peer to exercise the service UID policy")
+		t.Skip("known-root-env: the table has no row for root")
+	}
+	p := peerInNewMountNamespace(t, "plain")
+	if int(p.UID) != os.Getuid() || !p.Alive || p.NoNewPrivs {
+		t.Fatalf("%+v", p)
+	}
+	if _, err := admitter().Admit(p); err != nil {
+		t.Fatalf("the account's process in a mount namespace of its own was refused: %v", err)
+	}
+	tree := p
+	tree.NoNewPrivs = true // what a device tree always has
+	refused(t, admitter(), tree, "a sandboxed process in a mount namespace of its own")
+	tree.NoNewPrivs, tree.DeviceCgroup = false, true
+	refused(t, admitter(), tree, "a process of a device unit in a mount namespace of its own")
+}
+
+// The legacy CLI the core runs is not dumpable: its /proc/PID/ns links are hidden, and its status and cgroup are not.
+func TestNondumpablePeerIsAdmitted(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("known-root-env: the table has no row for root")
 	}
 	p, _ := peerOf(t, "nondumpable")
-	if _, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/mnt", p.PID)); err == nil {
-		t.Skip("this kernel lets the test read a non-dumpable peer's namespace link: nothing to cover")
-	}
-	if !p.SameMountNS || !p.Alive {
+	if !p.Alive || p.NoNewPrivs {
 		t.Fatalf("%+v", p)
 	}
-	got, err := (Policy{SvcUID: p.UID}).Admit(p, names)
-	if err != nil || got.Role != principal.RoleService {
-		t.Fatalf("%+v %v", got, err)
-	}
-}
-
-// ... and the mount table is no way round the namespace check: a non-dumpable peer in another mount namespace has other
-// mount ids and is refused.
-func TestNondumpableServicePeerInAnotherMountNamespaceIsRefused(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("known-root-env: fixture needs a non-root peer to exercise the service UID policy")
-	}
-	if err := exec.CommandContext(t.Context(), "unshare", "-Urm", "true").Run(); err != nil {
-		t.Skipf("no unprivileged user namespaces here: %v", err)
-	}
-	l, path := listener(t)
-	cmd := exec.CommandContext(t.Context(), "unshare", "-Urm", os.Args[0], "-test.run=^$") //nolint:gosec // the test binary
-	cmd.Env = append(os.Environ(), "FROSTLINE_TEST_PEER=nondumpable", "FROSTLINE_TEST_SOCK="+path)
-	if err := cmd.Start(); err != nil {
+	if _, err := admitter().Admit(p); err != nil {
 		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	if err := l.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	c, err := l.AcceptUnix()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	p, err := ReadPeer(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.SameMountNS {
-		t.Fatalf("a non-dumpable peer in another mount namespace was taken for the core's: %+v", p)
-	}
-	if _, err := (Policy{SvcUID: p.UID}).Admit(p, names); err == nil {
-		t.Fatal("a non-dumpable service-uid process in another mount namespace was admitted")
-	}
-}
-
-func TestDeviceCgroupPath(t *testing.T) {
-	yes := []string{
-		"0::/user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-h85-I-x.service\n",
-		"0::/system.slice/ios-linux-app-x.service/runner\n",
-		"12:pids:/user.slice/ios-linux-app-a.service\n0::/user.slice\n",
-	}
-	no := []string{
-		"0::/user.slice/user-999.slice/user@999.service/app.slice/frostline-gc.service\n",
-		"0::/system.slice/frostline-core.service\n",
-		"0::/user.slice/x-ios-linux-app-y.service\n",
-		"",
-	}
-	for _, s := range yes {
-		if !DeviceCgroupPath(s) {
-			t.Errorf("not seen as a device unit: %q", s)
-		}
-	}
-	for _, s := range no {
-		if DeviceCgroupPath(s) {
-			t.Errorf("seen as a device unit: %q", s)
-		}
-	}
-}
-
-func TestOwnProcessIsInOwnMountNamespace(t *testing.T) {
-	same, err := sameMountNS("/proc/self", true)
-	if err != nil || !same {
-		t.Fatal(same, err)
 	}
 }
 
@@ -431,82 +277,90 @@ func shortSocket(t *testing.T) string {
 	return filepath.Join(dir, "s")
 }
 
-func TestAReplacedPolicyFileTakesEffectAtTheNextAdmission(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "callers.json")
-	write := func(body string) {
-		tmp := path + ".new"
-		if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(tmp, path); err != nil { // install.sh replaces it atomically
-			t.Fatal(err)
-		}
-	}
-	write(`{"admin_uid":1000,"users_gid":null,"svc_uid":999}`)
-	f := newTestPolicyFile(path)
-	admin := Peer{PID: 10, UID: 1000, GID: 1000, Alive: true, SameMountNS: true}
-	pol, err := f.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, aerr := pol.Admit(admin, names); aerr != nil {
-		t.Fatal("the admin was refused", aerr)
-	}
-	write(`{"admin_uid":null,"users_gid":null,"svc_uid":999}`) // the admin rule is removed
-	pol, err = f.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pol.Admit(admin, names); err == nil {
-		t.Fatal("the former admin was admitted after the policy changed")
-	}
-	write(`{"admin_uid":`) // a broken file refuses everyone
-	if _, err := f.Current(); err == nil {
-		t.Fatal("a broken policy file was accepted")
-	}
-}
-
-func TestAnAccountTheCLICannotRepresentIsRefused(t *testing.T) {
-	pol := Policy{SvcUID: 999, AdminUID: u32(1000)}
-	odd := oddAccounts{}
-	if _, err := pol.Admit(Peer{PID: 10, UID: 1000, GID: 1000, Alive: true}, odd); err == nil {
-		t.Fatal("an account named outside OWNER_RE was admitted")
-	}
-}
-
-type oddAccounts struct{}
-
-func (oddAccounts) Name(uint32) (string, error)           { return "bad name", nil }
-func (oddAccounts) UID(string) (uint32, error)            { return 0, errors.New("no such user") }
-func (oddAccounts) GroupIDs(uid uint32) ([]uint32, error) { return []uint32{uid}, nil }
-
 func TestTrustedDirRefusesDirectoriesOthersControl(t *testing.T) {
-	if fd, err := TrustedDir("/usr"); err != nil {
+	uid := me()
+	if fd, err := TrustedDir("/usr", uid); err != nil {
 		t.Fatalf("/usr: %v", err)
 	} else {
 		_ = syscall.Close(fd)
 	}
 	for _, dir := range []string{t.TempDir(), "/tmp", "relative"} {
-		if fd, err := TrustedDir(dir); err == nil {
+		if fd, err := TrustedDir(dir, uid); err == nil {
 			_ = syscall.Close(fd)
 			t.Errorf("%s was trusted", dir)
 		}
 	}
 }
 
-func TestAFifoInPlaceOfThePolicyIsRefusedNotWaitedOn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "callers.json")
-	if err := syscall.Mkfifo(path, 0o600); err != nil {
+// Inside the launcher's user namespace root's folders show as the overflow uid: they are the target's ancestors there, and the
+// target keeps its exact check.
+func TestTrustedDirInAUserNamespaceAcceptsTheOverflowUIDForAncestorsOnly(t *testing.T) {
+	if os.Getenv("FROSTLINE_TEST_USERNS_DIR") != "" {
+		dir := os.Getenv("FROSTLINE_TEST_USERNS_DIR")
+		uid := uint32(os.Getuid()) //nolint:gosec // a uid
+		if fd, err := trustedDir(dir, uid, false); err == nil {
+			_ = syscall.Close(fd)
+			t.Fatalf("%s was trusted outside the launcher's namespace although its ancestors show as the overflow uid", dir)
+		}
+		fd, err := trustedDir(dir, uid, true)
+		if err != nil {
+			t.Fatalf("%s in the namespace: %v", dir, err)
+		}
+		_ = syscall.Close(fd)
+		return
+	}
+	run := os.Getenv("XDG_RUNTIME_DIR")
+	if run == "" || os.Getuid() == 0 {
+		t.Skip("no per-user runtime directory to probe")
+	}
+	if err := exec.CommandContext(t.Context(), "unshare", "-Ur", "true").Run(); err != nil {
+		t.Skipf("no unprivileged user namespaces here: %v", err)
+	}
+	cmd := exec.CommandContext(t.Context(), "unshare", "-Ur", os.Args[0], "-test.run=^TestTrustedDirInAUserNamespaceAcceptsTheOverflowUIDForAncestorsOnly$") //nolint:gosec // the test binary
+	cmd.Env = append(os.Environ(), "FROSTLINE_TEST_USERNS_DIR="+run)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// The socket's own folder chain is the account's or root's and nobody else's can write it; the socket is the account's and private.
+func TestTheCoreSocketMustBeTheAccountsAndPrivate(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	if fd, derr := TrustedDir(home, me()); derr != nil {
+		t.Skipf("the test account's home is not a trusted chain: %v", derr)
+	} else {
+		_ = syscall.Close(fd)
+	}
+	dir, err := os.MkdirTemp(home, ".flc-")
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "c.sock")
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Skipf("no socket under home: %v", err) // a long home path
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { _, err := newTestPolicyFile(path).Current(); done <- err }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("a FIFO was read as the policy")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the policy read waited on a FIFO")
+	if err := CheckSocketPath(path, me()); err != nil {
+		t.Fatalf("the account's private socket was refused: %v", err)
+	}
+	if err := os.Chmod(path, 0o660); err != nil { //nolint:gosec // the group-accessible mode the check must refuse
+		t.Fatal(err)
+	}
+	if err := CheckSocketPath(path, me()); err == nil {
+		t.Fatal("a group-accessible socket was accepted")
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSocketPath(path, me()+1); err == nil {
+		t.Fatal("another account's socket was accepted")
 	}
 }

@@ -1,23 +1,23 @@
-# Frostline: the box service, the only dispatcher on the box (install.sh fills @SVC_USER@, @SVC_UID@ and @PREFIX@).
-# No mount-namespace options (ProtectSystem=, PrivateTmp=, ...): frostline-core admits a service-user peer only when it
-# shares the service's own mount namespace, so the service must run in the host's.
-# KillMode=process: a stop signals frostline-core alone. It drains (5 s), then ends the calls still running itself.
+# Frostline: the user's core, the only dispatcher of the account's devices (a systemd USER unit; install.sh fills @PREFIX@).
+# It runs as the account that installed Frostline, in its own manager, with no sudo and no service user. Lingering is on for the
+# account, so the core and the devices it started outlive a login.
+# KillMode=process: a stop signals frostline-core alone. It drains (5 s), then ends the calls still running itself; the devices
+# are launch units of their own and a stop of the core does not touch them.
+# State is the account's: FROSTLINE_STATE is ~/.local/state/frostline (%h is its home), whatever XDG_STATE_HOME says in a shell: the installer, the front and the core must all name the same folder.
 [Unit]
 Description=Frostline core
 # Held while install.sh replaces the kit (its CORE_HOLD_SH); frostline-core checks the same lock itself.
 ConditionPathExists=!/etc/frostline/core-switch.lock
 Requires=frostline-core.socket
-Wants=user@@SVC_UID@.service
-After=frostline-core.socket user@@SVC_UID@.service
+After=frostline-core.socket
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
 [Service]
 Type=notify
 NotifyAccess=main
-User=@SVC_USER@
-Environment=XDG_RUNTIME_DIR=/run/user/@SVC_UID@
-ExecStart=@PREFIX@/libexec/frostline-core serve --home @PREFIX@
+Environment=FROSTLINE_HOME=@PREFIX@ FROSTLINE_STATE=%h/.local/state/frostline
+ExecStart=@PREFIX@/libexec/frostline-core serve
 Restart=on-failure
 WatchdogSec=30
 TimeoutStopSec=15
@@ -27,4 +27,4 @@ TasksMax=512
 KillMode=process
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

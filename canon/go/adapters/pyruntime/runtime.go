@@ -35,7 +35,7 @@ func (r Runtime) call(ctx context.Context, as ports.RunAs, serves, method string
 	}{Spec: spec, Method: method, V: ProtocolVersion}); err != nil {
 		return nil, fmt.Errorf("the runtime request %s: %w", method, err)
 	}
-	out, runErr := r.CLI.CaptureStdin(ctx, stepArgv(as, "_runtime", serves, nil, as.Solo), as.Env, as.Account, &body)
+	out, runErr := r.CLI.CaptureStdin(ctx, stepArgv(as, "_runtime", serves, nil, as.Solo), as.Env, &body)
 	return decodeStep(out, runErr, method)
 }
 

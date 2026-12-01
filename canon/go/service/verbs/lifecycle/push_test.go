@@ -65,7 +65,6 @@ type pushHarness struct { //nolint:govet // a test double
 	files    *fakeFiles
 	apps     []lifecycle.App
 	docs     map[string]string
-	owners   map[string]string
 	reserved []int64
 	depths   []int
 	trees    []bool
@@ -76,22 +75,16 @@ type pushHarness struct { //nolint:govet // a test double
 func (h *pushHarness) handler(t *testing.T) *Push {
 	t.Helper()
 	reads := psReads(t, h.docs)
-	reads.Facts = teamFacts{}
 	reads.Apps = func(caller string) ([]lifecycle.App, error) { // the registry lists a caller's own apps and the shared ones
 		var out []lifecycle.App
 		for i := range h.apps {
 			a := h.apps[i]
-			if caller == "" && a.Shared || caller != "" && (a.Shared || deref0(a.Owner) == caller) {
+			if caller == "" || a.Shared || deref0(a.Owner) == caller {
 				out = append(out, a)
 			}
 		}
 		return out, nil
 	}
-	owners := map[string]string{"alice": "alice", "alice-2": "alice", "d3": ""}
-	for k, v := range h.owners {
-		owners[k] = v
-	}
-	reads.Owners = func(context.Context) (map[string]string, error) { return owners, nil }
 	return &Push{Reads: reads, Files: h.files, Budget: PushBudget{
 		Reserve: func(_ context.Context, _ string, _ uint32, size int64, depth int, tree bool) (uint64, error) {
 			h.reserved, h.depths, h.trees = append(h.reserved, size), append(h.depths, depth), append(h.trees, tree)
@@ -133,7 +126,7 @@ func (h *pushHarness) call(t *testing.T, p principal.Principal, device, raw stri
 	input := plistFile(t, "source")
 	var out bytes.Buffer
 	c := &service.Request{
-		Caller:    service.Caller{Principal: p, Team: true},
+		Caller:    service.Caller{Principal: p},
 		Stdout:    &out,
 		Output:    mode,
 		Args:      pushArgs(t, raw),
@@ -151,8 +144,7 @@ func (h *pushHarness) call(t *testing.T, p principal.Principal, device, raw stri
 
 func probeApps() []lifecycle.App {
 	id := "dev.test.probe"
-	return []lifecycle.App{{Name: "alice/Probe", Owner: str1("alice"), BundleID: &id, Path: "/state/apps/alice/Probe.app"},
-		{Name: "bob/Probe", Owner: str1("bob"), BundleID: &id, Path: "/state/apps/bob/Probe.app"},
+	return []lifecycle.App{{Name: "Probe", BundleID: &id, Path: "/state/apps/Probe.app"},
 		{Name: "Shared", Shared: true, BundleID: &id, Path: "/state/apps/Shared.app"}}
 }
 
@@ -173,7 +165,7 @@ func TestAPushAnswersAsStockAnswered(t *testing.T) {
 	reply, out := h.call(t, member, "alice", `{"app":"Probe","source":"/c/vault.kdbx"}`, wire.FDInFile, nil, wire.OutputJSON)
 	o := decode(t, out)
 	if reply.Code != 0 || o["ok"] != true || o["cmd"] != "push-file" || o["app"] != "Probe.app" || o["bundle_id"] != "dev.test.probe" ||
-		o["device"] != "@alice" || o["to"] != "documents" || o["running"] != false || o["next"] != "frostline up Probe (it finds the files in its home)" {
+		o["device"] != "alice" || o["to"] != "documents" || o["running"] != false || o["next"] != "frostline up Probe (it finds the files in its home)" {
 		t.Fatalf("exit %d, reply %v", reply.Code, o)
 	}
 	rows, _ := o["pushed"].([]any)
@@ -184,7 +176,7 @@ func TestAPushAnswersAsStockAnswered(t *testing.T) {
 	if _, running := row["running"]; running {
 		t.Fatalf("a row of a push to nothing running says running: %v", row)
 	}
-	if h.files.homes.Store != "/state/appdata/@alice/dev.test.probe" || h.files.homes.Live != "" || !h.files.closed {
+	if h.files.homes.Store != "/state/appdata/alice/dev.test.probe" || h.files.homes.Live != "" || !h.files.closed {
 		t.Fatalf("homes %+v, closed %v", h.files.homes, h.files.closed)
 	}
 	if h.files.input.Name != "vault.kdbx" || h.files.input.Tree {
@@ -194,14 +186,14 @@ func TestAPushAnswersAsStockAnswered(t *testing.T) {
 		t.Fatalf("budget: reserved %v depths %v released %v", h.reserved, h.depths, h.released)
 	}
 	_, human := h.call(t, member, "alice", `{"app":"Probe","source":"/c/vault.kdbx"}`, wire.FDInFile, nil, wire.OutputHuman)
-	want := "Pushed 1 item into Probe.app on device @alice\n  Documents/vault.kdbx\n  Next        frostline up Probe (it finds the files in its home)"
+	want := "Pushed 1 item into Probe.app on device alice\n  Documents/vault.kdbx\n  Next        frostline up Probe (it finds the files in its home)"
 	if !strings.Contains(human, want) {
 		t.Fatalf("human text %q, want %q", human, want)
 	}
 }
 
 func TestAPushToARunningAppSaysSoAndNamesNoNextStep(t *testing.T) {
-	store := "/state/appdata/@alice/dev.test.probe"
+	store := "/state/appdata/alice/dev.test.probe"
 	live := `{"id":"s1","device":"alice","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5,"app_data":{"store":"` + store + `"}}`
 	h := &pushHarness{files: &fakeFiles{entries: []ports.PushEntry{{Name: "a"}, {Name: "d", Dir: true}}}, apps: probeApps(), docs: map[string]string{"alice": live}}
 	reply, out := h.call(t, member, "alice", `{"app":"Probe","source":"-","dest":"in/"}`, wire.FDInDir, nil, wire.OutputJSON)
@@ -250,10 +242,7 @@ func TestPushRefusalsAreStocks(t *testing.T) {
 		message string
 		next    string
 	}{
-		"no such app":          {member, "alice", `{"app":"Ghost","source":"/c/f"}`, "", nil, 2, "usage", "no added app 'Ghost'", "frostline apps"},
-		"another member's app": {member, "alice", `{"app":"bob/Probe","source":"/c/f"}`, "", nil, 2, "usage", "no added app 'bob/Probe'", "frostline apps"},
-		"installed path of nobody's": {member, "alice", `{"app":"/state/apps/bob/Probe.app","source":"/c/f"}`, "", nil, 2, "permission",
-			"that path is in the installed-app folder but does not name an app of yours or a shared one", "frostline apps   (your apps and the shared ones, by name)"},
+		"no such app":      {member, "alice", `{"app":"Ghost","source":"/c/f"}`, "", nil, 2, "usage", "no added app 'Ghost'", "frostline apps"},
 		"no bundle id":     {member, "alice", `{"app":"/c/Foo.app","source":"/c/f"}`, `<plist version="1.0"><dict></dict></plist>`, nil, 2, "usage", "cannot read the bundle id of /c/Foo.app", pushNext},
 		"unreadable plist": {member, "alice", `{"app":"/c/Foo.app","source":"/c/f"}`, "not a plist", nil, 2, "usage", "cannot read the bundle id of /c/Foo.app", pushNext},
 		"several sources": {member, "alice", `{"app":"Probe","source":"-","dest":"x"}`, "", []ports.PushEntry{{Name: "a"}, {Name: "b"}}, 2, "usage",
@@ -277,82 +266,6 @@ func TestPushRefusalsAreStocks(t *testing.T) {
 			}
 			if h.files.published || len(h.released) != len(h.reserved) {
 				t.Fatalf("a refused push went on or kept its hold: published %v, held %v, released %v", h.files.published, h.reserved, h.released)
-			}
-		})
-	}
-}
-
-func TestAPushIsRefusedInTheDeviceChecksWords(t *testing.T) {
-	live := `{"id":"s1","device":"d3","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
-	for name, c := range map[string]struct { //nolint:govet // a test table
-		who     principal.Principal
-		force   string
-		message string
-		next    string
-	}{
-		"a member": {member, "", "device d3 (started before multi-user mode, so it belongs to the admins) is not yours: push-file needs its owner or an admin with --force",
-			"frostline push-file   (on your own device, alice; frostline devices shows who owns what)"},
-		"an admin": {admin, "", "device d3 (started before multi-user mode, so it belongs to the admins) is not yours: push-file needs its owner (or --force)",
-			"frostline push-file --force   (you are an admin: act on it anyway)"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := &pushHarness{files: &fakeFiles{entries: []ports.PushEntry{{Name: "f"}}}, apps: probeApps(), docs: map[string]string{"d3": live}}
-			reply, out := h.call(t, c.who, "d3", `{"app":"Probe","source":"/c/f"}`, wire.FDInFile, nil, wire.OutputJSON)
-			o := decode(t, out)
-			if reply.Code != 2 || o["error"] != "permission" || o["message"] != c.message || o["next"] != c.next || h.files.published || len(h.reserved) != 0 {
-				t.Fatalf("exit %d, reply %v", reply.Code, o)
-			}
-		})
-	}
-	// the same device with nothing running on it is free to claim, an owned one is authz's to decide, and an admin's --force acts
-	for name, c := range map[string]struct {
-		docs   map[string]string
-		owners map[string]string
-		args   string
-		who    principal.Principal
-	}{
-		"nothing runs":  {nil, nil, `{"app":"Shared","source":"/c/f"}`, admin},
-		"owned":         {map[string]string{"d3": live}, map[string]string{"d3": "alice"}, `{"app":"Shared","source":"/c/f"}`, member},
-		"admin's force": {map[string]string{"d3": live}, nil, `{"app":"Shared","source":"/c/f","force":true}`, admin},
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := &pushHarness{files: &fakeFiles{entries: []ports.PushEntry{{Name: "f"}}}, apps: probeApps(), docs: c.docs, owners: c.owners}
-			reply, out := h.call(t, c.who, "d3", c.args, wire.FDInFile, nil, wire.OutputJSON)
-			if reply.Code != 0 || !h.files.published {
-				t.Fatalf("exit %d: %s", reply.Code, out)
-			}
-		})
-	}
-}
-
-func TestAPushNamesItsDataKeyAsTheLaunchDoes(t *testing.T) {
-	for name, c := range map[string]struct { //nolint:govet // a test table
-		who    principal.Principal
-		team   bool
-		device string
-		force  bool
-		owners map[string]string
-		want   string
-	}{
-		"the default device":   {member, true, "alice", false, nil, "@alice"},
-		"another of the same":  {member, true, "alice-2", false, nil, "@alice@alice-2"},
-		"an admin acting":      {admin, true, "alice", true, map[string]string{"alice": "alice"}, "@alice"},
-		"an unnamed device":    {principal.Principal{Role: principal.RoleMember, UID: 1000}, false, "", false, nil, "default"},
-		"auto":                 {principal.Principal{Role: principal.RoleMember, UID: 1000}, false, "auto", false, nil, "default"},
-		"a named device alone": {principal.Principal{Role: principal.RoleMember, UID: 1000}, false, "d2", false, nil, "d2"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := &pushHarness{files: &fakeFiles{entries: []ports.PushEntry{{Name: "f"}}}, apps: probeApps(), owners: c.owners}
-			args := `{"app":"Shared","source":"/c/f"}`
-			if c.force {
-				args = `{"app":"Shared","source":"/c/f","force":true}`
-			}
-			input := plistFile(t, "x")
-			var out bytes.Buffer
-			req := &service.Request{Caller: service.Caller{Principal: c.who, Team: c.team}, Stdout: &out, Output: wire.OutputJSON, Args: pushArgs(t, args), InputFile: input, InputKind: wire.FDInFile, Device: wire.DeviceID(c.device)}
-			reply, err := h.handler(t).Handle(t.Context(), req)
-			if err != nil || reply.Code != 0 || decode(t, out.String())["device"] != c.want {
-				t.Fatalf("exit %d, %v: %s", reply.Code, err, out.String())
 			}
 		})
 	}
@@ -418,7 +331,7 @@ func TestAPushOfMoreThanTheLimitIsRefusedBeforeAnythingIsHeld(t *testing.T) {
 	defer func() { _ = input.Close() }()
 	var out bytes.Buffer
 	reply, err := h.handler(t).Handle(t.Context(), &service.Request{
-		Caller:    service.Caller{Principal: member, Team: true},
+		Caller:    service.Caller{Principal: member},
 		Stdout:    &out,
 		Output:    wire.OutputJSON,
 		Args:      pushArgs(t, `{"app":"Probe","source":"/c/f"}`),
@@ -478,7 +391,7 @@ func TestAStorageFailureNeverNamesThePrivatePathItFailedOn(t *testing.T) {
 			input := plistFile(t, "x")
 			var out bytes.Buffer
 			_, err := h.handler(t).Handle(t.Context(), &service.Request{
-				Caller:    service.Caller{Principal: member, Team: true},
+				Caller:    service.Caller{Principal: member},
 				Stdout:    &out,
 				Output:    wire.OutputJSON,
 				Args:      pushArgs(t, `{"app":"Probe","source":"/c/f"}`),
@@ -489,65 +402,6 @@ func TestAStorageFailureNeverNamesThePrivatePathItFailedOn(t *testing.T) {
 			var failed *service.Failure
 			if !errors.As(err, &failed) || strings.Contains(failed.Message, "/private") || out.Len() != 0 || len(h.released) != 1 {
 				t.Fatalf("err %v, out %q, released %v", err, out.String(), h.released)
-			}
-		})
-	}
-}
-
-// A Code Mode run reaches only a device its member owns (frostline_core.run_owner_refusal): the live session's own owner, else the
-// device's registered one, and an admin's --force does not widen it.
-func TestACodeModePushReachesOnlyADeviceItsMemberOwns(t *testing.T) {
-	live := func(device string) string {
-		return `{"id":"s1","device":"` + device + `","run":"/state/runs/r1","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
-	}
-	for name, c := range map[string]struct {
-		docs     map[string]string
-		owners   map[string]string
-		runOwner string
-		args     string
-		device   string
-		who      principal.Principal
-		denied   bool
-	}{
-		"own registered device, nothing running": {who: member, device: "alice", args: `{"app":"Shared","source":"/c/f"}`},
-		"another member's device":                {who: member, device: "bob", owners: map[string]string{"bob": "bob"}, args: `{"app":"Shared","source":"/c/f"}`, denied: true},
-		"an admin's force changes nothing":       {who: admin, device: "bob", owners: map[string]string{"bob": "bob"}, args: `{"app":"Shared","source":"/c/f","force":true}`, denied: true},
-		"no device named":                        {who: member, device: "", args: `{"app":"Shared","source":"/c/f"}`, denied: true},
-		"a free device nothing runs on":          {who: member, device: "d3", args: `{"app":"Shared","source":"/c/f"}`},
-		"a live session of the member's run":     {who: member, device: "alice", docs: map[string]string{"alice": live("alice")}, runOwner: "alice", args: `{"app":"Shared","source":"/c/f"}`},
-		"a live session of someone else's run":   {who: member, device: "alice", docs: map[string]string{"alice": live("alice")}, runOwner: "carol", args: `{"app":"Shared","source":"/c/f"}`, denied: true},
-		"an unowned device a session runs on":    {who: admin, device: "d3", docs: map[string]string{"d3": live("d3")}, args: `{"app":"Shared","source":"/c/f","force":true}`, denied: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := &pushHarness{files: &fakeFiles{entries: []ports.PushEntry{{Name: "f"}}}, apps: probeApps(), docs: c.docs, owners: c.owners}
-			handler := h.handler(t)
-			handler.RunOwners = func(context.Context) (map[string]string, error) {
-				if c.runOwner == "" {
-					return map[string]string{}, nil
-				}
-				return map[string]string{"r1": c.runOwner}, nil
-			}
-			var out bytes.Buffer
-			req := &service.Request{
-				Caller:    service.Caller{Principal: c.who, Team: true, RunOwnerOnly: true},
-				Stdout:    &out,
-				Output:    wire.OutputJSON,
-				Args:      pushArgs(t, c.args),
-				InputFile: plistFile(t, "x"),
-				InputKind: wire.FDInFile,
-				Device:    wire.DeviceID(c.device),
-			}
-			if _, err := handler.Handle(t.Context(), req); err != nil {
-				t.Fatal(err)
-			}
-			if c.denied && (h.files.published || h.files.input.Copy != nil) {
-				t.Fatalf("a refused push staged or published: %+v", h.files)
-			}
-			if !c.denied && !h.files.published {
-				t.Fatalf("the push did not run: %s", out.String())
-			}
-			if c.denied && !strings.Contains(out.String(), "a code-mode run reaches only a device its member owns") {
-				t.Fatalf("answer %q", out.String())
 			}
 		})
 	}

@@ -60,25 +60,18 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if !ok || args.App == nil || args.Source == nil {
 		return service.Reply{}, failure(wire.CodeUsage, "push-file takes an app and something to push")
 	}
-	w := h.who(c)
-	device, force := string(c.Device), c.Args.Force()
-	if what, next, denied, err := h.deviceDenial(ctx, "push-file", w, device, force, c.RunOwnerOnly); err != nil {
-		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's records could not be read")
-	} else if denied {
-		return h.refuse(c, started, "permission", what, next)
-	}
 	to := "documents"
 	if args.To != nil {
 		to = *args.To
 	}
-	app, bundle, shown, refusal, err := h.target(c, w, *args.App)
+	app, bundle, shown, refusal, err := h.target(c, *args.App)
 	switch {
 	case err != nil:
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the app registry could not be read")
 	case refusal != nil:
 		return h.refuseApp(c, "push-file", started, refusal, nil)
 	}
-	key := h.dataKey(ctx, w, device, force)
+	key := dataKey(string(c.Device))
 	store := h.Files.Store(key, bundle)
 	if store == "" {
 		return h.refuse(c, started, "usage", fmt.Sprintf("bundle id %s cannot name a data store", observe.PyRepr(bundle)), pushNext)
@@ -112,7 +105,7 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		targets[i] = ports.PushTarget{Entry: e.Name, Rel: rels[i], Dir: e.Dir}
 	}
 	homes := ports.PushHomes{Store: store}
-	live, err := h.live(ctx, device, store)
+	live, err := h.live(ctx, string(c.Device), store)
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the session records could not be read")
 	}
@@ -145,11 +138,7 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 
 // target is the app the caller names and its bundle id: the Info.plist the front sent for an app given by path, else the
 // registry's own answer for the name (the caller's apps, then the shared ones). shown is the name the answer uses.
-func (h *Push) target(c *service.Request, w who, name string) (app, bundle, shown string, refusal *ports.AppError, err error) {
-	owner := ""
-	if w.Team {
-		owner = w.Account
-	}
+func (h *Push) target(c *service.Request, name string) (app, bundle, shown string, refusal *ports.AppError, err error) {
 	if c.InputApp != nil {
 		var plist bytes.Buffer
 		if _, qErr := wire.Quarantine(&plist, c.InputApp, pushMaxPlist); qErr != nil {
@@ -161,7 +150,7 @@ func (h *Push) target(c *service.Request, w who, name string) (app, bundle, show
 		}
 		return name, *info.BundleID, name, nil, nil
 	}
-	listed, err := h.Apps(owner)
+	listed, err := h.Apps("")
 	if err != nil {
 		return "", "", "", nil, fmt.Errorf("list the apps: %w", err)
 	}
@@ -174,7 +163,7 @@ func (h *Push) target(c *service.Request, w who, name string) (app, bundle, show
 		return "", "", "", &ports.AppError{Class: "permission", What: "that path is in the installed-app folder but does not name an app of yours or a shared one",
 			Next: "frostline apps   (your apps and the shared ones, by name)"}, nil
 	}
-	hit, found := lifecycle.ResolveApp(listed, name, owner, true)
+	hit, found := lifecycle.ResolveApp(listed, name, "", true)
 	if !found {
 		return "", "", "", &ports.AppError{Class: "usage", What: "no added app " + observe.PyRepr(name), Next: "frostline apps"}, nil
 	}

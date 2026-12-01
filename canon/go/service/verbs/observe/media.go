@@ -32,13 +32,10 @@ type mediaCall struct {
 
 func (v *Verbs) mediaBegin(c *service.Request, verb string) *mediaCall {
 	r := v.begin(c, verb)
-	l := &logsCall{Verbs: v, r: r, c: c, who: c.Authz(), started: v.Clock.Now()}
+	l := &logsCall{Verbs: v, r: r, c: c, started: v.Clock.Now()}
 	l.device = string(c.Device)
 	if l.device == "" {
 		l.device = "solo"
-		if l.who.Team && l.who.Account != "" {
-			l.device = authz.DefaultDevice(l.who.Account, v.Facts)
-		}
 	}
 	return &mediaCall{logs: l, r: r, c: c}
 }
@@ -48,9 +45,6 @@ func (m *mediaCall) session(ctx context.Context) (rec *record, alive bool, f *se
 	rec, alive, f = m.logs.currentSession(ctx)
 	if f != nil {
 		return nil, false, f
-	}
-	if gated := m.logs.gate(ctx, m.logs.device, rec); gated != nil {
-		return nil, false, gated
 	}
 	return rec, alive, nil
 }

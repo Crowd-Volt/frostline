@@ -1,8 +1,8 @@
 // Package pyruntime is the one adapter to the Python runtime: ports.Runtime over one typed request per call, and the process
-// runner every call of the core into Python goes through. The runner runs a verb through the Python CLI, one process per call, as the service user, exactly as sudo ran it
-// before: the kit's service-side wrapper ($PREFIX/bin/frostline) with sudo's environment shape. It holds no policy: decode
-// and authorization already ran in the service. It only builds the environment the Python CLI's own checks rely on
-// (SUDO_USER is the authenticated peer, never the caller's value) and streams the process's I/O.
+// runner every call of the core into Python goes through. The runner runs a verb through the Python CLI, one process per call, as
+// the account the core runs as: the kit's wrapper ($PREFIX/bin/frostline) with a fixed environment. It holds no policy: decode
+// and authorization already ran in the service. It only builds the environment the Python CLI relies on (the caller's SUDO_*
+// variables never reach it: the CLI reads none, and no caller is named to it) and streams the process's I/O.
 package pyruntime
 
 import (
@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/user"
 	"slices"
 	"sort"
 	"strconv"
@@ -27,7 +28,7 @@ import (
 // KillGrace is how long a cancelled call has after SIGINT before its process group gets SIGKILL.
 const KillGrace = 2 * time.Second
 
-// SecurePath is sudo's secure_path on Debian and Ubuntu, what the Python CLI saw under sudo.
+// SecurePath is the PATH the Python CLI runs with (Debian's and Ubuntu's secure_path), whatever the core's own PATH is.
 const SecurePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // CoreStepEnv is the variable only the core sets, on the steps it runs itself (Runner.Capture); a caller's value is dropped
@@ -37,12 +38,32 @@ const CoreStepEnv = "FROSTLINE_CORE_STEP"
 // Runner runs the wrapper.
 type Runner struct {
 	Knobs      map[string]string // the box limits its administrator set in the core's own environment: Knobs(os.Environ())
-	Wrapper    string            // $PREFIX/bin/frostline (the service-side Python CLI)
+	Wrapper    string            // $PREFIX/bin/frostline (the Python CLI)
 	Home       string            // FROSTLINE_HOME, the kit
 	State      string            // FROSTLINE_STATE
-	SvcName    string            // the service account
-	SvcHome    string            // its home (sudo -H)
-	RuntimeDir string            // /run/user/<svc uid>, the service user's systemd --user manager
+	Account    string            // the account the core runs as
+	UserHome   string            // its home
+	RuntimeDir string            // /run/user/<uid>, the account's systemd --user manager
+}
+
+// NewRunner is the runner of the account the process runs as: its name, its home and its runtime directory are the process's own
+// (XDG_RUNTIME_DIR, else /run/user/UID). The core's box limits are read from its environment.
+func NewRunner(wrapper, home, state string) (*Runner, error) {
+	uid := os.Getuid()
+	account, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil {
+		return nil, fmt.Errorf("the core's account: %w", err)
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("the core's home: %w", err)
+	}
+	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+	if runtimeDir == "" {
+		runtimeDir = "/run/user/" + strconv.Itoa(uid)
+	}
+	return &Runner{Wrapper: wrapper, Home: home, State: state, Account: account.Username, UserHome: userHome, RuntimeDir: runtimeDir,
+		Knobs: Knobs(os.Environ())}, nil
 }
 
 // Knobs picks the box limits out of an environment (os.Environ form): the variables the CLI reads from its environment and a
@@ -63,16 +84,15 @@ func Knobs(environ []string) map[string]string {
 
 // Request is one call as the adapter sees it.
 type Request struct {
-	Stdin   io.Reader
-	Stdout  io.Writer
-	Stderr  io.Writer
-	Env     map[string]string
-	Commit  func() error
-	Account string
-	IODir   string
-	Output  string
-	Argv    []string
-	Cols    int
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	Env    map[string]string
+	Commit func() error
+	IODir  string
+	Output string
+	Argv   []string
+	Cols   int
 	// Step marks a step the core runs itself for one of its own verbs (Runner.Capture): the CLI runs the core-only steps
 	// (`_runtime`) only when it carries FROSTLINE_CORE_STEP.
 	Step bool
@@ -93,9 +113,8 @@ func stripped(name string) bool {
 		name == "FROSTLINE_DEVICE"
 }
 
-// Environ is the process environment: sudo's reset environment for the service user, the wrapper's fixed variables, the
-// caller's allowlisted variables, the output mode, and SUDO_USER naming the authenticated peer. A caller's SUDO_*,
-// FROSTLINE_GATED and FROSTLINE_CORE_IO_DIR are dropped.
+// Environ is the process environment: the account's fixed variables, the wrapper's, the caller's allowlisted variables and the output
+// mode. A caller's SUDO_*, FROSTLINE_GATED and FROSTLINE_CORE_IO_DIR are dropped.
 func (r *Runner) Environ(req *Request) []string {
 	env := map[string]string{}
 	for k, v := range req.Env {
@@ -113,16 +132,13 @@ func (r *Runner) Environ(req *Request) []string {
 		env["COLUMNS"] = strconv.Itoa(req.Cols)
 	}
 	for k, v := range map[string]string{
-		"PATH": SecurePath, "HOME": r.SvcHome, "USER": r.SvcName, "LOGNAME": r.SvcName, "SHELL": "/usr/sbin/nologin",
+		"PATH": SecurePath, "HOME": r.UserHome, "USER": r.Account, "LOGNAME": r.Account, "SHELL": "/bin/sh",
 		"FROSTLINE_HOME": r.Home, "FROSTLINE_STATE": r.State, "XDG_RUNTIME_DIR": r.RuntimeDir,
 	} {
 		env[k] = v
 	}
 	if req.IODir != "" {
 		env["FROSTLINE_CORE_IO_DIR"] = req.IODir
-	}
-	if req.Account != "" {
-		env["SUDO_USER"] = req.Account
 	}
 	out := make([]string, 0, len(env))
 	for k, v := range env {
@@ -246,16 +262,16 @@ func exitCode(ps *os.ProcessState, err error) int {
 	return ps.ExitCode()
 }
 
-// Capture runs the wrapper once for an internal step of a Go verb (the core's own child: it carries CoreStepEnv), as account (the caller's account, "" for the service),
-// and returns what it printed on stdout. An exit status other than 0 is an error, with the last of stderr in it.
-func (r *Runner) Capture(ctx context.Context, argv []string, env map[string]string, account string) ([]byte, error) {
-	return r.CaptureStdin(ctx, argv, env, account, nil)
+// Capture runs the wrapper once for an internal step of a Go verb (the core's own child: it carries CoreStepEnv) and returns what it
+// printed on stdout. An exit status other than 0 is an error, with the last of stderr in it.
+func (r *Runner) Capture(ctx context.Context, argv []string, env map[string]string) ([]byte, error) {
+	return r.CaptureStdin(ctx, argv, env, nil)
 }
 
 // CaptureStdin is Capture for a step that reads its standard input (the launch secrets of an up).
-func (r *Runner) CaptureStdin(ctx context.Context, argv []string, env map[string]string, account string, stdin io.Reader) ([]byte, error) {
+func (r *Runner) CaptureStdin(ctx context.Context, argv []string, env map[string]string, stdin io.Reader) ([]byte, error) {
 	var out, errOut limited
-	res, err := r.Run(ctx, &Request{Stdin: stdin, Stdout: &out, Stderr: &errOut, Env: env, Argv: argv, Account: account, Output: "json", Step: true})
+	res, err := r.Run(ctx, &Request{Stdin: stdin, Stdout: &out, Stderr: &errOut, Env: env, Argv: argv, Output: "json", Step: true})
 	if err != nil {
 		return out.buf, err
 	}

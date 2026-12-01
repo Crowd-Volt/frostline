@@ -215,11 +215,7 @@ func (s *Server) logServed(verb *Verb, native Native, req *Request, out *Reply, 
 	for _, name := range slices.Sorted(maps.Keys(stages)) {
 		phases = append(phases, fmt.Sprintf("%s=%d", name, stages[name]/int64(time.Millisecond)))
 	}
-	acting := ""
-	if req.Principal.Delegated {
-		acting = req.Principal.Account // the service account made this call for them
-	}
 	s.cfg.Log.Info("served", "verb", req.Verb, "by", by, "fallback", out.Fallback, "call", req.ID, "device", string(req.Device),
-		"uid", req.Principal.UID, "for", acting, "gate", gate, "repeat", repeat, "exit", out.Code, "error", errorCode, "ms", took.Milliseconds(),
+		"uid", req.Principal.UID, "gate", gate, "repeat", repeat, "exit", out.Code, "error", errorCode, "ms", took.Milliseconds(),
 		"stages_ms", strings.Join(phases, " "))
 }

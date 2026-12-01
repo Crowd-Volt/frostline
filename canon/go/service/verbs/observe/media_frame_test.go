@@ -12,7 +12,6 @@ import (
 
 	"frostline/adapters/pyruntime" //nolint:depguard // the frame verb is tested over the real clock protocol, on an in-memory folder
 	"frostline/domain/model"
-	"frostline/domain/principal"
 	"frostline/ports"
 )
 
@@ -206,10 +205,6 @@ func TestFrameStatusSaysWhyItCannotStep(t *testing.T) {
 	if !strings.HasPrefix(text(t, got["why"]), "this device started without frame stepping: the box setting") ||
 		text(t, got["next"]) != "frostline down; frostline up APP --variant framestep" {
 		t.Errorf("the runner's own reason: %v", got)
-	}
-	_, got, _ = f.serve(t, &mediaCase{role: principal.RoleMember}, `{"action":"status"}`)
-	if next := text(t, got["next"]); !strings.HasPrefix(next, "ask your box admin") || strings.Contains(next, "--variant") {
-		t.Errorf("a member cannot pass --variant: %v", got)
 	}
 	f.files["frostline-time-page.unsupported"] = []byte("x")
 	_, got, _ = f.serve(t, &mediaCase{}, `{"action":"status"}`)
@@ -517,24 +512,5 @@ func TestFrameResumeGivesTheClockBack(t *testing.T) {
 	if code, got, _ = bad.serve(t, &mediaCase{}, `{"action":"resume"}`); string(got["ok"]) != "false" || text(t, got["error"]) != "device-failed" ||
 		text(t, got["message"]) != "the device was not given back cleanly: the clock was not released" {
 		t.Errorf("a clock that was not released: %v (exit %d)", got, code)
-	}
-}
-
-// What a caller does not own is not theirs to freeze: another member's device, and a code-mode run of another member.
-func TestFrameRefusesWhatIsNotTheCallers(t *testing.T) {
-	t.Parallel()
-	w := reviewWorld(nil)
-	w.Owners["bobdev"] = "bob"
-	f := newFakeFrame()
-	f.cooperative(false)
-	verbs := f.frameVerbs(w)
-	reply, got, _ := (&mediaCase{account: "alice", device: "bobdev"}).serve(t, verbs, "frame", `{"action":"freeze"}`)
-	if text(t, got["error"]) != "permission" || reply.Code != 2 || len(f.files) != 0 {
-		t.Errorf("another member's device: %v (exit %d, files %v)", got, reply.Code, f.files)
-	}
-	f.owner = "bob"
-	reply, got, _ = (&mediaCase{account: "alice", owner: true}).serve(t, verbs, "frame", `{"action":"freeze"}`)
-	if text(t, got["error"]) != "permission" || reply.Code != 2 || len(f.files) != 0 {
-		t.Errorf("another member's run: %v (exit %d)", got, reply.Code)
 	}
 }

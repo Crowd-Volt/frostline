@@ -72,16 +72,8 @@ func PushDestination(names []string, dest, to string) ([]string, error) {
 	return out, nil
 }
 
-// PushDataKey is frostline_core.app_data_device for a push: the key of the saved app data of a caller's device. On a team box it
-// is the account, and for any device but the account's own default one the account and the device ("@bob", "@bob@bob-2");
-// otherwise the device's name, "default" for the unnamed one and for `auto`.
-func PushDataKey(team bool, account, device, defaultDevice string) string {
-	if team && account != "" {
-		if device == "" || device == defaultDevice {
-			return "@" + account
-		}
-		return "@" + account + "@" + device
-	}
+// PushDataKey is frostline_core.app_data_device for a push: the key of the saved app data of a device ("default" for none or auto).
+func PushDataKey(device string) string {
 	if device == "" || device == "auto" {
 		return "default"
 	}

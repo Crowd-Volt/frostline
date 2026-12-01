@@ -36,7 +36,7 @@ func TestLookWithAnUntrustedControlSocketStaysAFailure(t *testing.T) {
 	args, decodeErr := service.SchemaDecoder(catalog(), "look")(json.RawMessage(`{}`))
 	must(t, decodeErr)
 	call := &service.Request{
-		Caller: service.Caller{Principal: principal.Principal{UID: uid, Role: principal.RoleService}},
+		Caller: service.Caller{Principal: principal.Principal{UID: uid}},
 		Verb:   "look",
 		Args:   args,
 		Reply:  wire.ReplyText,

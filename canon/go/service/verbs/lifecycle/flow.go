@@ -76,7 +76,6 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	step := &ports.FlowStep{Env: c.Env, Stdout: c.Stdout, Stderr: c.Stderr, Commit: c.Commit, Output: string(c.Output), Device: string(c.Device),
 		Args: c.Args.Argv(), RunOwnerOnly: c.RunOwnerOnly, WantOutput: args.Output != nil, WantPicture: args.FailureAs != nil,
 		Tree: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) }}
-	step.Account = c.StepAccount()
 	if c.TTY.Stdout {
 		step.Cols = c.TTY.Cols
 	}

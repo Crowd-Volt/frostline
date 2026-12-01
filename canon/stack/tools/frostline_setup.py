@@ -167,7 +167,7 @@ def cache_root(arg):
     if os.environ.get('FROSTLINE_CACHE'):
         return Path(os.environ['FROSTLINE_CACHE']).expanduser().resolve()
     if os.environ.get('FROSTLINE_HOME'):   # canon4.10: an installed box keeps the runtime with its state (one location)
-        return (Path(os.environ.get('FROSTLINE_STATE') or '/var/lib/frostline') / 'cache').resolve()
+        return (Path(os.environ.get('FROSTLINE_STATE') or os.path.expanduser('~/.local/state/frostline')) / 'cache').resolve()
     base = os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache')
     return Path(base).resolve() / 'frostline'
 
@@ -1943,7 +1943,7 @@ PROBES = ('Preferences.app',)   # Apple's own Settings app from the user's runti
 
 def _prewarm_core():
     """canon4.12 r5: (marker path, the recipe core's sha256, the core of the last successful prewarm)."""
-    marker = Path(os.environ.get('FROSTLINE_STATE') or '/var/lib/frostline') / 'prewarm-core.json'
+    marker = Path(os.environ.get('FROSTLINE_STATE') or os.path.expanduser('~/.local/state/frostline')) / 'prewarm-core.json'
     try:
         rc = json.loads((Path(os.environ.get('FROSTLINE_HOME', '')) / 'stack/core.json').read_text())['core']
         # the lab recipe pins the core record; an installed recipe has sha256 None and the core's artifact digests
@@ -1997,7 +1997,7 @@ def prewarm(a, ui, layer):
     env = dict(os.environ, FROSTLINE_OUTPUT='json')
     apps = [str(app)] + [str(Path(x).resolve()) for x in (getattr(a, 'prewarm_app', None) or [])]
     out = {'app': str(app), 'apps': apps}
-    shots = Path(os.environ.get('FROSTLINE_STATE') or '/var/lib/frostline') / 'shots'
+    shots = Path(os.environ.get('FROSTLINE_STATE') or os.path.expanduser('~/.local/state/frostline')) / 'shots'
     shots.mkdir(parents=True, exist_ok=True)
     shot = shots / 'setup-first-launch.png'
     with ui.stage('First launch (Settings)') as stg:
@@ -2826,7 +2826,7 @@ def explain(msg, cache):
 
 
 def state_dir():
-    return Path(os.environ.get('FROSTLINE_STATE') or '/var/lib/frostline')
+    return Path(os.environ.get('FROSTLINE_STATE') or os.path.expanduser('~/.local/state/frostline'))
 
 
 def derive_stale():

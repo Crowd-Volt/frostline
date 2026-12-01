@@ -429,10 +429,6 @@ class L1Slots(unittest.TestCase):
 class L2Functional(unittest.TestCase):
     """L2: --team adds the installing admin to frostline-admin; a command's own --force is kept"""
 
-    def test_installer_adds_admin(self):
-        sh = (HERE.parent / 'kit' / 'install.sh').read_text()
-        self.assertIn('usermod -aG frostline-admin,frostline-users "$ADMIN"', sh)
-
     def test_own_force_matches_parser(self):
         import argparse
         os.environ.setdefault('FROSTLINE_HOME', tempfile.gettempdir())

@@ -61,7 +61,7 @@ func (f Flows) Run(ctx context.Context, s *ports.FlowStep) (ports.FlowRan, error
 		argv = append(argv, "--device", s.Device)
 	}
 	argv = append(append(argv, "flow"), s.Args...)
-	res, runErr := f.CLI.Run(ctx, &Request{Stdin: s.Stdin, Stdout: s.Stdout, Stderr: s.Stderr, Env: s.Env, Argv: argv, Account: s.Account,
+	res, runErr := f.CLI.Run(ctx, &Request{Stdin: s.Stdin, Stdout: s.Stdout, Stderr: s.Stderr, Env: s.Env, Argv: argv,
 		IODir: work, Output: s.Output, Cols: s.Cols, Commit: s.Commit})
 	if errors.Is(runErr, ErrNotCommitted) {
 		return ports.FlowRan{}, ports.ErrFlowNotCommitted

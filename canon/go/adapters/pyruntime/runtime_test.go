@@ -22,7 +22,7 @@ type recorder struct {
 	argv    [][]string
 }
 
-func (r *recorder) CaptureStdin(_ context.Context, argv []string, env map[string]string, _ string, stdin io.Reader) ([]byte, error) {
+func (r *recorder) CaptureStdin(_ context.Context, argv []string, env map[string]string, stdin io.Reader) ([]byte, error) {
 	body, _ := io.ReadAll(stdin)
 	r.argv, r.stdin, r.env = append(r.argv, argv), append(r.stdin, string(body)), append(r.env, env)
 	answer := `{"ok":true}`
@@ -211,12 +211,12 @@ printf '{"launch":{"session":"s1","wait_s":1.5,"pid":7,"token":{"stdin":%s}}}\n'
 // process the core starts.
 func TestRuntimeRequestsCarryTheCoresMarkerAndACallersNeverArrives(t *testing.T) {
 	r := wrapper(t, `echo "{\"step\":\"${FROSTLINE_CORE_STEP:-none}\"}"`)
-	out, err := r.CaptureStdin(t.Context(), []string{"_runtime", "up"}, map[string]string{CoreStepEnv: "forged"}, "alice", strings.NewReader(""))
+	out, err := r.CaptureStdin(t.Context(), []string{"_runtime", "up"}, map[string]string{CoreStepEnv: "forged"}, strings.NewReader(""))
 	if err != nil || strings.TrimSpace(string(out)) != `{"step":"1"}` {
 		t.Fatalf("a step must carry the marker the core sets: %q, %v", out, err)
 	}
 	var plain bytes.Buffer
-	if _, err := r.Run(t.Context(), &Request{Stdout: &plain, Env: map[string]string{CoreStepEnv: "1"}, Argv: []string{"look"}, Account: "alice", Output: "json"}); err != nil {
+	if _, err := r.Run(t.Context(), &Request{Stdout: &plain, Env: map[string]string{CoreStepEnv: "1"}, Argv: []string{"look"}, Output: "json"}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.TrimSpace(plain.String()) != `{"step":"none"}` {
@@ -228,9 +228,9 @@ func TestRuntimeRequestsCarryTheCoresMarkerAndACallersNeverArrives(t *testing.T)
 func TestADeviceIsNamedOnceAndAStopWithNoneNamesTheSoloSession(t *testing.T) {
 	cli := &recorder{}
 	r := Runtime{CLI: cli}
-	_ = r.End(t.Context(), ports.RunAs{Account: "rowan", Device: "d1", Solo: true})
-	_ = r.End(t.Context(), ports.RunAs{Account: "rowan", Solo: true})
-	_, _ = r.Boot(t.Context(), ports.RunAs{Account: "rowan"}, &ports.BootSpec{})
+	_ = r.End(t.Context(), ports.RunAs{Device: "d1", Solo: true})
+	_ = r.End(t.Context(), ports.RunAs{Solo: true})
+	_, _ = r.Boot(t.Context(), ports.RunAs{}, &ports.BootSpec{})
 	got := []string{strings.Join(cli.argv[0], " "), strings.Join(cli.argv[1], " "), strings.Join(cli.argv[2], " ")}
 	want := []string{"--device d1 _runtime down", "--solo _runtime down", "_runtime up"}
 	if !slices.Equal(got, want) {

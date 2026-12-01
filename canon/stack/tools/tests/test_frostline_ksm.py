@@ -482,7 +482,7 @@ class Kit(unittest.TestCase):
 
 class InstallerSingleOwner(unittest.TestCase):
     """lab 5 r34 (root's ruling): install.sh's page-merging block. It is extracted from kit/install.sh and run with stub
-    doit/warn, the owner file in a temp dir, and TEAM / SINGLE_OWNER as the argument parser leaves them."""
+    doit/warn, the owner file in a temp dir, and SINGLE_OWNER as the argument parser leaves them."""
 
     INSTALL = TOOLS.parent / "kit" / "install.sh"
 
@@ -492,7 +492,7 @@ class InstallerSingleOwner(unittest.TestCase):
         j = s.index("\nfi\n", s.index('elif [ "$SINGLE_OWNER" = 0 ]', i)) + 4
         return s[i:j]
 
-    def run_block(self, team: int, single: int | str, now: str | None = None) -> str:
+    def run_block(self, single: int | str, now: str | None = None) -> str:
         import subprocess
 
         with tempfile.TemporaryDirectory() as d:
@@ -500,7 +500,7 @@ class InstallerSingleOwner(unittest.TestCase):
             if now is not None:
                 f.write_text(now + "\n")
             script = (
-                f'doit() {{ echo "DOIT $1"; }}\nwarn() {{ echo "WARN $1"; }}\nTEAM={team}; SINGLE_OWNER={single}; PREFIX=/x\n'
+                f'doit() {{ echo "DOIT $1"; }}\nwarn() {{ echo "WARN $1"; }}\nSINGLE_OWNER={single}; PREFIX=/x\n'
                 + self.block().replace("/etc/frostline/ksm", str(f))
             )
             out = subprocess.run(
@@ -511,42 +511,22 @@ class InstallerSingleOwner(unittest.TestCase):
 
     def test_single_owner_enables(self) -> None:
         self.assertIn(
-            "DOIT Page merging for devices (single-owner box)", self.run_block(0, 1)
+            "DOIT Page merging for devices (single-owner box)", self.run_block(1)
         )
 
     def test_default_install_changes_nothing(self) -> None:
-        self.assertEqual(self.run_block(0, '""'), "")
-        self.assertEqual(self.run_block(0, '""', "shared"), "")
+        self.assertEqual(self.run_block('""'), "")
+        self.assertEqual(self.run_block('""', "shared"), "")
 
     def test_upgrade_keeps_the_choice(self) -> None:
-        self.assertIn("single-owner box", self.run_block(0, '""', "single-owner"))
-
-    def test_team_box_never_merges(self) -> None:
-        out = self.run_block(1, 1)
-        self.assertIn("WARN --single-owner", out)
-        self.assertNotIn("DOIT Page merging for devices", out)
-        self.assertIn(
-            "DOIT Page merging off (team box)", self.run_block(1, '""', "single-owner")
-        )
+        self.assertIn("single-owner box", self.run_block('""', "single-owner"))
 
     def test_no_single_owner_turns_it_off(self) -> None:
         self.assertIn(
             "DOIT Page merging off (--no-single-owner)",
-            self.run_block(0, 0, "single-owner"),
+            self.run_block(0, "single-owner"),
         )
-        self.assertEqual(self.run_block(0, 0), "")
-
-    def test_team_and_single_owner_flags_refused(self) -> None:
-        import subprocess
-
-        out = subprocess.run(
-            ["bash", str(self.INSTALL), "--team", "--single-owner", "--check"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        self.assertEqual(out.returncode, 2)
-        self.assertIn("--single-owner and --team together", out.stderr)
+        self.assertEqual(self.run_block(0), "")
 
     def test_tool_ships_in_the_kit(self) -> None:
         self.assertIn(

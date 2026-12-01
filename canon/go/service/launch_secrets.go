@@ -40,19 +40,3 @@ func CheckLaunchSecrets(args Args, values map[string]string) error {
 	return schema.CheckLaunchSecretEnv(up, values)
 }
 
-func hasLaunchSecretArgs(args Args) bool {
-	decoded, ok := args.(schemaArgs)
-	if !ok {
-		return false
-	}
-	up, ok := decoded.typed.(*schema.UpArgs)
-	if !ok || up == nil {
-		return false
-	}
-	for _, arg := range up.AppArg {
-		if arg.Secret != nil {
-			return true
-		}
-	}
-	return false
-}

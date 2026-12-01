@@ -19,6 +19,8 @@ def _tmpdir(prefix='tmp'):
     _TEMP_DIRS.append(d)
     return d
 import atexit as _atexit
+
+
 @_atexit.register
 def _clean_tmp_dirs():
     import shutil as _sh
@@ -33,9 +35,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, '..')
 KIT = os.path.join(HERE, '..', '..', 'kit')
 sys.path.insert(0, TOOLS)
-import frostline_forward as F           # noqa: E402
-import frostline_forward_lease as FL    # noqa: E402
-import frostline_users as USERS         # noqa: E402
+import frostline_forward as F  # noqa: E402
+import frostline_forward_lease as FL  # noqa: E402
+import frostline_users as USERS  # noqa: E402
 from owner_store_fake import owner_store  # noqa: E402
 
 ME, START = os.getpid(), F._pid_start(os.getpid())
@@ -347,71 +349,6 @@ class Request(unittest.TestCase):
         caller, a = FL.request(999, self.args(), self.SVC, False)
         self.assertEqual(caller, 'm999')
         self.assertIsNone(a.device)
-
-
-class InstallText(unittest.TestCase):
-    """I1 and the boot unit: the text install.sh writes (no box needed)"""
-    def setUp(self):
-        self.sh = Path(KIT, 'install.sh').read_text()
-
-    def test_i1_service_user_line_only_on_single_user_boxes(self):
-        i = self.sh.index('if [ "$TEAM" != 1 ]; then')
-        body = self.sh[i:self.sh.index('\n  fi\n', i)]
-        self.assertIn('$SVC_USER ALL=(root) NOPASSWD: $forward_rule', body)
-        self.assertNotIn('$SVC_USER ALL=(root) NOPASSWD: $forward_rule', self.sh[:i])
-
-    def test_team_members_still_get_forward_run(self):
-        self.assertIn('%frostline-users ALL=(root) NOPASSWD: $forward_rule', self.sh)
-
-    def test_the_boot_guard_unit(self):
-        self.assertIn('frostline-forward-guard.service', self.sh)
-        self.assertIn('forward-guard', self.sh)
-        self.assertIn('ConditionPathExists=/usr/sbin/nft', self.sh)
-        self.assertIn('systemctl enable --now frostline-forward-guard.service', self.sh)
-
-    def test_the_guard_unit_is_ordered_with_nftables_and_follows_it(self):
-        i = self.sh.index('GUARD_UNIT="[Unit]')
-        unit = self.sh[i:i + 2000]
-        self.assertIn('Wants=nftables.service', unit)       # N1: at boot
-        self.assertIn('After=nftables.service', unit)
-        self.assertIn('PartOf=nftables.service', unit)       # N1: follows an nftables restart/stop
-
-    def test_the_guard_timer_re_arms_an_idle_box(self):
-        self.assertIn('frostline-forward-guard.timer', self.sh)                  # N1: a manual flush is not visible to
-        self.assertIn('frostline-forward-guard-refresh.service', self.sh)        # systemd, so the timer re-asserts
-        self.assertIn('Unit=frostline-forward-guard-refresh.service', self.sh)   # ...by running the refresh service (an
-        self.assertIn('OnUnitActiveSec=15s', self.sh)                            # active RemainAfterExit oneshot would
-        self.assertIn('AccuracySec=1s', self.sh)                                 # not re-run); review 16: 15 s, 1 s accuracy
-        self.assertIn('systemctl enable --now frostline-forward-guard.service', self.sh)
-        self.assertIn('frostline-forward-guard-monitor.service', self.sh)        # review 16: the event-driven half
-        self.assertIn('systemctl start frostline-forward-guard-refresh.service', self.sh)   # run once, not at the next elapse
-        for var in ('GUARD_UNIT', 'GUARD_MONITOR', 'GUARD_REFRESH'):
-            i = self.sh.index(var + '="[Unit]')
-            self.assertIn('ConditionPathExists=$PREFIX/stack/tools/frostline_mount.py', self.sh[i:i + 900])   # review 16
-
-    def test_the_monitor_unit_watches_the_ruleset(self):
-        self.assertIn('guard-monitor', self.sh)                                  # review 16: the nft netlink watcher
-        i = self.sh.index('GUARD_MONITOR="[Unit]')
-        self.assertIn('ExecStart=/usr/bin/python3 -I -B $PREFIX/stack/tools/frostline_mount.py guard-monitor', self.sh[i:i + 900])
-        self.assertIn('Restart=always', self.sh[i:i + 900])
-        self.assertIn('NoNewPrivileges=true', self.sh[i:i + 900])              # review 17: no extra privilege ever
-
-    def test_uninstall_removes_the_units_and_the_table(self):
-        self.assertIn('--uninstall', self.sh)
-        i = self.sh.index('if [ "$MODE" = uninstall ]')
-        block = self.sh[i:i + 2400]
-        self.assertIn('frostline_guard_uninstall.py', block)                   # review 19: installer-only entry point
-        self.assertNotIn('forward-guard --uninstall-units', block)              # review 19: the helper no longer carries it
-        self.assertIn('exit 1', block)
-        # review 18: the installer clears the sudo identity so the helper knows this is the installer's own call,
-        # and its failure text says the steps stop at the first failure instead of claiming nothing was removed
-        self.assertIn('-u SUDO_UID', block)
-        self.assertIn('stop at the first failure', block)
-
-    def test_mount_has_the_verb(self):
-        mount = Path(TOOLS, 'frostline_mount.py').read_text()
-        self.assertIn("argv == ['forward-guard']", mount)
-        self.assertIn('from frostline_forward_lease import guard_up', mount)
 
 
 class GuardUp(unittest.TestCase):

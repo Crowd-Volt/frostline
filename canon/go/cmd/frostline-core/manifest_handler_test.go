@@ -38,7 +38,7 @@ func TestEnrollManifest(t *testing.T) {
 	sign := &signedmanifest.Signer{State: state, Kit: kit}
 	store := testOwners(t)
 	member := func(string) (uint32, error) { return 1001, nil }
-	alice := principal.Principal{Account: "alice", Role: principal.RoleMember, UID: 1001}
+	alice := principal.Principal{Account: "alice", UID: 1001}
 	ask := func() signedmanifest.Manifest {
 		t.Helper()
 		out := enrollServe(t.Context(), store, member, sign, asCaller(alice, wire.OriginServe), "manifest", "client")
@@ -70,10 +70,7 @@ func TestEnrollManifest(t *testing.T) {
 	if err != nil || next.Verify(fp) != nil || next.Verify(strings.Repeat("0", 64)) == nil {
 		t.Fatalf("verify: %v", err)
 	}
-	if out := enrollServe(t.Context(), store, member, sign, asCaller(principal.Principal{Account: "svc", Role: principal.RoleService, UID: 1}, wire.OriginCLI), "manifest", "client"); out.Code == 0 {
-		t.Fatal("the service account asked for a manifest")
-	}
-	admin := principal.Principal{Account: "boss", Role: principal.RoleAdmin, UID: 1000}
+	admin := principal.Principal{Account: "boss", UID: 1000}
 	out := enrollServe(t.Context(), store, member, sign, asCaller(admin, wire.OriginCLI), "mint", "alice")
 	var minted struct {
 		Core   string `json:"core"`

@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -33,7 +32,6 @@ import (
 
 // box is a service on a temp socket, composed from the real adapters, with a shell script standing in for the Python CLI.
 type box struct {
-	reads  *countingPolicy // every read of the caller policy
 	srv    *service.Server
 	served chan error
 	owners *sqlite.Store // the box's ownership store
@@ -112,17 +110,6 @@ func seedSolo(t *testing.T, state string, doc []byte) {
 	seedSession(t, stateStore(t, state), sqlite.SoloSession, doc)
 }
 
-// countingPolicy counts the reads of a policy source.
-type countingPolicy struct {
-	p local.PolicySource
-	n atomic.Int64
-}
-
-func (c *countingPolicy) Current() (local.Policy, error) {
-	c.n.Add(1)
-	return c.p.Current()
-}
-
 const fakeCLI = `#!/bin/sh
 case "$*" in
   *sleep*) trap 'exit 130' INT; sleep 30 & wait ;;
@@ -131,8 +118,6 @@ echo "argv:$*"
 echo "user:${SUDO_USER:-none}"
 exit 3
 `
-
-func u32(v uint32) *uint32 { return &v }
 
 func me(t *testing.T) (uint32, uint32, string) {
 	u, err := user.Current()
@@ -146,26 +131,26 @@ func me(t *testing.T) (uint32, uint32, string) {
 
 // newBox: team mode puts the test's own account in frostline-users (by its primary group, which the live database and
 // the kernel both report) beside alice, who owns device "alice"; otherwise the test's account is the service user.
-func newBox(t *testing.T, team bool, drain time.Duration) *box {
+func newBox(t *testing.T, drain time.Duration) *box {
 	t.Helper()
-	return newBoxWith(t, team, drain, nil)
+	return newBoxWith(t, drain, nil)
 }
 
 // newBoxWith makes the verbs in native Go verbs served by the given handlers.
-func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]service.Handler) *box {
+func newBoxWith(t *testing.T, drain time.Duration, native map[string]service.Handler) *box {
 	t.Helper()
-	return newBoxLate(t, team, drain, native, nil)
+	return newBoxLate(t, drain, native, nil)
 }
 
 // newBoxLate also registers late read handlers; their verbs are Go verbs too.
-func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[string]service.Handler) *box {
+func newBoxLate(t *testing.T, drain time.Duration, native, late map[string]service.Handler) *box {
 	t.Helper()
-	return newBoxPark(t, team, drain, native, late, nil, nil)
+	return newBoxPark(t, drain, native, late, nil, nil)
 }
 
 // newBoxPark also sets service.Config.Park, the hook that stores a remote call's large output, and Release, which hears
 // of the parked blobs a call announced when it ends.
-func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[string]service.Handler,
+func newBoxPark(t *testing.T, drain time.Duration, native, late map[string]service.Handler,
 	park func(context.Context, principal.Principal, int64, *os.File) (string, error), release func(principal.Principal, []string),
 	edit ...func(*service.Config),
 ) *box {
@@ -180,16 +165,8 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 	must(t, owners.SetOwner(t.Context(), sqlite.OwnerDevice, "alice", "alice"))
 	group := filepath.Join(dir, "group")
 	passwd := filepath.Join(dir, "passwd")
-	g := ""
-	if team {
-		g = "frostline-users:x:" + strconv.Itoa(int(gid)) + ":alice," + name + "\nfrostline-admin:x:4999:\n"
-	}
-	must(t, os.WriteFile(group, []byte(g), 0o600))
+	must(t, os.WriteFile(group, []byte(""), 0o600))
 	must(t, os.WriteFile(passwd, []byte(name+":x:"+strconv.Itoa(int(uid))+":"+strconv.Itoa(int(gid))+"::/:/bin/sh\nalice:x:5001:5001::/:/bin/sh\n"), 0o600))
-	pol := local.Policy{SvcUID: uid}
-	if team {
-		pol = local.Policy{SvcUID: 4242, UsersGID: u32(gid)}
-	}
 	rows := []service.Verb{
 		{Name: "add", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
 		{Name: "up", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
@@ -226,15 +203,14 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 	verbs := service.NewManifest(rows, nil)
 	keep, err := service.ParseEnvKeep([]byte(`["FROSTLINE_DEVICE","FROSTLINE_CHILD_ENV_*","NO_COLOR"]`))
 	must(t, err)
-	runner := &pyruntime.Runner{Wrapper: cli, Home: dir, State: state, SvcName: name, SvcHome: dir, RuntimeDir: "/run/user/0"}
-	reads := &countingPolicy{p: local.StaticPolicy(pol)}
+	runner := &pyruntime.Runner{Wrapper: cli, Home: dir, State: state, Account: name, UserHome: dir, RuntimeDir: "/run/user/0"}
 	bridge := &legacyBridge{procRoot: workspacetest.HostProc(t), r: runner, owners: owners}
 	bridge.archives.sessions = owners
 	bridge.archives.probe = func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}
 	facts := hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd, Owners: owners}
-	cfg := &service.Config{Admission: local.NewAdmission(reads, local.SystemAccounts()), Verbs: verbs, Reads: newStatusDeps("", state, facts, owners),
+	cfg := &service.Config{Admission: local.NewAdmission(uid, name), Verbs: verbs, Reads: newStatusDeps("", state, facts, owners),
 		Decoders: decoders(native, late), Facts: facts,
 		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Natives: registered(t, native, late), Park: park, Release: release,
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: owners, State: state, UID: uid})}
@@ -252,7 +228,7 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 	must(t, os.Chmod(sock, 0o666)) //nolint:gosec // the socket unit's SocketMode
 	must(t, srv.Step(service.EvOpened))
 	must(t, srv.Step(service.EvProbed))
-	b := &box{reads: reads, srv: srv, sock: sock, state: state, owners: owners, served: make(chan error, 1)}
+	b := &box{srv: srv, sock: sock, state: state, owners: owners, served: make(chan error, 1)}
 	go func() { b.served <- srv.Serve(l) }()
 	t.Cleanup(func() {
 		if srv.State() != service.Stopped {
@@ -326,7 +302,7 @@ func roundTrip(t *testing.T, sock string, c wire.Call) reply { //nolint:gocritic
 
 func TestLegacyTapThroughTheService(t *testing.T) {
 	t.Parallel()
-	b := newBox(t, false, time.Second)
+	b := newBox(t, time.Second)
 	r := roundTrip(t, b.sock, call("tap", "d1", `{"x":10,"y":20.5,"hold":600}`, map[string]string{"NO_COLOR": "1"}))
 	if r.exit == nil || r.exit.Code != 3 || !r.accepted {
 		t.Fatalf("%+v", r)
@@ -341,48 +317,13 @@ func TestLegacyTapThroughTheService(t *testing.T) {
 
 func TestThreatModel(t *testing.T) {
 	t.Parallel()
-	b := newBox(t, true, time.Second)
-	_, _, name := me(t)
-	t.Run("a member's call carries the member's identity to the CLI", func(t *testing.T) {
-		r := roundTrip(t, b.sock, call("tap", "", `{}`, nil))
-		if r.exit == nil || !strings.Contains(r.out, "user:"+name+"\n") {
-			t.Fatalf("%+v", r)
-		}
-	})
-	t.Run("another member's device is refused", func(t *testing.T) {
-		r := roundTrip(t, b.sock, call("tap", "alice", `{"x":1,"y":2}`, nil))
-		if r.exit == nil || r.exit.Code != 2 || r.exit.Error.Code != wire.CodeDenied || r.accepted {
-			t.Fatalf("%+v", r)
-		}
-		// the JSON refusal is the call's output, on stdout as the CLI prints it: a script's caller reads no other stream
-		if !strings.Contains(r.out, `"error":"permission"`) || !strings.Contains(r.out, "device alice (it belongs to alice) is not yours") {
-			t.Fatalf("stdout %q stderr %q", r.out, r.errText)
-		}
-	})
-	t.Run("another member's screen is refused", func(t *testing.T) {
-		r := roundTrip(t, b.sock, call("look", "alice", `{}`, nil))
-		if r.exit == nil || r.exit.Code != 2 || r.accepted {
-			t.Fatalf("%+v", r)
-		}
-	})
+	b := newBox(t, time.Second)
 	t.Run("an env key outside the allowlist is refused", func(t *testing.T) {
 		for _, k := range []string{"SUDO_USER", "FROSTLINE_GATED", "LD_PRELOAD", "FROSTLINE_HOME"} {
 			r := roundTrip(t, b.sock, call("tap", "", `{}`, map[string]string{k: "x"}))
 			if r.exit == nil || r.exit.Code != 2 || r.exit.Error.Code != wire.CodeUsage || r.accepted {
 				t.Fatalf("%s: %+v", k, r)
 			}
-		}
-	})
-	t.Run("a member's child-env path is dropped with the CLI's note", func(t *testing.T) {
-		r := roundTrip(t, b.sock, call("tap", "", `{}`, map[string]string{"FROSTLINE_CHILD_ENV_X": "/home/alice"}))
-		if r.exit == nil || !strings.Contains(r.errText, "dropped: FROSTLINE_CHILD_ENV_X") {
-			t.Fatalf("%+v", r)
-		}
-	})
-	t.Run("an internal verb is refused", func(t *testing.T) {
-		r := roundTrip(t, b.sock, call("_supervise", "", `{}`, nil))
-		if r.exit == nil || r.exit.Code != 2 || !strings.Contains(r.out, "runtime's own command") {
-			t.Fatalf("%+v", r)
 		}
 	})
 	t.Run("an unknown verb is refused", func(t *testing.T) {
@@ -429,7 +370,7 @@ func TestThreatModel(t *testing.T) {
 
 func TestNoNewPrivsPeerGetsTheRefusal(t *testing.T) {
 	t.Parallel()
-	b := newBox(t, false, time.Second)
+	b := newBox(t, time.Second)
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$") //nolint:gosec // the test binary itself
 	cmd.Env = append(os.Environ(), "FROSTLINE_TEST_NNP_DIAL="+b.sock)
 	out, err := cmd.CombinedOutput()
@@ -476,7 +417,7 @@ func TestPerUIDConnectionCap(t *testing.T) {
 	}
 	release := make(chan struct{})
 	defer close(release)
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
+	b := newBoxWith(t, time.Second, map[string]service.Handler{
 		"look": func(ctx context.Context, _ *service.Request) (service.Reply, error) {
 			select {
 			case <-release:
@@ -508,7 +449,7 @@ func TestPerUIDConnectionCap(t *testing.T) {
 
 func TestDrainEndsCallsInFlight(t *testing.T) {
 	t.Parallel()
-	b := newBox(t, false, 300*time.Millisecond)
+	b := newBox(t, 300*time.Millisecond)
 	var wg sync.WaitGroup
 	replies := make([]reply, 2)
 	for i, verb := range []string{"tap", "look"} {
@@ -588,7 +529,7 @@ func decoders(handlers ...map[string]service.Handler) map[string]service.ArgsDec
 
 func TestPushRefusesUnauthorizedDevicesAndInvalidDestinationBeforeAccept(t *testing.T) {
 	t.Parallel()
-	b := newBoxWith(t, true, time.Second, map[string]service.Handler{"push-file": func(context.Context, *service.Request) (service.Reply, error) {
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"push-file": func(context.Context, *service.Request) (service.Reply, error) {
 		t.Error("a call the core refuses reached the handler")
 		return service.Reply{}, nil
 	}})
@@ -603,13 +544,8 @@ func TestPushRefusesUnauthorizedDevicesAndInvalidDestinationBeforeAccept(t *test
 	}{
 		{"automatic", "auto", "target", wire.CodeUsage},
 		{"invalid destination", "", "../target", wire.CodeUsage},
-		{"owned by another member", "alice", "target", wire.CodeDenied},
-		{"unavailable unowned name", "d15", "target", wire.CodeDenied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if os.Geteuid() == 0 && tc.code == wire.CodeDenied {
-				t.Skip("root bypasses member device authorization")
-			}
 			c := call("push-file", tc.device, fmt.Sprintf("{\"app\":\"Demo\",\"source\":\"/caller/file\",\"dest\":%q}", tc.dest), nil)
 			c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}
 			w := dial(t, b.sock)
@@ -624,7 +560,7 @@ func TestPushRefusesUnauthorizedDevicesAndInvalidDestinationBeforeAccept(t *test
 
 func TestPushRejectsMismatchedDescriptorBindingsBeforeAccept(t *testing.T) {
 	t.Parallel()
-	b := newBoxWith(t, true, time.Second, map[string]service.Handler{"push-file": func(context.Context, *service.Request) (service.Reply, error) {
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"push-file": func(context.Context, *service.Request) (service.Reply, error) {
 		t.Error("a call the core refuses reached the handler")
 		return service.Reply{}, nil
 	}})
@@ -664,7 +600,7 @@ func TestLegacyLaunchClaimAuthorizesOwner(t *testing.T) {
 	dir := t.TempDir()
 	h := hostfacts.Host{State: filepath.Join(dir, "state"), GroupFile: filepath.Join(dir, "group"), PasswdFile: filepath.Join(dir, "passwd"),
 		Owners: owners}
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{"_owner": ownerHandler(owners, h)})
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"_owner": ownerHandler(owners)})
 	must(t, os.WriteFile(h.GroupFile, []byte("frostline-users:x:500:alice,bob\n"), 0o600))
 	must(t, os.WriteFile(h.PasswdFile, []byte("alice:x:1001:1001::/:/bin/sh\nbob:x:1002:1002::/:/bin/sh\n"), 0o600))
 	const device = "canary-core"
@@ -704,7 +640,7 @@ func TestLegacyLaunchClaimAuthorizesOwner(t *testing.T) {
 
 func TestCodeModeLaunchArchiveIsRefusedBeforeAccept(t *testing.T) {
 	t.Parallel()
-	b := newBox(t, true, time.Second)
+	b := newBox(t, time.Second)
 	path := filepath.Join(t.TempDir(), "source.tar")
 	must(t, os.WriteFile(path, []byte("must not stage"), 0o600))
 	input, err := os.Open(path) //nolint:gosec // test fixture

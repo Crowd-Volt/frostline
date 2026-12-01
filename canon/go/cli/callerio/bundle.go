@@ -14,7 +14,7 @@ import (
 )
 
 // A Bundle is a directory prepared for a remote call: the manifest the box assembles the tree from, and the files it
-// names. The tree is the one Snapshot sends a local call in team mode (home and / refused, mode-0600 files skipped),
+// names. The tree is the one Snapshot sends a local call in strict mode (home and / refused, mode-0600 files skipped),
 // with every file normalised to 0644 or 0755 and every directory to 0755, so a local call and a remote one send the
 // same tree (design W2-serve §2, REVIEW-1552-r1 L3). Nothing is copied: a file is read once to name it and again, only
 // if the box lacks it, to send it.
@@ -147,7 +147,7 @@ type hashedFile struct {
 }
 
 // hashFile names one file: its size and sha256, read through the pinned root without following a link. A file of mode
-// 0600 is skipped, as Snapshot skips it in team mode (nil result).
+// 0600 is skipped, as Snapshot skips it in strict mode (nil result).
 func (b *Bundle) hashFile(ctx context.Context, name string, remaining *int64) (*hashedFile, error) {
 	file, err := openRegular(ctx, name, b.root.OpenFile)
 	if err != nil {

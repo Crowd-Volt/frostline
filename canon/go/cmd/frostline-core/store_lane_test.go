@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
-	"frostline/adapters/hostfacts"
 	"frostline/api/wire"
 	"frostline/service"
 )
@@ -23,13 +21,10 @@ func TestStoreCallsAreNotRefusedWhileTheAccountsCallsFillItsLane(t *testing.T) {
 		t.Skip("root is exempt from the per-account call limit")
 	}
 	owners := testOwners(t)
-	dir := t.TempDir()
-	h := hostfacts.Host{State: filepath.Join(dir, "state"), GroupFile: filepath.Join(dir, "group"), PasswdFile: filepath.Join(dir, "passwd"),
-		Owners: owners}
 	release := make(chan struct{})
 	defer close(release)
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
-		"_owner": ownerHandler(owners, h),
+	b := newBoxWith(t, time.Second, map[string]service.Handler{
+		"_owner": ownerHandler(owners),
 		"look": func(ctx context.Context, _ *service.Request) (service.Reply, error) {
 			select {
 			case <-release:

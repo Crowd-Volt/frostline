@@ -35,7 +35,7 @@ func (r Recorder) run(ctx context.Context, t ports.RunAs, phase string, in *port
 	if in.Stderr != nil {
 		stderr = io.MultiWriter(&errOut, in.Stderr)
 	}
-	res, runErr := r.CLI.Run(ctx, &Request{Stdout: &out, Stderr: stderr, Env: t.Env, Argv: argv, Account: t.Account, IODir: in.Work, Commit: in.Commit,
+	res, runErr := r.CLI.Run(ctx, &Request{Stdout: &out, Stderr: stderr, Env: t.Env, Argv: argv, IODir: in.Work, Commit: in.Commit,
 		Output: "json", Step: true})
 	if runErr == nil && res.Code != 0 {
 		runErr = fmt.Errorf("exit %d: %s", res.Code, strings.TrimSpace(string(errOut.buf)))

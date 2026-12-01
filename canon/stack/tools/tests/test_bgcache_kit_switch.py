@@ -118,13 +118,6 @@ class SwitchesWaitForTheBuild(unittest.TestCase):
         ):
             self.assertLess(stop, INSTALL.index(step), step)
 
-    def test_the_updater_stops_the_background_job_before_its_swap(self) -> None:
-        body = UPDATE.split("def installed_update(", 1)[1].split("if not a.src:", 1)[0]
-        self.assertLess(
-            body.index("_stop_bg_job(service, interactive)"),
-            body.index("_root(['sh', '-c', swap]"),
-        )
-
     def test_nothing_else_in_the_tree_renames_a_kits_folder(self) -> None:
         # A script that does must go through with_bgcache_idle.sh; this lists the ones that exist.
         hits = []

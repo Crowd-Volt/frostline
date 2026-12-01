@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"frostline/domain/principal"
 	"slices"
 	"testing"
@@ -27,23 +26,6 @@ func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[str
 	handlers := handlersOf(observations(bridge, hostfacts.Host{}, "", state, uid).Verbs)
 	delete(handlers, "logs")
 	return handlers
-}
-
-// lateReadHandlers are the observation reads, with logs: the read stage (service.ReadGate) gates them when a test server declares it.
-func lateReadHandlers(home, state string, facts hostfacts.Host, bridge *legacyBridge) map[string]service.Handler {
-	return handlersOf(observations(bridge, facts, home, state, 0).Verbs)
-}
-
-// readGated is a handler behind the read stage as the pipeline applies it to a verb that declares ReadRefused, for the tests that call a
-// handler directly.
-func readGated(d statusDeps, _ string, next service.Handler) service.Handler {
-	gate := &service.ReadGate{Host: d, Facts: d.facts}
-	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
-		if refusal := gate.Admit(ctx, service.ReadRefused, c); refusal != nil {
-			return *refusal, nil
-		}
-		return next(ctx, c)
-	}
 }
 
 // screenReads are the late reads the read stage refuses before their handler (the Natives of observe and record declare them).

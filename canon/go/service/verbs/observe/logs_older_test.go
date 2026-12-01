@@ -58,28 +58,6 @@ func TestLogsOfAnOlderRunComeFromTheLaunchTheStoreRecorded(t *testing.T) {
 	}
 }
 
-// A run the caller may not read answers exactly as one that does not exist, whether or not the store kept its launch.
-func TestAnOlderRunOfAnotherMemberIsRefusedAsAMissingOne(t *testing.T) {
-	t.Parallel()
-	for _, args := range []string{`{"run":"%s","native":true}`, `{"run":"%s","app_stdout":true}`, `{"run":"%s","launcher":true}`,
-		`{"run":"%s","service":"list"}`, `{"run":"%s","service":"tccd"}`, `{"run":"%s","native":true,"grep":"old"}`} {
-		missing, missingCode := askOlder(t, olderWorld(), "bob", strings.Replace(args, "%s", "r-none", 1), "", false)
-		for name, change := range map[string]func(*oracleWorld){
-			"recorded":     func(*oracleWorld) {},
-			"no launch":    func(w *oracleWorld) { w.Launches = nil },
-			"no owner":     func(w *oracleWorld) { delete(w.Owners, "r-old") },
-			"on my device": func(w *oracleWorld) { w.Owners["d1"] = "bob" },
-		} {
-			w := olderWorld()
-			change(w)
-			got, code := askOlder(t, w, "bob", strings.Replace(args, "%s", "r-old", 1), "", false)
-			if want := strings.ReplaceAll(missing, "r-none", "r-old"); code != missingCode || got != want {
-				t.Errorf("%s, %s:\n got  %d %s\n want %d %s", name, args, code, got, missingCode, want)
-			}
-		}
-	}
-}
-
 // With no owner or no recorded launch there is no way to the app's log: the run folder's own copy of its record is no authority.
 func TestWithoutARecordedLaunchAnOlderRunHasNoAppLog(t *testing.T) {
 	t.Parallel()
@@ -88,16 +66,5 @@ func TestWithoutARecordedLaunchAnOlderRunHasNoAppLog(t *testing.T) {
 	got, code := askOlder(t, w, "alice", `{"run":"r-old","native":true}`, "d1", false)
 	if code == 0 || !strings.Contains(got, "has no session record, so its app log cannot be located") || strings.Contains(got, "old app") {
 		t.Errorf("%d %s", code, got)
-	}
-}
-
-// Code Mode reads only the selected device: an older run's device is the recorded one.
-func TestCodeModeChecksAnOlderRunsRecordedDevice(t *testing.T) {
-	t.Parallel()
-	if got, code := askOlder(t, olderWorld(), "alice", `{"run":"r-old","native":true}`, "d1", true); code != 0 {
-		t.Errorf("on its own device: %d %s", code, got)
-	}
-	if got, code := askOlder(t, olderWorld(), "alice", `{"run":"r-old","native":true}`, "d2", true); code == 0 || strings.Contains(got, "old app") {
-		t.Errorf("from another device: %d %s", code, got)
 	}
 }

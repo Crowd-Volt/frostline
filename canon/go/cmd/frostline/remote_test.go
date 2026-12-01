@@ -187,8 +187,7 @@ func newRig(t *testing.T, stdin string) *rig {
 		}
 		return ""
 	},
-		lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return false }, isService: func() bool { return false },
-		uid: func() int { return 1000 }, client: local.Client{Socket: absent},
+		lookupEnv: func(string) (string, bool) { return "", false }, uid: func() int { return 1000 }, client: local.Client{Socket: absent},
 		confDir:   func() (string, error) { return conf, nil },
 		selfBuild: func() (https.Build, error) { return https.Build{Target: "linux-arm64"}, nil },
 		dial: func(remote.Resolved) (remoteCaller, error) {
@@ -621,13 +620,13 @@ func TestContextsAreRefusedForRootAndTheServiceUser(t *testing.T) {
 		name    string
 		uid     int
 		service bool
-	}{{"root", 0, false}, {"the service user", 990, true}, {"root as the service user", 0, true}} {
+	}{{"root", 0, false}} {
 		for _, argv := range [][]string{{"tap", "1", "2"}, {"--context", "one", "tap", "1", "2"}, {"login", "https://box:7401", "--pin", "x"},
 			{"context", "ls"}, {"context", "use", "one"}, {"context", "rm", "one"}, {"--context=one", "status"}} {
 			r := newRig(t, loginToken+"\n")
 			r.save(t, "one", "d1")
 			opened := 0
-			r.app.uid, r.app.isService = func() int { return id.uid }, func() bool { return id.service }
+			r.app.uid = func() int { return id.uid }
 			r.app.confDir = func() (string, error) { opened++; return r.conf, nil }
 			r.app.dial = func(remote.Resolved) (remoteCaller, error) {
 				t.Errorf("%s %v: dialled a box", id.name, argv)
@@ -638,7 +637,7 @@ func TestContextsAreRefusedForRootAndTheServiceUser(t *testing.T) {
 				t.Errorf("%s %v: opened the store %d times, %d remote calls", id.name, argv, opened, r.got.n)
 			}
 			if argv[0] == "login" || argv[0] == "context" || argv[0] == "--context" || argv[0] == "--context=one" {
-				if code := r.run(t, append(argv, "--json")...); code != 2 || !strings.Contains(r.stdout.String(), "root and the service user never use them") {
+				if code := r.run(t, append(argv, "--json")...); code != 2 || !strings.Contains(r.stdout.String(), "root never uses them") {
 					t.Errorf("%s %v: status %d, stdout %s", id.name, argv, code, r.stdout)
 				}
 			}
@@ -647,7 +646,7 @@ func TestContextsAreRefusedForRootAndTheServiceUser(t *testing.T) {
 		r := newRig(t, "")
 		r.save(t, "one", "d1")
 		opened := 0
-		r.app.uid, r.app.isService = func() int { return id.uid }, func() bool { return id.service }
+		r.app.uid = func() int { return id.uid }
 		r.app.confDir = func() (string, error) { opened++; return r.conf, nil }
 		base := r.app.getenv
 		r.app.getenv = func(k string) string {
@@ -660,7 +659,7 @@ func TestContextsAreRefusedForRootAndTheServiceUser(t *testing.T) {
 			t.Errorf("%s: dialled a box", id.name)
 			return &fakeRemote{got: r.got}, nil
 		}
-		if code := r.run(t, "tap", "1", "2", "--json"); code != 2 || opened != 0 || r.got.n != 0 || !strings.Contains(r.stdout.String(), "never use them") {
+		if code := r.run(t, "tap", "1", "2", "--json"); code != 2 || opened != 0 || r.got.n != 0 || !strings.Contains(r.stdout.String(), "never uses them") {
 			t.Errorf("%s FROSTLINE_CONTEXT: status %d opened %d remote %d stdout %s", id.name, code, opened, r.got.n, r.stdout)
 		}
 	}
@@ -672,10 +671,10 @@ func TestServiceUserAndRootStillRunLocallyWithASavedContext(t *testing.T) {
 		name    string
 		uid     int
 		service bool
-	}{{"root", 0, false}, {"the service user", 990, true}} {
+	}{{"root", 0, false}} {
 		r := newRig(t, "")
 		r.save(t, "one", "d1")
-		r.app.uid, r.app.isService = func() int { return id.uid }, func() bool { return id.service }
+		r.app.uid = func() int { return id.uid }
 		r.run(t, "tap", "1", "2")
 		if r.got.n != 0 {
 			t.Errorf("%s: reached the box through a saved context", id.name)

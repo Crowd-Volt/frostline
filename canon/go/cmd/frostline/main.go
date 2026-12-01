@@ -33,47 +33,38 @@ import (
 	"frostline/session"
 )
 
-const coreSocket = "/run/frostline/core.sock"
-
 type frontend struct {
-	stdin          io.Reader
-	stdout         io.Writer
-	stderr         io.Writer
-	remote         remoteCaller
-	lookupEnv      func(string) (string, bool)
-	shipped        func(kit, name string) bool
-	isService      func() bool
-	uid            func() int
-	isTeam         func() bool
-	getenv         func(string) string
-	exec           func(string, []string, []string) int
-	legacy         func(string, []string) int
-	extension      func(*extensionCall) (int, bool)
-	confDir        func() (string, error)
-	dial           func(remote.Resolved) (remoteCaller, error)
-	selfBuild      func() (https.Build, error)
-	account        func(uid int) (string, error) // the account name of a uid (tests)
-	serveRun       func(context.Context, *serve.Options) error
-	teamExec       func(context.Context, []string) ([]byte, error) // runs the team helper (tests)
-	remoteContext  *remote.Resolved                                // the context a remote call runs in
-	updateSmoke    remote.Smoke                                    // nil: start the downloaded build once (tests replace it)
-	home           func() (string, error)
-	compareInvoke  compare.Invoker
-	client         local.Client
-	executable     string
-	updater        string
-	servePortsFile string   // the member-to-port map (tests name another)
-	listenFile     string   // the admin's serve-listen address (tests name another)
-	rawArgv        []string // the argv the call was asked with; a self-update re-runs it
-	tty            wire.TTY
-	portsOwner     uint32 // who must own the member-to-port map: root (tests name another)
+	stdin         io.Reader
+	stdout        io.Writer
+	stderr        io.Writer
+	remote        remoteCaller
+	lookupEnv     func(string) (string, bool)
+	shipped       func(kit, name string) bool
+	uid           func() int
+	getenv        func(string) string
+	exec          func(string, []string, []string) int
+	legacy        func(string, []string) int
+	extension     func(*extensionCall) (int, bool)
+	confDir       func() (string, error)
+	dial          func(remote.Resolved) (remoteCaller, error)
+	selfBuild     func() (https.Build, error)
+	serveRun      func(context.Context, *serve.Options) error
+	remoteContext *remote.Resolved // the context a remote call runs in
+	updateSmoke   remote.Smoke     // nil: start the downloaded build once (tests replace it)
+	home          func() (string, error)
+	compareInvoke compare.Invoker
+	client        local.Client
+	executable    string
+	updater       string
+	rawArgv       []string // the argv the call was asked with; a self-update re-runs it
+	tty           wire.TTY
 }
 
 func main() {
 	stdoutTTY, width := terminal(os.Stdout)
 	stderrTTY, _ := terminal(os.Stderr)
-	app := frontend{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, getenv: os.Getenv, lookupEnv: os.LookupEnv, isTeam: teamMember, isService: serviceUser, uid: os.Getuid, updater: "/usr/local/lib/frostline/frostline_update.py", exec: execute, legacy: executeLegacyCaller,
-		client: local.Client{Socket: coreSocket}, tty: wire.TTY{Stdout: stdoutTTY, Stderr: stderrTTY, Cols: width}}
+	app := frontend{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, getenv: os.Getenv, lookupEnv: os.LookupEnv, uid: os.Getuid, updater: "/usr/local/lib/frostline/frostline_update.py", exec: execute, legacy: executeLegacyCaller,
+		client: local.DefaultClient(), tty: wire.TTY{Stdout: stdoutTTY, Stderr: stderrTTY, Cols: width}}
 	os.Exit(app.run(context.Background(), os.Args[1:]))
 }
 
@@ -82,14 +73,11 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if len(argv) == 2 && argv[0] == session.KeeperCommand {
 		return runKeeper(ctx, app.getenv, app.stdout, app.self(), argv[1])
 	}
-	if len(argv) == 1 && argv[0] == brokerCommand {
-		return app.forwardBroker(ctx)
+	if len(argv) == 2 && argv[0] == forwardDaemonCommand {
+		return app.forwardDaemon(ctx, argv[1])
 	}
 	if len(argv) == 1 && argv[0] == mcpBrokerCommand {
 		return app.mcpBroker(ctx)
-	}
-	if len(argv) == 2 && argv[0] == forwardDaemonCommand {
-		return app.forwardDaemon(ctx, argv[1])
 	}
 	if len(argv) == 2 && argv[0] == codemode.SearchCommand {
 		return app.answered("search", false, codemode.AnswerSearch(app.stdout, configuredKit(), argv[1]))
@@ -202,9 +190,6 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if key, _, _ := strings.Cut(command, "="); key == "--dev-overlay" {
 		return writeCommandError(app.stdout, app.stderr, "up", jsonMode, render.ClientPermission, "--dev-overlay requires the developer UID without sudo", "", 2)
 	}
-	if hiddenMemberCommand(command) && app.isTeam() {
-		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientPermission, "this command is internal", "frostline help", 2)
-	}
 	origin := callOrigin(app.lookupEnv)
 	if !dispatchOnly {
 		if code, handled := app.routeCompare(ctx, tokens, jsonMode, contextName, string(device)); handled {
@@ -269,23 +254,14 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			if extensionDevice == "" {
 				extensionDevice = wire.DeviceID(app.getenv("FROSTLINE_DEVICE"))
 			}
-			// The front runs public extensions for every allowed caller. A team member gets only the kit's shipped ones,
-			// under the member contract (frostline_ext.exec_extension restricted): fixed PATH and the installed wrapper.
-			call := extensionCall{kit: kit, argv: extensionArgs, device: extensionDevice, json: opts.JSON || extensionJSON, member: app.isTeam()}
+			call := extensionCall{kit: kit, argv: extensionArgs, device: extensionDevice, json: opts.JSON || extensionJSON}
 			if code, handled := app.runExtension(&call); handled {
 				return code
-			}
-			if call.member {
-				return app.legacy(kit, raw)
 			}
 		}
 	}
 	if problem := deviceProblem(device, command); problem != "" {
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
-	}
-	if dispatchOnly && len(tokens) >= 2 && tokens[0] == "forward" && tokens[1] == "agent" {
-		code, _ := app.routeForward(kit, tokens, device)
-		return code
 	}
 	if !dispatchOnly && app.remote == nil {
 		if code, handled := app.routeCaller(ctx, kit, raw, argv, device, opts.JSON); handled {
@@ -363,7 +339,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	if app.remote != nil {
 		transfer, err = callerio.PrepareRemote(ctx, grammar, parsed.Args, home)
 	} else {
-		transfer, err = callerio.Prepare(callerio.WithStdin(ctx, app.stdin), grammar, parsed.Args, home, app.isTeam())
+		transfer, err = callerio.Prepare(callerio.WithStdin(ctx, app.stdin), grammar, parsed.Args, home, false)
 	}
 	if err != nil {
 		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help "+verb, 2)
@@ -384,7 +360,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	call := &wire.Call{
 		V: wire.Version, ID: wire.CallID(rand.Text()), Verb: wire.VerbName(verb), Args: args,
 		Device: device, Solo: target.solo, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: callCwd,
-		Env: callerio.KeptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: callerio.RequireRunCustody(app.lookupEnv), FDs: transfer.Specs, ActingFor: callerio.ActingFor(app.remote == nil && app.isService != nil && app.isService(), app.getenv),
+		Env: callerio.KeptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: callerio.RequireRunCustody(app.lookupEnv), FDs: transfer.Specs,
 	}
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, os.Interrupt)
@@ -574,13 +550,4 @@ func (kit installedKit) ReadKitFile(ctx context.Context, path string) ([]byte, e
 		return nil, err
 	}
 	return os.ReadFile(filepath.Join(string(kit), path)) // #nosec G304 -- fixed installed metadata file names.
-}
-
-func hiddenMemberCommand(command string) bool {
-	switch command {
-	case "_read-run", "_shot", "_evidence":
-		return true
-	default:
-		return false
-	}
 }

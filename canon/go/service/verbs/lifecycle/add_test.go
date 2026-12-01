@@ -113,7 +113,6 @@ func (h *addHarness) next() uint64 {
 }
 
 func (h *addHarness) handler() *Add {
-	h.reads.Facts = teamFacts{}
 	h.reads.Apps = func(string) ([]lifecycle.App, error) { return nil, nil }
 	return &Add{Reads: h.reads, Store: h.store,
 		Warm: func(_ context.Context, _ *service.Request, in WarmApp) (map[string]json.RawMessage, error) {
@@ -151,7 +150,7 @@ func (h *addHarness) call(t *testing.T, p principal.Principal, raw string, mode 
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	c := &service.Request{Caller: service.Caller{Principal: p, Team: true}, Stdout: &out, Stderr: &errOut, Output: mode, Args: addArgs(t, raw), InputFile: input, InputKind: wire.FDInDir}
+	c := &service.Request{Caller: service.Caller{Principal: p}, Stdout: &out, Stderr: &errOut, Output: mode, Args: addArgs(t, raw), InputFile: input, InputKind: wire.FDInDir}
 	reply, err := h.handler().Handle(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
@@ -160,8 +159,8 @@ func (h *addHarness) call(t *testing.T, p principal.Principal, raw string, mode 
 }
 
 var (
-	admin  = principal.Principal{Role: principal.RoleAdmin, Account: "carol", UID: 1003}  //nolint:gochecknoglobals // fixed test principals
-	member = principal.Principal{Role: principal.RoleMember, Account: "alice", UID: 1001} //nolint:gochecknoglobals // fixed test principals
+	admin  = principal.Principal{Account: "carol", UID: 1003} //nolint:gochecknoglobals // fixed test principals
+	member = principal.Principal{Account: "alice", UID: 1001} //nolint:gochecknoglobals // fixed test principals
 )
 
 func decode(t *testing.T, s string) map[string]any {
@@ -186,15 +185,6 @@ func TestAddRefusalsAreStocks(t *testing.T) {
 	}{
 		"bad alias":  {admin, `{"source":"/x/Probe.app","name":".hidden"}`, nil, 2, "usage", "app alias must be nonempty and cannot start with a dot or contain a NUL", "frostline help add"},
 		"three part": {admin, `{"source":"/x/Probe.app","name":"a/b/c"}`, nil, 2, "usage", "--name takes an app alias or MEMBER/ALIAS", "frostline help add"},
-		"foreign ns": {member, `{"source":"/x/Probe.app","name":"carol/Probe"}`, nil, 2, "permission", "member app uploads must use the caller's own registry namespace", "frostline help add"},
-		"dotted account": {principal.Principal{Role: principal.RoleMember, Account: "demo.app", UID: 1009}, `{"source":"/x/Probe.app","name":"Demo"}`, nil, 2, "permission",
-			"app registry namespace account names cannot contain dots", "ask a box administrator for an account without dots"},
-		"shared": {member, `{"source":"/x/Probe.app","name":"Probe","shared":true}`, nil, 2, "permission", "member app uploads must use the caller's own registry namespace", "frostline help add"},
-		"admin onto a member's app": {admin, `{"source":"/x/Probe.app","name":"alice/Probe"}`,
-			map[string]lifecycle.InstalledApp{"alice/Probe": {Owner: "alice", Stem: "Probe", Namespaced: true}}, 2, "permission",
-			"alice/Probe is not yours (it belongs to alice): add needs its owner (or --force)", "frostline add alice/Probe --force   (you are an admin)"},
-		"admin into a member's namespace": {admin, `{"source":"/x/Probe.app","name":"alice/Fresh"}`, nil, 2, "permission",
-			"only alice (or an admin with --force) adds apps under alice/", "frostline add /x/Probe.app --name Fresh"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := &addHarness{store: &fakeStore{existing: c.existing}}
@@ -210,23 +200,12 @@ func TestAddRefusalsAreStocks(t *testing.T) {
 	}
 }
 
-func TestAnAdminMayAddUnderAMembersNameWithForce(t *testing.T) {
-	h := &addHarness{store: &fakeStore{existing: map[string]lifecycle.InstalledApp{"alice/Probe": {Owner: "alice", Stem: "Probe", Namespaced: true}}}}
-	reply, out, _ := h.call(t, admin, `{"source":"/x/Probe.app","name":"alice/Probe","force":true,"no_warm":true}`, wire.OutputJSON)
-	if reply.Code != 0 || decode(t, out)["name"] != "alice/Probe" {
-		t.Fatalf("exit %d: %s", reply.Code, out)
-	}
-	if h.store.plan.Check(lifecycle.InstalledApp{Owner: "alice", Stem: "Probe", Namespaced: true}) != nil {
-		t.Fatal("the ownership rule did not take --force")
-	}
-}
-
 func TestANewAppIsAnsweredAsStockAnswers(t *testing.T) {
 	h := &addHarness{store: &fakeStore{}, warmOut: map[string]json.RawMessage{"ls_prep": json.RawMessage(`{"state":"queued","why":"learned"}`)}}
 	reply, out, _ := h.call(t, admin, `{"source":"/x/Probe.app","name":"W2lcProbe","no_warm":true,"source_sig":"tree:abc"}`, wire.OutputJSON)
 	o := decode(t, out)
-	want := map[string]any{"name": "carol/W2lcProbe", "path": "/state/apps/carol/W2lcProbe.app", "bundle_id": "dev.test.probe", "version": "1.0", "display": "SheetProbe",
-		"platforms": []any{"iPhoneSimulator"}, "executable": "Probe", "owner": "carol", "bytes": 51438.0, "ok": true, "cmd": "add"}
+	want := map[string]any{"name": "W2lcProbe", "path": "/state/apps/W2lcProbe.app", "bundle_id": "dev.test.probe", "version": "1.0", "display": "SheetProbe",
+		"platforms": []any{"iPhoneSimulator"}, "executable": "Probe", "bytes": 51438.0, "ok": true, "cmd": "add"}
 	for k, v := range want {
 		if got, _ := json.Marshal(o[k]); string(got) != mustJSON(t, v) {
 			t.Errorf("%s = %s, want %s", k, got, mustJSON(t, v))
@@ -235,13 +214,13 @@ func TestANewAppIsAnsweredAsStockAnswers(t *testing.T) {
 	if _, ok := o["ms"]; !ok || o["ls_prep"] == nil || o["warm"] != nil || o["unchanged"] != nil {
 		t.Fatalf("reply %v", o)
 	}
-	if reply.Code != 0 || h.store.plan.Owner != "carol" || h.store.plan.Sig != "tree:abc" || h.store.plan.Shared || !h.store.closed || h.held != 0 {
+	if reply.Code != 0 || h.store.plan.Sig != "tree:abc" || h.store.plan.Shared || !h.store.closed || h.held != 0 {
 		t.Fatalf("exit %d plan %+v closed %v held %d", reply.Code, h.store.plan, h.store.closed, h.held)
 	}
 	if h.store.staged.Root != "Probe.app" || !h.store.staged.Tree {
 		t.Fatalf("staged %+v", h.store.staged)
 	}
-	if len(h.warmed) != 1 || h.warmed[0].Warm || h.warmed[0].Path != "/state/apps/carol/W2lcProbe.app" || h.warmed[0].Name != "carol/W2lcProbe" {
+	if len(h.warmed) != 1 || h.warmed[0].Warm || h.warmed[0].Path != "/state/apps/W2lcProbe.app" || h.warmed[0].Name != "W2lcProbe" {
 		t.Fatalf("warmed %+v", h.warmed)
 	}
 }
@@ -257,39 +236,27 @@ func mustJSON(t *testing.T, v any) string {
 
 func TestTheSameBuildIsKeptAsItIsAndWarmsNothing(t *testing.T) {
 	bid, ver, exe := "dev.test.probe", "1.0", "Probe"
-	kept := &lifecycle.AppInfo{Name: "W2lcProbe", Path: "/state/apps/carol/W2lcProbe.app", BundleID: &bid, Version: &ver, Executable: &exe, Display: "SheetProbe", Platforms: []string{"iPhoneSimulator"}}
-	h := &addHarness{store: &fakeStore{kept: map[string]*lifecycle.AppInfo{"carol/W2lcProbe|tree:abc": kept}}}
+	kept := &lifecycle.AppInfo{Name: "W2lcProbe", Path: "/state/apps/W2lcProbe.app", BundleID: &bid, Version: &ver, Executable: &exe, Display: "SheetProbe", Platforms: []string{"iPhoneSimulator"}}
+	h := &addHarness{store: &fakeStore{kept: map[string]*lifecycle.AppInfo{"W2lcProbe|tree:abc": kept}}}
 	reply, out, _ := h.call(t, admin, `{"source":"/x/Probe.app","name":"W2lcProbe","source_sig":"tree:abc"}`, wire.OutputJSON)
 	o := decode(t, out)
 	if reply.Code != 0 || o["unchanged"] != true || o["name"] != "W2lcProbe" || o["ok"] != true || o["owner"] != nil || o["bytes"] != nil {
 		t.Fatalf("exit %d reply %v", reply.Code, o)
 	}
-	if h.store.plan != nil || h.store.staged.Copy != nil || !slicesEqual(h.store.marked, []string{"carol/W2lcProbe"}) {
+	if h.store.plan != nil || h.store.staged.Copy != nil || !slicesEqual(h.store.marked, []string{"W2lcProbe"}) {
 		t.Fatalf("a kept build was copied: plan %v staged %v marked %v", h.store.plan, h.store.staged, h.store.marked)
 	}
 	if len(h.warmed) != 1 || h.warmed[0].Warm {
 		t.Fatalf("a kept build is not warmed up again: %+v", h.warmed)
 	}
 	// --force: the client sends no signature, so the build is copied again
-	h = &addHarness{store: &fakeStore{kept: map[string]*lifecycle.AppInfo{"carol/W2lcProbe|tree:abc": kept}}}
+	h = &addHarness{store: &fakeStore{kept: map[string]*lifecycle.AppInfo{"W2lcProbe|tree:abc": kept}}}
 	if reply, _, _ = h.call(t, admin, `{"source":"/x/Probe.app","name":"W2lcProbe","force":true,"source_sig":"tree:abc"}`, wire.OutputJSON); reply.Code != 0 || h.store.plan == nil || h.store.plan.Sig != "" {
 		t.Fatalf("--force: plan %+v", h.store.plan)
 	}
 }
 
 func slicesEqual(a, b []string) bool { return strings.Join(a, "\x00") == strings.Join(b, "\x00") }
-
-func TestAMembersAppIsFiledUnderTheMemberAndAnAdminsSharedOneUnderNoOne(t *testing.T) {
-	h := &addHarness{store: &fakeStore{}}
-	if reply, out, _ := h.call(t, member, `{"source":"/x/Probe.app","no_warm":true}`, wire.OutputJSON); reply.Code != 0 || decode(t, out)["name"] != "alice/Probe" || h.store.plan.Owner != "alice" || h.store.plan.AddedBy != "" {
-		t.Fatalf("member: %v %+v", out, h.store.plan)
-	}
-	h = &addHarness{store: &fakeStore{}}
-	if reply, out, _ := h.call(t, admin, `{"source":"/x/Probe.app","name":"Shared","shared":true,"no_warm":true}`, wire.OutputJSON); reply.Code != 0 || decode(t, out)["name"] != "Shared" ||
-		decode(t, out)["owner"] != nil || !h.store.plan.Shared || h.store.plan.AddedBy != "carol" {
-		t.Fatalf("admin shared: %v %+v", out, h.store.plan)
-	}
-}
 
 func TestAWarmUpIsAskedForUnlessSkippedAndItsFailureIsNotTheAddsFailure(t *testing.T) {
 	h := &addHarness{store: &fakeStore{}, warmErr: errors.New("the launch step printed no answer")}
@@ -328,7 +295,7 @@ func TestAnInputTheServiceCannotTakeInIsAStageFailureAndAFailureOfTheServiceIsNo
 	}
 	h = &addHarness{store: &fakeStore{installErr: errors.New("disk on fire: /secret/path")}}
 	input, _ := os.Create(t.TempDir() + "/in")
-	c := &service.Request{Caller: service.Caller{Principal: member, Team: true}, Stdout: &bytes.Buffer{}, Output: wire.OutputJSON, Args: addArgs(t, `{"source":"/x/Probe.app"}`), InputFile: input, InputKind: wire.FDInDir}
+	c := &service.Request{Caller: service.Caller{Principal: member}, Stdout: &bytes.Buffer{}, Output: wire.OutputJSON, Args: addArgs(t, `{"source":"/x/Probe.app"}`), InputFile: input, InputKind: wire.FDInDir}
 	_, err := h.handler().Handle(t.Context(), c)
 	var wireErr *service.Failure
 	if !errors.As(err, &wireErr) || wireErr.Code != wire.CodeDeviceFailure || strings.Contains(wireErr.Message, "secret") {
@@ -386,7 +353,7 @@ func archiveCall(t *testing.T, size int64) *service.Request {
 	if err = input.Truncate(size); err != nil {
 		t.Fatal(err)
 	}
-	return &service.Request{Caller: service.Caller{Principal: member, Team: true}, Stdout: &bytes.Buffer{}, Output: wire.OutputJSON, Args: addArgs(t, `{"source":"/x/Probe.tar.gz"}`), InputFile: input, InputKind: wire.FDInFile}
+	return &service.Request{Caller: service.Caller{Principal: member}, Stdout: &bytes.Buffer{}, Output: wire.OutputJSON, Args: addArgs(t, `{"source":"/x/Probe.tar.gz"}`), InputFile: input, InputKind: wire.FDInFile}
 }
 
 func TestAnArchiveFilesUnpackedSizeIsHeldInTheCallersBudget(t *testing.T) {

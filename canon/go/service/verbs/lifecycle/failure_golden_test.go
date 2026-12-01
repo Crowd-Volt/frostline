@@ -93,7 +93,6 @@ func TestEveryLifecycleRefusalAnswersAsItAlwaysDid(t *testing.T) {
 		return failure(wire.CodeEvidenceUnavailable, "the up result exceeds the typed reply limit").Outcome()
 	})
 	g.Both("session/refusal-usage", func(c *service.Request) service.Reply { return refusal(wire.CodeUsage, errSessionUsage) })
-	g.Both("session/refusal-denied", func(c *service.Request) service.Reply { return refusal(wire.CodeDenied, errSessionCaller) })
 	g.Both("session/refusal-device", func(c *service.Request) service.Reply { return refusal(wire.CodeDeviceFailure, errSessionUsage) })
 	g.Both("session/transition", func(c *service.Request) service.Reply {
 		return transitionRefusal(&lifecycle.TransitionError{From: "ended", To: "up"})

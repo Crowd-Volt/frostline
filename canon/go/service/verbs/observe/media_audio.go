@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -124,7 +123,7 @@ func (v *Verbs) audio(ctx context.Context, m *mediaCall, a *schema.AudioArgs) (*
 	var files tarFiles
 	if deref(a.Mux) != "" {
 		var f *service.Failure
-		if files, ident, rec, f = v.takeSource(ctx, m); f != nil || rec == nil || ident == nil {
+		if files, ident, rec, f = v.takeSource(m); f != nil || rec == nil || ident == nil {
 			return nil, orNoSession(f)
 		}
 		defer files.close()
@@ -260,7 +259,7 @@ type takeIdent struct {
 
 // takeSource is _take_source: a take names the session it was recorded from. Only a trusted run record provides source paths on a
 // team box; on a single-user box the take's own record names them.
-func (v *Verbs) takeSource(ctx context.Context, m *mediaCall) (tarFiles, *takeIdent, *record, *service.Failure) {
+func (v *Verbs) takeSource(m *mediaCall) (tarFiles, *takeIdent, *record, *service.Failure) {
 	if m.c.InputFile == nil {
 		return nil, nil, nil, fail("permission", "The recording has no verifiable source session.")
 	}
@@ -282,42 +281,13 @@ func (v *Verbs) takeSource(ctx context.Context, m *mediaCall) (tarFiles, *takeId
 		files.close()
 		return nil, nil, nil, fail("permission", "The recording source could not be verified.")
 	}
-	if !m.logs.who.Team {
-		rec := parseRecord(body)
-		if rec == nil {
-			files.close()
-			return nil, nil, nil, fail("permission", "The recording source could not be verified.")
-		}
-		rec.ID = ident.Session
-		return files, &ident, rec, nil
-	}
-	if ident.Recorded == "" {
+	rec := parseRecord(body)
+	if rec == nil {
 		files.close()
 		return nil, nil, nil, fail("permission", "The recording source could not be verified.")
 	}
-	sessions, err := v.Logs.Sessions(ctx)
-	if err != nil {
-		files.close()
-		return nil, nil, nil, fail("device-failed", "the device's session record could not be read; nothing was done")
-	}
-	keys := make([]string, 0, len(sessions))
-	for k := range sessions {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		rec := parseRecord(sessions[k])
-		if rec == nil || rec.ID != ident.Session || path.Base(strings.TrimRight(rec.Run, "/")) != path.Base(strings.TrimRight(ident.Recorded, "/")) {
-			continue
-		}
-		if f := m.logs.gate(ctx, rec.Device, rec); f != nil {
-			files.close()
-			return nil, nil, nil, f
-		}
-		return files, &ident, rec, nil
-	}
-	files.close()
-	return nil, nil, nil, fail("permission", "The recording source could not be verified.")
+	rec.ID = ident.Session
+	return files, &ident, rec, nil
 }
 
 func (m *mediaCall) sendFile(name string, file *os.File) *service.Failure {

@@ -17,7 +17,7 @@ def block() -> str:
     i = s.index("SYSCTL_FILE=/etc/sysctl.d/60-frostline.conf")
     j = s.index("# ---- preflight result:", i)
     k = s.rindex("\nif ", j, s.index('  doit "Kernel settings', j))
-    e = s.index("# ---- 4. user and lingering", k)
+    e = s.index("# ---- 4. the account and lingering", k)
     return s[i:j] + s[k:e]
 
 

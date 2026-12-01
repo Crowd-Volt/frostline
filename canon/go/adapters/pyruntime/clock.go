@@ -39,19 +39,16 @@ const (
 )
 
 // frameOffNext is what to do about a reason the runner gives for starting a device without frame stepping.
-func frameOffNext(code string, member bool) string {
+func frameOffNext(code string) string {
 	switch code {
 	case "box-off":
-		if member {
-			return "ask your box admin to turn frame stepping on, then frostline down; frostline up APP"
-		}
 		return frameForceRelaunch
 	case "xct":
 		return "frostline up APP (frame stepping does not run inside frostline test)"
 	case "no-guard":
 		return "frostline doctor"
 	case "path":
-		return "ask your box admin to give Frostline a shorter output path"
+		return "give Frostline a shorter output path"
 	case "core-lacks-d251":
 		return "frostline update"
 	}
@@ -204,7 +201,7 @@ func (c *clockControl) Unknown() (json.RawMessage, bool) {
 	return nil, false
 }
 
-func (c *clockControl) Unavailable(ctx context.Context, member bool) *ports.ClockUnavailable {
+func (c *clockControl) Unavailable(ctx context.Context) *ports.ClockUnavailable {
 	switch {
 	case !c.dev.HasLaunch():
 		return &ports.ClockUnavailable{Why: "this session's launch run is not known", Next: "frostline status"}
@@ -218,17 +215,17 @@ func (c *clockControl) Unavailable(ctx context.Context, member bool) *ports.Cloc
 		return &ports.ClockUnavailable{Why: "the device has no frames directory", Next: frameRelaunch}
 	}
 	if !step {
-		why, next := c.stepOff(member)
+		why, next := c.stepOff()
 		return &ports.ClockUnavailable{Why: why, Next: next}
 	}
 	return nil
 }
 
 // stepOff is the reason a device started without the frame-step pieces: the runner's own, else DisplayHost's.
-func (c *clockControl) stepOff(member bool) (why, next string) {
+func (c *clockControl) stepOff() (why, next string) {
 	if d := c.readDoc(frameOffName, frameDocLimit); d != nil {
 		if reason := d.Str("why"); reason != "" {
-			return "this device started without frame stepping: " + firstRunes(reason, 300), frameOffNext(d.Str("code"), member)
+			return "this device started without frame stepping: " + firstRunes(reason, 300), frameOffNext(d.Str("code"))
 		}
 	}
 	if c.dev.Exists(frameOnName) {

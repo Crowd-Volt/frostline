@@ -18,7 +18,7 @@ func (s Tester) run(ctx context.Context, t ports.RunAs, phase string, in *ports.
 	if err != nil {
 		return nil, fmt.Errorf("the test %s step: %w", phase, err)
 	}
-	out, runErr := s.CLI.Capture(ctx, stepArgv(t, "_test-step", phase, []string{"--argv", string(argv)}, false), t.Env, t.Account)
+	out, runErr := s.CLI.Capture(ctx, stepArgv(t, "_test-step", phase, []string{"--argv", string(argv)}, false), t.Env)
 	return decodeStep(out, runErr, "test "+phase)
 }
 

@@ -50,7 +50,7 @@ const (
 func testPipeFront(core string) int {
 	out := os.Getenv(testFrontOut)
 	app := &frontend{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, getenv: os.Getenv, lookupEnv: os.LookupEnv,
-		isTeam: func() bool { return false }, isService: func() bool { return false }, uid: os.Getuid,
+		uid:    os.Getuid,
 		client: clientlocal.Client{Socket: core}, executable: os.Getenv(testFrontSelf),
 		exec: func(string, []string, []string) int { return 98 }}
 	app.legacy = func(_ string, argv []string) int {
@@ -189,9 +189,9 @@ func newTestCore(t *testing.T) *testCore {
 		t.Fatal(err)
 	}
 	srv, err := service.NewServer(&service.Config{
-		Admission: local.NewAdmission(local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid())}), local.SystemAccounts()), //nolint:gosec // a uid
-		Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: "/etc/passwd"},
-		Verbs: service.NewManifest(rows, nil), Decoders: decoders, Natives: natives,
+		Admission: local.NewAdmission(uint32(os.Getuid()), "test"), //nolint:gosec // a uid
+		Facts:     hostfacts.Host{State: state, GroupFile: group, PasswdFile: "/etc/passwd"},
+		Verbs:     service.NewManifest(rows, nil), Decoders: decoders, Natives: natives,
 		Park: func(context.Context, principal.Principal, int64, *os.File) (string, error) {
 			core.mu.Lock()
 			defer core.mu.Unlock()

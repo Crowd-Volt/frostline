@@ -5,7 +5,6 @@ import importlib.util
 import json
 import os
 import pwd
-import re
 import stat
 import subprocess
 import sys
@@ -241,13 +240,6 @@ class Precreate(unittest.TestCase):
 class SudoersInvariant(unittest.TestCase):
     """REVIEW-7 N3: tree mode keeps sudo usable for unguarded in-tree processes. The invariant (frostline_nsguard.py's
     docstring) was checked for exactly these helpers; a new sudoers entry must be checked against it and added here."""
-    def test_install_sh_entries_are_the_checked_set(self):
-        sh = (HELPER.parents[1] / 'kit/install.sh').read_text()
-        # review 19: the service account's line is built from svc_rule, so the invariant reads that definition
-        line = next(l for l in sh.splitlines() if 'svc_rule=' in l)
-        got = sorted(set(re.findall(r'\$PREFIX/(stack/tools/[A-Za-z0-9_.]+)', line)))
-        self.assertEqual(got, sorted(ns.SUDO_HELPERS))
-
     def test_tree_mode_never_unmounts(self):
         src = HELPER.read_text()
         self.assertNotIn('umount', src.split('"""', 2)[2])

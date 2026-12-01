@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"frostline/api/wire"
-	"frostline/domain/principal"
 	"frostline/ports"
 )
 
@@ -26,7 +25,6 @@ const redactFile = `{"a":"hush-hush-value"}`
 // What `autopsy` asks the engine about a run, and what `report` asks about it, differ in no field the analysis reads.
 func TestReportAsksTheEngineWhatAutopsyAsks(t *testing.T) {
 	t.Parallel()
-	svc := principal.Principal{Role: principal.RoleService}
 	for _, c := range []struct {
 		name, autopsyArgs, reportArgs string
 		forwards                      bool
@@ -38,9 +36,9 @@ func TestReportAsksTheEngineWhatAutopsyAsks(t *testing.T) {
 		w := reportWorld()
 		w.Secrets = []string{"live-box-secret-1"}
 		asked := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-		serveAutopsy(t, openWorld(w), w, asked, c.autopsyArgs, svc, false, wire.OutputJSON)
+		serveAutopsy(t, openWorld(w), w, asked, c.autopsyArgs, wire.OutputJSON)
 		engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-		run := serveReportWith(t, openWorld(w), w, engine, c.reportArgs, svc, false, "")
+		run := serveReportWith(t, openWorld(w), w, engine, c.reportArgs, "")
 		if !run.handed || len(asked.asked) != 1 || len(engine.asked) != 1 {
 			t.Fatalf("%s: handed %v, autopsy asked %d, report asked %d", c.name, run.handed, len(asked.asked), len(engine.asked))
 		}
@@ -65,7 +63,7 @@ func TestReportGivesTheEngineTheValuesTheBundleHides(t *testing.T) {
 	w := reportWorld()
 	w.Secrets = []string{"live-box-secret-1"}
 	engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-	run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live","redact":"/r.json"}`, principal.Principal{Role: principal.RoleService}, false, redactFile)
+	run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live","redact":"/r.json"}`, redactFile)
 	if !run.handed || len(engine.asked) != 1 {
 		t.Fatalf("handed %v, asked %d", run.handed, len(engine.asked))
 	}
@@ -74,7 +72,7 @@ func TestReportGivesTheEngineTheValuesTheBundleHides(t *testing.T) {
 		seen = append(seen, string(s))
 	}
 	plain := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-	serveReportWith(t, openWorld(w), w, plain, `{"out":"/tmp/o","run":"r-live"}`, principal.Principal{Role: principal.RoleService}, false, "")
+	serveReportWith(t, openWorld(w), w, plain, `{"out":"/tmp/o","run":"r-live"}`, "")
 	var box []string
 	for _, s := range plain.asked[0].Secrets {
 		box = append(box, string(s))
@@ -90,7 +88,7 @@ func TestReportCrashSectionIsTheEnginesAnswerScrubbed(t *testing.T) {
 	w := reportWorld()
 	result := `{"ok":true,"cmd":"autopsy","schema_version":1,"run":{"name":"r-live"},"verdict":{"kind":"abort","summary":"it aborted near ` + secretToken + `"},"z":1,"a":[1,2]}`
 	engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(result)}}
-	run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live"}`, principal.Principal{Role: principal.RoleService}, false, "")
+	run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live"}`, "")
 	doc, ok := run.bundle["r-live/crash/autopsy.json"]
 	if !ok {
 		t.Fatalf("no autopsy in the bundle: %v", names(run.bundle))
@@ -120,7 +118,7 @@ func TestReportCrashSectionIsTheEnginesAnswerScrubbed(t *testing.T) {
 func TestReportWithoutAnAutopsyStillBundlesTheRun(t *testing.T) {
 	t.Parallel()
 	w := reportWorld()
-	full := serveReportWith(t, openWorld(w), w, &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}, `{"out":"/tmp/o","run":"r-live"}`, principal.Principal{Role: principal.RoleService}, false, "")
+	full := serveReportWith(t, openWorld(w), w, &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}, `{"out":"/tmp/o","run":"r-live"}`, "")
 	for name, engine := range map[string]ports.AutopsyEngine{
 		"no engine":        nil,
 		"a refusal":        &fakeAutopsy{answer: ports.AutopsyAnswer{Error: "permission", Message: "no"}},
@@ -129,7 +127,7 @@ func TestReportWithoutAnAutopsyStillBundlesTheRun(t *testing.T) {
 		"a failure":        failingAutopsy{},
 		"not an object":    &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(`nope`)}},
 	} {
-		run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live"}`, principal.Principal{Role: principal.RoleService}, false, "")
+		run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live"}`, "")
 		if !run.handed || string(run.body["ok"]) != "true" {
 			t.Errorf("%s: answer %v", name, run.body)
 			continue
@@ -150,42 +148,6 @@ type failingAutopsy struct{}
 
 func (failingAutopsy) Analyze(context.Context, *ports.AutopsyRequest) (ports.AutopsyAnswer, error) {
 	return ports.AutopsyAnswer{}, errors.New("boom")
-}
-
-// A run the caller may not read is refused before the engine is asked about it.
-func TestReportNeverAsksTheEngineAboutARunTheCallerMayNotRead(t *testing.T) {
-	t.Parallel()
-	w := reportWorld()
-	w.Owners["r-live"] = "alice"
-	engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-	bob := principal.Principal{Role: principal.RoleMember, Account: "bob"}
-	for _, args := range []string{`{"out":"/tmp/o","run":"r-live"}`, `{"out":"/tmp/o"}`} {
-		if run := serveReportWith(t, openWorld(w), w, engine, args, bob, true, ""); run.handed {
-			t.Errorf("bob got a bundle for %s", args)
-		}
-	}
-	if len(engine.asked) != 0 {
-		t.Errorf("the engine was asked %d times", len(engine.asked))
-	}
-	alice := principal.Principal{Role: principal.RoleMember, Account: "alice"}
-	if run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live"}`, alice, true, ""); !run.handed || len(engine.asked) != 1 {
-		t.Errorf("the owner: handed %v, asked %d", run.handed, len(engine.asked))
-	}
-}
-
-// A member whose device's last run is another member's is offered no bundle of it, not of their own newest run in its place with
-// that session's evidence: the answer names their run, and the engine is not asked.
-func TestReportOfAMembersLastRunNeverCarriesAnotherMembersSession(t *testing.T) {
-	t.Parallel()
-	w := reportWorld()
-	w.World["runs/r-bob"] = reviewWorld(map[string]string{"x": "/"}).World["x"]
-	w.Owners["r-live"], w.Owners["r-bob"] = "alice", "bob"
-	engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-	bob := principal.Principal{Role: principal.RoleMember, Account: "bob"}
-	run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o"}`, bob, true, "")
-	if run.handed || len(engine.asked) != 0 || string(run.body["error"]) != `"not-found"` || !strings.Contains(string(run.body["newest_run"]), "r-bob") {
-		t.Errorf("handed %v, asked %d, answer %v", run.handed, len(engine.asked), run.body)
-	}
 }
 
 func names(m map[string]string) []string {
@@ -222,7 +184,7 @@ func TestReportCarriesEveryRecordedAutopsyAsItWas(t *testing.T) {
 		}
 		w := reportWorld()
 		engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: compact.Bytes()}}
-		run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live"}`, principal.Principal{Role: principal.RoleService}, false, "")
+		run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live"}`, "")
 		doc, ok := run.bundle["r-live/crash/autopsy.json"]
 		if !ok {
 			t.Errorf("%s: no autopsy in the bundle", filepath.Base(dir))

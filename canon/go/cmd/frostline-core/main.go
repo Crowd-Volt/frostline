@@ -1,5 +1,6 @@
-// Command frostline-core is the box service. `frostline-core serve` is the only dispatcher on the box: it admits callers on
-// /run/frostline/core.sock by their kernel credentials and runs each verb (through the legacy Python CLI until it is ported).
+// Command frostline-core is the user's core. `frostline-core serve` runs as the account that installed Frostline (a systemd user
+// service): it admits that account's own processes on $XDG_RUNTIME_DIR/frostline/core.sock by their kernel credentials and runs
+// each verb (through the legacy Python CLI until it is ported).
 package main
 
 import (
@@ -14,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -38,7 +38,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
-		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR] [--callers FILE]")
+		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR]")
 		os.Exit(2)
 	}
 	if err := workspace.ProtectProcess(); err != nil {
@@ -51,7 +51,7 @@ func main() {
 	}
 }
 
-// SwitchLock exists while install.sh replaces the kit (made before the units stop, removed once the new ones are written); root owns its parent.
+// SwitchLock exists while install.sh replaces the kit; root owns its parent.
 var SwitchLock = "/etc/frostline/core-switch.lock"
 
 // errSwitching: the kit is being replaced.
@@ -130,7 +130,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 		cols = c.TTY.Cols
 	}
 	res, err := b.r.Run(ctx, &pyruntime.Request{Stdin: stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
-		Account: c.StepAccount(), IODir: iodir, Output: string(c.Output), Cols: cols, Commit: c.Commit})
+		IODir: iodir, Output: string(c.Output), Cols: cols, Commit: c.Commit})
 	switch {
 	case errors.Is(err, pyruntime.ErrNotCommitted):
 		// The sender or its authorization changed between admission and the CLI's start: nothing started.
@@ -165,27 +165,16 @@ func notifier() func(string) {
 	}
 }
 
-func readFirstLine(path, fallback string) string {
-	b, err := os.ReadFile(path) //nolint:gosec // installer-written configuration
-	if err != nil {
-		return fallback
-	}
-	for i, c := range b {
-		if c == '\n' {
-			return string(b[:i])
-		}
-	}
-	return string(b)
-}
-
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	home := fs.String("home", readFirstLine("/etc/frostline/home", "/opt/frostline"), "the kit (FROSTLINE_HOME)")
-	state := fs.String("state", readFirstLine("/etc/frostline/state", "/var/lib/frostline"), "FROSTLINE_STATE")
-	callers := fs.String("callers", local.PolicyPath, "the caller policy")
-	wrapper := fs.String("wrapper", "", "the service-side CLI (default HOME/bin/frostline)")
+	home := fs.String("home", os.Getenv("FROSTLINE_HOME"), "the kit (FROSTLINE_HOME)")
+	state := fs.String("state", os.Getenv("FROSTLINE_STATE"), "the account's state folder (FROSTLINE_STATE)")
+	wrapper := fs.String("wrapper", "", "the Python CLI the core runs (default HOME/bin/frostline)")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("serve: %w", err)
+	}
+	if *home == "" || *state == "" {
+		return errors.New("serve: the kit and the state folder are named by --home and --state (or FROSTLINE_HOME and FROSTLINE_STATE)")
 	}
 	*state = filepath.Clean(*state) // a configured state folder may end in a slash (REVIEW-1605 N11)
 	// The installer holds the core for the whole kit switch with this root-owned lock (install.sh CORE_HOLD_SH); the units
@@ -194,10 +183,6 @@ func serve(args []string) error {
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	policies := local.NewPolicyFile(*callers)
-	if _, err := policies.Current(); err != nil {
-		return fmt.Errorf("caller policy: %w", err)
-	}
 	cat, err := schema.Commands()
 	if err != nil {
 		return fmt.Errorf("schema: %w", err)
@@ -213,14 +198,11 @@ func serve(args []string) error {
 	if *wrapper == "" {
 		*wrapper = filepath.Join(*home, "bin", "frostline")
 	}
-	svcName, err := hostfacts.Lookup(uint32(os.Getuid())) //nolint:gosec // a uid
+	runner, err := pyruntime.NewRunner(*wrapper, *home, *state)
 	if err != nil {
-		return fmt.Errorf("service account: %w", err)
+		return err
 	}
-	svcHome, _ := os.UserHomeDir()
-	runner := &pyruntime.Runner{Wrapper: *wrapper, Home: *home, State: *state, SvcName: svcName, SvcHome: svcHome,
-		RuntimeDir: "/run/user/" + strconv.Itoa(os.Getuid()), Knobs: pyruntime.Knobs(os.Environ())}
-	uid := uint32(os.Getuid()) //nolint:gosec // a uid
+	uid, account := uint32(os.Getuid()), runner.Account //nolint:gosec // a uid
 	openCtx, openCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	store, err := openStateStore(openCtx, *state, uid)
 	openCancel()
@@ -236,7 +218,7 @@ func serve(args []string) error {
 	blobs := newBlobStore(*state, &bridge.archives) // uploads, assemblies and parked outputs share one archive reservation
 	bridge.blobs = blobs
 	cfg := service.Config{
-		Admission: local.NewAdmission(policies, local.SystemAccounts()), Verbs: verbs, Decoders: decoders,
+		Admission: local.NewAdmission(uid, account), Verbs: verbs, Decoders: decoders,
 		Facts: facts, Sessions: &hostfacts.DeviceScope{Book: store, State: *state}, Reads: newStatusDeps(*home, *state, facts, store),
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: store, State: *state, UID: uid}),
@@ -246,8 +228,8 @@ func serve(args []string) error {
 		Release: func(p principal.Principal, shas []string) { blobs.releaseParked(p.UID, shas) }, SettleHold: hostfacts.SettleHolder(*state),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	families, closeNatives, err := coreFamilies(ctx, bridge, store, &cat, facts, boxMember(policies, local.SystemAccounts()),
-		&signedmanifest.Signer{State: *state, Kit: *home}, blobs, *home, *state, uid, model.Owner(svcName))
+	families, closeNatives, err := coreFamilies(ctx, bridge, store, &cat, facts, ownAccount(account, uid),
+		&signedmanifest.Signer{State: *state, Kit: *home}, blobs, *home, *state, uid, model.Owner(account))
 	cancel()
 	if err != nil {
 		return err
@@ -332,10 +314,13 @@ func (t recordTakes) Open(ctx context.Context, c *service.Request) (lv.Take, err
 }
 
 func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (lv.Take, error) {
-	args, yes := *service.RecordArguments(c.Args), true
+	args, yes, device := *service.RecordArguments(c.Args), true, c.Device
+	if device == "" {
+		device = "solo"
+	}
 	args.Background, args.Stop, args.Status = nil, nil, nil
 	args.Background, args.Stop = map[bool]*bool{true: &yes}[fresh], map[bool]*bool{false: &yes}[fresh]
-	scope, err := readRecordScope(ctx, t.b.owners, c.Device, 0, fresh)
+	scope, err := readRecordScope(ctx, t.b.owners, device, 0, fresh)
 	if err != nil {
 		return nil, lv.ErrTakeSession
 	}
@@ -344,9 +329,9 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	}
 	var d *recordDirectory
 	if fresh {
-		d, err = t.b.archives.beginRecording(ctx, t.b.r.State, c.Principal, c.Device, scope, &args)
+		d, err = t.b.archives.beginRecording(ctx, t.b.r.State, c.Principal, device, scope, &args)
 	} else {
-		d, err = openRecordDirectory(t.b.r.State, c.Principal, c.Device, scope, &args)
+		d, err = openRecordDirectory(t.b.r.State, c.Principal, device, scope, &args)
 	}
 	switch {
 	case errors.Is(err, errArchiveSpace):
@@ -358,14 +343,14 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	}
 	d.blobs = t.b.blobs
 	return recordTake{recordDirectory: d, b: t.b, check: func() error {
-		if latest, scopeErr := readRecordScope(ctx, t.b.owners, c.Device, 0, fresh); scopeErr != nil || latest != scope {
+		if latest, scopeErr := readRecordScope(ctx, t.b.owners, device, 0, fresh); scopeErr != nil || latest != scope {
 			return errRecordSession
 		}
 		return nil
 	}}, nil
 }
 
-// observations is the observe family, and look, screenshot and ui-tree, read through the core's own observer.
+// observations is the observe family and the screen reads.
 func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string, uid uint32) service.Family {
 	history, trees := &lookHistory{}, &treeHistory{}
 	read := func(name string, run func(context.Context, *service.Request) service.Reply) service.Native {
@@ -424,12 +409,12 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 	runtime := pyruntime.Runtime{CLI: bridge.r}
 	forward := &observeverbs.Forward{Host: hostfacts.NewForwards(state, bridge.owners), Clock: observeverbs.RealClock()}
 	families := []service.Family{
-		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
-			internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign)),
+		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store)),
+			internal("_session", sessionHandler(store, state)), internal("_enroll", enrollHandler(store, member, sign)),
 			forward.Native()}}, //nolint:contextcheck // the scope stage answers a never-started device without a call context
 		observations(bridge, facts, home, state, uid),
 		(&lv.Deps{
-			Reads:  lv.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid),
+			Reads:  lv.ReadsOf(hostfacts.NewLifecycle(store, home, state), uid),
 			Store:  appstore.NewStore(ctx, state, store),
 			Warm:   lv.WarmThrough(runtime),
 			Budget: archiveReservation(bridge, state),

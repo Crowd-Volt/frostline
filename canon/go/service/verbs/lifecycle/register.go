@@ -7,17 +7,12 @@ import (
 	"frostline/ports"
 	"frostline/render"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // ReadsOf is the read verbs' view of one host: its store, kit, state folder and cgroups.
-func ReadsOf(host ports.LifecycleHost, facts authz.Facts, serviceUID uint32) *Reads {
+func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	return &Reads{
-		Facts:       facts,
 		Sessions:    host.Sessions,
-		Owners:      host.DeviceOwners,
-		RunOwners:   host.RunOwners,
-		ClaimDevice: host.ClaimDevice,
 		Profiles:    host.Profiles,
 		Types:       host.DeviceTypes,
 		Apps:        host.Apps,

@@ -165,7 +165,7 @@ func TestServeParksALargeOutput(t *testing.T) {
 	}
 	native := map[string]service.Handler{"_blob": blobHandler(s), "mcp": handler}
 	released := make(chan []string, 4)
-	b := newBoxPark(t, true, time.Second, native, nil, func(ctx context.Context, p principal.Principal, size int64, src *os.File) (string, error) {
+	b := newBoxPark(t, time.Second, native, nil, func(ctx context.Context, p principal.Principal, size int64, src *os.File) (string, error) {
 		return s.parkArtifact(ctx, p.Account, p.UID, size, src)
 	}, func(p principal.Principal, shas []string) {
 		s.releaseParked(p.UID, shas)

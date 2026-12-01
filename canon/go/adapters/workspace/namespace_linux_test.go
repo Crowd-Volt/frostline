@@ -16,6 +16,9 @@ import (
 	"frostline/ports"
 )
 
+// deviceCgroupText places a fake process in a device launch unit: only those are held to the mask.
+const deviceCgroupText = "0::/user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-x.service\n"
+
 func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
 	t.Parallel()
 	const target = "/state with spaces/core-io"
@@ -90,6 +93,7 @@ func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
 			}
 			if tc.name != "status disappeared" {
 				must(t, os.WriteFile(filepath.Join(peer, "status"), []byte(status), 0o600))
+				must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte(deviceCgroupText), 0o600))
 			}
 			root := filepath.Join(peer, "root")
 			switch tc.name {
@@ -176,6 +180,7 @@ func TestUnmaskedNamespaceRefusesStagingBeforeCreatingWork(t *testing.T) {
 	must(t, os.Symlink("user:[1]", filepath.Join(peer, "ns", "user")))
 	uid := os.Geteuid()
 	must(t, os.WriteFile(filepath.Join(peer, "status"), []byte(fmt.Sprintf("Uid:\t%d\t%d\t%d\t%d\n", uid, uid, uid, uid)), 0o600))
+	must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte("0::/user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-x.service\n"), 0o600))
 	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
 	space := &Space{State: state, Proc: proc}
 	if work, err := space.Scratch(ports.ScratchShot); work != "" || !errors.Is(err, errUnmaskedCoreIO) {
@@ -233,6 +238,7 @@ func TestBackstopChecksLiveThreadWithExitedLeader(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(group, "status"), zombie, 0o600))
 	must(t, os.WriteFile(filepath.Join(leader, "status"), zombie, 0o600))
 	must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("State: S (sleeping)\nUid: 1000 1000 1000 1000\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte("0::/user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-x.service\n"), 0o600))
 	must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
 	must(t, os.Symlink("user:[1]", filepath.Join(peer, "ns", "user")))
 	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
@@ -271,6 +277,7 @@ func TestMaskedParity2RuntimeBindsDoNotExposePrivateIO(t *testing.T) {
 			must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
 			must(t, os.Symlink("user:[1]", filepath.Join(peer, "ns", "user")))
 			must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid:\t999\t999\t999\t999\n"), 0o600))
+			must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte("0::/user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-x.service\n"), 0o600))
 			mounts := host + runtime + mask + tc.addedMounts
 			must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte(mounts), 0o600))
 			state, ok := stateMountAt([]byte(host), filepath.Dir(target))
@@ -320,7 +327,7 @@ func TestMaskedPeerWithUnreadableNamespaceLinks(t *testing.T) {
 				t.Fatalf("namespace fixture did not produce EACCES: %v", err)
 			}
 			for name, content := range map[string]string{
-				"status": "Uid: 999 999 999 999\n", "mountinfo": tc.mounts,
+				"status": "Uid: 999 999 999 999\n", "mountinfo": tc.mounts, "cgroup": deviceCgroupText,
 				"uid_map": tc.uidMap, "gid_map": tc.gidMap,
 			} {
 				must(t, os.WriteFile(filepath.Join(peer, name), []byte(content), 0o600))
@@ -408,6 +415,7 @@ func TestNondumpableHostMountCoverageDuringScan(t *testing.T) {
 			must(t, os.Chmod(ns, 0))
 			t.Cleanup(func() { must(t, os.Chmod(ns, 0o700)) }) //nolint:gosec // restore traversal on the test directory
 			must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid: 999 999 999 999\n"), 0o600))
+			must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte("0::/user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-x.service\n"), 0o600))
 			must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte(tc.mounts), 0o600))
 			err := CheckNamespaces(proc, target, 999)
 			if tc.allow && err != nil || !tc.allow && !errors.Is(err, errUnmaskedCoreIO) {
@@ -415,4 +423,105 @@ func TestNondumpableHostMountCoverageDuringScan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The account's own processes (its shell, its session manager, the core's steps) are the account: only a device's processes are
+// held to the mask. The same process that is refused in a device unit is let through outside one.
+func TestOnlyADevicesProcessesAreHeldToTheMask(t *testing.T) {
+	t.Parallel()
+	const target = "/state/core-io"
+	const host = "24 1 0:19 / / rw - overlay overlay rw\n"
+	for _, tc := range []struct {
+		name, cgroup string
+		allow        bool
+	}{
+		{"a device's process with the state visible", deviceCgroupText, false},
+		{"the account's shell with the state visible", "0::/user.slice/user-999.slice/session-3.scope\n", true},
+		{"a user service with the state visible", "0::/user.slice/user-999.slice/user@999.service/app.slice/frostline-core.service\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proc := t.TempDir()
+			self := filepath.Join(proc, "self")
+			peer := filepath.Join(proc, "123", "task", "123")
+			must(t, os.MkdirAll(filepath.Join(self, "ns"), 0o700))
+			must(t, os.MkdirAll(filepath.Join(peer, "ns"), 0o700))
+			must(t, os.Symlink("mnt:[1]", filepath.Join(self, "ns", "mnt")))
+			must(t, os.Symlink("user:[1]", filepath.Join(self, "ns", "user")))
+			hostRoot := filepath.Join(self, "root")
+			must(t, os.Mkdir(hostRoot, 0o700))
+			must(t, os.Symlink("user:[1]", filepath.Join(peer, "ns", "user")))
+			must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
+			must(t, os.WriteFile(filepath.Join(self, "mountinfo"), []byte(host), 0o600))
+			must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte(host), 0o600))
+			must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid:\t1000\t1000\t1000\t1000\n"), 0o600))
+			must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte(tc.cgroup), 0o600))
+			must(t, os.Symlink(hostRoot, filepath.Join(peer, "root")))
+			must(t, os.Mkdir(filepath.Join(hostRoot, "state"), 0o700)) // the state is visible in the peer's root
+			err := CheckNamespaces(proc, target, 1000)
+			if (tc.allow && err != nil) || (!tc.allow && !errors.Is(err, errUnmaskedCoreIO)) {
+				t.Fatalf("allow=%t, got %v", tc.allow, err)
+			}
+		})
+	}
+}
+
+// Inside the launcher's namespace a device process is held to the launcher's two masks, and a process the core cannot read is
+// the launcher's or the kit's own (it cannot have made a mount or a user namespace of its own).
+func TestDeviceProcessesInTheLauncherNamespace(t *testing.T) { //nolint:paralleltest // points a package variable at a fixture
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 fixture directories")
+	}
+	const target = "/var/lib/frostline/core-io"
+	const realState = "/home/u/.local/state/frostline"
+	const host = "24 1 0:19 / / rw - overlay overlay rw\n25 24 8:1 /home/u/.local/state/frostline /var/lib/frostline rw - ext4 /dev/root rw\n"
+	mask := func(at string) string {
+		return "30 25 0:20 / " + at + " ro,nosuid,nodev,noexec - tmpfs frostline-nsguard ro\n"
+	}
+	both := host + mask(target) + "31 24 0:21 / " + realState + "/core-io ro,nosuid,nodev,noexec - tmpfs frostline-nsguard ro\n"
+	record := filepath.Join(t.TempDir(), "userns.json")
+	must(t, os.WriteFile(record, []byte(`{"real_state": "`+realState+`"}`), 0o600))
+	old := userNamespaceRecord
+	userNamespaceRecord = record
+	t.Cleanup(func() { userNamespaceRecord = old })
+	for _, tc := range []struct {
+		name, mounts, capEff string
+		unreadable, allow    bool
+	}{
+		{"both paths masked", both, "0000000000000000", false, true},
+		{"only the in-namespace path masked", host + mask(target), "0000000000000000", false, false},
+		{"only the real path masked", host + "31 24 0:21 / " + realState + "/core-io ro,nosuid,nodev,noexec - tmpfs frostline-nsguard ro\n", "0000000000000000", false, false},
+		{"a stacked second mask", both + mask(target), "0000000000000000", false, false},
+		{"no mask at all", host, "0000000000000000", false, false},
+		{"the launcher's supervisor, unmasked yet", host, "0000000000200000", false, true},
+		{"a process the core may not read", "", "0000000000000000", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proc := t.TempDir()
+			self := filepath.Join(proc, "self")
+			peer := filepath.Join(proc, "123", "task", "123")
+			must(t, os.MkdirAll(filepath.Join(self, "ns"), 0o700))
+			must(t, os.MkdirAll(peer, 0o700))
+			must(t, os.Symlink("mnt:[1]", filepath.Join(self, "ns", "mnt")))
+			must(t, os.Symlink("user:[1]", filepath.Join(self, "ns", "user")))
+			must(t, os.Mkdir(filepath.Join(self, "root"), 0o700))
+			must(t, os.WriteFile(filepath.Join(self, "mountinfo"), []byte(host), 0o600))
+			must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid:\t1000\t1000\t1000\t1000\nCapEff:\t"+tc.capEff+"\n"), 0o600))
+			must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte(deviceCgroupText), 0o600))
+			mountinfo := filepath.Join(peer, "mountinfo")
+			must(t, os.WriteFile(mountinfo, []byte(tc.mounts), 0o000))
+			if !tc.unreadable {
+				must(t, os.Chmod(mountinfo, 0o600))
+			}
+			err := CheckNamespaces(proc, target, 1000)
+			if (tc.allow && err != nil) || (!tc.allow && !errors.Is(err, errUnmaskedCoreIO)) {
+				t.Fatalf("allow=%t, got %v", tc.allow, err)
+			}
+		})
+	}
+	t.Run("a record that says nothing refuses", func(t *testing.T) {
+		must(t, os.WriteFile(record, []byte(`{}`), 0o600))
+		if err := CheckNamespaces(t.TempDir(), target, 1000); !errors.Is(err, errUnmaskedCoreIO) {
+			t.Fatalf("got %v", err)
+		}
+	})
 }

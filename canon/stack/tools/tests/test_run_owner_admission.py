@@ -144,7 +144,7 @@ class FrontCommandSelection(unittest.TestCase):
         typed = ['--json', 'ocr', 'hello']  # a verb the core does not serve still runs in the service's CLI
         with mock.patch.dict(os.environ, {'FROSTLINE_RUN_ID': 'r-0123456789ab'}):
             command = client.dispatch_argv(typed, False)
-        self.assertEqual(command[0], client.SUDO)
+        self.assertEqual(command[0], client.BIN)
         self.assertIn('--run-owner-only', command)
         self.assertEqual(command[-len(typed):], typed)
 

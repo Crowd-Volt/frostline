@@ -63,7 +63,7 @@ func TestBlobPutEndsWhenTheCallIsCancelled(t *testing.T) {
 	data := bytes.Repeat([]byte{'z'}, 1<<20)
 	d := digestOf(data)
 	returned := make(chan service.Reply, 1)
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
+	b := newBoxWith(t, time.Second, map[string]service.Handler{
 		"mcp": func(ctx context.Context, c *service.Request) (service.Reply, error) {
 			st, err := s.put(ctx, "a", 1, d, int64(len(data)), 0, c.Stdin)
 			out := blobResult(st)

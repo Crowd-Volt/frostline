@@ -37,7 +37,7 @@ func probeUp(t *testing.T, device, took string) *recLauncher {
 	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
 	var out strings.Builder
 	c := &service.Request{
-		Caller: service.Caller{Team: true, Principal: principal.Principal{Account: "alice", Role: principal.RoleMember, UID: 1002}},
+		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1002}},
 		Output: wire.OutputJSON,
 		Stdout: &out,
 		Stderr: &strings.Builder{},

@@ -10,7 +10,7 @@ import hashlib, json, os, sys, time
 from pathlib import Path
 
 HOME = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])
-STATE = Path(os.environ.get('FROSTLINE_STATE') or '/var/lib/frostline')
+STATE = Path(os.environ.get('FROSTLINE_STATE') or os.path.expanduser('~/.local/state/frostline'))
 
 
 def sha(p):

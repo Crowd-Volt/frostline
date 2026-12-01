@@ -1,20 +1,19 @@
-# Frostline: the box service's socket (install.sh fills @SVC_USER@). systemd keeps this listening socket open across
-# restarts of frostline-core.service, so callers wait in its backlog during an upgrade instead of being refused.
-# Who may use it is decided by frostline-core from each peer's kernel credentials (/etc/frostline/callers.json), and each
-# call from its sender's (PassCredentials: the kernel attaches them to every byte a client writes). The socket inode and
-# /run/frostline are root's: the service user cannot change their mode. Guarded device trees mask /run/frostline.
+# Frostline: the user's core socket (a systemd USER unit; install.sh fills nothing). systemd keeps this listening socket open
+# across restarts of frostline-core.service, so callers wait in its backlog during an upgrade instead of being refused, and the
+# first call after login starts the core.
+# Who may use it is decided by frostline-core from each peer's kernel credentials: only the account's own processes, and not the
+# ones inside a device (api/local/admission.go). The socket and its folder are the account's alone (0600 in 0700), under the
+# account's own runtime directory; a device tree cannot see that folder.
 [Unit]
 Description=Frostline core socket
 # Held while install.sh replaces the kit (its CORE_HOLD_SH); frostline-core checks the same lock itself.
 ConditionPathExists=!/etc/frostline/core-switch.lock
 
 [Socket]
-ListenStream=/run/frostline/core.sock
-SocketUser=root
-SocketGroup=root
+ListenStream=%t/frostline/core.sock
+SocketMode=0600
+DirectoryMode=0700
 PassCredentials=yes
-SocketMode=0666
-DirectoryMode=0755
 Accept=no
 Backlog=4096
 

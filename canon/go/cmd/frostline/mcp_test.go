@@ -25,10 +25,10 @@ func mcpApp(t *testing.T, state, self string, stdin string) (*frontend, *bytes.B
 	var stdout, stderr bytes.Buffer
 	env := map[string]string{"XDG_STATE_HOME": state, "USER": "alice"}
 	app := &frontend{stdin: strings.NewReader(stdin), stdout: &stdout, stderr: &stderr,
-		getenv:    func(key string) string { return env[key] },
-		lookupEnv: func(key string) (string, bool) { value, ok := env[key]; return value, ok },
-		isTeam:    func() bool { return false }, executable: self,
-		legacy: func(string, []string) int { t.Error("legacy route"); return 125 }}
+		getenv:     func(key string) string { return env[key] },
+		lookupEnv:  func(key string) (string, bool) { value, ok := env[key]; return value, ok },
+		executable: self,
+		legacy:     func(string, []string) int { t.Error("legacy route"); return 125 }}
 	return app, &stdout, &stderr
 }
 

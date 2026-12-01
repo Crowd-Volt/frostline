@@ -190,6 +190,15 @@ def append_journal(row):
 
 # ------------------------------------------------------------------------------------------------ policy & admin verb
 
+def _root_owned(st, path) -> bool:
+    """root's file: uid 0, or (inside the account's launcher namespace, where root's files show as the overflow uid) on a read-only
+    mount the launcher recorded as trusted"""
+    if st.st_uid == 0:
+        return True
+    import frostline_config
+    return bool(frostline_config.store_trust().root_owned(st, path))
+
+
 def policy_status(multi_user, policy_file=RUN_POLICY_FILE):
     """Read the protected code-mode opt-in for this installation."""
     p = Path(policy_file)
@@ -199,11 +208,11 @@ def policy_status(multi_user, policy_file=RUN_POLICY_FILE):
             st = p.lstat()
         except OSError as e:
             return False, 'cannot stat %s: %s' % (p, e.strerror or e), 'policy-error'
-        if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
+        if not stat.S_ISDIR(parent.st_mode) or not _root_owned(parent, p.parent) or parent.st_mode & 0o022:
             return False, '%s must be a protected root-owned directory' % p.parent, 'policy-error'
         if not stat.S_ISREG(st.st_mode):
             return False, '%s must be a regular file, not a symlink' % p, 'policy-error'
-        if st.st_uid != 0 or (st.st_mode & 0o022):
+        if not _root_owned(st, p) or (st.st_mode & 0o022):
             return False, '%s must be root-owned and not group/world-writable' % p, 'policy-error'
         try:
             val = p.read_text(encoding='utf-8', errors='replace').strip().lower()

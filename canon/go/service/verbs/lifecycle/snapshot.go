@@ -2,7 +2,6 @@ package lifecycleverbs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // snapshotWindow is how long the thread snapshot of a running session waits for the snapshotter, as the CLI's --timeout default.
@@ -122,21 +120,13 @@ func (h *Snapshot) Handle(ctx context.Context, c *service.Request) (service.Repl
 	default:
 		return h.refuseUsage(c, "snapshot", started, "snapshot takes save, restore, list or rm", "frostline snapshot --help"), nil
 	}
-	if err := h.gate(ctx, c, call.action, call.force); err != nil {
-		var denial *authz.Denial
-		if errors.As(err, &denial) {
-			return h.refuseRead(c, "snapshot", started, denial), nil
-		}
-		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's session record could not be read; nothing was done")
-	}
 	if call.action == "" {
 		return h.threads(ctx, c, started, call.timeout)
 	}
 	if h.Saved == nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
 	}
-	w := h.who(c)
-	member := h.snapshotMember(w)
+	member := snapshotMember
 	res, err := map[string]any{}, error(nil)
 	switch call.action {
 	case "list":
@@ -148,9 +138,9 @@ func (h *Snapshot) Handle(ctx context.Context, c *service.Request) (service.Repl
 	case "rm":
 		res, err = h.remove(ctx, c, started, member, call.name)
 	case "save":
-		res, err = h.save(ctx, c, w, member, &call)
+		res, err = h.save(ctx, c, member, &call)
 	case "restore":
-		res, err = h.restore(ctx, c, w, member, &call)
+		res, err = h.restore(ctx, c, member, &call)
 	}
 	if err != nil {
 		if f := refusalOf(err); f != nil {
@@ -203,15 +193,15 @@ func (h *Snapshot) remove(ctx context.Context, _ *service.Request, _ time.Time, 
 	return objectOf(listing), nil
 }
 
-func (h *Snapshot) save(ctx context.Context, c *service.Request, w who, member string, call *snapshotCall) (map[string]any, error) {
-	bundle, refusal, err := h.bundleOf(w, call.app)
+func (h *Snapshot) save(ctx context.Context, c *service.Request, member string, call *snapshotCall) (map[string]any, error) {
+	bundle, refusal, err := h.bundleOf(call.app)
 	switch {
 	case err != nil:
 		return nil, failure(wire.CodeDeviceFailure, "the app registry could not be read")
 	case refusal != nil:
 		return nil, refuse(refusal.Class, refusal.What, refusal.Next)
 	}
-	key := h.dataKey(ctx, w, string(c.Device), call.force)
+	key := dataKey(string(c.Device))
 	store := h.Saved.Store(ports.StoreRef{Key: key, Bundle: bundle})
 	if store == "" {
 		return nil, refuse("usage", "give an added app name or a valid bundle ID", "")
@@ -231,7 +221,7 @@ func (h *Snapshot) save(ctx context.Context, c *service.Request, w who, member s
 	return res, nil
 }
 
-func (h *Snapshot) restore(ctx context.Context, c *service.Request, w who, member string, call *snapshotCall) (map[string]any, error) {
+func (h *Snapshot) restore(ctx context.Context, c *service.Request, member string, call *snapshotCall) (map[string]any, error) {
 	bundle, found, err := h.Saved.SnapshotBundle(ctx, member, call.name)
 	if err != nil {
 		return nil, err
@@ -240,7 +230,7 @@ func (h *Snapshot) restore(ctx context.Context, c *service.Request, w who, membe
 		return nil, refuse("not-found", "no snapshot called "+call.name, "frostline snapshot list")
 	}
 	device := string(c.Device)
-	key := h.dataKey(ctx, w, device, call.force)
+	key := dataKey(device)
 	into := ports.StoreRef{Key: key, Bundle: bundle}
 	report, err := h.Saved.Restore(ctx, &ports.SnapshotRestore{Member: member, Name: call.name, Device: device, Into: into, LimitMiB: call.limit,
 		InUse: func(ctx context.Context) (bool, error) { return h.inUse(ctx, h.Saved.Store(into)) }})

@@ -22,30 +22,6 @@ import (
 	"frostline/service/authz"
 )
 
-type statusFacts struct {
-	owners  map[string]string
-	members []string
-}
-
-func (f statusFacts) InGroup(string, string) (bool, error) { return false, nil }
-func (f statusFacts) MemberList() ([]string, error)        { return f.members, nil }
-func (f statusFacts) UID(a string) (uint32, bool, error) {
-	return map[string]uint32{"alice": 5001, "bob": 5002, "carol": 5003}[a], true, nil
-}
-func (f statusFacts) Owner(d string) (string, bool, error) {
-	o, ok := f.owners[d]
-	return o, ok, nil
-}
-
-type failingFacts struct{ statusFacts }
-
-func (failingFacts) MemberList() ([]string, error) {
-	return nil, errors.New("the group database could not be read")
-}
-func (failingFacts) Owner(string) (string, bool, error) {
-	return "", false, errors.New("the owner record could not be read")
-}
-
 // fakeHost is ports.StatusHost over functions the case sets.
 type fakeHost struct {
 	session  func(ctx context.Context, device, account string) (ports.StatusSession, error)
@@ -110,9 +86,9 @@ func (f fakeSteps) RunDone(ctx context.Context, as ports.RunAs, run string) (por
 
 type statusOut struct{ strings.Builder }
 
-func statusHandlerOf(host ports.StatusHost, facts authz.Facts, steps ports.Reader, now func() time.Time, installed func(string) bool) *Status {
+func statusHandlerOf(host ports.StatusHost, steps ports.Reader, now func() time.Time, installed func(string) bool) *Status {
 	return &Status{Reads: Reads{
-		Facts: facts, StatusHost: host, State: steps, Now: now,
+		StatusHost: host, State: steps, Now: now,
 		Profiles: func() ([]status.Profile, error) { return nil, nil },
 		Marks: func(c *service.Request) status.Marks {
 			locale := ""
@@ -127,7 +103,7 @@ func statusHandlerOf(host ports.StatusHost, facts authz.Facts, steps ports.Reade
 	}}
 }
 
-func statusCall(t *testing.T, account string, team bool, device string) *service.Request {
+func statusCall(t *testing.T, account, device string) *service.Request {
 	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
@@ -137,12 +113,8 @@ func statusCall(t *testing.T, account string, team bool, device string) *service
 	if err != nil {
 		t.Fatal(err)
 	}
-	role := principal.RoleMember
-	if account == "" {
-		role = principal.RoleService
-	}
 	return &service.Request{
-		Caller: service.Caller{Principal: principal.Principal{Account: account, Role: role}, Team: team},
+		Caller: service.Caller{Principal: principal.Principal{Account: account}},
 		Args:   args,
 		Device: wire.DeviceID(device),
 		Output: wire.OutputJSON,
@@ -159,38 +131,23 @@ func statusSession(t *testing.T, fields map[string]any) ports.StatusSession {
 	return ports.StatusSession{ID: "s1", Owner: "alice", Raw: raw}
 }
 
-func TestTheStatusHandlerAppliesTheReadGateAndAnswersFromHostFacts(t *testing.T) {
+func TestTheStatusHandlerAnswersFromHostFacts(t *testing.T) {
 	t.Parallel()
 	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "alice", "state": "ready", "supervisor_pid": 7,
 		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
 	for _, tc := range []struct {
 		sessErr     error
 		name        string
-		account     string
 		device      string
 		wantState   string
-		wantDenied  string
 		wantFailure wire.Code
-		team        bool
 		live        bool
 	}{
-		{name: "owner reads their session", account: "alice", team: true, device: "alice", live: true, wantState: "ready"},
-		{name: "no device is the member's default", account: "alice", team: true, live: true, wantState: "ready"},
-		{name: "a dead supervisor", account: "alice", team: true, device: "alice", wantState: "failed"},
-		{name: "another member's run", account: "bob", team: true, device: "alice", sessErr: ports.ErrStatusOwner,
-			wantDenied: "Device alice is private to its owner."},
-		{name: "another member's run on the caller's own default device", account: "bob", team: true, device: "bob",
-			sessErr: ports.ErrStatusOwner, wantDenied: "Device bob is private to its owner."},
-		{name: "another member's run on an unclaimed device", account: "bob", team: true, device: "free1",
-			sessErr: ports.ErrStatusOwner, wantDenied: "Device free1 is private to its owner."},
-		{name: "the default device without a session", account: "alice", team: true, device: "alice", sessErr: os.ErrNotExist, wantState: "none"},
-		{name: "an unclaimed device", account: "alice", team: true, device: "free1", sessErr: os.ErrNotExist, wantState: "none"},
-		{name: "another member's default device", account: "alice", team: true, device: "bob", sessErr: os.ErrNotExist,
-			wantDenied: "Device bob is private to its owner."},
-		{name: "an unreadable record fails closed", account: "alice", team: true, device: "alice", sessErr: errors.New("EACCES"),
-			wantFailure: wire.CodeDeviceFailure},
-		{name: "the service reads every device", device: "alice", live: true, wantState: "ready"},
-		{name: "a single-user box", account: "alice", device: "alice", live: true, wantState: "ready"},
+		{name: "a live session", device: "alice", live: true, wantState: "ready"},
+		{name: "no device names the solo session", live: true, wantState: "ready"},
+		{name: "a dead supervisor", device: "alice", wantState: "failed"},
+		{name: "a device without a session", device: "alice", sessErr: os.ErrNotExist, wantState: "none"},
+		{name: "an unreadable record fails closed", device: "alice", sessErr: errors.New("EACCES"), wantFailure: wire.CodeDeviceFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var askedDevice, askedAccount string
@@ -204,29 +161,20 @@ func TestTheStatusHandlerAppliesTheReadGateAndAnswersFromHostFacts(t *testing.T)
 				},
 				liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: tc.live} },
 			}
-			h := statusHandlerOf(host, statusFacts{owners: map[string]string{"alice": "alice"}, members: []string{"alice", "bob"}}, fakeSteps{},
+			h := statusHandlerOf(host, fakeSteps{},
 				func() time.Time { return time.Unix(200, 0) }, nil)
-			c := statusCall(t, tc.account, tc.team, tc.device)
+			c := statusCall(t, "alice", tc.device)
 			var out, errOut statusOut
 			c.Stdout, c.Stderr = &out, &errOut
 			o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
 			wantDevice := tc.device
 			if wantDevice == "" {
-				wantDevice = "alice"
+				wantDevice = "solo"
 			}
-			if askedDevice != wantDevice {
-				t.Fatalf("read device %q", askedDevice)
-			}
-			if tc.team && tc.account != "" && askedAccount != tc.account || (!tc.team || tc.account == "") && askedAccount != "" {
-				t.Fatalf("read as %q", askedAccount)
+			if askedDevice != wantDevice || askedAccount != "" {
+				t.Fatalf("read device %q as %q", askedDevice, askedAccount)
 			}
 			switch {
-			case tc.wantDenied != "":
-				// emit: a JSON refusal on stdout, with status.py's hint
-				if o.Err == nil || o.Err.Code != wire.CodeDenied || o.Err.Message != tc.wantDenied || errOut.Len() != 0 ||
-					!strings.Contains(out.String(), tc.wantDenied) || !strings.Contains(out.String(), statusPermissionNext) {
-					t.Fatalf("%+v out %q err %q", o, out.String(), errOut.String())
-				}
 			case tc.wantFailure != "":
 				if o.Err == nil || o.Err.Code != tc.wantFailure || out.Len() != 0 {
 					t.Fatalf("%+v out %q", o, out.String())
@@ -255,8 +203,8 @@ func TestTheStatusHandlerMergesWhatTheDeviceRuntimeReports(t *testing.T) {
 	steps := fakeSteps{"status": {"config": json.RawMessage(`{"cpus":4}`), "state": json.RawMessage(`"app-exited"`),
 		"app_pid": json.RawMessage(`null`), "ok": json.RawMessage(`true`), "cmd": json.RawMessage(`"_runtime"`), "ms": json.RawMessage(`999`)}}
 	run := func(steps ports.Reader) map[string]any {
-		h := statusHandlerOf(host, statusFacts{}, steps, func() time.Time { return time.Unix(200, 0) }, nil)
-		c := statusCall(t, "", false, "")
+		h := statusHandlerOf(host, steps, func() time.Time { return time.Unix(200, 0) }, nil)
+		c := statusCall(t, "", "")
 		var out statusOut
 		c.Stdout = &out
 		o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
@@ -299,8 +247,8 @@ func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
 			return ports.RunLimitsResult{Rows: []limits.Row{row}}, nil
 		},
 	}
-	h := statusHandlerOf(host, statusFacts{}, fakeSteps{}, func() time.Time { return time.Unix(200, 0) }, nil)
-	c := statusCall(t, "", false, "")
+	h := statusHandlerOf(host, fakeSteps{}, func() time.Time { return time.Unix(200, 0) }, nil)
+	c := statusCall(t, "", "")
 	var out statusOut
 	c.Stdout = &out
 	o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
@@ -327,8 +275,8 @@ func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
 	host := fakeHost{session: func(context.Context, string, string) (ports.StatusSession, error) {
 		return ports.StatusSession{}, os.ErrNotExist
 	}}
-	h := statusHandlerOf(host, statusFacts{owners: map[string]string{"alice": "alice"}, members: []string{"alice", "bob"}}, fakeSteps{}, time.Now, nil)
-	c := statusCall(t, "", false, "")
+	h := statusHandlerOf(host, fakeSteps{}, time.Now, nil)
+	c := statusCall(t, "", "")
 	c.Output = wire.OutputHuman
 	var out statusOut
 	c.Stdout = &out
@@ -341,14 +289,6 @@ func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
 	if o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c)); o.Err != nil || len(o.Result) == 0 || out.Len() != 0 {
 		t.Fatalf("typed: %+v %q", o, out.String())
 	}
-	denied := statusCall(t, "alice", true, "bob")
-	denied.Output = wire.OutputHuman
-	var dout, derr statusOut
-	denied.Stdout, denied.Stderr = &dout, &derr
-	if o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, denied)); o.Err == nil || dout.Len() != 0 ||
-		derr.String() != "✗ Device bob is private to its owner.\n  Next:  "+statusPermissionNext+"\n" {
-		t.Fatalf("%+v %q %q", o, dout.String(), derr.String())
-	}
 }
 
 // Status's canonical argv is nothing or its --deadline; anything else is refused (REVIEW-1573 N4).
@@ -358,63 +298,6 @@ func TestStatusArgvAcceptsOnlyItsDeadline(t *testing.T) {
 		if got := statusArgv(strings.Fields(argv)); got != want {
 			t.Errorf("%q: %v", argv, got)
 		}
-	}
-}
-
-// Refusals as frostline_human.failure prints them (human, on stderr) and as emit writes them (JSON, on stdout, with ms): a member and
-// an admin on another member's device, a caller whose locale prints ASCII marks, and a host fact that could not be read, which keeps
-// its own next step (REVIEW-1596 S3, N1, N2).
-func TestTheStatusHandlerRefusals(t *testing.T) {
-	t.Parallel()
-	host := fakeHost{session: func(context.Context, string, string) (ports.StatusSession, error) {
-		s := statusSession(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "bob", "state": "ready"})
-		s.Owner = "bob"
-		return s, nil
-	}}
-	installed := func(name string) bool { return name == "en_US.ISO-8859-1" }
-	facts := statusFacts{owners: map[string]string{"alice": "alice", "bob": "bob"}, members: []string{"alice", "bob", "carol"}}
-	run := func(h *Status, account string, role principal.Role, output wire.OutputMode, env map[string]string) (service.Reply, string, string) {
-		c := statusCall(t, account, true, "bob")
-		c.Principal.Role, c.Output, c.Env = role, output, env
-		var out, errOut statusOut
-		c.Stdout, c.Stderr = &out, &errOut
-		reply, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
-		return reply, out.String(), errOut.String()
-	}
-	h := statusHandlerOf(host, facts, fakeSteps{}, time.Now, installed)
-	o, out, errOut := run(h, "alice", principal.RoleMember, wire.OutputHuman, nil)
-	if o.Err == nil || o.Code != 2 || out != "" || errOut != "✗ Device bob is private to its owner.\n  Next:  "+statusPermissionNext+"\n" {
-		t.Fatalf("member: %+v %q %q", o, out, errOut)
-	}
-	o, out, errOut = run(h, "alice", principal.RoleMember, wire.OutputJSON, nil)
-	var obj map[string]any
-	if err := json.Unmarshal([]byte(out), &obj); o.Err == nil || err != nil || errOut != "" || obj["error"] != "permission" ||
-		obj["next"] != statusPermissionNext || obj["ms"] == nil || obj["ok"] != false || obj["cmd"] != "status" {
-		t.Fatalf("member json: %+v %q %q", o, out, errOut)
-	}
-	if _, _, errOut = run(h, "alice", principal.RoleMember, wire.OutputHuman, map[string]string{"LANG": "en_US.ISO-8859-1"}); !strings.HasPrefix(errOut, "x Device bob") {
-		t.Fatalf("ascii: %q", errOut)
-	}
-	if _, _, errOut = run(h, "alice", principal.RoleMember, wire.OutputHuman,
-		map[string]string{"LANG": "en_US.ISO-8859-1", "LC_ALL": "C.UTF-8"}); !strings.HasPrefix(errOut, "✗ ") {
-		t.Fatalf("LC_ALL first: %q", errOut)
-	}
-	// an admin reads another member's run no more than a member does (authz.StatusRead): the same refusal
-	o, out, errOut = run(h, "carol", principal.RoleAdmin, wire.OutputHuman, nil)
-	if o.Err == nil || o.Code != 2 || out != "" || errOut != "✗ Device bob is private to its owner.\n  Next:  "+statusPermissionNext+"\n" {
-		t.Fatalf("admin: %+v %q %q", o, out, errOut)
-	}
-	// no session record, and the owner records cannot be read: the fact error, with its own next step
-	failing := statusHandlerOf(fakeHost{session: func(context.Context, string, string) (ports.StatusSession, error) {
-		return ports.StatusSession{}, os.ErrNotExist
-	}}, failingFacts{}, fakeSteps{}, time.Now, installed)
-	o, out, errOut = run(failing, "alice", principal.RoleMember, wire.OutputHuman, nil)
-	if o.Err == nil || out != "" || errOut != "✗ "+authz.FactErrorMessage+".\n  Next:  frostline doctor   (or ask an admin)\n" {
-		t.Fatalf("fact error: %+v %q %q", o, out, errOut)
-	}
-	o, out, _ = run(failing, "alice", principal.RoleMember, wire.OutputJSON, nil)
-	if err := json.Unmarshal([]byte(out), &obj); o.Err == nil || err != nil || obj["next"] != "frostline doctor   (or ask an admin)" {
-		t.Fatalf("fact error json: %+v %q", o, out)
 	}
 }
 
@@ -429,10 +312,10 @@ func TestTheStatusHandlerPrintsTheCallersMarks(t *testing.T) {
 		},
 		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
 	}
-	h := statusHandlerOf(host, statusFacts{}, fakeSteps{}, func() time.Time { return time.Unix(200, 0) },
+	h := statusHandlerOf(host, fakeSteps{}, func() time.Time { return time.Unix(200, 0) },
 		func(name string) bool { return name == "en_US.ISO-8859-1" })
 	for env, want := range map[string]string{"": "✓ Running", "en_US.ISO-8859-1": "+ Running", "en_US.UTF-8": "✓ Running"} {
-		c := statusCall(t, "", false, "")
+		c := statusCall(t, "", "")
 		c.Output, c.Env = wire.OutputHuman, map[string]string{"LANG": env}
 		var out statusOut
 		c.Stdout = &out
@@ -445,8 +328,8 @@ func TestTheStatusHandlerPrintsTheCallersMarks(t *testing.T) {
 // A refusal's next step is printed without terminal controls too.
 func TestStatusDeniedEscapesItsNextStep(t *testing.T) {
 	t.Parallel()
-	h := statusHandlerOf(fakeHost{}, statusFacts{}, nil, time.Now, nil)
-	c := statusCall(t, "alice", true, "bob")
+	h := statusHandlerOf(fakeHost{}, nil, time.Now, nil)
+	c := statusCall(t, "alice", "bob")
 	c.Output = wire.OutputHuman
 	var errOut statusOut
 	c.Stderr = &errOut
@@ -510,8 +393,8 @@ func TestHumanLinesOfBuiltBodiesMatchThePythonGolden(t *testing.T) {
 			},
 			liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: b.alive} },
 		}
-		h := statusHandlerOf(host, statusFacts{}, fakeSteps{}, func() time.Time { return time.Unix(200, 0) }, nil)
-		c := statusCall(t, "", false, "")
+		h := statusHandlerOf(host, fakeSteps{}, func() time.Time { return time.Unix(200, 0) }, nil)
+		c := statusCall(t, "", "")
 		c.Output = wire.OutputHuman
 		var out statusOut
 		c.Stdout = &out

@@ -14,7 +14,6 @@ import (
 	"frostline/api/wire"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // ownerStore is the ownership API of the core's state store (adapters/sqlite): the only authority for who owns a device
@@ -59,35 +58,6 @@ func openStateStore(ctx context.Context, state string, uid uint32) (*sqlite.Stor
 	return store, nil
 }
 
-// groupFacts answers the one host question ownerHandler asks about a person (hostfacts.Host).
-type groupFacts interface {
-	InGroup(account, group string) (bool, error)
-}
-
-var (
-	// errOwnerCaller: the caller may not use _owner at all.
-	errOwnerCaller = errors.New("_owner is for the Frostline service and " + authz.AdminGroup + " only")
-	// errOwnerSelf: an admin's direct run reads ownership and records only itself.
-	errOwnerSelf = errors.New("_owner: an admin may only get, list, or set their own account as owner")
-	// errOwnerRunsOnly: a direct run records runs. Only the service records who owns a device.
-	errOwnerRunsOnly = errors.New("_owner: an admin may set the owner of a run only, never of a device")
-	// errOwnerTaken: an admin's set never replaces another account's record.
-	errOwnerTaken = errors.New("_owner: owned by another account")
-)
-
-// directAdmin reports a member of frostline-admin calling from their own shell: a CLI tree run directly (the lab and dev
-// route), which records its own runs and asks who owns what. It is the live group database's answer, not the admission
-// role (a second admin is admitted as a member); a group that cannot be read makes nobody an admin. A restricted origin
-// or a Code Mode inner call is never a direct shell. facts reads the group and passwd files, not NSS: an admin who exists
-// only in a directory service is refused.
-func directAdmin(c *service.Request, facts groupFacts) bool {
-	if !c.Person() || c.Origin.Restricted() || c.RunOwnerOnly {
-		return false
-	}
-	in, err := facts.InGroup(c.Principal.Account, authz.AdminGroup)
-	return err == nil && in
-}
-
 // ownerHandler serves the internal verb _owner, the only way the Python CLI reads or records ownership:
 //
 //	_owner get KIND NAME          → {"owner": NAME|null}
@@ -95,30 +65,15 @@ func directAdmin(c *service.Request, facts groupFacts) bool {
 //	_owner clear KIND NAME        → {}
 //	_owner list KIND              → {"owners": {NAME: OWNER}}
 //
-// KIND is device or run. The service account (a process of the box in the host namespace, outside every device unit:
-// local.Policy.Admit) and root may do all four. A member of frostline-admin (directAdmin) may get and list, and set only a
-// run, with their own account as OWNER, that is unowned or already theirs (ClaimOwner): this verb never lets a person take
-// over a record, assign ownership to someone else, set a device's owner, or clear one. Everyone else is refused; other members already before this (authz: _owner is not in MEMBER_HIDDEN, so an underscore verb is
-// admin-only) and here. A refusal or an unreadable store is an error to the caller, never "no owner".
-func ownerHandler(store ownerStore, facts groupFacts) service.Handler {
+// KIND is device or run. The core's own account (admission refuses every process of a device unit) does all four. A refusal or an
+// unreadable store is an error to the caller, never "no owner".
+func ownerHandler(store ownerStore) service.Handler {
 	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
-		box := c.Box()
-		if !box && !directAdmin(c, facts) {
-			return ownerRefusal(wire.CodeDenied, errOwnerCaller), nil
-		}
 		args, ok := service.TypedArguments(c.Args).(*schema.InternalOwnerArgs)
 		if !ok || args.Action == nil || args.Kind == nil {
 			return ownerRefusal(wire.CodeUsage, errors.New("usage: _owner get|set|clear|list KIND [NAME [OWNER]]")), nil
 		}
 		kind, name, owner := sqlite.OwnerKind(*args.Kind), deref(args.Name), deref(args.Owner)
-		if !box && *args.Action != "get" && *args.Action != "list" {
-			if *args.Action != "set" || owner != c.Principal.Account {
-				return ownerRefusal(wire.CodeDenied, errOwnerSelf), nil
-			}
-			if kind != sqlite.OwnerRun {
-				return ownerRefusal(wire.CodeDenied, errOwnerRunsOnly), nil
-			}
-		}
 		var result any
 		var err error
 		switch *args.Action {
@@ -130,15 +85,7 @@ func ownerHandler(store ownerStore, facts groupFacts) service.Handler {
 				result = map[string]*string{"owner": &owner}
 			}
 		case "set":
-			claimed := true
-			if box {
-				err = store.SetOwner(ctx, kind, name, owner)
-			} else {
-				claimed, err = store.ClaimOwner(ctx, kind, name, owner)
-			}
-			if err == nil && !claimed {
-				return ownerRefusal(wire.CodeDenied, errOwnerTaken), nil
-			}
+			err = store.SetOwner(ctx, kind, name, owner)
 			result = struct{}{}
 		case "clear":
 			err = store.ClearOwner(ctx, kind, name)

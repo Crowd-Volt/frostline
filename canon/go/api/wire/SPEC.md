@@ -21,7 +21,7 @@ unchanged.
   - every member's JSON type is checked on the raw value before Go decodes it: strings, integer literals (no fraction or
     exponent), booleans, objects, objects of strings (`env`), and `b64` as a padded standard base64 string spelled
     without escapes;
-  - an optional member, when present, carries a value its omission does not mean: a non-empty `device`, a non-empty `acting_for`, a positive
+  - an optional member, when present, carries a value its omission does not mean: a non-empty `device`, a positive
     `deadline_ms`, `run_owner_only` and `solo` only as `true`, a non-empty error `phase` or `effect`.
 - Encoding is compact, ASCII only (`\uXXXX` escapes outside `' '..'~'`, as Python's `json.dumps(ensure_ascii=True)`),
   with no HTML escaping. Empty byte chunks encode as `""`, never `null`. The encoder decodes its own output with the
@@ -73,7 +73,6 @@ Every frame is an object with a string member `t`. The tables list the other mem
 | `launch_secrets` | object of strings | optional for `up` only. Contains values resolved from the caller’s secret source by reference name. Send a nonempty object with at most 128 entries, 128 bytes per key, 4096 bytes per value and 32 KiB encoded. Keys and values exclude NUL. |
 | `run_owner_only` | `true` | optional; narrows the call to the run's own selected device and records (a Code Mode inner call, set by the front's broker). It only removes authority, so the service honours it from any caller |
 | `solo` | `true` | optional; names the box's single session (the global `--solo`) instead of a device. It excludes `device`; the service decides which verbs accept it |
-| `acting_for` | string | optional, at most 256 bytes without control characters; the account the call is made for. Only the **service account** may say it: the service-side CLI (run by sudo for a caller, or by the core for a caller's verb) that calls the core through the installed front for the caller it serves, whose `SUDO_USER` the front sends. The service then decides the call under that account's rules (the recorded admin, or a live member of the users group), as if the account had made it; an account it would not admit refuses the call (exit 125), never an answer as the service. It names nobody for the kit's own jobs (the cache build, prewarm), and on a box that is not a team box it is ignored. A call from any other principal ignores it: a member, the admin or root keeps its own authority. It narrows what the service account could do to what the account may do, and it is refused by `_enroll` (the invite store is for a person as themselves, never the service acting for one) |
 | `reply` | `"text"` \| `"typed"` | text: rendered stdout and stderr bytes (CLI); typed: `exit.result` (MCP, Code Mode) |
 | `output` | `"json"` \| `"human"` | |
 | `tty` | `{stdout: bool, stderr: bool, cols: int 0..1000}` | |
@@ -81,7 +80,7 @@ Every frame is an object with a string member `t`. The tables list the other mem
 | `cwd` | string | absolute, ≤ 4096 bytes, no NUL; display only |
 | `fds` | array of `{name, kind}` | ≤ 16; `name` `[a-z][a-z0-9_-]{0,31}`, unique; `kind` `in-file` \| `in-dir` \| `env-file` |
 
-There is **no identity member**. Identity is the kernel's peer credential; `acting_for` is not identity but a narrowing, honoured only from the service account's own connection (see its row). A `user`, `uid` or any other unknown member is a
+There is **no identity member**. Identity is the kernel's peer credential. A `user`, `uid` or any other unknown member is a
 protocol refusal.
 
 ### Server → client

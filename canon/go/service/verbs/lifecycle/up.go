@@ -489,32 +489,12 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		_ = errUploadName
 		return "", stage("could not stage app: invalid app input archive")
 	}
-	w := h.who(c)
-	owner := ""
-	if w.Team {
-		owner = w.Account
-	}
 	stem := strings.TrimSuffix(filepath.Base(selected), ".app")
 	if problem := lifecycle.AppNameError(stem); problem != "" {
 		return "", cliFail("usage", "could not install the selected app: "+problem, map[string]any{"next": addNext})
 	}
-	if strings.Contains(owner, ".") {
-		return "", cliFail("permission", "could not install the selected app: app registry namespace account names cannot contain dots",
-			map[string]any{"next": "ask a box administrator for an account without dots"})
-	}
-	rel := lifecycle.NamespacedApp(stem, owner, false)
-	check := func(app lifecycle.InstalledApp) *lifecycle.AppRefusal {
-		if owner == "" {
-			return nil
-		}
-		return lifecycle.CheckAppOwner(app, owner, w.Admin, false, "add")
-	}
-	existing, exists := h.Store.Existing(rel)
-	if exists {
-		if refused := check(existing); refused != nil {
-			return "", cliFail("permission", "could not install the selected app: "+refused.Message, map[string]any{"next": refused.Next})
-		}
-	}
+	rel := lifecycle.NamespacedApp(stem, "", false)
+	_, exists := h.Store.Existing(rel)
 	held, err := h.reserve(ctx, c)
 	if err != nil {
 		refused := stageRoomRefusal(err)
@@ -535,11 +515,7 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		return "", cliFail("usage", "could not install the selected app: an app named "+rel+" is already registered, and a launch did not install it; launching this build would replace it",
 			map[string]any{"next": "frostline add " + selected + "   (replace it on purpose), or rename the .app bundle"})
 	}
-	plan := &ports.AppPlan{Owner: owner, Sig: sig, Via: "upload"}
-	if owner != "" {
-		plan.Check = check
-	}
-	added, err := h.Store.Install(staged, plan)
+	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: sig, Via: "upload"})
 	if err != nil {
 		return "", uploadFailure(err)
 	}

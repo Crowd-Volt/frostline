@@ -18,7 +18,7 @@ func compareApp(t *testing.T, uid int, invoke compare.Invoker) (*frontend, *byte
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	app := &frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" }, lookupEnv: func(string) (string, bool) { return "", false },
-		isTeam: func() bool { return false }, isService: func() bool { return false }, uid: func() int { return uid },
+		uid:           func() int { return uid },
 		legacy:        func(string, []string) int { t.Error("compare reached Python"); return 125 },
 		exec:          func(string, []string, []string) int { t.Error("compare reached Python"); return 125 },
 		compareInvoke: invoke}

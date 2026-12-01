@@ -51,7 +51,6 @@ class Messages(unittest.TestCase):
     def test_admin_path_unchanged(self):
         with mock.patch.object(U, 'installed_home', return_value=Path('/opt/frostline')), \
                 mock.patch.object(U.os, 'geteuid', return_value=1000), \
-                mock.patch.object(U, '_etc', return_value='frostline'), \
                 mock.patch.object(U, 'installed_update', return_value={'ok': True, 'cmd': 'update'}) as iu, \
                 mock.patch.dict(os.environ, USER='frostline-admin'):
             rc, r = run(['--list'])

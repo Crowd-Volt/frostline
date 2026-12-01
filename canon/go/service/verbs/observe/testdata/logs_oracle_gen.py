@@ -213,16 +213,6 @@ RUNS = [dict(), dict(run='last'), dict(run='r-live'), dict(run='r-old'), dict(ru
 for kw in RUNS:
     for session in ('solo-ready', 'ended-down', 'none'):
         CASES.append(case(session, **kw))
-TEAM = [dict(), dict(run='last'), dict(run='r-live'), dict(run='r-old'), dict(run='r-sj'), dict(run='nope'), dict(run='r-live', service='list'), dict(run='r-live', launcher=True), dict(native=True), dict()]
-for acct in ('alice', 'bob', 'carol'):
-    for kw in TEAM:
-        for session in ('solo-ready', 'none'):
-            CASES.append(case(session, team=(acct, False), device=acct, **kw))
-            CASES.append(case(session, team=(acct, False), device=acct, owner_only=True, **kw))
-    for kw in TEAM[:4]:
-        CASES.append(case('solo-ready', team=(acct, False), device='dev2', **kw))
-for kw in TEAM[:5]:
-    CASES += [case('solo-ready', team=('frostline', True), device='alice', **kw), case('none', team=('frostline', True), device='alice', owner_only=True, **kw)]
 
 # bounded reads for the run broker: cursors from earlier answers
 BROKER = []

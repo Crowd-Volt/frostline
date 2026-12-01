@@ -23,7 +23,7 @@ func lastObject(text string) map[string]any {
 
 // Every verb the core serves answers a failure under a class of the one table (service.Failure): an object that says "ok": false names
 // its "error", and the exit status is that class's. The registry is the list, and the calls are the ones a caller makes that fail
-// before any device work: a device nobody started, another member's device, a run that is not the caller's, and bad arguments (the
+// before any device work: a device nobody started, a device with a live session, and bad arguments (the
 // contract suite's check 5c found `tap --text General` and `rotate portrait` answering ok:false with no class).
 func TestEveryFailureAnswerNamesAClassOfTheTable(t *testing.T) {
 	g := newGateBox(t)
@@ -36,7 +36,7 @@ func TestEveryFailureAnswerNamesAClassOfTheTable(t *testing.T) {
 		"service_restarting", "denied", "not-found"} {
 		classes[name] = true
 	}
-	devices := map[string]string{"unstarted": "a-class1", "foreign": g.foreign, "own": g.own}
+	devices := map[string]string{"unstarted": "a-class1", "own": g.own}
 	checked := 0
 	for _, native := range g.registry.Verbs() {
 		for where, device := range devices {

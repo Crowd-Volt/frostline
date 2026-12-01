@@ -31,7 +31,7 @@ func sessionCall(t *testing.T, h service.Handler, who principal.Principal, args 
 	return out, res
 }
 
-var serviceUser = principal.Principal{Account: "frostline", Role: principal.RoleService}
+var serviceUser = principal.Principal{Account: "frostline"}
 
 func jsonArg(t *testing.T, v any) string {
 	t.Helper()
@@ -43,13 +43,10 @@ func jsonArg(t *testing.T, v any) string {
 func TestSessionHandlerRolesAndOperations(t *testing.T) {
 	state := t.TempDir()
 	store := testOwners(t)
-	h := sessionHandler(store, fixedAdmins{in: []string{"ada"}}, state)
+	h := sessionHandler(store, state)
 	args := func(m map[string]string) string { return jsonArg(t, m) }
 
-	if out, _ := sessionCall(t, h, principal.Principal{Account: "mallory", Role: principal.RoleMember}, args(map[string]string{"action": "list"})); out.Code == 0 {
-		t.Fatalf("a member listed sessions: %+v", out)
-	}
-	if out, _ := sessionCall(t, h, principal.Principal{Account: "ada", Role: principal.RoleAdmin}, args(map[string]string{"action": "list"})); out.Code != 0 {
+	if out, _ := sessionCall(t, h, principal.Principal{Account: "ada"}, args(map[string]string{"action": "list"})); out.Code != 0 {
 		t.Fatalf("a direct admin was refused: %+v", out)
 	}
 	doc := `{"id":"s1","state":"launching","run":"` + filepath.Join(state, "runs", "s1") + `","secrets":{"file":"/x","names":["A"]}}`
@@ -131,7 +128,7 @@ func TestSessionHandlerRolesAndOperations(t *testing.T) {
 // Two writers (a supervisor and an up) race one expect field through the handler: exactly one wins.
 func TestSessionHandlerTwoWritersOneWinner(t *testing.T) {
 	store := testOwners(t)
-	h := sessionHandler(store, fixedAdmins{}, t.TempDir())
+	h := sessionHandler(store, t.TempDir())
 	for round := range 20 {
 		id := fmt.Sprint("s", round)
 		seedSession(t, store, "d1", []byte(`{"id":"`+id+`","state":"standby"}`))
@@ -201,7 +198,7 @@ func TestCoreStartReconcileAfterACrashedUp(t *testing.T) {
 // A long-lived box keeps hundreds of records: every list reply fits one wire frame, and the pages together are all of them.
 func TestSessionListPagesFitOneFrame(t *testing.T) {
 	store := testOwners(t)
-	h := sessionHandler(store, fixedAdmins{}, t.TempDir())
+	h := sessionHandler(store, t.TempDir())
 	const records = 400
 	for i := range records {
 		seedSession(t, store, fmt.Sprintf("a-%04d", i),
@@ -240,7 +237,7 @@ func TestSessionListPagesFitOneFrame(t *testing.T) {
 // are rows of the store, and nothing of them is a file beside the app.
 func TestSessionServesTheAppRegistrysRecords(t *testing.T) {
 	store := testOwners(t)
-	h := sessionHandler(store, fixedAdmins{}, t.TempDir())
+	h := sessionHandler(store, t.TempDir())
 	args := func(m map[string]string) string { return jsonArg(t, m) }
 	by := "alice"
 	must(t, store.PutAppAdded(t.Context(), "Demo", &by, nil))
@@ -258,7 +255,7 @@ func TestSessionServesTheAppRegistrysRecords(t *testing.T) {
 	if got := listed.Apps["Demo"]; got.By == nil || *got.By != "alice" || string(got.Launch) != `{"recipe":{"minutes":5,"_owner":"alice"}}` {
 		t.Fatalf("app-list: %+v", listed)
 	}
-	// no document clears the recipe; a name that is no entry is a usage error; a member never calls it
+	// no document clears the recipe; a name that is no entry is a usage error
 	if out, _ := sessionCall(t, h, serviceUser, args(map[string]string{"action": "app-launch-put", "device": "Demo"})); out.Code != 0 {
 		t.Fatalf("clear: %+v", out)
 	}
@@ -267,9 +264,6 @@ func TestSessionServesTheAppRegistrysRecords(t *testing.T) {
 	}
 	if out, _ := sessionCall(t, h, serviceUser, args(map[string]string{"action": "app-launch-put", "device": "../x", "doc": `{}`})); out.Code == 0 {
 		t.Fatal("an entry outside the registry was accepted")
-	}
-	if out, _ := sessionCall(t, h, principal.Principal{Account: "mallory", Role: principal.RoleMember}, args(map[string]string{"action": "app-list"})); out.Code == 0 {
-		t.Fatal("a member read the registry's records")
 	}
 }
 
@@ -280,36 +274,3 @@ func mustMarshal(t *testing.T, v any) []byte {
 	return b
 }
 
-// A direct admin's write of a recipe is held to the registry's rule: their own app, or a shared one they added, and a recipe marked
-// as theirs.
-func TestAnAdminWritesOnlyTheirOwnRecipes(t *testing.T) {
-	store := testOwners(t)
-	h := sessionHandler(store, fixedAdmins{in: []string{"ada"}}, t.TempDir())
-	ada := principal.Principal{Account: "ada", Role: principal.RoleAdmin}
-	args := func(entry, doc string) string { return jsonArg(t, map[string]string{"action": "app-launch-put", "device": entry, "doc": doc}) }
-	adder := "ada"
-	other := "bob"
-	must(t, store.PutAppAdded(t.Context(), "Mine", &adder, nil))
-	must(t, store.PutAppAdded(t.Context(), "Theirs", &other, nil))
-	must(t, store.PutAppAdded(t.Context(), "NoAdder", nil, nil))
-	for _, c := range []struct {
-		entry, doc string
-		allowed    bool
-	}{
-		{"Mine", `{"recipe":{"minutes":5,"_owner":"ada"}}`, true},
-		{"ada/Own", `{"recipe":{"minutes":5}}`, true},
-		{"Theirs", `{"recipe":{"minutes":5,"_owner":"ada"}}`, false},
-		{"bob/Own", `{"recipe":{}}`, false},
-		{"NoAdder", `{"recipe":{}}`, false},
-		{"Mine", `{"recipe":{"_owner":"bob"}}`, false},
-		{"Nowhere", `{"recipe":{}}`, false},
-	} {
-		out, _ := sessionCall(t, h, ada, args(c.entry, c.doc))
-		if (out.Code == 0) != c.allowed {
-			t.Errorf("%s %s: code %d, allowed %v", c.entry, c.doc, out.Code, c.allowed)
-		}
-	}
-	if out, _ := sessionCall(t, h, serviceUser, args("Theirs", `{"recipe":{"_owner":"bob"}}`)); out.Code != 0 {
-		t.Fatalf("the service writes what Python checked: %+v", out)
-	}
-}

@@ -16,13 +16,10 @@ import (
 // LifecycleBook is the core's store as the lifecycle reads ask of it.
 type LifecycleBook interface {
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
-	DeviceOwners(ctx context.Context) (map[string]string, error)
-	ClaimDeviceOwner(ctx context.Context, device, owner string) (bool, error)
-	RunOwners(ctx context.Context) (map[string]string, error)
 	ports.AppBook
 }
 
-// Lifecycle is ports.LifecycleHost on a Linux host: the store for sessions and owners, the kit and state folders for the rest.
+// Lifecycle is ports.LifecycleHost on a Linux host: the store for sessions, the kit and state folders for the rest.
 type Lifecycle struct {
 	Book    LifecycleBook
 	Home    string // the kit
@@ -45,33 +42,6 @@ func (l *Lifecycle) Sessions(ctx context.Context) (map[string]json.RawMessage, e
 		return nil, fmt.Errorf("lifecycle: sessions: %w", err)
 	}
 	return docs, nil
-}
-
-// DeviceOwners implements ports.LifecycleHost.
-func (l *Lifecycle) DeviceOwners(ctx context.Context) (map[string]string, error) {
-	owners, err := l.Book.DeviceOwners(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("lifecycle: device owners: %w", err)
-	}
-	return owners, nil
-}
-
-// ClaimDevice implements ports.LifecycleHost.
-func (l *Lifecycle) ClaimDevice(ctx context.Context, device, account string) (bool, error) {
-	owned, err := l.Book.ClaimDeviceOwner(ctx, device, account)
-	if err != nil {
-		return false, fmt.Errorf("lifecycle: claim device: %w", err)
-	}
-	return owned, nil
-}
-
-// RunOwners implements ports.LifecycleHost.
-func (l *Lifecycle) RunOwners(ctx context.Context) (map[string]string, error) {
-	owners, err := l.Book.RunOwners(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("lifecycle: run owners: %w", err)
-	}
-	return owners, nil
 }
 
 // Profiles implements ports.LifecycleHost.

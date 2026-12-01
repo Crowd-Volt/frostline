@@ -104,7 +104,6 @@ func (h *downHarness) Merge(_ context.Context, key string, doc []byte, fields []
 
 func (h *downHarness) down() *Down {
 	reads := Reads{
-		Facts: teamFacts{},
 		Sessions: func(context.Context) (map[string]json.RawMessage, error) {
 			out := map[string]json.RawMessage{}
 			for k, v := range h.docs {
@@ -112,12 +111,8 @@ func (h *downHarness) down() *Down {
 			}
 			return out, nil
 		},
-		Owners: func(context.Context) (map[string]string, error) {
-			return map[string]string{"alice": "alice", "bob": "bob"}, nil
-		},
-		RunOwners: func(context.Context) (map[string]string, error) { return map[string]string{}, nil },
-		Judge:     func() service.Judge { return service.Judge{Procfs: h.proc, Now: time.Unix(1100, 0)} },
-		Now:       func() time.Time { return time.Unix(1100, 0) },
+		Judge: func() service.Judge { return service.Judge{Procfs: h.proc, Now: time.Unix(1100, 0)} },
+		Now:   func() time.Time { return time.Unix(1100, 0) },
 	}
 	return &Down{Reads: reads, Stopper: h.stopper, Sessions: h,
 		Claim: func(_ context.Context, device string, _ time.Duration) (func(), error) {
@@ -224,7 +219,7 @@ func downArgs(t *testing.T, raw string) service.Args {
 func (h *downHarness) call(p principal.Principal, device, raw string) (service.Reply, map[string]any) {
 	h.t.Helper()
 	var out bytes.Buffer
-	c := &service.Request{Caller: service.Caller{Principal: p, Team: true}, Stdout: &out, Output: wire.OutputJSON, Args: downArgs(h.t, raw), Device: wire.DeviceID(device)}
+	c := &service.Request{Caller: service.Caller{Principal: p}, Stdout: &out, Output: wire.OutputJSON, Args: downArgs(h.t, raw), Device: wire.DeviceID(device)}
 	reply, err := h.down().Handle(h.t.Context(), c)
 	if err != nil {
 		h.t.Fatal(err)
@@ -288,7 +283,7 @@ func TestATeamRemoveDownIsRerunnable(t *testing.T) {
 		t.Fatalf("second down: %+v %v", reply.Err, obj)
 	}
 	h.wantLog("begin", "reap", "end")
-	if tgt := h.stopper.targets[len(h.stopper.targets)-1]; tgt.Device != "d1" || tgt.Account != "alice" {
+	if tgt := h.stopper.targets[len(h.stopper.targets)-1]; tgt.Device != "d1" {
 		t.Fatalf("the step ran for %+v", tgt)
 	}
 }
@@ -388,7 +383,7 @@ func TestADeviceThatRunsANewerSessionAfterTheWaitIsLeftAlone(t *testing.T) {
 		return true, nil
 	}
 	var out bytes.Buffer
-	reply, err := d.Handle(t.Context(), &service.Request{Caller: service.Caller{Principal: member, Team: true}, Stdout: &out, Output: wire.OutputJSON, Args: downArgs(t, `{}`), Device: "d1"})
+	reply, err := d.Handle(t.Context(), &service.Request{Caller: service.Caller{Principal: member}, Stdout: &out, Output: wire.OutputJSON, Args: downArgs(t, `{}`), Device: "d1"})
 	if err != nil || reply.Err != nil {
 		t.Fatalf("down: %v %+v", err, reply.Err)
 	}
@@ -404,12 +399,12 @@ func TestADeviceThatRunsANewerSessionAfterTheWaitIsLeftAlone(t *testing.T) {
 // name, and the word of its session is kept.
 func TestTheInstallersBgcacheFormIsServed(t *testing.T) {
 	h := newDown(t, map[string]string{bgDevice: strings.Replace(liveDoc, `"d1"`, `"bgcache"`, 1)})
-	svc := principal.Principal{Role: principal.RoleService}
+	svc := principal.Principal{}
 	reply, obj := h.call(svc, bgDevice, `{"session":"s1","why":"upgrade: stop the old kit's cache build"}`)
 	if reply.Err != nil || obj["ok"] != true {
 		t.Fatalf("down: %+v %v", reply.Err, obj)
 	}
-	if tgt := h.stopper.targets[0]; tgt.Device != bgDevice || tgt.Account != "" {
+	if tgt := h.stopper.targets[0]; tgt.Device != bgDevice {
 		t.Fatalf("the step ran for %+v", tgt)
 	}
 	if h.words[0].Why != "upgrade: stop the old kit's cache build" || h.words[0].Session != "s1" {
@@ -439,9 +434,9 @@ func TestDownRefusesWhatItCannotMean(t *testing.T) {
 	h.wantLog()
 }
 
-// down --all on a shared box: a member stops only their own devices, each by the session its listing saw (a standby only
-// while unclaimed), asking the pool for no refill; the answer is the stock one.
-func TestDownAllStopsTheMembersOwnDevicesBySession(t *testing.T) {
+// down --all stops every device, each by the session its listing saw (a standby only while unclaimed), asking the pool for no
+// refill; the answer is the stock one.
+func TestDownAllStopsEveryDeviceBySession(t *testing.T) {
 	doc := func(device, id, pid, state string) string {
 		return `{"id":"` + id + `","device":"` + device + `","state":"` + state + `","prefix":"/s/dn-` + id + `/p","t_up":1000,"supervisor_pid":` + pid + `,"supervisor_t":1099.5}`
 	}
@@ -450,11 +445,11 @@ func TestDownAllStopsTheMembersOwnDevicesBySession(t *testing.T) {
 	h.stopper.allEnded = ports.AllEnded{Settled: true, Freed: json.RawMessage(`["v1"]`)}
 	h.stopper.withdraw = json.RawMessage(`1`)
 	reply, obj := h.call(member, "", `{"all":true}`)
-	if reply.Err != nil || obj["ok"] != true || obj["count"] != float64(1) || obj["teardown"] != "complete" || obj["stable_views_released"] == nil {
+	if reply.Err != nil || obj["ok"] != true || obj["count"] != float64(2) || obj["teardown"] != "complete" || obj["stable_views_released"] == nil {
 		t.Fatalf("down --all: %+v %v", reply.Err, obj)
 	}
-	if len(h.stopper.targets) == 0 || h.stopper.targets[0].Account != "alice" || h.stopper.targets[0].Force {
-		t.Fatalf("the member's all-begin ran for %+v", h.stopper.targets)
+	if len(h.stopper.targets) == 0 || h.stopper.targets[0].Force {
+		t.Fatalf("the all-begin ran for %+v", h.stopper.targets)
 	}
 	rows, _ := obj["stopped"].([]any)
 	if first, _ := rows[0].(map[string]any); first["device"] != "alice" || first["session"] != "s1" || first["ok"] != true {
@@ -464,40 +459,11 @@ func TestDownAllStopsTheMembersOwnDevicesBySession(t *testing.T) {
 	if child.Session != "s1" || child.Why != "down --all" || !child.NoRefill || child.Unclaimed {
 		t.Fatalf("child words %+v", child)
 	}
-	if h.state("bob") != "ready" {
-		t.Fatal("another member's device was touched")
-	}
-	for _, tgt := range h.stopper.targets {
-		if tgt.Force {
-			t.Fatalf("a member's down --all forced a step: %+v", tgt)
-		}
+	if h.state("bob") == "ready" {
+		t.Fatal("a device was left up")
 	}
 	if h.log[0] != "all-begin" || h.log[len(h.log)-1] != "all-end" {
 		t.Fatalf("order %q", h.log)
-	}
-}
-
-// An admin's `down --all` stops every device of the box, another account's too: the stock children ran with the owner gate off,
-// so each child step is told --force (lab 5 r17: without it every other member's device answered "is not yours").
-func TestDownAllByAnAdminForcesTheStepOntoOtherAccountsDevices(t *testing.T) {
-	doc := func(device, id, pid string) string {
-		return `{"id":"` + id + `","device":"` + device + `","state":"ready","prefix":"/s/dn-` + id + `/p","t_up":1000,"supervisor_pid":` + pid + `,"supervisor_t":1099.5}`
-	}
-	h := newDown(t, map[string]string{"alice": doc("alice", "s1", "4242"), "bob": doc("bob", "s2", "4343")})
-	h.stopper.finish = ans(map[string]any{"ok": true, "session": "s1", "state": "ended", "down_s": 1, "leftover": []any{}, "reaped": []any{}})
-	h.stopper.allEnded = ports.AllEnded{Settled: true}
-	h.stopper.withdraw = json.RawMessage(`1`)
-	if reply, obj := h.call(admin, "", `{"all":true}`); reply.Err != nil || obj["count"] != float64(2) {
-		t.Fatalf("down --all: %+v %v", reply.Err, obj)
-	}
-	forced := 0
-	for _, tgt := range h.stopper.targets {
-		if tgt.Device != "" && tgt.Force {
-			forced++
-		}
-	}
-	if forced == 0 {
-		t.Fatalf("no device step was forced: %+v", h.stopper.targets)
 	}
 }
 
@@ -557,7 +523,7 @@ func TestAHumanRefusalPrintsItsNextStep(t *testing.T) {
 		"named by the failure": {`{"timeout":12}`, "  Next:  frostline --device d1 wait --for device-gone --timeout 120"},
 	} {
 		var out, errOut bytes.Buffer
-		c := &service.Request{Caller: service.Caller{Principal: member, Team: true}, Stdout: &out, Stderr: &errOut, Output: wire.OutputHuman, Args: downArgs(t, tc.raw), Device: "d1"}
+		c := &service.Request{Caller: service.Caller{Principal: member}, Stdout: &out, Stderr: &errOut, Output: wire.OutputHuman, Args: downArgs(t, tc.raw), Device: "d1"}
 		if _, err := h.down().Handle(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}

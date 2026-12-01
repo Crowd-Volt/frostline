@@ -5,7 +5,6 @@ import importlib.util
 import json
 import marshal
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -13,8 +12,6 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-
-from test_install_versioned_kits import switch_py
 
 spec = importlib.util.spec_from_file_location('readahead', Path(__file__).resolve().parents[1] / 'readahead.py')
 ra = importlib.util.module_from_spec(spec)
@@ -210,43 +207,27 @@ ra.main()
                 self.assertEqual(result['read_bytes'], 3072)
                 self.assertGreater(result['charged_bytes'], result['read_bytes'])
 
-    def test_installer_draft_passes_visudo_and_prefetch_follows_extraction(self) -> None:
+    def test_the_prefetch_unit_is_a_user_unit_that_follows_extraction(self) -> None:
         script = (Path(__file__).resolve().parents[2] / 'kit' / 'install.sh').read_text()
-        start = script.index('READAHEAD_UNIT="[Unit]')
-        unit = script[start:].split('"', 2)[1]
-        for setting in ('After=frostline-image.service', 'IOSchedulingClass=idle', 'CPUQuota=100%', 'RuntimeMaxSec=90'):
+        start = script.index('Description=Frostline: prefetch recorded runtime pages')
+        unit = script[start:].split('"', 1)[0]
+        for setting in ('IOSchedulingClass=idle', 'CPUQuota=100%', 'RuntimeMaxSec=90', 'NoNewPrivileges=yes', 'WantedBy=default.target'):
             self.assertIn(setting, unit)
-        self.assertIn('readahead.py boot-replay', unit)
+        self.assertIn('readahead.py boot-replay %h/.local/state/frostline', unit)
         # lab 6: the boot generation comes from the admission index, which exists before any foreground launch noted one
-        self.assertIn('ConditionPathExists=$STATE/protected/dyld/kit-generations.json', unit)
+        self.assertIn('ConditionPathExists=%h/.local/state/frostline/protected/dyld/kit-generations.json', unit)
         self.assertLess(script.index('doit "Active kit: $PREFIX -> $KITS/$KIT_ID"'), start)
         upgrade = script.split('doit "Hold the Frostline core for the switch"', 1)[1]
         legacy = upgrade.index('if [ "$LEGACY" = 1 ]; then')
-        stop = upgrade.index('systemctl stop frostline-readahead.service')
-        clear = upgrade.index('rm -f -- "$STATE/protected/readahead/.gen-last.json"')
+        stop = upgrade.index('user_ctl stop frostline-readahead.service')
+        clear = upgrade.index('rm -f -- "$RUN_STATE/protected/readahead/.gen-last.json"')
         self.assertLess(stop, clear)
         self.assertLess(clear, legacy)  # Versioned upgrades and rollbacks clear it too.
-        draft = script.split('# SUDOERS_DRAFT_BEGIN')[1].split('# SUDOERS_DRAFT_END')[0]
-        path = Path(self.t.name) / 'sudoers'
-        env = dict(os.environ, SVC_USER='frostline', PREFIX='/opt/frostline', SUDOERS_TMP=str(path), ADMIN='root', ADMIN_RULE='1', KIT_SWITCH_PY=switch_py())
-        visudo = shutil.which('visudo')
-        if visudo is None:
-            self.skipTest('visudo is unavailable')
-        for team in ('0', '1'):
-            with self.subTest(team=team):
-                result = subprocess.run(['bash', '-eu', '-c', 'kit_roots=(/opt/frostline-kits/k1)\n' + draft], env=dict(env, TEAM=team), capture_output=True, check=True)
-                self.assertEqual(result.stdout, b'')
-                path.chmod(0o440)
-                subprocess.run([visudo, '-c', '-f', str(path)], capture_output=True, check=True)
-                path.chmod(0o600)
 
-    def test_rollback_stops_replay_before_swapping_kits(self) -> None:
+    def test_rollback_goes_through_the_installer_that_stops_replay_first(self) -> None:
         source = (Path(__file__).resolve().parents[1] / 'frostline_update.py').read_text()
         rollback = source.split('def installed_update(', 1)[1].split('if not a.src:', 1)[0]
-        self.assertLess(rollback.index('systemctl stop frostline-readahead.service;'),
-                        rollback.index('mv "{h}"'))
-        self.assertLess(rollback.index('rm -f -- {marker}'), rollback.index('mv "{h}"'))
-        self.assertIn("action = 'enable' if replay.is_file()", rollback)
+        self.assertIn("'install/install.sh'", rollback)
         self.assertNotIn('--no-block', rollback)
 
     def test_same_cache_is_current(self):

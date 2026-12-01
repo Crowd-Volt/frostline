@@ -10,7 +10,6 @@ Run: cd canon/stack/tools && python3 -B -m unittest tests.test_c435_update_msgs
 
 The kits are tiny throwaway fixtures; sudo is never called (the module's _root and warm-up are replaced).
 """
-from _scratch import scratch_dir
 import argparse
 import contextlib
 import importlib.util
@@ -22,8 +21,8 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest import mock
+
+from _scratch import scratch_dir
 
 _HOME = tempfile.TemporaryDirectory()
 _STATE = tempfile.TemporaryDirectory()
@@ -103,179 +102,6 @@ class SameKit(Fixture):
         r = FU.installed_update(args(src=str(tar)), self.home)
         self.assertIn('--rollback', r['next'])
         self.assertIn('d' * 12, r['rollback_to'])   # the label format is #388's (_kit_label)
-
-
-class TeamCacheUpdate(Fixture):
-    def test_team_update_leaves_warming_to_the_incoming_installer(self) -> None:
-        tar = make_tar(self.tmp / 'team.tar', 'c' * 64, NEW_INSTALLER + b'warm_team_update() { :; }\n', release='canon 4.35')
-        with (mock.patch.object(FU.grp, 'getgrnam', return_value=object()) as group,
-              mock.patch.object(FU, '_warm_installed') as warm):
-            result = FU.installed_update(args(src=str(tar), warm_timeout=1234), self.home)
-            group.assert_called_once_with('frostline-users')
-            warm.assert_not_called()
-            self.assertTrue(self.calls)
-            self.assertTrue(result['ok'])
-            self.assertEqual(self.calls[0][-2:], ['--warm-timeout', '1234'])
-            self.assertEqual(result['warm_up'], {'state': 'unverified'})
-
-    def test_only_a_verified_waiter_receipt_replaces_unverified(self) -> None:
-        verified = {'ok': True, 'state': 'done', 'seconds': 17, 'dyld_cache': 'admitted'}
-        for row in ({'ok': True, 'state': 'still running'}, verified):
-            with (self.subTest(row=row), tempfile.TemporaryFile(mode='w+') as output,
-                  mock.patch.object(FU, '_root', self._orig[0]),
-                  mock.patch.object(FU, 'SUDO', sys.executable),
-                  contextlib.redirect_stderr(output)):
-                warm = {'state': 'unverified'}
-                script = f'print("installer progress"); print({("frostline-update-warm " + json.dumps(row))!r})'
-                self.assertEqual(FU._root(['-c', script], True, warm=warm), 0)
-                self.assertEqual(warm, verified if row == verified else {'state': 'unverified'})
-                output.seek(0)
-                self.assertEqual(output.read(), 'installer progress\n')
-
-    def test_team_update_refuses_no_warm_before_fetch(self) -> None:
-        with (mock.patch.object(FU.grp, 'getgrnam', return_value=object()),
-              mock.patch.object(FU, 'fetch_tarball') as fetch,
-              self.assertRaisesRegex(FU.UpdateError, 'run without --no-warm')):
-            FU.installed_update(args(src='team.tar', no_warm=True), self.home)
-        fetch.assert_not_called()
-
-    def test_warm_timeout_rejects_an_invalid_value_before_discovery(self) -> None:
-        with (mock.patch.object(FU, 'installed_home') as home,
-              contextlib.redirect_stderr(io.StringIO()) as error,
-              self.assertRaises(SystemExit) as refused):
-            FU.main(['--from', 'team.tar', '--warm-timeout', '7201'])
-        home.assert_not_called()
-        self.assertEqual(refused.exception.code, 2)
-        self.assertIn('--warm-timeout', error.getvalue())
-
-    def test_warm_timeout_requires_a_team_install_before_fetch(self) -> None:
-        with (mock.patch.object(FU.grp, 'getgrnam', side_effect=KeyError),
-              mock.patch.object(FU, 'fetch_tarball') as fetch,
-              self.assertRaisesRegex(FU.UpdateError, 'requires a team kit update')):
-            FU.installed_update(args(src='team.tar', warm_timeout=100), self.home)
-        fetch.assert_not_called()
-
-    def test_team_update_reports_the_restored_warm_failure_in_json(self) -> None:
-        tar = make_tar(self.tmp / 'team.tar', 'c' * 64, NEW_INSTALLER + b'warm_team_update() { :; }\n')
-        kits = Path(str(self.home) + '-kits')
-        active = kits / 'active'
-        kits.mkdir()
-        self.home.rename(active)
-        self.home.symlink_to(active)
-        previous = make_home(kits / 'previous', 'b' * 64)
-        (kits / 'prev').symlink_to(previous)
-        self.rc = 4
-        for command, message in ((['--from', str(tar)], 'update not applied: cache warm failed'),
-                                 (['--rollback'], f'rollback could not re-activate {previous} (see installer output)')):
-            with (self.subTest(command=command),
-                  mock.patch.object(FU, 'installed_home', return_value=self.home),
-                  mock.patch.object(FU.os, 'geteuid', return_value=1001),
-                  mock.patch.object(FU.grp, 'getgrnam', return_value=object()),
-                  contextlib.redirect_stdout(io.StringIO()) as output):
-                self.assertEqual(FU.main([*command, '--json']), 1)
-                report = json.loads(output.getvalue())
-                self.assertFalse(report['ok'])
-                self.assertEqual(report['message'], message)
-
-    def test_installed_update_recovers_before_resolving_rollback(self) -> None:
-        kits = Path(str(self.home) + '-kits')
-        candidate = kits / 'incoming'
-        active = kits / 'original'
-        saved = kits / 'saved'
-        for path, content in ((candidate, 'a'), (active, 'b'), (saved, 'c')):
-            make_home(path, content * 64)
-        self.home.rename(self.home.with_suffix('.old'))
-        self.home.symlink_to(candidate)
-        prev = kits / 'prev'
-        prev.symlink_to(active)
-        journal = kits / '.update-pending.json'
-        journal.write_text(json.dumps({'candidate': candidate.name}))
-        journal.chmod(0o644)
-        for path in (kits, candidate):
-            path.chmod(0o755)
-        lstat, fstat = Path.lstat, os.fstat
-
-        def owned(info: os.stat_result) -> SimpleNamespace:
-            return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
-
-        calls = []
-
-        def installer(argv: list[str], _interactive: bool, **kwargs: object) -> int:
-            calls.append(argv)
-            if '--recover-team-update' in argv:
-                self.assertEqual(kwargs, {'recovery': None})
-                self.home.unlink()
-                self.home.symlink_to(active)
-                prev.unlink()
-                prev.symlink_to(saved)
-                journal.unlink()
-            else:
-                self.assertFalse(kwargs)
-            return 0
-
-        with (mock.patch.object(FU.grp, 'getgrnam', return_value=object()),
-              mock.patch.object(Path, 'lstat', lambda path: owned(lstat(path))),
-              mock.patch.object(FU.os, 'fstat', lambda fd: owned(fstat(fd))),
-              mock.patch.object(FU, '_root', side_effect=installer),
-              mock.patch.object(FU, '_warm_installed') as warm):
-            out = FU.installed_update(args(rollback=True), self.home)
-        self.assertEqual(calls[0], ['bash', str(candidate / 'install/install.sh'), '--recover-team-update', '--prefix', str(self.home)])
-        self.assertEqual(calls[1], ['bash', str(active / 'install/install.sh'), '--yes', '--kit', str(saved), '--keep-prev', '--prefix', str(self.home)])
-        self.assertEqual(out['warm_up'], {'state': 'unverified'})
-        warm.assert_not_called()
-
-    def test_updater_json_reports_a_recovered_admitted_kit(self) -> None:
-        kits = Path(str(self.home) + '-kits')
-        kits.mkdir(mode=0o755)
-        candidate = kits / 'incoming'
-        self.home.rename(candidate)
-        candidate.chmod(0o755)
-        self.home.symlink_to(candidate)
-        (kits / 'prev').symlink_to(make_home(kits / 'original', 'b' * 64))
-        journal = kits / '.update-pending.json'
-        receipt = {'state': 'kept', 'kit': 'incoming'}
-        root_call = self._orig[0]
-        lstat, fstat = Path.lstat, os.fstat
-
-        def owned(info: os.stat_result) -> SimpleNamespace:
-            return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
-
-        def installer(argv: list[str], _interactive: bool, **kwargs: object) -> int:
-            if '--recover-team-update' in argv:
-                journal.unlink()
-                script = f'print({("frostline-update-recovery " + json.dumps(receipt))!r})'
-                return root_call(['-c', script], True, **kwargs)
-            return self.rc
-
-        for rc in (0, 1):
-            self.rc = rc
-            journal.write_text(json.dumps({'candidate': candidate.name}))
-            journal.chmod(0o644)
-            with (self.subTest(rc=rc),
-                  mock.patch.object(FU, 'installed_home', return_value=self.home),
-                  mock.patch.object(FU.os, 'geteuid', return_value=1001),
-                  mock.patch.object(FU.grp, 'getgrnam', return_value=object()),
-                  mock.patch.object(Path, 'lstat', lambda path: owned(lstat(path))),
-                  mock.patch.object(FU.os, 'fstat', lambda fd: owned(fstat(fd))),
-                  mock.patch.object(FU, '_root', side_effect=installer),
-                  mock.patch.object(FU, 'SUDO', sys.executable),
-                  tempfile.TemporaryFile(mode='w+') as progress,
-                  contextlib.redirect_stderr(progress),
-                  contextlib.redirect_stdout(io.StringIO()) as output):
-                status = FU.main(['--rollback', '--json'])
-                report = json.loads(output.getvalue())
-                self.assertEqual(status, rc, report)
-                self.assertEqual(report['ok'], rc == 0)
-                self.assertEqual(report['recovery'], receipt)
-                progress.seek(0)
-                self.assertNotIn('frostline-update-recovery', progress.read())
-
-    def test_team_update_refuses_an_incoming_installer_without_the_warm_gate(self) -> None:
-        tar = make_tar(self.tmp / 'team.tar', 'c' * 64, NEW_INSTALLER, release='canon 4.35')
-        with (mock.patch.object(FU.grp, 'getgrnam', return_value=object()),
-              self.assertRaisesRegex(FU.UpdateError, 'cannot ensure a warm shared cache')):
-            FU.installed_update(args(src=str(tar)), self.home)
-        self.assertEqual(self.calls, [])
 
 
 class OlderKit(Fixture):

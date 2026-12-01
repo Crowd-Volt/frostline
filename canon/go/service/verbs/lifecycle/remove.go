@@ -35,12 +35,7 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	if !ok || args.Target == nil {
 		return service.Reply{}, failure(wire.CodeUsage, "remove takes the added app to remove")
 	}
-	w := h.who(c)
-	owner := ""
-	if w.Team {
-		owner = w.Account // frostline's CALLER on a team box
-	}
-	target, force := *args.Target, isSet(args.Force)
+	target := *args.Target
 	var (
 		picked     lifecycle.App
 		listed     []lifecycle.App
@@ -50,12 +45,12 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	)
 	plan := &ports.AppRemoval{
 		Pick: func() (string, bool) {
-			listed, pickErr = h.Apps(owner)
+			listed, pickErr = h.Apps("")
 			if pickErr != nil {
 				return "", false
 			}
 			var found bool
-			rel, found = h.pick(listed, target, owner, w, &picked)
+			rel, found = h.pick(listed, target, &picked)
 			return rel, found
 		},
 		Busy: func(isApp func(string) bool) *ports.AppError {
@@ -66,11 +61,6 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 			}
 			return busy
 		},
-	}
-	if owner != "" {
-		plan.Check = func(app lifecycle.InstalledApp) *lifecycle.AppRefusal {
-			return lifecycle.CheckAppOwner(app, owner, w.Admin, force, "remove")
-		}
 	}
 	removed, err := h.Store.Remove(plan)
 	var refusal *ports.AppError
@@ -100,21 +90,19 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	})
 }
 
-// pick is the registry entry target means for the caller: an absolute path of a folder of the registry (what any other caller
-// than a member of a team box may name), else a name as `up` takes it, except that a name that only some app's name holds is no
-// app's (stock took it: a repeated `remove foo`, foo being gone, removed foobar). picked is the listed app the entry is, when it is listed.
-func (h *Remove) pick(listed []lifecycle.App, target, owner string, w who, picked *lifecycle.App) (string, bool) {
-	if owner == "" || w.Admin {
-		if rel, found := h.Store.Locate(target); found {
-			for i := range listed {
-				if listed[i].Path == path.Join(h.AppsDir, rel+".app") {
-					*picked = listed[i]
-				}
+// pick is the registry entry target means: an absolute path of a folder of the registry, else a name as `up` takes it, except that
+// a name that only some app's name holds is no app's (stock took it: a repeated `remove foo`, foo being gone, removed foobar). picked
+// is the listed app the entry is, when it is listed.
+func (h *Remove) pick(listed []lifecycle.App, target string, picked *lifecycle.App) (string, bool) {
+	if rel, found := h.Store.Locate(target); found {
+		for i := range listed {
+			if listed[i].Path == path.Join(h.AppsDir, rel+".app") {
+				*picked = listed[i]
 			}
-			return rel, true
 		}
+		return rel, true
 	}
-	hit, found := lifecycle.ResolveApp(listed, target, owner, false)
+	hit, found := lifecycle.ResolveApp(listed, target, "", false)
 	if !found {
 		return "", false
 	}

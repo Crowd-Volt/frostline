@@ -32,21 +32,16 @@ type logsCall struct {
 	started time.Time
 	// device is the device the call reads: its own, or the caller's default, or "solo".
 	device string
-	// who is the caller as the rules see it: its account on a team box, "" for the service and root, and the box's team mode.
-	who authz.Caller
 	// bare keeps the call's arguments out of its call-log row (a bounded read's cursor is no part of the record).
 	bare bool
 }
 
 // runCall is a call that reads the box's runs: the caller's account on a team box, and the device it reads.
 func (v *Verbs) runCall(c *service.Request, r *run) *logsCall {
-	l := &logsCall{Verbs: v, r: r, c: c, who: c.Authz(), started: v.Clock.Now()}
+	l := &logsCall{Verbs: v, r: r, c: c, started: v.Clock.Now()}
 	l.device = string(c.Device)
 	if l.device == "" {
 		l.device = "solo"
-		if l.who.Team && l.who.Account != "" {
-			l.device = authz.DefaultDevice(l.who.Account, v.Facts)
-		}
 	}
 	return l
 }
@@ -190,43 +185,6 @@ func nilIfEmpty(s string) any {
 	return s
 }
 
-// gate is the read gate: authz.ReadDenial for the device and, when a session record exists, the owner of its run. A Code Mode call
-// reads only the device it selected. A refusal is a permission failure; a record the gate could not read is a device failure.
-func (l *logsCall) gate(ctx context.Context, device string, rec *record) *service.Failure {
-	caller := l.who
-	if !caller.Team {
-		return nil
-	}
-	subject := authz.StatusSubject{Device: device}
-	if rec != nil {
-		subject.HasSession = true
-		owner, err := l.runOwner(ctx, rec.Run)
-		if err != nil {
-			return fail("device-failed", "the run's owner record could not be read; nothing was done")
-		}
-		subject.RunOwner = owner
-	}
-	if d := authz.ReadDenial(caller, subject, l.c.RunOwnerOnly, l.Facts); d != nil {
-		return denial(d)
-	}
-	if l.c.RunOwnerOnly && device != l.device {
-		return fail("permission", "A code-mode run reads only the selected device and its own run records.")
-	}
-	return nil
-}
-
-// runOwner is the recorded owner of a run folder directly beneath the runs folder, "" for any other path.
-func (l *logsCall) runOwner(ctx context.Context, run string) (string, error) {
-	if run == "" || path.Dir(path.Clean(run)) != path.Join(l.Logs.StateDir(), "runs") {
-		return "", nil
-	}
-	owner, err := l.Logs.RunOwner(ctx, path.Base(run))
-	if err != nil {
-		return "", fmt.Errorf("run owner: %w", err)
-	}
-	return owner, nil
-}
-
 // currentSession is the stored record of the device the call reads, with the orphan view a reboot or a dead supervisor needs:
 // read_session. alive says its supervisor lives. A device with no record is nil.
 func (l *logsCall) currentSession(ctx context.Context) (rec *record, alive bool, f *service.Failure) {
@@ -282,9 +240,6 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 	a := l.args
 	rec, alive, f := l.currentSession(ctx)
 	if f != nil {
-		return nil, f
-	}
-	if f := l.gate(ctx, l.device, rec); f != nil {
 		return nil, f
 	}
 	if rec == nil || rec.State == "ended" || rec.State == "failed" || !alive {

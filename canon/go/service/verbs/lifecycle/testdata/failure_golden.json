@@ -2436,30 +2436,6 @@
   "started": false
  },
  {
-  "name": "session/refusal-denied/json",
-  "stdout": "",
-  "stderr": "",
-  "wire_code": "denied",
-  "wire_message": "_session is for the Frostline service and frostline-admin only",
-  "wire_effect": "none",
-  "row": "",
-  "wire_data": null,
-  "exit": 2,
-  "started": false
- },
- {
-  "name": "session/refusal-denied/human",
-  "stdout": "",
-  "stderr": "",
-  "wire_code": "denied",
-  "wire_message": "_session is for the Frostline service and frostline-admin only",
-  "wire_effect": "none",
-  "row": "",
-  "wire_data": null,
-  "exit": 2,
-  "started": false
- },
- {
   "name": "session/refusal-device/json",
   "stdout": "",
   "stderr": "",

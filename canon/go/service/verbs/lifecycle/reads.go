@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -16,20 +15,13 @@ import (
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // Reads are the host facts the read verbs of the family (apps, devices, ps) answer from. The core wires them (adapters/
 // hostfacts and the state store); tests replace them.
 type Reads struct {
-	Facts     authz.Facts
-	BgFrozen  func() *lifecycle.BgPause
-	Procs     func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
-	Owners    func(ctx context.Context) (map[string]string, error)
-	RunOwners func(ctx context.Context) (map[string]string, error)
-	// ClaimDevice records account as the owner of device when nothing owns it, in one statement, and answers whether account
-	// owns it afterwards (never replacing another account's record).
-	ClaimDevice func(ctx context.Context, device, account string) (owned bool, err error)
+	BgFrozen    func() *lifecycle.BgPause
+	Procs       func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
 	Profiles    func() ([]status.Profile, error)
 	Types       func() ([]lifecycle.DeviceType, error)
 	Apps        func(caller string) ([]lifecycle.App, error)
@@ -52,26 +44,6 @@ type Reads struct {
 
 // bgDevice is the runtime's own background device.
 const bgDevice = "bgcache"
-
-// who is the caller as the verbs' rules see it: Account is the member or admin of a team box ("" for the service, root, a
-// single-user box); Team is the box's team mode.
-type who struct {
-	Account string
-	Team    bool
-	Admin   bool
-}
-
-// authz is the caller as the rules see it, on a team box.
-func (w who) authz() authz.Caller { return authz.Caller{Account: w.Account, Team: w.Team} }
-
-func (r *Reads) who(c *service.Request) who {
-	a := c.Authz()
-	w := who{Team: a.Team, Account: a.Account}
-	if w.Account != "" && w.Team {
-		w.Admin = authz.IsAdmin(a, r.Facts)
-	}
-	return w
-}
 
 func (r *Reads) now() time.Time {
 	if r.Now != nil {
@@ -172,48 +144,6 @@ func (s *stored) device() string {
 }
 
 func terminal(state string) bool { return state == "ended" || state == "failed" }
-
-// ownerBook is who owns what on a team box: a device's owner by device name, a run's owner by run id.
-type ownerBook struct{ device, run map[string]string }
-
-// owners reads the book of a team box (a single-user box has none and judges no row).
-func (r *Reads) owners(ctx context.Context, w who) (ownerBook, error) {
-	book := ownerBook{device: map[string]string{}, run: map[string]string{}}
-	if !w.Team {
-		return book, nil
-	}
-	var err error
-	if book.device, err = r.Owners(ctx); err != nil {
-		return book, err
-	}
-	book.run, err = r.RunOwners(ctx)
-	return book, err
-}
-
-// of is the owner a session is judged by, as frostline_users.device_owner has it: its run's owner when it has a run, else its
-// device's. A run with no owner record is unowned, whoever owns the device.
-func (b ownerBook) of(s *stored) string {
-	if run := str(s.doc, "run"); run != "" {
-		if path.Base(path.Dir(run)) != "runs" {
-			return "" // not a run folder: no owner record stands for it (frostline_users._owner_kind)
-		}
-		return b.run[path.Base(run)]
-	}
-	return b.device[s.device()]
-}
-
-// readDenial is frostline_users.read_denial for one session row: nil when the caller may see it.
-func (r *Reads) readDenial(c *service.Request, w who, s *stored, owners ownerBook) *authz.Denial {
-	if !w.Team {
-		return nil
-	}
-	device := s.device()
-	if device == "" {
-		device = "solo"
-	}
-	sub := authz.StatusSubject{Device: device, HasSession: true, RunOwner: owners.of(s)}
-	return authz.ReadDenial(w.authz(), sub, c.RunOwnerOnly, r.Facts)
-}
 
 // psFailure answers as frostline_core's Fail(error, message, phase=, next=) does for `ps`: the JSON refusal on stdout (the human line on
 // stderr), the exit code of its class, and the same refusal as the wire error's data.

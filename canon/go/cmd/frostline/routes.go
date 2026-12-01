@@ -7,75 +7,50 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/user"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
 	"unicode/utf8"
 
 	"frostline/api/wire"
+	"frostline/cli/local"
 	"frostline/cli/waitfile"
 	"frostline/render"
-	"frostline/schema"
 )
 
 var errInternalUsage = errors.New("usage: frostline _dispatch -- ARGV")
 
-func configuredKit() string {
-	kit := "/opt/frostline"
-	if data, err := os.ReadFile("/etc/frostline/home"); err == nil && strings.TrimSpace(string(data)) != "" {
-		kit = filepath.Clean(strings.TrimSpace(string(data)))
-	}
-	executable, _ := os.Executable()
-	return kitForExecutable(kit, executable)
-}
+// frontSuffix is where the kit installs the front: the kit is what the front's own path says it is.
+const frontSuffix = "/libexec/frostline-client/frostline-linux-arm64"
 
-func kitForExecutable(active, executable string) string {
-	const front = "/libexec/frostline-client/frostline-linux-arm64"
-	if kit, found := strings.CutSuffix(executable, front); found && (kit == active || filepath.Dir(kit) == active+"-kits") {
+// configuredKit is the kit this front belongs to: the folder its own executable sits in, else the installer's default prefix. No
+// environment variable names it: the front a person runs is the kit's own.
+func configuredKit() string {
+	executable, _ := os.Executable()
+	if kit, found := strings.CutSuffix(executable, frontSuffix); found && filepath.IsAbs(kit) {
 		return kit
 	}
-	return active
+	return "/opt/frostline"
 }
 
-func serviceUser() bool {
-	record, err := os.ReadFile("/etc/frostline/user")
-	if err != nil {
-		return false
-	}
-	account, err := user.Lookup(strings.TrimSpace(string(record)))
-	return err == nil && account != nil && account.Uid == strconv.Itoa(os.Getuid())
-}
-
-func installedWrapper() string {
-	data, _ := os.ReadFile("/etc/frostline/wrapper")
-	return wrapperPath(string(data))
-}
-
-func wrapperPath(record string) string {
-	if strings.TrimSpace(record) == "/usr/local/sbin/frostline" {
-		return "/usr/local/sbin/frostline"
-	}
-	return "/usr/local/bin/frostline"
-}
+// installedWrapper is the front the installer puts on PATH.
+func installedWrapper() string { return "/usr/local/bin/frostline" }
 
 func kitEnvironment(kit string) []string {
 	env := replaceEnv(os.Environ(), "FROSTLINE_HOME", kit)
-	if data, err := os.ReadFile("/etc/frostline/state"); err == nil {
-		env = replaceEnv(env, "FROSTLINE_STATE", strings.TrimSpace(string(data)))
-	}
+	env = replaceEnv(env, "FROSTLINE_STATE", local.StateDir())
 	return replaceEnv(env, "FROSTLINE_WRAPPER", installedWrapper())
 }
 
+// executeLegacyCaller runs a verb the core does not serve through the kit's Python client, as this account.
 func executeLegacyCaller(kit string, argv []string) int {
-	if serviceUser() {
-		return execute(filepath.Join(kit, "bin", "frostline"), argv, kitEnvironment(kit))
+	if path, args, env, ok := local.InNamespace(kit, local.StateDir(), argv); ok {
+		return execute(path, args, env)
 	}
-	client := filepath.Join(kit, "stack", "tools", "frostline_client.py")
-	return execute("/usr/bin/python3", append([]string{"-B", client}, argv...), kitEnvironment(kit))
+	path, args := local.LegacyClient(kit, argv)
+	return execute(path, args, kitEnvironment(kit))
 }
 
 func (app *frontend) routeCaller(ctx context.Context, kit string, raw, argv []string, device wire.DeviceID, jsonMode bool) (int, bool) {
@@ -83,14 +58,8 @@ func (app *frontend) routeCaller(ctx context.Context, kit string, raw, argv []st
 	if len(tokens) == 0 {
 		return 0, false
 	}
-	if code, taken := waitfile.Run(ctx, tokens, jsonMode, app.stdout, app.stderr, nil, app.isService != nil && app.isService()); taken {
-		return code, true // a file is looked at as the person who waits for it, never as the service user (a take's step)
-	}
-	if tokens[0] == "forward" && len(tokens) > 1 && tokens[1] == "agent" {
-		return app.routeForward(kit, tokens, device)
-	}
-	if tokens[0] == "team" {
-		return app.routeTeam(ctx, kit, tokens, jsonMode), true
+	if code, taken := waitfile.Run(ctx, tokens, jsonMode, app.stdout, app.stderr, nil, false); taken {
+		return code, true
 	}
 	if tokens[0] == "token" || tokens[0] == "serve" {
 		if tokens[0] == "token" {
@@ -103,8 +72,8 @@ func (app *frontend) routeCaller(ctx context.Context, kit string, raw, argv []st
 			// (FROSTLINE_DEVICE is a default for calls, not a pin: REVIEW-1712b S4).
 			tokens = append(tokens, "--device", string(device))
 		}
-		if (app.uid != nil && app.uid() == 0) || (app.isService != nil && app.isService()) {
-			return commandError("serve", jsonMode, render.ClientPermission, "serve requires a member or administrator account", "run frostline serve from your own account", 2), true
+		if app.uid != nil && app.uid() == 0 {
+			return commandError("serve", jsonMode, render.ClientPermission, "serve runs as your own account, not as root", "run frostline serve from your own account", 2), true
 		}
 		if !app.tokenListOnly(tokens) && restrictedOrigin(app.originLookup) {
 			return commandError("serve", jsonMode, render.ClientPermission, "serve and token changes require a direct shell as your Unix account",
@@ -117,18 +86,7 @@ func (app *frontend) routeCaller(ctx context.Context, kit string, raw, argv []st
 			return app.exec("/usr/bin/python3", append([]string{"-B", app.updater}, raw...), kitEnvironment(kit)), true
 		}
 	}
-	if app.isService != nil && app.isService() && !coreServes(tokens[0]) {
-		// W4 removes the service-user Python route with the legacy adapter (issue 1408).
-		return app.exec(filepath.Join(kit, "bin", "frostline"), raw, kitEnvironment(kit)), true
-	}
-
 	return 0, false
-}
-
-// coreServes reports whether the core answers verb with its own Go handler: it has no Python route.
-func coreServes(verb string) bool {
-	catalog, err := schema.Commands()
-	return err == nil && catalog.Verbs[verb].Impl == "go"
 }
 
 // namesDevice reports whether the person typed a --device (or --device=D), not the front taking it from the environment.
@@ -200,18 +158,6 @@ func forwardMutation(argv []string) bool {
 		return true
 	}
 	return len(argv) > 1 && argv[0] == "forward" && slices.Contains([]string{"add", "allow", "disallow", "rm", "agent"}, argv[1])
-}
-
-func (app *frontend) routeForward(kit string, argv []string, device wire.DeviceID) (int, bool) {
-	if argv[1] != "agent" {
-		return 0, false
-	}
-	helper := filepath.Join(kit, "stack", "tools", "frostline_mount.py")
-	args := []string{"-n", "/usr/bin/python3", "-I", "-B", helper, "forward-run"}
-	if device != "" {
-		args = append(args, "--device", string(device))
-	}
-	return app.exec("/usr/bin/sudo", append(args, argv[2:]...), os.Environ()), true
 }
 
 func restrictedOrigin(lookup func(string) (string, bool)) bool {
@@ -305,11 +251,6 @@ func extensionCommand(argv []string) (string, []string, wire.DeviceID, bool) {
 
 func extensionName(name string) bool {
 	return namedDevice(name, 32) && name[0] >= 'a' && name[0] <= 'z' && name == strings.ToLower(name)
-}
-
-func teamMember() bool {
-	_, err := user.LookupGroup("frostline-users")
-	return err == nil && !serviceUser()
 }
 
 // extensionCall is one public extension the front runs: its argv (name first), the device and output mode it gets,

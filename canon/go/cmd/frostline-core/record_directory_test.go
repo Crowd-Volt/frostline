@@ -146,13 +146,14 @@ func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 			},
 		}
 	}
-	// a peer that no mount namespace vouches for gets no take
+	// a device process that no mount namespace masks gets no take
 	procPeer := filepath.Join(bridge.procRoot, "123", "task", "123")
 	must(t, os.MkdirAll(filepath.Join(procPeer, "ns"), 0o700))
 	must(t, os.Symlink("mnt:[2]", filepath.Join(procPeer, "ns", "mnt")))
 	uid := os.Geteuid()
 	must(t, os.WriteFile(filepath.Join(procPeer, "status"), []byte(fmt.Sprintf("Uid: %d %d %d %d\n", uid, uid, uid, uid)), 0o600))
 	must(t, os.WriteFile(filepath.Join(procPeer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(procPeer, "cgroup"), []byte("0::/user.slice/user@1000.service/app.slice/ios-linux-app-x.service\n"), 0o600))
 	if got, err := custody.Begin(t.Context(), call(peer)); err == nil {
 		got.Close()
 		t.Fatal("unmasked namespace admitted a recording")

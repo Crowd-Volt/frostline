@@ -77,11 +77,6 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	if !ok || args.Source == nil || c.InputFile == nil {
 		return service.Reply{}, failure(wire.CodeUsage, "add takes an app folder or archive to copy")
 	}
-	w := h.who(c)
-	owner := ""
-	if w.Team {
-		owner = w.Account // frostline's CALLER on a team box
-	}
 	src := *args.Source
 	force, shared := isSet(args.Force), isSet(args.Shared)
 	keep := ""
@@ -96,16 +91,9 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		}
 	}
 	requested, _, _ := strings.Cut(keep, "/")
-	hasOwner := strings.Contains(keep, "/")
-	if owner != "" && !w.Admin && (shared || (hasOwner && requested != owner)) {
-		return h.refuse(c, started, &ports.AppError{Class: "permission", What: "member app uploads must use the caller's own registry namespace", Next: addNext})
-	}
 	namespace := ""
-	switch {
-	case hasOwner:
+	if strings.Contains(keep, "/") {
 		namespace = requested
-	case !shared:
-		namespace = owner
 	}
 	if strings.Contains(namespace, ".") {
 		return h.refuse(c, started, &ports.AppError{Class: "permission", What: "app registry namespace account names cannot contain dots",
@@ -115,28 +103,11 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	if !force && args.SourceSig != nil {
 		sig = *args.SourceSig
 	}
-	check := func(app lifecycle.InstalledApp) *lifecycle.AppRefusal {
-		if owner == "" {
-			return nil
-		}
-		return lifecycle.CheckAppOwner(app, owner, w.Admin, force, "add")
-	}
 	if keep != "" {
-		keep = lifecycle.NamespacedApp(keep, owner, shared)
-		existing, exists := h.Store.Existing(keep)
-		if exists {
-			if refused := check(existing); refused != nil {
-				return h.refuse(c, started, &ports.AppError{Class: "permission", What: refused.Message, Next: refused.Next})
-			}
-		}
-		if prefix, rest, qualified := strings.Cut(keep, "/"); owner != "" && qualified && prefix != owner && !exists && (!w.Admin || !force) {
-			return h.refuse(c, started, &ports.AppError{Class: "permission",
-				What: fmt.Sprintf("only %s (or an admin with --force) adds apps under %s/", prefix, prefix),
-				Next: fmt.Sprintf("frostline add %s --name %s", src, rest)})
-		}
+		keep = lifecycle.NamespacedApp(keep, "", shared)
 		if kept := h.Store.Kept(keep, sig); kept != nil {
 			h.Store.MarkAdded(keep)
-			return h.kept(ctx, c, started, kept, w)
+			return h.kept(ctx, c, started, kept)
 		}
 	}
 	hold, err := h.reserve(ctx, c)
@@ -149,18 +120,12 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		return h.cliFail(c, started, err)
 	}
 	defer func() { _ = staged.Close() }()
-	plan := &ports.AppPlan{Alias: args.Name, Owner: owner, Shared: shared, Sig: sig, ResourcesOnly: isSet(args.ResourcesOnly)}
-	if owner != "" {
-		plan.Check = check
-		if shared {
-			plan.AddedBy = owner
-		}
-	}
+	plan := &ports.AppPlan{Alias: args.Name, Shared: shared, Sig: sig, ResourcesOnly: isSet(args.ResourcesOnly)}
 	added, err := h.Store.Install(staged, plan)
 	if err != nil {
 		return h.cliFail(c, started, err)
 	}
-	res := h.row(added, w)
+	res := h.row(added)
 	extra := h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), Warm: !isSet(args.NoWarm)})
 	for k, v := range extra {
 		res[k] = v
@@ -213,22 +178,22 @@ func (k *hold) grow(bytes int64) error {
 
 // row is the app as `add` answers it: frostline_human.app_info with the owner, byte count and launch settings of a copy
 // the caller made.
-func (h *Add) row(added *ports.AppAdded, w who) map[string]any {
+func (h *Add) row(added *ports.AppAdded) map[string]any {
 	info := added.Info
 	row := map[string]any{"name": added.Name, "path": added.Path, "bundle_id": info.BundleID, "version": info.Version, "display": info.Display,
 		"platforms": info.Platforms, "executable": info.Executable, "bytes": added.Bytes}
 	if added.Owner != "" {
 		row["owner"] = added.Owner
 	}
-	if launch := h.launch(added.Path, w); launch != nil {
+	if launch := h.launch(added.Path); launch != nil {
 		row["launch"] = launch
 	}
 	return row
 }
 
 // launch is the recipe stored beside the app at path, as the caller may see it (the apps listing's rule).
-func (h *Add) launch(path string, w who) json.RawMessage {
-	apps, err := h.Apps(w.Account)
+func (h *Add) launch(path string) json.RawMessage {
+	apps, err := h.Apps("")
 	if err != nil {
 		return nil
 	}
@@ -241,10 +206,10 @@ func (h *Add) launch(path string, w who) json.RawMessage {
 }
 
 // kept answers an add of a build already filed and untouched: the registry's own row, no copy and no warm-up.
-func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, info *lifecycle.AppInfo, w who) (service.Reply, error) {
+func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, info *lifecycle.AppInfo) (service.Reply, error) {
 	res := map[string]any{"name": info.Name, "path": info.Path, "bundle_id": info.BundleID, "version": info.Version, "display": info.Display,
 		"platforms": info.Platforms, "executable": info.Executable, "ok": true, "unchanged": true}
-	if launch := h.launch(info.Path, w); launch != nil {
+	if launch := h.launch(info.Path); launch != nil {
 		res["launch"] = launch
 	}
 	for k, v := range h.warm(ctx, c, WarmApp{Path: info.Path, Name: info.Name, BundleID: deref0(info.BundleID)}) {

@@ -150,7 +150,7 @@ func (s *testStage) request(t *testing.T, raw string, got *artifacts) (*service.
 	t.Cleanup(func() { _ = input.Close() })
 	var out, errOut strings.Builder
 	c := &service.Request{
-		Caller:    service.Caller{Principal: principal.Principal{Account: "alice", Role: principal.RoleMember, UID: 1002}, Team: true},
+		Caller:    service.Caller{Principal: principal.Principal{Account: "alice", UID: 1002}},
 		Output:    wire.OutputJSON,
 		Stdout:    &out,
 		Stderr:    &errOut,
@@ -460,7 +460,7 @@ func TestAPlainTestOnTheSoloBoxRunsOnTheDeviceItWasPicked(t *testing.T) {
 		return ports.StopAnswer{}, nil
 	}
 	c, _, _ := s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, newArtifacts())
-	c.Device, c.Team, c.Principal = "", false, principal.Principal{Role: principal.RoleService}
+	c.Device, c.Principal = "", principal.Principal{}
 	if reply, err := s.handle.Handle(t.Context(), c); err != nil || reply.Code != 0 {
 		t.Fatalf("reply %+v, %v", reply, err)
 	}
@@ -590,7 +590,7 @@ func TestTheStepsAreTheCoresOwnAndTestIsALateWriteThatSharesItsDevice(t *testing
 	if !authz.InternalStep("_test-step") || authz.InternalStep("test") {
 		t.Error("InternalStep must name the test step, and not the verb")
 	}
-	if d := authz.Hidden(authz.Caller{Account: "alice", Team: true}, "_test-step", nil); d == nil {
+	if d := authz.Hidden(authz.Caller{Account: "alice"}, "_test-step", nil); d == nil {
 		t.Error("a member may call _test-step")
 	}
 	n := (&Test{}).Native()

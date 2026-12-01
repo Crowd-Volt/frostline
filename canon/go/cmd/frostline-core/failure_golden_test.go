@@ -61,7 +61,6 @@ func TestEveryCoreRefusalAnswersAsItAlwaysDid(t *testing.T) {
 		code wire.Code
 	}{
 		{errors.New("usage: _owner get|set|clear|list KIND [NAME [OWNER]]"), "usage", wire.CodeUsage},
-		{errOwnerCaller, "denied", wire.CodeDenied},
 		{errors.New("the store failed"), "device", wire.CodeDeviceFailure},
 	} {
 		g.Both("owner/"+e.name, func(c *service.Request) service.Reply { return ownerRefusal(e.code, e.err) })

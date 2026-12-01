@@ -40,15 +40,13 @@ func TestCallerRefusalBeforeSocket(t *testing.T) {
 		{"removed exec", "removed", []string{"exec", "--", "ls"}},
 		{"removed job wait", "removed", []string{"wait", "--for=job:x"}},
 		{"app argument URL", "usage", []string{"up", "Settings", "--app-arg=https://example.com/?q=secret"}},
-		{"hidden member command", "permission", []string{"_read-run", "x"}},
-		{"hidden member dispatch", "permission", []string{"_dispatch", "--", "_read-run", "x"}},
 		{"dev overlay", "permission", []string{"--dev-overlay", "/tmp/no-such-folder", "up", "Settings"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
-				isTeam: func() bool { return true }, lookupEnv: func(key string) (string, bool) { return "", key == "FROSTLINE_RUN_ID" },
-				client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
+				lookupEnv: func(key string) (string, bool) { return "", key == "FROSTLINE_RUN_ID" },
+				client:    local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
 			if status := app.run(t.Context(), test.args); status != 2 {
 				t.Fatalf("status %d, stderr %s", status, stderr.String())
 			}
@@ -88,8 +86,7 @@ func TestRemovedSpellingsNameTheirReplacement(t *testing.T) {
 		t.Run(test.line, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
-				lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return true },
-				isService: func() bool { return false }, uid: func() int { return 1000 },
+				lookupEnv: func(string) (string, bool) { return "", false }, uid: func() int { return 1000 },
 				exec:   func(string, []string, []string) int { t.Error("exec route"); return 125 },
 				legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
 				client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
@@ -119,8 +116,7 @@ func TestRNHelpIsAnsweredByTheFront(t *testing.T) {
 		t.Run(line, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
-				lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return false },
-				isService: func() bool { return false }, uid: func() int { return 1000 },
+				lookupEnv: func(string) (string, bool) { return "", false }, uid: func() int { return 1000 },
 				exec:   func(string, []string, []string) int { t.Error("exec route"); return 125 },
 				legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
 				client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
@@ -181,7 +177,7 @@ func TestRunDispatchesDevicesToSocket(t *testing.T) {
 				}
 				return ""
 			},
-				isTeam: func() bool { return test.team }, lookupEnv: func(string) (string, bool) { return "", false }, client: local.Client{Socket: path}}
+				lookupEnv: func(string) (string, bool) { return "", false }, client: local.Client{Socket: path}}
 			if code := app.run(ctx, test.argv); code != 17 {
 				t.Fatalf("code %d, stderr %s", code, stderr.String())
 			}
@@ -292,7 +288,7 @@ func TestInternalScreenshotPublishesThroughSymlinkedAncestor(t *testing.T) {
 	}()
 	var stdout, stderr bytes.Buffer
 	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
-		isTeam: func() bool { return false }, lookupEnv: func(string) (string, bool) { return "", false }, client: local.Client{Socket: socket}}
+		lookupEnv: func(string) (string, bool) { return "", false }, client: local.Client{Socket: socket}}
 	if code := callParsed(ctx, t, &app, []string{"screenshot", callerTarget}, true); code != 0 {
 		t.Fatalf("code %d, stderr %s", code, stderr.String())
 	}
@@ -327,14 +323,13 @@ func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"setup", "--status"},
 		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"_dispatch", "--", "update"},
-		{"matrix"},
 		{"flow", "--devices", "2", "x"},
 		{"ocr", "Continue"},
 		{"--device", "named", "ocr", "x"},
 	} {
 		var legacyArgs []string
 		app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },
-			isTeam: func() bool { return true }, lookupEnv: func(string) (string, bool) { return "", false },
+			lookupEnv: func(string) (string, bool) { return "", false },
 			legacy:    func(_ string, args []string) int { legacyArgs = args; return 23 },
 			extension: func(*extensionCall) (int, bool) { return 0, false }}
 		want := args
@@ -419,7 +414,7 @@ func fakeDispatchWithInput(t *testing.T, markers, argv []string, input io.Reader
 	go func() { done <- serveTestCall(listener, reply) }()
 	var stdout, stderr bytes.Buffer
 	app := frontend{legacy: func(string, []string) int { t.Error("unexpected legacy fallback"); return 125 }, stdin: input, stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
-		isTeam: func() bool { return false }, lookupEnv: func(key string) (string, bool) {
+		lookupEnv: func(key string) (string, bool) {
 			return "present", slices.Contains(markers, key)
 		}, client: local.Client{Socket: path}}
 	var code int
@@ -621,7 +616,7 @@ func TestTypeStreamsStdinOnlyForSecret(t *testing.T) {
 func TestJSONUsageReplyUsesStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
-		isTeam: func() bool { return true }, lookupEnv: func(string) (string, bool) { return "", false }}
+		lookupEnv: func(string) (string, bool) { return "", false }}
 	if code := app.run(t.Context(), []string{"devices", "--not-a-device-option", "--json"}); code != 2 {
 		t.Fatalf("usage exit = %d", code)
 	}
@@ -663,18 +658,6 @@ func TestLegacyFallbackRatchet(t *testing.T) {
 	const fallbackLimit = 19
 	if len(expected) != fallbackLimit || len(fallback) != fallbackLimit || !slices.Equal(expected, fallback) {
 		t.Fatalf("fallback verbs (%d) = %v, want ratchet (%d) %v", len(fallback), fallback, len(expected), expected)
-	}
-}
-
-func TestInstalledFrontPinsItsVersionedKit(t *testing.T) {
-	const active = "/opt/frostline"
-	const previous = "/opt/frostline-kits/old"
-	const suffix = "/libexec/frostline-client/frostline-linux-arm64"
-	if got := kitForExecutable(active, previous+suffix); got != previous {
-		t.Fatalf("versioned front selected %q, want %q", got, previous)
-	}
-	if got := kitForExecutable(active, "/tmp/other"+suffix); got != active {
-		t.Fatalf("uninstalled copy selected %q, want %q", got, active)
 	}
 }
 
@@ -740,17 +723,6 @@ func TestPublicScreenshotRejectsSuccessWithoutArtifact(t *testing.T) {
 	}
 }
 
-func TestLauncherAllowlist(t *testing.T) {
-	for _, input := range []string{"/tmp/frostline", "/usr/local/sbin/frostline-other", "/usr/local/sbin/../sbin/frostline", ""} {
-		if got := wrapperPath(input); got != "/usr/local/bin/frostline" {
-			t.Errorf("wrapperPath(%q) = %q", input, got)
-		}
-	}
-	if got := wrapperPath("/usr/local/sbin/frostline\n"); got != "/usr/local/sbin/frostline" {
-		t.Errorf("installed lab wrapper resolved to %q", got)
-	}
-}
-
 func TestExtensionOriginMayForward(t *testing.T) {
 	lookup := func(key string) (string, bool) { return "1", key == "FROSTLINE_EXTENSION_CHILD" }
 	if callOrigin(lookup) != wire.OriginExtension || restrictedOrigin(lookup) {
@@ -761,8 +733,8 @@ func TestExtensionOriginMayForward(t *testing.T) {
 func TestNestedDispatchIsRefused(t *testing.T) {
 	var stderr bytes.Buffer
 	app := frontend{stdout: io.Discard, stderr: &stderr, getenv: func(string) string { return "" },
-		isTeam: func() bool { return false }, lookupEnv: func(string) (string, bool) { return "", false },
-		legacy: func(string, []string) int { t.Fatal("nested dispatch reached Python"); return 0 }}
+		lookupEnv: func(string) (string, bool) { return "", false },
+		legacy:    func(string, []string) int { t.Fatal("nested dispatch reached Python"); return 0 }}
 	if code := app.run(t.Context(), []string{"_dispatch", "--", "_dispatch", "--", "devices"}); code != 1 || !strings.Contains(stderr.String(), errInternalUsage.Error()) {
 		t.Fatalf("nested dispatch returned %d, stderr %q", code, stderr.String())
 	}
@@ -771,7 +743,7 @@ func TestNestedDispatchIsRefused(t *testing.T) {
 func TestRestrictedOriginDoesNotHandOverTeamExtension(t *testing.T) {
 	var stderr bytes.Buffer
 	app := frontend{stdout: io.Discard, stderr: &stderr, getenv: func(string) string { return "" },
-		isTeam: func() bool { return true }, lookupEnv: func(key string) (string, bool) { return "", key == "FROSTLINE_GATED" },
+		lookupEnv: func(key string) (string, bool) { return "", key == "FROSTLINE_GATED" },
 		legacy:    func(string, []string) int { t.Error("gated rn reached Python"); return 125 },
 		extension: func(*extensionCall) (int, bool) { t.Error("gated rn ran an extension"); return 0, true },
 		shipped:   func(string, string) bool { return false }}
@@ -786,8 +758,8 @@ func TestRNIsAnswered(t *testing.T) {
 		t.Setenv("XDG_STATE_HOME", t.TempDir())
 		var stdout bytes.Buffer
 		app := frontend{stdout: &stdout, stderr: io.Discard, getenv: func(string) string { return "" },
-			home:   func() (string, error) { return t.TempDir(), nil },
-			isTeam: func() bool { return member }, lookupEnv: func(string) (string, bool) { return "", false },
+			home:      func() (string, error) { return t.TempDir(), nil },
+			lookupEnv: func(string) (string, bool) { return "", false },
 			legacy:    func(string, []string) int { t.Error("rn reached Python"); return 125 },
 			extension: func(*extensionCall) (int, bool) { t.Error("rn ran an extension"); return 0, true }}
 		for _, argv := range [][]string{
@@ -803,48 +775,9 @@ func TestRNIsAnswered(t *testing.T) {
 	}
 }
 
-func TestAMemberWithoutTheShippedExtensionKeepsThePythonAnswer(t *testing.T) {
-	legacy := 0
-	app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },
-		isTeam: func() bool { return true }, lookupEnv: func(string) (string, bool) { return "", false },
-		legacy:    func(string, []string) int { legacy++; return 2 },
-		extension: func(*extensionCall) (int, bool) { return 0, false }}
-	if code := app.run(t.Context(), []string{"nosuch", "x"}); code != 2 || legacy != 1 {
-		t.Fatalf("unknown member extension returned %d after %d legacy calls", code, legacy)
-	}
-}
-
-func TestForwardAgentExecutesNoninteractiveSudo(t *testing.T) {
-	app := frontend{exec: func(path string, args, _ []string) int {
-		want := []string{"-n", "/usr/bin/python3", "-I", "-B", "/kit/stack/tools/frostline_mount.py",
-			"forward-run", "--device", "test", "--", "echo"}
-		if path != "/usr/bin/sudo" || !slices.Equal(args, want) {
-			t.Fatalf("forward exec %q %q", path, args)
-		}
-		return 27
-	}}
-	if code, handled := app.routeForward("/kit", []string{"forward", "agent", "--", "echo"}, "test"); !handled || code != 27 {
-		t.Fatalf("forward result %d, handled %t", code, handled)
-	}
-}
-
-func TestServiceUserHandoverPinsKit(t *testing.T) {
-	t.Setenv("FROSTLINE_HOME", "/untrusted")
-	app := frontend{isService: func() bool { return true }, exec: func(path string, args, env []string) int {
-		if path != "/kit/bin/frostline" || !slices.Equal(args, []string{"ocr"}) ||
-			!slices.Contains(env, "FROSTLINE_HOME=/kit") || slices.Contains(env, "FROSTLINE_HOME=/untrusted") {
-			t.Fatalf("unexpected service handover to %q, args %q", path, args)
-		}
-		return 29
-	}}
-	if code, handled := app.routeCaller(context.Background(), "/kit", []string{"ocr"}, []string{"ocr"}, "", false); !handled || code != 29 {
-		t.Fatalf("handover result %d, handled %t", code, handled)
-	}
-}
-
 // The service user's scripts reach the core for the verbs only the core serves: the Python CLI has no route for them.
 func TestServiceUserLookAndScreenshotAreNotHandedToPython(t *testing.T) {
-	app := frontend{isService: func() bool { return true }, exec: func(path string, args, _ []string) int {
+	app := frontend{exec: func(path string, args, _ []string) int {
 		t.Fatalf("a core verb was handed to %q %q", path, args)
 		return 1
 	}}
@@ -858,7 +791,7 @@ func TestServiceUserLookAndScreenshotAreNotHandedToPython(t *testing.T) {
 // Root ruling r17e: `sudo -u frostline frostline up` and then `down` the same way take one route. While one of them was handed to the
 // Python CLI it acted for sudo's account and the other for the service account, on two devices.
 func TestServiceUserUpRelaunchAndDownAllReachTheCore(t *testing.T) {
-	app := frontend{isService: func() bool { return true }, getenv: func(key string) string {
+	app := frontend{getenv: func(key string) string {
 		return map[string]string{"SUDO_USER": "rowan"}[key]
 	}, exec: func(path string, args, _ []string) int {
 		t.Fatalf("a core verb was handed to %q %q", path, args)
@@ -904,19 +837,13 @@ func TestScreenshotDestinationIsCheckedBeforeTheCapture(t *testing.T) {
 	}
 }
 
-func TestServeRefusesRootAndServiceUser(t *testing.T) {
-	for _, caller := range []struct {
-		uid     int
-		service bool
-	}{{uid: 0}, {uid: 1000, service: true}} {
-		app := frontend{uid: func() int { return caller.uid }, isService: func() bool { return caller.service },
-			exec: func(string, []string, []string) int {
-				t.Fatal("disallowed caller reached serve execution")
-				return 1
-			}}
-		if code, handled := app.routeCaller(context.Background(), "/kit", []string{"serve"}, []string{"serve"}, "", true); !handled || code != 2 {
-			t.Fatalf("serve result %d, handled %t", code, handled)
-		}
+func TestServeRefusesRoot(t *testing.T) {
+	app := frontend{uid: func() int { return 0 }, exec: func(string, []string, []string) int {
+		t.Fatal("root reached serve execution")
+		return 1
+	}}
+	if code, handled := app.routeCaller(context.Background(), "/kit", []string{"serve"}, []string{"serve"}, "", true); !handled || code != 2 {
+		t.Fatalf("serve result %d, handled %t", code, handled)
 	}
 }
 
@@ -992,8 +919,7 @@ func TestSoloReachesTheCoreAsAWireField(t *testing.T) {
 func TestSoloWithADeviceIsAUsageError(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
-		lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return false },
-		legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
+		lookupEnv: func(string) (string, bool) { return "", false }, legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
 		client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
 	if code := app.run(t.Context(), []string{"--solo", "--device", "d1", "devices"}); code != 2 || !strings.Contains(stderr.String(), "--solo") {
 		t.Fatalf("exit %d, stderr %q", code, stderr.String())
@@ -1044,8 +970,7 @@ func TestSoloIsRefusedOnRoutesTheFrontServes(t *testing.T) {
 			t.Run(strings.Join(placed, " "), func(t *testing.T) {
 				var stdout, stderr bytes.Buffer
 				app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
-					lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return false },
-					uid: func() int { return 1000 }, isService: func() bool { return false }, executable: "/bin/false",
+					lookupEnv: func(string) (string, bool) { return "", false }, uid: func() int { return 1000 }, executable: "/bin/false",
 					exec:   func(string, []string, []string) int { t.Error("exec route"); return 125 },
 					legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
 					client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
@@ -1064,8 +989,7 @@ func TestSoloIsRefusedOnRoutesTheFrontServes(t *testing.T) {
 func TestOlderClientLookIsToldToInstallTheLaptopClient(t *testing.T) {
 	newApp := func(stdout, stderr *bytes.Buffer) frontend {
 		return frontend{stdout: stdout, stderr: stderr, getenv: func(string) string { return "" },
-			lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return true },
-			isService: func() bool { return false }, uid: func() int { return 1000 },
+			lookupEnv: func(string) (string, bool) { return "", false }, uid: func() int { return 1000 },
 			exec:   func(string, []string, []string) int { t.Error("exec route"); return 125 },
 			legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
 			client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
@@ -1108,28 +1032,18 @@ func TestOlderClientLookIsToldToInstallTheLaptopClient(t *testing.T) {
 	}
 }
 
-// The service user's front is a take's step: it never looks at a file itself (it would see every path of the box), so a wait for
-// a file reaches the core, which confines a member to their own devices.
-func TestAWaitForAFileIsLookedAtByThePersonNeverByTheServiceUser(t *testing.T) {
+// A wait for a file is looked at by the front, as the person who waits.
+func TestAWaitForAFileIsLookedAtByThePerson(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "there")
 	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, service := range []bool{false, true} {
-		var out bytes.Buffer
-		app := frontend{stdout: &out, stderr: io.Discard, getenv: func(string) string { return "" }, isService: func() bool { return service },
-			lookupEnv: func(string) (string, bool) { return "", false }}
-		code, handled := app.routeCaller(t.Context(), "/kit", []string{"wait", "--for", "file", path, "--json"}, []string{"wait", "--for", "file", path, "--json"}, "", true)
-		if service {
-			if strings.Contains(out.String(), `"for":"file"`) {
-				t.Fatalf("the service user's front looked at the file: %d %t %s", code, handled, out.String())
-			}
-			continue
-		}
-		if code != 0 || !handled || !strings.Contains(out.String(), `"ok":true`) {
-			t.Fatalf("the person's front did not look at their file: %d %t %s", code, handled, out.String())
-		}
+	var out bytes.Buffer
+	app := frontend{stdout: &out, stderr: io.Discard, getenv: func(string) string { return "" }, lookupEnv: func(string) (string, bool) { return "", false }}
+	code, handled := app.routeCaller(t.Context(), "/kit", []string{"wait", "--for", "file", path, "--json"}, []string{"wait", "--for", "file", path, "--json"}, "", true)
+	if code != 0 || !handled || !strings.Contains(out.String(), `"ok":true`) {
+		t.Fatalf("the person's front did not look at their file: %d %t %s", code, handled, out.String())
 	}
 }

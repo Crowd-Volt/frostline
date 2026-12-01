@@ -13,7 +13,6 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // answer is the runtime's document for a doctor call as the verb's own: the document, or the runtime's refusal as the CLI made it.
@@ -57,15 +56,6 @@ func replyOr(r *service.Reply) service.Reply {
 		return service.Reply{}
 	}
 	return *r
-}
-
-// refuseRead answers a call a device gate refuses, in the shape the step's own refusal has.
-func (r *Reads) refuseRead(c *service.Request, cmd string, started time.Time, d *authz.Denial) service.Reply {
-	f := service.DenialFailure(d)
-	if f.Next == "" && !d.NotStarted {
-		f.Next = "frostline devices"
-	}
-	return r.refuseLaunch(c, cmd, started, f)
 }
 
 // dataLines is frostline_human.r_data.

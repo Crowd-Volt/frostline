@@ -71,7 +71,7 @@ func TestEveryLaunchClassHasAnExitAndOnlyTheStepsAreInternal(t *testing.T) {
 		if !authz.InternalStep(v) {
 			t.Errorf("%s is reachable by a caller", v)
 		}
-		if d := authz.Hidden(authz.Caller{Account: "alice", Team: true}, v, nil); d == nil {
+		if d := authz.Hidden(authz.Caller{Account: "alice"}, v, nil); d == nil {
 			t.Errorf("a member may call %s", v)
 		}
 	}

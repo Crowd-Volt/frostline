@@ -153,7 +153,7 @@ func (h *recordHarness) call(raw string, mode wire.OutputMode) (service.Reply, s
 	h.t.Helper()
 	var out, errOut bytes.Buffer
 	c := &service.Request{
-		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true},
+		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1001}},
 		Stdout: &out,
 		Stderr: &errOut,
 		Output: mode,
@@ -284,7 +284,7 @@ func TestBackgroundStartAsksTheStepAndAnswersWithTheCallersPath(t *testing.T) {
 			t.Fatalf("the action is the step's own, not a word: %v", h.steps.got.Argv)
 		}
 	}
-	if h.steps.target.Account != "alice" || h.steps.target.Device != "d1" || h.takes.discarded != 0 || h.takes.take.sent != 0 || !h.takes.take.closed {
+	if h.steps.target.Device != "d1" || h.takes.discarded != 0 || h.takes.take.sent != 0 || !h.takes.take.closed {
 		t.Fatalf("target %+v discarded %d sent %d closed %t", h.steps.target, h.takes.discarded, h.takes.take.sent, h.takes.take.closed)
 	}
 }
@@ -322,7 +322,7 @@ func (h *recordHarness) recordCallNoJSON(raw string) (service.Reply, string, str
 	h.t.Helper()
 	var out, errOut bytes.Buffer
 	c := &service.Request{
-		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true},
+		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1001}},
 		Stdout: &out,
 		Stderr: &errOut,
 		Output: wire.OutputJSON,
@@ -393,7 +393,7 @@ func TestAnArtifactThatCouldNotBePublishedKeepsTheTake(t *testing.T) {
 	h.takes.take.sendErr = errors.New("publish refused")
 	var errOut bytes.Buffer
 	c := &service.Request{
-		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true},
+		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1001}},
 		Stdout: &bytes.Buffer{},
 		Stderr: &errOut,
 		Output: wire.OutputJSON,

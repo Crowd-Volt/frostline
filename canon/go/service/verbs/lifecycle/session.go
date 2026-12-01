@@ -23,7 +23,6 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // Store is the session API of the core's state store (adapters/sqlite): the only authority for a device's session
@@ -58,8 +57,6 @@ type Store interface {
 // Session serves _session.
 type Session struct {
 	Store Store
-	// DirectAdmin reports a frostline-admin calling from their own shell (the lab and dev route).
-	DirectAdmin func(*service.Request) bool
 	// Gone reports whether a stored record that is not over is dead all the same (service.Judge), so a new session may
 	// replace it.
 	Gone  func(stored []byte) bool
@@ -68,13 +65,6 @@ type Session struct {
 	State string
 	mu    sync.Mutex // guards lists
 }
-
-var (
-	// errSessionCaller: the caller may not use _session at all.
-	errSessionCaller = errors.New("_session is for the Frostline service and " + authz.AdminGroup + " only")
-	// errSessionOwner: a person's write never touches what another account owns.
-	errSessionOwner = errors.New("_session: owned by another account (an admin's direct shell reads every record and writes only their own)")
-)
 
 // soloKey is the store key of the solo session, which no device record owns.
 const soloKey = "@solo"
@@ -101,35 +91,15 @@ func (h *Session) Native() service.Native {
 //	_session app-list                    → {"apps": {ENTRY: {"by": ACCOUNT|null, "launch": {...}|null}}}   the registry's records
 //	_session app-launch-put ENTRY --doc D → {"wrote": true}              replace an app's stored launch recipe (no doc clears it)
 //
-// DEVICE is a device name or "@solo". The service account, root and a frostline-admin's direct shell may call it
-// (directAdmin: the lab and dev route runs the CLI as that admin); members and restricted origins are refused. That admin
-// reads every record (ps, devices and doctor need it) and writes under _owner's rule (mayWrite). After a put or a merge the core
-// keeps the run's own copy of the record (run-get, run-recent): `run show`, report and doctor read it, never as authority.
+// DEVICE is a device name or "@solo". The core's own account calls it (the steps the core runs, and the front). After a put or a
+// merge the core keeps the run's own copy of the record (run-get, run-recent): `run show`, report and doctor read it, never as authority.
 func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
-	box := c.Box()
-	if !box && !h.DirectAdmin(c) {
-		return refusal(wire.CodeDenied, errSessionCaller), nil
-	}
 	args, ok := service.TypedArguments(c.Args).(*schema.InternalSessionArgs)
 	if !ok || args.Action == nil {
 		return refusal(wire.CodeUsage, errSessionUsage), nil
 	}
 	key := deref(args.Device)
-	if !box {
-		switch err := h.mayWrite(ctx, c.Principal.Account, *args.Action, key, []byte(deref(args.Doc))); {
-		case err == nil:
-		case errors.Is(err, errSessionOwner):
-			return refusal(wire.CodeDenied, err), nil
-		case h.Store.IsRecordError(err):
-			return refusal(wire.CodeUsage, err), nil
-		default:
-			return refusal(wire.CodeDeviceFailure, err), nil
-		}
-	}
-	var own []lifecycle.BoxState
-	if box {
-		own = []lifecycle.BoxState{lifecycle.BoxState(h.State)}
-	}
+	own := []lifecycle.BoxState{lifecycle.BoxState(h.State)}
 	result, err := h.run(ctx, *args.Action, key, args, own)
 	if h.Store.IsRecordError(err) || errors.Is(err, errSessionUsage) {
 		return refusal(wire.CodeUsage, err), nil
@@ -280,95 +250,6 @@ func withExpectedID(doc []byte, expect map[string]json.RawMessage) ([]byte, erro
 	m["id"] = want
 	return json.Marshal(m)
 }
-
-// mayWrite holds a person's write to _owner's rule (root ruling on REVIEW-1746): never a device another account owns, nor
-// a record, boot record or run mirror of a run another account owns, whether the stored record names it or the write does.
-func (h *Session) mayWrite(ctx context.Context, account, action, key string, doc []byte) error {
-	var runs []string
-	var device string
-	switch action {
-	case "app-launch-put":
-		return h.mayWriteRecipe(ctx, account, key, doc)
-	case "boot-put":
-		runs = []string{key}
-	case "put", "merge":
-		stored, _, found, err := h.Store.Session(ctx, key)
-		if err != nil {
-			return err
-		}
-		if found {
-			storedRun, runErr := runOf(stored)
-			if runErr != nil {
-				return runErr
-			}
-			runs = append(runs, storedRun)
-		}
-		docRun, runErr := runOf(doc)
-		if runErr != nil {
-			return runErr
-		}
-		runs = append(runs, docRun)
-		if key != soloKey {
-			device = key
-		}
-	default:
-		return nil
-	}
-	check := func(name string, ownerOf func(context.Context, string) (string, bool, error)) error {
-		if name == "" {
-			return nil
-		}
-		owner, found, err := ownerOf(ctx, name)
-		if err != nil {
-			return err
-		}
-		if found && owner != account {
-			return errSessionOwner
-		}
-		return nil
-	}
-	if err := check(device, h.Store.DeviceOwner); err != nil {
-		return err
-	}
-	for _, run := range runs {
-		if err := check(run, h.Store.RunOwner); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// mayWriteRecipe holds a person's write of an app's launch recipe to the registry's rule: the account's own `OWNER/NAME`, or a shared
-// app that account added, and a recipe marked as that account's (the service's own calls are not asked: Python has already
-// checked recipe_allowed).
-func (h *Session) mayWriteRecipe(ctx context.Context, account, entry string, doc []byte) error {
-	owner, _, namespaced := strings.Cut(entry, "/")
-	if !namespaced {
-		records, err := h.Store.AppRecords(ctx)
-		if err != nil {
-			return err
-		}
-		by := records[entry].AddedBy
-		if by == nil {
-			return errSessionApp
-		}
-		owner = *by
-	}
-	if owner != account {
-		return errSessionApp
-	}
-	var recipe struct {
-		Recipe map[string]json.RawMessage `json:"recipe"`
-	}
-	if len(doc) > 0 && json.Unmarshal(doc, &recipe) == nil {
-		if mark, ok := recipe.Recipe["_owner"]; ok && string(mark) != strconv.Quote(account) {
-			return errSessionApp
-		}
-	}
-	return nil
-}
-
-var errSessionApp = errors.New("_session: an app's launch recipe is its adder's (an admin's direct shell writes only their own)")
 
 // errSessionRunKey refuses a record whose keys spell `run` in another case. encoding/json matches struct keys
 // case-insensitively (the last one wins), while the store and every reader use the exact key, so such a record could

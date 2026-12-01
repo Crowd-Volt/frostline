@@ -13,14 +13,13 @@ import (
 func TestOnlyTheBoxsWriteRecordsARunsLaunch(t *testing.T) {
 	state := t.TempDir()
 	store := testOwners(t)
-	h := sessionHandler(store, fixedAdmins{in: []string{"ada"}}, state)
+	h := sessionHandler(store, state)
 	for who, c := range map[string]struct {
 		device, run string
 		as          principal.Principal
 		want        bool
 	}{
-		"the box":  {"d1", "r1", serviceUser, true},
-		"an admin": {"d2", "r2", principal.Principal{Account: "ada", Role: principal.RoleAdmin}, false},
+		"the box": {"d1", "r1", serviceUser, true},
 	} {
 		must(t, store.SetOwner(t.Context(), sqlite.OwnerRun, c.run, "ada"))
 		must(t, store.SetOwner(t.Context(), sqlite.OwnerDevice, c.device, "ada"))

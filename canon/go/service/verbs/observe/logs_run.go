@@ -140,7 +140,7 @@ func (l *logsCall) runIsDir(ctx context.Context, run string) bool {
 
 // newestRun is the newest run record that is not the kit's own launch and that the caller may read: a member's implicit "last" never
 // lands on a run that was only shared with them.
-func (l *logsCall) newestRun(ctx context.Context, current *record) (string, *service.Failure) {
+func (l *logsCall) newestRun(ctx context.Context) (string, *service.Failure) {
 	runs, err := l.Logs.Runs(ctx)
 	if err != nil {
 		return "", fail("device-failed", "the run records could not be listed; nothing was done")
@@ -148,25 +148,6 @@ func (l *logsCall) newestRun(ctx context.Context, current *record) (string, *ser
 	for _, r := range runs {
 		if internalRun(r.Name) {
 			continue
-		}
-		if l.who.Team && l.who.Account != "" {
-			owner, ownerErr := l.runOwner(ctx, path.Join(l.runsDir(), r.Name))
-			if ownerErr != nil {
-				return "", fail("device-failed", "the run's owner record could not be read; nothing was done")
-			}
-			if owner != l.who.Account {
-				continue
-			}
-			_, device, f := l.runSource(ctx, r.Name, current)
-			if f != nil {
-				return "", f
-			}
-			if f := l.gate(ctx, device, &record{Run: path.Join(l.runsDir(), r.Name)}); f != nil {
-				if !f.Denied() {
-					return "", f
-				}
-				continue
-			}
 		}
 		return r.Name, nil
 	}
@@ -181,24 +162,9 @@ func (l *logsCall) runArg(ctx context.Context, name string) (run string, saved *
 	}
 	named := name != "" && name != "last"
 	how := "no run records yet"
-	if !named && l.who.Team {
-		how = "no run records of yours yet"
-	}
 	switch {
 	case !named:
 		if current != nil && l.runIsDir(ctx, current.Run) && !internalRun(path.Base(current.Run)) {
-			if l.who.Team {
-				_, device, sourceFailure := l.runSource(ctx, path.Base(current.Run), current)
-				if sourceFailure != nil {
-					return "", nil, sourceFailure
-				}
-				if gateFailure := l.gate(ctx, device, &record{Run: path.Clean(current.Run)}); gateFailure != nil {
-					if !gateFailure.Denied() {
-						return "", nil, gateFailure
-					}
-					break // the device's own last run is not the caller's to read: the newest of theirs is
-				}
-			}
 			run, how = path.Base(current.Run), "this device's last session"
 			break
 		}
@@ -218,7 +184,7 @@ func (l *logsCall) runArg(ctx context.Context, name string) (run string, saved *
 		}
 	}
 	if run == "" && !named {
-		newest, listFailure := l.newestRun(ctx, current)
+		newest, listFailure := l.newestRun(ctx)
 		if listFailure != nil {
 			return "", nil, listFailure
 		}
@@ -229,9 +195,6 @@ func (l *logsCall) runArg(ctx context.Context, name string) (run string, saved *
 			// which run is the newest on the box and how to read it on purpose (a failed launch writes no session record, so the
 			// device's last run can be older than the attempt)
 			whose := "the newest run on this box is " + newest + ", which may belong to another session"
-			if l.who.Team && l.who.Account != "" {
-				whose = "your newest run is " + newest // a team member is only ever offered their own runs
-			}
 			return "", nil, fail("not-found", fmt.Sprintf("device %s has no run record of its own to read as its last run; %s", l.cmdDevice(), whose)).With("newest_run", encode(newest)).With("next", encode("frostline logs --run "+newest+"   (to read that run), or frostline run list"))
 		default:
 			run, how = newest, "the newest run record"
@@ -240,19 +203,9 @@ func (l *logsCall) runArg(ctx context.Context, name string) (run string, saved *
 	if run == "" {
 		return "", nil, fail("not-found", how).With("next", encode("frostline run list"))
 	}
-	saved, device, f := l.runSource(ctx, run, current)
-	if f != nil {
-		return "", nil, f
-	}
-	if gateFailure := l.gate(ctx, device, &record{Run: path.Join(l.runsDir(), run)}); gateFailure != nil {
-		if !gateFailure.Denied() {
-			return "", nil, gateFailure
-		}
-		if named && l.who.Team && l.who.Account != "" {
-			// a run the caller cannot read answers exactly as a run that does not exist: a guessed name confirms nothing
-			return "", nil, fail("not-found", "no run named "+name).With("next", encode("frostline run list"))
-		}
-		return "", nil, gateFailure
+	saved, _, runFailure := l.runSource(ctx, run, current)
+	if runFailure != nil {
+		return "", nil, runFailure
 	}
 	return run, saved, nil
 }

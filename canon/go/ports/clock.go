@@ -144,9 +144,8 @@ type ClockUnavailable struct {
 type ClockControl interface {
 	// Owner is the session run's owner.
 	Owner() model.Owner
-	// Unavailable says why this device cannot be frozen and stepped; nil when it can. member says the caller is a team member, who
-	// cannot pass --variant and cannot change the box setting: the next step it names is one the caller can take.
-	Unavailable(ctx context.Context, member bool) *ClockUnavailable
+	// Unavailable says why this device cannot be frozen and stepped; nil when it can.
+	Unavailable(ctx context.Context) *ClockUnavailable
 	// Alive says whether the runner lives.
 	Alive() Aliveness
 	// RunnerGone is the fault of a command whose runner died: what its warden gave back.

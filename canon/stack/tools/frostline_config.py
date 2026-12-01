@@ -7,7 +7,7 @@ Mode
   installed  FROSTLINE_HOME = an unpacked kit (read-only code). Found from, in order: $FROSTLINE_HOME, the kit this file
              sits in (<kit>/stack/tools/frostline_config.py next to <kit>/KIT-MANIFEST.sha256), or /etc/frostline/home when
              this file is not part of the lab tree (a tool always belongs to the install it sits in).
-             FROSTLINE_STATE (writable, 0700): $FROSTLINE_STATE, /etc/frostline/state, else /var/lib/frostline.
+             FROSTLINE_STATE (writable, 0700): $FROSTLINE_STATE, /etc/frostline/state, else ~/.local/state/frostline (the installer's and the core unit's folder, whatever XDG_STATE_HOME says).
   lab        no kit found and the Frostline main-lab tree exists (LAB_HOME). The lab keeps its historical state root.
   neither    a clear error naming what to set.
 
@@ -62,6 +62,11 @@ class Config:
         return {'mode': self.mode, 'home': str(self.home), 'state': str(self.state), 'cache': str(self.cache)}
 
 
+def personal_state() -> str:
+    """the account's own state folder: the one the installer makes and the core is started with"""
+    return os.path.expanduser('~/.local/state/frostline')
+
+
 def resolve(export=True):
     env = os.environ
     home = env.get('FROSTLINE_HOME')
@@ -77,7 +82,7 @@ def resolve(export=True):
         # and everything it starts (run.sh, launch.py, the device's supervisor), uses: a running device keeps the kit it
         # launched with across an upgrade, until its next launch.
         home = os.path.realpath(home)
-        state = env.get('FROSTLINE_STATE') or _etc('state') or '/var/lib/frostline'
+        state = env.get('FROSTLINE_STATE') or _etc('state') or personal_state()
         cache = env.get('FROSTLINE_CACHE') or str(Path(state) / 'cache')
         cfg = Config(True, home, state, cache)
         if export:   # children (run.sh, launch.py, the runner) see the same resolution

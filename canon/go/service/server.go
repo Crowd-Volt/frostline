@@ -437,18 +437,13 @@ func (s *Server) handle(raw *net.UnixConn) {
 		}
 		state = next
 	}
-	// 1. Kernel identity, before the first byte is read, against the policy file as it is now.
+	// 1. Kernel identity, before the first byte is read.
 	refusePeer := func(why error) {
 		step(CeRefused)
 		s.cfg.Log.Warn("refused peer", "uid", kuid, "why", why)
 		s.refuse(c, "", wire.OutputHuman, RefusedFailure())
 	}
-	pol, err := s.cfg.Admission.Current()
-	if err != nil || pol == nil {
-		refusePeer(errors.Join(errors.New("no caller policy"), err))
-		return
-	}
-	p, err := pol.AdmitConn(raw)
+	p, err := s.cfg.Admission.AdmitConn(raw)
 	if err != nil {
 		refusePeer(err)
 		return
@@ -480,87 +475,46 @@ func (s *Server) handle(raw *net.UnixConn) {
 	// The connector itself (the usual case) was inspected moments ago; another process is inspected now. Both are
 	// inspected again right before the call runs.
 	if snd := wc.Sender(); snd == nil || snd.PID != p.PID || snd.UID != p.UID {
-		if err := checkSender(pol, wc, p); err != nil {
+		if err := s.admitSender(wc, p); err != nil {
 			step(CeRefused)
 			s.cfg.Log.Warn("refused call sender", "uid", p.UID, "why", err)
 			s.refuse(c, string(call.Verb), call.Output, RefusedFailure())
 			return
 		}
 	}
-	s.serveCall(c, wc, p, pol.Team(), &call, files, step)
+	s.serveCall(c, wc, p, &call, files, step)
 }
 
-// commitCheck is the last admission and authorization check: ONE snapshot of the policy decides both halves, so a
-// change between two reads (a revoked principal, a team flag) can never be split across them.
-//
-// p is the connection's principal. A call the service account made for an account (wire Call.ActingFor) is decided again
-// as that account's, under the same snapshot: a member removed from the users group since the call began is refused.
+// commitCheck is the last admission and authorization check: the sender is admitted again, and the call is authorized again
+// under the host facts as they are.
 func (s *Server) commitCheck(wc *wire.Conn, p principal.Principal, verb *Verb, w *wire.Call, args Args) error {
-	pol, err := s.cfg.Admission.Current()
-	if err != nil {
+	if err := s.admitSender(wc, p); err != nil {
 		return err
 	}
-	if senderErr := checkSender(pol, wc, p); senderErr != nil {
-		return senderErr
-	}
-	acting, err := s.actingAs(pol, p, w)
-	if err != nil {
-		return err
-	}
-	return s.reauthorize(pol, acting, verb, w, args)
+	return s.reauthorize(p, verb, w, args)
 }
 
-// principalFor is actingAs under the policy in force now.
-func (s *Server) principalFor(peer principal.Principal, w *wire.Call) (principal.Principal, error) {
-	if w.ActingFor == "" {
-		return peer, nil
-	}
-	pol, err := s.cfg.Admission.Current()
-	if err != nil {
-		return principal.Principal{}, err
-	}
-	return s.actingAs(pol, peer, w)
-}
-
-// actingAs is the principal a call is decided as: the connection's own, or, when the service account makes the call for an
-// account (wire Call.ActingFor, set by the front from the SUDO_USER that sudo or the core wrote), that account, under the
-// rules admission gives it. A call for an account the box does not admit is an error, never a call as the service. This
-// is how the service-side CLI's calls through the front carry the member they serve (REVIEW-1799b P1): the service
-// principal is the kit's own jobs, which name nobody.
-func (s *Server) actingAs(pol ports.Admitter, p principal.Principal, w *wire.Call) (principal.Principal, error) {
-	return pol.Delegate(p, w.ActingFor)
-}
-
-// admitSender is checkSender under the policy in force now (one snapshot).
+// admitSender admits the call's sender (kernel credentials and pidfd of the process that wrote it) and requires the same principal
+// as the connection's. It runs when the call arrives, at dispatch and in the commit check.
 func (s *Server) admitSender(wc *wire.Conn, p principal.Principal) error {
-	pol, err := s.cfg.Admission.Current()
-	if err != nil {
-		return err
-	}
-	return checkSender(pol, wc, p)
-}
-
-// checkSender admits the call's sender (kernel credentials and pidfd of the process that wrote it) under pol and requires
-// the same principal as the connection's. It runs when the call arrives, at dispatch and in the commit check.
-func checkSender(pol ports.Admitter, wc *wire.Conn, p principal.Principal) error {
 	snd := wc.Sender()
 	if snd == nil {
 		return errors.New("call without a sender")
 	}
-	q, err := pol.AdmitSender(snd.PID, snd.UID, snd.GID, snd.Pidfd)
+	q, err := s.cfg.Admission.AdmitSender(snd.PID, snd.UID, snd.GID, snd.Pidfd)
 	if err != nil {
 		return err
 	}
-	if q.UID != p.UID || q.Role != p.Role || q.Account != p.Account {
-		return fmt.Errorf("sender uid %d role %s is not the connection's uid %d role %s", q.UID, q.Role, p.UID, p.Role)
+	if q.UID != p.UID || q.Account != p.Account {
+		return fmt.Errorf("sender uid %d is not the connection's uid %d", q.UID, p.UID)
 	}
 	return nil
 }
 
-// reauthorize decides the call again under pol (its team mode) and the host facts as they are: the effect-time half of
-// the commit check. A grant that no longer holds refuses the call; for a native verb only a positive grant holds.
-func (s *Server) reauthorize(pol ports.Admitter, p principal.Principal, verb *Verb, w *wire.Call, args Args) error {
-	made := NewCaller(p, pol.Team(), w.Origin, w.RunOwnerOnly)
+// reauthorize decides the call again under the host facts as they are: the effect-time half of the commit check. A grant that no
+// longer holds refuses the call; for a native verb only a positive grant holds.
+func (s *Server) reauthorize(p principal.Principal, verb *Verb, w *wire.Call, args Args) error {
+	made := NewCaller(p, w.Origin, w.RunOwnerOnly)
 	caller := made.Authz()
 	if d := authz.Hidden(caller, verb.Name, s.cfg.Facts); d != nil {
 		return d
@@ -633,18 +587,9 @@ func (s *Server) dropSlot(uid uint32) {
 
 func usage(msg string) *Failure { return Fail(ClassUsage, msg) }
 
-func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, team bool, w *wire.Call, files []*os.File,
+func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wire.Call, files []*os.File,
 	step func(CallEvent)) {
 	started := time.Now()
-	// peer is who the kernel says connected; p is who the call is decided as. They are the same unless the service account
-	// made the call for an account (wire Call.ActingFor): every rule below then sees that account, never the service.
-	p, actErr := s.principalFor(peer, w)
-	if actErr != nil {
-		step(CeRefused)
-		s.cfg.Log.Warn("refused call made for another account", "uid", peer.UID, "for", w.ActingFor, "why", actErr)
-		s.refuse(c, string(w.Verb), w.Output, RefusedFailure())
-		return
-	}
 	if !s.State().Admits() {
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, Fail(ClassServiceRestarting, "the Frostline service is restarting; nothing was sent"))
@@ -681,7 +626,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 		s.refuse(c, string(w.Verb), w.Output, usage("--solo is not supported for "+string(w.Verb)+" on this service yet"))
 		return
 	}
-	made := NewCaller(p, team, w.Origin, w.RunOwnerOnly) // the caller of this call, made once, here
+	made := NewCaller(p, w.Origin, w.RunOwnerOnly) // the caller of this call, made once, here
 	w.RunOwnerOnly = made.RunOwnerOnly
 	if err := s.cfg.EnvKeep.Check(w.Env); err != nil {
 		step(CeRefused)
@@ -776,11 +721,6 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 		inputApp = files[1]
 	}
 	if verb.Name == "up" {
-		if team && !authz.IsAdmin(caller, s.cfg.Facts) && hasLaunchSecretArgs(args) {
-			step(CeRefused)
-			s.refuse(c, string(w.Verb), w.Output, usage("--secret-arg is unavailable to team members; use --secret-env"))
-			return
-		}
 		if err := CheckLaunchSecrets(args, w.LaunchSecrets); err != nil {
 			step(CeRefused)
 			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
@@ -791,10 +731,6 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	env := map[string]string{}
 	for k, v := range w.Env {
 		env[k] = v
-	}
-	var note string
-	if team && caller.Account != "" && !authz.IsAdmin(caller, s.cfg.Facts) {
-		note = DropMemberChildEnv(env)
 	}
 	grant, deferred, denial, refusal := s.permit(caller, &verb, w, args)
 	if denial != nil {
@@ -893,16 +829,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	if err := c.send(wire.Accepted{Call: id}); err != nil {
 		return
 	}
-	if note != "" {
-		_ = c.send(wire.Err{B64: []byte(note)}) // the note the Python CLI printed for the same drop
-	}
 	var callStdin io.Reader
 	if stdin != nil {
 		callStdin = stdin
 	}
 	// commit is the last admission and authorization check, run by the handler (the legacy adapter: right before it
 	// starts the CLI) immediately before the call's external effect. See api/wire/SPEC.md, "Admission commit".
-	commit := func() error { return s.commitCheck(wc, peer, &verb, w, args) }
+	commit := func() error { return s.commitCheck(wc, p, &verb, w, args) }
 	var parkedMu sync.Mutex
 	var parked []string
 	noteParked := func(sha string) {
@@ -966,7 +899,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	}()
 	// Admission is re-validated at dispatch: the sender may have sandboxed itself, exec'd or exited while queued, or the
 	// policy or its groups changed.
-	if err := s.admitSender(wc, peer); err != nil {
+	if err := s.admitSender(wc, p); err != nil {
 		step(CeRefused)
 		s.cfg.Log.Warn("sender no longer admitted at dispatch", "uid", p.UID, "why", err)
 		s.refuse(c, string(w.Verb), w.Output, RefusedFailure())

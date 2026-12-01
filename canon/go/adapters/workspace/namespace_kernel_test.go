@@ -52,6 +52,7 @@ func TestMaskedPeerDoesNotFallBackWhenNamespaceLinkIsMissing(t *testing.T) {
 	must(t, os.MkdirAll(filepath.Join(peer, "ns"), 0o700))
 	must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
 	must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid:\t1000 1000 1000 1000\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte("0::/user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-x.service\n"), 0o600))
 	mounts := "24 1 0:19 / / rw - overlay overlay rw\n" +
 		"25 24 0:20 / /state/core-io ro,nosuid,nodev,noexec - tmpfs frostline-nsguard ro\n"
 	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte(mounts), 0o600))

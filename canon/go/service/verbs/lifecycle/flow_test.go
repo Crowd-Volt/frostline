@@ -58,7 +58,7 @@ func (h *flowHarness) call(t *testing.T, raw string, edit func(*service.Request)
 	}
 	var output bytes.Buffer
 	c := &service.Request{
-		Caller:    service.Caller{Principal: principal.Principal{Account: "mia", UID: 1001, Role: principal.RoleMember}},
+		Caller:    service.Caller{Principal: principal.Principal{Account: "mia", UID: 1001}},
 		Args:      flowArgs(t, raw),
 		InputFile: input,
 		InputKind: wire.FDInDir,
@@ -103,7 +103,7 @@ func TestFlowRunsTheEngineForTheCallerAndPassesItsExitStatus(t *testing.T) {
 		t.Fatalf("reply %+v err %v", reply, err)
 	}
 	got := h.runs.got
-	if got.Account != "mia" || got.Device != "mia-1" || !got.RunOwnerOnly || got.Cols != 90 || got.Output != "json" || got.WantOutput || got.WantPicture {
+	if got.Device != "mia-1" || !got.RunOwnerOnly || got.Cols != 90 || got.Output != "json" || got.WantOutput || got.WantPicture {
 		t.Errorf("step %+v", got)
 	}
 	if slices.Index(got.Args, "--env-file=-") != 0 || !slices.Contains(got.Args, "/home/mia/f/login.yaml") || !slices.Contains(got.Args, "--strict") {
@@ -122,18 +122,6 @@ func TestFlowRunsTheEngineForTheCallerAndPassesItsExitStatus(t *testing.T) {
 	}
 	if len(h.reserved) != 1 || len(h.released) != 1 || h.released[0] != 1 {
 		t.Errorf("room reserved %v, released %v", h.reserved, h.released)
-	}
-}
-
-func TestFlowServiceCallerRunsAsTheService(t *testing.T) {
-	h := &flowHarness{runs: &fakeFlows{ran: ports.FlowRan{Started: true}}}
-	if _, _, err := h.call(t, `{"file":"/f/x.yaml","flow_root":"/f","dry_run":true}`, func(c *service.Request) {
-		c.Principal = principal.Principal{Account: "frostline", Role: principal.RoleService}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if h.runs.got.Account != "" {
-		t.Errorf("the service's own call ran as %q", h.runs.got.Account)
 	}
 }
 

@@ -31,13 +31,6 @@ const lifecycleOracleDir = "../../service/verbs/lifecycle/testdata"
 // names, which `down` and `stats` read.
 var lifecycleExtras = map[string]bool{"cmd": true, "ms": true, "pids": true, "prefix": true}
 
-type fixtureFacts struct{}
-
-func (fixtureFacts) InGroup(string, string) (bool, error) { return false, nil }
-func (fixtureFacts) MemberList() ([]string, error)        { return []string{"amelia", "bob"}, nil }
-func (fixtureFacts) UID(string) (uint32, bool, error)     { return 0, false, nil }
-func (fixtureFacts) Owner(string) (string, bool, error)   { return "", false, nil }
-
 func loadLifecycleOracle(t *testing.T, name string, into any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(lifecycleOracleDir, name)) //nolint:gosec // a fixture of this package
@@ -116,13 +109,10 @@ func fixtureReads(t *testing.T, sessions map[string]json.RawMessage, now float64
 	}
 	at := time.Unix(int64(now), 0)
 	return lifecycleverbs.Reads{
-		Sessions:  func(context.Context) (map[string]json.RawMessage, error) { return sessions, nil },
-		Owners:    func(context.Context) (map[string]string, error) { return map[string]string{}, nil },
-		RunOwners: func(context.Context) (map[string]string, error) { return map[string]string{}, nil },
-		Judge:     func() service.Judge { return service.Judge{Procfs: proc, Now: at} },
-		Facts:     fixtureFacts{},
-		Profiles:  func() ([]status.Profile, error) { return hostfacts.ReadProfiles(kit) },
-		Types:     func() ([]lifecycle.DeviceType, error) { return hostfacts.ReadDeviceTypes(kit) },
+		Sessions: func(context.Context) (map[string]json.RawMessage, error) { return sessions, nil },
+		Judge:    func() service.Judge { return service.Judge{Procfs: proc, Now: at} },
+		Profiles: func() ([]status.Profile, error) { return hostfacts.ReadProfiles(kit) },
+		Types:    func() ([]lifecycle.DeviceType, error) { return hostfacts.ReadDeviceTypes(kit) },
 		Apps: func(caller string) ([]lifecycle.App, error) {
 			return hostfacts.ReadApps(context.Background(), fixtureApps{}, state, caller)
 		},
@@ -135,12 +125,9 @@ func fixtureReads(t *testing.T, sessions map[string]json.RawMessage, now float64
 func TestAppsMatchPythonOracle(t *testing.T) {
 	var cases map[string]any
 	loadLifecycleOracle(t, "apps_oracle.json", &cases)
-	for name, caller := range map[string]string{"single": "", "amelia": "amelia", "bob": "bob"} {
+	for name := range map[string]string{"single": ""} {
 		h := &lifecycleverbs.Apps{Reads: fixtureReads(t, nil, 1100, nil)}
-		c := &service.Request{Caller: service.Caller{Team: caller != "", Principal: principal.Principal{Role: principal.RoleMember, Account: caller}}}
-		if caller == "" {
-			c.Principal = principal.Principal{Role: principal.RoleService}
-		}
+		c := &service.Request{}
 		got := runLifecycleVerb(t, h.Handle, c)
 		// the oracle ran with the fixture folder relative to the generator's working directory
 		raw := strings.ReplaceAll(marshalJSON(cases[name]), "../../go/service/verbs/lifecycle/testdata/", lifecycleOracleDir+"/")
@@ -158,7 +145,7 @@ func TestDeviceTypesMatchPythonOracle(t *testing.T) {
 	var want any
 	loadLifecycleOracle(t, "types_oracle.json", &want)
 	h := &lifecycleverbs.Devices{Reads: fixtureReads(t, nil, 1100, nil)}
-	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{Role: principal.RoleService}}, Args: devicesArgs(t, `{"action":"types"}`)}
+	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{}}, Args: devicesArgs(t, `{"action":"types"}`)}
 	if d := sameJSON("types", want, runLifecycleVerb(t, h.Handle, c)); d != "" {
 		t.Error(d)
 	}
@@ -184,7 +171,7 @@ func TestDevicesMatchPythonOracle(t *testing.T) {
 			reads.BgFrozen = func() *lifecycle.BgPause { return &lifecycle.BgPause{Launching: true} }
 		}
 		h := &lifecycleverbs.Devices{Reads: reads}
-		c := &service.Request{Caller: service.Caller{Principal: principal.Principal{Role: principal.RoleService}}, Args: devicesArgs(t, `{"all":`+strconv.FormatBool(all)+`}`)}
+		c := &service.Request{Caller: service.Caller{Principal: principal.Principal{}}, Args: devicesArgs(t, `{"all":`+strconv.FormatBool(all)+`}`)}
 		if d := sameJSON("devices["+name+"]", o.Cases[name], runLifecycleVerb(t, h.Handle, c)); d != "" {
 			t.Error(d)
 		}
@@ -237,7 +224,7 @@ func TestPsMatchesPythonOracle(t *testing.T) {
 		reads := fixtureReads(t, docs, o.Now, alive)
 		reads.Procs = func(context.Context, lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) { return tc.procs, nil }
 		h := &lifecycleverbs.Ps{Reads: reads}
-		c := &service.Request{Caller: service.Caller{Principal: principal.Principal{Role: principal.RoleService}}}
+		c := &service.Request{Caller: service.Caller{Principal: principal.Principal{}}}
 		if d := sameJSON("ps["+tc.name+"]", o.Cases[tc.name], runLifecycleVerb(t, h.Handle, c)); d != "" {
 			t.Error(d)
 		}
@@ -260,7 +247,7 @@ func TestPsFailureShape(t *testing.T) {
 		reads := fixtureReads(t, map[string]json.RawMessage{}, 1100, nil)
 		reads.Procs = func(context.Context, lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) { return nil, tc.err }
 		var out bytes.Buffer
-		c := &service.Request{Caller: service.Caller{Principal: principal.Principal{Role: principal.RoleService}}, Stdout: &out, Output: wire.OutputJSON}
+		c := &service.Request{Caller: service.Caller{Principal: principal.Principal{}}, Stdout: &out, Output: wire.OutputJSON}
 		o, _ := (&lifecycleverbs.Ps{Reads: reads}).Handle(context.Background(), c)
 		var body map[string]any
 		if o.Err == nil || o.Code != tc.exit || o.Err.Code != tc.code || json.Unmarshal(out.Bytes(), &body) != nil ||

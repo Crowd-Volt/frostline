@@ -6,9 +6,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"frostline/api/local"
 	"frostline/api/wire"
-	"frostline/domain/principal"
 	"frostline/service/authz"
 )
 
@@ -65,25 +63,6 @@ func TestCodeModeForceDoesNotReachAnotherMembersDevice(t *testing.T) {
 	verb = &Verb{Name: "tap", Impl: ImplGo}
 	if grant, _, denial, refusal := server.permit(admin, verb, own, forceArgs{}); !grant.Valid() || denial != nil || refusal != nil || verb.Impl != ImplGo {
 		t.Fatalf("Code Mode tap on the admin's own device and run: grant %v denial %v refusal %v", grant.Valid(), denial, refusal)
-	}
-}
-
-// A no-device tap resolved to alice's device at admission; the device changes hands before the commit check.
-func TestCommitRefusesAResolvedDefaultDeviceThatChangedHands(t *testing.T) {
-	t.Parallel()
-	owners := map[string]string{"alice": "alice"}
-	server := reviewServer(t, owners, &scopeSessions{live: map[string][]string{"alice": {"alice"}}})
-	verb := &Verb{Name: "tap", Impl: ImplGo}
-	call := &wire.Call{Verb: "tap"}
-	caller := authz.Caller{Account: "alice", Team: true}
-	if grant, _, denial, refusal := server.permit(caller, verb, call, noArgs{}); !grant.Valid() || denial != nil || refusal != nil || call.Device != "alice" {
-		t.Fatalf("admission: grant %v denial %v refusal %v device %q", grant.Valid(), denial, refusal, call.Device)
-	}
-	owners["alice"] = "bob"
-	group := uint32(1)
-	member := principal.Principal{Account: "alice", Role: principal.RoleMember}
-	if err := server.reauthorize(admitterOf(local.Policy{UsersGID: &group}), member, verb, call, noArgs{}); err == nil {
-		t.Fatal("the commit check passed after the resolved default device changed hands")
 	}
 }
 

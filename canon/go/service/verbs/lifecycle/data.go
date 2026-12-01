@@ -56,12 +56,11 @@ func (h *Data) list(ctx context.Context, c *service.Request, started time.Time) 
 	if h.Saved == nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
 	}
-	w := h.who(c)
 	stores, err := h.Saved.Stores(ctx)
 	if err != nil {
 		return h.saved(c, "data", started, err)
 	}
-	mine := appdata.VisibleTo(stores, w.Account, !w.Team || w.Admin) // L4-0228: a member sees their own saved data only
+	mine := appdata.VisibleTo(stores, "", true)
 	rows := make([]any, 0, len(mine))
 	for i := range mine {
 		rows = append(rows, storeRow(&mine[i]))
@@ -79,13 +78,7 @@ func (h *Data) clear(ctx context.Context, c *service.Request, started time.Time,
 	if h.Saved == nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
 	}
-	w, device, force := h.who(c), string(c.Device), isSet(args.Force)
-	if what, next, denied, err := h.deviceDenial(ctx, "data", w, device, force, c.RunOwnerOnly); err != nil {
-		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's records could not be read")
-	} else if denied {
-		return h.refuseLaunch(c, "data", started, cliFail("permission", what, map[string]any{"next": next})), nil
-	}
-	key := h.dataKey(ctx, w, device, force)
+	key := dataKey(string(c.Device))
 	stores, err := h.Saved.Stores(ctx)
 	if err != nil {
 		return h.saved(c, "data", started, err)
@@ -98,7 +91,7 @@ func (h *Data) clear(ctx context.Context, c *service.Request, started time.Time,
 			}
 		}
 	} else {
-		bundle, refusal, err := h.bundleOf(w, deref0(args.Target))
+		bundle, refusal, err := h.bundleOf(deref0(args.Target))
 		switch {
 		case err != nil:
 			return service.Reply{}, failure(wire.CodeDeviceFailure, "the app registry could not be read")
@@ -118,14 +111,14 @@ func (h *Data) clear(ctx context.Context, c *service.Request, started time.Time,
 	out := make([]any, 0, len(targets))
 	for i := range targets {
 		t := &targets[i]
-		if t.Key == key && (device != "" || key == "default") {
+		if t.Key == key && (c.Device != "" || key == "default") {
 			if running, err := h.inUse(ctx, t.Path); err != nil {
 				return service.Reply{}, failure(wire.CodeDeviceFailure, "the session records could not be read")
 			} else if running {
 				return h.refuseLaunch(c, "data", started, cliFail("busy", fmt.Sprintf("%s is running on device %s; end it first (frostline down)", t.Bundle, key), nil)), nil
 			}
 		}
-		cleared, err := h.Saved.Clear(ctx, ports.StoreRef{Key: t.Key, Bundle: t.Bundle}, isSet(args.KeepKeychain), force)
+		cleared, err := h.Saved.Clear(ctx, ports.StoreRef{Key: t.Key, Bundle: t.Bundle}, isSet(args.KeepKeychain), isSet(args.Force))
 		if err != nil {
 			return h.saved(c, "data", started, err)
 		}

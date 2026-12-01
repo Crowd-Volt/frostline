@@ -15,7 +15,7 @@ from pathlib import Path
 from types import ModuleType
 
 HOME = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])
-STATE = Path(os.environ.get('FROSTLINE_STATE') or '/var/lib/frostline')
+STATE = Path(os.environ.get('FROSTLINE_STATE') or os.path.expanduser('~/.local/state/frostline'))
 CACHE = Path(os.environ.get('FROSTLINE_CACHE') or STATE / 'cache')
 _RUNTIMES = []
 
@@ -440,6 +440,9 @@ def main():
             derived[name] = {'path': str(dest), 'receipt_sha256': layout['receipt_sha256']}
             if name == 'additions-xct':
                 derived[name]['xctest'] = {'form': 'pinned', 'version': '26.6', 'build': '17F113'}
+            continue
+        if name == 'additions-xct' and xcode is None:   # made from a user's Xcode: without one there is nothing to build (the folder may be read-only)
+            say(stage='derive', tree=name, skipped='needs --xctest-platform (only for frostline test)')
             continue
         if build_tree(name, layout, dest, root, xcode if name == 'additions-xct' else None):
             assert sha(dest / 'receipt.json') == layout['receipt_sha256'], name + ' receipt differs from the kit pin'

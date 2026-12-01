@@ -1,0 +1,392 @@
+package archtest
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+// productionMains are the commands whose dependencies count as a production caller.
+var productionMains = []string{"./cmd/...", "./parity/cmd/..."}
+
+// testSupport are the packages only tests may need: no production command imports them.
+var testSupport = map[string]bool{
+	"frostline/archtest":                         true,
+	"frostline/adapters/workspace/workspacetest": true, // the private workspace fixtures
+	"frostline/domain":                           true, // the layer's doc and its cross-package tests
+	"frostline/domain/domaintest":                true,
+	"frostline/adapters/guest/guesttest":         true,
+	"frostline/domain/redact/redacttest":         true,
+	"frostline/test/budget":                      true,
+	"frostline/test/budget/callone":              true,
+	"frostline/service/servicetest":              true,
+}
+
+// Nothing is built ahead of its caller: a package lands in the change that first uses it from a production command.
+func TestEveryPackageHasAProductionCaller(t *testing.T) {
+	goList := func(goos string, args ...string) []string {
+		command := exec.CommandContext(t.Context(), "go", append([]string{"list", "-mod=vendor"}, args...)...) //nolint:gosec // constant arguments
+		command.Dir = ".."
+		command.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=arm64", "CGO_ENABLED=0")
+		command.Stderr = os.Stderr
+		out, err := command.Output()
+		if err != nil {
+			t.Fatalf("go list (%s): %v", goos, err)
+		}
+		return strings.Fields(string(out))
+	}
+	reached, all := map[string]bool{}, map[string]bool{}
+	for _, goos := range []string{"linux", "darwin"} {
+		for _, name := range goList(goos, append([]string{"-e", "-deps"}, productionMains...)...) {
+			reached[name] = true
+		}
+		for _, name := range goList(goos, "-e", "./...") {
+			all[name] = true
+		}
+	}
+	for name := range all {
+		switch {
+		case !reached[name] && !testSupport[name]:
+			t.Errorf("%s has no production caller: delete it, or land it with the change that calls it", name)
+		case reached[name] && testSupport[name]:
+			t.Errorf("%s is listed as test support but a production command imports it", name)
+		}
+	}
+	for name := range testSupport {
+		if !all[name] {
+			t.Errorf("testSupport lists %s, which does not exist: remove the entry", name)
+		}
+	}
+}
+
+// cmdFiles is every non-test Go file under cmd/ and its size in bytes. cmd/ holds mains that wire adapters into services;
+// what is here beyond that is debt that may only shrink. A new file is refused. A file that grows is refused: put the
+// code in service/ or an adapter. A file that shrinks or goes away must be recorded here, so it cannot grow back.
+// Bytes, not lines: a count of lines is met by joining lines (main.go:410 grew from 155 to 1,556 characters while the file
+// "shrank"), so a column limit (cmdColumns) goes with it.
+var cmdFiles = map[string]int{
+	"cmd/frostline-budget-fakecore/main.go":     5238,
+	"cmd/frostline-core/archive_budget.go":      9570,
+	"cmd/frostline-core/blob_assemble.go":       15742,
+	"cmd/frostline-core/blob_handler.go":        6324,
+	"cmd/frostline-core/blob_manifest.go":       15808,
+	"cmd/frostline-core/blob_park.go":           7746,
+	"cmd/frostline-core/blob_store.go":          35723,
+	"cmd/frostline-core/device_broker_linux.go": 8230,
+	"cmd/frostline-core/enroll_handler.go":      7445,
+	"cmd/frostline-core/main.go":                17419,
+	"cmd/frostline-core/observe_history.go":     1753,
+	"cmd/frostline-core/observe_look.go":        13480,
+	"cmd/frostline-core/observe_look_early.go":  2036,
+	"cmd/frostline-core/observe_output.go":      1523,
+	"cmd/frostline-core/observe_screenshot.go":  11553,
+	"cmd/frostline-core/observe_uitree.go":      13487,
+	"cmd/frostline-core/observe_zoom.go":        2746,
+	"cmd/frostline-core/output.go":              3532,
+	"cmd/frostline-core/owner_store.go":         4326,
+	"cmd/frostline-core/record_artifact.go":     8261,
+	"cmd/frostline-core/record_cleanup.go":      5948,
+	"cmd/frostline-core/record_directory.go":    10738,
+	"cmd/frostline-core/record_key.go":          1423,
+	"cmd/frostline-core/record_session.go":      2349,
+	"cmd/frostline-core/session_store.go":       1294,
+	"cmd/frostline-core/status_handler.go":      1967,
+	"cmd/frostline-core/tap_linux.go":           17571,
+	"cmd/frostline-core/tap_locator_linux.go":   9633,
+	"cmd/frostline-core/tap_other.go":           407,
+	"cmd/frostline-core/tap_ready_linux.go":     11525,
+	"cmd/frostline-core/tap_records_linux.go":   699,
+	"cmd/frostline/compare.go":                  4415,
+	"cmd/frostline/context_info.go":             7027,
+	"cmd/frostline/device.go":                   2243,
+	"cmd/frostline/extension_darwin.go":         142,
+	"cmd/frostline/extension_linux.go":          8756,
+	"cmd/frostline/forward_context.go":          13335,
+	"cmd/frostline/keeper.go":                   2072,
+	"cmd/frostline/main.go":                     20626,
+	"cmd/frostline/mcp.go":                      13962,
+	"cmd/frostline/mcp_remote.go":               3311,
+	"cmd/frostline/mcpbroker_linux.go":          2306,
+	"cmd/frostline/mcpbroker_other.go":          156,
+	"cmd/frostline/refusals.go":                 845,
+	"cmd/frostline/remote.go":                   19186,
+	"cmd/frostline/rn.go":                       4928,
+	"cmd/frostline/rn_linux.go":                 637,
+	"cmd/frostline/rn_other.go":                 325,
+	"cmd/frostline/routes.go":                   9243,
+	"cmd/frostline/screenshot.go":               3516,
+	"cmd/frostline/serve_linux.go":              2843,
+	"cmd/frostline/serve_other.go":              283,
+	"cmd/frostline/tty.go":                      2110,
+	"cmd/frostline/tty_darwin.go":               104,
+	"cmd/frostline/tty_linux.go":                100,
+	"cmd/frostline/update.go":                   9359,
+	"cmd/schemagen/main.go":                     4541,
+	"cmd/schemagen/types.go":                    4429,
+	"cmd/treecensus/main.go":                    4720,
+}
+
+func TestCommandsOnlyShrink(t *testing.T) {
+	found := map[string]int{}
+	walkSources(t, "cmd", func(path string, source []byte) {
+		found[path] = len(source)
+	})
+	checkRatchet(t, "cmdFiles", "bytes", cmdFiles, found,
+		"cmd/ is for wiring: put this code in service/ (a verb: service/verbs/<family>/) or in an adapter")
+}
+
+// cmdColumns is the width a line in cmd/ may have: a composition root is read line by line, one argument per line.
+const cmdColumns = 160
+
+// cmdLongLines counts, per file, the lines wider than cmdColumns that were there when the limit came. It may only shrink,
+// and a file that is not listed has none: wrap the line, do not list it. frostline-core/main.go, where the lifecycle family
+// was wired on one 1,556-character line, is not listed.
+var cmdLongLines = map[string]int{
+	"cmd/frostline-core/enroll_handler.go":     2,
+	"cmd/frostline-core/observe_screenshot.go": 1,
+	"cmd/frostline-core/observe_uitree.go":     1,
+	"cmd/frostline-core/output.go":             1,
+	"cmd/frostline-core/record_session.go":     1,
+	"cmd/frostline-core/tap_linux.go":          5,
+	"cmd/frostline-core/tap_other.go":          1,
+	"cmd/frostline/context_info.go":            1,
+	"cmd/frostline/device.go":                  1,
+	"cmd/frostline/forward_context.go":         8,
+	"cmd/frostline/main.go":                    11,
+	"cmd/frostline/mcp.go":                     1,
+	"cmd/frostline/mcpbroker_linux.go":         1,
+	"cmd/frostline/remote.go":                  4,
+	"cmd/frostline/routes.go":                  1,
+	"cmd/frostline/screenshot.go":              1,
+	"cmd/frostline/tty.go":                     2,
+	"cmd/frostline/update.go":                  3,
+	"cmd/schemagen/main.go":                    1,
+}
+
+func TestCommandLinesStayWithinTheColumnLimit(t *testing.T) {
+	found := map[string]int{}
+	walkSources(t, "cmd", func(path string, source []byte) {
+		for _, line := range strings.Split(string(source), "\n") {
+			if utf8.RuneCountInString(line) > cmdColumns {
+				found[path]++
+			}
+		}
+	})
+	checkRatchet(t, "cmdLongLines", "lines wider than 160 columns", cmdLongLines, found,
+		"wrap the line, one argument or field per line")
+}
+
+// handlersOutsideVerbs counts, per file outside service/verbs/, the functions that answer a call: every function or literal
+// that takes a *service.Request and returns a service.Reply, whatever its other parameters and results are (a handler, a
+// closure that wraps one, a verb that is passed its dependencies as arguments). A handler with one more parameter is still a
+// handler: counting only the exact service.Handler signature let three verbs live in cmd. It may only shrink.
+var handlersOutsideVerbs = map[string]int{
+	"cmd/frostline-budget-fakecore/main.go":    2,
+	"cmd/frostline-core/blob_handler.go":       1, // the _blob verb
+	"cmd/frostline-core/enroll_handler.go":     1, // the _enroll verb
+	"cmd/frostline-core/main.go":               5, // the legacy route, the read wrappers and the observation closures
+	"cmd/frostline-core/observe_look.go":       1, // the look verb (E1 cmd emptying)
+	"cmd/frostline-core/observe_screenshot.go": 2, // the screenshot verb (E1 cmd emptying)
+	"cmd/frostline-core/observe_uitree.go":     2, // the ui-tree verb (E1 cmd emptying)
+	"cmd/frostline-core/output.go":             1, // the legacy route's output step
+	"cmd/frostline-core/owner_store.go":        1, // the _owner verb
+	"service/readgate.go":                      1, // ReadRefusal: a refused read printed on a call's streams, not a verb
+	"service/failure.go":                       1, // Failure.Reply: a failure printed on a call's streams, not a verb
+	"service/pipeline.go":                      3, // the pipeline's own dispatch, serve and failure answer: not a verb
+}
+
+func TestVerbHandlersLiveUnderServiceVerbs(t *testing.T) {
+	found := map[string]int{}
+	walkSources(t, ".", func(path string, source []byte) {
+		if within(path, "service/verbs") {
+			return
+		}
+		if n := countHandlers(t, path, source); n != 0 {
+			found[path] = n
+		}
+	})
+	checkRatchet(t, "handlersOutsideVerbs", "handlers", handlersOutsideVerbs, found,
+		"a verb's handler belongs in service/verbs/<family>/")
+}
+
+// A verb family is its own package: it reaches another family, and the registry, only through the command that composes the
+// core. Only a command builds the registry (service.NewNatives), so a verb cannot register itself from an init or a helper.
+func TestVerbFamiliesAreIndependentAndOnlyCommandsRegister(t *testing.T) {
+	walkSources(t, ".", func(path string, source []byte) {
+		file, err := parser.ParseFile(token.NewFileSet(), path, source, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		family, _, _ := strings.Cut(strings.TrimPrefix(filepath.ToSlash(path), "service/verbs/"), "/")
+		for _, spec := range file.Imports {
+			name, unquoteErr := strconv.Unquote(spec.Path.Value)
+			other := strings.TrimPrefix(name, "frostline/service/verbs/")
+			if unquoteErr == nil && within(filepath.ToSlash(path), "service/verbs") && other != name && other != family {
+				t.Errorf("%s imports %s: a family reaches another only through cmd/", path, name)
+			}
+		}
+		if within(filepath.ToSlash(path), "cmd") || filepath.ToSlash(path) == "service/native.go" {
+			return
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok {
+				switch fn := call.Fun.(type) {
+				case *ast.SelectorExpr:
+					if fn.Sel.Name == "NewNatives" {
+						t.Errorf("%s calls NewNatives: only a command builds the registry", path)
+					}
+				case *ast.Ident:
+					if fn.Name == "NewNatives" {
+						t.Errorf("%s calls NewNatives: only a command builds the registry", path)
+					}
+				}
+			}
+			return true
+		})
+	})
+}
+
+func TestCountHandlersSeesEveryShape(t *testing.T) {
+	const source = `package p
+import (
+	"context"
+	core "frostline/service"
+)
+type bridge struct{}
+func (bridge) Run(ctx context.Context, c *core.Request) core.Reply { return core.Reply{} }
+func (bridge) Handle(ctx context.Context, c *core.Request) (core.Reply, error) { return core.Reply{}, nil }
+func build() core.Handler { return func(_ context.Context, _ *core.Request) (core.Reply, error) { return core.Reply{}, nil } }
+func helper(ctx context.Context, c *core.Request, uid uint32) (core.Reply, error) { return core.Reply{}, nil }
+func shaped(c *core.Request, dir string) core.Reply { return core.Reply{} }
+func readsOnly(ctx context.Context, c *core.Request) error { return nil }
+func buildsOnly(ctx context.Context) core.Reply { return core.Reply{} }
+`
+	if got := countHandlers(t, "x/p.go", []byte(source)); got != 5 {
+		t.Fatalf("handlers = %d, want 5: the legacy runner, the method, the literal, the helper with a uid and the verb with a "+
+			"directory (not the function that returns no reply, not the one that takes no request)", got)
+	}
+}
+
+// walkSources visits every non-test Go file below dir (relative to the module root), skipping vendored and tool code.
+func walkSources(t *testing.T, dir string, visit func(path string, source []byte)) {
+	t.Helper()
+	root := os.DirFS("..")
+	err := fs.WalkDir(root, dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path != "." && (strings.HasPrefix(entry.Name(), ".") ||
+				entry.Name() == "testdata" || entry.Name() == "vendor" || entry.Name() == "tools") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		source, err := fs.ReadFile(root, path)
+		if err != nil {
+			return err
+		}
+		visit(path, source)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkRatchet(t *testing.T, table, unit string, recorded, found map[string]int, advice string) {
+	t.Helper()
+	for path, n := range found {
+		switch limit, listed := recorded[path]; {
+		case !listed:
+			t.Errorf("%s: %d %s not in %s: %s", path, n, unit, table, advice)
+		case n > limit:
+			t.Errorf("%s: %d %s, %s allows %d: %s", path, n, unit, table, limit, advice)
+		case n < limit:
+			t.Errorf("%s shrank to %d %s: set its %s entry to %d", path, n, unit, table, n)
+		}
+	}
+	for path := range recorded {
+		if _, ok := found[path]; !ok {
+			t.Errorf("%s no longer counts: remove it from %s", filepath.ToSlash(path), table)
+		}
+	}
+}
+
+func countHandlers(t *testing.T, path string, source []byte) int {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), path, source, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The name the file calls package service by: "" inside the package, none when it does not import it.
+	local, imported := "", filepath.ToSlash(filepath.Dir(path)) == "service"
+	for _, spec := range file.Imports {
+		if name, unquoteErr := strconv.Unquote(spec.Path.Value); unquoteErr == nil && name == "frostline/service" {
+			local, imported = "service", true
+			if spec.Name != nil {
+				local = spec.Name.Name
+			}
+		}
+	}
+	if !imported {
+		return 0
+	}
+	isType := func(expression ast.Expr, pkg, name string) bool {
+		if pkg == "" {
+			ident, ok := expression.(*ast.Ident)
+			return ok && ident.Name == name
+		}
+		selector, ok := expression.(*ast.SelectorExpr)
+		if !ok || selector.Sel.Name != name {
+			return false
+		}
+		ident, ok := selector.X.(*ast.Ident)
+		return ok && ident.Name == pkg
+	}
+	types := func(fields *ast.FieldList) []ast.Expr {
+		var out []ast.Expr
+		if fields != nil {
+			for _, field := range fields.List {
+				for range max(len(field.Names), 1) {
+					out = append(out, field.Type)
+				}
+			}
+		}
+		return out
+	}
+	count := 0
+	ast.Inspect(file, func(node ast.Node) bool {
+		var signature *ast.FuncType
+		switch node := node.(type) {
+		case *ast.FuncDecl:
+			signature = node.Type
+		case *ast.FuncLit:
+			signature = node.Type
+		default:
+			return true
+		}
+		params, results := types(signature.Params), types(signature.Results)
+		takesRequest := slices.ContainsFunc(params, func(param ast.Expr) bool {
+			star, ok := param.(*ast.StarExpr)
+			return ok && isType(star.X, local, "Request")
+		})
+		if takesRequest && slices.ContainsFunc(results, func(result ast.Expr) bool { return isType(result, local, "Reply") }) {
+			count++
+		}
+		return true
+	})
+	return count
+}

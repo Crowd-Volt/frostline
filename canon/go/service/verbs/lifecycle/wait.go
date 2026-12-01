@@ -277,18 +277,17 @@ func (p *progress) stalled(bg map[string]any, now time.Time) string {
 
 // waitRun is one wait: what it reads and keeps between polls.
 type waitRun struct {
-	started time.Time
 	h       *Wait
 	c       *service.Request
+	progr   progress
+	started time.Time
+	quiet   quietHold
+	arg     string
+	cond    string
+	device  string
 	// pids are the processes whose exit may change what the next look finds: the supervisor and, for device-gone, the app.
-	pids   []int
-	progr  progress
-	arg    string
-	cond   string
-	quiet  quietHold
-	device string
-	w      who
-	scale  int
+	pids  []int
+	scale int
 }
 
 // waitReport is what one poll saw.
@@ -326,11 +325,11 @@ func (h *Wait) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if holdArg != nil && (cond != "quiet" || math.IsNaN(*holdArg) || math.IsInf(*holdArg, 0) || *holdArg < 0) {
 		return h.waitUsage(c, started, "--hold S (seconds, 0 or more) goes with --for quiet", "frostline wait --for quiet --hold 180"), nil
 	}
-	run := &waitRun{h: h, c: c, w: h.who(c), cond: cond, arg: arg, started: started, scale: 1}
+	run := &waitRun{h: h, c: c, cond: cond, arg: arg, started: started, scale: 1}
 	if holdArg != nil {
 		run.quiet.holdS = *holdArg
 	}
-	run.device = h.deviceOf(c, run.w)
+	run.device = h.deviceOf(c)
 	loopStart := h.clock()
 	polls := 0
 	var seen seenRow
@@ -419,15 +418,9 @@ func (r *waitRun) awaitEvents(ctx context.Context, d time.Duration, changed <-ch
 	return sampler.PauseOrWake(ctx, d, wakes...) == nil
 }
 
-// deviceOf is the device a wait reads: the one named, else the caller's own default on a team box, else the solo session.
-func (h *Wait) deviceOf(c *service.Request, w who) string {
-	if d := string(c.Device); d != "" {
-		return d
-	}
-	if w.Team && w.Account != "" {
-		return authz.DefaultDevice(w.Account, h.Facts)
-	}
-	return ""
+// deviceOf is the device a wait reads: the one named, else the solo session.
+func (h *Wait) deviceOf(c *service.Request) string {
+	return string(c.Device)
 }
 
 // denialFailure is the read gate's refusal as `require_read` raised it.
@@ -495,7 +488,7 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	rep := &waitReport{}
 	switch r.cond {
 	case "file":
-		return r.fileProbe(ctx, rep)
+		return r.fileProbe(rep)
 	case "run-done":
 		return r.runDoneProbe(ctx, rep)
 	case "cache-ready", "background-idle", "quiet":

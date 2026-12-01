@@ -96,7 +96,7 @@ func inARelativeAppWordFromAnUnsearchableWorkingDirectoryReachesTheCore(t *testi
 			}()
 			var stdout, stderr bytes.Buffer
 			front := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
-				isTeam: func() bool { return false }, lookupEnv: func(string) (string, bool) { return "", false }, client: local.Client{Socket: socket}}
+				lookupEnv: func(string) (string, bool) { return "", false }, client: local.Client{Socket: socket}}
 			if code := front.run(ctx, append([]string{"--json"}, words...)); code != 0 {
 				t.Fatalf("code %d, stdout %s, stderr %s", code, stdout.String(), stderr.String())
 			}
@@ -116,8 +116,8 @@ func TestARelativeFileFromAnUnsearchableWorkingDirectoryIsRefusedByName(t *testi
 func inARelativeFileFromAnUnsearchableWorkingDirectoryIsRefusedByName(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	front := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
-		isTeam: func() bool { return false }, lookupEnv: func(string) (string, bool) { return "", false },
-		client: local.Client{Socket: filepath.Join(t.TempDir(), "none.sock")}}
+		lookupEnv: func(string) (string, bool) { return "", false },
+		client:    local.Client{Socket: filepath.Join(t.TempDir(), "none.sock")}}
 	if code := front.run(t.Context(), []string{"--json", "multitouch", "pinch.json"}); code != 2 ||
 		strings.Contains(stdout.String(), "stat .") || !strings.Contains(stdout.String(), "/pinch.json") {
 		t.Fatalf("code %d, stdout %s, stderr %s", code, stdout.String(), stderr.String())
@@ -133,8 +133,8 @@ func inTheLegacyCallerStartsInASearchableDirectory(t *testing.T) {
 	var cwd string
 	var cwdErr error
 	front := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },
-		isTeam: func() bool { return false }, lookupEnv: func(string) (string, bool) { return "", false },
-		legacy: func(string, []string) int { cwd, cwdErr = os.Getwd(); return 0 }}
+		lookupEnv: func(string) (string, bool) { return "", false },
+		legacy:    func(string, []string) int { cwd, cwdErr = os.Getwd(); return 0 }}
 	if code := front.run(t.Context(), []string{"ocr", "Continue"}); code != 0 || cwdErr != nil || cwd != "/" {
 		t.Fatalf("code %d, working directory %q, %v", code, cwd, cwdErr)
 	}
@@ -148,8 +148,8 @@ func inRNStatusFromAnUnsearchableWorkingDirectory(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	var stdout, stderr bytes.Buffer
 	front := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" }, home: func() (string, error) { return t.TempDir(), nil },
-		isTeam: func() bool { return false }, lookupEnv: func(string) (string, bool) { return "", false },
-		legacy: func(string, []string) int { t.Error("rn reached Python"); return 125 }}
+		lookupEnv: func(string) (string, bool) { return "", false },
+		legacy:    func(string, []string) int { t.Error("rn reached Python"); return 125 }}
 	if code := front.run(t.Context(), []string{"--device", "d2", "rn", "status"}); code != 1 || !strings.Contains(stdout.String(), "no RN session is running") {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
@@ -217,7 +217,7 @@ func TestAnUnsearchableWorkingDirectoryStillReachesTheCore(t *testing.T) {
 	}()
 	var stdout, stderr bytes.Buffer
 	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
-		isTeam: func() bool { return false }, lookupEnv: func(string) (string, bool) { return "", false }, client: local.Client{Socket: path}}
+		lookupEnv: func(string) (string, bool) { return "", false }, client: local.Client{Socket: path}}
 	if code := app.run(ctx, []string{"devices", "--json"}); code != 0 {
 		t.Fatalf("code %d, stderr %s", code, stderr.String())
 	}

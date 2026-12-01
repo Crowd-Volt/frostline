@@ -344,9 +344,14 @@ class N6StateParents(unittest.TestCase):
         self.assertEqual(self.check('var/lib/frostline').returncode, 1)
 
     def test_checked_before_any_change(self):
+        # the state is the account's own now; the parent rule guards the kit prefix (root's, run by the account), through
+        # prefix_parents_ok, which is state_parents_ok on the prefix's parent
         src = (KIT / 'install.sh').read_text()
-        self.assertLess(src.index('if ! bad_parent=$(state_parents_ok "$STATE")'), src.index('# ---- 2. packages'))
-        self.assertLess(src.index('if ! bad_parent=$(state_parents_ok "$STATE")'), src.index('doit "State in $STATE"'))
+        self.assertIn('state_parents_ok "$parent/x"', src)
+        check = src.index('if ! bad_prefix=$(prefix_parents_ok "$PREFIX")')
+        self.assertLess(check, src.index('# ---- 2. packages'))
+        self.assertLess(check, src.index('doit "State folders in $STATE"'))
+        self.assertLess(check, src.index('doit "Kit folder $KITS"'))
 
 
 if __name__ == '__main__':

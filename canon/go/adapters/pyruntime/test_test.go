@@ -7,13 +7,13 @@ import (
 	"frostline/ports"
 )
 
-// Each phase of `test` is one process of the core's own `_test-step`, on the target's device and as the caller, and the verb's
+// Each phase of `test` is one process of the core's own `_test-step`, on the target's device, and the verb's
 // words ride in one JSON argument.
 func TestTheTestStepsAreAskedPerPhaseOnTheTargetsDevice(t *testing.T) {
-	r := wrapper(t, `printf '{"argv":%s,"step":"%s","user":"%s"}\n' "$(printf '%s\n' "$@" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read().split()))')" "$FROSTLINE_CORE_STEP" "$SUDO_USER"`)
+	r := wrapper(t, `printf '{"argv":%s,"step":"%s","user":"%s"}\n' "$(printf '%s\n' "$@" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read().split()))')" "$FROSTLINE_CORE_STEP" "${SUDO_USER:-nobody}"`)
 	tester := Tester{CLI: r}
 	in := &ports.TestIn{Argv: []string{"--minutes=5", "/p/Demo.xctestrun"}}
-	target := ports.RunAs{Device: "u1002-d1", Account: "alice"}
+	target := ports.RunAs{Device: "d1"}
 	for phase, call := range map[string]func() error{
 		"check": func() error { return tester.Check(t.Context(), target, in) },
 		"list": func() error {
@@ -29,10 +29,10 @@ func TestTheTestStepsAreAskedPerPhaseOnTheTargetsDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(answer["step"]); got != `"1"` || string(answer["user"]) != `"alice"` {
+	if got := string(answer["step"]); got != `"1"` || string(answer["user"]) != `"nobody"` {
 		t.Fatalf("the step ran as %s for %s", answer["step"], answer["user"])
 	}
-	if got := string(answer["argv"]); !strings.Contains(got, "--device") || !strings.Contains(got, "u1002-d1") || !strings.Contains(got, "_test-step") ||
+	if got := string(answer["argv"]); !strings.Contains(got, "--device") || !strings.Contains(got, "d1") || !strings.Contains(got, "_test-step") ||
 		!strings.Contains(got, "run") || !strings.Contains(got, "--argv") {
 		t.Fatalf("step words %s", got)
 	}

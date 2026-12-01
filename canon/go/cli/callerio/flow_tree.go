@@ -211,7 +211,7 @@ func writableDir(dir string) bool {
 var errFlowKind = errors.New("flow takes a .yaml or .yml file (a .json flow runs on your machine)")
 
 // prepareFlowTree stages the flow and the folder it brings along and takes them as the call's one folder input.
-func (t *Transfer) prepareFlowTree(ctx context.Context, name, target, suffix, home string, team bool) (string, error) {
+func (t *Transfer) prepareFlowTree(ctx context.Context, name, target, suffix, home string, strict bool) (string, error) {
 	if ext := strings.ToLower(filepath.Ext(target)); ext != ".yaml" && ext != ".yml" {
 		return "", &InputRefusal{Message: errFlowKind.Error()}
 	}
@@ -233,7 +233,7 @@ func (t *Transfer) prepareFlowTree(ctx context.Context, name, target, suffix, ho
 	if t.bundles {
 		bundle, err = PrepareBundle(ctx, stage, home)
 	} else {
-		file, err = Snapshot(ctx, stage, home, team)
+		file, err = Snapshot(ctx, stage, home, strict)
 	}
 	if err != nil {
 		return "", err
