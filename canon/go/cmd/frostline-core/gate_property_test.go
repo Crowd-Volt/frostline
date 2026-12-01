@@ -159,8 +159,9 @@ func (g *gateBox) send(t *testing.T, verb string, c *wire.Call) reply {
 	return collect(t, w)
 }
 
-// minimalOverrides are the verbs whose smallest call is a sub-form the grammar does not mark required.
-var minimalOverrides = map[string]string{"snapshot": `{"action":"list"}`}
+// minimalOverrides are the verbs whose smallest call is a sub-form the grammar does not mark required: snapshot with no action
+// is the thread snapshot, the read itself (its actions are in snapshot_gate_test.go).
+var minimalOverrides = map[string]string{"snapshot": `{}`}
 
 // minimalArguments is the smallest argument document the catalog's grammar accepts for a verb: every required argument gets a
 // value of its kind. A verb whose required argument needs a descriptor or a value this cannot guess is a reason to extend this
@@ -224,13 +225,6 @@ func lateReads(t *testing.T, registry *service.Natives) []service.Native {
 	return out
 }
 
-// ungatedLateReads are late reads whose Go handler applies no read gate: the host step the handler asks for refuses a foreign
-// device as before. The pipeline's read-gate stage (E0a r2: every Gate == LateRead verb) removes the entry, and this test fails
-// when an entry is no longer needed, so the list can only shrink.
-var ungatedLateReads = map[string]string{
-	"snapshot": "E0a r2 read-gate stage: the Go handler never gates, the Python host step does",
-}
-
 func denied(r reply) bool {
 	if r.exit == nil || r.exit.Code != 2 {
 		return false
@@ -266,24 +260,16 @@ func TestEveryLateReadRefusesAnotherMembersDeviceAndAForeignRun(t *testing.T) {
 	for _, native := range reads {
 		t.Run(native.Name, func(t *testing.T) {
 			args := minimalArguments(t, native.Name)
-			debt, listed := ungatedLateReads[native.Name]
 			cli := call(native.Name, "alice", string(args), nil)
 			codeMode := call(native.Name, "alice", string(args), nil)
 			codeMode.Origin = wire.OriginCodeMode
 			foreign := call(native.Name, g.foreign, string(args), nil)
 			foreign.Origin = wire.OriginCodeMode
-			refused := true
 			for what, c := range map[string]wire.Call{"as member B on member A's device": cli,
 				"in a Code Mode run on member A's device": codeMode, "in a Code Mode run on a foreign run of B's device": foreign} {
 				if r := roundTrip(t, g.sock, c); !denied(r) {
-					refused = false
-					if !listed {
-						t.Errorf("%s %s was not refused: exit %+v out %q err %q", native.Name, what, r.exit, r.out, r.errText)
-					}
+					t.Errorf("%s %s was not refused: exit %+v out %q err %q", native.Name, what, r.exit, r.out, r.errText)
 				}
-			}
-			if listed && refused {
-				t.Errorf("%s is refused everywhere now: remove its ungatedLateReads entry (%s)", native.Name, debt)
 			}
 			own := call(native.Name, g.own, string(args), nil)
 			if r := roundTrip(t, g.sock, own); denied(r) {

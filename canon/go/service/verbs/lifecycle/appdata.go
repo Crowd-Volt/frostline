@@ -3,15 +3,18 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"frostline/api/wire"
 	"frostline/domain/status"
 	"frostline/schema"
 	"frostline/service"
+	"frostline/service/authz"
 )
 
 // verbStep runs one of the verb's own words as the caller through `_host-step` (the engine that clones, erases and explains stays
@@ -106,6 +109,15 @@ func replyOr(r *service.Reply) service.Reply {
 	return *r
 }
 
+// refuseRead answers a call a device gate refuses, in the shape the step's own refusal has.
+func (r *Reads) refuseRead(c *service.Request, cmd string, started time.Time, d *authz.Denial) service.Reply {
+	f := service.DenialFailure(d)
+	if f.Next == "" && !d.NotStarted {
+		f.Next = "frostline devices"
+	}
+	return r.refuseLaunch(c, cmd, started, f)
+}
+
 // dataLines is frostline_human.r_data.
 func dataLines(m status.Marks, o map[string]any) []string {
 	if cleared, ok := o["cleared"].([]any); ok {
@@ -150,10 +162,10 @@ var snapshotName = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,63}$`) //nolin
 // the caller's named app-data snapshots, or, with no action, write a thread snapshot of the running session.
 type Snapshot struct{ Reads }
 
-// Native is snapshot, ready to register. It is a device read for authz (the thread snapshot reads the session); the actions
-// that change an app's saved data are gated as the caller's own device by the step, as before.
+// Native is snapshot, ready to register. It is a late read for authz (the thread snapshot reads the session), so the handler
+// gates every form itself (Snapshot.gate); the step checks again, as before.
 func (h *Snapshot) Native() service.Native {
-	return service.Native{Name: "snapshot", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadOwn, OnLiveDevice: true}
+	return service.Native{Name: "snapshot", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadHanded, OnLiveDevice: true}
 }
 
 // Handle answers one snapshot call.
@@ -162,6 +174,10 @@ func (h *Snapshot) Handle(ctx context.Context, c *service.Request) (service.Repl
 	action, name, app, force := "", "", "", false
 	switch args := service.TypedArguments(c.Args).(type) {
 	case *schema.SnapshotArgs:
+		if args != nil {
+			action, force = deref0(args.Action), isSet(args.Force)
+		}
+	case *schema.SnapshotListArgs:
 		if args != nil {
 			action, force = deref0(args.Action), isSet(args.Force)
 		}
@@ -177,13 +193,14 @@ func (h *Snapshot) Handle(ctx context.Context, c *service.Request) (service.Repl
 		if args != nil {
 			action, name, force = deref0(args.Action), deref0(args.SnapshotName), isSet(args.Force)
 		}
+	default: // a form this verb does not know is never judged as another one
+		return h.refuseUsage(c, "snapshot", started, "snapshot takes save, restore, list or rm", "frostline snapshot --help"), nil
 	}
 	switch action {
-	case "":
+	case "", "list":
 		if deref0(snapshotOut(c)) != "" {
 			return h.refuseUsage(c, "snapshot", started, "the thread snapshot is kept in the run folder: --out is not taken here", "frostline artifacts list"), nil
 		}
-	case "list":
 	case "save", "restore", "rm":
 		if !snapshotName.MatchString(name) {
 			return h.refuseUsage(c, "snapshot", started, "snapshot names use 1 to 64 ASCII letters, digits or hyphens and start with a letter or digit", "frostline snapshot list"), nil
@@ -193,6 +210,13 @@ func (h *Snapshot) Handle(ctx context.Context, c *service.Request) (service.Repl
 		}
 	default:
 		return h.refuseUsage(c, "snapshot", started, "snapshot takes save, restore, list or rm", "frostline snapshot --help"), nil
+	}
+	if err := h.gate(ctx, c, action, force); err != nil {
+		var denial *authz.Denial
+		if errors.As(err, &denial) {
+			return h.refuseRead(c, "snapshot", started, denial), nil
+		}
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's session record could not be read; nothing was done")
 	}
 	res, refused, err := h.answer(ctx, c, "snapshot", "snapshot", started, force)
 	if refused != nil || err != nil {
@@ -231,6 +255,10 @@ func snapshotLines(m status.Marks, o map[string]any) []string {
 func snapshotOut(c *service.Request) *string {
 	switch args := service.TypedArguments(c.Args).(type) {
 	case *schema.SnapshotArgs:
+		if args != nil {
+			return args.Out
+		}
+	case *schema.SnapshotListArgs:
 		if args != nil {
 			return args.Out
 		}

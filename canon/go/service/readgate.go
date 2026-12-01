@@ -28,11 +28,11 @@ const (
 	// ReadStatus is status: the stage reads the same record and applies status's own gate (authz.StatusRead), which also has an
 	// unclaimed-device answer. It never refuses: the handler words the refusal, with status's own envelope, from Request.Read.
 	ReadStatus
-	// ReadHanded is a read that looks at the session again as it goes (wait polls the record while the session changes): the
-	// handler asks the same gate (ReadGate.Check) on each look, and words the refusal itself.
+	// ReadHanded is a read whose handler asks the same gate (ReadGate.Check) and words the refusal itself: wait polls the record while
+	// the session changes, and only the thread snapshot of snapshot's forms is a read of the session (its actions are judged as changes).
 	ReadHanded
 	// ReadOwn is a read the device's session record does not judge: it lists rows it judges one by one (ps, devices, apps), reads the
-	// run folder of a run it resolves (logs, report, autopsy, snapshot, doctor) or no device at all (version).
+	// run folder of a run it resolves (logs, report, autopsy, doctor) or no device at all (version).
 	ReadOwn
 )
 

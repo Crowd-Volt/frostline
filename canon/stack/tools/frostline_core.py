@@ -10957,11 +10957,11 @@ def doctor_disk(run, s):
 
 
 def _doctor_bisect(a):
-    """DJ trace audit 2026-11-18 (item T6): after a failed launch, find which option it was by launching: Settings, this app
-    with default options, then one option of the failed launch at a time (ERR.bisect_launch). Each launch is ended again;
-    a failed session still kept is ended first. It needs the device free."""
+    """DJ trace audit 2026-11-18 (item T6): after a failed launch, find which option it was by launching: Settings, this app with default
+    options, then one option of the failed launch at a time (ERR.bisect_launch). Each launch is ended again, a kept failed session first."""
     s = read_session()
     run = Path(a.run).resolve() if a.run else (Path(s['run']) if s and s.get('run') else None)
+    run = _run_arg(a.run or 'last')[1] if USERS.multi_user() else run   # a team box: read-gated as `doctor RUN` is (bisect launches its app)
     try:
         rec = json.loads((run / 'session.json').read_text()) if run else None
     except (OSError, ValueError):

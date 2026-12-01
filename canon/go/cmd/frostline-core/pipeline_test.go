@@ -388,8 +388,8 @@ func TestTheCoresVerbsDeclareTheReadPolicyTheGateNeeds(t *testing.T) {
 	}{
 		{[]string{"look", "screenshot", "ui-tree", "wait-for", "wait-stable", "find", "expect", "audio", "motion", "frame", "record"}, service.ReadRefused},
 		{[]string{"status"}, service.ReadStatus},
-		{[]string{"wait"}, service.ReadHanded},
-		{[]string{"logs", "report", "autopsy", "snapshot", "doctor", "ps", "devices", "apps", "version"}, service.ReadOwn},
+		{[]string{"wait", "snapshot"}, service.ReadHanded},
+		{[]string{"logs", "report", "autopsy", "doctor", "ps", "devices", "apps", "version"}, service.ReadOwn},
 	}
 	for _, group := range want {
 		policy := group.policy
