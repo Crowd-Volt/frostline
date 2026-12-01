@@ -35,20 +35,20 @@ var (
 // Flows is ports.FlowRuns over the Python CLI's `flow`: one process per call, in a private run folder the core made. The folder
 // holds the caller's files (flow/), what the caller asked back (output/, failure.png) and nothing else the call keeps.
 type Flows struct {
-	CLI     *Runner
-	Private func(pattern string) (string, error) // a fresh private folder named for the CLI's core-only binding (archive-*)
+	CLI  *Runner
+	Work ports.Workspace // makes the private folder the CLI's core-only binding reads
 }
 
 var _ ports.FlowRuns = Flows{}
 
 // Run implements ports.FlowRuns.
 func (f Flows) Run(ctx context.Context, s *ports.FlowStep) (ports.FlowRan, error) {
-	work, err := f.Private("archive-")
+	work, err := f.Work.Scratch(ports.ScratchArchive)
 	if work != "" {
 		defer func() { _ = os.RemoveAll(work) }()
 	}
 	if err != nil {
-		return ports.FlowRan{}, err
+		return ports.FlowRan{}, fmt.Errorf("make the flow's folder: %w", err)
 	}
 	if unpackErr := unpackFlowTree(ctx, s.Tree, work); unpackErr != nil {
 		return ports.FlowRan{}, unpackErr

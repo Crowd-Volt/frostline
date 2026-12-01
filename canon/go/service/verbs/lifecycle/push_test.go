@@ -158,7 +158,7 @@ func probeApps() []lifecycle.App {
 
 func TestPushIsRegisteredAsALateWriteThatConverges(t *testing.T) {
 	var found bool
-	for _, n := range Natives(&Reads{}, &fakeStore{}, nil, Budget{}, &Down{}, nil, TestHost{}, nil, PushBudget{}, &service.PageSlot{}, &RuntimeReads{}, &Record{}) {
+	for _, n := range testFamily().Verbs {
 		if n.Name == "push-file" {
 			found = n.Repeat == service.Converges && n.Gate == service.LateWrite
 		}

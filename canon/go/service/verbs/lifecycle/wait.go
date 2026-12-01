@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"strings"
 	"time"
 
@@ -405,34 +404,24 @@ type waitSession struct {
 
 func (r *waitRun) session(ctx context.Context) (*waitSession, *authz.Denial, error) {
 	h := r.h
-	if h.StatusHost == nil {
+	if r.c.Reads == nil || h.StatusHost == nil {
 		return nil, nil, errors.New("no status host")
 	}
-	device, account := r.device, ""
-	if r.w.Team && r.w.Account != "" {
-		account = r.w.Account
-	}
-	key := device
+	key := r.device
 	if key == "" {
 		key = "solo"
 	}
-	sess, err := h.StatusHost.Session(ctx, key, account)
-	subject := authz.StatusSubject{Device: key}
-	switch {
-	case err == nil:
-		subject.HasSession, subject.RunOwner = true, sess.Owner
-	case errors.Is(err, ports.ErrStatusOwner):
-		subject.HasSession = true
-	case errors.Is(err, os.ErrNotExist):
-	default:
-		return nil, nil, fmt.Errorf("read session: %w", err)
+	access := r.c.Reads.Check(ctx, r.c, key)
+	if access.Err != nil {
+		return nil, nil, fmt.Errorf("read session: %w", access.Err)
 	}
-	if d := authz.ReadDenial(r.w.authz(), subject, r.c.RunOwnerOnly, h.Facts); d != nil {
-		return nil, d, nil
+	if access.Denial != nil {
+		return nil, access.Denial, nil
 	}
-	if !subject.HasSession || err != nil {
-		return nil, nil, nil //nolint:nilerr // another member's run was refused above; an absent one has no record
+	if !access.Found {
+		return nil, nil, nil // another member's run was refused above; an absent one has no record
 	}
+	sess := access.Session
 	parsed, perr := status.ParseSession(sess.Raw)
 	if perr != nil {
 		return nil, nil, fmt.Errorf("read session: %w", perr)
@@ -800,5 +789,5 @@ func waitLines(m status.Marks, o map[string]any) []string {
 
 // Native is wait, ready to register: it changes nothing and a repeat waits again.
 func (h *Wait) Native() service.Native {
-	return service.Native{Name: "wait", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead}
+	return service.Native{Name: "wait", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadHanded}
 }

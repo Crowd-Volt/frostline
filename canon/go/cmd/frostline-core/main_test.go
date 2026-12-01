@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"frostline/adapters/workspace/workspacetest"
 	"net"
 	"os"
 	"os/exec"
@@ -227,13 +228,14 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 	must(t, err)
 	runner := &pyruntime.Runner{Wrapper: cli, Home: dir, State: state, SvcName: name, SvcHome: dir, RuntimeDir: "/run/user/0"}
 	reads := &countingPolicy{p: local.StaticPolicy(pol)}
-	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: runner, owners: owners}
+	bridge := &legacyBridge{procRoot: workspacetest.HostProc(t), r: runner, owners: owners}
 	bridge.archives.sessions = owners
 	bridge.archives.probe = func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}
-	cfg := &service.Config{Admission: local.NewAdmission(reads, local.SystemAccounts()), Verbs: verbs,
-		Decoders: decoders(native, late), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd, Owners: owners},
+	facts := hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd, Owners: owners}
+	cfg := &service.Config{Admission: local.NewAdmission(reads, local.SystemAccounts()), Verbs: verbs, Reads: newStatusDeps("", state, facts, owners),
+		Decoders: decoders(native, late), Facts: facts,
 		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Natives: registered(t, native, late), Park: park, Release: release,
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: owners, State: state, UID: uid})}
 	for _, change := range edit {

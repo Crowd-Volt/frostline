@@ -1,12 +1,12 @@
 [
  {
   "name": "gate/that device belongs to alice/json",
-  "stdout": "",
-  "stderr": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"that device belongs to alice\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"that device belongs to alice\",\"ok\":false}\n",
+  "stderr": "",
   "wire_code": "denied",
   "wire_message": "that device belongs to alice",
   "wire_effect": "none",
-  "row": "",
+  "row": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"that device belongs to alice\",\"ok\":false}",
   "wire_data": {
    "cmd": "look",
    "error": "permission",
@@ -19,11 +19,11 @@
  {
   "name": "gate/that device belongs to alice/human",
   "stdout": "",
-  "stderr": "frostline: that device belongs to alice\n",
+  "stderr": "x That device belongs to alice.\n  Next:  \n",
   "wire_code": "denied",
   "wire_message": "that device belongs to alice",
   "wire_effect": "none",
-  "row": "",
+  "row": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"that device belongs to alice\",\"ok\":false}",
   "wire_data": {
    "cmd": "look",
    "error": "permission",
@@ -35,12 +35,12 @@
  },
  {
   "name": "gate/no app is running/json",
-  "stdout": "",
-  "stderr": "{\"cmd\":\"look\",\"error\":\"no-session\",\"message\":\"no app is running\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"no-session\",\"message\":\"no app is running\",\"ok\":false}\n",
+  "stderr": "",
   "wire_code": "no-session",
   "wire_message": "no app is running",
   "wire_effect": "none",
-  "row": "",
+  "row": "{\"cmd\":\"look\",\"error\":\"no-session\",\"message\":\"no app is running\",\"ok\":false}",
   "wire_data": {
    "cmd": "look",
    "error": "no-session",
@@ -53,11 +53,11 @@
  {
   "name": "gate/no app is running/human",
   "stdout": "",
-  "stderr": "frostline: no app is running\n",
+  "stderr": "x No app is running.\n  Next:  \n",
   "wire_code": "no-session",
   "wire_message": "no app is running",
   "wire_effect": "none",
-  "row": "",
+  "row": "{\"cmd\":\"look\",\"error\":\"no-session\",\"message\":\"no app is running\",\"ok\":false}",
   "wire_data": {
    "cmd": "look",
    "error": "no-session",

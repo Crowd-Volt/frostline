@@ -3,16 +3,13 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"frostline/api/wire"
 	"frostline/domain/limits"
 	"frostline/domain/observe"
 	"frostline/domain/status"
-	"frostline/ports"
 	"frostline/service"
 	"frostline/service/authz"
 )
@@ -34,7 +31,7 @@ const statusPermissionNext = "write under /tmp, e.g. frostline status /tmp/out"
 
 // Native is status, ready to register: it changes nothing, and its read gate depends on the session's own records.
 func (h *Status) Native() service.Native {
-	return service.Native{Name: "status", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: true}
+	return service.Native{Name: "status", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadStatus, OnLiveDevice: true}
 }
 
 // Handle answers one status call.
@@ -43,32 +40,13 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	if !statusArgv(c.Args.Argv()) {
 		return statusFailure(wire.CodeUsage, "status takes no arguments in the native route"), nil
 	}
-	caller := c.Authz()
-	gated := caller.Team && caller.Account != ""
-	device := string(c.Device)
-	if device == "" {
-		device = "solo"
-		if gated {
-			device = authz.DefaultDevice(caller.Account, h.Facts)
-		}
+	read := c.Read // the read stage's (readgate.go): the device, its record as the caller may see it, and status's answer
+	if read == nil || read.Err != nil {
+		return statusFailure(wire.CodeDeviceFailure, "the device's session record could not be read; nothing was done"), nil //nolint:nilerr // the failure is the reply
 	}
-	readAccount := ""
-	if gated {
-		readAccount = caller.Account
-	}
+	device, sess, subject := read.Subject.Device, read.Session, read.Subject
 	now := float64(h.now().UnixNano()) / 1e9
-	sess, err := h.StatusHost.Session(ctx, device, readAccount)
-	subject := authz.StatusSubject{Device: device}
-	switch {
-	case err == nil:
-		subject.HasSession, subject.RunOwner = true, sess.Owner
-	case errors.Is(err, ports.ErrStatusOwner):
-		subject.HasSession = true // another member's run: the gate refuses it with status's own words
-	case errors.Is(err, os.ErrNotExist):
-	default:
-		return statusFailure(wire.CodeDeviceFailure, "the device's session record could not be read; nothing was done"), nil
-	}
-	answer, denial := authz.StatusRead(caller, subject, c.RunOwnerOnly, h.Facts)
+	answer, denial := read.Answer, read.Denial
 	var result status.Result
 	timeScale := 1
 	full := false

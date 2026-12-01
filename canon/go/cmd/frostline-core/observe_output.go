@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"frostline/ports"
 	"io"
 	"os"
 	"path/filepath"
@@ -32,7 +33,7 @@ func (b *legacyBridge) publishScreenshot(ctx context.Context, c *service.Request
 	if !filepath.IsAbs(path) {
 		return errScreenshotArtifact
 	}
-	dir, err := b.privateDir("shot-")
+	dir, err := b.work().Scratch(ports.ScratchShot)
 	if err != nil {
 		return err
 	}

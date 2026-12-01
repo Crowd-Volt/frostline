@@ -40,11 +40,8 @@ type Test struct {
 	Runner   ports.TestRunner
 	Sessions DownSessions
 	Extract  ports.TreeExtractor
-	// StageRoot is the core's private folder for what it stages for a call (STATE/core-io).
-	StageRoot string
-	// HeadlessRoot is where a headless run stages: the guarded worker and the device read the products there and the worker
-	// writes the JUnit file and its output there, so the namespace guard must not hide it (it hides StageRoot).
-	HeadlessRoot string
+	// Work makes the folders a call stages in: the core's private one, and the headless one the guarded worker and the device read.
+	Work ports.Workspace
 	Reads
 }
 
@@ -80,14 +77,8 @@ type stage struct {
 	evidence string
 }
 
-func (h *Test) newStage(in string) (*stage, error) {
-	if in == "" {
-		return nil, errors.New("no folder is configured for the call's staging")
-	}
-	if err := os.MkdirAll(in, 0o700); err != nil {
-		return nil, fmt.Errorf("make the staging root: %w", err)
-	}
-	root, err := os.MkdirTemp(in, "test-")
+func (h *Test) newStage(kind ports.ScratchKind) (*stage, error) {
+	root, err := h.Work.Scratch(kind)
 	if err != nil {
 		return nil, fmt.Errorf("make the call's folder: %w", err)
 	}
@@ -428,7 +419,7 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
 		return h.refuse(c, started, failureOf(err))
 	}
-	st, err := h.newStage(h.StageRoot)
+	st, err := h.newStage(ports.ScratchTest)
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not stage the test products")
 	}
@@ -767,7 +758,7 @@ func (h *Test) headless(ctx context.Context, c *service.Request, started time.Ti
 	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
 		return h.refuse(c, started, failureOf(err))
 	}
-	st, err := h.newStage(h.HeadlessRoot)
+	st, err := h.newStage(ports.ScratchHeadless)
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not stage the test products")
 	}

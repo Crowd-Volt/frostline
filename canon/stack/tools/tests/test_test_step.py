@@ -113,11 +113,12 @@ class TheHeadlessStageIsVisibleToTheGuardedTree(unittest.TestCase):
     def test_the_cores_headless_stage_is_not_hidden(self) -> None:
         import frostline_nsguard as guard
 
-        main = TOOLS.parents[1] / "go" / "cmd" / "frostline-core" / "main.go"
+        main = TOOLS.parents[1] / "go" / "adapters" / "workspace" / "workspace.go"
         if not main.is_file():
             self.skipTest("an installed kit carries no Go source")
         named = re.findall(
-            r'HeadlessRoot: filepath\.Join\(state, "([^"]+)"\)', main.read_text()
+            r'headlessRoot\(\) string \{ return filepath\.Join\(s\.State, "([^"]+)"\) \}',
+            main.read_text(),
         )
         self.assertEqual(len(named), 1, named)
         hidden = {

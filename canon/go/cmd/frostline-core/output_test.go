@@ -1,6 +1,7 @@
 package main
 
 import (
+	"frostline/adapters/workspace/workspacetest"
 	"io"
 	"os"
 	"path/filepath"
@@ -73,7 +74,7 @@ func TestArchiveQuotaRefusesASecondCallBeforeStaging(t *testing.T) {
 	input, err := os.Open(path) //nolint:gosec // private test fixture
 	must(t, err)
 	defer func() { _ = input.Close() }()
-	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: &pyruntime.Runner{State: state, Wrapper: "/bin/true"}}
+	bridge := &legacyBridge{procRoot: workspacetest.HostProc(t), r: &pyruntime.Runner{State: state, Wrapper: "/bin/true"}}
 	const uid uint32 = 1000
 	bridge.archives.book.Add(uid, archiveUsage{bytes: 1})
 	var stderr strings.Builder
@@ -103,7 +104,7 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test wrapper
 	source := filepath.Join(state, "fixture.tar")
 	must(t, os.WriteFile(source, []byte("archive"), 0o600))
-	b := legacyBridge{procRoot: hostProcFixture(t), r: &pyruntime.Runner{State: state, Wrapper: script}, archives: archiveBudget{
+	b := legacyBridge{procRoot: workspacetest.HostProc(t), r: &pyruntime.Runner{State: state, Wrapper: script}, archives: archiveBudget{
 		probe: func(string) (archiveUsage, uint64, error) {
 			return archiveUsage{bytes: 64 << 30, inodes: 1_000_000}, 4096, nil
 		},
@@ -166,7 +167,7 @@ test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
 			args, err := service.NativeDecoders(catalog())[verb]([]byte(`{"source":"/caller/Tree"}`))
 			must(t, err)
 			const uid = 1000
-			b := legacyBridge{procRoot: hostProcFixture(t), r: &pyruntime.Runner{State: state, Wrapper: script}, archives: archiveBudget{
+			b := legacyBridge{procRoot: workspacetest.HostProc(t), r: &pyruntime.Runner{State: state, Wrapper: script}, archives: archiveBudget{
 				probe: func(string) (archiveUsage, uint64, error) {
 					return archiveUsage{bytes: 64 << 30, inodes: 1_000_000}, 4096, nil
 				},

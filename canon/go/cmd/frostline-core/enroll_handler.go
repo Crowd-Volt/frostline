@@ -17,7 +17,6 @@ import (
 	"frostline/api/local"
 	"frostline/api/signedmanifest"
 	"frostline/api/wire"
-	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -115,7 +114,7 @@ func enrollHandler(store enrollStore, member enrollAccount, sign manifestSigner)
 		if !ok || args.Action == nil || args.Value == nil {
 			return enrollRefusal(wire.CodeUsage, errUsageEnroll), nil
 		}
-		return enrollServe(ctx, store, member, sign, c.Principal, c.Origin, *args.Action, *args.Value), nil
+		return enrollServe(ctx, store, member, sign, &c.Caller, *args.Action, *args.Value), nil
 	}
 }
 
@@ -138,24 +137,24 @@ func enrollManifest(sign manifestSigner) service.Reply {
 	return enrollResult(m)
 }
 
-func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p principal.Principal, origin wire.Origin, action, value string) service.Reply {
-	if p.Delegated || p.Role != principal.RoleRoot && p.Role != principal.RoleAdmin && p.Role != principal.RoleMember {
+func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, caller *service.Caller, action, value string) service.Reply {
+	if !caller.Enrolls() {
 		return enrollRefusal(wire.CodeDenied, errors.New("_enroll is for the box's people, not the service"))
 	}
 	switch action {
 	case "mint":
 		// A code becomes a 90-day token on the member's serve, so minting is a direct-shell act like forward changes are: a
 		// forced-command key, an MCP or Code Mode child, a gated origin or serve itself never mints (REVIEW-1684b B1).
-		if origin.Restricted() {
+		if caller.Origin.Restricted() {
 			return enrollRefusal(wire.CodeDenied, errors.New("invites require a direct shell as your Unix account"))
 		}
-		return enrollMint(ctx, store, member, sign, p, value)
+		return enrollMint(ctx, store, member, sign, caller, value)
 	case "manifest":
 		// The core-signed client manifest (REVIEW-1690 B2): any caller the core admits may ask, from any origin; serve relays
 		// it to a laptop whose invite carried the fingerprint of the key that signs it.
 		return enrollManifest(sign)
 	case "revoke":
-		return enrollRevoke(ctx, store, p, value)
+		return enrollRevoke(ctx, store, caller, value)
 	case "check", "redeem":
 		if !enrollCodeRE.MatchString(value) {
 			return enrollRefusal(wire.CodeDenied, sqlite.ErrEnrollCode)
@@ -164,20 +163,20 @@ func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, s
 		if action == "redeem" {
 			use = store.RedeemEnrollCode
 		}
-		if err := use(ctx, p.UID, value); err != nil {
+		if err := use(ctx, caller.Principal.UID, value); err != nil {
 			if errors.Is(err, sqlite.ErrEnrollCode) {
 				return enrollRefusal(wire.CodeDenied, err)
 			}
 			return enrollRefusal(wire.CodeDeviceFailure, err)
 		}
-		return enrollResult(map[string]string{"account": p.Account})
+		return enrollResult(map[string]string{"account": caller.Principal.Account})
 	default:
 		return enrollRefusal(wire.CodeUsage, errUsageEnroll)
 	}
 }
 
-func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p principal.Principal, name string) service.Reply {
-	if p.Role == principal.RoleMember && name != p.Account {
+func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, caller *service.Caller, name string) service.Reply {
+	if caller.Member() && name != caller.Principal.Account {
 		return enrollRefusal(wire.CodeDenied, errors.New("a member may invite only itself; an admin invites others"))
 	}
 	uid, err := member(name)
@@ -215,8 +214,8 @@ func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, si
 
 // enrollRevoke withdraws an unused code by the id its mint printed. Only an administrator does: a member who lost a code asks
 // its admin, and a withdrawn code is one the box no longer knows (redeem says what it says for any unknown code).
-func enrollRevoke(ctx context.Context, store enrollStore, p principal.Principal, id string) service.Reply {
-	if p.Role != principal.RoleRoot && p.Role != principal.RoleAdmin {
+func enrollRevoke(ctx context.Context, store enrollStore, caller *service.Caller, id string) service.Reply {
+	if !caller.Administrator() {
 		return enrollRefusal(wire.CodeDenied, errors.New("only an administrator withdraws an invite"))
 	}
 	if !sqlite.ValidEnrollID(id) {

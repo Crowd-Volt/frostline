@@ -20,7 +20,6 @@ import (
 
 const (
 	pushMaxBytes = 64 << 20 // the most `push-file` takes in one call, a file or a whole tar
-	pushScratch  = "push-"
 )
 
 var (
@@ -31,15 +30,15 @@ var (
 )
 
 // Pusher puts a caller's files in an app's home: the saved copy under STATE/appdata/KEY/BUNDLE/home and the running session's
-// home (frostline_core.cmd_push_file). Private makes a working folder of the core's own, for the unpacked input.
+// home (frostline_core.cmd_push_file). Work makes a working folder of the core's own, for the unpacked input.
 type Pusher struct {
-	Private func(pattern string) (string, error)
-	State   string
+	Work  ports.Workspace
+	State string
 }
 
 // NewPusher is the pusher of the state folder.
-func NewPusher(state string, private func(pattern string) (string, error)) Pusher {
-	return Pusher{State: state, Private: private}
+func NewPusher(state string, work ports.Workspace) Pusher {
+	return Pusher{State: state, Work: work}
 }
 
 // Store is frostline_core.app_data_store: STATE/appdata/KEY/BUNDLE, or "" when the bundle id cannot name a store.
@@ -66,7 +65,7 @@ func (p Pusher) Stage(ctx context.Context, in ports.PushInput) (ports.PushStaged
 	if in.Copy == nil {
 		return nil, errPushNoInput
 	}
-	work, err := p.Private(pushScratch)
+	work, err := p.Work.Scratch(ports.ScratchPush)
 	if err != nil {
 		return nil, fmt.Errorf("make a private folder: %w", err)
 	}

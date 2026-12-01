@@ -18,6 +18,7 @@ import (
 //
 //	permission  authz.Hidden, authz.Decide and the positive-grant rule (serveCall, before the queue; commitCheck decides again)
 //	scope       the member's device default, the Code Mode grant and the route (scope.go, in permit)
+//	read        the late read gate of every verb that declares a read policy (readgate.go): the device it means, who owns the run there
 //	repeat      the verb's declared repeat semantics (native.go: registered, and named on the line)
 //	handler     Native.Handle, under the panic guard; Reply and error become one outcome
 //	settle      the drain and deadline mapping, so the row and the line show what the caller gets
@@ -159,6 +160,12 @@ func (s *Server) serve(ctx context.Context, native Native, registered bool, req 
 			out = failedReply(req, nil)
 		}
 	}()
+	req.Reads = s.reads
+	if native.Read != ReadUndeclared {
+		if refusal := s.reads.Admit(ctx, native.Read, req); refusal != nil {
+			return *refusal
+		}
+	}
 	reply, err := native.Handle(ctx, req)
 	if err != nil {
 		var refusal *Failure

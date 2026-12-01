@@ -91,6 +91,10 @@ type Request struct {
 	RequestID model.RequestID
 	// Inputs are the descriptors that follow the first one, in the order the front attached them (a test's --same-path folders).
 	Inputs []Input
+	// Read is what the read stage found for a verb whose Native.Read asks for it (ReadRefused, ReadStatus); nil for every other call.
+	Read *ReadAccess
+	// Reads is the read gate a handler asks again as the session changes (ReadHanded). The pipeline sets it on every call.
+	Reads *ReadGate
 	// Caller is who the call is made as, built once by the permission stage (and promoted: c.Principal, c.Team, c.Origin).
 	Caller
 	TTY    wire.TTY
@@ -114,6 +118,9 @@ type Config struct {
 	// Sessions is the live state the scope stage reads (scope.go). Without it a Go verb's call keeps authz.Decide's
 	// verdict: no default device is resolved and a deferral stays a deferral.
 	Sessions Sessions
+	// Reads is the host the read gate looks at: the session of a device and the owner of its run (readgate.go). Without it a call
+	// that needs the gate is refused as unreadable.
+	Reads    ReadHost
 	Verbs    *Manifest
 	Decoders map[string]ArgsDecoder
 	// Natives is every Go verb, registered once (native.go). The manifest says which verbs Go serves; NewServer refuses a
@@ -169,6 +176,7 @@ type Server struct {
 	inflight   map[wire.CallID]*running
 	acceptDone chan struct{}
 	state      State
+	reads      *ReadGate
 	cfg        Config
 	wg         sync.WaitGroup
 	seq        uint64
@@ -203,6 +211,11 @@ func NewServer(config *Config) (*Server, error) {
 			return nil, fmt.Errorf("%w: %s", ErrNotGo, name)
 		}
 	}
+	for _, name := range config.Natives.Names() {
+		if native, _ := config.Natives.Lookup(name); config.Reads == nil && native.Read != ReadUndeclared && native.Read != ReadOwn {
+			return nil, fmt.Errorf("%w: %s declares read policy %s and the server has no host to read sessions from", ErrNative, name, native.Read)
+		}
+	}
 	cfg := *config
 	if cfg.DrainCap == 0 {
 		cfg.DrainCap = DrainCap
@@ -210,7 +223,7 @@ func NewServer(config *Config) (*Server, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Server{cfg: cfg, sched: NewScheduler(QueueBound), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
+	return &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads, Facts: cfg.Facts}, sched: NewScheduler(QueueBound), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
 		acceptDone: make(chan struct{}), tails: newTails(),
 		inflight: map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, storesUID: map[uint32]int{}, state: Starting}, nil
 }

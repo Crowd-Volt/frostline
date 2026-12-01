@@ -327,12 +327,12 @@ func (m *mediaCall) sendBytes(name string, body []byte) *service.Failure {
 // read), so every form needs the owner's grant and declares a repeat that converges: a second start restarts the export, a second
 // stop finds none and says so, the readers change nothing.
 func (v *Verbs) motionNative() service.Native {
-	return service.Native{Name: "motion", Handle: v.serveMotion, Repeat: service.Converges, Gate: service.GrantRequired, OnLiveDevice: true}
+	return service.Native{Name: "motion", Handle: v.serveMotion, Repeat: service.Converges, Gate: service.GrantRequired, Read: service.ReadRefused, OnLiveDevice: true}
 }
 
 func (v *Verbs) frameNative() service.Native {
 	// frame acts on the device the caller has up, as motion, take and record do (a code-mode run resolves its own device only so).
-	return service.Native{Name: "frame", Handle: v.serveFrame, Repeat: service.Converges, Gate: service.GrantRequired, Concurrent: true, OnLiveDevice: true,
+	return service.Native{Name: "frame", Handle: v.serveFrame, Repeat: service.Converges, Gate: service.GrantRequired, Read: service.ReadRefused, Concurrent: true, OnLiveDevice: true,
 		NothingRunning: v.frameNothingRunning, NothingRunningNamed: true}
 }
 

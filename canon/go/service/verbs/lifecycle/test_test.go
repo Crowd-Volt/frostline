@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"frostline/ports/fake"
 	"io"
 	"os"
 	"path/filepath"
@@ -100,7 +101,7 @@ func newTestStage(t *testing.T) *testStage {
 	root := t.TempDir()
 	r := &runnerStub{}
 	headless := filepath.Join(t.TempDir(), "headless-io")
-	h := &Test{Runner: r, Extract: laidOut(t), StageRoot: root, HeadlessRoot: headless, Sessions: emptySessions{}}
+	h := &Test{Runner: r, Extract: laidOut(t), Work: &fake.Workspace{Dir: root, Headless: headless}, Sessions: emptySessions{}}
 	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
 	return &testStage{root: root, headless: headless, handle: h, runner: r}
 }

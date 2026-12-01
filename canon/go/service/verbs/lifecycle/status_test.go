@@ -181,7 +181,7 @@ func TestTheStatusHandlerAppliesTheReadGateAndAnswersFromHostFacts(t *testing.T)
 			c := statusCall(t, tc.account, tc.team, tc.device)
 			var out, errOut statusOut
 			c.Stdout, c.Stderr = &out, &errOut
-			o, _ := h.Handle(t.Context(), c)
+			o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
 			wantDevice := tc.device
 			if wantDevice == "" {
 				wantDevice = "alice"
@@ -231,7 +231,7 @@ func TestTheStatusHandlerMergesWhatTheDeviceRuntimeReports(t *testing.T) {
 		c := statusCall(t, "", false, "")
 		var out statusOut
 		c.Stdout = &out
-		o, _ := h.Handle(t.Context(), c)
+		o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
 		if o.Err != nil {
 			t.Fatalf("%+v", o)
 		}
@@ -275,7 +275,7 @@ func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
 	c := statusCall(t, "", false, "")
 	var out statusOut
 	c.Stdout = &out
-	o, _ := h.Handle(t.Context(), c)
+	o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
 	if o.Err != nil {
 		t.Fatalf("%+v", o)
 	}
@@ -304,20 +304,20 @@ func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
 	c.Output = wire.OutputHuman
 	var out statusOut
 	c.Stdout = &out
-	if o, _ := h.Handle(t.Context(), c); o.Err != nil ||
+	if o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c)); o.Err != nil ||
 		out.String() != "No app is running.  Start one: frostline up NAME   (frostline apps lists them)\n" {
 		t.Fatalf("%+v %q", o, out.String())
 	}
 	out.Reset()
 	c.Reply = wire.ReplyTyped
-	if o, _ := h.Handle(t.Context(), c); o.Err != nil || len(o.Result) == 0 || out.Len() != 0 {
+	if o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c)); o.Err != nil || len(o.Result) == 0 || out.Len() != 0 {
 		t.Fatalf("typed: %+v %q", o, out.String())
 	}
 	denied := statusCall(t, "alice", true, "bob")
 	denied.Output = wire.OutputHuman
 	var dout, derr statusOut
 	denied.Stdout, denied.Stderr = &dout, &derr
-	if o, _ := h.Handle(t.Context(), denied); o.Err == nil || dout.Len() != 0 ||
+	if o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, denied)); o.Err == nil || dout.Len() != 0 ||
 		derr.String() != "✗ Device bob is private to its owner.\n  Next:  "+statusPermissionNext+"\n" {
 		t.Fatalf("%+v %q %q", o, dout.String(), derr.String())
 	}
@@ -350,7 +350,7 @@ func TestTheStatusHandlerRefusals(t *testing.T) {
 		c.Principal.Role, c.Output, c.Env = role, output, env
 		var out, errOut statusOut
 		c.Stdout, c.Stderr = &out, &errOut
-		reply, _ := h.Handle(t.Context(), c)
+		reply, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
 		return reply, out.String(), errOut.String()
 	}
 	h := statusHandlerOf(host, facts, fakeSteps{}, time.Now, installed)
@@ -408,7 +408,7 @@ func TestTheStatusHandlerPrintsTheCallersMarks(t *testing.T) {
 		c.Output, c.Env = wire.OutputHuman, map[string]string{"LANG": env}
 		var out statusOut
 		c.Stdout = &out
-		if o, _ := h.Handle(t.Context(), c); o.Err != nil || !strings.HasPrefix(out.String(), want) {
+		if o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c)); o.Err != nil || !strings.HasPrefix(out.String(), want) {
 			t.Errorf("LANG=%q: %+v %q", env, o, out.String())
 		}
 	}
@@ -487,7 +487,7 @@ func TestHumanLinesOfBuiltBodiesMatchThePythonGolden(t *testing.T) {
 		c.Output = wire.OutputHuman
 		var out statusOut
 		c.Stdout = &out
-		o, _ := h.Handle(t.Context(), c)
+		o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
 		if o.Err != nil {
 			t.Fatalf("case %d: %+v", i, o.Err)
 		}

@@ -173,7 +173,7 @@ func newTestCore(t *testing.T) *testCore {
 			native.Repeat = service.ReadOnly
 		}
 		if authz.LateReadGate(name) {
-			native.Gate = service.LateRead
+			native.Gate, native.Read = service.LateRead, service.ReadOwn
 		}
 		verbs = append(verbs, native)
 		rows = append(rows, service.Verb{Name: name, Impl: service.ImplGo, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}})

@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"frostline/api/wire"
-	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/schema"
 	"frostline/service"
@@ -49,7 +48,7 @@ func (h *Claim) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 		return service.Reply{}, failure(wire.CodeDenied, fmt.Sprintf("a session claims only its own device (%s); this call is for %s", device, c.Device))
 	}
 	p := c.Principal
-	if (p.Role != principal.RoleMember && p.Role != principal.RoleAdmin) || p.Account == "" {
+	if !c.Person() {
 		return service.Reply{}, failure(wire.CodeDenied, "claim is for the box's people, not the service")
 	}
 	if !c.Team {

@@ -104,6 +104,9 @@ type Native struct {
 	Repeat Repeat
 	// Gate is how a call reaches Handle.
 	Gate Gate
+	// Read is how the pipeline's read stage treats the call before Handle (readgate.go). A LateRead verb must declare one; a verb
+	// that is granted by authz.Decide may declare ReadRefused as a second check on the device's session.
+	Read ReadPolicy
 	// Concurrent lets the verb's calls share their device with the others, as the legacy verbs do: it keeps its own locks, and a
 	// `down` must be able to stop a launch in the middle of its wait.
 	Concurrent bool
@@ -150,6 +153,12 @@ func NewNatives(verbs ...Native) (*Natives, error) {
 			return nil, fmt.Errorf("%w: %s declares no gate", ErrNative, v.Name)
 		case v.Gate == LateWrite && authz.LateReadGate(v.Name):
 			return nil, fmt.Errorf("%w: %s is a read and cannot take the late write gate", ErrNative, v.Name)
+		case v.Read > ReadOwn:
+			return nil, fmt.Errorf("%w: %s declares an unknown read policy", ErrNative, v.Name)
+		case v.Gate == LateRead && v.Read == ReadUndeclared:
+			return nil, fmt.Errorf("%w: %s is a late read and declares no read policy", ErrNative, v.Name)
+		case v.Gate != LateRead && v.Read != ReadUndeclared && v.Read != ReadRefused:
+			return nil, fmt.Errorf("%w: %s declares read policy %s without the late read gate", ErrNative, v.Name, v.Read)
 		case (v.Gate == LateRead) != authz.LateReadGate(v.Name):
 			return nil, fmt.Errorf("%w: %s declares gate %s, which disagrees with authz.LateReadGate", ErrNative, v.Name, v.Gate)
 		case (v.Repeat == ReadOnly) != authz.IsRead(v.Name):
@@ -189,4 +198,39 @@ func (n *Natives) Verbs() []Native {
 		out = append(out, n.verbs[name])
 	}
 	return slices.Clone(out)
+}
+
+// Family is the verbs one package serves, registered together: a package builds its handlers from its own dependencies and declares
+// every verb's policy (repeat, gate, read policy, scope) on the verb itself. NewFamilies is the one place they meet the registry, and
+// it refuses a verb whose declaration is not valid, naming the family that declared it.
+type Family struct {
+	// Name is the package, in the words a refusal uses.
+	Name  string
+	Verbs []Native
+}
+
+// ErrFamily is a family the registry refuses to build.
+var ErrFamily = errors.New("verb family")
+
+// NewFamilies builds the registry of the Go verbs from the families that serve them. A verb served by two families, or by one that
+// has no name, is refused as every invalid declaration is (NewNatives), and the refusal names the family.
+func NewFamilies(families ...Family) (*Natives, error) {
+	var verbs []Native
+	owner := map[string]string{}
+	for _, f := range families {
+		if f.Name == "" {
+			return nil, fmt.Errorf("%w: a family with no name", ErrFamily)
+		}
+		for _, v := range f.Verbs {
+			if other, taken := owner[v.Name]; taken && v.Name != "" {
+				return nil, fmt.Errorf("%w: %s is served by both %s and %s", ErrFamily, v.Name, other, f.Name)
+			}
+			owner[v.Name] = f.Name
+			if _, err := NewNatives(v); err != nil {
+				return nil, fmt.Errorf("%s: %w", f.Name, err)
+			}
+			verbs = append(verbs, v)
+		}
+	}
+	return NewNatives(verbs...)
 }

@@ -309,7 +309,7 @@ func TestAStoreThatFailsIsAFailureNotARefusal(t *testing.T) {
 
 func TestRemoveIsRegisteredAsAGrantedVerbThatConverges(t *testing.T) {
 	var found bool
-	for _, n := range Natives(&Reads{}, &fakeStore{}, nil, Budget{}, &Down{}, nil, TestHost{}, nil, PushBudget{}, &service.PageSlot{}, &RuntimeReads{}, &Record{}) {
+	for _, n := range testFamily().Verbs {
 		if n.Name == "remove" {
 			found = n.Repeat == service.Converges && n.Gate == service.GrantRequired
 		}

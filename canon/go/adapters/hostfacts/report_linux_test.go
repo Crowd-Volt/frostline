@@ -2,6 +2,7 @@ package hostfacts
 
 import (
 	"encoding/json"
+	"frostline/ports/fake"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,7 +38,7 @@ func TestReportFactsReadTheKitTheHostAndRunTheKitsOwnTools(t *testing.T) {
 		t.Skip("no python3")
 	}
 	kit, state := fakeKit(t)
-	h := &ReportFacts{Kit: kit, State: state, Python: "python3"}
+	h := &ReportFacts{Kit: kit, State: state, Python: "python3", Work: &fake.Workspace{Dir: t.TempDir()}}
 	facts := h.Facts(t.Context())
 	var k map[string]any
 	if err := json.Unmarshal(facts.Kit, &k); err != nil {

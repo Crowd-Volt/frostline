@@ -61,3 +61,34 @@ func TestACallerIsMadeOnceFromThePrincipal(t *testing.T) {
 		}
 	}
 }
+
+func TestACallersRoleQuestionsAreAnsweredInOnePlace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                        string
+		who                                         principal.Principal
+		person, administrator, enrolls, member, box bool
+	}{
+		{"a member", principal.Principal{Account: "alice", Role: principal.RoleMember}, true, false, true, true, false},
+		{"an admin", principal.Principal{Account: "root2", Role: principal.RoleAdmin}, true, true, true, false, false},
+		{"root", principal.Principal{Role: principal.RoleRoot}, false, true, true, false, true},
+		{"the service", principal.Principal{Account: "svc", Role: principal.RoleService}, false, false, false, false, true},
+		{"a delegated member", principal.Principal{Account: "alice", Role: principal.RoleMember, Delegated: true}, true, false, false, true, false},
+		{"a member with no account", principal.Principal{Role: principal.RoleMember}, false, false, true, true, false},
+	} {
+		c := &Caller{Principal: tc.who}
+		if c.Person() != tc.person || c.Administrator() != tc.administrator || c.Enrolls() != tc.enrolls || c.Member() != tc.member || c.Box() != tc.box {
+			t.Errorf("%s: person %v administrator %v enrolls %v member %v box %v", tc.name, c.Person(), c.Administrator(), c.Enrolls(), c.Member(), c.Box())
+		}
+	}
+	member, root := &Caller{Principal: principal.Principal{Account: "alice", Role: principal.RoleMember}}, &Caller{Principal: principal.Principal{Role: principal.RoleRoot}}
+	for _, tc := range []struct {
+		who   *Caller
+		owner model.Owner
+		want  bool
+	}{{member, "", true}, {member, "alice", true}, {member, "bob", false}, {root, "bob", true}} {
+		if got := tc.who.Reaches(tc.owner); got != tc.want {
+			t.Errorf("%+v reaches %q: %v, want %v", tc.who.Principal, tc.owner, got, tc.want)
+		}
+	}
+}

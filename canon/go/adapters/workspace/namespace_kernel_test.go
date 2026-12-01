@@ -1,6 +1,6 @@
 //go:build linux
 
-package main
+package workspace
 
 import (
 	"bufio"
@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"frostline/adapters/workspace/workspacetest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,7 +47,7 @@ func TestFullIdentityMapsRequireBothCompleteKernelMaps(t *testing.T) {
 
 func TestMaskedPeerDoesNotFallBackWhenNamespaceLinkIsMissing(t *testing.T) {
 	t.Parallel()
-	proc := hostProcFixture(t)
+	proc := workspacetest.HostProc(t)
 	peer := filepath.Join(proc, "123", "task", "123")
 	must(t, os.MkdirAll(filepath.Join(peer, "ns"), 0o700))
 	must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
@@ -59,7 +60,7 @@ func TestMaskedPeerDoesNotFallBackWhenNamespaceLinkIsMissing(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(dir, name), []byte(identityMap), 0o600))
 		}
 	}
-	if err := checkCoreIONamespaces(proc, "/state/core-io", 1000); !errors.Is(err, errUnmaskedCoreIO) {
+	if err := CheckNamespaces(proc, "/state/core-io", 1000); !errors.Is(err, errUnmaskedCoreIO) {
 		t.Fatalf("missing namespace link was treated as protected: %v", err)
 	}
 }

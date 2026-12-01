@@ -41,7 +41,7 @@ func TestEnrollManifest(t *testing.T) {
 	alice := principal.Principal{Account: "alice", Role: principal.RoleMember, UID: 1001}
 	ask := func() signedmanifest.Manifest {
 		t.Helper()
-		out := enrollServe(t.Context(), store, member, sign, alice, wire.OriginServe, "manifest", "client")
+		out := enrollServe(t.Context(), store, member, sign, asCaller(alice, wire.OriginServe), "manifest", "client")
 		var m signedmanifest.Manifest
 		if out.Code != 0 || json.Unmarshal(out.Result, &m) != nil {
 			t.Fatalf("manifest: %+v", out)
@@ -70,11 +70,11 @@ func TestEnrollManifest(t *testing.T) {
 	if err != nil || next.Verify(fp) != nil || next.Verify(strings.Repeat("0", 64)) == nil {
 		t.Fatalf("verify: %v", err)
 	}
-	if out := enrollServe(t.Context(), store, member, sign, principal.Principal{Account: "svc", Role: principal.RoleService, UID: 1}, wire.OriginCLI, "manifest", "client"); out.Code == 0 {
+	if out := enrollServe(t.Context(), store, member, sign, asCaller(principal.Principal{Account: "svc", Role: principal.RoleService, UID: 1}, wire.OriginCLI), "manifest", "client"); out.Code == 0 {
 		t.Fatal("the service account asked for a manifest")
 	}
 	admin := principal.Principal{Account: "boss", Role: principal.RoleAdmin, UID: 1000}
-	out := enrollServe(t.Context(), store, member, sign, admin, wire.OriginCLI, "mint", "alice")
+	out := enrollServe(t.Context(), store, member, sign, asCaller(admin, wire.OriginCLI), "mint", "alice")
 	var minted struct {
 		Core   string `json:"core"`
 		PinSet string `json:"pinset"`
@@ -83,7 +83,7 @@ func TestEnrollManifest(t *testing.T) {
 	if out.Code != 0 || json.Unmarshal(out.Result, &minted) != nil || minted.Core != fp || minted.PinSet != next.PinSet() || len(minted.PinSet) != 64 || minted.Seq != next.Seq {
 		t.Fatalf("mint %+v", out)
 	}
-	if out = enrollServe(t.Context(), store, member, sign, admin, wire.OriginServe, "mint", "alice"); out.Code == 0 {
+	if out = enrollServe(t.Context(), store, member, sign, asCaller(admin, wire.OriginServe), "mint", "alice"); out.Code == 0 {
 		t.Fatal("a serve origin minted")
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"frostline/adapters/workspace/workspacetest"
 	"image"
 	"image/png"
 	"io"
@@ -29,7 +30,7 @@ func TestPublishCheckedScreenshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bridge := legacyBridge{r: &pyruntime.Runner{State: t.TempDir()}, procRoot: hostProcFixture(t)}
+	bridge := legacyBridge{r: &pyruntime.Runner{State: t.TempDir()}, procRoot: workspacetest.HostProc(t)}
 	var stdout, artifact bytes.Buffer
 	call := &service.Request{Stdout: &stdout, Artifact: func(meta wire.Artifact, fd *os.File) error {
 		if meta.Name != "path" || meta.Kind != wire.ArtifactFile {

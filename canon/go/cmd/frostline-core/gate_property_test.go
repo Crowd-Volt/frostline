@@ -69,24 +69,26 @@ func newGateBox(t *testing.T) *gateBox {
 			t.Fatalf("the test box's ownership book is %T", bridge.owners)
 		}
 		cat := catalog()
-		natives, closeNatives, err := coreNatives(t.Context(), bridge, store, cat, facts,
+		families, closeNatives, err := coreFamilies(t.Context(), bridge, store, cat, facts,
 			func(string) (uint32, error) { return 0, errors.New("not a member") }, nil, newBlobStore(facts.State, &bridge.archives),
 			t.TempDir(), facts.State, 0, "owner")
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = closeNatives() })
-		for i := range natives {
-			verb, handle := natives[i].Name, natives[i].Handle
-			natives[i].Handle = func(ctx context.Context, c *service.Request) (service.Reply, error) {
-				spy.mu.Lock()
-				spy.ran[verb]++
-				spy.mu.Unlock()
-				return handle(ctx, c)
+		for _, family := range families {
+			for i := range family.Verbs {
+				verb, handle := family.Verbs[i].Name, family.Verbs[i].Handle
+				family.Verbs[i].Handle = func(ctx context.Context, c *service.Request) (service.Reply, error) {
+					spy.mu.Lock()
+					spy.ran[verb]++
+					spy.mu.Unlock()
+					return handle(ctx, c)
+				}
 			}
 		}
 		var err2 error
-		registry, err2 = service.NewNatives(natives...)
+		registry, err2 = service.NewFamilies(families...)
 		if err2 != nil {
 			t.Fatal(err2)
 		}

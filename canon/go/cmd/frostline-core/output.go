@@ -7,11 +7,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"frostline/adapters/hostfacts"
+	"frostline/adapters/workspace"
 	"frostline/api/wire"
+	"frostline/ports"
 	"frostline/service"
 )
 
@@ -30,7 +31,7 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiv
 	if c.InputFile == nil {
 		return "", errArchiveInput
 	}
-	work, err := b.privateDir("archive-")
+	work, err := b.work().Scratch(ports.ScratchArchive)
 	if err != nil {
 		return "", err
 	}
@@ -40,68 +41,17 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiv
 	return work, nil
 }
 
-func (b *legacyBridge) privateDir(pattern string) (string, error) {
-	root, err := privateRoot(b.r.State)
-	if err != nil {
-		return "", err
-	}
-	if checkErr := b.checkPrivateNamespaces(root); checkErr != nil {
-		return "", checkErr
-	}
-	work, err := os.MkdirTemp(root, pattern)
-	if err != nil {
-		return "", fmt.Errorf("create private output directory: %w", err)
-	}
-	return work, nil
+// work is the core's private workspace: the one maker of the folders it stages a call's files in.
+func (b *legacyBridge) work() *workspace.Space {
+	return &workspace.Space{State: b.r.State, Proc: b.procRoot}
 }
 
-func (b *legacyBridge) checkPrivateNamespaces(root string) error {
-	proc := b.procRoot
-	if proc == "" {
-		proc = "/proc"
-	}
-	return checkCoreIONamespaces(proc, root, os.Geteuid())
-}
-
-func privateRoot(stateDir string) (string, error) {
-	state, err := filepath.EvalSymlinks(stateDir)
-	if err != nil {
-		return "", fmt.Errorf("resolve state directory: %w", err)
-	}
-	root := filepath.Join(state, "core-io")
-	if mkdirErr := os.Mkdir(root, 0o700); mkdirErr != nil && !errors.Is(mkdirErr, os.ErrExist) {
-		return "", fmt.Errorf("create private output root: %w", mkdirErr)
-	}
-	st, err := os.Lstat(root)
-	if err != nil {
-		return "", fmt.Errorf("inspect private output root: %w", err)
-	}
-	owner, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || !st.IsDir() || st.Mode() != os.ModeDir|0o700 || int(owner.Uid) != os.Getuid() {
-		return "", errScreenshotArtifact
-	}
-	return root, nil
-}
-
+// sweepPrivateIO removes what a stopped core left staged, and the recordings no session holds.
 func sweepPrivateIO(state string, sessions hostfacts.SessionBook) error {
-	root, err := privateRoot(state)
-	if err != nil {
+	if err := (&workspace.Space{State: state}).Sweep(); err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return fmt.Errorf("list stale caller I/O: %w", err)
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasPrefix(name, "shot-") && !strings.HasPrefix(name, "gesture-") && !strings.HasPrefix(name, "archive-") && !strings.HasPrefix(name, "test-") && !strings.HasPrefix(name, ".take-stage-") {
-			continue
-		}
-		if removeErr := os.RemoveAll(filepath.Join(root, name)); removeErr != nil {
-			return fmt.Errorf("remove stale caller I/O: %w", removeErr)
-		}
-	}
-	return errors.Join(hostfacts.SweepStages(filepath.Join(state, "headless-io"), "test-"), sweepRecordings(context.Background(), state, sessions))
+	return sweepRecordings(context.Background(), state, sessions)
 }
 
 func stageInput(ctx context.Context, path string, input *os.File, kind wire.FDKind, limit int64) error {

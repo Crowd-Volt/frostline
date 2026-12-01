@@ -62,7 +62,7 @@ func (r *waitRig) run(t *testing.T, account string, team bool, device, args stri
 	}
 	var out, errOut statusOut
 	c.Stdout, c.Stderr = &out, &errOut
-	o, _ := r.h.Handle(t.Context(), c)
+	o, _ := r.h.Handle(t.Context(), through(&r.h.Reads, service.ReadHanded, c))
 	var obj map[string]any
 	_ = json.Unmarshal([]byte(out.String()), &obj)
 	return o, obj, out.String()

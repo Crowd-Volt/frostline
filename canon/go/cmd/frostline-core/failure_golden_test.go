@@ -17,7 +17,7 @@ func TestEveryCoreRefusalAnswersAsItAlwaysDid(t *testing.T) {
 	t.Parallel()
 	g := servicetest.NewGolden(t)
 	for _, d := range []*authz.Denial{{Message: "that device belongs to alice"}, {Message: "no app is running", NotStarted: true}} {
-		g.Both("gate/"+d.Message, func(c *service.Request) service.Reply { c.Verb = "look"; return readDenied(c, "look", d) })
+		g.Both("gate/"+d.Message, func(c *service.Request) service.Reply { c.Verb = "look"; return service.ReadRefusal(c, d) })
 	}
 	for _, e := range []struct {
 		name    string

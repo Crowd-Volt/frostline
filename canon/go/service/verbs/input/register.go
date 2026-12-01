@@ -8,10 +8,11 @@ import (
 	"frostline/service"
 )
 
-// Natives are the input verbs the installed schema has the core serve, ready to register: each one journaled (a repeated call is
+// Family is the input verbs the installed schema has the core serve, ready to register: each one journaled (a repeated call is
 // answered by the journal, not sent again) and run on the caller's live device. pages, when swipe is served, becomes find --scroll's swipe.
-func (v *Verbs) Natives(catalog *schema.Catalog, pages *service.PageSlot) []service.Native {
-	var out []service.Native
+// first are the verbs the core builds itself (tap, whose handler needs its own target), registered ahead of the others.
+func (v *Verbs) Family(catalog *schema.Catalog, pages *service.Lent, first ...service.Native) service.Family {
+	out := first
 	for _, verb := range []struct {
 		handler Handler
 		name    string
@@ -26,7 +27,7 @@ func (v *Verbs) Natives(catalog *schema.Catalog, pages *service.PageSlot) []serv
 		out = append(out, service.Native{Name: verb.name, Handle: v.Serve(verb.handler), Repeat: service.Journaled,
 			Gate: service.GrantRequired, OnLiveDevice: true, NothingRunning: nothingRunning})
 	}
-	return out
+	return service.Family{Name: "input", Verbs: out}
 }
 
 // nothingRunning is a member's input on their default device when nothing was ever started there: "no app is running".

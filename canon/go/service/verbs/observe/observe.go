@@ -60,7 +60,7 @@ type Verbs struct {
 	Clock Clock
 	Open  ports.ObserverOpener
 	// Pages moves the screen for find --scroll; nil: this core cannot, and --scroll is refused in words.
-	Pages *service.PageSlot
+	Pages *service.Lent
 	// URL opens a device for `open-url` and `net probe` (nil: this core serves neither). Probe is what a probe reads of the box and
 	// Browser what open-url asks of the lifecycle verbs when a web link needs Safari.
 	URL     ports.URLOpener
@@ -76,15 +76,18 @@ type Verbs struct {
 	mediaMu sync.Mutex
 }
 
-// Natives are the verbs, ready to register. Each is a device read whose read gate (authz.LateReadGate) depends on the session's own
-// records: authz defers it, and the call reaches the handler on a deferral. logs applies its gate itself; the others are wrapped
-// in the gate by the caller that composes the core (cmd/frostline-core).
-func (v *Verbs) Natives() []service.Native {
-	read := func(name string, handle service.Handler, live bool) service.Native {
-		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: live}
+// Family is the verbs, ready to register. Each is a device read whose read gate (authz.LateReadGate) depends on the session's own
+// records: authz defers it, and the call reaches the handler on a deferral. The read stage (service/readgate.go) applies the gate
+// each verb declares before its handler runs: the screen reads are refused there; logs, report and autopsy judge the run they resolve.
+func (v *Verbs) Family() service.Family {
+	read := func(name string, handle service.Handler, live bool, policy service.ReadPolicy) service.Native {
+		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: policy, OnLiveDevice: live}
 	}
-	return append([]service.Native{read("wait-for", v.waitFor, false), read("wait-stable", v.waitStable, false), read("find", v.find, false),
-		read("expect", v.expect, false), read("logs", v.serveLogs, true), read("audio", v.serveAudio, true), read("report", v.serveReport, false), read("autopsy", v.serveAutopsy, false), v.motionNative(), v.frameNative()}, v.NetNatives()...)
+	verbs := append([]service.Native{read("wait-for", v.waitFor, false, service.ReadRefused), read("wait-stable", v.waitStable, false, service.ReadRefused),
+		read("find", v.find, false, service.ReadRefused), read("expect", v.expect, false, service.ReadRefused), read("logs", v.serveLogs, true, service.ReadOwn),
+		read("audio", v.serveAudio, true, service.ReadRefused), read("report", v.serveReport, false, service.ReadOwn), read("autopsy", v.serveAutopsy, false, service.ReadOwn),
+		v.motionNative(), v.frameNative()}, v.NetNatives()...)
+	return service.Family{Name: "observe", Verbs: verbs}
 }
 
 // object is a JSON object that keeps the order its keys were set in, as the Python CLI's dicts do.

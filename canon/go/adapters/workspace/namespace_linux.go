@@ -1,4 +1,4 @@
-package main
+package workspace
 
 import (
 	"errors"
@@ -14,14 +14,17 @@ import (
 
 var errUnmaskedCoreIO = errors.New("private caller I/O is unavailable while a service process has an unmasked mount namespace")
 
-func protectCoreProcess() error {
+// ProtectProcess makes the core process non-dumpable, so no other process of the box can read its memory.
+func ProtectProcess() error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return fmt.Errorf("disable dispatcher dumpability: %w", err)
 	}
 	return nil
 }
 
-func checkCoreIONamespaces(proc, target string, uid int) error {
+// CheckNamespaces refuses private staging while another process of the box sees target through a mount namespace the core's mask does not
+// cover: a process of the same user that could read what the core stages.
+func CheckNamespaces(proc, target string, uid int) error {
 	host := filepath.Join(proc, "self")
 	hostNS, err := os.Readlink(filepath.Join(host, "ns", "mnt"))
 	if err != nil {
@@ -264,7 +267,8 @@ type mountLocation struct {
 	point  string
 }
 
-var mountinfoUnescape = strings.NewReplacer(`\134`, `\`, `\040`, " ", `\011`, "\t", `\012`, "\n")
+var mountinfoUnescape = //nolint:gochecknoglobals // a fixed replacer
+strings.NewReplacer(`\134`, `\`, `\040`, " ", `\011`, "\t", `\012`, "\n")
 
 func mountLocationFromLine(line string) (mountLocation, bool) {
 	fields := strings.Fields(line)
@@ -343,7 +347,8 @@ func stateHasMountAlias(mounts []byte, state string, host mountLocation) bool {
 	return false
 }
 
-var mountinfoEscape = strings.NewReplacer(`\`, `\134`, " ", `\040`, "\t", `\011`, "\n", `\012`)
+var mountinfoEscape = //nolint:gochecknoglobals // a fixed replacer
+strings.NewReplacer(`\`, `\134`, " ", `\040`, "\t", `\011`, "\n", `\012`)
 
 func hasCoreIOMask(mounts []byte, target string) bool {
 	target = mountinfoEscape.Replace(target)
@@ -397,7 +402,8 @@ func maskReachesRoot(mounts []byte, target string) bool {
 	return len(parents) == 0
 }
 
-var overlayUnescape = strings.NewReplacer(
+var overlayUnescape = //nolint:gochecknoglobals // a fixed replacer
+strings.NewReplacer(
 	`\134`, `\`, `\040`, " ", `\011`, "\t", `\012`, "\n", `\054`, ",", `\072`, ":",
 )
 
@@ -430,7 +436,8 @@ func overlayUsesState(mounts []byte, state string) bool {
 
 // Legacy lowerdir uses colon separators and backslash escapes within each
 // path. Decode the mount table's outer escapes before honoring the inner ones.
-var legacyOverlayUnescape = strings.NewReplacer(
+var legacyOverlayUnescape = //nolint:gochecknoglobals // a fixed replacer
+strings.NewReplacer(
 	`\134`, `\`, `\040`, " ", `\011`, "\t", `\012`, "\n", `\054`, ",", `\072`, `\:`,
 )
 

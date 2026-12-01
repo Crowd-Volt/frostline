@@ -79,6 +79,7 @@ func TestReadGatedAppliesTheReadGateAndResolvesTheDefaultDevice(t *testing.T) {
 				return service.Reply{Started: true}, nil
 			}
 			c := statusCall(t, tc.account, tc.team, tc.device)
+			c.Verb = "look"
 			c.RunOwnerOnly = tc.owner
 			var out, errOut statusOut
 			c.Stdout, c.Stderr = &out, &errOut
@@ -87,8 +88,8 @@ func TestReadGatedAppliesTheReadGateAndResolvesTheDefaultDevice(t *testing.T) {
 				t.Fatalf("ran %v on %q, want run %v on %q (outcome %+v)", ran, ranDevice, tc.wantRun, tc.wantDevice, o)
 			}
 			if tc.wantDenied != "" {
-				if o.Err == nil || o.Err.Code != wire.CodeDenied || o.Err.Message != tc.wantDenied || !strings.Contains(errOut.String(), tc.wantDenied) ||
-					!strings.Contains(string(o.Err.Data), `"cmd": "look"`) || !strings.Contains(string(o.Err.Data), `"error": "permission"`) {
+				if o.Err == nil || o.Err.Code != wire.CodeDenied || o.Err.Message != tc.wantDenied || !strings.Contains(out.String()+errOut.String(), tc.wantDenied) ||
+					!strings.Contains(string(o.Err.Data), `"cmd":"look"`) || !strings.Contains(string(o.Err.Data), `"error":"permission"`) {
 					t.Fatalf("outcome %+v stderr %q", o, errOut.String())
 				}
 				return

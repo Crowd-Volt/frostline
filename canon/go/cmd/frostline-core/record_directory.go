@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"frostline/adapters/workspace"
+	"frostline/ports"
 	"io"
 	"os"
 	"path/filepath"
@@ -50,7 +52,7 @@ func openRecordDirectory(state string, principal principal.Principal, device wir
 	if err != nil {
 		return nil, err
 	}
-	base, err := privateRoot(state)
+	base, err := (&workspace.Space{State: state}).Root()
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +79,7 @@ func openRecordDirectory(state string, principal principal.Principal, device wir
 }
 
 func createTake(root *os.Root, base, key string, identity *takeIdentity) (*recordDirectory, error) {
-	staged, err := os.MkdirTemp(base, ".take-stage-")
+	staged, err := workspace.Stage(base, ports.ScratchTake)
 	if err != nil {
 		return nil, fmt.Errorf("stage recording: %w", err)
 	}

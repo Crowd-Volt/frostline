@@ -363,7 +363,7 @@ func TestHumanLines(t *testing.T) {
 
 func TestAddIsRegisteredAsAGrantedVerbThatConverges(t *testing.T) {
 	var found bool
-	for _, n := range Natives(&Reads{}, &fakeStore{}, nil, Budget{}, &Down{}, nil, TestHost{}, nil, PushBudget{}, &service.PageSlot{}, &RuntimeReads{}, &Record{}) {
+	for _, n := range testFamily().Verbs {
 		if n.Name == "add" {
 			found = n.Repeat == service.Converges && n.Gate == service.GrantRequired
 		}
@@ -371,7 +371,7 @@ func TestAddIsRegisteredAsAGrantedVerbThatConverges(t *testing.T) {
 	if !found {
 		t.Fatal("add is not registered as granted and converging")
 	}
-	if _, err := service.NewNatives(Natives(&Reads{}, &fakeStore{}, nil, Budget{}, &Down{}, nil, TestHost{}, nil, PushBudget{}, &service.PageSlot{}, &RuntimeReads{}, &Record{})...); err != nil {
+	if _, err := service.NewFamilies(testFamily()); err != nil {
 		t.Fatal(err)
 	}
 	_ = authz.AdminGroup

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"frostline/ports"
 	"io"
 	"os"
 	"os/exec"
@@ -19,6 +20,8 @@ import (
 // Tools runs the kit's own Python tools that analyse a box or a run and print a document (the setup status, the doctor): each one
 // process, started here and nowhere else, with the kit's tool named by path and no caller's word on its command line.
 type Tools struct {
+	// Work makes the private folder the doctor writes in.
+	Work ports.Workspace
 	// Kit is the installed kit's folder.
 	Kit string
 	// Python runs the tools (default /usr/bin/python3).
@@ -82,7 +85,10 @@ func (t Tools) Doctor(ctx context.Context, runDir string) []byte {
 	if _, err := os.Stat(tool); err != nil {
 		return nil
 	}
-	work, err := os.MkdirTemp("", "frostline-doctor-")
+	if t.Work == nil {
+		return nil
+	}
+	work, err := t.Work.Scratch(ports.ScratchReport)
 	if err != nil {
 		return nil
 	}

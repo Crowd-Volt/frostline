@@ -115,7 +115,7 @@ func TestReadGatedMatchesTheReviewersOracle(t *testing.T) {
 				continue
 			}
 			denied++
-			if ran || outcome.Err == nil || outcome.Err.Message != *c.Denial || !strings.Contains(errOut.String(), *c.Denial) {
+			if ran || outcome.Err == nil || outcome.Err.Message != *c.Denial || !strings.Contains(out.String()+errOut.String(), *c.Denial) {
 				t.Errorf("%s %+v: ran %v, outcome %+v, Python refuses with %q", verb, c, ran, outcome.Err, *c.Denial)
 			}
 		}

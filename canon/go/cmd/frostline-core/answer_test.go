@@ -169,7 +169,7 @@ func TestInputVerbsAnswerWhileTheSessionChanges(t *testing.T) {
 	device := &sessionChanges{}
 	cat := catalog()
 	input := inputverbs.New(nil, device.open, nil, nil)
-	natives, err := service.NewNatives(input.Natives(cat, nil)...)
+	natives, err := service.NewFamilies(input.Family(cat, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

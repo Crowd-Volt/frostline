@@ -32,14 +32,14 @@ func productionNatives(t *testing.T) *service.Natives {
 	bridge := &legacyBridge{owners: store}
 	bridge.archives.sessions = store
 	cat := catalog()
-	natives, closeNatives, err := coreNatives(t.Context(), bridge, store, cat, hostfacts.Host{State: state, Owners: store},
+	families, closeNatives, err := coreFamilies(t.Context(), bridge, store, cat, hostfacts.Host{State: state, Owners: store},
 		func(string) (uint32, error) { return 0, errors.New("not a member") }, nil, newBlobStore(state, &bridge.archives),
 		t.TempDir(), state, 0, "owner")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = closeNatives() })
-	registry, err := service.NewNatives(natives...)
+	registry, err := service.NewFamilies(families...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func walkBox(t *testing.T, natives *service.Natives) (sock string, runs *walkRun
 	state := t.TempDir()
 	runs, logs = &walkRuns{}, &lockedBuffer{}
 	srv, err := service.NewServer(&service.Config{Admission: local.NewAdmission(local.StaticPolicy(local.Policy{SvcUID: uid}), local.SystemAccounts()),
-		Facts: hostfacts.Host{State: state}, Verbs: verbs, Decoders: decoders, EnvKeep: keep, Natives: natives,
+		Facts: hostfacts.Host{State: state}, Reads: newStatusDeps("", state, hostfacts.Host{State: state}, testOwners(t)), Verbs: verbs, Decoders: decoders, EnvKeep: keep, Natives: natives,
 		CallLog: calllog.New(runs), Log: slog.New(slog.NewTextHandler(logs, nil))})
 	if err != nil {
 		t.Fatal(err)
@@ -317,7 +317,7 @@ func TestAHandlerThatFailsIsAnsweredByThePipeline(t *testing.T) {
 	}
 	var verbs []service.Native
 	for name, handle := range failures {
-		verbs = append(verbs, service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead})
+		verbs = append(verbs, service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadRefused})
 	}
 	natives, err := service.NewNatives(verbs...)
 	if err != nil {
@@ -374,5 +374,38 @@ func TestTheRuntimeStepIsNoCommandAnyCallerCanName(t *testing.T) {
 	case verb := <-ran:
 		t.Fatalf("%s reached a handler", verb)
 	default:
+	}
+}
+
+// The read policies the core's own verbs declare are the late read gate's list: a screen read that declared ReadOwn would skip the
+// gate, and nothing else would notice.
+func TestTheCoresVerbsDeclareTheReadPolicyTheGateNeeds(t *testing.T) {
+	t.Parallel()
+	registry := productionNatives(t)
+	want := []struct {
+		verbs  []string
+		policy service.ReadPolicy
+	}{
+		{[]string{"look", "screenshot", "ui-tree", "wait-for", "wait-stable", "find", "expect", "audio", "motion", "frame", "record"}, service.ReadRefused},
+		{[]string{"status"}, service.ReadStatus},
+		{[]string{"wait"}, service.ReadHanded},
+		{[]string{"logs", "report", "autopsy", "snapshot", "doctor", "ps", "devices", "apps", "version"}, service.ReadOwn},
+	}
+	for _, group := range want {
+		policy := group.policy
+		for _, name := range group.verbs {
+			native, ok := registry.Lookup(name)
+			if !ok {
+				continue // a verb the manifest does not call Go is not registered
+			}
+			if native.Read != policy {
+				t.Errorf("%s declares read policy %s, the gate needs %s", name, native.Read, policy)
+			}
+		}
+	}
+	for _, name := range registry.Names() {
+		if native, _ := registry.Lookup(name); native.Gate == service.LateRead && native.Read == service.ReadUndeclared {
+			t.Errorf("%s is a late read with no read policy", name)
+		}
 	}
 }

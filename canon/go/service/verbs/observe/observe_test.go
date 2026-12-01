@@ -696,8 +696,8 @@ func TestFindScrollIsSkippedForUniqueAndForALabelThatIsThere(t *testing.T) {
 	}
 }
 
-func pagesOf(pager service.Pager) *service.PageSlot {
-	var slot service.PageSlot
+func pagesOf(pager service.Pager) *service.Lent {
+	var slot service.Lent
 	slot.Set(pager)
 	return &slot
 }

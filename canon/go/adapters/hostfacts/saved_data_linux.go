@@ -124,24 +124,3 @@ func savedBytes(path string) int64 {
 	}
 	return max(meta.Bytes, 0)
 }
-
-// SweepStages removes the folders under root whose names start with prefix: the stages a core that died left behind. A root
-// that is not there has none.
-func SweepStages(root, prefix string) error {
-	entries, err := os.ReadDir(root)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("list stale stages: %w", err)
-	}
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), prefix) {
-			continue
-		}
-		if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
-			return fmt.Errorf("remove a stale stage: %w", err)
-		}
-	}
-	return nil
-}

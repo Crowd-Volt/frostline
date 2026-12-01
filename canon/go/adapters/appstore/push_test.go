@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"frostline/ports/fake"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,9 +35,7 @@ func newPushBox(t *testing.T) *pushBox {
 		t.Fatal(err)
 	}
 	b := &pushBox{state: state}
-	b.pusher = NewPusher(state, func(pattern string) (string, error) {
-		return os.MkdirTemp(filepath.Join(state, "core-io"), pattern)
-	})
+	b.pusher = NewPusher(state, &fake.Workspace{Dir: filepath.Join(state, "core-io")})
 	b.store = b.pusher.Store("@alice", "dev.test.app")
 	return b
 }

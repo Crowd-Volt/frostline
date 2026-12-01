@@ -19,7 +19,7 @@ func liveNatives(tb testing.TB, tapRoute Route) *Natives {
 			}})
 	}
 	for _, name := range []string{"look", "screenshot", "ui-tree", "logs"} {
-		verbs = append(verbs, Native{Name: name, Handle: idle, Repeat: ReadOnly, Gate: LateRead, OnLiveDevice: true})
+		verbs = append(verbs, Native{Name: name, Handle: idle, Repeat: ReadOnly, Gate: LateRead, Read: ReadOwn, OnLiveDevice: true})
 	}
 	natives, err := NewNatives(verbs...)
 	if err != nil {

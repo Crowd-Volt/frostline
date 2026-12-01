@@ -46,18 +46,18 @@ type nativeTap struct {
 // nativeInput composes the journal and the input verbs (tap, swipe, key, back, type) the installed schema declares Go, with the
 // closer of the connections they hold.
 func nativeInput(ctx context.Context, legacy service.LegacyRunner, catalog *schema.Catalog, store *sqlite.Store, home, state string,
-	uid uint32, owner model.Owner, pages *service.PageSlot) ([]service.Native, func() error, error) {
+	uid uint32, owner model.Owner, pages *service.Lent) (service.Family, func() error, error) {
 	tapVerb, hasTap := catalog.Verbs["tap"]
 	tapEnabled := hasTap && tapVerb.Impl == string(service.ImplGo)
 	clock, err := hostfacts.NewMonotonic()
 	if err != nil {
-		return nil, nil, err
+		return service.Family{}, nil, err
 	}
 	native := &nativeTap{store: store, clock: clock, state: state, owner: owner, uid: uid}
 	log := journal.New(store, clock)
 	// Reconcile on the boot-fenced database before serving any new input.
 	if _, err := log.Reconcile(ctx, native.openRequestLog); err != nil {
-		return nil, nil, err
+		return service.Family{}, nil, err
 	}
 	input := inputverbs.New(tap.New(log, clock), native.inputTarget, hostfacts.OpenObserver(state, uid, store), &observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}).
 		WithTyping(inputverbs.Typing{Open: hostfacts.OpenTypist(state, uid, store), Controlled: hostfacts.ControlledFieldClasses(home)}).
@@ -66,7 +66,7 @@ func nativeInput(ctx context.Context, legacy service.LegacyRunner, catalog *sche
 	if tapEnabled {
 		natives = append(natives, input.TapNative(tap.New(log, clock), native.target, inputverbs.TapFallback(legacy)))
 	}
-	return append(natives, input.Natives(catalog, pages)...), native.close, nil
+	return input.Family(catalog, pages, natives...), native.close, nil
 }
 
 func (n *nativeTap) openRequestLog(ctx context.Context, owner model.Owner, scope ports.Scope) (ports.RequestLog, error) {
@@ -149,7 +149,7 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 		return tap.Call{}, fmt.Errorf("tap session: %w", err)
 	}
 	sessionOwner := session.Owner
-	if sessionOwner != "" && sessionOwner != model.Owner(call.Principal.Account) && !call.Box() {
+	if !call.Reaches(sessionOwner) {
 		return tap.Call{}, model.Fail(model.CodeDenied, model.StagePlan, model.EffectNone, "device is private to its owner")
 	}
 	if sessionOwner == "" {

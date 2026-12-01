@@ -1,12 +1,9 @@
-package main
+package workspace
 
 import (
 	"bufio"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"os"
 	"os/exec"
@@ -15,7 +12,8 @@ import (
 	"syscall"
 	"testing"
 
-	"frostline/adapters/pyruntime"
+	"frostline/adapters/workspace/workspacetest"
+	"frostline/ports"
 )
 
 func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
@@ -107,7 +105,7 @@ func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
 			if tc.ns != "" {
 				must(t, os.Symlink(tc.ns, filepath.Join(peer, "ns", "mnt")))
 			}
-			err := checkCoreIONamespaces(proc, target, 1000)
+			err := CheckNamespaces(proc, target, 1000)
 			if (tc.allow && err != nil) || (!tc.allow && !errors.Is(err, errUnmaskedCoreIO)) {
 				t.Fatalf("allow=%t, got %v", tc.allow, err)
 			}
@@ -123,9 +121,9 @@ func TestCoreIODumpabilityBlocksUnguardedSameUIDPeer(t *testing.T) {
 	const childMode = "FROSTLINE_TEST_CORE_DUMPABLE"
 	if mode := os.Getenv(childMode); mode != "" {
 		if mode == "protected" {
-			must(t, protectCoreProcess())
+			must(t, ProtectProcess())
 		}
-		fmt.Println("ready")
+		fmt.Println("ready") //nolint:forbidigo // the helper process tells its parent it is up
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		return
 	}
@@ -161,21 +159,17 @@ func TestCoreIODumpabilityBlocksUnguardedSameUIDPeer(t *testing.T) {
 	}
 }
 
-func hostProcFixture(t *testing.T) string {
+func must(t *testing.T, err error) {
 	t.Helper()
-	proc := t.TempDir()
-	must(t, os.MkdirAll(filepath.Join(proc, "self", "ns"), 0o700))
-	must(t, os.Symlink("mnt:[1]", filepath.Join(proc, "self", "ns", "mnt")))
-	must(t, os.WriteFile(filepath.Join(proc, "self", "mountinfo"), []byte("24 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
-	must(t, os.Symlink("user:[1]", filepath.Join(proc, "self", "ns", "user")))
-	must(t, os.Mkdir(filepath.Join(proc, "self", "root"), 0o700))
-	return proc
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestUnmaskedNamespaceRefusesStagingBeforeCreatingWork(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
-	proc := hostProcFixture(t)
+	proc := workspacetest.HostProc(t)
 	peer := filepath.Join(proc, "123", "task", "123")
 	must(t, os.MkdirAll(filepath.Join(peer, "ns"), 0o700))
 	must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
@@ -183,8 +177,8 @@ func TestUnmaskedNamespaceRefusesStagingBeforeCreatingWork(t *testing.T) {
 	uid := os.Geteuid()
 	must(t, os.WriteFile(filepath.Join(peer, "status"), []byte(fmt.Sprintf("Uid:\t%d\t%d\t%d\t%d\n", uid, uid, uid, uid)), 0o600))
 	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
-	b := &legacyBridge{procRoot: proc, r: &pyruntime.Runner{State: state}}
-	if work, err := b.privateDir("shot-"); work != "" || !errors.Is(err, errUnmaskedCoreIO) {
+	space := &Space{State: state, Proc: proc}
+	if work, err := space.Scratch(ports.ScratchShot); work != "" || !errors.Is(err, errUnmaskedCoreIO) {
 		t.Fatalf("allocated work %q with unmasked namespace: %v", work, err)
 	}
 	entries, err := os.ReadDir(filepath.Join(state, "core-io"))
@@ -203,48 +197,6 @@ func TestExitedProcessErrorsAreIgnored(t *testing.T) {
 	}
 	if processGone(syscall.EACCES) {
 		t.Fatal("permission failure treated as process exit")
-	}
-}
-
-func TestCoreMainWiresDumpabilityBeforeServe(t *testing.T) {
-	t.Parallel()
-	src, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
-	if src == nil || err != nil {
-		t.Fatalf("parse core startup: %v", err)
-	}
-	guard, serve := token.NoPos, token.NoPos
-	for _, decl := range src.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "main" {
-			continue
-		}
-		for _, stmt := range fn.Body.List {
-			node := ast.Node(stmt)
-			if branch, ok := stmt.(*ast.IfStmt); ok {
-				// Only an unconditional init runs before its condition.
-				node = branch.Init
-			}
-			if node == nil {
-				continue
-			}
-			ast.Inspect(node, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				name, ok := call.Fun.(*ast.Ident)
-				if ok && name.Name == "protectCoreProcess" {
-					guard = call.Pos()
-				}
-				if ok && name.Name == "serve" {
-					serve = call.Pos()
-				}
-				return true
-			})
-		}
-	}
-	if !guard.IsValid() || !serve.IsValid() || guard >= serve {
-		t.Fatal("core main must disable dumpability before calling serve")
 	}
 }
 
@@ -271,7 +223,7 @@ func TestRootVisibilityRefusesPermissionErrorsAndEmptyState(t *testing.T) {
 
 func TestBackstopChecksLiveThreadWithExitedLeader(t *testing.T) {
 	t.Parallel()
-	proc := hostProcFixture(t)
+	proc := workspacetest.HostProc(t)
 	group := filepath.Join(proc, "123")
 	leader := filepath.Join(group, "task", "123")
 	peer := filepath.Join(group, "task", "124")
@@ -284,7 +236,7 @@ func TestBackstopChecksLiveThreadWithExitedLeader(t *testing.T) {
 	must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
 	must(t, os.Symlink("user:[1]", filepath.Join(peer, "ns", "user")))
 	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
-	if err := checkCoreIONamespaces(proc, "/state/core-io", 1000); !errors.Is(err, errUnmaskedCoreIO) {
+	if err := CheckNamespaces(proc, "/state/core-io", 1000); !errors.Is(err, errUnmaskedCoreIO) {
 		t.Fatalf("live thread escaped the backstop: %v", err)
 	}
 }
@@ -442,7 +394,7 @@ func TestNondumpableHostMountCoverageDuringScan(t *testing.T) {
 		{"both lack root evidence", state, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			proc := hostProcFixture(t)
+			proc := workspacetest.HostProc(t)
 			hostMounts := root + state
 			if tc.name == "both lack root evidence" {
 				hostMounts = state
@@ -457,7 +409,7 @@ func TestNondumpableHostMountCoverageDuringScan(t *testing.T) {
 			t.Cleanup(func() { must(t, os.Chmod(ns, 0o700)) }) //nolint:gosec // restore traversal on the test directory
 			must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid: 999 999 999 999\n"), 0o600))
 			must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte(tc.mounts), 0o600))
-			err := checkCoreIONamespaces(proc, target, 999)
+			err := CheckNamespaces(proc, target, 999)
 			if tc.allow && err != nil || !tc.allow && !errors.Is(err, errUnmaskedCoreIO) {
 				t.Fatalf("allow=%t: %v", tc.allow, err)
 			}

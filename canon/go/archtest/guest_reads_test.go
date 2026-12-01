@@ -63,8 +63,10 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/hostfacts.go:passwd",                         // host: the host's passwd file
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
-		"cmd/frostline-core/io_namespace_linux.go:checkCoreIONamespaces", // host: /proc of the core itself
-		"cmd/frostline-core/io_namespace_linux.go:checkCoreIOProcess",    // host: /proc of the core itself
+		"adapters/workspace/workspace.go:sweepFolders",                   // host: lists the core-owned headless root to remove what a stopped core left
+		"adapters/workspace/workspace.go:Sweep",                          // host: lists the core-owned private root to remove what a stopped core left
+		"adapters/workspace/namespace_linux.go:CheckNamespaces",          // host: /proc of the core itself
+		"adapters/workspace/namespace_linux.go:checkCoreIOProcess",       // host: /proc of the core itself
 		"cmd/frostline-core/owner_export.go:exportOwners",                // host: lists the host devices and runs folders once, for a rollback
 		"cmd/frostline-core/owner_export.go:writeLegacyOwner",            // host: the older kit's owner record, O_NOFOLLOW, as the service user
 		"cmd/frostline-core/owner_store.go:importLegacyOwners",           // host: lists the host devices and runs folders once, at upgrade
@@ -138,9 +140,9 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/blob_store.go:evict",                         // host: the core-owned member blob store
 		"cmd/frostline-core/blob_store.go:usage",                         // host: the core-owned member blob store
 		"cmd/frostline-core/blob_store.go:scanMember",                    // host: the core-owned member blob store
-		"cmd/frostline-core/io_namespace_linux.go:inspectPinnedThread",   // host: /proc of the core itself
-		"cmd/frostline-core/io_namespace_linux.go:inspectCoreIOProcess",  // host: /proc of the core itself
-		"cmd/frostline-core/io_namespace_linux.go:fullIdentityMaps",      // host: /proc of the core itself
+		"adapters/workspace/namespace_linux.go:inspectPinnedThread",      // host: /proc of the core itself
+		"adapters/workspace/namespace_linux.go:inspectCoreIOProcess",     // host: /proc of the core itself
+		"adapters/workspace/namespace_linux.go:fullIdentityMaps",         // host: /proc of the core itself
 		"cmd/frostline-core/output.go:sendScreenshot",                    // host: the core-owned artifact folder
 		"cmd/frostline-core/observe_output.go:publishScreenshot",         // host: creates a fixed file in the core-owned artifact directory
 		"cli/compare/approve.go:LoadApprovals",                           // host: the reviewer's own approvals file
@@ -180,7 +182,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/run_records_linux.go:WriteRunFile",           // host: stages last-action.json in the pinned host run folder, O_EXCL|O_NOFOLLOW, then renames it
 		"adapters/hostfacts/saved_data_linux.go:SavedStores",             // host: names the stores of the service's saved app data for a refusal
 		"adapters/hostfacts/saved_data_linux.go:savedBytes",              // host: a store's meta.json, O_NOFOLLOW|O_NONBLOCK, bounded
-		"adapters/hostfacts/saved_data_linux.go:SweepStages",             // host: the core's own staging folder
 		"adapters/hostfacts/run_records_linux.go:ReadAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
 		"adapters/hostfacts/run_records_linux.go:belowSession",           // host: /proc stat and cgroup of that process, and the run's launch.stdout through readRunRecord
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: the run's launcher stdout and the controller's unit-cgroup.json

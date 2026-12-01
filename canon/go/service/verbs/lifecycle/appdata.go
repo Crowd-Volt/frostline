@@ -153,7 +153,7 @@ type Snapshot struct{ Reads }
 // Native is snapshot, ready to register. It is a device read for authz (the thread snapshot reads the session); the actions
 // that change an app's saved data are gated as the caller's own device by the step, as before.
 func (h *Snapshot) Native() service.Native {
-	return service.Native{Name: "snapshot", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: true}
+	return service.Native{Name: "snapshot", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadOwn, OnLiveDevice: true}
 }
 
 // Handle answers one snapshot call.

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"frostline/ports/fake"
 	"io"
 	"os"
 	"path/filepath"
@@ -242,15 +243,8 @@ echo '{}' > "$FROSTLINE_CORE_IO_DIR/output/report.json"
 printf png > "$FROSTLINE_CORE_IO_DIR/failure.png"
 echo '{"ok":false}'
 exit 11`)
-	var made string
-	flows := Flows{CLI: r, Private: func(pattern string) (string, error) {
-		dir, err := os.MkdirTemp(t.TempDir(), pattern)
-		if err != nil {
-			t.Fatal(err)
-		}
-		made = dir
-		return dir, nil
-	}}
+	made := fake.Workspace{Dir: t.TempDir()}
+	flows := Flows{CLI: r, Work: &made}
 	var stdout bytes.Buffer
 	step := &ports.FlowStep{Stdout: &stdout, Stderr: io.Discard, Device: "d1", RunOwnerOnly: true, Output: "json", Args: []string{"/home/u/login.yaml"},
 		Stdin: strings.NewReader("TOKEN=\"secret\"\n"), WantOutput: true, WantPicture: true,
@@ -269,7 +263,7 @@ exit 11`)
 	if strings.TrimSpace(stdout.String()) != `{"ok":false}` {
 		t.Errorf("the engine's answer %q", stdout.String())
 	}
-	if _, statErr := os.Stat(made); !errors.Is(statErr, os.ErrNotExist) {
+	if _, statErr := os.Stat(made.Made[0]); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("the run folder was kept: %v", statErr)
 	}
 	body, _ := io.ReadAll(ran.Picture)
@@ -280,15 +274,8 @@ exit 11`)
 
 func TestFlowsStopBeforeTheEngineWhenTheFolderIsBad(t *testing.T) {
 	r := wrapper(t, `echo ran > "$FROSTLINE_CORE_IO_DIR/../ran"; exit 0`)
-	var made string
-	flows := Flows{CLI: r, Private: func(pattern string) (string, error) {
-		dir, err := os.MkdirTemp(t.TempDir(), pattern)
-		if err != nil {
-			t.Fatal(err)
-		}
-		made = dir
-		return dir, nil
-	}}
+	made := fake.Workspace{Dir: t.TempDir()}
+	flows := Flows{CLI: r, Work: &made}
 	step := &ports.FlowStep{Stdout: io.Discard, Stderr: io.Discard, Output: "json",
 		Tree: func(dst io.Writer, _ int64) (int64, error) {
 			return io.Copy(dst, tarOf(t, entry{name: "../x.yaml", body: "x"}))
@@ -297,10 +284,10 @@ func TestFlowsStopBeforeTheEngineWhenTheFolderIsBad(t *testing.T) {
 	if !errors.Is(err, errFlowTree) || ran.Started {
 		t.Fatalf("ran %+v err %v", ran, err)
 	}
-	if _, statErr := os.Stat(filepath.Join(filepath.Dir(made), "ran")); statErr == nil {
+	if _, statErr := os.Stat(filepath.Join(filepath.Dir(made.Made[0]), "ran")); statErr == nil {
 		t.Error("the engine ran on a refused folder")
 	}
-	if _, statErr := os.Stat(made); !errors.Is(statErr, os.ErrNotExist) {
+	if _, statErr := os.Stat(made.Made[0]); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("the run folder was kept: %v", statErr)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"frostline/adapters/workspace/workspacetest"
 	"io"
 	"net"
 	"os"
@@ -85,7 +86,7 @@ func TestLookAndScreenshotRefuseAnotherSessionsResident(t *testing.T) {
 			}()
 		}
 	}()
-	bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/false"}}
+	bridge := &legacyBridge{procRoot: workspacetest.HostProc(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/false"}}
 	for _, verb := range []string{"look", "screenshot"} {
 		t.Run(verb, func(t *testing.T) {
 			args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))
@@ -136,7 +137,7 @@ func TestLookAndScreenshotWithoutAControlSocketSayRelaunch(t *testing.T) {
 				t.Fatalf("the dead socket is not left behind: %v", statErr)
 			}
 		}
-		bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/false"}}
+		bridge := &legacyBridge{procRoot: workspacetest.HostProc(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/false"}}
 		for _, verb := range []string{"look", "screenshot"} {
 			t.Run(shape+" "+verb, func(t *testing.T) {
 				args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"frostline/adapters/workspace"
 	"io"
 	"io/fs"
 	"os"
@@ -132,7 +133,7 @@ func newBlobStore(state string, budget *archiveBudget) *blobStore {
 
 // dir returns the member's store, creating it private on first use.
 func (s *blobStore) dir(uid uint32) (string, error) {
-	root, err := privateRoot(s.state)
+	root, err := (&workspace.Space{State: s.state}).Root()
 	if err != nil {
 		return "", err
 	}

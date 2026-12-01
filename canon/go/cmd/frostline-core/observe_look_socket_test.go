@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"frostline/adapters/workspace/workspacetest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,7 +32,7 @@ func TestLookWithAnUntrustedControlSocketStaysAFailure(t *testing.T) {
 	hash := sha256.Sum256([]byte(`["s1","b",5,7]`))
 	must(t, os.WriteFile(filepath.Join(sockets, fmt.Sprintf("%x.sock", hash[:12])), nil, 0o600)) // a file, not a socket
 	uid := uint32(os.Getuid())                                                                   //nolint:gosec // a process uid is not negative
-	bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/true"}}
+	bridge := &legacyBridge{procRoot: workspacetest.HostProc(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/true"}}
 	args, decodeErr := service.SchemaDecoder(catalog(), "look")(json.RawMessage(`{}`))
 	must(t, decodeErr)
 	call := &service.Request{

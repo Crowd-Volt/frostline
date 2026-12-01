@@ -536,7 +536,7 @@ func TestDownHumanLines(t *testing.T) {
 
 func TestDownIsRegisteredAsAGrantedVerbOnTheLiveDevice(t *testing.T) {
 	var found bool
-	for _, n := range Natives(&Reads{}, &fakeStore{}, nil, Budget{}, &Down{}, nil, TestHost{}, nil, PushBudget{}, &service.PageSlot{}, &RuntimeReads{}, &Record{}) {
+	for _, n := range testFamily().Verbs {
 		if n.Name == "down" {
 			found = n.Repeat == service.Converges && n.Gate == service.GrantRequired && n.OnLiveDevice && n.NothingRunning != nil
 		}

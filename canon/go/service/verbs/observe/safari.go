@@ -14,7 +14,7 @@ import (
 // Safari is the Browser of a core that serves `down` and `up`: it runs them, as the caller, for the one stop and the one start
 // a web link may need. They are lent to the Pages slot when the lifecycle verbs are built.
 type Safari struct {
-	Pages *service.PageSlot
+	Pages *service.Lent
 	// Has says whether the runtime the devices boot holds Safari (hostfacts.SafariProvided).
 	Has func(context.Context) (provided, known bool)
 }
@@ -30,8 +30,7 @@ func (s *Safari) Provided(ctx context.Context) (provided, known bool) {
 }
 
 // run is one of the lent verbs, called as the caller's own call with other arguments, and its answer's JSON object.
-func (s *Safari) run(ctx context.Context, c *service.Request, verb, arguments string) (map[string]any, bool) {
-	handler := s.Pages.Borrow(verb)
+func (s *Safari) run(ctx context.Context, c *service.Request, handler service.Handler, verb, arguments string) (map[string]any, bool) {
 	cat, err := schema.Commands()
 	if handler == nil || err != nil {
 		return nil, false
@@ -49,6 +48,7 @@ func (s *Safari) run(ctx context.Context, c *service.Request, verb, arguments st
 	sub.Verb, sub.Args = wire.VerbName(verb), args
 	sub.Stdout, sub.Stderr, sub.Stdin = &out, io.Discard, bytes.NewReader(nil)
 	sub.Output, sub.Reply, sub.TTY = wire.OutputJSON, wire.ReplyText, wire.TTY{}
+	sub.Read, sub.Reads = nil, nil // the verdict is the caller's call, not the lent verb's
 	sub.Track, sub.Previous, sub.InputFile, sub.InputApp, sub.LaunchSecrets = nil, nil, nil, nil, nil
 	reply, err := handler(ctx, &sub)
 	if err != nil {
@@ -71,11 +71,11 @@ func (s *Safari) run(ctx context.Context, c *service.Request, verb, arguments st
 // --wait --no-refill`, then `up safari --variant webkit --no-recipe`).
 func (s *Safari) Switch(ctx context.Context, c *service.Request, sid string) (string, *BrowserRefusal) {
 	stop, _ := json.Marshal(map[string]any{"session": sid, "timeout": 25, "wait": true, "no_refill": true, "why": "opening a URL in Safari"})
-	ended, ok := s.run(ctx, c, "down", string(stop))
+	ended, ok := s.run(ctx, c, s.Pages.Down(), "down", string(stop))
 	if !ok || ended["ok"] != true || ended["not_current"] != nil && ended["not_current"] != false || ended["superseded_by"] != nil && ended["superseded_by"] != "" {
 		return "", &BrowserRefusal{Stopped: true}
 	}
-	started, ok := s.run(ctx, c, "up", `{"target":"safari","variant":"webkit","no_recipe":true}`)
+	started, ok := s.run(ctx, c, s.Pages.Up(), "up", `{"target":"safari","variant":"webkit","no_recipe":true}`)
 	if !ok {
 		return "", &BrowserRefusal{Class: "launch-failed", Message: "Safari did not start."}
 	}

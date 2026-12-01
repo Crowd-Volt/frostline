@@ -8,6 +8,7 @@ import (
 
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
+	"frostline/api/wire"
 )
 
 func gateSession(t *testing.T, state, device, id string) *sqlite.Store {
@@ -44,11 +45,13 @@ func TestLookSaysWhyWhenTheReadGateCannotReadTheSession(t *testing.T) {
 	seedSession(t, book, "alice", []byte(`{"id":"run-a","id":"run-b"}`)) // a duplicate key: not a record the gate trusts
 	facts := hostfacts.Host{State: state, Owners: book}
 	handlers := lateReadHandlers(t.TempDir(), state, facts, &legacyBridge{owners: book})
+	deps := newStatusDeps(t.TempDir(), state, facts, book)
 	for _, verb := range []string{"look", "screenshot"} {
 		c := statusCall(t, "alice", true, "alice")
 		var out, errOut statusOut
 		c.Stdout, c.Stderr = &out, &errOut
-		o, _ := handlers[verb](t.Context(), c)
+		c.Verb = wire.VerbName(verb)
+		o, _ := readGated(deps, verb, handlers[verb])(t.Context(), c)
 		if o.Code != 20 || !strings.Contains(out.String(), `"error":"device-failed"`) ||
 			!strings.Contains(out.String(), "session record could not be read") {
 			t.Fatalf("%s: outcome %+v stdout %q stderr %q", verb, o, out.String(), errOut.String())

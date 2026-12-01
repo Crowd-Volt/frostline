@@ -34,7 +34,7 @@ func TestEnrollRefusesTheServiceAccountActingForAPerson(t *testing.T) {
 	}{{"the service itself", svc}, {"acting for the admin", mustDelegate(t, pol, svc, "admin")}, {"acting for a member", mustDelegate(t, pol, svc, "alice")}} {
 		for _, action := range []string{"mint", "check", "redeem", "revoke", "manifest"} {
 			t.Run(tc.name+"/"+action, func(t *testing.T) {
-				r := enrollServe(context.Background(), nil, nil, nil, tc.who, wire.Origin(""), action, "alice")
+				r := enrollServe(context.Background(), nil, nil, nil, asCaller(tc.who, wire.Origin("")), action, "alice")
 				if r.Err == nil || r.Err.Code != wire.CodeDenied {
 					t.Fatalf("%s passed _enroll's role check: %+v", tc.name, r.Err)
 				}

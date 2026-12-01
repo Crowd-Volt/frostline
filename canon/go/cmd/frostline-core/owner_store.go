@@ -15,7 +15,6 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
 	"frostline/api/wire"
-	"frostline/domain/principal"
 	"frostline/internal/statelayout"
 	"frostline/schema"
 	"frostline/service"
@@ -221,14 +220,10 @@ var (
 // or a Code Mode inner call is never a direct shell. facts reads the group and passwd files, not NSS: an admin who exists
 // only in a directory service is refused.
 func directAdmin(c *service.Request, facts groupFacts) bool {
-	p := c.Principal
-	if p.Role != principal.RoleAdmin && p.Role != principal.RoleMember {
+	if !c.Person() || c.Origin.Restricted() || c.RunOwnerOnly {
 		return false
 	}
-	if p.Account == "" || c.Origin.Restricted() || c.RunOwnerOnly {
-		return false
-	}
-	in, err := facts.InGroup(p.Account, authz.AdminGroup)
+	in, err := facts.InGroup(c.Principal.Account, authz.AdminGroup)
 	return err == nil && in
 }
 

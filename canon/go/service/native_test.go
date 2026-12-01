@@ -23,15 +23,17 @@ func TestNewNativesRefusesWhatItCannotRegister(t *testing.T) {
 		{"an unknown repeat", []Native{{Name: "tap", Handle: idle, Repeat: Journaled + 1, Gate: GrantRequired}}},
 		{"no gate", []Native{{Name: "tap", Handle: idle, Repeat: Journaled}}},
 		{"a late read declared as needing a grant", []Native{{Name: "look", Handle: idle, Repeat: ReadOnly, Gate: GrantRequired}}},
-		{"a verb that is no late read declared as one", []Native{{Name: "tap", Handle: idle, Repeat: Journaled, Gate: LateRead}}},
+		{"a verb that is no late read declared as one", []Native{{Name: "tap", Handle: idle, Repeat: Journaled, Gate: LateRead, Read: ReadOwn}}},
+		{"a late read with no read policy", []Native{{Name: "look", Handle: idle, Repeat: ReadOnly, Gate: LateRead}}},
+		{"a read policy no late read has", []Native{{Name: "tap", Handle: idle, Repeat: Journaled, Gate: GrantRequired, Read: ReadStatus}}},
 		{"a mutation declared read-only", []Native{{Name: "tap", Handle: idle, Repeat: ReadOnly, Gate: GrantRequired}}},
-		{"a read declared as a mutation", []Native{{Name: "look", Handle: idle, Repeat: Converges, Gate: LateRead}}},
+		{"a read declared as a mutation", []Native{{Name: "look", Handle: idle, Repeat: Converges, Gate: LateRead, Read: ReadOwn}}},
 	} {
 		if _, err := NewNatives(tc.verbs...); !errors.Is(err, ErrNative) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
-	registry, err := NewNatives(good, Native{Name: "look", Handle: idle, Repeat: ReadOnly, Gate: LateRead},
+	registry, err := NewNatives(good, Native{Name: "look", Handle: idle, Repeat: ReadOnly, Gate: LateRead, Read: ReadOwn},
 		Native{Name: "_owner", Handle: idle, Repeat: Converges, Gate: GrantRequired})
 	if err != nil {
 		t.Fatal(err)

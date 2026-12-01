@@ -121,7 +121,7 @@ func main() {
 	decoders := service.NativeDecoders(catalog()) // tap and look are native verbs: each takes the decoder the real service gives it
 	natives, nativesErr := service.NewNatives(
 		service.Native{Name: "tap", Handle: tapHandler, Repeat: service.Journaled, Gate: service.GrantRequired, OnLiveDevice: true},
-		service.Native{Name: "look", Handle: fakeReply("look"), Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: true})
+		service.Native{Name: "look", Handle: fakeReply("look"), Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadOwn, OnLiveDevice: true})
 	srv, err := service.NewServer(&service.Config{
 		Admission: local.NewAdmission(local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid())}), local.SystemAccounts()), //nolint:gosec // a uid
 		Facts: noFacts{}, Verbs: verbs, Decoders: decoders,

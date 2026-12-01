@@ -48,12 +48,9 @@ func ReadsOf(host ports.LifecycleHost, facts authz.Facts, serviceUID uint32) *Re
 // TestHost is what `test` needs of the host: the XCTest runner, the extractor of the caller's archives and the core's private folder
 // for what it stages.
 type TestHost struct {
-	Runner    ports.TestRunner
-	Extract   ports.TreeExtractor
-	StageRoot string
-	// HeadlessRoot is where `test --headless` stages: the device runs those products where they are, so unlike StageRoot it
-	// must not be a folder the namespace guard hides from the device's tree.
-	HeadlessRoot string
+	Runner  ports.TestRunner
+	Extract ports.TreeExtractor
+	Work    ports.Workspace
 }
 
 // RuntimeReads is what the read verbs that ask the device runtime take beyond the stored records: its steps, the host facts status
@@ -64,7 +61,26 @@ type RuntimeReads struct {
 	Kit    render.KitFiles
 }
 
-// Natives are the verbs of the family for the core's registry. ps, devices and apps answer from the stored session records
+// Deps is what the lifecycle family is built from: each verb's own dependencies by name, none positional.
+type Deps struct {
+	Reads  *Reads
+	Store  ports.AppStore
+	Warm   Warmer
+	Budget Budget
+	Down   *Down
+	// Runtime boots and relaunches (up, relaunch).
+	Runtime ports.Booter
+	Tests   TestHost
+	Files   ports.AppFiles
+	Push    PushBudget
+	// Lent is where up and down are made available to the verbs that run them as part of their own work.
+	Lent   *service.Lent
+	Host   *RuntimeReads
+	Record *Record
+	Flow   *Flow
+}
+
+// Family is the verbs of the lifecycle family for the core's registry. ps, devices and apps answer from the stored session records
 // and the host's own facts, change nothing, and are late reads (each row is gated by the handler against its session's
 // owner). add files a caller's app in the registry: it needs a grant, and an add of the same name converges on one registry
 // entry (one atomic exchange under the install lock), so a repeat is safe. remove takes an app out by one rename under the
@@ -72,24 +88,29 @@ type RuntimeReads struct {
 // push-file puts a caller's files in an app's home: one rename or swap per source, so a repeat leaves the same files. up starts an app on a device and waits for it (a second up of the same app answers busy or already, so a repeat is safe), and relaunch
 // restarts the app of the live session; both decide their device check late and share their device with the calls that stop them.
 // test stages the caller's products and runs them on a device through the host's XCTest runner; it too decides its device check late.
-func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, down *Down, rt ports.Booter, tests TestHost, files ports.AppFiles, push PushBudget, lend *service.PageSlot, host *RuntimeReads, record *Record) []service.Native {
+func (d *Deps) Family() service.Family {
+	store, warm, budget, down, rt, tests, files, push, lend, host, record := d.Store, d.Warm, d.Budget, d.Down, d.Runtime, d.Tests, d.Files, d.Push, d.Lent, d.Host, d.Record
+	reads := *d.Reads // the verbs share one copy that knows the device runtime's steps
 	reads.Steps, reads.StatusHost = host.Steps, host.Status
-	add := &Add{Reads: *reads, Store: store, Warm: warm, Budget: budget}
-	remove := &Remove{Reads: *reads, Store: store}
-	pushFile := &Push{Reads: *reads, Files: files, Budget: push}
-	read := func(name string, handle service.Handler) service.Native {
-		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead}
+	add := &Add{Reads: reads, Store: store, Warm: warm, Budget: budget}
+	remove := &Remove{Reads: reads, Store: store}
+	pushFile := &Push{Reads: reads, Files: files, Budget: push}
+	read := func(name string, handle service.Handler) service.Native { // the rows are judged one by one
+		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadOwn}
 	}
-	down.Reads = *reads
-	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Reads: *reads}
-	relaunch := &Relaunch{Runtime: rt, Add: add, Reads: *reads}
-	record.Reads, record.Sessions = *reads, down.Sessions
-	lend.Lend("up", up.Handle)
-	lend.Lend("down", down.Handle)
-	test := &Test{Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, StageRoot: tests.StageRoot, HeadlessRoot: tests.HeadlessRoot, Reads: *reads}
-	return []service.Native{(&Claim{Reads: *reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), pushFile.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
+	down.Reads = reads
+	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Reads: reads}
+	relaunch := &Relaunch{Runtime: rt, Add: add, Reads: reads}
+	record.Reads, record.Sessions = reads, down.Sessions
+	lend.LendLaunch(up.Handle, down.Handle)
+	test := &Test{Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
+	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), pushFile.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
 		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges, Gate: service.GrantRequired}, down.Native(),
-		read("apps", (&Apps{Reads: *reads}).Handle), read("devices", (&Devices{Reads: *reads}).Handle), read("ps", (&Ps{Reads: *reads}).Handle),
-		(&Status{Reads: *reads}).Native(), (&Stats{Reads: *reads}).Native(), (&Wait{Reads: *reads}).Native(), (&Version{Kit: host.Kit}).Native(), (&Data{Reads: *reads}).Native(),
-		(&Snapshot{Reads: *reads}).Native(), (&Doctor{Reads: *reads}).Native()}
+		read("apps", (&Apps{Reads: reads}).Handle), read("devices", (&Devices{Reads: reads}).Handle), read("ps", (&Ps{Reads: reads}).Handle),
+		(&Status{Reads: reads}).Native(), (&Stats{Reads: reads}).Native(), (&Wait{Reads: reads}).Native(), (&Version{Kit: host.Kit}).Native(), (&Data{Reads: reads}).Native(),
+		(&Snapshot{Reads: reads}).Native(), (&Doctor{Reads: reads}).Native()}
+	if d.Flow != nil {
+		verbs = append(verbs, d.Flow.Native())
+	}
+	return service.Family{Name: "lifecycle", Verbs: verbs}
 }

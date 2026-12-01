@@ -50,6 +50,33 @@ func (c *Caller) Box() bool {
 	return c.Principal.Role == principal.RoleService || c.Principal.Role == principal.RoleRoot
 }
 
+// Person says the call is made by a member or admin of the box, with an account: someone with a Unix account in the users group, never
+// the box itself (the service, root). It does not look at Delegated: a delegated call is a person's own call made for them.
+func (c *Caller) Person() bool {
+	return (c.Principal.Role == principal.RoleMember || c.Principal.Role == principal.RoleAdmin) && c.Principal.Account != ""
+}
+
+// Member says the call is made by a member of the box who is not an administrator.
+func (c *Caller) Member() bool { return c.Principal.Role == principal.RoleMember }
+
+// Administrator says the call is made by an administrator of the box: root or an admin.
+func (c *Caller) Administrator() bool {
+	return c.Principal.Role == principal.RoleRoot || c.Principal.Role == principal.RoleAdmin
+}
+
+// Enrolls says the call is made by one of the box's people (root, an admin or a member), on their own account and not on behalf
+// of another: the callers `_enroll` serves.
+func (c *Caller) Enrolls() bool {
+	return !c.Principal.Delegated && (c.Principal.Role == principal.RoleRoot || c.Principal.Role == principal.RoleAdmin || c.Principal.Role == principal.RoleMember)
+}
+
+// Reaches reports whether the caller may act on a session whose recorded owner is owner: the box itself reaches every session, a
+// session with no owner belongs to whoever reaches it, and any other is its owner's alone. It is the rule of the device's own session
+// (the tap); Owns is the stricter rule of a run's records, where a team member must own what they touch.
+func (c *Caller) Reaches(owner model.Owner) bool {
+	return owner == "" || c.Box() || owner == model.Owner(c.Principal.Account)
+}
+
 // Owns reports whether the caller may act as the owner of a run whose recorded owner is owner. A run the caller owns is theirs. A run
 // with no recorded owner belongs to a box with a single user: the admin, root and the service account use it, but a member of a team
 // box must own what they touch.
