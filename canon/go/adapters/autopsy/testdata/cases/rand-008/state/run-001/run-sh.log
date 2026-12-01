@@ -1,0 +1,61 @@
+darling: abort-reason kind=exit pid=109 ns=7 code=0x4 flags=0x0 reason=
+linux-display daemon-spawn tag=tccd pid=107
+darling: abort-reason kind=exit ns=2 code=0x6 flags=0x0 reason=
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+darling: exit-trace status=134 tid=8 pc=0xe1b17009
+darling: abort-reason kind=exit ns=1 code=0x3 flags=0x0 reason=
+darling: native-fault-frame tid=1 frame=2 fp=0x6478e988 lr=0x101af3ff
+darling: native-fault-frame tid=7 frame=3 fp=0xa1ed598d lr=0x89bf74bf
+darling: exit-trace status=1 tid=8 pc=0xc5b5fd1d
+darling: native-fault-frame tid=1 frame=2 fp=0x60e623d9 lr=0xc0c2f67d
+linux-display daemon-spawn tag=tccd pid=108
+darling: exit-trace status=1 tid=3 pc=0x749cb455
+darling: native-fault-symbol tid=5 what=pc addr=0x83485c47 image=libxpc.dylib offset=0x1dd6b path=/x/y
+linux-display daemon-spawn tag=darlingserver pid=107
+darling: exit-trace status=1 tid=7 pc=0x5b6adec8
+darling: native-fault-frame tid=7 frame=0 fp=0x18878306 lr=0x12c4dad2
+NSCocoaErrorDomain Code=4098 "service named com.example.Bar"
+darling: exit-trace status=0 tid=5 pc=0x24262f65
+darling: native-fault-frame tid=5 frame=3 fp=0xdba53c2 lr=0xd057a0b5
+darling: abort-reason kind=exit pid=109 ns=20 code=0x0 flags=0x0 reason=Disconnect with invalid receive port
+darling: abort-reason kind=exit ns=6 code=0x8 flags=0x0 reason=Disconnect with invalid receive port
+darling: exit-trace status=0 tid=3 pc=0xd5fc7e3f
+darling: native-fault-frame tid=2 frame=0 fp=0x78447bcc lr=0xb939e26e
+darling: abort-reason kind=exit pid=108 ns=17 code=0x5 flags=0x0 reason=Disconnect with invalid receive port
+linux-display daemon-spawn tag=lsd pid=108
+darling: abort-reason kind=abort pid=107 ns=4 code=0x0 flags=0x0 reason=Disconnect with invalid receive port
+darling: native-fault-frame tid=5 frame=0 fp=0x6cc6090f lr=0xe57fe14d
+darling: exit-trace status=0 tid=3 pc=0x7e70b6e8
+darling: abort-reason kind=abort ns=9 code=0x6 flags=0x0 reason=
+linux-display daemon-spawn tag=notifyd pid=101
+darling: exit-trace status=3 tid=6 pc=0xea51feff
+darling: native-fault-frame tid=6 frame=3 fp=0x7d341fb1 lr=0xe000e852
+linux-display daemon-spawn tag=lsd pid=100
+linux-display daemon-spawn tag=DemoApp pid=105
+darling: exit-trace status=0 tid=7 pc=0xce86177d
+linux-display daemon-spawn tag=notifyd pid=101
+darling: abort-reason kind=exit ns=14 code=0x3 flags=0x0 reason=Disconnect with invalid receive port
+bootstrap lookup "com.example.Bar" not found
+linux-display bootstrap-reply routine=200 service=com.apple.foo.service error=1102 rc=5 sender=100
+linux-display daemon-spawn tag=DisplayHost pid=104
+darling: exit-trace status=134 tid=5 pc=0x5f61010e
+darling: exit-trace status=3 tid=6 pc=0x38e3b70b
+darling: unknown-syscall nr=99999 n=2 caller=libx+0x1
+darling: exit-trace status=1 tid=3 pc=0xa6afcd7f
+linux-display daemon-spawn tag=app pid=102
+linux-display daemon-spawn tag=app pid=106
+darling: exit-trace status=139 tid=4 pc=0x87e30d21
+darling: abort-reason kind=exit pid=107 ns=14 code=0x5 flags=0x0 reason=Disconnect with invalid receive port
+darling: abort-reason kind=exit pid=100 ns=22 code=0x5 flags=0x0 reason=
+darling: native-fault-frame tid=4 frame=2 fp=0x7c0cdb1 lr=0x461c4ff8
+darling: native-fault-frame tid=1 frame=3 fp=0x395eb197 lr=0x7fb12b07
+darling: native-fault-frame tid=6 frame=3 fp=0x4af39a25 lr=0x4a54a0c5
+darling: abort-reason kind=exit pid=106 ns=10 code=0x4 flags=0x0 reason=uncaught exception in app
+darling: exit-trace status=3 tid=2 pc=0x217070ca
+darling: native-fault-frame tid=7 frame=2 fp=0x5e77aa6e lr=0x7a323ec9
+linux-display daemon-spawn tag=DemoApp pid=103
+darling: exit-trace status=1 tid=3 pc=0xc1aaa2b7
+darling: exit-trace status=0 tid=6 pc=0xfab6bbd7
+Program received signal SIGSEGV, Segmentation fault.
+linux-display daemon-spawn tag=DisplayHost pid=100
+darling: native-fault-frame tid=3 frame=1 fp=0x61425e2a lr=0xa416d45

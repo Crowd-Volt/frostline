@@ -1,0 +1,33 @@
+{
+ "analysis_seconds": 1.5,
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "frames/shot1.png": 1796000000.0,
+  "frames/shot2.png": 1796000003.0
+ },
+ "name": "engine-active-session-extra-roots",
+ "req": {
+  "active": {
+   "app_run": "@STATE@/app_run",
+   "device": "solo",
+   "frames": "@STATE@/frames",
+   "id": "S1",
+   "run": "@STATE@/runs/r1",
+   "state": "failed"
+  },
+  "device": "solo",
+  "forward_dir": "@STATE@/frostline-agent/forward",
+  "human": true,
+  "runs": "@STATE@/runs",
+  "secrets": [
+   "hunter2"
+  ],
+  "state": "@STATE@"
+ },
+ "run": "runs/r1",
+ "subst": [],
+ "symlinks": [],
+ "via": "engine"
+}

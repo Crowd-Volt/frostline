@@ -1,0 +1,27 @@
+linux-display bootstrap-reply routine=207 service=com.apple.mobile.keybagd decoded=1 error=124 provided=0 rc=0 n=1 sender=500
+linux-display bootstrap-reply routine=207 service=com.apple.ok error=0 rc=0 sender=500
+linux-display bootstrap-reply routine=207 service=com.apple.rc error=0 rc=5 sender=501
+linux-display bootstrap-reply routine=207 service=com.apple.noerr rc=5
+linux-display bootstrap-reply foo
+linux-display bootstrap-reply routine=1 svc=2
+bootstrap_look_up of com.apple.foo.service failed with 1102
+bootstrap lookup "com.apple.bar" not found
+xpc connection to 'com.apple.xpc.baz' invalid
+mach port "com.apple.mach.q" failed
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.checkin.port'
+NSCocoaErrorDomain Code=4097 "connection to service named com.apple.nsurlsessiond"
+NSCocoaErrorDomain Code=4099
+darlingserver: mach-msg-error stage=send mr=0x10000003 msgh_id=-2 port=0x5 pid=500 n=3
+darlingserver: mach-msg-error stage=recv mr=0x1 msgh_id=7 port=0x5 pid=999 n=1
+Unimplemented syscall (451)
+Unimplemented syscall (99999)
+Unimplemented machdep trap (3)
+darling: unknown-syscall nr=444 n=2 caller=libx.dylib+0x10
+darling: unknown-machdep-trap nr=9 n=1 caller=libx.dylib+0x10
+got ENOSYS from foo
+read failed: Function not implemented
+errno=78 on mmap
+errno 38 again
+an 'invalid' thing without a service name
+plain xpc mention
+linux-display launched actual-child pid=500

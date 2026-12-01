@@ -1,0 +1,22 @@
+linux-display daemon-spawn tag=DisplayHost pid=104
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+Unimplemented syscall (451) hunter22 tail
+Fatal error: Bearer abcdefgh12345678
+Exception Type:        EXC_CRASH (SIGABRT)
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+#3  0xe242325a in raise () from /lib/dyld_sim
+Unimplemented syscall (3)
+END
+darling: native-fault tid=1 signal=0 code=3 pc=0x2c28135 lr=0x6b7692a3
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+Unimplemented machdep trap (530)
+darling: native-fault-addr tid=5 pid=108 signal=5 code=3 addr=0x1eec8bff
+Unimplemented syscall (99999)
+Fatal error: hunter22
+linux-display daemon-spawn tag=tccd pid=105
+Unimplemented syscall (451) ghp_aaaaaaaaaaaaaaaaaaaaaaaa tail
+Fatal error: Bearer abcdefgh12345678
+Unimplemented syscall (530)
+got ENOSYS
+ENOSYSx
+linux-display real-child pid=104 waited=104 status=000b

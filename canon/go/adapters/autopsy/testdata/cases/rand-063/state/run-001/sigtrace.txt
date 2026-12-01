@@ -1,0 +1,7 @@
+plain line 0
+darling: native-fault tid=8 signal=11 code=1 pc=0x8ecb6f81 lr=0x6e52e375 mono_us=427077032
+darling: native-fault tid=5 signal=11 code=1 pc=0x3fc64004 lr=0x56ab51fd mono_us=943396811
+plain line 3
+plain line 4
+plain line 5
+darling: native-fault tid=2 signal=11 code=1 pc=0xef9039dd lr=0x323c1eb5 mono_us=8171698

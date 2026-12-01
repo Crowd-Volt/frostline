@@ -382,7 +382,7 @@ func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string
 		Report: &hostfacts.ReportFacts{
 			Kit: home, State: state, Work: &workspace.Space{State: state, Proc: bridge.procRoot},
 		},
-		Autopsy: &pyruntime.AutopsyTool{Kit: home},
+		Autopsy: hostfacts.NewAutopsy(),
 		Media:   hostfacts.OpenMedia(state, uid, bridge.owners), Frame: hostfacts.OpenClock(state, uid, bridge.owners),
 		URL: hostfacts.OpenURLDevice(state, uid, bridge.owners), Probe: hostfacts.NewProbeFiles(),
 		Browser: &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},

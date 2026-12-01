@@ -1,0 +1,4 @@
+Process: Foo Bar [9]
+Exception Type: EXC_BAD_ACCESS (SIGSEGV)
+Crashed Thread: 0
+0 Foo 0x1 main + 1

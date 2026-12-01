@@ -1,0 +1,11 @@
+SIG9 t=12.5 sender_pid=1 sender_tid=1 sender_comm=watchdog foo=bar target_pid=77 target_comm=DisplayHost code=-2
+ustack:
+  frame_a
+kstack:
+  frame_k
+END
+SIG   sig=6 target=88 sender_pid=2 sender_tid=2 comm=killer code=0 extra target_comm=App
+USTACK
+  u1
+# comment
+  u2

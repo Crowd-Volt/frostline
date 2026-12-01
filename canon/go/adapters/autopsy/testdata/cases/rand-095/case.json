@@ -1,0 +1,19 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "secrets": [
+   "ghp_aaaaaaaaaaaaaaaaaaaaaaaa"
+  ]
+ },
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "run-001/ui-tree.json": 1796000034.0
+ },
+ "name": "rand-095",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

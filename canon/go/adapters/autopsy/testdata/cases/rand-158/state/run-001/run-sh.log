@@ -1,0 +1,3 @@
+darling: native-fault tid=1 signal=11 code=1 pc=0xc4f9081b lr=0xbbbdb2d0 mono_us=479997792
+#2  0x50b9beca in abort () from /lib/-
+frostline-abort pid=103 caller=main

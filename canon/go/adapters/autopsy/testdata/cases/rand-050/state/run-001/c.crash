@@ -1,0 +1,15 @@
+END
+END
+darling: abort-reason kind=abort pid=104 ns=18 code=0x5 flags=0x0 reason=
+  other
+linux-display daemon-reaped idx=4 tag=lsd waited=106 status=0009
+# note
+Disconnect with invalid receive port
+Assertion failed: (x)
+#3  0x84a33e02 in main () from /lib/AttributeGraph
+USTACK
+linux-display daemon-reaped idx=4 waited=103 status=0000
+libc++abi: terminating due to uncaught exception
+END
+noise 13 xxxxxxxxxxxxx
+NSCocoaErrorDomain Code=4097 "service named com.apple.mobile.keybagd"

@@ -1,0 +1,226 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "app exited with SIGABRT.",
+   "signal": {
+    "number": 6,
+    "name": "SIGABRT",
+    "code": null
+   },
+   "exit_code": 134,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0xb391570d",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "a.lldb:1"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "a.lldb",
+     "line": 1,
+     "excerpt": "darling: exit-trace status=134 tid=7 pc=0xb391570d"
+    },
+    {
+     "file": "a.lldb",
+     "line": 1,
+     "excerpt": "0xb391570d"
+    },
+    {
+     "file": "a.lldb",
+     "line": 2,
+     "excerpt": "linux-display bootstrap-reply routine=209 service=com.apple.mobile.keybagd error=124 rc=0 sender=101"
+    },
+    {
+     "file": "c.crash",
+     "line": 2,
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.apple.mobile.keybagd error=0 rc=5 sender=100"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 1,
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 3,
+   "returned": 3,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 3,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "a.lldb",
+     "line": 2,
+     "detail": "bootstrap lookup failed for com.apple.mobile.keybagd (error=124)",
+     "code": "124",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "linux-display bootstrap-reply routine=209 service=com.apple.mobile.keybagd error=124 rc=0 sender=101"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "c.crash",
+     "line": 2,
+     "detail": "bootstrap lookup failed for com.apple.mobile.keybagd (error=0)",
+     "code": "0",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.apple.mobile.keybagd error=0 rc=5 sender=100"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 1,
+     "detail": "bootstrap_check_in failed for com.example.Bar",
+     "code": "checkin-failed",
+     "service": "com.example.Bar",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:43Z",
+     "mtime": 1796000083.0,
+     "bytes": 4
+    },
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:55Z",
+     "mtime": 1796000035.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "low",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "a.lldb:1",
+      "a.lldb:1",
+      "a.lldb:2",
+      "c.crash:2",
+      "sigtrace.txt:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "c.crash:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:1",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 3 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "a.lldb:2",
+      "c.crash:2",
+      "sigtrace.txt:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "c.crash:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:1",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 4,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [abort / app]: app exited with SIGABRT.",
+  "  Death     signal=SIGABRT exit_code=134 process=app",
+  "  #0        0xb391570d (raw)",
+  "  Anomalies 3 total (3 shown): mach_xpc_miss=3",
+  "  UI        nodes=0 alerts=0 focused=none frames=2",
+  "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [a.lldb:1, a.lldb:1, a.lldb:2, c.crash:2, sigtrace.txt:1]",
+  "  Next      Review 3 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [a.lldb:2, c.crash:2, sigtrace.txt:1]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

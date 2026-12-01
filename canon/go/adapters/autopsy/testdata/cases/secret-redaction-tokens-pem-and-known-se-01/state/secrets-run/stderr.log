@@ -1,0 +1,10 @@
+Fatal error: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ghp_A1b2C3d4E5A1b2C3d4E5A1b2C3d4E5A1b2C3d4E5 tail
+Fatal error: auth failed token=ghp_A1b2C3d4E5A1b2C3d4E5A1b2C3d4E5A1b2C3d4E5 aws=AKIA1234567890ABCDEF jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
+Authorization: Bearer SuperSecretBearer99999
+frostline-text-cmd n=1 verb=type status=ok responder=UITextField after=hunter2typed queued_ms=2
+bootstrap_look_up("com.apple.bad") failed 1102 password=custom-secret-value-xyz987
+-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEAv1dFakeFakeFakeFakeFakeFakeFakeFakeFakeFakeFakeFake
+Qm9keUxpbmVUd29PZlRoZUtleUJvZHlMaW5lVHdvT2ZUaGVLZXlCb2R5TGluZVR3bw==
+-----END RSA PRIVATE KEY-----
+Unimplemented syscall (451) extra=custom-secret-value-xyz987

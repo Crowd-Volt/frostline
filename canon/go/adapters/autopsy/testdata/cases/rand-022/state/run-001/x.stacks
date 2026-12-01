@@ -1,0 +1,4 @@
+* thread #3, stop reason = EXC_BAD_ACCESS (code=1)
+darling: native-fault-symbol tid=1 what=pc addr=0x33336bf9 image=anon offset=0x1ffbd path=/x/y
+Program received signal SIGABRT, Aborted.
+Program received signal SIGSEGV, Segmentation fault.

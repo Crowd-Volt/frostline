@@ -1,0 +1,258 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "running",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "unknown",
+   "severity": "unknown",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": null,
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "server.log",
+     "line": 6,
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 1,
+     "excerpt": "errno 38"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 5,
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 8,
+     "excerpt": "got ENOSYS"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 6,
+   "returned": 6,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 6,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 1,
+     "detail": "ENOSYS / Function not implemented",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "excerpt": "got ENOSYS"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 5,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 6,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 1,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno 38"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 5,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 8,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "got ENOSYS"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "ui-tree.json",
+   "focused_element": null,
+   "visible_alerts": [
+    {
+     "type": "alert",
+     "title": "L0",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "top_level_views": [
+    {
+     "type": "Alert",
+     "label": "L0",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Text",
+     "label": "<redacted>",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "node_count": 2,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "server.log:6",
+      "sigtrace.txt:1",
+      "sigtrace.txt:5",
+      "sigtrace.txt:8"
+     ],
+     "evidence_sources": [
+      {
+       "source": "server.log:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:5",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:8",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 0 Mach/XPC miss(es) and 6 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "server.log:6",
+      "sigtrace.txt:1",
+      "sigtrace.txt:5",
+      "sigtrace.txt:8"
+     ],
+     "evidence_sources": [
+      {
+       "source": "server.log:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:5",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:8",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 4
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": true,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
+  "  Anomalies 6 total (6 shown): enosys_syscall=6",
+  "  UI        nodes=2 alerts=1 focused=none frames=0",
+  "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+  "  Next      Re-run with --doctor enabled to capture signal traces and stall snapshots. [server.log:6, sigtrace.txt:1, sigtrace.txt:5, sigtrace.txt:8]",
+  "  Next      Review 0 Mach/XPC miss(es) and 6 ENOSYS syscall(s) recorded before failure. [server.log:6, sigtrace.txt:1, sigtrace.txt:5, sigtrace.txt:8]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

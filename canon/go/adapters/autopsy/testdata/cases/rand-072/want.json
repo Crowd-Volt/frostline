@@ -1,0 +1,455 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with signal at 0x294bae9f.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 2,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x294bae9f",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "source": "server.log:1"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "server.log",
+     "line": 1,
+     "excerpt": "darling: native-fault-symbol tid=2 what=pc addr=0x65b0de9e image=- offset=0x3235b"
+    },
+    {
+     "file": "server.log",
+     "line": 1,
+     "excerpt": "0x294bae9f"
+    },
+    {
+     "file": "stdout.log",
+     "line": 49,
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x5 msgh_id=7 port=0x5 pid=109 n=3"
+    },
+    {
+     "file": "stdout.log",
+     "line": 50,
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.apple.nsurlsessiond error=0 rc=5 sender=105"
+    },
+    {
+     "file": "stdout.log",
+     "line": 52,
+     "excerpt": "linux-display bootstrap-reply routine=201 service=com.example.Bar error=0 rc=5 sender=109"
+    },
+    {
+     "file": "stdout.log",
+     "line": 53,
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 27,
+   "returned": 27,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 26,
+    "enosys_syscall": 1,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 4,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=124)",
+     "process": "darlingserver",
+     "code": "124",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=200 service=com.apple.foo.service error=124 rc=5 sender=101"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 7,
+     "detail": "darlingserver mach_msg send error mr=0x5 msgh_id=5",
+     "process": "darlingserver",
+     "code": "0x5",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x5 msgh_id=5 port=0x5 pid=108 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 12,
+     "detail": "darlingserver mach_msg send error mr=0x3 msgh_id=2",
+     "process": "darlingserver",
+     "code": "0x3",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=2 port=0x5 pid=106 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 13,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=0)",
+     "process": "darlingserver",
+     "code": "0",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=201 service=com.apple.foo.service error=0 rc=5 sender=104"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 14,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=0)",
+     "process": "darlingserver",
+     "code": "0",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=200 service=com.apple.foo.service error=0 rc=5 sender=107"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 1,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=1102)",
+     "code": "1102",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=205 service=com.apple.foo.service error=1102 rc=0 sender=109"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 2,
+     "detail": "darlingserver mach_msg send error mr=0x3 msgh_id=0",
+     "process": "darlingserver",
+     "code": "0x3",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=0 port=0x5 pid=107 n=3"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 5,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) ééééééé"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 7,
+     "detail": "darlingserver mach_msg send error mr=0x8 msgh_id=3",
+     "process": "darlingserver",
+     "code": "0x8",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x8 msgh_id=3 port=0x5 pid=109 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 9,
+     "detail": "darlingserver mach_msg send error mr=0x7 msgh_id=7",
+     "process": "darlingserver",
+     "code": "0x7",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=7 port=0x5 pid=100 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 10,
+     "detail": "darlingserver mach_msg send error mr=0x1 msgh_id=-3",
+     "process": "darlingserver",
+     "code": "0x1",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=-3 port=0x5 pid=102 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 12,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=124)",
+     "code": "124",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=203 service=com.apple.nsurlsessiond error=124 rc=5 sender=108"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 20,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=124)",
+     "code": "124",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=208 service=com.apple.foo.service error=124 rc=0 sender=107"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 22,
+     "detail": "darlingserver mach_msg send error mr=0x2 msgh_id=-2",
+     "process": "darlingserver",
+     "code": "0x2",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x2 msgh_id=-2 port=0x5 pid=107 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 24,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=1102)",
+     "code": "1102",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=208 service=com.apple.foo.service error=1102 rc=0 sender=105"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 27,
+     "detail": "bootstrap lookup failed for com.apple.mobile.keybagd (error=124)",
+     "code": "124",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "linux-display bootstrap-reply routine=205 service=com.apple.mobile.keybagd error=124 rc=5 sender=101"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 29,
+     "detail": "darlingserver mach_msg send error mr=0x6 msgh_id=8",
+     "process": "darlingserver",
+     "code": "0x6",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x6 msgh_id=8 port=0x5 pid=102 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 36,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=124)",
+     "code": "124",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=200 service=com.apple.nsurlsessiond error=124 rc=5 sender=107"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 41,
+     "detail": "darlingserver mach_msg send error mr=0x6 msgh_id=6",
+     "process": "darlingserver",
+     "code": "0x6",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x6 msgh_id=6 port=0x5 pid=106 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 42,
+     "detail": "darlingserver mach_msg send error mr=0x4 msgh_id=4",
+     "process": "darlingserver",
+     "code": "0x4",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=4 port=0x5 pid=105 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 44,
+     "detail": "darlingserver mach_msg send error mr=0x3 msgh_id=2",
+     "process": "darlingserver",
+     "code": "0x3",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=2 port=0x5 pid=105 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 45,
+     "detail": "darlingserver mach_msg send error mr=0x2 msgh_id=7",
+     "process": "darlingserver",
+     "code": "0x2",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x2 msgh_id=7 port=0x5 pid=106 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 47,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=124)",
+     "code": "124",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=206 service=com.apple.foo.service error=124 rc=0 sender=109"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 49,
+     "detail": "darlingserver mach_msg send error mr=0x5 msgh_id=7",
+     "process": "darlingserver",
+     "code": "0x5",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x5 msgh_id=7 port=0x5 pid=109 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 50,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=0)",
+     "code": "0",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.apple.nsurlsessiond error=0 rc=5 sender=105"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 52,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=0)",
+     "code": "0",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=201 service=com.example.Bar error=0 rc=5 sender=109"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 53,
+     "detail": "bootstrap_check_in failed for com.apple.mobile.keybagd",
+     "code": "checkin-failed",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:24Z",
+     "mtime": 1796000004.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "low",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "server.log:1",
+      "server.log:1",
+      "stdout.log:49",
+      "stdout.log:50",
+      "stdout.log:52",
+      "stdout.log:53"
+     ],
+     "evidence_sources": [
+      {
+       "source": "server.log:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:49",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:50",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:52",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:53",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 26 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stdout.log:49",
+      "stdout.log:50",
+      "stdout.log:52",
+      "stdout.log:53"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stdout.log:49",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:50",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:52",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:53",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 1
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": true,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: app crashed with signal at 0x294bae9f.",
+  "  #0        0x294bae9f (raw)",
+  "  Anomalies 27 total (27 shown): mach_xpc_miss=26, enosys_syscall=1",
+  "  UI        nodes=0 alerts=0 focused=none frames=1",
+  "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [server.log:1, server.log:1, stdout.log:49, stdout.log:50, stdout.log:52, stdout.log:53]",
+  "  Next      Review 26 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [stdout.log:49, stdout.log:50, stdout.log:52, stdout.log:53]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

@@ -1,0 +1,143 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGILL.",
+   "signal": {
+    "number": 4,
+    "name": "SIGILL",
+    "code": 1
+   },
+   "exit_code": 132,
+   "fault_address": "0x367a08a2",
+   "abort_reason": "LIBSYSTEM (0x5): uncaught exception in app",
+   "faulting_process": {
+    "name": "app",
+    "pid": 108,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 4,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "sigtrace.txt",
+     "line": 2,
+     "excerpt": "darling: abort-reason kind=abort ns=18 code=0x5 flags=0x0 reason=uncaught exception in app"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 1,
+     "excerpt": "darling: native-fault-addr tid=4 pid=108 signal=4 code=1 addr=0x367a08a2"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "agent-calls.jsonl:1",
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [
+    {
+     "type": "Button",
+     "label": "Go",
+     "id": null,
+     "frame": null
+    }
+   ],
+   "node_count": 1,
+   "frames": [
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:51Z",
+     "mtime": 1796000031.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:48Z",
+     "mtime": 1796000028.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "sigtrace.txt:2",
+      "sigtrace.txt:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "sigtrace.txt:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:1",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: app crashed with SIGILL.",
+  "  Death     signal=SIGILL exit_code=132 process=app",
+  "  Anomalies 0 total (0 shown): none",
+  "  UI        nodes=1 alerts=0 focused=none frames=2",
+  "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [sigtrace.txt:2, sigtrace.txt:1]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

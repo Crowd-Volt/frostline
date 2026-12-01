@@ -1,0 +1,39 @@
+darling: experimental host profile experimental-darwin23: kern.osrelease answers 23.0.0; this is not a Darwin 23 kernel
+darling: tpidrro-emulation prebound image=dyld_sim path=/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded/simruntime/Contents/Resources/RuntimeRoot/usr/lib/dyld_sim sha256=13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf dev=8:1 inode=4562533 base=0x500000000 vma=0x500000000-0x500050000 offset=0x0 perms=r-xp
+darling: tpidrro-emulation prebound site=0 image=dyld_sim pc=0x500035410
+darling: tpidrro-emulation prebound site=1 image=dyld_sim pc=0x50003543c
+darling: tpidrro-emulation prebound image=libdyld.dylib path=/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded/simruntime/Contents/Resources/RuntimeRoot/usr/lib/system/libdyld.dylib sha256=4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674 dev=8:1 inode=4562542 base=0x50e000000 vma=0x50e000000-0x50e02c000 offset=0x0 perms=r-xp
+darling: tpidrro-emulation prebound site=2 image=libdyld.dylib pc=0x50e015674
+darling: experimental-tpidrro-fault-emulation on: TPIDRRO_EL0 is emulated only at 3 pinned sites in dyld_sim BA544D9A-46AB-3C59-A00F-ABA1479D2079 (+0x35410, +0x3543c) and libdyld 2B7568E6-5EEE-33E0-B471-2FDAAE4FF448 (+0x15674), inside sigexc_handler; 3 of them prebound to authenticated runtime mappings; every other signal is handled as before
+darling: tpidrro-emulation hit site=dyld_sim:_os_unfair_lock_assert_not_owner tid=1495206 thread=0x200149E00 tsd=0x200149EE0 pc=0x50003543C addr=0x18 image=0x500000000
+darling: tpidrro-emulation hit site=dyld_sim:_os_unfair_lock_assert_owner tid=1495206 thread=0x200149E00 tsd=0x200149EE0 pc=0x500035410 addr=0x18 image=0x500000000
+linux-display started registry=5123 display=2563 framebuffer=/frames/display.rgba bytes=819200 320x640 scale=1
+display-child-context socket=/run/ios-linux-lab-1000/arm-display/r/20261030T201012Z-110e/p/.darlingserver.sock prefix=/run/ios-linux-lab-1000/arm-display/r/20261030T201012Z-110e/p
+linux-display launched actual-child pid=1495209
+darling: experimental host profile experimental-darwin23: kern.osrelease answers 23.0.0; this is not a Darwin 23 kernel
+darling: tpidrro-emulation prebound image=dyld_sim path=/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded/simruntime/Contents/Resources/RuntimeRoot/usr/lib/dyld_sim sha256=13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf dev=8:1 inode=4562533 base=0x500000000 vma=0x500000000-0x500050000 offset=0x0 perms=r-xp
+darling: tpidrro-emulation prebound site=0 image=dyld_sim pc=0x500035410
+darling: tpidrro-emulation prebound site=1 image=dyld_sim pc=0x50003543c
+darling: tpidrro-emulation prebound image=libdyld.dylib path=/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded/simruntime/Contents/Resources/RuntimeRoot/usr/lib/system/libdyld.dylib sha256=4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674 dev=8:1 inode=4562542 base=0x50e000000 vma=0x50e000000-0x50e02c000 offset=0x0 perms=r-xp
+darling: tpidrro-emulation prebound site=2 image=libdyld.dylib pc=0x50e015674
+darling: experimental-tpidrro-fault-emulation on: TPIDRRO_EL0 is emulated only at 3 pinned sites in dyld_sim BA544D9A-46AB-3C59-A00F-ABA1479D2079 (+0x35410, +0x3543c) and libdyld 2B7568E6-5EEE-33E0-B471-2FDAAE4FF448 (+0x15674), inside sigexc_handler; 3 of them prebound to authenticated runtime mappings; every other signal is handled as before
+darling: tpidrro-emulation hit site=dyld_sim:_os_unfair_lock_assert_not_owner tid=1495209 thread=0x200149E00 tsd=0x200149EE0 pc=0x50003543C addr=0x18 image=0x500000000
+darling: tpidrro-emulation hit site=dyld_sim:_os_unfair_lock_assert_owner tid=1495209 thread=0x200149E00 tsd=0x200149EE0 pc=0x500035410 addr=0x18 image=0x500000000
+darling: tpidrro-emulation hit site=libdyld:__tlv_get_addr tid=1495213 thread=0xFCC869AD2000 tsd=0xFCC869AD20E0 pc=0x50E015674 addr=0x810 image=0x50E000000
+darling: tpidrro-emulation hit site=libdyld:__tlv_get_addr tid=1495214 thread=0xFCC86922F000 tsd=0xFCC86922F0E0 pc=0x50E015674 addr=0x810 image=0x50E000000
+darling: tpidrro-emulation hit site=libdyld:__tlv_get_addr tid=1495217 thread=0xFCC867846000 tsd=0xFCC8678460E0 pc=0x50E015674 addr=0x810 image=0x50E000000
+darling: tpidrro-emulation hit site=libdyld:__tlv_get_addr tid=1495218 thread=0xFCC866FA6000 tsd=0xFCC866FA60E0 pc=0x50E015674 addr=0x810 image=0x50E000000
+darling: tpidrro-emulation hit site=libdyld:__tlv_get_addr tid=1495220 thread=0xFCC865E63000 tsd=0xFCC865E630E0 pc=0x50E015674 addr=0x810 image=0x50E000000
+display-xpc-client-reply <dictionary: 0x52b01a180> { count = 1, transaction: 0, voucher = 0x0, contents =
+	"nonce" => <uint64: 0x52b015090>: 6267541163505019
+}
+darling: tpidrro-emulation summary status=31 hits=2078 dyld_sim:_os_unfair_lock_assert_owner=1007 dyld_sim:_os_unfair_lock_assert_not_owner=1007 libdyld:__tlv_get_addr=64 threads=6 untracked=0 declined=0 emulate_ticks=4820744 cntfrq=1000000000
+darling: tpidrro-emulation thread tid=1495209 thread=0x200149E00 tsd=0x200149EE0 dyld_sim:_os_unfair_lock_assert_owner=1007 dyld_sim:_os_unfair_lock_assert_not_owner=1007 libdyld:__tlv_get_addr=0
+darling: tpidrro-emulation thread tid=1495213 thread=0xFCC869AD2000 tsd=0xFCC869AD20E0 dyld_sim:_os_unfair_lock_assert_owner=0 dyld_sim:_os_unfair_lock_assert_not_owner=0 libdyld:__tlv_get_addr=22
+darling: tpidrro-emulation thread tid=1495214 thread=0xFCC86922F000 tsd=0xFCC86922F0E0 dyld_sim:_os_unfair_lock_assert_owner=0 dyld_sim:_os_unfair_lock_assert_not_owner=0 libdyld:__tlv_get_addr=6
+darling: tpidrro-emulation thread tid=1495217 thread=0xFCC867846000 tsd=0xFCC8678460E0 dyld_sim:_os_unfair_lock_assert_owner=0 dyld_sim:_os_unfair_lock_assert_not_owner=0 libdyld:__tlv_get_addr=2
+darling: tpidrro-emulation thread tid=1495218 thread=0xFCC866FA6000 tsd=0xFCC866FA60E0 dyld_sim:_os_unfair_lock_assert_owner=0 dyld_sim:_os_unfair_lock_assert_not_owner=0 libdyld:__tlv_get_addr=14
+darling: tpidrro-emulation thread tid=1495220 thread=0xFCC865E63000 tsd=0xFCC865E630E0 dyld_sim:_os_unfair_lock_assert_owner=0 dyld_sim:_os_unfair_lock_assert_not_owner=0 libdyld:__tlv_get_addr=20
+linux-display real-child pid=1495209 waited=1495209 status=1f00
+darling: tpidrro-emulation summary status=31 hits=2014 dyld_sim:_os_unfair_lock_assert_owner=1007 dyld_sim:_os_unfair_lock_assert_not_owner=1007 libdyld:__tlv_get_addr=0 threads=1 untracked=0 declined=0 emulate_ticks=4494248 cntfrq=1000000000
+darling: tpidrro-emulation thread tid=1495206 thread=0x200149E00 tsd=0x200149EE0 dyld_sim:_os_unfair_lock_assert_owner=1007 dyld_sim:_os_unfair_lock_assert_not_owner=1007 libdyld:__tlv_get_addr=0

@@ -1,0 +1,275 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGSEGV at 0x4d45da38.",
+   "signal": {
+    "number": 11,
+    "name": "SIGSEGV",
+    "code": 1
+   },
+   "exit_code": 139,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 1,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0x4d45da38",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "a.lldb:5"
+    },
+    {
+     "address": "0xbd163a62",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "a.lldb:5"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "a.lldb",
+     "line": 5,
+     "excerpt": "darling: native-fault tid=1 signal=11 code=1 pc=0x4d45da38 lr=0xbd163a62"
+    },
+    {
+     "file": "a.lldb",
+     "line": 5,
+     "excerpt": "0x4d45da38"
+    },
+    {
+     "file": "a.lldb",
+     "line": 5,
+     "excerpt": "0xbd163a62"
+    },
+    {
+     "file": "a.lldb",
+     "line": 2,
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "file": "a.lldb",
+     "line": 25,
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=4 port=0x5 pid=102 n=3"
+    },
+    {
+     "file": "a.lldb",
+     "line": 56,
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=7 port=0x5 pid=106 n=3"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 3,
+   "returned": 3,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 2,
+    "enosys_syscall": 1,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "a.lldb",
+     "line": 2,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "a.lldb",
+     "line": 25,
+     "detail": "darlingserver mach_msg send error mr=0x4 msgh_id=4",
+     "process": "darlingserver",
+     "code": "0x4",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=4 port=0x5 pid=102 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "a.lldb",
+     "line": 56,
+     "detail": "darlingserver mach_msg send error mr=0x1 msgh_id=7",
+     "process": "darlingserver",
+     "code": "0x1",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=7 port=0x5 pid=106 n=3"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "ui-tree.json",
+   "focused_element": {
+    "type": "Sheet",
+    "label": "L0",
+    "id": null,
+    "value": "hunter22",
+    "frame": [
+     0,
+     0,
+     10,
+     10
+    ],
+    "secure": false
+   },
+   "visible_alerts": [
+    {
+     "type": "sheet",
+     "title": "L0",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "top_level_views": [
+    {
+     "type": "Sheet",
+     "label": "L0",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "node_count": 1,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "SIGSEGV was recorded without an attributable faulting frame.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "a.lldb:5",
+      "a.lldb:5",
+      "a.lldb:5",
+      "a.lldb:2",
+      "a.lldb:25",
+      "a.lldb:56"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:5",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:5",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:5",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:25",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:56",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 2 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "a.lldb:2",
+      "a.lldb:25",
+      "a.lldb:56"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:25",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:56",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / unknown]: app crashed with SIGSEGV at 0x4d45da38.",
+  "  Death     signal=SIGSEGV exit_code=139 process=app",
+  "  #0        0x4d45da38 (raw)",
+  "  #1        0xbd163a62 (raw)",
+  "  Anomalies 3 total (3 shown): mach_xpc_miss=2, enosys_syscall=1",
+  "  UI        nodes=1 alerts=1 focused=L0 frames=0",
+  "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
+  "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [a.lldb:5, a.lldb:5, a.lldb:5, a.lldb:2, a.lldb:25, a.lldb:56]",
+  "  Next      Review 2 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [a.lldb:2, a.lldb:25, a.lldb:56]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

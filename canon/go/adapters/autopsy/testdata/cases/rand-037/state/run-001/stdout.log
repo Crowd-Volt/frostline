@@ -1,0 +1,2 @@
+darling: native-fault-symbol tid=7 what=pc addr=0x1841a61f image=- offset=0x386ed
+darling: native-fault tid=8 signal=64 code=3 pc=0xe15f7825 lr=0x3b07d43d

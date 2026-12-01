@@ -1,0 +1,4 @@
+darling: exit-trace status=0 tid=1 pc=0x10
+darling: exit-trace status=139 tid=2 pc=0x180034f44
+darling: exit-trace-frame tid=2 frame=0 fp=0x1 lr=0x2
+darling: exit-trace status=3 tid=3 pc=0x30

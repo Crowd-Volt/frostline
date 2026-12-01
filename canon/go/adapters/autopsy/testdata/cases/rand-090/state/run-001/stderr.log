@@ -1,0 +1,15 @@
+Program received signal SIGABRT, Aborted.
+* thread #2, stop reason = signal SIGABRT
+* thread #2, name = 'main'
+bootstrap lookup "com.apple.mobile.keybagd" not found
+* thread #3
+* thread #1, name = 'main', stop reason = EXC_BREAKPOINT
+Program received signal SIGSEGV, Segmentation fault.
+mach port "com.apple.nsurlsessiond" failed
+* thread #2, stop reason = EXC_BREAKPOINT
+    frame #4: 0xc90492e4 UIKitCore`start + 53
+Program received signal SIGABRT, Aborted.
+xpc connection to 'com.example.Bar' invalid
+Program received signal SIGABRT, Aborted.
+* thread #2, name = 'main', stop reason = signal SIGABRT
+Program received signal SIGABRT, Aborted.

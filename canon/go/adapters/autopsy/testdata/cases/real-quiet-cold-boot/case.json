@@ -1,0 +1,32 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "run-001/boot-io.log": 1795173766.283,
+  "run-001/cleanup-lab-l5-ci-1120111918-image.log": 1795174145.694,
+  "run-001/cleanup-lab-l5-ci-1120111918-nic.log": 1795174113.461,
+  "run-001/cleanup-lab-l5-ci-1120111918-os.log": 1795174113.461,
+  "run-001/cleanup-lab-l5-ci-1120111918.log": 1795174080.955,
+  "run-001/disk-profile.txt": 1795173562.709,
+  "run-001/events.txt": 1795174145.693,
+  "run-001/flow.log": 1795174079.495,
+  "run-001/image-prep.log": 1795173585.488,
+  "run-001/preflight.log": 1795173768.0,
+  "run-001/ps-after.json": 1795174080.906,
+  "run-001/receipt.json": 1795174079.0,
+  "run-001/restored-size.txt": 1795174189.916,
+  "run-001/samples.json": 1795174079.0,
+  "run-001/ssh-ready.log": 1795173711.62,
+  "run-001/stderr.log": 1795173768.0,
+  "run-001/stdout.json": 1795174079.0,
+  "run-001/vm-create.err": 1795173641.97
+ },
+ "name": "real-quiet-cold-boot",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

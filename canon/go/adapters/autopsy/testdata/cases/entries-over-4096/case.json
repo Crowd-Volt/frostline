@@ -1,0 +1,21 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "fill": [
+  {
+   "count": 4100,
+   "dir": "run-001/bulk",
+   "name": "f%04d.log",
+   "text": ""
+  }
+ ],
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "entries-over-4096",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

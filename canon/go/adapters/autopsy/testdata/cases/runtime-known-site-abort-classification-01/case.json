@@ -1,0 +1,14 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "crash-libxpc/stderr.log": 1796091920.384831
+ },
+ "name": "runtime-known-site-abort-classification-01",
+ "run": "crash-libxpc",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

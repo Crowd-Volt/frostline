@@ -1,0 +1,5 @@
+{"ok":true,"for":"cache-ready","waited_s":0.19,"seen":{"background":"idle","eta_s":null,"shared_cache":"done","last_launch":null,"admitted_key":"4ff8afd841d1c4e392e0f8a969886d3ed913f77cf2804d0e4673fccefeb975f5","background_running":false,"background_queued":false},"cmd":"wait","ms":232.1}
+{"ok":true,"for":"background-idle","waited_s":0.0,"seen":{"background":"idle","eta_s":null,"shared_cache":"done","last_launch":null},"cmd":"wait","ms":35.4}
+I/O ready: full avg10 0.21% for 8 consecutive samples
+some avg10=0.21 avg60=4.40 avg300=2.36 total=9022484
+full avg10=0.21 avg60=4.34 avg300=2.31 total=8842110

@@ -1,0 +1,31 @@
+    frame #0: 0x26f2e9e libdispatch.dylib`start + 69
+    frame #0: 0xc538539 libxpc.dylib`main + 4
+darling: native-fault-addr tid=3 pid=100 signal=5 code=0 addr=0x6b420d5d
+linux-display fatal bootstrap-request-bound
+frostline-abort pid=106 caller=main frames=x
+frostline-limit-hit name=scene-layers lane=canon pid=109 proc=DisplayHost value=55 limit=10 real=unbounded action=hit n=6 t_us=5
+linux-display fatal bootstrap-request-bound=7
+frostline-limit-hit name=bogus-limit lane=canon pid=106 proc=DisplayHost value=73 limit=99 real=unbounded action= n=6 t_us=5
+NSCocoaErrorDomain Code=4097 "service named com.apple.mobile.keybagd"
+darling: native-fault tid=5 signal=11 code=1 pc=0x50335510 lr=0x3f6a4edc mono_us=940760512
+frostline-limit-hit name=unit-memory lane=canon pid=108 proc=notifyd value=60 limit=20 real=unbounded action=high-water n=3 t_us=5
+darling: native-fault-addr tid=3 pid=104 signal=4 code=2 addr=0xd0ed5788
+linux-display bootstrap-reply routine=200 service=com.apple.nsurlsessiond error=0 rc=5 sender=103
+linux-display fatal bootstrap-interface-serial=7
+darling: native-fault-addr tid=4 pid=109 signal=6 code=3 addr=0xa368348f exe=app
+frostline-limit-hit name=bogus-limit lane=canon pid=104 proc=darlingserver value=75 limit=47 real=unbounded action=high-water n=3 t_us=5
+linux-display fatal bootstrap-request-bound
+frostline-limit-hit name=scene-layers lane=canon pid=107 proc=darlingserver value=29 limit=80 real=unbounded action= n=7 t_us=5
+NSCocoaErrorDomain Code=4099
+darling: native-fault-addr tid=5 pid=103 signal=7 code=3 addr=0x185ff346
+darling: native-fault-addr tid=5 pid=109 signal=7 code=-1 addr=0x65d7e08c
+frostline-limit-hit name=unit-pids lane=canon pid=104 proc=darlingserver value=88 limit=87 real=unbounded action=high-water n=1 t_us=5
+linux-display fatal bootstrap-request-bound=7
+linux-display fatal bootstrap-interface-serial=7
+    frame #1: 0x228891c4 UIKitCore`start + 17
+linux-display fatal bootstrap-interface-serial
+darling: unknown-machdep-trap nr=530 n=1 caller=libx+0x1
+darling: native-fault-addr tid=4 pid=100 signal=5 code=2 addr=0x97e7fbda
+    frame #5: 0x237bba56 -`start + 21
+linux-display bootstrap-stage image pid=102 waited=102 status=000b killed=0
+    frame #5: 0x9d89b1d2 libdispatch.dylib`start + 13

@@ -1,0 +1,14 @@
+{
+ "analysis_seconds": 0,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "run-001/stderr.log": 1796091920.2858286
+ },
+ "name": "deadline-returns-a-partial-bundle-01",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

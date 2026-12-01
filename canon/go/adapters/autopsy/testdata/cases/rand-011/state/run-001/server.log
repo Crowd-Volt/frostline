@@ -1,0 +1,23 @@
+linux-display launched actual-child pid=106
+darling: native-fault-symbol tid=1 what=pc addr=0x47bb2002 image=AttributeGraph offset=0x1f7ee
+Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: 'x'
+linux-display launched actual-child pid=104
+linux-display launched actual-child pid=101
+darling: native-fault-symbol tid=3 what=fp addr=0xc3d6f211 image=libdispatch.dylib offset=0x3257c
+Disconnect with invalid receive port
+darling: native-fault-symbol tid=6 what=pc addr=0x6dc4cc44 image=libxpc.dylib offset=0x221ec
+darling: native-fault-symbol tid=6 what=pc addr=0xefe88110 image=libsystem_kernel.dylib offset=0x1b384
+linux-display launched actual-child pid=107
+darling: exit-trace status=134 tid=3 pc=0x9ff17750
+darling: native-fault-symbol tid=2 what=pc addr=0xe64eaeba image=UIKitCore offset=0x3ef8d
+Disconnect with invalid receive port
+RCTRedBox [error]: red
+BUG IN CLIENT OF LIBDISPATCH: Invalid wlh state
+linux-display launched actual-child pid=100
+linux-display launched actual-child pid=102
+linux-display launched actual-child pid=103
+Fatal error: Index out of range
+darling: native-fault-symbol tid=3 what=lr addr=0xe9096a7e image=libdispatch.dylib offset=0xb29e
+darling: native-fault-symbol tid=2 what=lr addr=0x91d2a2aa image=- offset=0x2079c
+plantimeout
+linux-display launched actual-child pid=100

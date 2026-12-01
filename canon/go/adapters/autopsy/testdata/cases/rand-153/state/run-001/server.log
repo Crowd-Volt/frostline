@@ -1,0 +1,2 @@
+darling: native-fault tid=7 signal=11 code=1 pc=0x721602c7 lr=0x5b104711 mono_us=1016786213
+darling: native-fault tid=1 signal=11 code=1 pc=0xe64057e lr=0xd556d02b mono_us=295929343

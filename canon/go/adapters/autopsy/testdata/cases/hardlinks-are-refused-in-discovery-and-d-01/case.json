@@ -1,0 +1,26 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [
+  [
+   "outside.log",
+   "run-001/stderr.log"
+  ],
+  [
+   "outside.json",
+   "run-001/session.json"
+  ]
+ ],
+ "modes": {},
+ "mtimes": {
+  "outside.json": 1796091920.2888286,
+  "outside.log": 1796091920.2888286,
+  "run-001/session.json": 1796091920.2888286,
+  "run-001/stderr.log": 1796091920.2888286
+ },
+ "name": "hardlinks-are-refused-in-discovery-and-d-01",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

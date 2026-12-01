@@ -109,12 +109,6 @@
     "digest": "4fdd94878cc58f17abb2db2059838f8ad21150918a3f780c3aefe000f3c9aba2"
    }
   },
-  "canon/stack/tools/frostline_autopsy.py": {
-   "offset": {
-    "count": 7,
-    "digest": "df66896493ca0348455b585ec4e95ed02a80db109504543ee782c8844be6f42c"
-   }
-  },
   "canon/stack/tools/frostline_client_main.py": {
    "offset": {
     "count": 1,

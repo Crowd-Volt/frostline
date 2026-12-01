@@ -1,0 +1,15 @@
+12
+0x10 xpc x1102x
+linux-display daemon-spawn tag=DisplayHost pid=103
+frostline-abort pid=105 caller=0xc79b34d0
+Fatal error: Bearer abcdefgh12345678
+linux-display real-child pid=100 waited=100 status=007f
+frostline-abort pid=108 caller=main
+Fatal error: hunter22
+frostline-abort pid=108 caller=main frames=-+0x14049,x
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+darling: native-fault-symbol tid=1 what=pc addr=0x95c0fc49 image=dyld_sim offset=0x1ed5 path=/x/y
+Unimplemented syscall (451) é
+darling: native-fault-symbol tid=1 what=pc addr=0xd69c15d8 image=libxpc.dylib offset=0x22f4f path=/x/y
+linux-display real-child pid=101 waited=101 status=0000
+Fatal error: Bearer abcdefgh12345678

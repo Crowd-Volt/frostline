@@ -1,0 +1,16 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "run-001/ax-tree.json": 1796000009.0,
+  "run-001/look-tree.json": 1796000002.0
+ },
+ "name": "ui-tree-list-root",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

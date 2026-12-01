@@ -1,0 +1,4 @@
+darling: abort-reason kind=abort pid=9 ns=7 code=0x1 flags=0x0 reason=Disconnect with invalid receive port
+darling: abort-reason kind=exit ns=99 code=0x2 flags=0x0 reason=
+darling: native-fault-symbol tid=3 what=pc addr=0x180034f44 image=libxpc.dylib offset=0x34f44
+darling: native-fault tid=3 signal=6 code=0 pc=0x180034f44 lr=0x180034f00 mono_us=123456

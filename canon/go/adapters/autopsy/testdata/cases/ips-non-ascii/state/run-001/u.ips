@@ -1,0 +1,1 @@
+{"procName": "Dé mo", "pid": true, "faultingThread": 0, "exception": {"signal": "sigsegv", "codes": [1, 2.5, null]}, "threads": [{"frames": [{"imageIndex": 0, "imageOffset": 1, "symbol": "symé"}]}], "usedImages": [{"name": "/a/b/Ünï", "base": 16}]}

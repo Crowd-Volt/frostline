@@ -1,0 +1,29 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "extra_roots": {
+   "empty": "",
+   "file": "@STATE@/afile",
+   "gone": "@STATE@/nowhere",
+   "link": "@STATE@/lnk",
+   "ok": "@STATE@/okdir",
+   "same": "@STATE@/run-001"
+  }
+ },
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "okdir/x.png": 1796000000.0
+ },
+ "name": "extras-missing-and-symlink",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [
+  {
+   "path": "lnk",
+   "target": "@STATE@/real"
+  }
+ ],
+ "via": "analyze"
+}

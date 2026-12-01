@@ -1,0 +1,6 @@
+NSCocoaErrorDomain Code=4098
+linux-display bootstrap-stage image pid=101 waited=101 status=0009 killed=0
+plan  timeout
+linux-display bootstrap-reply routine=207 service=com.example.Bar error=0 rc=0 sender=101
+linux-display bootstrap-stage image pid=103 waited=103 status=0009 killed=0
+input plan p1 timed out

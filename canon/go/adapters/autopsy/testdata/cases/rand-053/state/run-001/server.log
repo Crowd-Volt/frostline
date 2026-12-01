@@ -1,0 +1,29 @@
+xpc connection to 'com.apple.mobile.keybagd' invalid
+#4  0x2fd07045 in abort () from /lib/libsystem_kernel.dylib
+  frame_1
+xpc connection to 'com.example.Bar' invalid
+NSCocoaErrorDomain Code=4098 "service named com.apple.foo.service"
+* thread #1, name = 'main', stop reason = EXC_BREAKPOINT
+#1  0xd66b30b5 in raise () from /lib/-
+linux-display bootstrap-reply routine=206 service=com.apple.foo.service error=1102 rc=5 sender=108
+ustack:
+* thread #1, tid = 0x30ce6
+* thread #1, name = 'main'
+#3  0xacfb9df in raise () from /lib/UIKitCore
+* thread #3, tid = 0x56564, stop reason = EXC_BAD_ACCESS (code=1)
+#1  0x2573fc1 in abort () from /lib/dyld_sim
+mach port "com.apple.foo.service" failed
+kstack:
+* thread #2, stop reason = EXC_BAD_ACCESS (code=1)
+* thread #2, name = 'main', stop reason = signal SIGABRT
+#3  0x9461344 in abort () from /lib/AttributeGraph
+#3  0x30450e04 in abort () from /lib/libdispatch.dylib
+* thread #1, tid = 0x64af1, stop reason = EXC_BAD_ACCESS (code=1)
+linux-display real-child pid=108 waited=108 status=0000
+mach port "com.apple.mobile.keybagd" failed
+END
+#4  0xb6fa657 in raise () from /lib/DemoApp
+#4  0xc1e9427 in raise () from /lib/AttributeGraph
+#2  0x74135310 in raise () from /lib/-
+mach port "com.example.Bar" failed
+* thread #2, tid = 0xf7403, stop reason = EXC_BAD_ACCESS (code=1)

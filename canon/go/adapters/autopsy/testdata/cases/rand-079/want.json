@@ -1,0 +1,212 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": "d2",
+   "state": "crashed",
+   "app": {
+    "name": "Demo",
+    "bundle_id": "com.e.demo",
+    "version": "1.0"
+   },
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGTRAP at DemoApp+0x347d3.",
+   "signal": {
+    "number": 5,
+    "name": "SIGTRAP",
+    "code": 1
+   },
+   "exit_code": 133,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 5,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x3313567d",
+     "image": "DemoApp",
+     "offset": "0x347d3",
+     "symbol": null,
+     "symbolized_by": "native-fault-symbol",
+     "source": "run-sh.log:64"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "run-sh.log",
+     "line": 64,
+     "excerpt": "darling: native-fault tid=5 signal=5 code=1 pc=0x3aae4f38 lr=0xc82d3f82"
+    },
+    {
+     "file": "run-sh.log",
+     "line": 64,
+     "excerpt": "DemoApp"
+    },
+    {
+     "file": "run-sh.log",
+     "line": 22,
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "file": "run-sh.log",
+     "line": 23,
+     "excerpt": "errno 38"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 2,
+   "returned": 2,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 2,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "run-sh.log",
+     "line": 22,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "run-sh.log",
+     "line": 23,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno 38"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:37Z",
+     "mtime": 1796000077.0,
+     "bytes": 4
+    },
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:41Z",
+     "mtime": 1796000021.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "run-sh.log:64",
+      "run-sh.log:64",
+      "run-sh.log:22",
+      "run-sh.log:23"
+     ],
+     "evidence_sources": [
+      {
+       "source": "run-sh.log:64",
+       "trust": "app-writable"
+      },
+      {
+       "source": "run-sh.log:64",
+       "trust": "app-writable"
+      },
+      {
+       "source": "run-sh.log:22",
+       "trust": "app-writable"
+      },
+      {
+       "source": "run-sh.log:23",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 0 Mach/XPC miss(es) and 2 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "run-sh.log:22",
+      "run-sh.log:23"
+     ],
+     "evidence_sources": [
+      {
+       "source": "run-sh.log:22",
+       "trust": "app-writable"
+      },
+      {
+       "source": "run-sh.log:23",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: app crashed with SIGTRAP at DemoApp+0x347d3.",
+  "  Death     signal=SIGTRAP exit_code=133 process=app",
+  "  #0        DemoApp+0x347d3 (native-fault-symbol)",
+  "  Anomalies 2 total (2 shown): enosys_syscall=2",
+  "  UI        nodes=0 alerts=0 focused=none frames=2",
+  "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [run-sh.log:64, run-sh.log:64, run-sh.log:22, run-sh.log:23]",
+  "  Next      Review 0 Mach/XPC miss(es) and 2 ENOSYS syscall(s) recorded before failure. [run-sh.log:22, run-sh.log:23]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

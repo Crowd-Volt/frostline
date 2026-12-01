@@ -1,0 +1,2 @@
+darling: native-fault tid=1 signal=6 code=-1 pc=0xd7c29889 lr=0x42090640
+mach-o loop bootstrap crash

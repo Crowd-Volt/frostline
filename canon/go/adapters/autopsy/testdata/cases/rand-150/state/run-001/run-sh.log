@@ -1,0 +1,5 @@
+darling: native-fault tid=5 signal=11 code=1 pc=0x6021982d lr=0xb7e1122c mono_us=819157229
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+darling: native-fault-addr tid=1 pid=105 signal=6 code=2 addr=0xa55b7981
+darling: native-fault-addr tid=3 pid=105 signal=7 code=3 addr=0xd13212e1 exe=lsd
+darling: native-fault tid=1 signal=11 code=1 pc=0xb929028 lr=0x99a41e07 mono_us=147947493

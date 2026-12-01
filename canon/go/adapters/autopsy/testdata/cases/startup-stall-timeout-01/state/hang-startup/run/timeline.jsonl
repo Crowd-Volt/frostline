@@ -1,0 +1,2 @@
+{"event": "start", "t": 0.0}
+{"event": "end", "t": 300.0, "reason": "no-first-ui-timeout", "ui_hash": null}

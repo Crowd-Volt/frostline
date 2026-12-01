@@ -1,0 +1,236 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "ready",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "ok",
+   "severity": "ok",
+   "summary": "Run is ready with no crash, hang, OOM, or limit failure detected.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": null,
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "darling: abort-reason kind=exit ns=14 code=0x8 flags=0x0 reason=Disconnect with invalid receive port"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "ui-tree.json",
+   "focused_element": {
+    "type": "Button",
+    "label": "L0",
+    "id": null,
+    "value": "hunter22",
+    "frame": [
+     0,
+     0,
+     10,
+     10
+    ],
+    "secure": false
+   },
+   "visible_alerts": [
+    {
+     "type": "alert",
+     "title": "<redacted>",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "alert",
+     "title": "L2",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "alert",
+     "title": "L5",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "top_level_views": [
+    {
+     "type": "Button",
+     "label": "L0",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Alert",
+     "label": "<redacted>",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Alert",
+     "label": "L2",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Button",
+     "label": "L3",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Text",
+     "label": "L4",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Alert",
+     "label": "L5",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "node_count": 6,
+   "frames": [
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:31Z",
+     "mtime": 1796000071.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:20Z",
+     "mtime": 1796000060.0,
+     "bytes": 4
+    },
+    {
+     "path": "f2.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:14Z",
+     "mtime": 1796000054.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "none",
+   "confidence": "high",
+   "rationale": "No fatal fault or resource exhaustion observed.",
+   "next_actions": [
+    {
+     "layer": "none",
+     "action": "Run looks healthy; inspect native logs if unexpected app behavior occurred.",
+     "command": "frostline run show --json",
+     "evidence": [
+      "stderr.log:2"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline run show --json"
+ },
+ "human": [
+  "Autopsy run-001 [ok / none]: Run is ready with no crash, hang, OOM, or limit failure detected.",
+  "  Anomalies 0 total (0 shown): none",
+  "  UI        nodes=6 alerts=3 focused=L0 frames=3",
+  "  Suspect   none (high): No fatal fault or resource exhaustion observed.",
+  "  Next      Run looks healthy; inspect native logs if unexpected app behavior occurred. [stderr.log:2]",
+  "  Command   frostline run show --json"
+ ]
+}

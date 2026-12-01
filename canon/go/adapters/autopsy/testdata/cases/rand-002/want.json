@@ -1,0 +1,319 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": "d0",
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "DisplayHost exited with SIGKILL.",
+   "signal": {
+    "number": 9,
+    "name": "SIGKILL",
+    "code": null
+   },
+   "exit_code": 137,
+   "fault_address": null,
+   "abort_reason": "WATCHDOG (0x4): Disconnect with invalid receive port",
+   "faulting_process": {
+    "name": "DisplayHost",
+    "pid": 107,
+    "role": "daemon"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "server.log",
+     "line": 18,
+     "excerpt": "darling: abort-reason kind=exit pid=101 ns=20 code=0x4 flags=0x0 reason=Disconnect with invalid receive port"
+    },
+    {
+     "file": "server.log",
+     "line": 6,
+     "excerpt": "linux-display bootstrap-stage image pid=107 waited=107 status=0009 killed=0"
+    },
+    {
+     "file": "server.log",
+     "line": 51,
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=2 port=0x5 pid=106 n=3"
+    },
+    {
+     "file": "server.log",
+     "line": 53,
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=8 port=0x5 pid=102 n=3"
+    },
+    {
+     "file": "server.log",
+     "line": 55,
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=3 port=0x5 pid=105 n=3"
+    },
+    {
+     "file": "server.log",
+     "line": 56,
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=5 port=0x5 pid=106 n=3"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 15,
+   "returned": 15,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 14,
+    "enosys_syscall": 1,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 3,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 12,
+     "detail": "darlingserver mach_msg send error mr=0x0 msgh_id=0",
+     "process": "darlingserver",
+     "code": "0x0",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=0 port=0x5 pid=109 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 23,
+     "detail": "darlingserver mach_msg send error mr=0x0 msgh_id=4",
+     "process": "darlingserver",
+     "code": "0x0",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=4 port=0x5 pid=107 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 25,
+     "detail": "darlingserver mach_msg send error mr=0x4 msgh_id=-2",
+     "process": "darlingserver",
+     "code": "0x4",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=-2 port=0x5 pid=108 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 27,
+     "detail": "darlingserver mach_msg send error mr=0x3 msgh_id=5",
+     "process": "darlingserver",
+     "code": "0x3",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=5 port=0x5 pid=108 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 34,
+     "detail": "darlingserver mach_msg send error mr=0x1 msgh_id=3",
+     "process": "darlingserver",
+     "code": "0x1",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=3 port=0x5 pid=104 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 35,
+     "detail": "darlingserver mach_msg send error mr=0x3 msgh_id=6",
+     "process": "darlingserver",
+     "code": "0x3",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=6 port=0x5 pid=104 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 40,
+     "detail": "darlingserver mach_msg send error mr=0x1 msgh_id=6",
+     "process": "darlingserver",
+     "code": "0x1",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=6 port=0x5 pid=104 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 43,
+     "detail": "darlingserver mach_msg send error mr=0x0 msgh_id=-3",
+     "process": "app",
+     "code": "0x0",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=-3 port=0x5 pid=105 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 49,
+     "detail": "darlingserver mach_msg send error mr=0x1 msgh_id=-2",
+     "process": "darlingserver",
+     "code": "0x1",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=-2 port=0x5 pid=102 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 50,
+     "detail": "darlingserver mach_msg send error mr=0x7 msgh_id=1",
+     "process": "darlingserver",
+     "code": "0x7",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=1 port=0x5 pid=108 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 51,
+     "detail": "darlingserver mach_msg send error mr=0x7 msgh_id=2",
+     "process": "darlingserver",
+     "code": "0x7",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=2 port=0x5 pid=106 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 53,
+     "detail": "darlingserver mach_msg send error mr=0x3 msgh_id=8",
+     "process": "darlingserver",
+     "code": "0x3",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=8 port=0x5 pid=102 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 55,
+     "detail": "darlingserver mach_msg send error mr=0x7 msgh_id=3",
+     "process": "app",
+     "code": "0x7",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=3 port=0x5 pid=105 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 56,
+     "detail": "darlingserver mach_msg send error mr=0x4 msgh_id=5",
+     "process": "darlingserver",
+     "code": "0x4",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=5 port=0x5 pid=106 n=3"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f2.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:29Z",
+     "mtime": 1796000069.0,
+     "bytes": 4
+    },
+    {
+     "path": "f3.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:07Z",
+     "mtime": 1796000047.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:58Z",
+     "mtime": 1796000038.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Check the cited ENOSYS / Mach lookup failures immediately before exit.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "server.log:18",
+      "server.log:6",
+      "server.log:51",
+      "server.log:53",
+      "server.log:55",
+      "server.log:56"
+     ],
+     "evidence_sources": [
+      {
+       "source": "server.log:18",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:51",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:53",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:55",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:56",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / runtime]: DisplayHost exited with SIGKILL.",
+  "  Death     signal=SIGKILL exit_code=137 process=DisplayHost",
+  "  Anomalies 15 total (15 shown): mach_xpc_miss=14, enosys_syscall=1",
+  "  UI        nodes=0 alerts=0 focused=none frames=3",
+  "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
+  "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [server.log:18, server.log:6, server.log:51, server.log:53, server.log:55, server.log:56]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

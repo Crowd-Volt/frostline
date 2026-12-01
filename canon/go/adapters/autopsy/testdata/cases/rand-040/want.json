@@ -1,0 +1,213 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": {
+    "name": "Demo",
+    "bundle_id": "com.e.demo",
+    "version": "1.0"
+   },
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "app aborted with SIGABRT.",
+   "signal": {
+    "number": 6,
+    "name": "SIGABRT",
+    "code": null
+   },
+   "exit_code": 134,
+   "fault_address": null,
+   "abort_reason": "signal SIGABRT",
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": null,
+    "name": null,
+    "index": 1
+   },
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "a.lldb",
+     "line": 1,
+     "excerpt": "* thread #1, stop reason = signal SIGABRT"
+    },
+    {
+     "file": "a.lldb",
+     "line": 8,
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    },
+    {
+     "file": "a.lldb",
+     "line": 10,
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'"
+    },
+    {
+     "file": "a.lldb",
+     "line": 14,
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'"
+    },
+    {
+     "file": "a.lldb",
+     "line": 15,
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 5,
+   "returned": 5,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 5,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "a.lldb",
+     "line": 4,
+     "detail": "bootstrap_check_in failed for com.apple.foo.service",
+     "code": "checkin-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "a.lldb",
+     "line": 8,
+     "detail": "bootstrap_check_in failed for com.apple.foo.service",
+     "code": "checkin-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "a.lldb",
+     "line": 10,
+     "detail": "bootstrap_check_in failed for com.apple.mobile.keybagd",
+     "code": "checkin-failed",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "a.lldb",
+     "line": 14,
+     "detail": "bootstrap_check_in failed for com.example.Bar",
+     "code": "checkin-failed",
+     "service": "com.example.Bar",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "a.lldb",
+     "line": 15,
+     "detail": "bootstrap_check_in failed for com.apple.foo.service",
+     "code": "checkin-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "ui-tree.json",
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [
+    {
+     "type": "Button",
+     "label": "L0",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "node_count": 1,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Check the cited ENOSYS / Mach lookup failures immediately before exit.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "a.lldb:1",
+      "a.lldb:8",
+      "a.lldb:10",
+      "a.lldb:14",
+      "a.lldb:15"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:8",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:10",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:14",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:15",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 2
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": true,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [abort / runtime]: app aborted with SIGABRT.",
+  "  Death     signal=SIGABRT exit_code=134 process=app",
+  "  Anomalies 5 total (5 shown): mach_xpc_miss=5",
+  "  UI        nodes=1 alerts=0 focused=none frames=0",
+  "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
+  "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [a.lldb:1, a.lldb:8, a.lldb:10, a.lldb:14, a.lldb:15]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

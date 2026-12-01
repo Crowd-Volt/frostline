@@ -1,0 +1,41 @@
+SIG15 t=1 sender_pid=105 sender_tid=1 sender_comm=lsd x target_pid=106 target_comm=lsd code=-2
+SIG6 t=1 sender_pid=105 sender_tid=1 sender_comm=notifyd x target_pid=106 target_comm=tccd code=128
+darling: native-fault-frame tid=2 frame=4 fp=0xe7963e30 lr=0x6d9e2621
+noise 3 xxxxxxxxxx
+SIG9 t=1 sender_pid=105 sender_tid=1 sender_comm=darlingserver x target_pid=106 target_comm=DemoApp code=128
+SIG15 t=1 sender_pid=109 sender_tid=1 sender_comm=notifyd x target_pid=110 target_comm=darlingserver code=-2
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+frostline-server-died pid=106 status=3 signal=SIGSEGV generation=1 t=1.5s teardown=True
+darling: native-fault-frame tid=7 frame=3 fp=0xe7ff4b0f lr=0x3b439ae3
+SIG6 t=1 sender_pid=107 sender_tid=1 sender_comm=tccd x target_pid=108 target_comm=lsd code=128
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+NSCocoaErrorDomain Code=4098
+linux-display launched actual-child pid=108
+frostline-server-died pid=106 status=3 signal=- generation=1 t=1.5s teardown=True
+plain line 14
+linux-display launched actual-child pid=106
+plain line 16
+SIG15 t=1 sender_pid=100 sender_tid=1 sender_comm=lsd x target_pid=101 target_comm=DisplayHost code=-2
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+darling: native-fault-frame tid=7 frame=2 fp=0xbdd12049 lr=0x287918ff
+plain line 21
+noise 22 x
+SIG15 t=1 sender_pid=104 sender_tid=1 sender_comm=tccd x target_pid=105 target_comm=app code=-2
+noise 24 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+noise 25 xx
+USTACK
+linux-display launched actual-child pid=100
+linux-display launched actual-child pid=109
+linux-display launched actual-child pid=103
+frostline-server-died pid=109 status=-1 signal=- generation=1 t=1.5s teardown=True
+SIG15 t=1 sender_pid=101 sender_tid=1 sender_comm=tccd x target_pid=102 target_comm=tccd code=-2
+plain line 32
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+SIG9 t=1 sender_pid=103 sender_tid=1 sender_comm=lsd x target_pid=104 target_comm=tccd code=-2
+Fatal error: ünïcode   sp ace
+darling: native-fault-frame tid=6 frame=1 fp=0x7465c664 lr=0x48d7bd3e
+plain line 37
+SIG6 t=1 sender_pid=102 sender_tid=1 sender_comm=DemoApp x target_pid=103 target_comm=app code=-2
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+linux-display launched actual-child pid=102

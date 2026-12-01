@@ -1,0 +1,2 @@
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+Fatal error: Index out of range

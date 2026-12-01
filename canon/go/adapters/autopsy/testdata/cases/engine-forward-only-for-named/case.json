@@ -1,0 +1,23 @@
+{
+ "analysis_seconds": 1.5,
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "engine-forward-only-for-named",
+ "req": {
+  "active": {
+   "id": "S2",
+   "run": "@STATE@/runs/r5"
+  },
+  "device": "solo",
+  "forward_dir": "@STATE@/frostline-agent/forward",
+  "human": false,
+  "runs": "@STATE@/runs",
+  "state": "@STATE@"
+ },
+ "run": "runs/r5",
+ "subst": [],
+ "symlinks": [],
+ "via": "engine"
+}

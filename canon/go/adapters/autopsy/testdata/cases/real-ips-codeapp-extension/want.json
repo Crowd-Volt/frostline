@@ -1,0 +1,485 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "extension crashed with SIGTRAP at _dispatch_assert_queue_fail (libdispatch.dylib).",
+   "signal": {
+    "number": 5,
+    "name": "SIGTRAP",
+    "code": "0x0000000000000001, 0x00000001801bbf5c"
+   },
+   "exit_code": 133,
+   "fault_address": null,
+   "abort_reason": "Trace/BPT trap: 5",
+   "faulting_process": {
+    "name": "extension",
+    "pid": 89793,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 4253974,
+    "name": "nio.nioTransportServices.connectionchannel",
+    "index": 4
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x1801bbf5c",
+     "image": "libdispatch.dylib",
+     "offset": "0x36f5c",
+     "symbol": "_dispatch_assert_queue_fail",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 1,
+     "address": "0x180189a94",
+     "image": "libdispatch.dylib",
+     "offset": "0x4a94",
+     "symbol": "dispatch_assert_queue_not",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 2,
+     "address": "0x1cc21061c",
+     "image": "libswiftDispatch.dylib",
+     "offset": "0xc61c",
+     "symbol": "_dispatchPreconditionTest(_:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 3,
+     "address": "0x1007a9d18",
+     "image": "extension",
+     "offset": "0x395d18",
+     "symbol": "NIOTSEventLoop.preconditionNotInEventLoop(file:line:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 4,
+     "address": "0x1007aa02c",
+     "image": "extension",
+     "offset": "0x39602c",
+     "symbol": "protocol witness for EventLoop.preconditionNotInEventLoop(file:line:) in conformance NIOTSEventLoop",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 5,
+     "address": "0x10057c690",
+     "image": "extension",
+     "offset": "0x168690",
+     "symbol": "EventLoop._preconditionSafeToWait(file:line:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 6,
+     "address": "0x1007aa07c",
+     "image": "extension",
+     "offset": "0x39607c",
+     "symbol": "protocol witness for EventLoop._preconditionSafeToWait(file:line:) in conformance NIOTSEventLoop",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 7,
+     "address": "0x100594444",
+     "image": "extension",
+     "offset": "0x180444",
+     "symbol": "EventLoopFuture._wait(file:line:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 8,
+     "address": "0x100594204",
+     "image": "extension",
+     "offset": "0x180204",
+     "symbol": "EventLoopFuture.wait(file:line:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 9,
+     "address": "0x100433384",
+     "image": "extension",
+     "offset": "0x1f384",
+     "symbol": "SwiftWS.close()",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 10,
+     "address": "0x10041f4c0",
+     "image": "extension",
+     "offset": "0xb4c0",
+     "symbol": "closure #2 in closure #1 in ActionRequestHandler.beginRequest(with:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 11,
+     "address": "0x10042f9fc",
+     "image": "extension",
+     "offset": "0x1b9fc",
+     "symbol": "WebSocketTimeHandler.channelRead(context:data:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 12,
+     "address": "0x100431120",
+     "image": "extension",
+     "offset": "0x1d120",
+     "symbol": "protocol witness for _ChannelInboundHandler.channelRead(context:data:) in conformance WebSocketTimeHandler",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 13,
+     "address": "0x100551218",
+     "image": "extension",
+     "offset": "0x13d218",
+     "symbol": "ChannelHandlerContext.invokeChannelRead(_:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 14,
+     "address": "0x100555e48",
+     "image": "extension",
+     "offset": "0x141e48",
+     "symbol": "ChannelHandlerContext.fireChannelRead(_:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 15,
+     "address": "0x10053e978",
+     "image": "extension",
+     "offset": "0x12a978",
+     "symbol": "_ChannelInboundHandler.channelRead(context:data:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 16,
+     "address": "0x100782d1c",
+     "image": "extension",
+     "offset": "0x36ed1c",
+     "symbol": "protocol witness for _ChannelInboundHandler.channelRead(context:data:) in conformance WebSocketProtocolErrorHandler",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 17,
+     "address": "0x100551218",
+     "image": "extension",
+     "offset": "0x13d218",
+     "symbol": "ChannelHandlerContext.invokeChannelRead(_:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 18,
+     "address": "0x100555e48",
+     "image": "extension",
+     "offset": "0x141e48",
+     "symbol": "ChannelHandlerContext.fireChannelRead(_:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 19,
+     "address": "0x10077d05c",
+     "image": "extension",
+     "offset": "0x36905c",
+     "symbol": "WebSocketFrameDecoder.decode(context:buffer:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 20,
+     "address": "0x10077d1c0",
+     "image": "extension",
+     "offset": "0x3691c0",
+     "symbol": "protocol witness for ByteToMessageDecoder.decode(context:buffer:) in conformance WebSocketFrameDecoder",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 21,
+     "address": "0x10056e558",
+     "image": "extension",
+     "offset": "0x15a558",
+     "symbol": "closure #1 in ByteToMessageHandler.decodeLoop(context:decodeMode:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 22,
+     "address": "0x10057250c",
+     "image": "extension",
+     "offset": "0x15e50c",
+     "symbol": "partial apply for closure #1 in ByteToMessageHandler.decodeLoop(context:decodeMode:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 23,
+     "address": "0x10056d5ac",
+     "image": "extension",
+     "offset": "0x1595ac",
+     "symbol": "ByteToMessageHandler.withNextBuffer(allowEmptyBuffer:_:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 24,
+     "address": "0x10056df2c",
+     "image": "extension",
+     "offset": "0x159f2c",
+     "symbol": "ByteToMessageHandler.decodeLoop(context:decodeMode:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 25,
+     "address": "0x10056f2dc",
+     "image": "extension",
+     "offset": "0x15b2dc",
+     "symbol": "ByteToMessageHandler.channelRead(context:data:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 26,
+     "address": "0x10056f918",
+     "image": "extension",
+     "offset": "0x15b918",
+     "symbol": "protocol witness for _ChannelInboundHandler.channelRead(context:data:) in conformance ByteToMessageHandler<A>",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 27,
+     "address": "0x100551218",
+     "image": "extension",
+     "offset": "0x13d218",
+     "symbol": "ChannelHandlerContext.invokeChannelRead(_:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 28,
+     "address": "0x100551274",
+     "image": "extension",
+     "offset": "0x13d274",
+     "symbol": "ChannelHandlerContext.invokeChannelRead(_:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 29,
+     "address": "0x10054dd58",
+     "image": "extension",
+     "offset": "0x139d58",
+     "symbol": "ChannelPipeline.fireChannelRead0(_:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 30,
+     "address": "0x10054dc30",
+     "image": "extension",
+     "offset": "0x139c30",
+     "symbol": "ChannelPipeline.fireChannelRead(_:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 31,
+     "address": "0x1007cd0b4",
+     "image": "extension",
+     "offset": "0x3b90b4",
+     "symbol": "StateManagedNWConnectionChannel.dataReceivedHandler(content:context:isComplete:error:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "EXC_BREAKPOINT SIGTRAP in extension"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "_dispatch_assert_queue_fail"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "dispatch_assert_queue_not"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "_dispatchPreconditionTest(_:)"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "NIOTSEventLoop.preconditionNotInEventLoop(file:line:)"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "protocol witness for EventLoop.preconditionNotInEventLoop(file:line:) in conformance NIOTSEventLoop"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "EventLoop._preconditionSafeToWait(file:line:)"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "protocol witness for EventLoop._preconditionSafeToWait(file:line:) in conformance NIOTSEventLoop"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "EventLoopFuture._wait(file:line:)"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "EventLoopFuture.wait(file:line:)"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "SwiftWS.close()"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "closure #2 in closure #1 in ActionRequestHandler.beginRequest(with:)"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Top faulting frame is inside runtime library libdispatch.dylib (_dispatch_assert_queue_fail).",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / runtime]: extension crashed with SIGTRAP at _dispatch_assert_queue_fail (libdispatch.dylib).",
+  "  Death     signal=SIGTRAP exit_code=133 process=extension",
+  "  #0        _dispatch_assert_queue_fail (ips)",
+  "  #1        dispatch_assert_queue_not (ips)",
+  "  #2        _dispatchPreconditionTest(_:) (ips)",
+  "  #3        NIOTSEventLoop.preconditionNotInEventLoop(file:line:) (ips)",
+  "  #4        protocol witness for EventLoop.preconditionNotInEventLoop(file:line:) in conformance NIOTSEventLoop (ips)",
+  "  #5        EventLoop._preconditionSafeToWait(file:line:) (ips)",
+  "  Anomalies 0 total (0 shown): none",
+  "  Suspect   runtime (medium): Top faulting frame is inside runtime library libdispatch.dylib (_dispatch_assert_queue_fail).",
+  "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

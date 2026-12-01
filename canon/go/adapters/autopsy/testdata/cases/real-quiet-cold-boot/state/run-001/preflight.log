@@ -1,0 +1,8 @@
+ok    disk           55 GB free on /var/lib/frostline (floor 55 GB)
+ok    io             I/O pressure full avg10 0.21 (max 2)
+ok    devices        live devices: none (allowed 0)
+ok    bgcache        shared cache state done; newest background run record changed 19208 s ago (need 540 s quiet; a kit swap restarts the passes, about 36 min)
+ok    cli            /usr/local/bin/frostline is the installed CLI; this run says route=installed
+ok    kit            installed kit canon4.37.9-lab5-proof content 141723ef1486 installed 49 min ago (expected 141723ef1486)
+ok    env            no result-changing variable set
+PREFLIGHT PASS route=installed kit=canon4.37.9-lab5-proof/141723ef1486 cli=/usr/local/bin/frostline disk=55G io_full=0.21 quiet=19208s env=-

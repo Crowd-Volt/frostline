@@ -1,0 +1,19 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "device": "d2"
+ },
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "crash-native/maps-app-1001.txt": 1796091920.3798308,
+  "crash-native/session.json": 1796091920.3798308,
+  "crash-native/shared-cache-symbols.json": 1796091920.3798308,
+  "crash-native/stderr.log": 1796091920.3798308
+ },
+ "name": "native-fault-with-maps-and-shared-cache--01",
+ "run": "crash-native",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

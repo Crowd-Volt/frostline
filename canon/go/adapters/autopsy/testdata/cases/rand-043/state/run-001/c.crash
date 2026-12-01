@@ -1,0 +1,11 @@
+darling: native-fault tid=3 signal=64 code=0 pc=0xef288464 lr=0x489b115a
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+frostline-server-died pid=100 status=3 signal=- generation=1 t=1.5s teardown=True
+darling: native-fault tid=8 signal=11 code=0 pc=0x5d95bfe3 lr=0x10a72a1
+darling: native-fault tid=2 signal=5 code=2 pc=0x16705351 lr=0x9fe76c7e
+darling: native-fault tid=8 signal=11 code=-1 pc=0xab8ad736 lr=0x46cdb445
+frostline-server-died pid=105 status=3 signal=SIGKILL generation=1 t=1.5s teardown=True
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+bootstrap_look_up of com.example.Bar failed with 1102
+xpc connection to 'com.apple.foo.service' invalid

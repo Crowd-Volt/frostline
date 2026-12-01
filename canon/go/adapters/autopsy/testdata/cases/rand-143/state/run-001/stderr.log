@@ -1,0 +1,6 @@
+linux-display bootstrap-stage image pid=101 waited=101 status=0000 killed=1
+    frame #3: 0xdd444bf2 -`start + 53
+linux-display bootstrap-stage image pid=105 waited=105 status=000b killed=1
+    frame #4: 0xc6c6cfd3 libxpc.dylib`start + 50
+xpc connection to 'com.apple.foo.service' invalid
+  frame_8

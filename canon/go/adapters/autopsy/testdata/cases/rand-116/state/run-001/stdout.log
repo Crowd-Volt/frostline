@@ -1,0 +1,19 @@
+Unimplemented syscall (451) ghp_aaaaaaaaaaaaaaaaaaaaaaaa tail
+linux-display daemon-spawn tag=notifyd pid=108
+mach-o process bootstrap
+darling: exit-trace status=139 tid=4 pc=0x122de43a
+linux-display daemon-spawn tag=app pid=101
+darling: exit-trace status=1 tid=6 pc=0x42a7348d
+darling: native-fault-addr tid=1 pid=109 signal=4 code=1 addr=0xdd1fb7a3 exe=darlingserver
+linux-display daemon-spawn tag=DemoApp pid=106
+linux-display daemon-spawn tag=notifyd pid=107
+darling: native-fault-addr tid=4 pid=104 signal=5 code=-1 addr=0x55b656e7 exe=app
+darling: exit-trace status=200 tid=3 pc=0xfe47da05
+darling: exit-trace status=134 tid=6 pc=0x72e3721b
+darling: exit-trace status=139 tid=7 pc=0xd6ea0bed
+darling: exit-trace status=200 tid=8 pc=0xc90d5f66
+linux-display daemon-spawn tag=app pid=108
+Unimplemented syscall (451) hunter22 tail
+linux-display daemon-spawn tag=DemoApp pid=107
+linux-display real-child pid=102 waited=102 status=0100
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail

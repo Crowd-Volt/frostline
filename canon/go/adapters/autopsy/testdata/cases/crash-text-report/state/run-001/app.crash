@@ -1,0 +1,6 @@
+Process:               DemoApp [1234]
+Exception Type:        EXC_CRASH (SIGABRT)
+Crashed Thread:        3
+0   libsystem_kernel.dylib           0x0000000180bd7c0c __pthread_kill + 8
+1   DemoApp                          0x0000000104002114 -[VC crash] + 20
+Exception Type:        EXC_BAD_ACCESS

@@ -1,0 +1,2 @@
+4   libsystem_kernel.dylib   0x3f8f4239 main + 4
+darling: native-fault tid=6 signal=4 code=0 pc=0xe04ac3a lr=0xc2257f5d

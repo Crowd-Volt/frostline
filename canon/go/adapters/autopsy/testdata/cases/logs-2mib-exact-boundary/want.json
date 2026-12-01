@@ -1,0 +1,758 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "unknown",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "unknown",
+   "severity": "unknown",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": null,
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "stderr.log",
+     "line": 39993,
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "file": "stderr.log",
+     "line": 39995,
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "file": "stderr.log",
+     "line": 39997,
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "file": "stderr.log",
+     "line": 39999,
+     "excerpt": "Unimplemented syscall (451) pad"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 16008,
+   "returned": 50,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 16008,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39901,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39903,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39905,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39907,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39909,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39911,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39913,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39915,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39917,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39919,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39921,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39923,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39925,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39927,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39929,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39931,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39933,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39935,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39937,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39939,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39941,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39943,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39945,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39947,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39949,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39951,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39953,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39955,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39957,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39959,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39961,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39963,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39965,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39967,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39969,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39971,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39973,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39975,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39977,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39979,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39981,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39983,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39985,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39987,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39989,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39991,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39993,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39995,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39997,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 39999,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) pad"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stderr.log:39993",
+      "stderr.log:39995",
+      "stderr.log:39997",
+      "stderr.log:39999"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:39993",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:39995",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:39997",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:39999",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 0 Mach/XPC miss(es) and 16008 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stderr.log:39993",
+      "stderr.log:39995",
+      "stderr.log:39997",
+      "stderr.log:39999"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:39993",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:39995",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:39997",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:39999",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": true,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
+  "  Anomalies 16008 total (50 shown): enosys_syscall=16008",
+  "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+  "  Next      Re-run with --doctor enabled to capture signal traces and stall snapshots. [stderr.log:39993, stderr.log:39995, stderr.log:39997, stderr.log:39999]",
+  "  Next      Review 0 Mach/XPC miss(es) and 16008 ENOSYS syscall(s) recorded before failure. [stderr.log:39993, stderr.log:39995, stderr.log:39997, stderr.log:39999]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

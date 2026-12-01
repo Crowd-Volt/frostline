@@ -1,0 +1,174 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "limit-hit",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "resource-limit",
+   "severity": "error",
+   "summary": "Run hit Frostline limit unit-pids (100/100, action=hit) in App.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "App",
+    "pid": 7,
+    "role": "app"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "controller/app.stderr",
+     "line": 1,
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=7 proc=App value=100 limit=100 real=unbounded action=hit n=2 t_us=5"
+    },
+    {
+     "file": "controller/app.stderr",
+     "line": 2,
+     "excerpt": "frostline-limit-hit name=made-up-limit lane=lab9 pid=8 proc=DisplayHost value=3 limit=3 real=3 action=hit n=1 t_us=6"
+    },
+    {
+     "file": "controller/app.stderr",
+     "line": 3,
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon proc=x value=75 limit=100 action=high-water n=1"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 3,
+   "returned": 3,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 3,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "limit_hit",
+     "file": "controller/app.stderr",
+     "line": 1,
+     "detail": "unit-pids hit (100/100)",
+     "process": "App",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 100,
+      "limit": 100,
+      "action": "hit",
+      "count": 2,
+      "hit": true,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=7 proc=App value=100 limit=100 real=unbounded action=hit n=2 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "controller/app.stderr",
+     "line": 2,
+     "detail": "made-up-limit hit (3/3)",
+     "process": "DisplayHost",
+     "code": "made-up-limit",
+     "limit": {
+      "name": "made-up-limit",
+      "value": 3,
+      "limit": 3,
+      "action": "hit",
+      "count": 1,
+      "hit": true,
+      "owner": "lab9",
+      "what": "made-up-limit"
+     },
+     "excerpt": "frostline-limit-hit name=made-up-limit lane=lab9 pid=8 proc=DisplayHost value=3 limit=3 real=3 action=hit n=1 t_us=6"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "controller/app.stderr",
+     "line": 3,
+     "detail": "unit-memory high-water (75/100)",
+     "process": "x",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 75,
+      "limit": 100,
+      "action": "high-water",
+      "count": 1,
+      "hit": false,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon proc=x value=75 limit=100 action=high-water n=1"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "resource-limit",
+   "confidence": "high",
+   "rationale": "Frostline fixed bound unit-pids was hit (100/100, action=hit).",
+   "next_actions": [
+    {
+     "layer": "resource-limit",
+     "action": "Report Frostline limit unit-pids (owner: canon) or stay below limit 100.",
+     "command": "frostline logs --run last --native --grep frostline-limit-hit",
+     "evidence": [
+      "controller/app.stderr:1",
+      "controller/app.stderr:2"
+     ],
+     "evidence_sources": [
+      {
+       "source": "controller/app.stderr:1",
+       "trust": "runner-written"
+      },
+      {
+       "source": "controller/app.stderr:2",
+       "trust": "runner-written"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --grep frostline-limit-hit"
+ },
+ "human": [
+  "Autopsy run-001 [resource-limit / resource-limit]: Run hit Frostline limit unit-pids (100/100, action=hit) in App.",
+  "  Anomalies 3 total (3 shown): limit_hit=3",
+  "  Suspect   resource-limit (high): Frostline fixed bound unit-pids was hit (100/100, action=hit).",
+  "  Next      Report Frostline limit unit-pids (owner: canon) or stay below limit 100. [controller/app.stderr:1, controller/app.stderr:2]",
+  "  Command   frostline logs --run last --native --grep frostline-limit-hit"
+ ]
+}

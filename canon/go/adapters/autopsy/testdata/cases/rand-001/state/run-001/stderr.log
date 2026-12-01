@@ -1,0 +1,2 @@
+Program received signal SIGABRT, Aborted.
+* thread #3, name = 'main', stop reason = EXC_BREAKPOINT

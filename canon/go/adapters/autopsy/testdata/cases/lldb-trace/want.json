@@ -1,0 +1,171 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGSEGV at -[VC crash] (DemoApp).",
+   "signal": {
+    "number": 11,
+    "name": "SIGSEGV",
+    "code": null
+   },
+   "exit_code": 139,
+   "fault_address": null,
+   "abort_reason": "EXC_BAD_ACCESS (code=1, address=0x18)",
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 6699,
+    "name": "main",
+    "index": 1
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x0000000104002114",
+     "image": "DemoApp",
+     "offset": "0x14",
+     "symbol": "-[VC crash]",
+     "symbolized_by": "lldb",
+     "source": "crash.lldb:3"
+    },
+    {
+     "index": 1,
+     "address": "0x0000000104003408",
+     "image": "DemoApp",
+     "offset": "0x28",
+     "symbol": "main",
+     "symbolized_by": "lldb",
+     "source": "crash.lldb:4"
+    },
+    {
+     "index": 2,
+     "address": "0x0000000180000000",
+     "image": "libdyld.dylib",
+     "offset": null,
+     "symbol": "start",
+     "symbolized_by": "lldb",
+     "source": "crash.lldb:5"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "crash.lldb",
+     "line": 2,
+     "excerpt": "* thread #1, tid = 0x1a2b, name = 'main', queue = 'com.apple.main-thread', stop reason = EXC_BAD_ACCESS (code=1, address=0x18)"
+    },
+    {
+     "file": "crash.lldb",
+     "line": 3,
+     "excerpt": "-[VC crash]"
+    },
+    {
+     "file": "crash.lldb",
+     "line": 4,
+     "excerpt": "main"
+    },
+    {
+     "file": "crash.lldb",
+     "line": 5,
+     "excerpt": "start"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "crash.lldb:2",
+      "crash.lldb:3",
+      "crash.lldb:4",
+      "crash.lldb:5"
+     ],
+     "evidence_sources": [
+      {
+       "source": "crash.lldb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.lldb:3",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.lldb:4",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.lldb:5",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: app crashed with SIGSEGV at -[VC crash] (DemoApp).",
+  "  Death     signal=SIGSEGV exit_code=139 process=app",
+  "  #0        -[VC crash] (lldb)",
+  "  #1        main (lldb)",
+  "  #2        start (lldb)",
+  "  Anomalies 0 total (0 shown): none",
+  "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [crash.lldb:2, crash.lldb:3, crash.lldb:4, crash.lldb:5]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

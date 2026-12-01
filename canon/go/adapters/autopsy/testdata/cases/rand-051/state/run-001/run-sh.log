@@ -1,0 +1,2 @@
+linux-display bootstrap-stage image pid=109 waited=109 status=000b killed=1
+darlingserver: mach-msg-error stage=send mr=0x2 msgh_id=5 port=0x5 pid=108 n=3

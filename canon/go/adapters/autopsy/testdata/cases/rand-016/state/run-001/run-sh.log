@@ -1,0 +1,18 @@
+frostline-server-died pid=109 status=0 signal=- generation=1 t=1.5s teardown=True
+  frame_3
+kstack:
+kstack:
+noise 4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+darling: native-fault tid=4 signal=11 code=1 pc=0xe2b2194c lr=0x12e4864e mono_us=640759034
+    frame #1: 0x29a9b19b libsystem_kernel.dylib`-[VC crash] + 21
+noise 7 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+    frame #2: 0xf1a1edbb libxpc.dylib`-[VC crash] + 38
+frostline-abort pid=100 caller=main
+frostline-abort pid=109 caller=main
+noise 11 xxxxxxxxxxxx
+kstack:
+ustack:
+darling: exit-trace status=3 tid=7 pc=0x13d7d909
+    frame #0: 0x3a6cfdc3 libxpc.dylib`main + 46
+    frame #2: 0x3d67d15b libxpc.dylib`main + 81
+darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=-3 port=0x5 pid=100 n=3

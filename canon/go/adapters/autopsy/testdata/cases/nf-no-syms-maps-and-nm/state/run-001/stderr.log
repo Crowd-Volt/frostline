@@ -1,0 +1,5 @@
+darling: native-fault tid=5 signal=6 code=-6 pc=0x180034f44 lr=0x180034f00
+darling: native-fault-frame tid=5 frame=0 fp=0x1 lr=0x1800ABCDE
+darling: native-fault-frame tid=5 frame=1 fp=0x1 lr=0x105000010
+darling: native-fault-frame tid=5 frame=2 fp=0x1 lr=0x7ffdeadbeef
+linux-display real-child pid=44 waited=44 status=0006

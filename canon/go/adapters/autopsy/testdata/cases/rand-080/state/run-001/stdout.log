@@ -1,0 +1,3 @@
+linux-display fatal bootstrap-request-bound=7
+plain line 1
+    frame #0: 0x56529995 UIKitCore`-[VC crash] + 89

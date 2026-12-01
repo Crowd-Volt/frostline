@@ -1,0 +1,25 @@
+SIG15 t=1 sender_pid=102 sender_tid=1 sender_comm=lsd x target_pid=103 target_comm=DemoApp code=-2
+Unimplemented syscall (451) ghp_aaaaaaaaaaaaaaaaaaaaaaaa tail
+xENOSYS
+Unimplemented syscall (451) hunter22 tail
+linux-display real-child pid=104 waited=104 status=0086
+Fatal error: tok_abcdef0123456789
+darling: unknown-machdep-trap nr=20 n=1 caller=libx+0x1
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+errno=39
+linux-display real-child pid=108 waited=108 status=0009
+linux-display real-child pid=100 waited=100 status=0086
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+ENOSYSx
+darling: unknown-syscall nr=99999 n=2 caller=libx+0x1
+errno=78
+linux-display real-child pid=104 waited=104 status=0006
+#4  0xc38d5be6 in abort () from /lib/anon
+linux-display real-child pid=106 waited=106 status=0000
+errno=39
+darling: unknown-syscall nr=530 n=2 caller=libx+0x1
+Fatal error: tok_abcdef0123456789
+got ENOSYS
+    frame #1: 0x636cb2cc AttributeGraph`main + 52
+Unimplemented machdep trap (530)
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa

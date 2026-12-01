@@ -1,0 +1,4 @@
+ustack:
+darling: native-fault-frame tid=5 frame=1 fp=0x3404f1de lr=0x73931d4e
+ustack:
+darling: native-fault-frame tid=7 frame=4 fp=0x9c89be5d lr=0x334507d4

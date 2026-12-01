@@ -1,0 +1,22 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "session": {
+   "app": {
+    "source": "/a/B.app"
+   },
+   "device": "dev9",
+   "reason": "no first ui",
+   "state": "failed"
+  }
+ },
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "session-given",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

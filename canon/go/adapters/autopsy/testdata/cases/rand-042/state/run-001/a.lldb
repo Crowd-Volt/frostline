@@ -1,0 +1,3 @@
+  other
+SIG9 t=1 sender_pid=108 sender_tid=1 sender_comm=app x target_pid=109 target_comm=app code=-2
+SIG9 t=1 sender_pid=102 sender_tid=1 sender_comm=DisplayHost x target_pid=103 target_comm=darlingserver code=-2

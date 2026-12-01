@@ -1,0 +1,59 @@
+{
+ "start_utc": "2026-11-20T11:22:48Z",
+ "end_utc": "2026-11-20T11:27:59Z",
+ "rc": 0,
+ "devices": 4,
+ "wall_s": 310.29,
+ "split": "duration",
+ "totals": {
+  "passed": 40,
+  "failed": 0,
+  "infra-failed": 0,
+  "not-run": 0
+ },
+ "capacity": {
+  "cpus": 8,
+  "mem_available_bytes": 32762560512,
+  "state_free_bytes": 55458545664,
+  "limits": {
+   "cpu": 4,
+   "memory": 15,
+   "disk": 25,
+   "max": 8
+  },
+  "admitted": 4,
+  "arithmetic": "max(1, min(8 CPUs / 2 = 4, 30.51 GiB RAM / 2 = 15, 51.65 GiB disk / 2 = 25, 8))"
+ },
+ "host": {
+  "peak_host_busy_pct": 98.118,
+  "mean_host_busy_pct": 56.917,
+  "peak_io_full_avg10_pct": 68.05,
+  "min_mem_available_bytes": 27634376704
+ },
+ "native_app_units": {
+  "fl-shard-1": {
+   "samples": 288,
+   "peak_cpu_pct_one_vcpu": 191.928,
+   "peak_mem_bytes": 2223636480
+  },
+  "fl-shard-2": {
+   "samples": 288,
+   "peak_cpu_pct_one_vcpu": 186.289,
+   "peak_mem_bytes": 2323013632
+  },
+  "fl-shard-3": {
+   "samples": 288,
+   "peak_cpu_pct_one_vcpu": 179.214,
+   "peak_mem_bytes": 2001760256
+  },
+  "fl-shard-4": {
+   "samples": 288,
+   "peak_cpu_pct_one_vcpu": 178.999,
+   "peak_mem_bytes": 1989722112
+  }
+ },
+ "disk_free_bytes": 55376666624,
+ "suite": "suite-v4",
+ "suite_sha256": "484f4883fe7511df1b360c4420d856f754e5430a93dac14cbfcb7248df4cacd0",
+ "clean": true
+}

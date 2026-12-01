@@ -1,0 +1,142 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": {
+    "name": "Demo",
+    "bundle_id": "com.e.demo",
+    "version": "1.0"
+   },
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed at main (-).",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0xe05b5463",
+     "image": "-",
+     "offset": "0x2d",
+     "symbol": "main",
+     "symbolized_by": "lldb",
+     "source": "c.crash:3"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "c.crash",
+     "line": 3,
+     "excerpt": "    frame #0: 0xe05b5463 -`main + 45"
+    },
+    {
+     "file": "c.crash",
+     "line": 3,
+     "excerpt": "main"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:44Z",
+     "mtime": 1796000084.0,
+     "bytes": 4
+    },
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:59Z",
+     "mtime": 1796000039.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "c.crash:3",
+      "c.crash:3"
+     ],
+     "evidence_sources": [
+      {
+       "source": "c.crash:3",
+       "trust": "app-writable"
+      },
+      {
+       "source": "c.crash:3",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: app crashed at main (-).",
+  "  #0        main (lldb)",
+  "  Anomalies 0 total (0 shown): none",
+  "  UI        nodes=0 alerts=0 focused=none frames=2",
+  "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [c.crash:3, c.crash:3]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

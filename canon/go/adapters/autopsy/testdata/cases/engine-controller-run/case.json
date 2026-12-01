@@ -1,0 +1,20 @@
+{
+ "analysis_seconds": 1.5,
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "engine-controller-run",
+ "req": {
+  "device": "solo",
+  "human": true,
+  "runs": "@STATE@/runs",
+  "state": "@STATE@"
+ },
+ "run": "runs/r7",
+ "subst": [
+  "runs/r7/run/launch.stdout"
+ ],
+ "symlinks": [],
+ "via": "engine"
+}

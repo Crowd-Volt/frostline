@@ -1,0 +1,21 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "secrets": [
+   "Bearer abcdefgh12345678"
+  ]
+ },
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "run-001/f0.png": 1796000087.0,
+  "run-001/f1.png": 1796000038.0,
+  "run-001/ui-tree.json": 1796000080.0
+ },
+ "name": "rand-103",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

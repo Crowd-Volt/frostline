@@ -1,0 +1,135 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with signal at libsystem_kernel.dylib+0x303c7.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 1,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x4dff7d6b",
+     "image": "libsystem_kernel.dylib",
+     "offset": "0x303c7",
+     "symbol": null,
+     "symbolized_by": "native-fault-symbol",
+     "source": "stdout.log:2"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "stdout.log",
+     "line": 2,
+     "excerpt": "darling: native-fault-symbol tid=1 what=fp addr=0x4dff7d6b image=libsystem_kernel.dylib offset=0x303c7"
+    },
+    {
+     "file": "stdout.log",
+     "line": 2,
+     "excerpt": "libsystem_kernel.dylib"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:36Z",
+     "mtime": 1796000076.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Top faulting frame is inside runtime library libsystem_kernel.dylib (unsymbolized).",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stdout.log:2",
+      "stdout.log:2"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stdout.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:2",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / runtime]: app crashed with signal at libsystem_kernel.dylib+0x303c7.",
+  "  #0        libsystem_kernel.dylib+0x303c7 (native-fault-symbol)",
+  "  Anomalies 0 total (0 shown): none",
+  "  UI        nodes=0 alerts=0 focused=none frames=1",
+  "  Suspect   runtime (medium): Top faulting frame is inside runtime library libsystem_kernel.dylib (unsymbolized).",
+  "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stdout.log:2, stdout.log:2]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

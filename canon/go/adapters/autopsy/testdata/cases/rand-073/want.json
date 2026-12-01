@@ -1,0 +1,293 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIG64 at 0xe9f344af.",
+   "signal": {
+    "number": 64,
+    "name": "SIG64",
+    "code": 1
+   },
+   "exit_code": 192,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 5,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0xe9f344af",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "stdout.log:6"
+    },
+    {
+     "address": "0x982a1c64",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "stdout.log:6"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "stdout.log",
+     "line": 6,
+     "excerpt": "darling: native-fault tid=5 signal=64 code=1 pc=0xe9f344af lr=0x982a1c64"
+    },
+    {
+     "file": "stdout.log",
+     "line": 6,
+     "excerpt": "0xe9f344af"
+    },
+    {
+     "file": "stdout.log",
+     "line": 6,
+     "excerpt": "0x982a1c64"
+    },
+    {
+     "file": "stdout.log",
+     "line": 1,
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "file": "stdout.log",
+     "line": 7,
+     "excerpt": "Unimplemented syscall (451) éé"
+    },
+    {
+     "file": "stdout.log",
+     "line": 8,
+     "excerpt": "Unimplemented syscall (451) ééé"
+    },
+    {
+     "file": "stdout.log",
+     "line": 23,
+     "excerpt": "Unimplemented syscall (451) éé"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 4,
+   "returned": 4,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 4,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 7,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) éé"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 8,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) ééé"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 23,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) éé"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "ui-tree.json",
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [
+    {
+     "type": "Button",
+     "label": "L0",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "node_count": 1,
+   "frames": [
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:50Z",
+     "mtime": 1796000090.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:03Z",
+     "mtime": 1796000043.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "low",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "stdout.log:6",
+      "stdout.log:6",
+      "stdout.log:6",
+      "stdout.log:1",
+      "stdout.log:7",
+      "stdout.log:8"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stdout.log:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:7",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:8",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 0 Mach/XPC miss(es) and 4 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stdout.log:1",
+      "stdout.log:7",
+      "stdout.log:8",
+      "stdout.log:23"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stdout.log:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:7",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:8",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:23",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: app crashed with SIG64 at 0xe9f344af.",
+  "  Death     signal=SIG64 exit_code=192 process=app",
+  "  #0        0xe9f344af (raw)",
+  "  #1        0x982a1c64 (raw)",
+  "  Anomalies 4 total (4 shown): enosys_syscall=4",
+  "  UI        nodes=1 alerts=0 focused=none frames=2",
+  "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stdout.log:6, stdout.log:6, stdout.log:6, stdout.log:1, stdout.log:7, stdout.log:8]",
+  "  Next      Review 0 Mach/XPC miss(es) and 4 ENOSYS syscall(s) recorded before failure. [stdout.log:1, stdout.log:7, stdout.log:8, stdout.log:23]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

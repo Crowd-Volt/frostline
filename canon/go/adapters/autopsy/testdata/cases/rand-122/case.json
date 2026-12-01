@@ -1,0 +1,17 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "run-001/f0.png": 1796000076.0,
+  "run-001/f1.png": 1796000044.0,
+  "run-001/ui-tree.json": 1796000008.0
+ },
+ "name": "rand-122",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

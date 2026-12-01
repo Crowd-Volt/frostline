@@ -1,0 +1,6 @@
+Unimplemented machdep trap (530)
+frostline-limit-hit name=unit-memory lane=canon pid=108 proc=DisplayHost value=10 limit=28 real=unbounded action= n=4 t_us=5
+noise 2 xxxxxxxxxxxxxxxxxxx
+darling: native-fault-symbol tid=6 what=pc addr=0xac08780d image=libsystem_kernel.dylib offset=0xfae path=/x/y
+frostline-limit-hit name=scene-layers lane=canon pid=105 proc=lsd value=29 limit=51 real=unbounded action= n=5 t_us=5
+darling: unknown-syscall nr=451 n=2 caller=libx+0x1

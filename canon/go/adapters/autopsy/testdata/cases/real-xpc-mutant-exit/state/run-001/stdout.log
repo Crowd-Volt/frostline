@@ -1,0 +1,5 @@
+display-start rc=0
+display-client-start pid=1495209 ppid=1495206 argc=2 bootstrap-global=1027 kernel=1027 get-rc=0 type-rc=0 type=10000
+display-xpc-send nonce=16444ba4aa757a synchronous=1 mutated=1
+display-xpc-server-reply nonce=16444ba4aa757a mutated=1
+display-xpc-complete nonce=16444ba4aa757a received=16444ba4aa757b echo_ok=0 expected_mutant=1

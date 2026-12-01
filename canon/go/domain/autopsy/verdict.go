@@ -1,0 +1,643 @@
+package autopsy
+
+import (
+	"fmt"
+	"math/big"
+	"strconv"
+	"strings"
+)
+
+// verdictInput is what the scan found, as the verdict reads it.
+type verdictInput struct {
+	syms           *symbolTable
+	ev             *evidence
+	sess           *Obj
+	timelineEnd    *Row
+	lastCall       *callTimeout
+	timelineRel    string
+	firstUI        bool
+	trustedControl bool
+}
+
+type callTimeout struct {
+	argv0   value
+	message value
+	line    int
+	hasArg  bool
+}
+
+// verdictState is the verdict being made: the object, and the evidence it cites.
+type verdictState struct {
+	verdict  *Obj
+	evidence []value
+	s        scrubber
+}
+
+func (v *verdictState) cite(file string, line int, excerpt value) {
+	ref := NewObj("file", file, "line", int64(line), "excerpt", v.s.str(excerpt, excerptMax))
+	if len(v.evidence) >= evidenceCap {
+		return
+	}
+	for _, e := range v.evidence {
+		if sameRef(e.(*Obj), ref) { //nolint:forcetypeassert // only refs are cited
+			return
+		}
+	}
+	v.evidence = append(v.evidence, ref)
+}
+
+func sameRef(a, b *Obj) bool {
+	return a.Get("file") == b.Get("file") && a.Get("line") == b.Get("line") && a.Get("excerpt") == b.Get("excerpt")
+}
+
+func (v *verdictState) update(pairs ...any) {
+	for i := 0; i+1 < len(pairs); i += 2 {
+		v.verdict.Set(pairs[i].(string), pairs[i+1]) //nolint:forcetypeassert // keys are literals
+	}
+}
+
+// topFrameLabel is _top_frame_label: how the first frame is named in the summary.
+func topFrameLabel(frames []value) string {
+	if len(frames) == 0 {
+		return ""
+	}
+	fr := asObj(frames[0])
+	if truthy(fr.Get("symbol")) {
+		if truthy(fr.Get("image")) {
+			return fmt.Sprintf("%s (%s)", pyStr(fr.Get("symbol")), pyStr(fr.Get("image")))
+		}
+		return pyStr(fr.Get("symbol"))
+	}
+	if truthy(fr.Get("image")) && truthy(fr.Get("offset")) {
+		return pyStr(fr.Get("image")) + "+" + pyStr(fr.Get("offset"))
+	}
+	if truthy(fr.Get("address")) {
+		return pyStr(fr.Get("address"))
+	}
+	return ""
+}
+
+// matchSignature is _match_signature: the runtime failure a stack or a text names, if it is a known one.
+func matchSignature(frames []value, texts []value) value {
+	for _, f := range frames {
+		fr := asObj(f)
+		img, _ := fr.Get("image").(string)
+		off, ok := parseIntValue(fr.Get("offset"))
+		if img != "" && ok {
+			if k, found := knownSites[knownSite{img, off}]; found {
+				return k.signature
+			}
+		}
+	}
+	parts := make([]string, 0, len(frames)+len(texts))
+	for _, f := range frames {
+		parts = append(parts, pyStr(firstTruthy(asObj(f).Get("symbol"), "")))
+	}
+	for _, t := range texts {
+		parts = append(parts, pyStr(firstTruthy(t, "")))
+	}
+	blob := strings.Join(parts, " ")
+	for _, sig := range signatureBySymbol {
+		if sig.rx.MatchString(blob) {
+			return sig.id
+		}
+	}
+	return nil
+}
+
+// symbolizeNativeFault is _symbolize_native_fault: the frames of a native fault, named as far as the maps and symbol tables go.
+func symbolizeNativeFault(nf *nativeFault, syms *symbolTable) []value {
+	frames := []value{}
+	idx := int64(0)
+	source := fmt.Sprintf("%s:%d", nf.file, nf.line)
+	if len(nf.syms) > 0 {
+		order := nf.symOrder
+		if len(order) == 0 {
+			order = sortedKeys(nf.syms)
+		}
+		for _, what := range order {
+			sy := nf.syms[what]
+			mapped := sy.image != "anon" && sy.image != "unmapped" && sy.image != "-" && sy.image != "?"
+			var sym, how string
+			if mapped {
+				if s, h, ok := syms.lookup(sy.image, true, int64(sy.offset)); ok { //nolint:gosec // an offset of at most 16 hex digits
+					sym, how = s, h
+				}
+			}
+			var symV, imgV, offV value
+			if sym != "" {
+				symV = sym
+			}
+			if mapped {
+				imgV = sy.image
+				offV = fmt.Sprintf("0x%x", sy.offset)
+			}
+			if how == "" {
+				how = "raw"
+				if mapped {
+					how = "native-fault-symbol"
+				}
+			}
+			frames = append(frames, NewObj("index", idx, "address", fmt.Sprintf("0x%x", sy.addr), "image", imgV, "offset", offV,
+				"symbol", symV, "symbolized_by", how, "source", source))
+			idx++
+		}
+	} else if nf.hasPC {
+		for _, addr := range []uint64{nf.pc, nf.lr} {
+			fr := syms.symbolize(addr)
+			fr.Set("index", idx).Set("source", source)
+			frames = append(frames, fr)
+			idx++
+		}
+	}
+	room := max(0, stackCap-len(frames))
+	for _, addr := range first(nf.frames, room) {
+		fr := syms.symbolize(addr)
+		fr.Set("index", idx).Set("source", source)
+		frames = append(frames, fr)
+		idx++
+	}
+	return first(frames, stackCap)
+}
+
+// symbolizeAbort is _symbolize_abort: the sites of a frostline-abort line, as frames.
+func symbolizeAbort(ab *abortEvent, syms *symbolTable, s scrubber) []value {
+	frames := []value{}
+	sites := []string{ab.caller}
+	for _, x := range ab.sites {
+		if x != ab.caller {
+			sites = append(sites, x)
+		}
+	}
+	source := fmt.Sprintf("%s:%d", ab.file, ab.line)
+	for i, site := range first(sites, stackCap) {
+		if m := rxAbortSite.FindStringSubmatch(site); m != nil {
+			img, hasImg := basenameImage(m[1])
+			off, _ := new(big.Int).SetString(m[2], 16)
+			var sym, how string
+			if off.IsInt64() {
+				if s, h, ok := syms.lookup(img, hasImg, off.Int64()); ok {
+					sym, how = s, h
+				}
+			}
+			var symV, imgV value
+			if sym != "" {
+				symV = sym
+			}
+			if hasImg {
+				imgV = img
+			}
+			if how == "" {
+				how = "native-fault-symbol"
+			}
+			frames = append(frames, NewObj("index", int64(i), "address", nil, "image", imgV, "offset", hex0x(off), "symbol", symV,
+				"symbolized_by", how, "source", source))
+			continue
+		}
+		if addr, ok := parseInt(site); ok {
+			fr := syms.symbolize(uint64(addr)) //nolint:gosec // a site read as a number; a negative one wraps as Python's mask does
+			fr.Set("index", int64(i)).Set("source", source)
+			frames = append(frames, fr)
+			continue
+		}
+		frames = append(frames, NewObj("index", int64(i), "address", nil, "image", nil, "offset", nil, "symbol", head(s.text(site, -1), 160),
+			"symbolized_by", "raw", "source", source))
+	}
+	return frames
+}
+
+func hexAddr(n uint64) string { return "0x" + strconv.FormatUint(n, 16) }
+
+// buildVerdict is _build_verdict_and_hints: the death, in the order of what is most certain, then the layer to look at.
+func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
+	ev := in.ev
+	v := &verdictState{s: s}
+	v.verdict = NewObj(
+		"kind", "unknown",
+		"severity", "unknown",
+		"summary", "No crash, abort, hang, or limit failure detected in available run artifacts.",
+		"signal", nil, "exit_code", nil, "fault_address", nil, "abort_reason", nil,
+		"faulting_process", nil, "faulting_thread", nil, "signature", nil,
+		"stack_frames", []value{},
+		"evidence", []value{},
+	)
+
+	var abortReasonText value
+	if len(ev.abortReasons) > 0 {
+		ar := ev.abortReasons[len(ev.abortReasons)-1]
+		if ar.reason != "" {
+			abortReasonText = fmt.Sprintf("%s (%s): %s", ar.namespace, ar.code, ar.reason)
+		} else {
+			abortReasonText = fmt.Sprintf("%s (%s)", ar.namespace, ar.code)
+		}
+		v.cite(ar.file, ar.line, ar.excerpt)
+	}
+
+	bad := firstFailedExit(ev.exits)
+	var watchdog *sigEvent
+	for _, se := range ev.sigEvents {
+		if se.sig == 9 && se.code == -2 {
+			watchdog = se
+			break
+		}
+	}
+
+	switch {
+	case len(ev.oomHits) > 0:
+		h := ev.oomHits[0]
+		v.cite(h.file, h.line, h.excerpt)
+		v.update("kind", "oom", "severity", "fatal",
+			"summary", fmt.Sprintf("A process was killed by cgroup OOM (oom_kill=%d at %s:%d).", h.count, h.file, h.line),
+			"signal", NewObj("number", int64(9), "name", "SIGKILL", "code", nil), "exit_code", int64(137))
+
+	case len(ev.nativeFaults) > 0:
+		nf := ev.nativeFaults[0]
+		frames := symbolizeNativeFault(nf, in.syms)
+		var sigName value
+		var procName string
+		if nf.hasSignal && nf.signal != 0 {
+			sigName = signalName(nf.signal)
+		}
+		switch {
+		case nf.exe != "":
+			procName = nf.exe
+		case in.ev.pidTags[tagKey(nf.hasPID, nf.pid)] != "":
+			procName = in.ev.pidTags[tagKey(nf.hasPID, nf.pid)]
+		case in.ev.pidTags[nf.tidKey()] != "":
+			procName = in.ev.pidTags[nf.tidKey()]
+		case nf.process != "":
+			procName = nf.process
+		default:
+			procName = "app"
+		}
+		sigID := matchSignature(frames, []value{abortReasonText, nf.excerpt})
+		v.cite(nf.file, nf.line, nf.excerpt)
+		top := topFrameLabel(frames)
+		var signal, exitCode, faultAddr value
+		kind := "crash"
+		if nf.hasSignal && nf.signal != 0 {
+			signal = NewObj("number", nf.signal, "name", sigName, "code", nf.code)
+			exitCode = 128 + nf.signal
+			if nf.signal == 6 {
+				kind = "abort"
+			}
+		}
+		if nf.hasFaultAddr {
+			faultAddr = hexAddr(nf.faultAddr)
+		}
+		sigText := "signal"
+		if sigName != nil {
+			sigText = sigName.(string) //nolint:forcetypeassert // set just above
+		}
+		at := ""
+		if top != "" {
+			at = " at " + top
+		}
+		var pid value
+		if nf.hasPID {
+			pid = nf.pid
+		}
+		var tid value
+		if t, ok := parseInt(nf.tid); ok {
+			tid = t
+		}
+		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s crashed with %s%s.", procName, sigText, at),
+			"signal", signal, "exit_code", exitCode, "fault_address", faultAddr, "abort_reason", abortReasonText,
+			"faulting_process", processObj(procName, pid, roleOf(procName)), "faulting_thread", NewObj("tid", tid, "name", nil, "index", nil),
+			"signature", sigID, "stack_frames", frames)
+
+	case len(ev.aborts) > 0:
+		ab := ev.aborts[0]
+		frames := symbolizeAbort(ab, in.syms, s)
+		procName := ev.pidTags[strconv.FormatInt(ab.pid, 10)]
+		if procName == "" {
+			procName = orApp(ab.process)
+		}
+		sigID := matchSignature(frames, []value{abortReasonText, ab.excerpt})
+		v.cite(ab.file, ab.line, ab.excerpt)
+		top := topFrameLabel(frames)
+		where := ""
+		if top != "" {
+			where = " in " + top
+		}
+		v.update("kind", "abort", "severity", "fatal", "summary", fmt.Sprintf("%s aborted (SIGABRT)%s.", procName, where),
+			"signal", NewObj("number", int64(6), "name", "SIGABRT", "code", nil), "exit_code", int64(134), "abort_reason", abortReasonText,
+			"faulting_process", processObj(procName, ab.pid, roleOf(procName)), "signature", sigID, "stack_frames", frames)
+
+	case len(ev.traces) > 0:
+		tc := ev.traces[0]
+		frames := tc.frames
+		sigID := matchSignature(frames, []value{tc.abortReason, abortReasonText})
+		v.cite(tc.file, tc.line, tc.excerpt)
+		proc := tc.process
+		if proc == nil || proc.Len() == 0 {
+			proc = processObj("app", nil, "app")
+		}
+		top := topFrameLabel(frames)
+		verb := "crashed"
+		if tc.kind == "abort" {
+			verb = "aborted"
+		}
+		with := ""
+		if tc.signal != nil && truthy(tc.signal.Get("name")) {
+			with = " with " + pyStr(tc.signal.Get("name"))
+		}
+		at := ""
+		if top != "" {
+			at = " at " + top
+		}
+		var signal, exitCode value
+		if tc.signal != nil && tc.signal.Len() > 0 {
+			signal = tc.signal
+			if truthy(tc.signal.Get("number")) {
+				if n, ok := tc.signal.Get("number").(int64); ok {
+					exitCode = 128 + n
+				}
+			}
+		}
+		stack := make([]value, min(len(frames), stackCap))
+		copy(stack, frames)
+		v.update("kind", tc.kind, "severity", "fatal", "summary", fmt.Sprintf("%s %s%s%s.", pyStr(firstTruthy(proc.Get("name"), "app")), verb, with, at),
+			"signal", signal, "exit_code", exitCode, "fault_address", tc.faultAddress, "abort_reason", firstTruthy(tc.abortReason, abortReasonText),
+			"faulting_process", proc, "faulting_thread", tc.thread, "signature", sigID, "stack_frames", stack)
+
+	case ev.serverDeath != nil:
+		d := ev.serverDeath
+		how := "exit " + strconv.FormatInt(d.exitState, 10)
+		if d.hasSignal && d.signal != "" {
+			how = d.signal
+		}
+		var signal value
+		if d.hasSignal && d.signal != "" {
+			var number value
+			if n, ok := signalNumbers[strings.ToUpper(d.signal)]; ok {
+				number = n
+			}
+			signal = NewObj("number", number, "name", d.signal, "code", nil)
+		}
+		v.cite(d.file, d.line, fmt.Sprintf("darlingserver died (%s)", how))
+		v.update("kind", "daemon-crash-loop", "severity", "fatal", "summary", fmt.Sprintf("darlingserver died (%s) during the run.", how),
+			"signal", signal, "exit_code", d.exitState, "faulting_process", processObj("darlingserver", d.pid, "darlingserver"))
+
+	case len(ev.loops) > 0:
+		l := ev.loops[0]
+		v.cite(l.file, l.line, l.excerpt)
+		var signal, exitCode value
+		if l.status.signal != 0 {
+			signal = NewObj("number", l.status.signal, "name", l.status.signame, "code", nil)
+		}
+		if l.status.exitCode != nil {
+			exitCode = *l.status.exitCode
+		}
+		v.update("kind", "daemon-crash-loop", "severity", "fatal", "summary", fmt.Sprintf("Daemon %s entered a crash-loop (%d exits).", l.name, l.count),
+			"signal", signal, "exit_code", exitCode, "faulting_process", processObj(l.name, nil, "daemon"))
+
+	case watchdog != nil:
+		v.cite(watchdog.file, watchdog.line, watchdog.excerpt)
+		v.update("kind", "hang", "severity", "fatal", "summary", fmt.Sprintf("Render watchdog SIGKILL (SI_TIMER) terminated %s.", watchdog.target),
+			"signal", NewObj("number", int64(9), "name", "SIGKILL", "code", int64(-2)), "exit_code", int64(137),
+			"faulting_process", processObj(watchdog.target, watchdog.targetPID, roleOf(watchdog.target)), "signature", "render-watchdog")
+
+	case len(ev.pidsHits) > 0 || len(ev.limitHits) > 0:
+		if len(ev.pidsHits) > 0 {
+			h := ev.pidsHits[0]
+			v.cite(h.file, h.line, h.excerpt)
+			v.update("kind", "resource-limit", "severity", "fatal",
+				"summary", fmt.Sprintf("Run hit cgroup pids.max / task budget limit (%s:%d).", h.file, h.line),
+				"faulting_process", processObj("device-cgroup", nil, "daemon"))
+		} else {
+			h := ev.limitHits[0]
+			v.cite(h.file, h.ln, h.text)
+			proc := h.row.Proc
+			if proc == "" {
+				proc = "runtime"
+			}
+			var pid value
+			if h.row.PID != nil {
+				pid = *h.row.PID
+			}
+			role := "app"
+			if h.row.Proc != "" && isDaemonName(h.row.Proc) {
+				role = "daemon"
+			}
+			v.update("kind", "resource-limit", "severity", "error",
+				"summary", fmt.Sprintf("Run hit Frostline limit %s (%s/%s, action=%s) in %s.", h.row.Name, pyInt(h.row.Value), pyInt(h.row.Limit), h.row.Action, proc),
+				"faulting_process", processObj(proc, pid, role))
+		}
+
+	case bad != nil:
+		ws := bad.status
+		v.cite(bad.file, bad.line, bad.excerpt)
+		var frames []value
+		if bad.hasPC && bad.pc != 0 {
+			fr := in.syms.symbolize(bad.pc)
+			fr.Set("index", int64(0)).Set("source", fmt.Sprintf("%s:%d", bad.file, bad.line))
+			frames = []value{fr}
+		} else {
+			frames = []value{}
+		}
+		kind := "exit-nonzero"
+		if ws.signal == 6 {
+			kind = "abort"
+		} else if ws.signal != 0 {
+			kind = "crash"
+		}
+		sigText := fmt.Sprintf("exit code %s", pyInt(ws.exitCode))
+		if ws.signame != "" && ws.signal != 0 {
+			sigText = ws.signame
+		}
+		var signal, exitCode, pid value
+		if ws.signal != 0 {
+			signal = NewObj("number", ws.signal, "name", ws.signame, "code", nil)
+		}
+		switch {
+		case ws.exitCode != nil:
+			exitCode = *ws.exitCode
+		case ws.signal != 0:
+			exitCode = 128 + ws.signal
+		}
+		if bad.hasPID {
+			pid = bad.pid
+		}
+		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s exited with %s.", bad.who, sigText), "signal", signal,
+			"exit_code", exitCode, "abort_reason", abortReasonText, "faulting_process", processObj(bad.who, pid, roleOf(bad.who)), "stack_frames", frames)
+
+	case appExitFailed(in.sess):
+		ae := in.sess.Obj("app_exit")
+		sigNameV := ae.Get("exit_signal")
+		sigNum, hasNum := signalNumbers[strings.ToUpper(pyStr(firstTruthy(sigNameV, "")))]
+		v.cite("session.json", 1, "app_exit="+marshalPy(ae))
+		kind := "exit-nonzero"
+		if hasNum && sigNum == 6 {
+			kind = "abort"
+		} else if truthy(sigNameV) {
+			kind = "crash"
+		}
+		var signal value
+		if truthy(sigNameV) {
+			var number value
+			if hasNum {
+				number = sigNum
+			}
+			signal = NewObj("number", number, "name", sigNameV, "code", nil)
+		}
+		what := sigNameV
+		if !truthy(what) {
+			what = "status " + pyStr(ae.Get("exit_status"))
+		}
+		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("App (pid %s) exited with %s.", pyStr(ae.Get("pid")), pyStr(what)),
+			"signal", signal, "exit_code", ae.Get("exit_status"), "faulting_process", processObj("app", ae.Get("pid"), "app"))
+
+	case len(ev.fatals) > 0:
+		fl := ev.fatals[0]
+		v.cite(fl.file, fl.line, fl.excerpt)
+		sigID := matchSignature(nil, []value{fl.reason})
+		low := strings.ToLower(fl.reason)
+		kind := "crash"
+		if strings.Contains(low, "abort") || strings.Contains(low, "exception") || strings.Contains(low, "fatal error") {
+			kind = "abort"
+		}
+		v.update("kind", kind, "severity", "fatal", "summary", fmt.Sprintf("%s fatal error: %s", fl.who, head(fl.reason, 140)), "abort_reason", fl.reason,
+			"faulting_process", processObj(fl.who, nil, roleOf(fl.who)), "signature", sigID)
+
+	case isTimeoutOrHang(in):
+		in.timeoutVerdict(v)
+
+	case okSession(in.sess):
+		v.update("kind", "ok", "severity", "ok",
+			"summary", fmt.Sprintf("Run is %s with no crash, hang, OOM, or limit failure detected.", pyStr(in.sess.Get("state"))))
+	}
+
+	for _, f := range v.verdict.List("stack_frames") {
+		fr := asObj(f)
+		src := pyStr(firstTruthy(fr.Get("source"), ""))
+		i := strings.LastIndexByte(src, ':')
+		if i < 0 {
+			continue
+		}
+		source, line := src[:i], src[i+1:]
+		if source != "" && isDecimal(line) {
+			if n, err := strconv.Atoi(line); err == nil {
+				v.cite(source, n, firstTruthy(fr.Get("symbol"), fr.Get("image"), fr.Get("address")))
+			}
+		}
+	}
+	for _, a := range ev.anomalies[max(0, len(ev.anomalies)-4):] {
+		line, _ := a.Get("line").(int64)
+		v.cite(a.Str("file"), int(line), firstTruthy(a.Get("excerpt"), a.Get("detail")))
+	}
+	v.verdict.Set("evidence", v.evidence)
+	return v.verdict, classifyHints(v.verdict, in, v.evidence)
+}
+
+func tagKey(has bool, n int64) string {
+	if !has || n == 0 {
+		return ""
+	}
+	return strconv.FormatInt(n, 10)
+}
+
+func (n *nativeFault) tidKey() string { return n.tid }
+
+func firstFailedExit(exits []*exitEvent) *exitEvent {
+	for _, e := range exits {
+		if e.status.failed() {
+			return e
+		}
+	}
+	return nil
+}
+
+func appExitFailed(sess *Obj) bool {
+	ae, ok := sess.Get("app_exit").(*Obj)
+	if !ok {
+		return false
+	}
+	return truthy(ae.Get("exit_signal")) || !isNoneOrZero(ae.Get("exit_status"))
+}
+
+// isNoneOrZero is `v in (None, 0)`.
+func isNoneOrZero(v value) bool {
+	switch v := v.(type) {
+	case nil:
+		return true
+	case int64:
+		return v == 0
+	case float64:
+		return v == 0
+	case bool:
+		return !v
+	}
+	return false
+}
+
+func okSession(sess *Obj) bool {
+	state := sess.Get("state")
+	return (state == "ready" || state == "ended") && sess.Get("ui") != false && isNoneOrZero(sess.Get("runsh_exit"))
+}
+
+// isTimeoutOrHang is _is_timeout_or_hang.
+func isTimeoutOrHang(in *verdictInput) bool {
+	if in.timelineEnd != nil && !in.firstUI {
+		reason := strings.ToLower(pyStr(firstTruthy(in.timelineEnd.Doc.Get("reason"), "")))
+		for _, w := range []string{"timeout", "bound", "no-first-ui", "stall", "hang", "watchdog"} {
+			if strings.Contains(reason, w) {
+				return true
+			}
+		}
+	}
+	if len(in.ev.planTimeouts) > 0 || in.lastCall != nil {
+		return true
+	}
+	if in.sess.Get("ui") == false {
+		return true
+	}
+	reason := strings.ToLower(pyStr(firstTruthy(in.sess.Get("reason"), "")))
+	if in.sess.Get("state") == "failed" {
+		for _, w := range []string{"timeout", "timed out", "no first ui", "stall", "hang", "bound"} {
+			if strings.Contains(reason, w) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (in *verdictInput) timeoutVerdict(v *verdictState) {
+	app := func() *Obj { return processObj("app", nil, "app") }
+	switch {
+	case in.timelineEnd != nil && !in.firstUI:
+		row := in.timelineEnd
+		rel := in.timelineRel
+		if rel == "" {
+			rel = "timeline.jsonl"
+		}
+		v.cite(rel, row.Line, firstTruthy(row.Doc.Get("reason"), "run ended"))
+		reason := firstTruthy(row.Doc.Get("reason"), "no first UI before timeout")
+		v.update("kind", "timeout", "severity", "fatal", "summary", fmt.Sprintf("Startup stall / timeout: %s (no first UI captured).", pyStr(reason)),
+			"abort_reason", pyStr(reason), "faulting_process", app(), "signature", "startup-stall")
+	case len(in.ev.planTimeouts) > 0:
+		p := in.ev.planTimeouts[0]
+		v.cite(p.file, p.line, p.text)
+		v.update("kind", "hang", "severity", "error", "summary", fmt.Sprintf("Input/UI hang: injected input plan timed out (%s:%d).", p.file, p.line),
+			"faulting_process", app(), "signature", "input-stall")
+	case in.lastCall != nil:
+		c := in.lastCall
+		argv0 := "cmd"
+		if c.hasArg {
+			argv0 = pyStr(c.argv0)
+		}
+		v.cite("agent-calls.jsonl", c.line, fmt.Sprintf("%s timeout: %s", argv0, pyStr(c.message)))
+		run := "run"
+		if c.hasArg {
+			run = pyStr(c.argv0)
+		}
+		v.update("kind", "timeout", "severity", "error", "summary", fmt.Sprintf("Command timeout during %s: %s", run, pyStr(c.message)),
+			"abort_reason", c.message, "faulting_process", app())
+	default:
+		reason := pyStr(firstTruthy(in.sess.Get("reason"), "session failed without first UI"))
+		v.cite("session.json", 1, fmt.Sprintf("state=%s reason=%s", pyStr(in.sess.Get("state")), reason))
+		v.update("kind", "timeout", "severity", "fatal", "summary", "Run timed out / stalled: "+head(v.s.text(reason, -1), 140), "abort_reason", reason,
+			"faulting_process", app())
+	}
+}

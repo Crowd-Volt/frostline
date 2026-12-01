@@ -1,0 +1,204 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "hung",
+   "app": {
+    "name": "Demo",
+    "bundle_id": "com.e.demo",
+    "version": "1.0"
+   },
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "hang",
+   "severity": "fatal",
+   "summary": "Render watchdog SIGKILL (SI_TIMER) terminated DemoApp.",
+   "signal": {
+    "number": 9,
+    "name": "SIGKILL",
+    "code": -2
+   },
+   "exit_code": 137,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "DemoApp",
+    "pid": 104,
+    "role": "app"
+   },
+   "faulting_thread": null,
+   "signature": "render-watchdog",
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "a.lldb",
+     "line": 4,
+     "excerpt": "SIG9 t=1 sender_pid=103 sender_tid=1 sender_comm=DisplayHost x target_pid=104 target_comm=DemoApp code=-2"
+    },
+    {
+     "file": "b.gdb",
+     "line": 4,
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 1,
+   "returned": 1,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 1,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "b.gdb",
+     "line": 4,
+     "detail": "bootstrap_check_in failed for com.apple.foo.service",
+     "code": "checkin-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "ui-tree.json",
+   "focused_element": null,
+   "visible_alerts": [
+    {
+     "type": "alert",
+     "title": "L0",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "top_level_views": [
+    {
+     "type": "Alert",
+     "label": "L0",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Button",
+     "label": "<redacted>",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "node_count": 2,
+   "frames": [
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:51Z",
+     "mtime": 1796000091.0,
+     "bytes": 4
+    },
+    {
+     "path": "f2.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:44Z",
+     "mtime": 1796000084.0,
+     "bytes": 4
+    },
+    {
+     "path": "f3.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:08Z",
+     "mtime": 1796000048.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "timeout",
+   "confidence": "medium",
+   "rationale": "The app or render loop stopped making progress before the timeout/watchdog bound.",
+   "next_actions": [
+    {
+     "layer": "timeout",
+     "action": "Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "a.lldb:4",
+      "b.gdb:4"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:4",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:4",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 1 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "b.gdb:4"
+     ],
+     "evidence_sources": [
+      {
+       "source": "b.gdb:4",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [hang / timeout]: Render watchdog SIGKILL (SI_TIMER) terminated DemoApp.",
+  "  Death     signal=SIGKILL exit_code=137 process=DemoApp",
+  "  Anomalies 1 total (1 shown): mach_xpc_miss=1",
+  "  UI        nodes=2 alerts=1 focused=none frames=3",
+  "  Suspect   timeout (medium): The app or render loop stopped making progress before the timeout/watchdog bound.",
+  "  Next      Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces. [a.lldb:4, b.gdb:4]",
+  "  Next      Review 1 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [b.gdb:4]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

@@ -1,0 +1,138 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "ended",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "ok",
+   "severity": "ok",
+   "summary": "Run is ended with no crash, hang, OOM, or limit failure detected.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": null,
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "app.stderr",
+     "line": 7,
+     "excerpt": "frostline-limit-hit name=unit-memory lane=systemd action=killed n=5"
+    },
+    {
+     "file": "app.stderr",
+     "line": 8,
+     "excerpt": "frostline-limit-hit name=workloop-table lane=lab3 pid=41 proc=App value=257 limit=256 real=unbounded action=refused n=3 t_us=5000"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 2,
+   "returned": 2,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 2,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "limit_hit",
+     "file": "app.stderr",
+     "line": 7,
+     "detail": "unit-memory killed (None/None)",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": null,
+      "limit": null,
+      "action": "killed",
+      "count": 5,
+      "hit": true,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=systemd action=killed n=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "app.stderr",
+     "line": 8,
+     "detail": "workloop-table refused (257/256)",
+     "process": "App",
+     "code": "workloop-table",
+     "limit": {
+      "name": "workloop-table",
+      "value": 257,
+      "limit": 256,
+      "action": "refused",
+      "count": 3,
+      "hit": true,
+      "owner": "lab 3",
+      "what": "workloop records of one process (#2)"
+     },
+     "excerpt": "frostline-limit-hit name=workloop-table lane=lab3 pid=41 proc=App value=257 limit=256 real=unbounded action=refused n=3 t_us=5000"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "none",
+   "confidence": "high",
+   "rationale": "No fatal fault or resource exhaustion observed.",
+   "next_actions": [
+    {
+     "layer": "none",
+     "action": "Run looks healthy; inspect native logs if unexpected app behavior occurred.",
+     "command": "frostline run show --json",
+     "evidence": [
+      "app.stderr:7",
+      "app.stderr:8"
+     ],
+     "evidence_sources": [
+      {
+       "source": "app.stderr:7",
+       "trust": "app-writable"
+      },
+      {
+       "source": "app.stderr:8",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline run show --json"
+ }
+}

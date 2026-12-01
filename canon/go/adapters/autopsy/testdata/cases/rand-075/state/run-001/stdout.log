@@ -1,0 +1,6 @@
+linux-display bootstrap-reply routine=205 service=com.apple.nsurlsessiond error=0 rc=5 sender=105
+darling: native-fault tid=4 signal=4 code=-1 pc=0x37c8f5ea lr=0xf4fa1e7d
+darling: native-fault tid=3 signal=64 code=2 pc=0xd198e881 lr=0xfc7e6033
+linux-display bootstrap-reply routine=201 service=com.example.Bar error=124 rc=0 sender=103
+linux-display bootstrap-reply routine=204 service=com.apple.mobile.keybagd error=0 rc=5 sender=102
+linux-display bootstrap-reply routine=207 service=com.apple.nsurlsessiond error=0 rc=5 sender=103

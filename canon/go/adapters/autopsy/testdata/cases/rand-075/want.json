@@ -1,0 +1,468 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": "d0",
+   "state": "crashed",
+   "app": {
+    "name": "Demo",
+    "bundle_id": "com.e.demo",
+    "version": "1.0"
+   },
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGILL at 0x37c8f5ea.",
+   "signal": {
+    "number": 4,
+    "name": "SIGILL",
+    "code": -1
+   },
+   "exit_code": 132,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 4,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0x37c8f5ea",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "stdout.log:2"
+    },
+    {
+     "address": "0xf4fa1e7d",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "stdout.log:2"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "stdout.log",
+     "line": 2,
+     "excerpt": "darling: native-fault tid=4 signal=4 code=-1 pc=0x37c8f5ea lr=0xf4fa1e7d"
+    },
+    {
+     "file": "stdout.log",
+     "line": 2,
+     "excerpt": "0x37c8f5ea"
+    },
+    {
+     "file": "stdout.log",
+     "line": 2,
+     "excerpt": "0xf4fa1e7d"
+    },
+    {
+     "file": "x.stacks",
+     "line": 37,
+     "excerpt": "linux-display bootstrap-reply routine=204 service=com.example.Bar error=1102 rc=5 sender=107"
+    },
+    {
+     "file": "x.stacks",
+     "line": 39,
+     "excerpt": "linux-display bootstrap-reply routine=204 service=com.example.Bar error=1102 rc=0 sender=102"
+    },
+    {
+     "file": "x.stacks",
+     "line": 40,
+     "excerpt": "linux-display bootstrap-reply routine=202 service=com.example.Bar error=0 rc=5 sender=104"
+    },
+    {
+     "file": "x.stacks",
+     "line": 41,
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.apple.mobile.keybagd error=1102 rc=0 sender=103"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 21,
+   "returned": 21,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 20,
+    "enosys_syscall": 0,
+    "limit_hit": 1,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 1,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=0)",
+     "code": "0",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=205 service=com.apple.nsurlsessiond error=0 rc=5 sender=105"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 4,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=124)",
+     "code": "124",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=201 service=com.example.Bar error=124 rc=0 sender=103"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 5,
+     "detail": "bootstrap lookup failed for com.apple.mobile.keybagd (error=0)",
+     "code": "0",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "linux-display bootstrap-reply routine=204 service=com.apple.mobile.keybagd error=0 rc=5 sender=102"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 6,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=0)",
+     "code": "0",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.apple.nsurlsessiond error=0 rc=5 sender=103"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 1,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=124)",
+     "code": "124",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.apple.foo.service error=124 rc=0 sender=107"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "x.stacks",
+     "line": 14,
+     "detail": "unit-pids hit (59/98)",
+     "process": "tccd",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 59,
+      "limit": 98,
+      "action": "hit",
+      "count": 2,
+      "hit": true,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=101 proc=tccd value=59 limit=98 real=unbounded action= n=2 t_us=5"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 15,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=1102)",
+     "code": "1102",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=202 service=com.example.Bar error=1102 rc=0 sender=100"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 18,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=0)",
+     "code": "0",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=200 service=com.apple.foo.service error=0 rc=5 sender=103"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 19,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=124)",
+     "code": "124",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=208 service=com.apple.foo.service error=124 rc=5 sender=107"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 20,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=0)",
+     "code": "0",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=200 service=com.apple.foo.service error=0 rc=5 sender=106"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 21,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=0)",
+     "code": "0",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.example.Bar error=0 rc=5 sender=103"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 24,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=124)",
+     "code": "124",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=205 service=com.apple.nsurlsessiond error=124 rc=0 sender=106"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 25,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=124)",
+     "code": "124",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=209 service=com.example.Bar error=124 rc=0 sender=102"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 28,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=1102)",
+     "code": "1102",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=203 service=com.apple.nsurlsessiond error=1102 rc=5 sender=101"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 30,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=1102)",
+     "code": "1102",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.apple.foo.service error=1102 rc=0 sender=108"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 32,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=1102)",
+     "code": "1102",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=205 service=com.apple.foo.service error=1102 rc=5 sender=100"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 35,
+     "detail": "bootstrap lookup failed for com.apple.mobile.keybagd (error=0)",
+     "code": "0",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.apple.mobile.keybagd error=0 rc=5 sender=108"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 37,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=1102)",
+     "code": "1102",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=204 service=com.example.Bar error=1102 rc=5 sender=107"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 39,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=1102)",
+     "code": "1102",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=204 service=com.example.Bar error=1102 rc=0 sender=102"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 40,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=0)",
+     "code": "0",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=202 service=com.example.Bar error=0 rc=5 sender=104"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 41,
+     "detail": "bootstrap lookup failed for com.apple.mobile.keybagd (error=1102)",
+     "code": "1102",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.apple.mobile.keybagd error=1102 rc=0 sender=103"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "ui-tree.json",
+   "focused_element": null,
+   "visible_alerts": [
+    {
+     "type": "sheet",
+     "title": "L0",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "top_level_views": [
+    {
+     "type": "Sheet",
+     "label": "L0",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "node_count": 1,
+   "frames": [
+    {
+     "path": "f2.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:49Z",
+     "mtime": 1796000089.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:47Z",
+     "mtime": 1796000087.0,
+     "bytes": 4
+    },
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:21Z",
+     "mtime": 1796000001.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "low",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "stdout.log:2",
+      "stdout.log:2",
+      "stdout.log:2",
+      "x.stacks:37",
+      "x.stacks:39",
+      "x.stacks:40"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stdout.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:37",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:39",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:40",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 20 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "x.stacks:37",
+      "x.stacks:39",
+      "x.stacks:40",
+      "x.stacks:41"
+     ],
+     "evidence_sources": [
+      {
+       "source": "x.stacks:37",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:39",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:40",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:41",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: app crashed with SIGILL at 0x37c8f5ea.",
+  "  Death     signal=SIGILL exit_code=132 process=app",
+  "  #0        0x37c8f5ea (raw)",
+  "  #1        0xf4fa1e7d (raw)",
+  "  Anomalies 21 total (21 shown): mach_xpc_miss=20, limit_hit=1",
+  "  UI        nodes=1 alerts=1 focused=none frames=3",
+  "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stdout.log:2, stdout.log:2, stdout.log:2, x.stacks:37, x.stacks:39, x.stacks:40]",
+  "  Next      Review 20 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [x.stacks:37, x.stacks:39, x.stacks:40, x.stacks:41]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

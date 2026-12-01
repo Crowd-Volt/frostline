@@ -1,0 +1,29 @@
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+SIG9 t=1 sender_pid=101 sender_tid=1 sender_comm=tccd x target_pid=102 target_comm=notifyd code=128
+Unimplemented syscall (451) hunter22 tail
+Fatal error: Index out of range
+darling: native-fault-symbol tid=6 what=pc addr=0xfb8f44a image=libdispatch.dylib offset=0x130aa path=/x/y
+Assertion failed: (x)
+darling: native-fault-symbol tid=1 what=pc addr=0xd8f8d79e image=anon offset=0x31245 path=/x/y
+Fatal error: Index out of range
+Program received signal SIGSEGV, Segmentation fault.
+libc++abi: terminating due to uncaught exception
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+libc++abi: terminating due to uncaught exception
+Program received signal SIGABRT, Aborted.
+Program received signal SIGSEGV, Segmentation fault.
+Program received signal SIGABRT, Aborted.
+Disconnect with invalid receive port
+SIG15 t=1 sender_pid=106 sender_tid=1 sender_comm=notifyd x target_pid=107 target_comm=tccd code=-2
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+Unimplemented syscall (451) hunter22 tail
+darling: native-fault-symbol tid=2 what=pc addr=0x2e5a9d25 image=libsystem_kernel.dylib offset=0xcfa7 path=/x/y
+Program received signal SIGSEGV, Segmentation fault.
+Program received signal SIGABRT, Aborted.
+Program received signal SIGSEGV, Segmentation fault.
+darling: native-fault-symbol tid=5 what=pc addr=0x25e07981 image=UIKitCore offset=0x336bb path=/x/y
+darling: native-fault-symbol tid=5 what=pc addr=0x45694bca image=DemoApp offset=0x91b1 path=/x/y
+darling: native-fault-symbol tid=6 what=pc addr=0xa39e211b image=libxpc.dylib offset=0x1710c path=/x/y
+RCTRedBox [error]: red
+RCTRedBox [error]: red
+Program received signal SIGABRT, Aborted.

@@ -1,0 +1,9 @@
+(lldb) bt
+* thread #1, tid = 0x1a2b, name = 'main', queue = 'com.apple.main-thread', stop reason = EXC_BAD_ACCESS (code=1, address=0x18)
+  * frame #0: 0x0000000104002114 DemoApp`-[VC crash] + 20 at VC.m:10
+    frame #1: 0x0000000104003408 DemoApp`main + 40
+    frame #2: 0x0000000180000000 libdyld.dylib`start
+* thread #2, stop reason = signal SIGABRT
+    frame #0: 0x1 libsystem_kernel.dylib`__pthread_kill + 8
+* thread #3, name = 'x', stop reason = EXC_BREAKPOINT (code=1)
+* thread #4

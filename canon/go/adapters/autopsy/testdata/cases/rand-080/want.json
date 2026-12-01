@@ -1,0 +1,235 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "darlingserver aborted (SIGABRT) in DemoApp+0x2136e.",
+   "signal": {
+    "number": 6,
+    "name": "SIGABRT",
+    "code": null
+   },
+   "exit_code": 134,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "darlingserver",
+    "pid": 107,
+    "role": "daemon"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": null,
+     "image": "DemoApp",
+     "offset": "0x2136e",
+     "symbol": null,
+     "symbolized_by": "native-fault-symbol",
+     "source": "server.log:10"
+    },
+    {
+     "index": 1,
+     "address": null,
+     "image": null,
+     "offset": null,
+     "symbol": "x",
+     "symbolized_by": "raw",
+     "source": "server.log:10"
+    },
+    {
+     "address": "0xa6ff943e",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 2,
+     "source": "server.log:10"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "server.log",
+     "line": 10,
+     "excerpt": "frostline-abort pid=107 caller=DemoApp+0x2136e frames=x,0xa6ff943e"
+    },
+    {
+     "file": "server.log",
+     "line": 10,
+     "excerpt": "DemoApp"
+    },
+    {
+     "file": "server.log",
+     "line": 10,
+     "excerpt": "x"
+    },
+    {
+     "file": "server.log",
+     "line": 10,
+     "excerpt": "0xa6ff943e"
+    },
+    {
+     "file": "server.log",
+     "line": 14,
+     "excerpt": "NSCocoaErrorDomain Code=4099"
+    },
+    {
+     "file": "server.log",
+     "line": 23,
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=8 port=0x5 pid=107 n=3"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 2,
+   "returned": 2,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 2,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 14,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4099",
+     "process": "darlingserver",
+     "code": "4099",
+     "excerpt": "NSCocoaErrorDomain Code=4099"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 23,
+     "detail": "darlingserver mach_msg send error mr=0x3 msgh_id=8",
+     "process": "darlingserver",
+     "code": "0x3",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=8 port=0x5 pid=107 n=3"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:58Z",
+     "mtime": 1796000038.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "server.log:10",
+      "server.log:10",
+      "server.log:10",
+      "server.log:10",
+      "server.log:14",
+      "server.log:23"
+     ],
+     "evidence_sources": [
+      {
+       "source": "server.log:10",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:10",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:10",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:10",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:14",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:23",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 2 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "server.log:14",
+      "server.log:23"
+     ],
+     "evidence_sources": [
+      {
+       "source": "server.log:14",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:23",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [abort / app]: darlingserver aborted (SIGABRT) in DemoApp+0x2136e.",
+  "  Death     signal=SIGABRT exit_code=134 process=darlingserver",
+  "  #0        DemoApp+0x2136e (native-fault-symbol)",
+  "  #1        x (raw)",
+  "  #2        0xa6ff943e (raw)",
+  "  Anomalies 2 total (2 shown): mach_xpc_miss=2",
+  "  UI        nodes=0 alerts=0 focused=none frames=1",
+  "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [server.log:10, server.log:10, server.log:10, server.log:10, server.log:14, server.log:23]",
+  "  Next      Review 2 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [server.log:14, server.log:23]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

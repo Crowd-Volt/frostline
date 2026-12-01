@@ -1,0 +1,1 @@
+{"state": "failed", "reason": "stall", "ui": false, "app_exit": {"pid": 5, "exit_signal": "SIGSEGV"}, "app": {"source": "/x/Demo.app", "bundle_id": "com.e.demo", "version": "1.0"}, "device": "d1"}

@@ -1,0 +1,274 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": {
+    "name": "Demo",
+    "bundle_id": "com.e.demo",
+    "version": "1.0"
+   },
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGSEGV at 0xdfba4925.",
+   "signal": {
+    "number": 11,
+    "name": "SIGSEGV",
+    "code": 1
+   },
+   "exit_code": 139,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 5,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0xdfba4925",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "b.gdb:2"
+    },
+    {
+     "address": "0xc0777cca",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "b.gdb:2"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "b.gdb",
+     "line": 2,
+     "excerpt": "darling: native-fault tid=5 signal=11 code=1 pc=0xdfba4925 lr=0xc0777cca"
+    },
+    {
+     "file": "b.gdb",
+     "line": 2,
+     "excerpt": "0xdfba4925"
+    },
+    {
+     "file": "b.gdb",
+     "line": 2,
+     "excerpt": "0xc0777cca"
+    },
+    {
+     "file": "c.crash",
+     "line": 7,
+     "excerpt": "errno 38"
+    },
+    {
+     "file": "c.crash",
+     "line": 10,
+     "excerpt": "Function not implemented here"
+    },
+    {
+     "file": "x.stacks",
+     "line": 3,
+     "excerpt": "darling: unknown-syscall nr=451 n=2 caller=libx+0x1"
+    },
+    {
+     "file": "x.stacks",
+     "line": 17,
+     "excerpt": "got ENOSYS"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 5,
+   "returned": 5,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 5,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "c.crash",
+     "line": 1,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "got ENOSYS"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "c.crash",
+     "line": 7,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno 38"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "c.crash",
+     "line": 10,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "Function not implemented here"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "x.stacks",
+     "line": 3,
+     "detail": "Unknown syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "darling: unknown-syscall nr=451 n=2 caller=libx+0x1"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "x.stacks",
+     "line": 17,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "got ENOSYS"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:42Z",
+     "mtime": 1796000082.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "SIGSEGV was recorded without an attributable faulting frame.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "b.gdb:2",
+      "b.gdb:2",
+      "b.gdb:2",
+      "c.crash:7",
+      "c.crash:10",
+      "x.stacks:3"
+     ],
+     "evidence_sources": [
+      {
+       "source": "b.gdb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "c.crash:7",
+       "trust": "app-writable"
+      },
+      {
+       "source": "c.crash:10",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:3",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 0 Mach/XPC miss(es) and 5 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "c.crash:7",
+      "c.crash:10",
+      "x.stacks:3",
+      "x.stacks:17"
+     ],
+     "evidence_sources": [
+      {
+       "source": "c.crash:7",
+       "trust": "app-writable"
+      },
+      {
+       "source": "c.crash:10",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:3",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:17",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 4
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": true,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / unknown]: app crashed with SIGSEGV at 0xdfba4925.",
+  "  Death     signal=SIGSEGV exit_code=139 process=app",
+  "  #0        0xdfba4925 (raw)",
+  "  #1        0xc0777cca (raw)",
+  "  Anomalies 5 total (5 shown): enosys_syscall=5",
+  "  UI        nodes=0 alerts=0 focused=none frames=1",
+  "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
+  "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [b.gdb:2, b.gdb:2, b.gdb:2, c.crash:7, c.crash:10, x.stacks:3]",
+  "  Next      Review 0 Mach/XPC miss(es) and 5 ENOSYS syscall(s) recorded before failure. [c.crash:7, c.crash:10, x.stacks:3, x.stacks:17]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

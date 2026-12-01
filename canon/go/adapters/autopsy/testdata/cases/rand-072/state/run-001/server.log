@@ -1,0 +1,14 @@
+darling: native-fault-symbol tid=2 what=pc addr=0x65b0de9e image=- offset=0x3235b
+darling: native-fault-symbol tid=2 what=pc addr=0x294bae9f image=anon offset=0x2c020
+darling: native-fault-symbol tid=8 what=pc addr=0x538db95c image=libsystem_kernel.dylib offset=0x38cc0 path=/x/y
+linux-display bootstrap-reply routine=200 service=com.apple.foo.service error=124 rc=5 sender=101
+RCTRedBox [error]: red
+darling: native-fault-symbol tid=8 what=pc addr=0x19182d1d image=libxpc.dylib offset=0x456a path=/x/y
+darlingserver: mach-msg-error stage=send mr=0x5 msgh_id=5 port=0x5 pid=108 n=3
+darling: native-fault-symbol tid=1 what=pc addr=0x344910ad image=dyld_sim offset=0x1ec3e
+Fatal error: Index out of range
+darling: native-fault-symbol tid=3 what=lr addr=0xdf6c464c image=AttributeGraph offset=0x35feb
+linux-display bootstrap-reply routine=203 service=com.example.Bar error=0 rc=0 sender=100
+darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=2 port=0x5 pid=106 n=3
+linux-display bootstrap-reply routine=201 service=com.apple.foo.service error=0 rc=5 sender=104
+linux-display bootstrap-reply routine=200 service=com.apple.foo.service error=0 rc=5 sender=107

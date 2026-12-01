@@ -1,0 +1,26 @@
+darling: native-fault-addr tid=5 pid=105 signal=7 code=1 addr=0x341aa24b exe=tccd
+NSCocoaErrorDomain Code=4098
+Program received signal SIGABRT, Aborted.
+darling: native-fault tid=7 signal=11 code=1 pc=0xcd1cedc1 lr=0xe8aa876c mono_us=401898753
+Exception
+BUG IN CLIENT OF LIBDISPATCH: Invalid wlh state
+Program received signal SIGABRT, Aborted.
+linux-display daemon-reaped idx=1 waited=102 status=000b
+darling: native-fault-symbol tid=3 what=pc addr=0xe4cb8ba0 image=anon offset=0x29111 path=/x/y
+sig oom Exception timeout fatal
+EXC_BAD_ACCESS in thread
+darling: native-fault-addr tid=4 pid=103 signal=5 code=1 addr=0x30bac000
+Program received signal SIGSEGV, Segmentation fault.
+Disconnect with invalid receive port
+Program received signal SIGSEGV, Segmentation fault.
+darling: native-fault-symbol tid=2 what=pc addr=0x784eafca image=dyld_sim offset=0x21c78 path=/x/y
+linux-display daemon-reaped idx=3 tag=tccd waited=103 status=0009
+Assertion failed: (x)
+Error:
+* thread #1, name = 'main', stop reason = signal SIGABRT
+Disconnect with invalid receive port
+Program received signal SIGSEGV, Segmentation fault.
+darling: native-fault-addr tid=7 pid=100 signal=6 code=1 addr=0x6251ce7d
+linux-display daemon-reaped idx=2 waited=104 status=0009
+Program received signal SIGSEGV, Segmentation fault.
+* thread #1, name = 'main', stop reason = EXC_BAD_ACCESS (code=1)

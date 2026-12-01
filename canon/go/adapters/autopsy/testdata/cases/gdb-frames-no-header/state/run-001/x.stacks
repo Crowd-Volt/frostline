@@ -1,0 +1,2 @@
+#0  0x1 in a () from /lib/liba.so
+#1  b () at b.c:2

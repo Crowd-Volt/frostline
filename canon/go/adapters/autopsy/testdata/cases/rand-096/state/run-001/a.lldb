@@ -1,0 +1,36 @@
+#0  0x76f88828 in raise () from /lib/-
+frostline-server-died pid=109 status=1 signal=SIGKILL generation=1 t=1.5s teardown=True
+frostline-server-died pid=107 status=1 signal=- generation=1 t=1.5s teardown=True
+frostline-server-died pid=107 status=3 signal=- generation=1 t=1.5s teardown=False
+#1  0x3a1124ad in abort () from /lib/AttributeGraph
+noise 5 xxxxxxxxxxxxxxxxxxxxxxxxx
+frostline-server-died pid=103 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=True
+#1  0x2a9da7bf in main () from /lib/-
+frostline-server-died pid=104 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=False
+#3  0x8e83b3b5 in main () from /lib/libsystem_kernel.dylib
+darling: abort-reason kind=abort pid=100 ns=1 code=0x2 flags=0x0 reason=uncaught exception in app
+Fatal error: ünïcode   sp ace
+#2  0xa691795f in abort () from /lib/libsystem_kernel.dylib
+1   DemoApp   0x932d23ee main + 4
+frostline-server-died pid=100 status=0 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-server-died pid=105 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=True
+#3  0xe9a32116 in abort () from /lib/DemoApp
+#4  0xb1272c8e in main () from /lib/UIKitCore
+frostline-server-died pid=107 status=1 signal=SIGSEGV generation=1 t=1.5s teardown=False
+#3  0x95d73b49 in abort () from /lib/anon
+#3  0x1a51db63 in abort () from /lib/-
+frostline-server-died pid=100 status=3 signal=SIGSEGV generation=1 t=1.5s teardown=False
+frostline-server-died pid=104 status=3 signal=- generation=1 t=1.5s teardown=False
+frostline-server-died pid=107 status=1 signal=SIGSEGV generation=1 t=1.5s teardown=False
+frostline-server-died pid=107 status=3 signal=SIGSEGV generation=1 t=1.5s teardown=True
+darling: exit-trace status=0 tid=4 pc=0xd4c72747
+#0  0xba18a45b in main () from /lib/UIKitCore
+#4  0xb4bb4d2f in abort () from /lib/dyld_sim
+#0  0x96f404db in main () from /lib/-
+#3  0xd00a4f20 in main () from /lib/anon
+#2  0x729ae671 in raise () from /lib/libxpc.dylib
+frostline-server-died pid=103 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=True
+frostline-server-died pid=102 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=False
+frostline-server-died pid=104 status=3 signal=SIGSEGV generation=1 t=1.5s teardown=True
+frostline-server-died pid=100 status=-1 signal=- generation=1 t=1.5s teardown=False
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'

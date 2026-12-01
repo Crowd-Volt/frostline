@@ -1,0 +1,13 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "nf-abort-with-reason-and-known-site",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

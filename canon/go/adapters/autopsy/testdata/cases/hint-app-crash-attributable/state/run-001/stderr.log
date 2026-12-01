@@ -1,0 +1,3 @@
+darling: native-fault-symbol tid=1 what=pc addr=0x104002114 image=/Applications/Hello.app/Hello offset=0x2114
+darling: native-fault tid=1 signal=11 code=1 pc=0x104002114 lr=0x1
+Unimplemented syscall (451)

@@ -1,0 +1,7 @@
+Unimplemented syscall (451) éééé
+xpc connection to 'com.apple.foo.service' invalid
+NSCocoaErrorDomain Code=4098
+linux-display daemon-spawn tag=app pid=109
+linux-display bootstrap-reply routine=202 service=com.apple.nsurlsessiond error=1102 rc=5 sender=105
+linux-display daemon-spawn tag=lsd pid=106
+linux-display daemon-spawn tag=tccd pid=107

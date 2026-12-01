@@ -1,0 +1,4 @@
+{
+ "error": "permission",
+ "message": "refused symlinked root directory: link-run"
+}

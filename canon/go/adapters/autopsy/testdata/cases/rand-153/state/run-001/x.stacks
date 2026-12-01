@@ -1,0 +1,2 @@
+darling: native-fault tid=6 signal=11 code=1 pc=0x43134ef2 lr=0xb86ea548 mono_us=634929566
+frostline-abort pid=101 caller=0x68cee72d frames=x,0xa8a9f970,dyld_sim+0x29a7e

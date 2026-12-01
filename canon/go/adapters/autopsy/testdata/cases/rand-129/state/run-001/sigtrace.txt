@@ -1,0 +1,8 @@
+darling: native-fault-frame tid=3 frame=1 fp=0x87f39316 lr=0x43b0b0e4
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+linux-display fatal bootstrap-request-bound
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+plain line 5
+darling: native-fault-frame tid=2 frame=0 fp=0xb92c7db5 lr=0x49cece2b
+linux-display fatal bootstrap-request-bound=7

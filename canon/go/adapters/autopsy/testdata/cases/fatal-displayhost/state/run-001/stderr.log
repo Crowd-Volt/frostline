@@ -1,0 +1,2 @@
+linux-display fatal bootstrap-interface-serial
+linux-display fatal bootstrap-request-bound=7

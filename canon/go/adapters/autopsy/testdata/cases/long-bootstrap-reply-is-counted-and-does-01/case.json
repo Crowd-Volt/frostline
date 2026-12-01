@@ -1,0 +1,14 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "run-001/stderr.log": 1796091920.2928288
+ },
+ "name": "long-bootstrap-reply-is-counted-and-does-01",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

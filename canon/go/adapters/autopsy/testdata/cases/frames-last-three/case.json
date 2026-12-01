@@ -1,0 +1,21 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "run-001/a.png": 1796000000.0,
+  "run-001/b.jpg": 1796000001.25,
+  "run-001/c.jpeg": 1796000002.5,
+  "run-001/d.png": 1796000001.25,
+  "run-001/display.rgba": 1796000005.0,
+  "run-001/f.PNG": 1796000007.5,
+  "run-001/sub/e.png": 1796000006.25
+ },
+ "name": "frames-last-three",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

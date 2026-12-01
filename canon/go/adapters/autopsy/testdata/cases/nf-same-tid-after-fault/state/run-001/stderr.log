@@ -1,0 +1,4 @@
+darling: native-fault tid=5 signal=11 code=1 pc=0x10 lr=0x20
+darling: native-fault-addr tid=5 pid=9 signal=11 code=1 addr=0x40 exe=Late
+darling: native-fault-symbol tid=5 what=pc addr=0x10 image=dyld offset=0x10
+darling: native-fault-symbol tid=5 what=pc addr=0x11 image=dyld offset=0x11

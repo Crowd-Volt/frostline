@@ -1,0 +1,137 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "crash-gdb",
+   "path": "@STATE@/crash-gdb",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGBUS at decode_chunk (decoder.c:42).",
+   "signal": {
+    "number": 7,
+    "name": "SIGBUS",
+    "code": null
+   },
+   "exit_code": 135,
+   "fault_address": null,
+   "abort_reason": "Bus error.",
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x0000000104008800",
+     "image": "decoder.c:42",
+     "offset": null,
+     "symbol": "decode_chunk",
+     "symbolized_by": "gdb",
+     "source": "backtrace.gdb:2"
+    },
+    {
+     "index": 1,
+     "address": "0x0000000104009000",
+     "image": "main.c:12",
+     "offset": null,
+     "symbol": "main",
+     "symbolized_by": "gdb",
+     "source": "backtrace.gdb:3"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "backtrace.gdb",
+     "line": 1,
+     "excerpt": "Program received signal SIGBUS, Bus error."
+    },
+    {
+     "file": "backtrace.gdb",
+     "line": 2,
+     "excerpt": "decode_chunk"
+    },
+    {
+     "file": "backtrace.gdb",
+     "line": 3,
+     "excerpt": "main"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "backtrace.gdb:1",
+      "backtrace.gdb:2",
+      "backtrace.gdb:3"
+     ],
+     "evidence_sources": [
+      {
+       "source": "backtrace.gdb:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "backtrace.gdb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "backtrace.gdb:3",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ }
+}

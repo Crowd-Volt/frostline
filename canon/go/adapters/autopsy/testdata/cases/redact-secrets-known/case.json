@@ -1,0 +1,18 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "secrets": [
+   "hunter22",
+   "bob"
+  ]
+ },
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "redact-secrets-known",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

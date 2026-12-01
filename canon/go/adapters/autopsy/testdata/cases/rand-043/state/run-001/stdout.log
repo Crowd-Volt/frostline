@@ -1,0 +1,29 @@
+lookup com.apple.mobile.keybagd failed
+darling: native-fault tid=5 signal=5 code=-1 pc=0xeaac29a lr=0x4fd4e24f
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+darling: native-fault tid=3 signal=0 code=1 pc=0x214393ad lr=0x8052a37f
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+bootstrap lookup "com.apple.mobile.keybagd" not found
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+mach port "com.example.Bar" failed
+xpc connection to 'com.apple.foo.service' invalid
+frostline-server-died pid=103 status=1 signal=- generation=1 t=1.5s teardown=False
+lookup com.example.Bar failed
+mach port "com.apple.nsurlsessiond" failed
+frostline-server-died pid=104 status=-1 signal=SIGKILL generation=1 t=1.5s teardown=True
+darling: native-fault tid=1 signal=64 code=3 pc=0x9c50fddb lr=0x3c852faa
+darling: native-fault tid=5 signal=0 code=0 pc=0x8abd5a7b lr=0xb429d88e
+lookup com.apple.foo.service failed
+frostline-server-died pid=106 status=3 signal=SIGKILL generation=1 t=1.5s teardown=False
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+frostline-server-died pid=103 status=-1 signal=- generation=1 t=1.5s teardown=True
+darling: native-fault tid=8 signal=64 code=0 pc=0xd8bd06b8 lr=0x2cfe4697
+mach port "com.apple.nsurlsessiond" failed
+frostline-server-died pid=106 status=3 signal=SIGSEGV generation=1 t=1.5s teardown=True
+xENOSYS
+frostline-server-died pid=103 status=3 signal=- generation=1 t=1.5s teardown=True
+frostline-server-died pid=101 status=0 signal=- generation=1 t=1.5s teardown=False
+* thread #1, name = 'main', stop reason = EXC_BREAKPOINT
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+darling: native-fault tid=4 signal=64 code=3 pc=0x1ce6c76c lr=0xbc111ea8

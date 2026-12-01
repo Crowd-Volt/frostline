@@ -1,0 +1,758 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "unknown",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "unknown",
+   "severity": "unknown",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": null,
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "stderr.log",
+     "line": 117,
+     "excerpt": "Unimplemented syscall (442) idx 116"
+    },
+    {
+     "file": "stderr.log",
+     "line": 118,
+     "excerpt": "Unimplemented syscall (440) idx 117"
+    },
+    {
+     "file": "stderr.log",
+     "line": 119,
+     "excerpt": "Unimplemented syscall (441) idx 118"
+    },
+    {
+     "file": "stderr.log",
+     "line": 120,
+     "excerpt": "Unimplemented syscall (442) idx 119"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 120,
+   "returned": 50,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 120,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 71,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 70"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 72,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 71"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 73,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 72"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 74,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 73"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 75,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 74"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 76,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 75"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 77,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 76"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 78,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 77"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 79,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 78"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 80,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 79"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 81,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 80"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 82,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 81"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 83,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 82"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 84,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 83"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 85,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 84"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 86,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 85"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 87,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 86"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 88,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 87"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 89,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 88"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 90,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 89"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 91,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 90"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 92,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 91"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 93,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 92"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 94,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 93"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 95,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 94"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 96,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 95"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 97,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 96"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 98,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 97"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 99,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 98"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 100,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 99"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 101,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 100"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 102,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 101"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 103,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 102"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 104,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 103"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 105,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 104"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 106,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 105"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 107,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 106"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 108,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 107"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 109,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 108"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 110,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 109"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 111,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 110"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 112,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 111"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 113,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 112"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 114,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 113"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 115,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 114"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 116,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 115"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 117,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 116"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 118,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440) idx 117"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 119,
+     "detail": "Unimplemented BSD syscall 441 (syscall_441) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 441,
+      "name": "syscall_441"
+     },
+     "excerpt": "Unimplemented syscall (441) idx 118"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 120,
+     "detail": "Unimplemented BSD syscall 442 (syscall_442) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 442,
+      "name": "syscall_442"
+     },
+     "excerpt": "Unimplemented syscall (442) idx 119"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stderr.log:117",
+      "stderr.log:118",
+      "stderr.log:119",
+      "stderr.log:120"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:117",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:118",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:119",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:120",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 0 Mach/XPC miss(es) and 120 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stderr.log:117",
+      "stderr.log:118",
+      "stderr.log:119",
+      "stderr.log:120"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:117",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:118",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:119",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:120",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
+  "  Anomalies 120 total (50 shown): enosys_syscall=120",
+  "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+  "  Next      Re-run with --doctor enabled to capture signal traces and stall snapshots. [stderr.log:117, stderr.log:118, stderr.log:119, stderr.log:120]",
+  "  Next      Review 0 Mach/XPC miss(es) and 120 ENOSYS syscall(s) recorded before failure. [stderr.log:117, stderr.log:118, stderr.log:119, stderr.log:120]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

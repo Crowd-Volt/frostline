@@ -1,0 +1,2 @@
+darling: native-fault-symbol tid=4 what=lr addr=0x9cb7914 image=libdispatch.dylib offset=0x250ba
+#1  0x41246f38 in abort () from /lib/libsystem_kernel.dylib

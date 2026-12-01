@@ -1,0 +1,3 @@
+linux-display daemon-reaped idx=1 waited=100 status=0000
+linux-display daemon-reaped idx=3 waited=107 status=0100
+linux-display daemon-reaped idx=3 tag=lsd waited=105 status=0009

@@ -1,0 +1,25 @@
+frostline-abort pid=106 caller=0xa50c55e9
+linux-display bootstrap-stage image pid=109 waited=109 status=0009 killed=0
+linux-display bootstrap-stage image pid=101 waited=101 status=000b killed=1
+darling: exit-trace status=3 tid=5 pc=0x43e1fae
+frostline-abort pid=109 caller=AttributeGraph+0x3c14f frames=AttributeGraph+0x3c14f
+linux-display bootstrap-stage image pid=104 waited=104 status=000b killed=1
+noise 6 xxxxxxxxxxxxxxxxxxxxxxxxx
+linux-display launched actual-child pid=109
+linux-display bootstrap-stage image pid=103 waited=103 status=0009 killed=1
+linux-display bootstrap-stage image pid=105 waited=105 status=0009 killed=0
+linux-display bootstrap-stage image pid=104 waited=104 status=0000 killed=0
+linux-display launched actual-child pid=105
+frostline-abort pid=100 caller=0xccc36072
+frostline-abort pid=108 caller=main frames=libxpc.dylib+0x37df7,libxpc.dylib+0x37df7,x
+darling: native-fault-frame tid=3 frame=3 fp=0x598407c4 lr=0xb52993b7
+frostline-abort pid=109 caller=main
+darling: native-fault-frame tid=3 frame=3 fp=0x4f9ca6c4 lr=0xf6d8fe6b
+linux-display launched actual-child pid=107
+darling: native-fault-frame tid=6 frame=4 fp=0x2fef01af lr=0xf416f5c4
+linux-display bootstrap-stage image pid=105 waited=105 status=0000 killed=1
+linux-display launched actual-child pid=104
+linux-display bootstrap-stage image pid=103 waited=103 status=000b killed=0
+linux-display bootstrap-stage image pid=103 waited=103 status=0009 killed=0
+Fatal error: Bearer abcdefgh12345678
+linux-display bootstrap-stage image pid=105 waited=105 status=000b killed=1

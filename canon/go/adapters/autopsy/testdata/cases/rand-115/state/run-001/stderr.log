@@ -1,0 +1,20 @@
+linux-display bootstrap-reply routine=208 service=com.example.Bar error=0 rc=5 sender=104
+linux-display bootstrap-reply routine=207 service=com.apple.nsurlsessiond error=0 rc=0 sender=105
+darling: native-fault tid=6 signal=0 code=2 pc=0xced63a9c lr=0x7ddda828
+darling: native-fault tid=7 signal=4 code=2 pc=0xb58d21c8 lr=0x5611532b
+darlingserver: mach-msg-error stage=send mr=0x2 msgh_id=3 port=0x5 pid=106 n=3
+darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=7 port=0x5 pid=106 n=3
+Program received signal SIGSEGV, Segmentation fault.
+darling: native-fault tid=7 signal=6 code=0 pc=0x61e365a2 lr=0xaed7522
+darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=1 port=0x5 pid=104 n=3
+linux-display bootstrap-reply routine=201 service=com.apple.mobile.keybagd error=0 rc=5 sender=101
+linux-display bootstrap-reply routine=200 service=com.apple.nsurlsessiond error=0 rc=0 sender=101
+darling: native-fault tid=4 signal=4 code=0 pc=0x8944bdce lr=0x59ca3aa3
+darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=0 port=0x5 pid=104 n=3
+linux-display bootstrap-reply routine=204 service=com.example.Bar error=0 rc=0 sender=108
+darlingserver: mach-msg-error stage=send mr=0x5 msgh_id=3 port=0x5 pid=108 n=3
+#4  0x3837cb88 in abort () from /lib/libsystem_kernel.dylib
+darlingserver: mach-msg-error stage=send mr=0x6 msgh_id=7 port=0x5 pid=100 n=3
+Program received signal SIGABRT, Aborted.
+darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=-2 port=0x5 pid=108 n=3
+darlingserver: mach-msg-error stage=send mr=0x5 msgh_id=-3 port=0x5 pid=104 n=3

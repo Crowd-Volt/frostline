@@ -1,0 +1,4 @@
+{"argv": ["tap", "x"], "result": {"ok": false, "error": "timeout", "message": "tap timed out"}}
+{"argv": [], "result": {"ok": false, "error": "timeout", "message": "empty argv"}}
+{"argv": ["look"], "result": {"nodes": [{"type": "Button", "label": "Go", "id": "go"}]}}
+oops

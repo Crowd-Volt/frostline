@@ -1,0 +1,8 @@
+linux-display bootstrap-reply routine=201 service=com.apple.foo.service error=0 rc=5 sender=102
+darling: native-fault tid=2 signal=64 code=-1 pc=0xfc674ea lr=0x57253a8f
+linux-display bootstrap-reply routine=200 service=com.apple.nsurlsessiond error=1102 rc=0 sender=105
+linux-display bootstrap-reply routine=205 service=com.apple.foo.service error=124 rc=0 sender=100
+plan-timeout reached
+darling: native-fault tid=5 signal=11 code=2 pc=0xb6f03d78 lr=0x70107007
+linux-display bootstrap-reply routine=202 service=com.example.Bar error=1102 rc=5 sender=105
+linux-display bootstrap-reply routine=206 service=com.apple.mobile.keybagd error=124 rc=5 sender=101

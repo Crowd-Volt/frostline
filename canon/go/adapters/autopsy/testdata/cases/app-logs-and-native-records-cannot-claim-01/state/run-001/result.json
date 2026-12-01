@@ -1,0 +1,1 @@
+{"server_death": {"pid": 7}, "cgroup": {"files": {"memory.events": "oom_kill 9\n"}}}

@@ -1,0 +1,25 @@
+linux-display daemon-reaped idx=1 waited=107 status=0100
+linux-display daemon-reaped idx=4 waited=101 status=0009
+plain line 2
+Fatal error: Bearer abcdefgh12345678
+darling: native-fault tid=3 signal=11 code=1 pc=0x1988c2e0 lr=0x18722a4b mono_us=509662317
+Fatal error: tok_abcdef0123456789
+Exception Type:        EXC_CRASH (SIGABRT)
+Fatal error: tok_abcdef0123456789
+darling: native-fault tid=8 signal=11 code=1 pc=0xd01892ca lr=0xa8b4829c mono_us=166134340
+noise 9 xxxxxxxxxxxxxxx
+noise 10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+Fatal error: hunter22
+linux-display daemon-reaped idx=4 waited=108 status=0100
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+Process:               DisplayHost [107]
+darling: native-fault tid=1 signal=11 code=1 pc=0xd943df61 lr=0x2d8cf316 mono_us=762081875
+Fatal error: hunter22
+Fatal error: tok_abcdef0123456789
+darling: native-fault tid=6 signal=11 code=1 pc=0xb53d8eea lr=0xf51dfb57 mono_us=27904207
+plain line 19
+Fatal error: Bearer abcdefgh12345678
+linux-display daemon-reaped idx=1 waited=108 status=0009
+NSCocoaErrorDomain Code=4099 "service named com.apple.mobile.keybagd"
+darling: native-fault tid=2 signal=11 code=1 pc=0x2330495d lr=0x24bb7204 mono_us=387717537
+noise 24 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx

@@ -1,0 +1,14 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "abort-ag/stderr.log": 1796091920.3668303
+ },
+ "name": "frostline-abort-and-abort-reason-01",
+ "run": "abort-ag",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

@@ -1,0 +1,57 @@
+linux-display daemon-spawn tag=lsd pid=100
+linux-display daemon-spawn tag=DemoApp pid=104
+Unimplemented syscall (451) hunter22 tail
+linux-display daemon-spawn tag=lsd pid=106
+linux-display bootstrap-stage image pid=108 waited=108 status=0000 killed=0
+linux-display bootstrap-stage image pid=107 waited=107 status=0009 killed=0
+linux-display daemon-spawn tag=app pid=109
+linux-display daemon-spawn tag=tccd pid=103
+linux-display daemon-spawn tag=lsd pid=103
+linux-display daemon-spawn tag=DemoApp pid=104
+linux-display bootstrap-stage image pid=101 waited=101 status=0000 killed=1
+darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=0 port=0x5 pid=109 n=3
+linux-display bootstrap-stage image pid=104 waited=104 status=000b killed=0
+linux-display bootstrap-stage image pid=100 waited=100 status=0000 killed=1
+linux-display bootstrap-stage image pid=107 waited=107 status=0009 killed=0
+linux-display bootstrap-stage image pid=103 waited=103 status=0000 killed=1
+linux-display bootstrap-stage image pid=100 waited=100 status=000b killed=1
+darling: abort-reason kind=exit pid=101 ns=20 code=0x4 flags=0x0 reason=Disconnect with invalid receive port
+linux-display bootstrap-stage image pid=100 waited=100 status=0000 killed=0
+frostline-server-died pid=109 status=3 signal=- generation=1 t=1.5s teardown=True
+linux-display daemon-spawn tag=tccd pid=107
+linux-display bootstrap-stage image pid=102 waited=102 status=0000 killed=0
+darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=4 port=0x5 pid=107 n=3
+linux-display daemon-spawn tag=app pid=105
+darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=-2 port=0x5 pid=108 n=3
+linux-display bootstrap-stage image pid=100 waited=100 status=0000 killed=0
+darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=5 port=0x5 pid=108 n=3
+linux-display bootstrap-stage image pid=104 waited=104 status=0000 killed=0
+linux-display bootstrap-stage image pid=100 waited=100 status=0000 killed=0
+linux-display bootstrap-stage image pid=109 waited=109 status=000b killed=0
+linux-display bootstrap-stage image pid=100 waited=100 status=000b killed=0
+linux-display daemon-spawn tag=DemoApp pid=100
+linux-display bootstrap-stage image pid=106 waited=106 status=0000 killed=0
+darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=3 port=0x5 pid=104 n=3
+darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=6 port=0x5 pid=104 n=3
+linux-display daemon-spawn tag=DisplayHost pid=100
+linux-display daemon-spawn tag=notifyd pid=108
+linux-display daemon-spawn tag=DemoApp pid=101
+linux-display launched actual-child pid=105
+darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=6 port=0x5 pid=104 n=3
+  other
+linux-display daemon-spawn tag=DisplayHost pid=107
+darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=-3 port=0x5 pid=105 n=3
+linux-display bootstrap-stage image pid=104 waited=104 status=000b killed=1
+linux-display daemon-spawn tag=DemoApp pid=103
+linux-display daemon-spawn tag=lsd pid=107
+linux-display bootstrap-stage image pid=106 waited=106 status=000b killed=1
+linux-display daemon-spawn tag=darlingserver pid=109
+darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=-2 port=0x5 pid=102 n=3
+darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=1 port=0x5 pid=108 n=3
+darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=2 port=0x5 pid=106 n=3
+linux-display bootstrap-stage image pid=104 waited=104 status=0000 killed=1
+darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=8 port=0x5 pid=102 n=3
+linux-display bootstrap-stage image pid=108 waited=108 status=0009 killed=0
+darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=3 port=0x5 pid=105 n=3
+darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=5 port=0x5 pid=106 n=3
+linux-display bootstrap-stage image pid=102 waited=102 status=0000 killed=1

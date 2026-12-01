@@ -1,0 +1,341 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with signal at libxpc.dylib+0x2b51.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 3,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x7c64f5b7",
+     "image": "libxpc.dylib",
+     "offset": "0x2b51",
+     "symbol": null,
+     "symbolized_by": "native-fault-symbol",
+     "source": "run-sh.log:1"
+    },
+    {
+     "index": 1,
+     "address": "0xb677465f",
+     "image": "libdispatch.dylib",
+     "offset": "0x42c6",
+     "symbol": null,
+     "symbolized_by": "native-fault-symbol",
+     "source": "run-sh.log:1"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "run-sh.log",
+     "line": 1,
+     "excerpt": "darling: native-fault-symbol tid=3 what=pc addr=0x342fa866 image=anon offset=0x1087e"
+    },
+    {
+     "file": "run-sh.log",
+     "line": 1,
+     "excerpt": "libxpc.dylib"
+    },
+    {
+     "file": "run-sh.log",
+     "line": 1,
+     "excerpt": "libdispatch.dylib"
+    },
+    {
+     "file": "stderr.log",
+     "line": 9,
+     "excerpt": "darling: unknown-machdep-trap nr=20 n=1 caller=libx+0x1"
+    },
+    {
+     "file": "stderr.log",
+     "line": 11,
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'"
+    },
+    {
+     "file": "stderr.log",
+     "line": 12,
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'"
+    },
+    {
+     "file": "stderr.log",
+     "line": 13,
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 17,
+   "returned": 17,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 15,
+    "enosys_syscall": 2,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 4,
+     "detail": "bootstrap_check_in failed for com.apple.foo.service",
+     "code": "checkin-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 7,
+     "detail": "bootstrap_check_in failed for com.apple.nsurlsessiond",
+     "code": "checkin-failed",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 8,
+     "detail": "bootstrap_check_in failed for com.apple.foo.service",
+     "code": "checkin-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 9,
+     "detail": "bootstrap_check_in failed for com.example.Bar",
+     "code": "checkin-failed",
+     "service": "com.example.Bar",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 10,
+     "detail": "bootstrap_check_in failed for com.apple.nsurlsessiond",
+     "code": "checkin-failed",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 11,
+     "detail": "bootstrap_check_in failed for com.apple.nsurlsessiond",
+     "code": "checkin-failed",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 12,
+     "detail": "bootstrap_check_in failed for com.apple.nsurlsessiond",
+     "code": "checkin-failed",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 15,
+     "detail": "bootstrap_check_in failed for com.apple.foo.service",
+     "code": "checkin-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 18,
+     "detail": "bootstrap_check_in failed for com.apple.mobile.keybagd",
+     "code": "checkin-failed",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 19,
+     "detail": "bootstrap_check_in failed for com.apple.foo.service",
+     "code": "checkin-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "run-sh.log",
+     "line": 21,
+     "detail": "Unknown machdep-trap 99999 (machdep_trap_99999) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 99999,
+      "name": "machdep_trap_99999"
+     },
+     "excerpt": "darling: unknown-machdep-trap nr=99999 n=1 caller=libx+0x1"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 25,
+     "detail": "bootstrap_check_in failed for com.apple.nsurlsessiond",
+     "code": "checkin-failed",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 1,
+     "detail": "bootstrap_check_in failed for com.apple.nsurlsessiond",
+     "code": "checkin-failed",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 9,
+     "detail": "Unknown machdep-trap 20 (machdep_trap_20) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 20,
+      "name": "machdep_trap_20"
+     },
+     "excerpt": "darling: unknown-machdep-trap nr=20 n=1 caller=libx+0x1"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 11,
+     "detail": "bootstrap_check_in failed for com.apple.mobile.keybagd",
+     "code": "checkin-failed",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 12,
+     "detail": "bootstrap_check_in failed for com.apple.mobile.keybagd",
+     "code": "checkin-failed",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 13,
+     "detail": "bootstrap_check_in failed for com.apple.mobile.keybagd",
+     "code": "checkin-failed",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Top faulting frame is inside runtime library libxpc.dylib (unsymbolized).",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "run-sh.log:1",
+      "run-sh.log:1",
+      "run-sh.log:1",
+      "stderr.log:9",
+      "stderr.log:11",
+      "stderr.log:12"
+     ],
+     "evidence_sources": [
+      {
+       "source": "run-sh.log:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "run-sh.log:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "run-sh.log:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:9",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:11",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:12",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 4,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 1
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": true,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / runtime]: app crashed with signal at libxpc.dylib+0x2b51.",
+  "  #0        libxpc.dylib+0x2b51 (native-fault-symbol)",
+  "  #1        libdispatch.dylib+0x42c6 (native-fault-symbol)",
+  "  Anomalies 17 total (17 shown): mach_xpc_miss=15, enosys_syscall=2",
+  "  Suspect   runtime (medium): Top faulting frame is inside runtime library libxpc.dylib (unsymbolized).",
+  "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [run-sh.log:1, run-sh.log:1, run-sh.log:1, stderr.log:9, stderr.log:11, stderr.log:12]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

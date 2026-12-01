@@ -1,0 +1,4 @@
+linux-display real-child pid=10 waited=10 status=0000
+linux-display real-child pid=11 waited=11 status=0600
+linux-display real-child pid=12 waited=12 status=0086
+linux-display bootstrap-stage image pid=13 waited=13 status=0009 killed=1

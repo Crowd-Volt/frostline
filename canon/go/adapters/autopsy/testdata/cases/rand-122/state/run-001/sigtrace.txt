@@ -1,0 +1,46 @@
+#3  0x86274d36 in raise () from /lib/-
+NSCocoaErrorDomain Code=4099
+input plan p1 timed out
+#1  0x181cfea0 in raise () from /lib/libdispatch.dylib
+linux-display launched actual-child pid=108
+darling: native-fault tid=7 signal=6 code=3 pc=0x94602bd8 lr=0xd39087df
+plan-timeout reached
+linux-display daemon-spawn tag=DemoApp pid=109
+darling: native-fault-symbol tid=5 what=pc addr=0x8ff657e1 image=DemoApp offset=0x3061f path=/x/y
+frostline-limit-hit name=bogus-limit lane=canon pid=100 proc=app value=67 limit=14 real=unbounded action=high-water n=3 t_us=5
+input plan p1 timed out
+#2  0x16c68ab4 in abort () from /lib/libxpc.dylib
+linux-display launched actual-child pid=101
+darling: native-fault-symbol tid=1 what=pc addr=0x586eb44 image=libxpc.dylib offset=0x7b2c path=/x/y
+darling: native-fault tid=3 signal=0 code=2 pc=0xf309ff4d lr=0x75fa901
+plantimeout
+linux-display daemon-spawn tag=darlingserver pid=107
+input plan p1 timed out
+darling: native-fault tid=6 signal=6 code=1 pc=0xe69097e5 lr=0x9e6a5dc1
+NSCocoaErrorDomain Code=4098 "service named com.apple.mobile.keybagd"
+#4  0xff00fa52 in abort () from /lib/libsystem_kernel.dylib
+input plan p1 timed out
+NSCocoaErrorDomain Code=4099
+#0  0xef512d46 in main () from /lib/libxpc.dylib
+darling: native-fault-symbol tid=8 what=pc addr=0x77f34560 image=AttributeGraph offset=0x21cea path=/x/y
+NSCocoaErrorDomain Code=4097
+linux-display daemon-spawn tag=DemoApp pid=109
+#4  0x208a8dd9 in raise () from /lib/libdispatch.dylib
+darling: native-fault tid=8 signal=7 code=3 pc=0x5da1c757 lr=0xd9f357e4
+NSCocoaErrorDomain Code=4097 "service named com.apple.foo.service"
+#1  0x99a87256 in main () from /lib/-
+darling: native-fault-symbol tid=8 what=pc addr=0x74c3b256 image=libdispatch.dylib offset=0x27d45 path=/x/y
+linux-display daemon-spawn tag=tccd pid=100
+darling: native-fault tid=2 signal=11 code=2 pc=0x48066809 lr=0xd45459a5
+darling: native-fault-symbol tid=8 what=pc addr=0xf26aa5e4 image=libsystem_kernel.dylib offset=0x2c7c6
+darling: abort-reason kind=exit ns=20 code=0x7 flags=0x0 reason=uncaught exception in app
+#4  0x12d8854f in raise () from /lib/libdispatch.dylib
+linux-display bootstrap-reply routine=203 service=com.apple.foo.service error=0 rc=0 sender=106
+linux-display bootstrap-reply routine=206 service=com.apple.mobile.keybagd error=0 rc=0 sender=105
+darling: native-fault-symbol tid=6 what=pc addr=0x92235c73 image=libxpc.dylib offset=0x1321f path=/x/y
+plantimeout
+plan-timeout reached
+linux-display daemon-spawn tag=darlingserver pid=105
+linux-display launched actual-child pid=104
+linux-display bootstrap-reply routine=203 service=com.apple.nsurlsessiond error=1102 rc=0 sender=100
+linux-display launched actual-child pid=103

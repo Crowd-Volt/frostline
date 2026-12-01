@@ -1,0 +1,3 @@
+* thread #1, tid = 0x1234, name = 'main', stop reason = EXC_BAD_ACCESS (SIGSEGV)
+  * frame #0: 0x0000000102004010 MyApp`renderFrame + 40 at Renderer.swift:88
+    frame #1: 0x0000000102001000 MyApp`main + 12 at main.swift:10

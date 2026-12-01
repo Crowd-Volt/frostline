@@ -1,0 +1,16 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "run-001/other-tree.json": 1796000001.0,
+  "run-001/ui-tree.json": 1796000003.0
+ },
+ "name": "ui-tree-scalar-ignored",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

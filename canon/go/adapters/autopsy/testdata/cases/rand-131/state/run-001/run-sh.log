@@ -1,0 +1,2 @@
+    frame #3: 0xc652b144 anon`main + 91
+darling: native-fault tid=1 signal=5 code=1 pc=0x970dfc49 lr=0xf4b03496

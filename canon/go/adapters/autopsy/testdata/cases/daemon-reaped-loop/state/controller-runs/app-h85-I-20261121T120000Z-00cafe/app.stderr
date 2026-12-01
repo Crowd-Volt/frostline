@@ -1,0 +1,9 @@
+linux-display daemon-spawn tag=notifyd pid=10
+linux-display daemon-reaped idx=0 tag=notifyd waited=10 status=000b
+linux-display daemon-spawn tag=notifyd pid=11
+linux-display daemon-reaped idx=1 waited=11 status=0100
+linux-display daemon-reaped idx=2 tag=tccd waited=12 status=0009
+linux-display daemon-reaped idx=3 tag=tccd waited=13 status=zz
+linux-display daemon-reaped idx=4 waited=14 status=007f
+linux-display daemon-reaped idx=5 waited=15 status=0189
+linux-display daemon-reaped idx=6 waited=15 status=0189

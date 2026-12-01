@@ -1,0 +1,15 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "hang-startup/run/timeline.jsonl": 1796091919.429809,
+  "hang-startup/session.json": 1796091919.428809
+ },
+ "name": "startup-stall-timeout-01",
+ "run": "hang-startup",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

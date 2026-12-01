@@ -1,0 +1,18 @@
+darling: native-fault tid=4 signal=11 code=1 pc=0x4ec96460 lr=0x4f70d95e mono_us=865011664
+linux-display launched actual-child pid=103
+plain line 2
+plain line 3
+plain line 4
+darling: native-fault tid=8 signal=11 code=1 pc=0x41598e1f lr=0x5198168 mono_us=640253364
+input plan p1 timed out
+plain line 7
+linux-display daemon-spawn tag=DemoApp pid=106
+darling: native-fault tid=5 signal=11 code=1 pc=0x8ac91157 lr=0x7d0a032d mono_us=30055982
+darling: native-fault tid=5 signal=11 code=1 pc=0x5ef9d16a lr=0xc016e7a4 mono_us=364184980
+darling: native-fault tid=6 signal=11 code=1 pc=0x13a1d730 lr=0xbc225f1a mono_us=234157882
+plain line 12
+darling: native-fault tid=5 signal=11 code=1 pc=0x11e8bbfa lr=0x110961a0 mono_us=437326089
+plain line 14
+darling: native-fault tid=7 signal=11 code=1 pc=0xaf29fa2 lr=0x3c60c605 mono_us=30593498
+linux-display daemon-reaped idx=2 waited=103 status=0009
+darling: native-fault tid=7 signal=11 code=1 pc=0xf4b62fa8 lr=0xf05ff6df mono_us=7839865

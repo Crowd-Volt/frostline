@@ -1,0 +1,108 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "daemon-loop",
+   "path": "@STATE@/daemon-loop",
+   "device": null,
+   "state": "failed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "daemon-crash-loop",
+   "severity": "fatal",
+   "summary": "Daemon securityd entered a crash-loop (2 exits).",
+   "signal": {
+    "number": 6,
+    "name": "SIGABRT",
+    "code": null
+   },
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "securityd",
+    "pid": null,
+    "role": "daemon"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "controller/app.stderr",
+     "line": 4,
+     "excerpt": "linux-display daemon-reaped idx=0 waited=302 status=0006"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 1,
+   "returned": 1,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 1
+   },
+   "items": [
+    {
+     "kind": "daemon_crash_loop",
+     "file": "controller/app.stderr",
+     "line": 4,
+     "detail": "daemon securityd crash-looped (2 exits, last SIGABRT)",
+     "process": "securityd",
+     "code": "SIGABRT",
+     "excerpt": "linux-display daemon-reaped idx=0 waited=302 status=0006"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "daemon",
+   "confidence": "high",
+   "rationale": "A host/system daemon (securityd) died or crash-looped during the run.",
+   "next_actions": [
+    {
+     "layer": "daemon",
+     "action": "Inspect the daemon stderr log and restart the device cleanly with frostline down.",
+     "command": "frostline logs --run last --service securityd --tail 40",
+     "evidence": [
+      "controller/app.stderr:4"
+     ],
+     "evidence_sources": [
+      {
+       "source": "controller/app.stderr:4",
+       "trust": "runner-written"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --service securityd --tail 40"
+ }
+}

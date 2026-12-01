@@ -1,0 +1,2 @@
+darling: abort-reason kind=abort_with_payload pid=202 ns=13 code=0x1 flags=0 reason=AttributeGraph cycle detected
+frostline-abort pid=202 caller=AttributeGraph+0x2bd64 frames=AttributeGraph+0x2bd64,SwiftUI+0x1100

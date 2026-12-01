@@ -1,0 +1,31 @@
+{
+ "analysis_seconds": 1.5,
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "ok_frames/a.png": 1796000000.0
+ },
+ "name": "engine-extra-root-symlink-and-outside",
+ "req": {
+  "active": {
+   "app_run": "@STATE@/linkdir",
+   "frames": "@STATE@/ok_frames",
+   "id": "S1",
+   "run": "@STATE@/runs/r8"
+  },
+  "device": "solo",
+  "human": false,
+  "runs": "@STATE@/runs",
+  "state": "@STATE@"
+ },
+ "run": "runs/r8",
+ "subst": [],
+ "symlinks": [
+  {
+   "path": "linkdir",
+   "target": "@STATE@/app_run"
+  }
+ ],
+ "via": "engine"
+}

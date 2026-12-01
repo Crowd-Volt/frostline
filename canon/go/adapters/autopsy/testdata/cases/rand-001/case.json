@@ -1,0 +1,21 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "secrets": [
+   "hunter22"
+  ]
+ },
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "run-001/f0.png": 1796000007.0,
+  "run-001/f1.png": 1796000082.0,
+  "run-001/f2.png": 1796000016.0
+ },
+ "name": "rand-001",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

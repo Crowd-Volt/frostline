@@ -1,0 +1,6 @@
+linux-display fatal bootstrap-request-bound=7
+Fatal error: hunter22
+linux-display launched actual-child pid=103
+darling: native-fault-addr tid=1 pid=105 signal=6 code=3 addr=0xde2cc773 exe=darlingserver
+darling: native-fault-addr tid=8 pid=107 signal=7 code=1 addr=0x6fd4221d
+Fatal error: Bearer abcdefgh12345678

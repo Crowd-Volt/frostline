@@ -1,0 +1,5 @@
+# comment
+0x180034f44 T _xpc_connection_handle_disconnect_event.cold.1
+180034f00 t _helper
+libxpc.dylib:
+0x180000100 T _xpc_init

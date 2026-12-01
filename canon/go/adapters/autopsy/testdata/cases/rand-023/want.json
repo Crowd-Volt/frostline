@@ -1,0 +1,261 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": "d2",
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "notifyd crashed with SIGTRAP.",
+   "signal": {
+    "number": 5,
+    "name": "SIGTRAP",
+    "code": 3
+   },
+   "exit_code": 133,
+   "fault_address": "0x506f520f",
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "notifyd",
+    "pid": 101,
+    "role": "daemon"
+   },
+   "faulting_thread": {
+    "tid": 5,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "b.gdb",
+     "line": 20,
+     "excerpt": "darling: native-fault-addr tid=5 pid=101 signal=5 code=3 addr=0x506f520f exe=notifyd"
+    },
+    {
+     "file": "b.gdb",
+     "line": 34,
+     "excerpt": "darling: unknown-machdep-trap nr=99999 n=1 caller=libx+0x1"
+    },
+    {
+     "file": "b.gdb",
+     "line": 49,
+     "excerpt": "errno 38"
+    },
+    {
+     "file": "b.gdb",
+     "line": 52,
+     "excerpt": "got ENOSYS"
+    },
+    {
+     "file": "c.crash",
+     "line": 2,
+     "excerpt": "errno 38"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 9,
+   "returned": 9,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 8,
+    "limit_hit": 1,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 1,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "Function not implemented here"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 13,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno=78"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 14,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "got ENOSYS"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "b.gdb",
+     "line": 15,
+     "detail": "bogus-limit high-water (19/46)",
+     "process": "notifyd",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 19,
+      "limit": 46,
+      "action": "high-water",
+      "count": 5,
+      "hit": false,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=107 proc=notifyd value=19 limit=46 real=unbounded action=high-water n=5 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 21,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno 38"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 34,
+     "detail": "Unknown machdep-trap 99999 (machdep_trap_99999) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 99999,
+      "name": "machdep_trap_99999"
+     },
+     "excerpt": "darling: unknown-machdep-trap nr=99999 n=1 caller=libx+0x1"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 49,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno 38"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 52,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "got ENOSYS"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "c.crash",
+     "line": 2,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno 38"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:55Z",
+     "mtime": 1796000095.0,
+     "bytes": 4
+    },
+    {
+     "path": "f2.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:38Z",
+     "mtime": 1796000078.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:24Z",
+     "mtime": 1796000064.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Check the cited ENOSYS / Mach lookup failures immediately before exit.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "b.gdb:20",
+      "b.gdb:34",
+      "b.gdb:49",
+      "b.gdb:52",
+      "c.crash:2"
+     ],
+     "evidence_sources": [
+      {
+       "source": "b.gdb:20",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:34",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:49",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:52",
+       "trust": "app-writable"
+      },
+      {
+       "source": "c.crash:2",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / runtime]: notifyd crashed with SIGTRAP.",
+  "  Death     signal=SIGTRAP exit_code=133 process=notifyd",
+  "  Anomalies 9 total (9 shown): enosys_syscall=8, limit_hit=1",
+  "  UI        nodes=0 alerts=0 focused=none frames=3",
+  "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
+  "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [b.gdb:20, b.gdb:34, b.gdb:49, b.gdb:52, c.crash:2]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

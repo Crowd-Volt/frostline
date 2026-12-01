@@ -1,0 +1,2 @@
+NSCocoaErrorDomain Code=4098
+darling: native-fault-symbol tid=8 what=pc addr=0x26945c5b image=libsystem_kernel.dylib offset=0x3b670 path=/x/y

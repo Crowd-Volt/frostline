@@ -1,0 +1,2 @@
+linux-display real-child pid=100 waited=100 status=0006
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'

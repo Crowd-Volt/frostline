@@ -1,0 +1,147 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "abort-ag",
+   "path": "@STATE@/abort-ag",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "app aborted (SIGABRT) in AG::precondition_failure (AttributeGraph).",
+   "signal": {
+    "number": 6,
+    "name": "SIGABRT",
+    "code": null
+   },
+   "exit_code": 134,
+   "fault_address": null,
+   "abort_reason": "COREANIMATION (0x1): AttributeGraph cycle detected",
+   "faulting_process": {
+    "name": "app",
+    "pid": 202,
+    "role": "app"
+   },
+   "faulting_thread": null,
+   "signature": "attributegraph-precondition",
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": null,
+     "image": "AttributeGraph",
+     "offset": "0x2bd64",
+     "symbol": "AG::precondition_failure",
+     "symbolized_by": "known-site",
+     "source": "stderr.log:2"
+    },
+    {
+     "index": 1,
+     "address": null,
+     "image": "SwiftUI",
+     "offset": "0x1100",
+     "symbol": null,
+     "symbolized_by": "native-fault-symbol",
+     "source": "stderr.log:2"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "stderr.log",
+     "line": 1,
+     "excerpt": "darling: abort-reason kind=abort_with_payload pid=202 ns=13 code=0x1 flags=0 reason=AttributeGraph cycle detected"
+    },
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "frostline-abort pid=202 caller=AttributeGraph+0x2bd64 frames=AttributeGraph+0x2bd64,SwiftUI+0x1100"
+    },
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "AG::precondition_failure"
+    },
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "SwiftUI"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Matched known Frostline/Darling runtime signature attributegraph-precondition.",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stderr.log:1",
+      "stderr.log:2",
+      "stderr.log:2",
+      "stderr.log:2"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ }
+}

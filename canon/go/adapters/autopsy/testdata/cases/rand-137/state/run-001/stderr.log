@@ -1,0 +1,7 @@
+darling: native-fault-addr tid=1 pid=108 signal=5 code=0 addr=0xc34385ef exe=app
+frostline-limit-hit name=bogus-limit lane=canon pid=101 proc=lsd value=82 limit=68 real=unbounded action= n=6 t_us=5
+    frame #5: 0xeb886c96 anon`-[VC crash] + 69
+    frame #0: 0xd91507de libxpc.dylib`start + 16
+frostline-limit-hit name=bogus-limit lane=canon pid=101 proc=DisplayHost value=91 limit=19 real=unbounded action= n=1 t_us=5
+frostline-limit-hit name=scene-layers lane=canon pid=103 proc=lsd value=10 limit=63 real=unbounded action=high-water n=3 t_us=5
+darling: native-fault-addr tid=6 pid=105 signal=5 code=-1 addr=0x9994d84c

@@ -1,0 +1,6288 @@
+[
+{
+"in": "[NaN,Infinit],-Infinity]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-300.0,0,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": "[NaN,Infinity,-Infinity]",
+"ok": true,
+"out": "[NaN,Infinity,-Infinity]"
+},
+{
+"in": "{\"pi\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pi\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\\f:{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u0041\"",
+"ok": true,
+"out": "\"😀 and A\""
+},
+{
+"in": "[ a\":1},{\n\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "[{\"1\":1},{\"a\":2}]0",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":2}]",
+"ok": true,
+"out": "[{\"a\":1},{\"a\":2}]"
+},
+{
+"in": "[{\"a\":1},{\"a\":2f]",
+"ok": false
+},
+{
+"in": "[NaN,4nfiity,-Inf+inity]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0.,1E+2,7\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[1,2.\n5,-3e2,0,-0,1E+2,\"x\\\"y\"t]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18-,\"signal\":\"SIGSEGV\"N}",
+"ok": false
+},
+{
+"in": "124567890e234567890",
+"ok": true,
+"out": "Infinity"
+},
+{
+"in": " \n\t{\"\\\" : \"v\" }",
+"ok": false
+},
+{
+"in": "\"\\ud43d\\ude0u0 and \\u0041\"",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,6-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"tye\":\"Buteon\",\"frame\":t[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[1,25,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,25,-300.0,0,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": " \n\t{\"k\" {: \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"nodes\"][{\"type\":\"Button\",\"fEame\"9:[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{a\":{\"b\":{\"\":[E}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,0,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-300.0,0,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": "[1,.5,-3e2,0,-0,1E2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E\n+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "123567890123456789I0",
+"ok": false
+},
+{
+"in": " \n{.k\" : \"v\" }8 ",
+"ok": false
+},
+{
+"in": "1234}}+8901234567890",
+"ok": false
+},
+{
+"in": "{\"pid\":42425\"exception\":{\"codes\":\"0x1, 0x18\",\"ignal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-In.inity]",
+"ok": false
+},
+{
+"in": "{\"a\":{ub\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"1c\":{\"d\":\"e\\u0-e9\\n\"}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\": \"\" } ",
+"ok": true,
+"out": "{\"k\":\"\"}"
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":]}}}",
+"ok": false
+},
+{
+"in": "{\"E\":{\"b\":{\"c\"::[]}}}",
+"ok": false
+},
+{
+"in": "{\"nodes\"[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0I10\n,10.5]}]}\n",
+"ok": false
+},
+{
+"in": "{\"id\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"id\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "[1,2.5,-3e2,0-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "12345678941234567890",
+"ok": true,
+"out": "12345678941234567890"
+},
+{
+"in": "[{\"a:1}t{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-Ifnity]",
+"ok": false
+},
+{
+"in": "\n\t{\"k\" : \"v\" } ",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"fr\\me\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[NaN,Ininity,-Ininity]",
+"ok": false
+},
+{
+"in": "12345678901234567890",
+"ok": true,
+"out": "12345678901234567890"
+},
+{
+"in": "[1,2.5,-3e2,0,1-0,E+2,\"x\\y\"]",
+"ok": false
+},
+{
+"in": "12345678901234561890",
+"ok": true,
+"out": "12345678901234561890"
+},
+{
+"in": " \n\t{\"k\" : \"v\"} ",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": "{\"a\":{8,b\":\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,+x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\"3:[{\"type\":\"Button\",\"frame\":[0,0,10,10.]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":f\"b\":{\"c\":[.]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{:\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[NaN,Infinit7y,}nfinity]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"x\\\"y\"",
+"ok": false
+},
+{
+"in": "[1,2.5,-e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "12345678901235567890",
+"ok": true,
+"out": "12345678901235567890"
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[]u}}",
+"ok": false
+},
+{
+"in": "{\"no}des\":[{\"type\":\"Button\",\"frame\":[0,010,10.5]}]}:",
+"ok": false
+},
+{
+"in": "[{\\\"a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\" } ",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": "[4a,Inf nity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"8utton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"8utton\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x10, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x10, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}4",
+"ok": false
+},
+{
+"in": "{\"a\":{b\":{c\":[]8}}}",
+"ok": false
+},
+{
+"in": "{\"no5es\"[{\"type\":\"Buton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{a\":{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\"{\"c\":[]}}",
+"ok": false
+},
+{
+"in": " \n\t{\"nk\" : \"v\" } ",
+"ok": true,
+"out": "{\"nk\":\"v\"}"
+},
+{
+"in": "{\"a\":1,\"b\":[tru,false,9null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "1234567890134567890",
+"ok": true,
+"out": "1234567890134567890"
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,nll],\"c1\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[1,2[.5,-3e2,0,-0,1E+2,\"x\\\"\"]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"b\":{\"c\":[]}}}"
+},
+{
+"in": "12\n45678901234567890",
+"ok": false
+},
+{
+"in": "[f\"a\n\":1},{ua\":2}]",
+"ok": false
+},
+{
+"in": "[{a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\"\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "4\"a\":{\"b\":{\"c\":{[]}}",
+"ok": false
+},
+{
+"in": " \n4\t{\"\" : \"v\" } ",
+"ok": false
+},
+{
+"in": " 1\t{\"k\" : \"v } 7",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e82,0,-0,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-3e+82,0,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": "][{\"a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": " \n\t2\"k\" : \"v\" }7 ",
+"ok": false
+},
+{
+"in": " \n\t{\"k:\" : \"v\" ",
+"ok": false
+},
+{
+"in": "12n45682901234567890",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Buttn\",\"frame\":[0,0610,10.5]}]}",
+"ok": false
+},
+{
+"in": "[1,2.5,u-3e20,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": " \n\t{\"k\" : v\ne\" } ",
+"ok": false
+},
+{
+"in": "[NaN,I{finit,-Infinity]",
+"ok": false
+},
+{
+"in": "123456789013,4567890",
+"ok": false
+},
+{
+"in": "[7aN,Infnity,-Infinity]]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\"9:\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u0041\"E",
+"ok": false
+},
+{
+"in": "{\"pid\":424,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":424,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"a\":{\"b\"]:{\"c\":[}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"5Butto4\"7,\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "123568901234567E90",
+"ok": true,
+"out": "1.23568901234567e+104"
+},
+{
+"in": "\"\\ud83d\\ude00nand\\u0041\"",
+"ok": true,
+"out": "\"😀nandA\""
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes:\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Btton\",\"frame\":0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "tNaN,Infinity,-Infnity]",
+"ok": false
+},
+{
+"in": "{6\"a\":{\"b\":{\".c\":[}}}",
+"ok": false
+},
+{
+"in": "[{4\"a2:1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\"{\"b\"{\"c\":[]}}}f",
+"ok": false
+},
+{
+"in": "{\"Na\":{\"b\":{\"c:[]}{}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[tr[e,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "12345678901234567890f",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,30,-011E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],9\"c\":{\"d\":\"eu00e9\\n\"}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\": \"v\" } ",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": "{a\":{\"tb\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,f3e2,0,-0,1E+2,\"x\\\"y\"]3",
+"ok": false
+},
+{
+"in": "[NaN,Ifin,Ey,-Infinity]",
+"ok": false
+},
+{
+"in": "\"\\ud8313\"d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "[{\"a]\"1},{\"a\":2}]]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\"2}]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,nu9ll],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"ype\":\"Button\",\"frame\":[0,0,10N10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,nnull],\"c\":{\"d\":\"e\\ue0e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"eé\\n\"}}"
+},
+{
+"in": "[Na2,Infinit8y,-Infinity]:",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[+ntrue,false,null],\"c\":{\"d\":\"e\\u00e}9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[]}}}[",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[,rue,false,null],\"c\":{\"d\":+\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "1234567890123456789",
+"ok": true,
+"out": "1234567890123456789"
+},
+{
+"in": "2345678901234567890",
+"ok": true,
+"out": "2345678901234567890"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,e\"xf\\\"y\"]",
+"ok": false
+},
+{
+"in": "8\n\t{\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"BNutton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"BNutton\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signl\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signl\":\"SIGSEGV\"}}"
+},
+{
+"in": "\"\\[d8\"3d\\ude00 a9d \\u0041\"",
+"ok": false
+},
+{
+"in": "[1,2.5-3e2,0,-0,1E2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"\":{\"c\"4[]}}}",
+"ok": false
+},
+{
+"in": "123456786015234567890",
+"ok": true,
+"out": "123456786015234567890"
+},
+{
+"in": "\"\\ud183dde00 and \\u0041\"",
+"ok": true,
+"out": "\"톃dde00 and A\""
+},
+{
+"in": "{\"a\":{\"3\":{\"c\":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"3\":{\"c\":[]}}}"
+},
+{
+"in": " \n\t{\"k\" : \"v\" [} ",
+"ok": false
+},
+{
+"in": "1235678901234567890",
+"ok": true,
+"out": "1235678901234567890"
+},
+{
+"in": "\"\\0ud83d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "\n\t{\"k\" : \"v } ",
+"ok": false
+},
+{
+"in": "{\"\":1,\"b\":[true,fals,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "t[{\"a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-Infi,nity]",
+"ok": false
+},
+{
+"in": " \n\"\t{\"k\" : \"\n\" } ",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":8Button\"\"frame\":[0,0,10,1t0.5]}]}",
+"ok": false
+},
+{
+"in": "1234567890113}4567890",
+"ok": false
+},
+{
+"in": "{\"a\":{b\":{\"c\"]}}}",
+"ok": false
+},
+{
+"in": "[1,25,-3e2,0,-0,1NE+2,\"\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\:u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[{\"a7\":1},{\"a\":2}",
+"ok": false
+},
+{
+"in": "{\"noes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"noes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{e\"a\":{ \"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[\t{\"a\":01},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a:{\"b1:{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[]8}8",
+"ok": false
+},
+{
+"in": "u\"a\":\"b\":{n\"c\":[]}}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\" N ",
+"ok": false
+},
+{
+"in": "{\"noes\":[{\"type\":\"Butt+on,\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[ 92.5,-3e2,0,-0[1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 a\tnd \\u0041\"",
+"ok": false
+},
+{
+"in": "[NaN,6Infinity-Infinity]",
+"ok": false
+},
+{
+"in": "1234565890[1234567894",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude0 and \\u0041\"",
+"ok": false
+},
+{
+"in": "123456780124567890",
+"ok": true,
+"out": "123456780124567890"
+},
+{
+"in": "[NaN,InfEnity,-In\"inity5]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{:\"c\":[]}}",
+"ok": false
+},
+{
+"in": " \n\t{\"]\" : \"v\" } ",
+"ok": true,
+"out": "{\"]\":\"v\"}"
+},
+{
+"in": "[2345678991234567890",
+"ok": false
+},
+{
+"in": "{a\":{\"b\":{\"c\":[}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,fase,null],\"c\":{3\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":{I\"b\":{\"c\":[]}}",
+"ok": false
+},
+{
+"in": "\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"node\":[{\"type\":\"Button\",\"frame\":[0,0,1,1E0.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":ue\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\\ud83d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"a\":{\"\":{\"c\":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"\":{\"c\":[]}}}"
+},
+{
+"in": "{\"a\":1,\"b1\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"b1\":[true,false,null],\"c\":{\"d\":\"eé\\n\"}}"
+},
+{
+"in": "{\"pid\":4]242,\"exception8:{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSE{V\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"\":{\"c\"]}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,x\\\"y\"5",
+"ok": false
+},
+{
+"in": "12{45678901234567789",
+"ok": false
+},
+{
+"in": "{\"nodes\":[9\"typ1\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ud40I a{d \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,nu,l],\"c\":{\"d2\":\"e\\u00e9n\"}}",
+"ok": false
+},
+{
+"in": "[{\"a:1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e20,-0,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-3e+20,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00[9\\n\"}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"x\\\"y\"e",
+"ok": false
+},
+{
+"in": "[1,2.5-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "123267890.1234567890",
+"ok": true,
+"out": "123267890.12345679"
+},
+{
+"in": "5{\"a\":{\"b:{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[NaN,Infi}ity,-Infinity]I",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-In2init",
+"ok": false
+},
+{
+"in": "[{\"a\"{:1},{\"a\":2]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c0{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" :\"v\" } \t",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": "\"\\ud8d\\ude00 an\" \\u041\"",
+"ok": false
+},
+{
+"in": "[NaEN,Infinity,-Infinit]",
+"ok": false
+},
+{
+"in": "[NaN,Infifnity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"si3nal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"si3nal\":\"SIGSEGV\"}}"
+},
+{
+"in": " 9\n\t{\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SI9SEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SI9SEGV\"}}"
+},
+{
+"in": "{\"nodes\"N:[{\"type\":\"Button\",\"5rame\":[00,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\\nude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.-5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Btton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Btton\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "\"\\ud3d\\ud800 1and \\u0041\"",
+"ok": false
+},
+{
+"in": "123456789012[34567890",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],c\"7{\"d\":\"e\\u00e9\\n\"}3}",
+"ok": false
+},
+{
+"in": "4\"nodes\":[{\"type\":\"Button\",\"frame\":[0,E,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":\\\"3\":{\"c\"9:[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"\t\":[]}}}",
+"ok": false
+},
+{
+"in": "123456789012345}6780{90",
+"ok": false
+},
+{
+"in": "{\"a:{1b\"2{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,Nexception\":{\"Iodes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[NaN,I0finityN-Infinity]",
+"ok": false
+},
+{
+"in": "[6{\"a\":1},{\"]a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"Eb\":{\"c\":[]}\"}}-",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"sign2al\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"sign2al\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}}",
+"ok": false
+},
+{
+"in": "\"\\udt83d\\ude00  and \\u3041\"",
+"ok": false
+},
+{
+"in": " \n\t{\"k\"e0 : \"v\" } ",
+"ok": false
+},
+{
+"in": "1234567890u1234567890",
+"ok": false
+},
+{
+"in": "[NaN,Infi]nity,-Infinity]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0{,1E+2,\"x\\y\"]",
+"ok": false
+},
+{
+"in": "{\"a\"71,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1,{\"a\":2}]",
+"ok": false
+},
+{
+"in": " \n\t{k\" : \"v\"\t} ",
+"ok": false
+},
+{
+"in": "{\"pid\":424n,\"exception\":{2\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "123456790123456\n]7890",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\" }",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"fuame\":[0,0,10N,10.5]}]}",
+"ok": false
+},
+{
+"in": "[NaN,+nfinity,-Infin}ty]",
+"ok": false
+},
+{
+"in": "{\"pi\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\": SIGSEGV}}",
+"ok": false
+},
+{
+"in": "[NaN,Infi.nity,-2nfinity]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\"-:{\"c\":[]}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : 6v\" }2",
+"ok": false
+},
+{
+"in": "[NaN,Infin8ty,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,nu\"ll],\"c\":{]d\":\"e\\u00e9En\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\0041\"e",
+"ok": false
+},
+{
+"in": " \n\t0\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,ull],\"c\":{\"d\":\"e\\00e9\\n\"}",
+"ok": false
+},
+{
+"in": "123456789123467890",
+"ok": true,
+"out": "123456789123467890"
+},
+{
+"in": "e1,2.5,-3e2,0,0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":2\"}]",
+"ok": false
+},
+{
+"in": "[1,2.5-3e2,0,0,1E+2\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"x\\\"y]",
+"ok": false
+},
+{
+"in": "{4\"\nnodes\":[{\"type\":\"Button\",0frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,50,1E+u,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\"\t{\"c\":]]}}}",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-\tnfnnity]",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-InfinIity]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b.]:{\"c\":[]}.}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Buttoen\",\"frame\":[04,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":{2}]",
+"ok": false
+},
+{
+"in": "[NaN,Inf\tinity,-Ininity]",
+"ok": false
+},
+{
+"in": "1234567890123456780",
+"ok": true,
+"out": "1234567890123456780"
+},
+{
+"in": "12345678901:4567u90",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\00N41\"",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude0:0 and u0041\"",
+"ok": false
+},
+{
+"in": "{\"pid\":442,\"exception\":{\"codes\":\"0x1, 0x18\",\"signa5\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":442,\"exception\":{\"codes\":\"0x1, 0x18\",\"signa5\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"pid\":4242,\"exception\":\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEG1\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Butt-n\n,\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": " \nN{\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "[Na,Infinity,-I}finity]",
+"ok": false
+},
+{
+"in": "\"\\u d83d\\fude00 and 2u0041\"",
+"ok": false
+},
+{
+"in": "[NaN,:Infinity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\"E1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00eu9\\n\"}}",
+"ok": false
+},
+{
+"in": "12E4567890123456780",
+"ok": true,
+"out": "Infinity"
+},
+{
+"in": "{\"nodes\":[4\"type\":\"Button\",\"frame\":[0,0,10,105]}]}",
+"ok": false
+},
+{
+"in": "1I}345678901234567890",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"8ype\":\"Button\",\"frame\":[0,0,10,10.5]]}",
+"ok": false
+},
+{
+"in": "[{\"I9a\":1},{e\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\"[]}}}",
+"ok": false
+},
+{
+"in": " \t{\"k\" : \"v\" } ",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": "[{\"a\"\":1},{\"\":2}]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e32,0,0,1E+\n2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-Infinity",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\"t:\"Button\",\"rame\":0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "7\"\\ud83d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "[NaN,Inf\"inity,-Infinity]",
+"ok": false
+},
+{
+"in": "[NaN]Infinity,-nfini2y]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\"\"0x, 0x18\",\"si5gnal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{7a\":{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\"  ",
+"ok": false
+},
+{
+"in": "{\"pid2\":4242,\"exception\"f:{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "1234678901234567890",
+"ok": true,
+"out": "1234678901234567890"
+},
+{
+"in": "{\"pid\":4242,\"exception:{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[1,2.5-3e2,0,-0,1E+1,\"x0\\\"y\"]",
+"ok": false
+},
+{
+"in": "[{ta\":},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\":,\"b\":[true,falsue,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\"6{\"\":{\"c\":[]}}[}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Butnon\",\"frame\":[{,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,x\\\"ye\"]",
+"ok": false
+},
+{
+"in": "\n\t{\"k\" : \"v\" }  ",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-300.0,0,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": "234567890123456790",
+"ok": true,
+"out": "234567890123456790"
+},
+{
+"in": "N\\ud83d\\ude00 an \\u0041\"",
+"ok": false
+},
+{
+"in": " \n\t\"k\" : \"v\"} \\",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"cods\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"cods\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "e{\"a\":1},{\"a:[}]",
+"ok": false
+},
+{
+"in": "[NaN,Infinft,-Infinity]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\na]:2}]",
+"ok": false
+},
+{
+"in": "[NaN,Infinity{-Infinity]",
+"ok": false
+},
+{
+"in": "{\"pid\":4f242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00N and \\u0041\"",
+"ok": true,
+"out": "\"😀N and A\""
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e[u06e9\\n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e[u06e9\\n\"}}"
+},
+{
+"in": "{\\\"a\":{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[{\n\"a\":1},{\"a\"2}]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x17, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x17, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "12745678901234567890",
+"ok": true,
+"out": "12745678901234567890"
+},
+{
+"in": " \n\t{\"k\" : \"v } ",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIG8EG8V\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIG8EG8V\"}}"
+},
+{
+"in": "{\"a\":1,\"b\":[true,fals,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d9\\ude0 and {\\u0041\"",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" :v\" } ",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"\":\"e\\u00e9\\n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"\":\"eé\\n\"}}"
+},
+{
+"in": "[{\"a\":1},{\"a\":]}n]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"except.ion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"except.ion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "[NaN,Infinity,-Infiniy]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":2 }",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,nul\\l],\"c\n\":{\"d\":\"e\\u00e9\\n\"\\}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\"E:{\"c\"-e[]}}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\"e0} \n",
+"ok": false
+},
+{
+"in": "[{9\"a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{a\":2}]",
+"ok": false
+},
+{
+"in": "1234567898123456ff90",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{c\":]}}}-",
+"ok": false
+},
+{
+"in": "[1,+2.5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"excepton\":{\"codes\":\"0x1, 0x18\",\"signal\":E\"S.GSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"B,utton\",\"frame\":[0,0,10,10.5]}]}0",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+,t\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,fa\"lse,null],\"c\":{\"d\":\"e\\u00e{\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":6[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\\\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0N,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[{\"a\":16},{a\":2}]",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,eInfinity]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 nd u041\"",
+"ok": true,
+"out": "\"😀 nd u041\""
+},
+{
+"in": " \n\t{\"k\" : \"v\"5}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00E and \\u0}341\"",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"But0ton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"But0ton\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"a\":1,e\"b\":[true,false,nu+l],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[Na-N,Infinity,-Ifinty]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\"-:[]}}}",
+"ok": false
+},
+{
+"in": "\"}\\ud83 \\ue00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "[1,2.5,- e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"excepti-on\":{\"Eodes\":\"0x1, 0x18\",\"signal\":\"SIGSGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"excepti-on\":{\"Eodes\":\"0x1, 0x18\",\"signal\":\"SIGSGV\"}}"
+},
+{
+"in": "{\"a\":{\"b\"2:{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and 4\\u04n1\"",
+"ok": false
+},
+{
+"in": "{\"a\"{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"excep{tion\":{\"codes\":\"0x1, 0x18\",\"sigal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"excep{tion\":{\"codes\":\"0x1, 0x18\",\"sigal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"pid\":4842,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}1}",
+"ok": false
+},
+{
+"in": "[1,2.5,-32,0,-0,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-32,0,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": "{\"a\":{\"b\":{N\"c\":[]}} ",
+"ok": false
+},
+{
+"in": "-12345678901234567890",
+"ok": true,
+"out": "-12345678901234567890"
+},
+{
+"in": " \n\t{\"k\" : \"v\"\" } ",
+"ok": false
+},
+{
+"in": "{\"nodes3\":[{\"type\":\"Button\",\"frame\":[0,0,10,1[.5]}]}",
+"ok": false
+},
+{
+"in": "123456789012[4567890",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception3:{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"5}",
+"ok": false
+},
+{
+"in": "\"a\":{\"b\":\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[t:rue,false,nuEl],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1}:{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,n-nfini2y]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":\ttrue,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"4}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exceptio-n\":{\"codes:\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud3d\\ude00 and \\u00u1\"",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exce-4ion\":{\"codes\":\"0x1,0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exce-4ion\":{\"codes\":\"0x1,0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"pid\":4242,\"e7ceptio\n\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGS2EGV\"}}",
+"ok": false
+},
+{
+"in": "{\"\":1,\"b\":[true,false,null],\"c:{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "123456890\\1234567890",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":Button\",\"+frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": " \n.{\"k\"  \"v\" } u",
+"ok": false
+},
+{
+"in": ":\"\\ud83d\\ude00 and \\5u0041\"",
+"ok": false
+},
+{
+"in": "{\"a\":18\"b+\"\t[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"3a:2}]",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-In5finity]",
+"ok": false
+},
+{
+"in": "[\"a\"::1},{\"a\":2}u]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": " \n{\"k\"+: \"v\" }1 ",
+"ok": false
+},
+{
+"in": "[t\"a,\":1},\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Butto{n\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Butto{n\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": " \n\t{\"k:\" : \"v\" } N",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\":\":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"b\":{\":\":[]}}}"
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"dt:8e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[NaN,Ifi}nity,-Infini y]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Butt4n\",\"frame\":t0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[{\"a\":\\,{\"a\\\":2}]",
+"ok": false
+},
+{
+"in": "\"\\ud835\\ude00 and \\u041\"",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\" } \\",
+"ok": false
+},
+{
+"in": " \n\t{]\"\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{[\"a\":{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\\\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"nod1s\":[{\"type\":\"Button\",\"frame\":[,0,10,10.5\t]}]}",
+"ok": false
+},
+{
+"in": "[NaN,Infnity,-Infinity]{",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 an- \\u004[1\"",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude0 and \\u004}1\"",
+"ok": false
+},
+{
+"in": "[{0\"\":1},{\"a\":2}",
+"ok": false
+},
+{
+"in": "{\"nodes\":5{\"type\":\"Button\",\"frame\":[0,0,10,e0.5]}]}",
+"ok": false
+},
+{
+"in": "{\"p\nid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SGSEGV\"}}",
+"ok": false
+},
+{
+"in": " \t\"k\" : \"E\" } ",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\" 3} ",
+"ok": false
+},
+{
+"in": "[NaN,Infiity,-Ifinity]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\udeN0 and \\u0041\"",
+"ok": false
+},
+{
+"in": "I[NaN,Infiit9y,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],[c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\"6:\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2 0,-0,1E+2,x\\\"y\"]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude400 and \\u\"041",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-041E+2,\"x+\\\"y\"]",
+"ok": false
+},
+{
+"in": "[NaN,Infinty,-I+finity9]",
+"ok": false
+},
+{
+"in": "N\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\"8:,\"b\":{\"8\":[]}}}",
+"ok": false
+},
+{
+"in": "124567890123456789",
+"ok": true,
+"out": "124567890123456789"
+},
+{
+"in": "[{\"a\":1},-\"a\":2}]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\",}0 ",
+"ok": false
+},
+{
+"in": "1234567890123456790",
+"ok": true,
+"out": "1234567890123456790"
+},
+{
+"in": "{\"a\":{b\":{\"c\":[\"}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[{\"a:1{},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ud}00 and \\uE0041\"",
+"ok": false
+},
+{
+"in": "[{\"a\"1},{\"a\":}]",
+"ok": false
+},
+{
+"in": "[1,2.5,-{3e2,0,-0,1E+2,\"xE\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a.\":1,\"b\":[true,false,null],\"c\":{\"d9:\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[tue,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[NaN,Infinity\n,-Infin.ty]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u00[48\"",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exc{eption\":{\"codes\":\"06x1, 0x18\",\"signal\":\"SIGEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exc{eption\":{\"codes\":\"06x1, 0x18\",\"signal\":\"SIGEGV\"}}"
+},
+{
+"in": "[NaN,Infinity,-Infinty]",
+"ok": false
+},
+{
+"in": "{\"a\":1,b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\"+:{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5}]}",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,2-Infinity]",
+"ok": false
+},
+{
+"in": "[Na{,Infinty,Infinity]",
+"ok": false
+},
+{
+"in": "[1,2.5,e3e2,03,-0,1E+2],\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{f\"a\":1,\"b\":[tre,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[NaN,Infin6ity,-Infinity]",
+"ok": false
+},
+{
+"in": "123456\t89:012345 67890",
+"ok": false
+},
+{
+"in": "\"0\\ud83d\\ude0 and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"node\":-{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": " \n.\t{\"k\" : \"[v\" } ",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\"3{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[,{}\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\" } {",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,\n0.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,0.5]}]}"
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\"\"signal\":\"SIGSEGV\"}",
+"ok": false
+},
+{
+"in": "612345678901234567890",
+"ok": true,
+"out": "612345678901234567890"
+},
+{
+"in": "{\"a\":{\"b:{[c\":[]}}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" f: tv\" } ",
+"ok": false
+},
+{
+"in": "[NaN{Infinitt,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"9\":\"e\\u0n99\\n\"}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\"e: \",\" } e",
+"ok": false
+},
+{
+"in": "{\"3\":{\"b\":{\"c\":[]}}9",
+"ok": false
+},
+{
+"in": "[{\"a\":1}-,{\"a\":2I]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"\todes\":\"0x1, 0x18\",\"ignal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,100,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,100,10.5]}]}"
+},
+{
+"in": "{\"a\":1,\n\"b\":[true,false,nfull],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "123-4567890123:5678908",
+"ok": false
+},
+{
+"in": "12345\n789\\0123I567890",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,4null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1}{\"a\":2}e]",
+"ok": false
+},
+{
+"in": "5\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,fa6se,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[NuN,Innfinity,-Infinity]",
+"ok": false
+},
+{
+"in": "[1,27.5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,27.5,-300.0,0,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": "[n\"a\":1},{\"a[\":2}]",
+"ok": false
+},
+{
+"in": "123456789013 567890",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"\":2}]",
+"ok": true,
+"out": "[{\"a\":1},{\"\":2}]"
+},
+{
+"in": "\"\\d83d\\ude00 and \\u0041\"e",
+"ok": false
+},
+{
+"in": "{\"aN:{\"b\":{\"c\"f}]}}}",
+"ok": false
+},
+{
+"in": "{\"a\"{\"b\":{\"c\":u[]}}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude0[ and \\u0041\"",
+"ok": false
+},
+{
+"in": "12456789012\\34567890",
+"ok": false
+},
+{
+"in": "[12.5,-3e2,0,-0,1E]+2,\"x\\\"1\"]",
+"ok": false
+},
+{
+"in": "[taN,Infinity-Infnity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Buton\",\"frame\"[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"B5utton\",\"frame:\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"B5utton\",\"frame:\":[0,0,10,10.5]}]}"
+},
+{
+"in": "123456789401523456]7890",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 und \\u00\n1\"",
+"ok": false
+},
+{
+"in": "[NaN,I]nfinity,-Infinit{y]",
+"ok": false
+},
+{
+"in": "{3\"a\":{\"b\":{\"c1\":[]}}}",
+"ok": false
+},
+{
+"in": "\"ud83\\ude0n and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"a\"u1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame:[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b:[tr5e,false,null],\"c\":{\"d\":\"e\\u00ef9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":B9utton\",\"frame\":[0,\n0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"except3on\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"except3on\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "[NaN7I\nn:inity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"nodes:[{\"type\":\"BuEtn\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "1234566789013456890",
+"ok": true,
+"out": "1234566789013456890"
+},
+{
+"in": "\"\\ud83d\\ude00 a3nd \\u0041\"",
+"ok": true,
+"out": "\"😀 a3nd A\""
+},
+{
+"in": "1[\"\"a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"ndes\":[{\"type\":\"Butnton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"ndes\":[{\"type\":\"Butnton\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": " \n\t{\"k\" : +v\" } ",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\\exceptiEn\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSGV\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c-:[]}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e20,-0,1E+2,\"\t\\\"y\"]",
+"ok": false
+},
+{
+"in": "I1,2.5,-32,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[1,.5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": " \n\tN{\"k : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x21, 0x18\",\"ignal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x21, 0x18\",\"ignal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.4]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.4]}]}"
+},
+{
+"in": "{\"nodes\":[{\"type:\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"2\":{\"b\"\\{\"c\":[]}}\\",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\]0041\"",
+"ok": false
+},
+{
+"in": "[{\"\":10,{\"a\":2}]",
+"ok": false
+},
+{
+"in": "t120345678901234567890",
+"ok": false
+},
+{
+"in": "[1,2\t5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"tpe\":\"Button\",\"frame\":[0,0,10,10.5]}}",
+"ok": false
+},
+{
+"in": "[\"\\ud83d\\ude00 and \\u001\"",
+"ok": false
+},
+{
+"in": " \n,{\"k] : \"v\" } ",
+"ok": false
+},
+{
+"in": "[N-N,Infinity,-unfnity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,1]0.\t5]}]}",
+"ok": false
+},
+{
+"in": "{\"3a\":{\"b\":{\"c\":[]}\\}8",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and 4\\u0041\"",
+"ok": true,
+"out": "\"😀 and 4A\""
+},
+{
+"in": "{\"a\":{\".\":{\":c\":[]}}}.",
+"ok": false
+},
+{
+"in": "[{\"ta\":1},}\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":2\"c\"[]}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3:e2,[0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "123456789012344567890",
+"ok": true,
+"out": "123456789012344567890"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2[\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\".c\":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"b\":{\".c\":[]}}}"
+},
+{
+"in": "{\"nodes\":[\"type\":\"ButtEn\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "2345{678901234567890",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,50,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-300.0,0,50,100.0,\"x\\\"y\"]"
+},
+{
+"in": "{\"pid\":42.2,\"excetption\":{\"codes\":\"0x1, 0x18\",\"signal\":\"7SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":42.2,\"excetption\":{\"codes\":\"0x1, 0x18\",\"signal\":\"7SIGSEGV\"}}"
+},
+{
+"in": "[NaN,Infinity,-I]finiey]",
+"ok": false
+},
+{
+"in": " \\\t{\"k\" : \"}8\" } ",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGEGV\"}}"
+},
+{
+"in": "[NaNIn[iity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[]}6}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00tand \\u0041}",
+"ok": false
+},
+{
+"in": "[1,2.u,-3e2,0,-+,1E+2,9\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"\":[true,false,null],\"c\":{d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,]10.5\t}]}",
+"ok": false
+},
+{
+"in": "[{\"a\":1}I,{\"a0\":2}]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 \"and \\u+0041\"",
+"ok": false
+},
+{
+"in": "{\"a:{\"b\":{\"6c\":[]}}}",
+"ok": false
+},
+{
+"in": "[{\"aI\":1},{a\":2}\t]",
+"ok": false
+},
+{
+"in": "{\"pid\":42E42,\"exception\":{\"codes\":\"0\\1, 0x18\",Esignal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "23456789012+4567880",
+"ok": false
+},
+{
+"in": "12\"45678901234567890",
+"ok": false
+},
+{
+"in": "[{\"\ta\\:1},{\".a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\":\n\"b\":{\"c\":-[t}}}",
+"ok": false
+},
+{
+"in": "123456,78901234567890",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\"2:2}]",
+"ok": false
+},
+{
+"in": "[{\"a:1}4{\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\"e{\"b\":{\"c\":[]}},}",
+"ok": false
+},
+{
+"in": "[{\"a\":},{a\":2}]",
+"ok": false
+},
+{
+"in": "[1,2.5-3e2,0,- ,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\" [ ",
+"ok": false
+},
+{
+"in": "{\"a\":1,3\"b\":[true,.al3e,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\u}e00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "6\\ud83d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"\\\":{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"]\":{.c\":[t}}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\"N } ",
+"ok": false
+},
+{
+"in": "\"\\u\td83d\\ude00 and \\0041\"",
+"ok": false
+},
+{
+"in": "12}45678901234567890",
+"ok": false
+},
+{
+"in": " \n\t{\"k1\" : \"v\" } ",
+"ok": true,
+"out": "{\"k1\":\"v\"}"
+},
+{
+"in": "{\"}id\":42242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"}id\":42242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 08x18\",\tsignal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\"\"frame\":[0,0,10,10.\"5]}]}",
+"ok": false
+},
+{
+"in": "{\"nod9es\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}u]}",
+"ok": false
+},
+{
+"in": " \n\t5\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"id\":4242,\"exception\":{\"5codes\":\"0f1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"id\":4242,\"exception\":{\"5codes\":\"0f1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"a\":{\"b\":{\"c:[]}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"e\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-300.0,0,0,100.0,\"e\\\"y\"]"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"x\"y\".]",
+"ok": false
+},
+{
+"in": "{\"a\":1e},{\"a\":22]",
+"ok": false
+},
+{
+"in": "[{\"a\":N1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[{]a\":1},{\"a4:2]",
+"ok": false
+},
+{
+"in": " \n4{k\" : \"v\" } e",
+"ok": false
+},
+{
+"in": "{\"a4\":1,\"b\":[t[ue,false,null],\"c\":{td\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"\"nodes\":[\"type\":\"Button\",\"frame\":[0,0,10,10.5\"}]}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}\"",
+"ok": false
+},
+{
+"in": "\"pi:\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}},",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],{\"c\":{2d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\"2:{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2\\,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,exception\":{\"codes:\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-83e2,0,-0,1E+2,\"\nx\\\"y\"]",
+"ok": false
+},
+{
+"in": " \n{\"k : \"v\" } ",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":2}N]",
+"ok": false
+},
+{
+"in": "{\"\":{\"b\":{\"c\":[]}}}",
+"ok": true,
+"out": "{\"\":{\"b\":{\"c\":[]}}}"
+},
+{
+"in": "{\"nodes\":[{7type\":\"Button\",\" frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "1234567890\"134567890",
+"ok": false
+},
+{
+"in": "{\"nodes\":[I\"type\"\"Button\",\"frame\":[0,0,10,10.5]9]}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,fals,null],\"c\":{d.\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"xception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"xception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "[N\\N,Infinity,Infin+ity]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal::\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ue00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "12356789041234567890\t",
+"ok": true,
+"out": "12356789041234567890"
+},
+{
+"in": "NaN,Infinity,-Infinity",
+"ok": false
+},
+{
+"in": "{\"{:{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[12.5,-3e2,0,-0,1+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": " \n\t8{\"k\" : \"v\"  ",
+"ok": false
+},
+{
+"in": "{\"a\":\"\"b\":{\"c9\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a:{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[NaN,If{nity,-Infinity]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"x\\8y\"]",
+"ok": false
+},
+{
+"in": "1345678901234567890",
+"ok": true,
+"out": "1345678901234567890"
+},
+{
+"in": "{\"a:1,\"b\":[true:false,null],\"c\":{\"d3:\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "123456789010234567890",
+"ok": true,
+"out": "123456789010234567890"
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Butt\ton\",\"frame\":[0,0,10,10.5]}]5",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\u}de00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "\"ud83d\\de00 and \\u004+1\"",
+"ok": false
+},
+{
+"in": "n\"\\ud83d\\ude00 nd \\u0041\"",
+"ok": false
+},
+{
+"in": "[1\\,2.5,-3e2,0,0-0,uE+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "\"\\+u83d\\ude00 nd \\u0041\"",
+"ok": false
+},
+{
+"in": " \n3{\"k\"] : \"v\" 2 ",
+"ok": false
+},
+{
+"in": "[{\"\":1}\t{\"a\":]}]",
+"ok": false
+},
+{
+"in": "{\"pid\":42452,\"exception\":{\"cdes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":42452,\"exception\":{\"cdes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": " \n\tk\" : \"v\" }9",
+"ok": false
+},
+{
+"in": "12456789012345657890",
+"ok": true,
+"out": "12456789012345657890"
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\" }",
+"ok": false
+},
+{
+"in": "[NaN,Infinit[y,-Infinity]",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-Infinit]",
+"ok": false
+},
+{
+"in": "{\"na\":1,\"b\":[true,false,null]\"c\":{\"d\":\"e\\u00e9n\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"9utton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"9utton\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "[{}\"a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[NaN,Ininity,-Iunfiniy]",
+"ok": false
+},
+{
+"in": "[{\"a\":11},{\"a\":2}]",
+"ok": true,
+"out": "[{\"a\":11},{\"a\":2}]"
+},
+{
+"in": "12345678013457890",
+"ok": true,
+"out": "12345678013457890"
+},
+{
+"in": "[NaN,Ininity,-Inf\tini}y]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":e0,I0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"typ\\\"\n:\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0],0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"x\\5\"3]",
+"ok": false
+},
+{
+"in": ",123567890123467890",
+"ok": false
+},
+{
+"in": "1234,5678901234567890",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1,\\0x18\",\"signal\":\"SISEGV\"}+",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"IGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"IGSEGV\"}}"
+},
+{
+"in": "[{\"a\":1}4{\"a:2}]",
+"ok": false
+},
+{
+"in": "{Ia\":{\"b\":{\"c\":[,]}}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 .and \\u0041\"",
+"ok": true,
+"out": "\"😀 .and A\""
+},
+{
+"in": "{\"nodes\":[{\"ttpe\":\"Btton\",\"rame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"ttpe\":\"Btton\",\"rame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"a\":{\"+b\":{\"c\":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"+b\":{\"c\":[]}}}"
+},
+{
+"in": "{\"a\":{\"2:{c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,nutl],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2f0,-0,1-E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-}nfinity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Buttn\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Buttn\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "[{\"a\":1},{\"5a\":2}]",
+"ok": true,
+"out": "[{\"a\":1},{\"5a\":2}]"
+},
+{
+"in": "t\"a\":1},\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{4\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[1,2..5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3et2,0,-0,1E+2,5\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[1]2.:5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,],10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"ty,pe\":\"Butto}n\",\"frame\":[0,0,10,10.5]}\"]}",
+"ok": false
+},
+{
+"in": "[1,2.5n-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": " \nI{\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "[{\"N:12,{\"a\":2}]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 an.d \\u001\"",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"eén\"}}"
+},
+{
+"in": "\"\\ud83N\\ude00 and \\0041\"",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"5utton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"5utton\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"ndes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"ndes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": " \n\t{\"k\" :9 \"v\" }8",
+"ok": false
+},
+{
+"in": "{\"a\":]1,\"b\":[true,fa4se,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,0,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,0,10.5]}]}"
+},
+{
+"in": "\"\\u+83d\\ude00 and \\u0I41\"",
+"ok": false
+},
+{
+"in": "{\"pid\":4e2,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":400.0,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"3a\":{\"b\":{\"cI\":[]}}}+",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\":exception\":{\"codes\":\"x1, 0]18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\":exception\":{\"codes\":\"x1, 0]18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"a\"[:1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[NaN\",Infinity,-Ifinit]]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":\"d\":\"e\\u00e9\\n\" }",
+"ok": false
+},
+{
+"in": "[1,2.,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"typ\\e\":\"Buttn\",\"frame\":[0,0,10,10.5].}]}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-,1E+2,\"e\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,105]E}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frae\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"frae\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes:I0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Btton\",\"frame\":[0,0,10,10.5.}]}",
+"ok": false
+},
+{
+"in": "[\"ud83d\\-de00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[tr6ue,false+,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[{\"\":1},{\"a7\":2}]",
+"ok": true,
+"out": "[{\"\":1},{\"a7\":2}]"
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\00e9\\4}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type9:\"Butto8n\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\".[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\": [true,false,null],\"c\":{\"d\":\"e\\u00e9]n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"eé]n\"}}"
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"c.des\":\"0x1, 0x18N\",signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "\"\\,d83d\\ude00 a]d \\u0041\"",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\uIe00 and \\u80041e\"",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-Infnity-]",
+"ok": false
+},
+{
+"in": " \n\t+{\"k\": \"v\"} ",
+"ok": false
+},
+{
+"in": " \n\t{\"7\" : \"v\"} ",
+"ok": true,
+"out": "{\"7\":\"v\"}"
+},
+{
+"in": "{\"pid\":242,exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[NaN,,Infi.nit,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV{}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{type\":\"Button\",\"frame\":0,0,10,\\0.5]}]}",
+"ok": false
+},
+{
+"in": "[\"a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}\n",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"pid\":4242,\"excepion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"excepion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[]}}5",
+"ok": false
+},
+{
+"in": "[{\"a\":12},{\"a\":2N]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e\\n}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"cod0s\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"cod0s\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": " \n\t{\"k\" ]: \"v\" } ",
+"ok": false
+},
+{
+"in": "[1,2N25,-3e2,0,-0t,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\"{\"c\":[]}}8}",
+"ok": false
+},
+{
+"in": "\"\\d73d9ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frIuae\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"frIuae\":[0,0,10,10.5]}]}"
+},
+{
+"in": "[N\"aN,InfiEnfty,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"Iodes\":[{\"type\":\"ButEon\",\"frame\":[{,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\"+{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":\"c\":[]}3}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"excetion\"\\:{\"codes\":\"0x1, 0xn18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"9\" } ",
+"ok": true,
+"out": "{\"k\":\"9\"}"
+},
+{
+"in": "e[NaN,Infinit5,-Infinity]",
+"ok": false
+},
+{
+"in": "[1,2.5,-73e2,0,-0,1E+2,\"x\\{y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"utton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"utton\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"nodes\":[{\"ype\":\"Button\",\"rame\":[0,0,10,10.5]e}]}",
+"ok": false
+},
+{
+"in": "[Na\tN,Infinity,-Infinity]",
+"ok": false
+},
+{
+"in": "[1,2.5--3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": ".\n\t{\"k\" : \"v\n } ",
+"ok": false
+},
+{
+"in": "[NaN,Infin\tity,-Inftinit1]",
+"ok": false
+},
+{
+"in": "[NaN,I2nfinity,-In9inity]{",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-Infu\tnity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[7f,0,10,10.5]]}",
+"ok": false
+},
+{
+"in": "[{\"6a\":1},{\"a\":2}]",
+"ok": true,
+"out": "[{\"6a\":1},{\"a\":2}]"
+},
+{
+"in": "[1n2.5,-3e2,0,50,1E+\"2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\"51,\"b\":[true,2false,null],\"c\":{\"d\":\"e\\u00e92\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exeption\":{\"codes\":\"09x1, 0x18\",\"signIl\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exeption\":{\"codes\":\"09x1, 0x18\",\"signIl\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"n des\":[{\"type\":\"Buteon\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"n des\":[{\"type\":\"Buteon\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "\"\\ud83d\\ude00 }an \\u0041\"",
+"ok": true,
+"out": "\"😀 }an A\""
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],Ic\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[1,2\\5,-3e0,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[\"type\":\"Buton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\,u0041\"",
+"ok": false
+},
+{
+"in": "{ea\":{b\":{\"c\"9:[]}}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\de00 a1d\\\\u0041\"",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exceIption\":{\"codes\":\"0x1, 0x18\",\"signa\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exceIption\":{\"codes\":\"0x1, 0x18\",\"signa\":\"SIGSEGV\"}}"
+},
+{
+"in": " \n\t{\"k\" : \"\" } .",
+"ok": false
+},
+{
+"in": "{\"nodee\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodee\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "[NaN,Infinity,Infinity]",
+"ok": true,
+"out": "[NaN,Infinity,Infinity]"
+},
+{
+"in": "12345678901234517090+",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-Infiity]",
+"ok": false
+},
+{
+"in": "1234567,90123567890",
+"ok": false
+},
+{
+"in": "1234567890123456-78{0",
+"ok": false
+},
+{
+"in": "1{\"a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"node\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"node\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,19+2E,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[{\"6\":1},{\"a\"}:2}",
+"ok": false
+},
+{
+"in": "{\"a\":+{\"b\":5{\"c\":[}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exceptin\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exceptin\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"nodes\\:[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"fram\"\":t[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null,\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"]\":{\"c\":]}}}",
+"ok": false
+},
+{
+"in": " 0\t{\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"n\":{\"\n\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"\"frame\":[0,0,10,1f.5]}]}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0\t,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-300.0,0,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"x\\\"y\"{]",
+"ok": false
+},
+{
+"in": "\"\\u83d\\ude00 nd \\70041\"",
+"ok": false
+},
+{
+"in": "{\"\"{\"b\":{\"c:[]}}}",
+"ok": false
+},
+{
+"in": "{\"au:{\"b:{\"c\":[]}}7}",
+"ok": false
+},
+{
+"in": "[1f,}5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[aN,Infinity,-Infinity]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"6\":2}]",
+"ok": true,
+"out": "[{\"a\":1},{\"6\":2}]"
+},
+{
+"in": "\"nodef\":[{\"type\":\"Button\",\"rame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u0\\041\"",
+"ok": false
+},
+{
+"in": "1:32.5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "12345678901234567n901",
+"ok": false
+},
+{
+"in": "123456789012345.7890",
+"ok": true,
+"out": "123456789012345.78"
+},
+{
+"in": "{\"nodes\":[{\"type\":\"But3on\",\"frame\":[0,0 ,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"But3on\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{7a\":{\"b:{\"c\":[]}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\" } e",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\"9:\"0x1[, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude80 :and \\u00421\"",
+"ok": true,
+"out": "\"🚀 :and B1\""
+},
+{
+"in": "\"\\ud83d\\]de00 and \\u}5041\"",
+"ok": false
+},
+{
+"in": "[NaN,Infinity8Infinity]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ud\"e00 and \\u0001\"",
+"ok": false
+},
+{
+"in": "[NaN,Inf[inity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\"\"Button\",\"frame\":[0,0,10,1.5]}]}",
+"ok": false
+},
+{
+"in": "{\"an\":{b\":{\"\\\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\"\"0x1, 0x18\",\"siga0l\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[NaN[Infinity,-Infi1ity]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},\"a\":2}]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":2}\\:",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 tand \\u0041\"",
+"ok": true,
+"out": "\"😀 tand A\""
+},
+{
+"in": "[NaN,In4fini[y,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"I0x1, 0x18\",\"signal\":\"SIGEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"I0x1, 0x18\",\"signal\":\"SIGEGV\"}}"
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],c\":{\"d\":\"0\\u00e9\\n\"}I",
+"ok": false
+},
+{
+"in": "{\"pid\":4242N,\"exceptin\":{\"codes\":\"nx1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":\"b\":{+c\":[7]}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"e7xception\":{codes\":\"0x1, 0x18\",\"sig.nal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1},\"a:2}]",
+"ok": false
+},
+{
+"in": "[NaN\\,Infiity,-Infinity]",
+"ok": false
+},
+{
+"in": "[NaN,Infinit,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10n10.5]}]}",
+"ok": false
+},
+{
+"in": "[NaN,]Nnfnity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[trEue,false,null],\"I\":{\"d\":\"e\\u0e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\0d83d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,1\t.5]}]} ",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1  0x18\",\"signal\":\"SIGSEG\\\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"1Button\",\"frame3:[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": " \n\t{u\"k\" : \"v\"\t} ",
+"ok": false
+},
+{
+"in": "[{\"a\":1}{\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null]\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": " \n\t{\"\" : \"v\" } ",
+"ok": true,
+"out": "{\"\":\"v\"}"
+},
+{
+"in": "[NaN+,Infinity,-Infiity]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u006e9\\n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"en9\\n\"}}"
+},
+{
+"in": "\"\\ud83d\\ude00 and \\{u00341",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"excepNtion\":{\"c6odes\":\"0x1, 0x18\",\"s1ignal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"excepNtion\":{\"c6odes\":\"0x1, 0x18\",\"s1ignal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"pid\":4242,\"exce8tion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exce8tion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "-\\ud83d\\ude00 anud \\u0041\"N",
+"ok": false
+},
+{
+"in": "{\"a\":u{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[}}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":2]}}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude\"0 and \\u0041\"",
+"ok": false
+},
+{
+"in": "12345678901\\345e67890",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{{\"a\":2}]",
+"ok": false
+},
+{
+"in": "1234 \"678901234567890",
+"ok": false
+},
+{
+"in": "{\"a\"0:{b\":{\"cf:[]}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 018\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 018\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"a:{\"b:{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"node\":[{\"type\":\"Button\",\"urame\":[010,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "\"\"ud83d\\ude00 and2 \\u00431\"",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"n]des\":\"[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "\"\\ud83\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "12u34{5678901234567890",
+"ok": false
+},
+{
+"in": "1234567890124567890",
+"ok": true,
+"out": "1234567890124567890"
+},
+{
+"in": "[1,2.5,-3e2,0,u0,1E+2,\"\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[t[rue,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[NnN,IntfinityE-Infinity]",
+"ok": false
+},
+{
+"in": "{2a\":{\"b:{\"c\"2:[]}}}",
+"ok": false
+},
+{
+"in": "u[1,2.5,-3e2,0,-0,1E+2,\"x\\\"y\"{]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frme\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"frme\":[0,0,10,10.5]}]}"
+},
+{
+"in": "1234E6789012345678902",
+"ok": true,
+"out": "Infinity"
+},
+{
+"in": "{\"a\"{\"b\":\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[81,2.5,-3e2,0,-0,1E+2,\"x\t\"y\"]",
+"ok": false
+},
+{
+"in": "+1,2.5,-3e2,0,-0,1E+2,x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[{\"\":1},{\"a\":2}t8",
+"ok": false
+},
+{
+"in": " \n\t{\"k : \"v  ",
+"ok": false
+},
+{
+"in": "[Na[,Infinit6,-Infinety]",
+"ok": false
+},
+{
+"in": " \n\t{\"k : \"v\" }6 ",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-Infi\tity]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b:{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1\"b\":[true,false,null],\"c\":{\"d\":\"e\\un009\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\" c\":[}}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E,2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\"5,\"frame\":[,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"eception\":{\"codes\":\"0x1, ]x18\",\"signal\":\"IGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"eception\":{\"codes\":\"0x1, ]x18\",\"signal\":\"IGSEGV\"}}"
+},
+{
+"in": "[{\"a\":1}u{\"a\":2}]",
+"ok": false
+},
+{
+"in": "123456789012345678}90",
+"ok": false
+},
+{
+"in": "123u5678901234567:8890",
+"ok": false
+},
+{
+"in": "[NaN,Infiniy,-Infinity]",
+"ok": false
+},
+{
+"in": "[NaN,In6finity,-Infinity+]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\"5:2}]",
+"ok": false
+},
+{
+"in": "[{\"a :1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e21,0,-0,1E+2,\"x\\\"y0]",
+"ok": false
+},
+{
+"in": "{\"a\":t\"\"b\"\"{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,nufll],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude0E and \\u0741\"",
+"ok": true,
+"out": "\"😎 and ݁\""
+},
+{
+"in": "{\"pi\":4242,\"exception\":\n{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}N}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"Nsignal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"Nsignal\":\"SIGSEGV\"}}"
+},
+{
+"in": " \n\t{\"0\" :+\"v\" } ",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"fr\"ame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"excep3ion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"excep3ion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "[NaN,Infity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"{c\":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"b\":{\"{c\":[]}}}"
+},
+{
+"in": " \n\t{\"k7 : \"v\" } ",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a:2-}]",
+"ok": false
+},
+{
+"in": "{\"a\":{b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1},9\"a\"2}]",
+"ok": false
+},
+{
+"in": "{\"5a\":1,\"b\":[true,false,null],\"c\"{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "1234567890123nN567890",
+"ok": false
+},
+{
+"in": "[{\"\":1},{\"a\":2}]",
+"ok": true,
+"out": "[{\"\":1},{\"a\":2}]"
+},
+{
+"in": " \n\t{\"kn\" : \"v\"  ",
+"ok": false
+},
+{
+"in": "{t\"noes\":[{\"type\":\"Button\",\"fame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[{\"a\":18},{\"a\":E2}]",
+"ok": false
+},
+{
+"in": "{\"a\":},{\"\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,ull],\"cu:{\"d\":9\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"ce:{\"d\":\"t\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[1,\"2.5,-3e2,0,f0,1E+2,\"x}\"y\"]",
+"ok": false
+},
+{
+"in": "4[1,2.5,-3e2,0,-0,1E6+2,\"x\\\"y[\"]",
+"ok": false
+},
+{
+"in": "[NaN,Infi]4it,-Infinity]",
+"ok": false
+},
+{
+"in": "N[{\"a\":1},{\"a\":[2}\n",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,10,10]5]]}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}4",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[9}}}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"\" 7",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exeption\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b \":[true,fal,se,null],\"c\":{\",\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u0041\"3",
+"ok": false
+},
+{
+"in": "{\"nodes\"[{\"type\":\"BuEton\",\"frame\":[0,0,90,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\"+{\"type\"0:\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\u\"de00 and \\u0041",
+"ok": false
+},
+{
+"in": "12E3456789012346790",
+"ok": true,
+"out": "Infinity"
+},
+{
+"in": "{\"nodes\":[{\"tpe\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"tpe\":\"Button\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"f]ame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"f]ame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"a:{\"bf:{\"c1\":[]}}}",
+"ok": false
+},
+{
+"in": "[NaN,Infi7nit,-In finity]",
+"ok": false
+},
+{
+"in": "\"\\ud83I\\u:d7e00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "[1n2.5,-3e2,0,-E0,1E+2,\"x\\\"y5\"]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0\t1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":\"codes\":\"0x1, 0x18\",\"sig\\al\":\"SIGSEGV.\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\" :{\"c\":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"b\":{\"c\":[]}}}"
+},
+{
+"in": "123456789012347567 890",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\"}\"frame\":[0,0,}0,10.5]}]}",
+"ok": false
+},
+{
+"in": "1234567890134617890",
+"ok": true,
+"out": "1234567890134617890"
+},
+{
+"in": "\"\\ud83d\\ude0 Nand \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"a\":{\"\":{\"\":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"\":{\"\":[]}}}"
+},
+{
+"in": "[{\"a\":1f,{\"a\"\t2}]",
+"ok": false
+},
+{
+"in": "[NaN,Infinituy,-Infinit[y]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[tue,fase,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": " \n{\"k\" : \"v\" t ",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[1,295,-3e20,-0,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,295,-3e+20,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": "[1,2.5,-3e,0,-0,1E+26\"x\\\"y\"E",
+"ok": false
+},
+{
+"in": "[NaN,-In0finity-Infinity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"+type\":\"Button\",\"frame\":[0,0,104,10.5],]}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,,-0,1E+{2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,fa3lse,null],\"c\":{\"3\":\"e\\u00+e9\\n\"}}",
+"ok": false
+},
+{
+"in": "12345678901234567890I",
+"ok": false
+},
+{
+"in": "}{\"a\":1},{\"a:2}]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{2\"a2:}]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : {\"v\" } ",
+"ok": false
+},
+{
+"in": "1234n678901234567892",
+"ok": false
+},
+{
+"in": "123456E789123456789",
+"ok": true,
+"out": "Infinity"
+},
+{
+"in": "[1,2.5,-3e210,-0,1+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"node5s\":[{\"type\":\"Butt\nn\",\"frame\":[0,0,10,10.\\5]}]}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\"{\"Nx., 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "6234678901234567890",
+"ok": true,
+"out": "6234678901234567890"
+},
+{
+"in": "[Na0,Infinity:,-Infinity]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{5\"a\":2+[]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSE.GV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSE.GV\"}}"
+},
+{
+"in": "\"\\udu3d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "[NaN,I3fini]yI-Infinity]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e20,-01E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\nexception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\"{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":2E]",
+"ok": false
+},
+{
+"in": "u\"\\ud8d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": " \n\t\n{\"k\" : \"v\" } ",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"x\\9y\"]",
+"ok": false
+},
+{
+"in": "12345607890}12346567890",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"x\\\"yf\"]",
+"ok": true,
+"out": "[1,2.5,-300.0,0,0,100.0,\"x\\\"yf\"]"
+},
+{
+"in": "u{\"a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\"  \"v\" 6 ",
+"ok": false
+},
+{
+"in": "1234567890123467890",
+"ok": true,
+"out": "1234567890123467890"
+},
+{
+"in": "\"\\ud3d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "[{\"at\":1},{a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\" \":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"b\":{\" \":[]}}}"
+},
+{
+"in": " \n\t{\"\" :6 \"v\"} ",
+"ok": false
+},
+{
+"in": "[1,.5,3-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\" \t} ",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": "{\"a\":1,\"b\":[true,fals,null],\"c\":{\"\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\u83d\\ude00 and \\u0\n41.",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"ct:{\"d\"\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"no4des\":[{\"type\":\"Button\",tframe\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signl\":\"+SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signl\":\"+SIGSEGV\"}}"
+},
+{
+"in": "{\"a\":{\"b\":{c\"[]}}",
+"ok": false
+},
+{
+"in": "12345674902345I67890",
+"ok": false
+},
+{
+"in": " \n\t\"k\\\" : \"N\" } ",
+"ok": false
+},
+{
+"in": "{\"n\":{\"b\":{\"c\":[]}}}",
+"ok": true,
+"out": "{\"n\":{\"b\":{\"c\":[]}}}"
+},
+{
+"in": "t[{\"a:1\\,{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":22}]",
+"ok": true,
+"out": "[{\"a\":1},{\"a\":22}]"
+},
+{
+"in": "[{0\"a\":1},{\"a\":2,}]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,00-0,1E+.,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":1,2\"b\n\":[true,false,null],\"5c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1},n{\"a\":\n}]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and u0041\"",
+"ok": true,
+"out": "\"😀 and u0041\""
+},
+{
+"in": " \n\t{\"k. : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"fr\name\":[0,0,10,10.5]]E}]}",
+"ok": false
+},
+{
+"in": "{\"a\":.6\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"ButtNn\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"ButtNn\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"pid\":4242,\"excetion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"excetion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "fNaN,nfinity,-Infinity]",
+"ok": false
+},
+{
+"in": "123456789-04234567890]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d:\":\"e\\u00e9\\n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d:\":\"eé\\n\"}}"
+},
+{
+"in": "[{\"a\":},{\"a\":2.",
+"ok": false
+},
+{
+"in": "123-4567890123456\"7890",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e200,-0,1E+.2,\"x\\\"y\"4]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\\type\":\"Button\",\"frame\":0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,Iull],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{9:nodes\":[{\"type\":\"Button\",\"frame\":[0\t,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\n:\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exce\tption\":{\"codes\":\"0x1, 018\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": " \n\t{\"\" :  4v\" } ",
+"ok": false
+},
+{
+"in": "{\".\":{\"b\":{\"c\":[]}}\"}",
+"ok": false
+},
+{
+"in": "[{\"\":1},{\"ta\":2}]",
+"ok": true,
+"out": "[{\"\":1},{\"ta\":2}]"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,5\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Butt.on\",\"frame\":[0,0,10,1.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Butt.on\",\"frame\":[0,0,10,1.5]}]}"
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Bu9tton\",\"f[ame\":[0,0,10,1\".5]}]}",
+"ok": false
+},
+{
+"in": "[N:aN,Infinity, -Infini+ty]",
+"ok": false
+},
+{
+"in": "{\"node \":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"node \":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "\"\\ud83d\\ude0\n and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"fr{ame\":[0,0,108,10.5]}}",
+"ok": false
+},
+{
+"in": "{\"pifd\":4242,\"ex.eption\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pifd\":4242,\"ex.eption\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "I{\"a\":1,\"b\":[true,false,null],\"c\":{\"\n\":\"e\\u00+e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[12.5,-n3e2,0,-0,1E9+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1-E+2,\"x\\\"y\"]n2",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"excfption\":{\"odes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"excfption\":{\"odes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "t\"a\":{\"b\"{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "123456789012345N678\t8",
+"ok": false
+},
+{
+"in": "13456}8901234597890",
+"ok": false
+},
+{
+"in": " \n\t{\"k\"+ : \"v\" } ",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{.\"\\a\":2}]",
+"ok": false
+},
+{
+"in": "1234578901234567890",
+"ok": true,
+"out": "1234578901234567890"
+},
+{
+"in": "2 \n\t{\"k\"\": \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"5\":{\"b\":}{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":42e2,\"exception\":{\"codes\"\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "]5[NaN,Infinity,-Ifinity]",
+"ok": false
+},
+{
+"in": "\"\\5.83d\\ude0 and \\u0041\"",
+"ok": false
+},
+{
+"in": " \n\t{\"k\":.\"v\" } 5",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Buton\",7frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"excneption\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"excneption\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[5{\"a\":1},{a\":2}]",
+"ok": false
+},
+{
+"in": " \n3{\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "[1,2.5,3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,300.0,0,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": "[NaN,Infin\tity,-Infiniy]I",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,Infnity\"",
+"ok": false
+},
+{
+"in": " \n\t\"\" + \"v\" } ",
+"ok": false
+},
+{
+"in": "[{\"af:1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": " \n\t\t\"k\" : 3\"v\" } ",
+"ok": false
+},
+{
+"in": "[{\"a\":1E},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"odes\":\"0x1, 0x18\",,\"signal\":\"\nIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[1,02.5,-3e2,0,-0,1E+2,N\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{ a\"[1,\"b\":[true,false,null],\"c\":1{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude102 and \\u0041\"",
+"ok": true,
+"out": "\"😐2 and A\""
+},
+{
+"in": "{\"pid\":4242,\"exception\":{codes\"]:\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "\"t\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "n\n\t{[k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{.\"nodes\":[{\"type\":\"B6tton\",\"frame\":[0,0,10,10.5]}N}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242\"eIception\":{\"codes\":\"01, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E2,\"t\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-300.0,0,0,100.0,\"t\\\"y\"]"
+},
+{
+"in": "[{\"a\":1},{\"a\":2}{",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"x\"y\"]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\udEe00 and \\u0041\"",
+"ok": true,
+"out": "\"🛠0 and A\""
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null ,\"c\"1:{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00and \\u00413\"",
+"ok": true,
+"out": "\"😀and A3\""
+},
+{
+"in": "[NN,Infinitye-Infnity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0t10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\n\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[NaN,5Infnity,-]Infinity]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEG+V\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEG+V\"}}"
+},
+{
+"in": "{\"a\"1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "5\n\t{\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "[NaN,I{n4iity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\"{\"b\":{9\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"cods\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"{}",
+"ok": false
+},
+{
+"in": " \n\tN\"k \" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":1true,false,null],\"c\":{\"d\":\"eeu00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d,\":\"e\\u00e9\\n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d,\":\"eé\\n\"}}"
+},
+{
+"in": "[1,2.5,-3e2,0,\\-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "123457890123067890",
+"ok": true,
+"out": "123457890123067890"
+},
+{
+"in": "12345678901234567890\n",
+"ok": true,
+"out": "12345678901234567890"
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"\t}",
+"ok": false
+},
+{
+"in": "\"\\ud8d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": " \n\t{\"k\": :v\" } ",
+"ok": false
+},
+{
+"in": "[1,2.5,t3e2,0,-0+,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\"{\"c\":[][}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and n\\u0041\"",
+"ok": true,
+"out": "\"😀 and nA\""
+},
+{
+"in": "\"\\ud83d\\ude00 atnd \\u004,\"3",
+"ok": false
+},
+{
+"in": "123456789012355[7890",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" :\" \"}\" }",
+"ok": false
+},
+{
+"in": " \n{\"kn\" : \"6v\" } ",
+"ok": true,
+"out": "{\"kn\":\"6v\"}"
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"sig al\":\"SIGEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"sig al\":\"SIGEGV\"}}"
+},
+{
+"in": "[NaN9,Infitity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"t3ype\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"t3ype\":\"Button\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"a\":{\"b\":{\"\":[]}}[}",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{[a\":2}]",
+"ok": false
+},
+{
+"in": "123456789+0123u567890",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"t,ype\":\"Button5,\"frame\":[0,0,10,10.5\\}]}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-300.0,0,-100.0,\"x\\\"y\"]"
+},
+{
+"in": " \n\t{\"k\"  \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u009\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a:1},{\"a\":2}N]",
+"ok": false
+},
+{
+"in": "{\"a]\":{\"7\":{\"c\":[]}}}",
+"ok": true,
+"out": "{\"a]\":{\"7\":{\"c\":[]}}}"
+},
+{
+"in": "1234567 901234567890",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":2}]8",
+"ok": false
+},
+{
+"in": "[NN,\\Infinityn,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"fram\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"fram\":[0,0,10,10.5]}]}"
+},
+{
+"in": " \n\tN{\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "INaNE,nfinity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\":,,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"-}}",
+"ok": false
+},
+{
+"in": " \n\t\"{\"k\" : :\" } ",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ud\\e00 and \\]0041\"",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u001\"",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"{\\u00e9\\n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"{é\\n\"}}"
+},
+{
+"in": "{\"nodes:[{\"type\":\"Button\",\"frame\":[20,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-In{inity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0[,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u041\"",
+"ok": false
+},
+{
+"in": "12345678901[2E4567890",
+"ok": false
+},
+{
+"in": "[{na\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"df\":\"e\\u0N0e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[{\"a:1},{\"a\":2]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0u18\",\"signal\":\"SIGS:GV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0u18\",\"signal\":\"SIGS:GV\"}}"
+},
+{
+"in": "1234567890123456890",
+"ok": true,
+"out": "1234567890123456890"
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"sig4nal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"sig4nal\":\"SIGSEGV\"}}"
+},
+{
+"in": "[NaN,Infn+ty,-Infinity]",
+"ok": false
+},
+{
+"in": "8\\}d83d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "[NaN,+If8nity,-Infinity]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0[,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "12345678901234577890",
+"ok": true,
+"out": "12345678901234577890"
+},
+{
+"in": "-{\"aE\":1,\"b\"[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exceptin\":{\"codes\":\"0x1, 0x18\",signal:\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[nNaN,Infinity,-Infii[y]",
+"ok": false
+},
+{
+"in": "[\\{\"a\":1},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[1,2.5:-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "2345-7890123\n4567890",
+"ok": false
+},
+{
+"in": "[1,2.\n5,-3e2,0,-0,1E92,\"x\\\"y\"",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u0041",
+"ok": false
+},
+{
+"in": "[10,2.5,-93e2,0,-0,1E+2,\"x\\\"y\"]u",
+"ok": false
+},
+{
+"in": "1234567689012334567890",
+"ok": true,
+"out": "1234567689012334567890"
+},
+{
+"in": "{\"nodes\":[{\"type\":+\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "182\n45678901234567890",
+"ok": false
+},
+{
+"in": "[{Ia\":1},{\"a\":220",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":Button\",\"frame\":[0N0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v} } ",
+"ok": false
+},
+{
+"in": "[,NaN,Infinity,Infi\tnity]",
+"ok": false
+},
+{
+"in": "123\t5678931234567896",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{,c\":[]}6}",
+"ok": false
+},
+{
+"in": " ,\n\t]\"k\" : \"v\" } ,",
+"ok": false
+},
+{
+"in": " \n\t{\"k\"]: v\" } ",
+"ok": false
+},
+{
+"in": "[{\"\":1}1{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[N\\N,Infinity,Infinity]",
+"ok": false
+},
+{
+"in": "[42N,Infinity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\":{b\"+{\"c\":[9]}}}",
+"ok": false
+},
+{
+"in": "\"\\ud832\\ude00 an{d \\u0041\"",
+"ok": true,
+"out": "\"𜨀 an{d A\""
+},
+{
+"in": "{\"a\":1,\" b\":[true,false,null],\"c\":{\"\t\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-In0finity]",
+"ok": false
+},
+{
+"in": "[aN,Infi]nity,-Infinity",
+"ok": false
+},
+{
+"in": " \n0{\"k\" : \"+v\" } ",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+N2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"odes\":\"0x1, 0x18\",\"signal\":\"SIGSEG\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"odes\":\"0x1, 0x18\",\"signal\":\"SIGSEG\"}}"
+},
+{
+"in": "{\n\":{\"b\":{\"c\"[]}}}",
+"ok": false
+},
+{
+"in": "123f456789012E34]567890",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exc-ption\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exc-ption\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "\"\\ud83d\\ude00 and\\\\u0041\"",
+"ok": true,
+"out": "\"😀 and\\\\u0041\""
+},
+{
+"in": "{\"a\":{\"b\"{\"c\":-]}}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1},\"a\"2}]",
+"ok": false
+},
+{
+"in": "[NaN,Ininity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"nods\":5{\"type\":\"Button\",\"frame\":[0,0,10,1f0.5]}]}",
+"ok": false
+},
+{
+"in": "NaN,Infini5y,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"s\tignal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Butt6on\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Butt6on\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "[{\"a\":1},{\"a\"\n}]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exfception\":{\"codes\":\"016 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exfception\":{\"codes\":\"016 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "\"\\ud83d\\ude00 and] \\u0041\"",
+"ok": true,
+"out": "\"😀 and] A\""
+},
+{
+"in": "[1,2.5,-3e2,0,-2,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-300.0,0,-2,100.0,\"x\\\"y\"]"
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[1]}}}",
+"ok": true,
+"out": "{\"a\":{\"b\":{\"c\":[1]}}}"
+},
+{
+"in": "{\"a\":1,\"b\":[t ue,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"pi[d\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",signal\":\"SIGSEGEV\"}}",
+"ok": false
+},
+{
+"in": "{0\"a\":{\"b\":{\"c\":[]}}}]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,1\\,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception:{\"co:des\":\"0x1, 0x18\",\"signal\"[:\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1,{\"a\"I2]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"4c\"[[]}}}",
+"ok": false
+},
+{
+"in": "1345{6789012345N7890",
+"ok": false
+},
+{
+"in": "{a\":{\"b\":{\"c2:[]}}}",
+"ok": false
+},
+{
+"in": "\"\\d83d\\ude00 an \\0041\"",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-InN\\fiity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\\type\":\"Button\",\"frame\":[0,0,0,10.5]}n}",
+"ok": false
+},
+{
+"in": "{\"pid\":42420\"exception\":{\"codes\":\"0x1, 0x18\",\"Nsignal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "E \n\t{\"kf\" : \"v\"u } ",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false7,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud3d\\ude00 and\\u0041\"",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\"0:{\"d\":\"e\\1u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": " \n\t\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"pid\":424\n,\"exception\"0:{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[N1,2.5,-3e2,0,-0,1E+2,\"6\\\"y\"]",
+"ok": false
+},
+{
+"in": "[1,2.\t5,-,3e2,0,-\n,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"\":\"e\\u00e9+n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"\":\"eé+n\"}}"
+},
+{
+"in": "{\"a\":1,\"b\":[{true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2:,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"e,xcnept,ion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"e,xcnept,ion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "\"\\ud83d\\ud}00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "[N7aN,Infinity,-4Infinity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Buton\",\"frame\":[0,0,10,105]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Buton\",\"frame\":[0,0,10,105]}]}"
+},
+{
+"in": " \n\n{\"k\" 5 \"v\" }",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"f+ame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"f+ame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"a\":1,\"b\":[true,{alse,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"pid\":422,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSE7V\"}}n",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" :\\ \"v\" } ",
+"ok": false
+},
+{
+"in": "[1,2.5,3e2,0,-0,1E+2,\"x\\\"1\"]",
+"ok": true,
+"out": "[1,2.5,300.0,0,0,100.0,\"x\\\"1\"]"
+},
+{
+"in": " \n\t{\"k\" : \tv\" }2E",
+"ok": false
+},
+{
+"in": "120456678901234567890{",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"]v\"} ",
+"ok": true,
+"out": "{\"k\":\"]v\"}"
+},
+{
+"in": "[t1,2.5,-\n3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"fram+-e\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"Button\",\"fram+-e\":[0,0,10,10.5]}]}"
+},
+{
+"in": "1235678101,34567890",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[,0,10,10.5]}]}n",
+"ok": false
+},
+{
+"in": "\"\\d 83d\\ude00 and u0041\"",
+"ok": false
+},
+{
+"in": "12345678901934567890",
+"ok": true,
+"out": "12345678901934567890"
+},
+{
+"in": "[{\"a\":1},t\\\"a\":2}5",
+"ok": false
+},
+{
+"in": "123645678901,34567890",
+"ok": false
+},
+{
+"in": "[{\"a\":1},6{ \"a\":2}n",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u00}41\"",
+"ok": false
+},
+{
+"in": "{\"pid\":442,\"exception\":{\"codes\":\"0xu1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":442,\"exception\":{\"codes\":\"0xu1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "[{\".\":1},{\"a\":2\n]",
+"ok": false
+},
+{
+"in": "[1,\".5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[{\":a\":18,{\"a\":}]",
+"ok": false
+},
+{
+"in": "[1,2.5,3e2,0,-0,1E+2,\"x\\\"[\"]",
+"ok": true,
+"out": "[1,2.5,300.0,0,0,100.0,\"x\\\"[\"]"
+},
+{
+"in": "{\"a\":{\"b\"u{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "\"2\\ud83d\\ude00 ad \\u0041\"",
+"ok": true,
+"out": "\"2😀 ad A\""
+},
+{
+"in": "{\"a\":{]b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{f\t5\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\"2:{\"c\"N:[]}}}",
+"ok": false
+},
+{
+"in": "\"\\ud87d\\ude90 and \\u0041\"",
+"ok": true,
+"out": "\"𯚐 and A\""
+},
+{
+"in": "[NaN,Infinity,-tnfinity]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"t+\" } ",
+"ok": true,
+"out": "{\"k\":\"t+\"}"
+},
+{
+"in": "{\"ndes\"[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-nfinity]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"{b\":{\"c\":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"{b\":{\"c\":[]}}}"
+},
+{
+"in": "NaN,Infinity,-Infinity5]",
+"ok": false
+},
+{
+"in": "\"\\ud3d\\ude00 and u041\"",
+"ok": false
+},
+{
+"in": "1234567\t90123456789,\n",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"typ\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"typ\":\"Button\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "[1,25 -3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,.1E\"+2,\"x\\\"\"]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-011E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\"{\\b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[[true,false,null],\"c\":{\"d\":\"e\\u00e9\t\\}\"}}",
+"ok": false
+},
+{
+"in": " \n\t{\"+\" : \"v\"  ",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\"N\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d2\\ud}e00and \\u0041\"",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"\\\"y\"]",
+"ok": true,
+"out": "[1,2.5,-300.0,0,0,100.0,\"\\\"y\"]"
+},
+{
+"in": "{\"a\":u\"b\":{c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,nu\nll],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"excep ion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"excep ion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "12]3456789012345E67890",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,f:alse,null],\"c\":{d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception:{\"odes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{0c\":[]}}}",
+"ok": false
+},
+{
+"in": "a\":{\"b\":{\"c\"[]}}}",
+"ok": false
+},
+{
+"in": "{\"nodes9\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes9\":[{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "{\"p\\d\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[12.5,-3e2,0,-0,1E2,]\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\}de00 and \\5u0041\"",
+"ok": false
+},
+{
+"in": "{Ea\":{\"b\":{\"c\":[e}}}",
+"ok": false
+},
+{
+"in": "[1,25,-3e2,06-0,1E+2,\"x\\\"{y\"]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\0041\"",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":-[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":19,{\"\":2}]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":-t0rue,false,null],\"c\":{\"d\":te\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[NaN,Ininity\\,-Inf0inity]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[tue,false,nul.],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{.\"codes\":\"0x1, 0x18\",\"signa.\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"N\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": true,
+"out": "{\"a\":1,\"N\":[true,false,null],\"c\":{\"d\":\"eé\\n\"}}"
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",]\"frame\":[03,0,10,105]}]}",
+"ok": false
+},
+{
+"in": "[{\"a\":19,{\"a\":2}]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : u\" } ",
+"ok": false
+},
+{
+"in": "[NaN,Inufinity,-Infinity]",
+"ok": false
+},
+{
+"in": "uNaE3N,Infinity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"pid1\":422,\"exception\":{\"codes\":\"0x1, 0x18\",\"\tignal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "1234956789.134567890",
+"ok": true,
+"out": "1234956789.134568"
+},
+{
+"in": "{\"a\":91,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": true,
+"out": "{\"a\":91,\"b\":[true,false,null],\"c\":{\"d\":\"eé\\n\"}}"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+24\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":true,false,nul],\"\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a \":{\"b\":{\"c\":[]}}}",
+"ok": true,
+"out": "{\"a \":{\"b\":{\"c\":[]}}}"
+},
+{
+"in": "1,2.5,-3e2,0,-,1E+2,\"x1\\\"y\"]",
+"ok": false
+},
+{
+"in": "1234567890{23456891",
+"ok": false
+},
+{
+"in": "{\"a\":1\"b\":[true,false,null]\"c\":{\"d\":\"e0u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[urue,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}-",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,]E+2,\"x\\\"y\"],",
+"ok": false
+},
+{
+"in": "{\"pid\":-242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":-242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "\"\\7d83d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": " \n\tn\"k\" -: \"v\" } ",
+"ok": false
+},
+{
+"in": "[8{\"a\":1.}f,{\"a\":2}]",
+"ok": false
+},
+{
+"in": "1234567890,1234567890",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[7}}}\n",
+"ok": false
+},
+{
+"in": "\"a\":\"b\"6{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codIs\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"codIs\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\",a\":1,\"b\":[true,false,n.ll],\"c\":\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes6:[{\"type\":\"Button\"E\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}]",
+"ok": false
+},
+{
+"in": "[NaN,Infini{y,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"except3ion\":{\"codes\":\"0x1, 0x18\",\"si7gInal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"except3ion\":{\"codes\":\"0x1, 0x18\",\"si7gInal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{e\"nodes\":[{\"type\"\"Button\",\"frame\":[0,0:10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[{a\":1},{a\n:2}]",
+"ok": false
+},
+{
+"in": "12345678:0\n234567890",
+"ok": false
+},
+{
+"in": "{\"a\":{\"{b\":{}c\":[]e}}}",
+"ok": false
+},
+{
+"in": " \n\t\"k\" : \"v\" }2",
+"ok": false
+},
+{
+"in": "123456789012745,67890",
+"ok": false
+},
+{
+"in": "{\"pd\":4242,\"ex8ception\":{\"codes\":\"0x,, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pd\":4242,\"ex8ception\":{\"codes\":\"0x,, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": " \n\t{3\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "[NaN,Infinity -\nnfinity,",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"\"[[true,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "1,2.5,-3e2,0,-0,1E+2,\"x9\\\"y\"]",
+"ok": false
+},
+{
+"in": "[{\"a\":1+},{\".\":2}]",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u00n41\"",
+"ok": false
+},
+{
+"in": " \n\t5{3\"k\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\nc\":[]0}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":-{\"d\":\"e\\u00e9\\n}}",
+"ok": false
+},
+{
+"in": "1234567891:24567890",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Buutton\",\"frame\":[0,0,10,10.5]\t]}u",
+"ok": false
+},
+{
+"in": "\"\n\t{\"ke\" : \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c[:[],}}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"E\":2}]",
+"ok": true,
+"out": "[{\"a\":1},{\"E\":2}]"
+},
+{
+"in": "{\"a\":1,\"b\":[\nrue,false,nul\\],\"c\":{\"d\":\"e\\u00e9n\"}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":+4}]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\"1{\"\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "}12345678901234567890",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude700 4end \\u0041\"",
+"ok": true,
+"out": "\"🙰0 4end A\""
+},
+{
+"in": "[NaN2,Infinity,-Infinty]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exceuption\":{\"c\\odes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\"\"codes\":\"0x1, 0x18\",\"6ignal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-Infi+ity",
+"ok": false
+},
+{
+"in": "{,a\":{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",signal\"tSIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "\t\"a\":{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "1234567801234567890",
+"ok": true,
+"out": "1234567801234567890"
+},
+{
+"in": "12345678900234,567890",
+"ok": false
+},
+{
+"in": "[NaN,Infiity,-Infini\ny]",
+"ok": false
+},
+{
+"in": "{.\n\"a:{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,]0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2,\"xN\"y\"",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"aE\":2}u",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"f\":2}]",
+"ok": true,
+"out": "[{\"a\":1},{\"f\":2}]"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+32,\"x\\\"y\"]1",
+"ok": false
+},
+{
+"in": "[{\"u\":1},{\"a\":2}]",
+"ok": true,
+"out": "[{\"u\":1},{\"a\":2}]"
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u3041\"",
+"ok": true,
+"out": "\"😀 and ぁ\""
+},
+{
+"in": " \n\t{\"k\" :6 \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"a\":{Nb\":{\"1\":[]}}}:",
+"ok": false
+},
+{
+"in": "123456E890123455780",
+"ok": true,
+"out": "Infinity"
+},
+{
+"in": " \n\t{\"k\"+ :]\"v\" } ",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : v\"} ",
+"ok": false
+},
+{
+"in": "1234567901234568}0",
+"ok": false
+},
+{
+"in": " \n{\"k\" : \"v\" } ",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+2e\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGNSEGV\"}",
+"ok": false
+},
+{
+"in": "{\"pid\":242,\"exception\":{\"codes\":\"0x1, 0x18\",\"ignal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":242,\"exception\":{\"codes\":\"0x1, 0x18\",\"ignal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"nodes9:[\t{\"type\":\"Button\",\"frame\":[0,,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+I,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "[uaN],Ininity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\"2:[t ue,false,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[NaN,Infiity,6Infinity]",
+"ok": false
+},
+{
+"in": "1234567890723567890",
+"ok": true,
+"out": "1234567890723567890"
+},
+{
+"in": "[1,2.5,-3e2,0,-0,\\E+2,\"}x\\\"E\"]",
+"ok": false
+},
+{
+"in": "[NaN,-Infinity-Infinity]}",
+"ok": false
+},
+{
+"in": "[\"a\":1},{[a\":2}]",
+"ok": false
+},
+{
+"in": "{\"nodes\"\"[{\"type\":\"Btton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0N,-0,1E+2,\"x\\\"y\"6",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d1\":\"e\\u00e9\\n\"}}I",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{{\"type\":\"Button\",\"frame\":[0,0,10,10.5]}]},",
+"ok": false
+},
+{
+"in": "[1,2.\\,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "1234567890123456t7:890",
+"ok": false
+},
+{
+"in": "{\"nodes\":I{\"type\":\"Bu[ton\",\"frame\"[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "\"\\ud13E\\ude00 and \\u004\"",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":24}]",
+"ok": true,
+"out": "[{\"a\":1},{\"a\":24}]"
+},
+{
+"in": "IaN,Infinity,-Iffinity]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},n{\"a:}]",
+"ok": false
+},
+{
+"in": "{\"9a\":{\n\"b\":{\"c\":[]}}}",
+"ok": true,
+"out": "{\"9a\":{\"b\":{\"c\":[]}}}"
+},
+{
+"in": "[NaN,Infin[ty,-Infinity]",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\":2]",
+"ok": false
+},
+{
+"in": "123587890134567890",
+"ok": true,
+"out": "123587890134567890"
+},
+{
+"in": "[NaN,5Infinity,-Infinit.]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"But}on\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"But}on\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "[Na\",InfinityN-Infi9nity]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[]}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u0041\"9",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,5-Infinity] ",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\nframe\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,nu:l],\"}c\":{\"d\":\"e\\u00e9\\n}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"excet-ion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"excet-ion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "[{\"a\":1},{\"au\":2}]",
+"ok": true,
+"out": "[{\"a\":1},{\"au\":2}]"
+},
+{
+"in": "{\"a\"\":{\"b\":8\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b:[true,fase,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud3]\\ude00 and \\2u0041\"",
+"ok": false
+},
+{
+"in": "123456789-124067890",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : \"v\"0 } ",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false]null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud8\nd\\ude0 a[d \\u0041\"",
+"ok": false
+},
+{
+"in": "[1,1.5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": true,
+"out": "[1,1.5,-300.0,0,0,100.0,\"x\\\"y\"]"
+},
+{
+"in": "{\"a\":{\"b\":\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "[N-N,Infinity,-Infinity]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\"4\"cN\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"e.ception\":{\"codes\":\"0x1,0 0x18\",\"signal\":\"SIGSE,V\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"e.ception\":{\"codes\":\"0x1,0 0x18\",\"signal\":\"SIGSE,V\"}}"
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":t[E}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-ne2,0,-0,1E+2,\"x\\y\"]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\": \"vN\"  ",
+"ok": false
+},
+{
+"in": "1345789012345678n0",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0N,1E+2,\"x\\\"ny\"]",
+"ok": false
+},
+{
+"in": "\"{\"nodes\":[{\"tpe\":\"Button\",\"frame\":[0,0,10:10.5]}]}",
+"ok": false
+},
+{
+"in": "[Na:,Infiniy,-Infin-ity]",
+"ok": false
+},
+{
+"in": "[1,2.53,-3e2,\",-,0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "1 356789012\"4567890",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b:{\"c\":[]-}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\"coden\":\"0x1, 0x1\",\"sign-al\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\"coden\":\"0x1, 0x1\",\"sign-al\":\"SIGSEGV\"}}"
+},
+{
+"in": " \n\t{\"nk\" : \"v\" } +",
+"ok": false
+},
+{
+"in": "123456789012345689.0",
+"ok": true,
+"out": "1.234567890123457e+17"
+},
+{
+"in": "\"\\ud83d\\ude00 and  \\u0041\"",
+"ok": true,
+"out": "\"😀 and  A\""
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null,\"c\":{9d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,fals,nullf,\"c\":{\"d\":\"8\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[tNrue,false,nul],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,fElse,nufll],\"c\":{\"d\"-\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "I[1,2.5,-3e2,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" :\"v\" } ",
+"ok": true,
+"out": "{\"k\":\"v\"}"
+},
+{
+"in": " \n\t{\"k\"8: \"v\" }",
+"ok": false
+},
+{
+"in": "]234567890123457890",
+"ok": false
+},
+{
+"in": " \n9\t\"k\" : \"v\" }0 ",
+"ok": false
+},
+{
+"in": "1,2.5,-3e2,0N,-0,1E+,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{0nodes\":[{\"type\":\"Buton\",\"frame\":[0,0,10,f0.5]}]}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"e[ception\":{\"codes\":\"0x1, 0x1\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"e[ception\":{\"codes\":\"0x1, 0x1\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "{\"pid\":4242,\"e\"xceptio\"\":{\"codnes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":\\[{\"type\":\"Bu3ton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[{\"a\":,,{\"a\":2]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":][0,0,10,10.5]}]}4",
+"ok": false
+},
+{
+"in": " \n\t{8k\" : \"v } ",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exceptuone\":{\"codes\":\"0fx1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exceptuone\":{\"codes\":\"0fx1, 0x18\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "123456789012345-7890",
+"ok": false
+},
+{
+"in": "[NaN,Infiity,-nfinity]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" E \"v\" } ",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{0\"c\":[\\]6}}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u0041\"t",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"[excneption\":{\"codes\":\"0x1, 018\",\"signal\":\"SIGSEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"[excneption\":{\"codes\":\"0x1, 018\",\"signal\":\"SIGSEGV\"}}"
+},
+{
+"in": "[NaN,Ifinety,-Infinitye",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,I{-Infinity]",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1[+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": " \n\t{\"k\" : v\" .} +",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u}04u1\"",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a\"\":2}]",
+"ok": false
+},
+{
+"in": "[{\"a\":17},{\"a\":2}]",
+"ok": true,
+"out": "[{\"a\":17},{\"a\":2}]"
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":4\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "123456789012345690",
+"ok": true,
+"out": "123456789012345690"
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\",\"frame\":[0,0,E10,10.5]}]}",
+"ok": false
+},
+{
+"in": "[1,23.5,-3e2,0,-0,1E+2,\"0x\\\"y\"]",
+"ok": true,
+"out": "[1,23.5,-300.0,0,0,100.0,\"0x\\\"y\"]"
+},
+{
+"in": "1234567901234567890",
+"ok": true,
+"out": "1234567901234567890"
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\"I{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude00 and \\u004\"",
+"ok": false
+},
+{
+"in": "[{\"2\":1-,{\"\"a\":2}]",
+"ok": false
+},
+{
+"in": "}\n\t{4\"k\" : \"v2 } ",
+"ok": false
+},
+{
+"in": "{\"a\"{\"bI\":{\"c\"[]}}}",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e23f,0,-0,1E+2,\"x\\\"y\"]",
+"ok": false
+},
+{
+"in": "{\"a\":{b\":{\"c:[]}}}",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ude0+ and \\u0041\"",
+"ok": false
+},
+{
+"in": "\"\\ud\t\td\\ude00and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"exception\":{\" odes\":\"0x1, 0N18\",\"signal\":\"SIGEGV\"}}",
+"ok": true,
+"out": "{\"pid\":4242,\"exception\":{\" odes\":\"0x1, 0N18\",\"signal\":\"SIGEGV\"}}"
+},
+{
+"in": "[NafN,Infinity-Infinity]",
+"ok": false
+},
+{
+"in": "{\"nodes\":[N\"tye\":\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[2{\"type\":\"Buton\"f\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "1 34567890123567890",
+"ok": false
+},
+{
+"in": "1234567}90123456\"890",
+"ok": false
+},
+{
+"in": "\"\\ud8d\\5de00 antd \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"nodEs\":[{\"type\":\"Button\",\"frame\":[7,0,10,1.5]}]}",
+"ok": true,
+"out": "{\"nodEs\":[{\"type\":\"Button\",\"frame\":[7,0,10,1.5]}]}"
+},
+{
+"in": "12334567t90123[567890",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0-0,1E72,\"u\\\"y\"]",
+"ok": false
+},
+{
+"in": "[Na,Infi8ity,-InfiEity]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[]}}\\}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{}c\":[]}t}}",
+"ok": false
+},
+{
+"in": "{\"a\":9\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"Button\"\"frame3:[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"e\":{\"c\":[]}}}",
+"ok": true,
+"out": "{\"a\":{\"e\":{\"c\":[]}}}"
+},
+{
+"in": "[{\"a\":[},{\"a\":2}]",
+"ok": false
+},
+{
+"in": "[NaN,Infini+ty,-InfinEity]",
+"ok": false
+},
+{
+"in": "23456788901234{67890",
+"ok": false
+},
+{
+"in": "[1,2.5,-3e2,0,-0,1E+{,\"]\\\"y\"]",
+"ok": false
+},
+{
+"in": "[NaN,Infinity,-Ifinity",
+"ok": false
+},
+{
+"in": "{na\":{\"b\":{\"c\":[]}}}",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,\"e xception\":{\"codes\":\"0x1, 0x18\"\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "[{\"a\":1},{\"a.\":2}]",
+"ok": true,
+"out": "[{\"a\":1},{\"a.\":2}]"
+},
+{
+"in": "{\"a\":{\"b\":{6\"c\"\t:[]}}}",
+"ok": false
+},
+{
+"in": "12f45678901234567890",
+"ok": false
+},
+{
+"in": "\\23456789012345678970",
+"ok": false
+},
+{
+"in": "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\"+:\"e\\u800e9\\n\"}}",
+"ok": false
+},
+{
+"in": "[Na1N,Infinity,-Infinity]",
+"ok": false
+},
+{
+"in": "}{\"a\":1},{a{:2}]",
+"ok": false
+},
+{
+"in": "{nodes\":[{\"type\":\"Button\",\"fra{me\"2:[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": " \n\t{\"\" :: \"v\" } :",
+"ok": false
+},
+{
+"in": "{\"nodes\":[{\"type\":\"B1utton\",\"frame\":[0,0,10,10.5]}]}",
+"ok": true,
+"out": "{\"nodes\":[{\"type\":\"B1utton\",\"frame\":[0,0,10,10.5]}]}"
+},
+{
+"in": "\"[NaN,Infinity,-Infinity2",
+"ok": false
+},
+{
+"in": "[{\"at:1},{ea\":2}]",
+"ok": true,
+"out": "[{\"at:1},{ea\":2}]"
+},
+{
+"in": "[NaN,Infinity,-Infiniyf]",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{c\":[]}}",
+"ok": false
+},
+{
+"in": "{\"notdes\":[{\"type\":8\"Button\",\"frame\":[0,0,10,10.5]}]}",
+"ok": false
+},
+{
+"in": "I\n\t\"k\" : \"v\" } -",
+"ok": false
+},
+{
+"in": "\"\\d83d\\ude00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"a\":\\,\"b\":[trun,f}lse,null],\"c\":{\"d\":\"e\\u00e9\\n\"}}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"b\":{\"c\":[] }}",
+"ok": false
+},
+{
+"in": "{\"a\":{\"[b\":{\"c\":[]}}}\\",
+"ok": false
+},
+{
+"in": "182345678901243:4567890",
+"ok": false
+},
+{
+"in": "\"\\ud83d\\ud00 and \\u0041\"",
+"ok": false
+},
+{
+"in": "{\"pid\":4242,excepion\":{\"codes\":\"0x1, 0x18\",\"signal\":\"SIGSEGV\"}}",
+"ok": false
+},
+{
+"in": "12345678901234567E90",
+"ok": true,
+"out": "1.2345678901234567e+106"
+},
+{
+"in": ".12345678901234567890f",
+"ok": false
+},
+{
+"in": "\"\\5d83d\\ude00 ,nd \\u0041\"",
+"ok": false
+},
+{
+"in": "[{\"a\":1-},{\"ua\"32}]",
+"ok": false
+}
+]

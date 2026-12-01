@@ -1,0 +1,6 @@
+xENOSYS
+Unimplemented syscall (99999)
+darling: native-fault-symbol tid=1 what=pc addr=0x99df939c image=dyld_sim offset=0xde58 path=/x/y
+linux-display launched actual-child pid=106
+linux-display launched actual-child pid=109
+ENOSYSx

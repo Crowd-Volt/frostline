@@ -1,0 +1,4 @@
+SIG6 t=1 sender_pid=105 sender_tid=1 sender_comm=DemoApp x target_pid=106 target_comm=lsd code=0
+SIG9 t=1 sender_pid=104 sender_tid=1 sender_comm=tccd x target_pid=105 target_comm=tccd code=-2
+Fatal error: ünïcode   sp ace
+SIG15 t=1 sender_pid=103 sender_tid=1 sender_comm=DisplayHost x target_pid=104 target_comm=lsd code=128

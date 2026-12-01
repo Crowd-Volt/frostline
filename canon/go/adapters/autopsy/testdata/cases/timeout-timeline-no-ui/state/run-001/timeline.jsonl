@@ -1,0 +1,4 @@
+{"event": "start"}
+{"event": "end", "reason": "no-first-ui timeout after 120s"}
+garbage{
+[1]

@@ -1,0 +1,5 @@
+noise 0 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+bootstrap
+noise 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+linux-display bootstrap-reply routine=209 service=com.example.Bar error=124 rc=0 sender=104
+NSCocoaErrorDomain Code=4099 "service named com.apple.mobile.keybagd"

@@ -1,0 +1,2 @@
+#1  0x30badff4 in raise () from /lib/DemoApp
+darling: native-fault-frame tid=4 frame=1 fp=0x1631bc3d lr=0xdba911f0

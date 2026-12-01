@@ -1,0 +1,5 @@
+    frame #4: 0xf32b95e3 libdispatch.dylib`-[VC crash] + 67
+xpc connection to 'com.apple.nsurlsessiond' invalid
+END
+bootstrap_look_up of com.apple.nsurlsessiond failed with 1102
+lookup com.apple.foo.service failed

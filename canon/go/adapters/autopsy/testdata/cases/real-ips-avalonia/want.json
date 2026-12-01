@@ -1,0 +1,332 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "ControlCatalog.iOS aborted with SIGABRT at __pthread_kill (libsystem_kernel.dylib).",
+   "signal": {
+    "number": 6,
+    "name": "SIGABRT",
+    "code": "0x0000000000000000, 0x0000000000000000"
+   },
+   "exit_code": 134,
+   "fault_address": null,
+   "abort_reason": "Abort trap: 6",
+   "faulting_process": {
+    "name": "ControlCatalog.iOS",
+    "pid": 87641,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 4223738,
+    "name": "tid_103",
+    "index": 0
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x1098908a0",
+     "image": "libsystem_kernel.dylib",
+     "offset": "0x88a0",
+     "symbol": "__pthread_kill",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 1,
+     "address": "0x109a7a35c",
+     "image": "libsystem_pthread.dylib",
+     "offset": "0x635c",
+     "symbol": "pthread_kill",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 2,
+     "address": "0x18017b984",
+     "image": "libsystem_c.dylib",
+     "offset": "0x73984",
+     "symbol": "abort",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 3,
+     "address": "0x109e4c40c",
+     "image": "libmonosgen-2.0.dylib",
+     "offset": "0x25040c",
+     "symbol": "sigabrt_signal_handler.cold.1",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 4,
+     "address": "0x109ce6804",
+     "image": "libmonosgen-2.0.dylib",
+     "offset": "0xea804",
+     "symbol": "sigabrt_signal_handler",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 5,
+     "address": "0x109577fe0",
+     "image": "libsystem_platform.dylib",
+     "offset": "0x3fe0",
+     "symbol": "_sigtramp",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 6,
+     "address": "0x109a7a35c",
+     "image": "libsystem_pthread.dylib",
+     "offset": "0x635c",
+     "symbol": "pthread_kill",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 7,
+     "address": "0x18017b984",
+     "image": "libsystem_c.dylib",
+     "offset": "0x73984",
+     "symbol": "abort",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 8,
+     "address": "0x109963c18",
+     "image": "libxamarin-dotnet-debug.dylib",
+     "offset": "0x3bc18",
+     "symbol": "xamarin_unhandled_exception_handler",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 9,
+     "address": "0x109d68e38",
+     "image": "libmonosgen-2.0.dylib",
+     "offset": "0x16ce38",
+     "symbol": "mono_invoke_unhandled_exception_hook",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 10,
+     "address": "0x109c5bfe0",
+     "image": "libmonosgen-2.0.dylib",
+     "offset": "0x5ffe0",
+     "symbol": "mono_jit_exec",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 11,
+     "address": "0x109978690",
+     "image": "libxamarin-dotnet-debug.dylib",
+     "offset": "0x50690",
+     "symbol": "xamarin_main",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 12,
+     "address": "0x10751fb60",
+     "image": "ControlCatalog.iOS",
+     "offset": "0x54efb60",
+     "symbol": "main",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 13,
+     "address": "0x10926f0e4",
+     "image": "dyld_sim",
+     "offset": "0xb0e4",
+     "symbol": "start_sim",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 14,
+     "address": "0x1093c1d7c",
+     "image": "dyld",
+     "offset": "0x31d7c",
+     "symbol": "start",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "EXC_CRASH SIGABRT in ControlCatalog.iOS"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "__pthread_kill"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "pthread_kill"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "abort"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "sigabrt_signal_handler.cold.1"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "sigabrt_signal_handler"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "_sigtramp"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "xamarin_unhandled_exception_handler"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "mono_invoke_unhandled_exception_hook"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "mono_jit_exec"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "xamarin_main"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "main"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Top faulting frame is inside runtime library libsystem_kernel.dylib (__pthread_kill).",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [abort / runtime]: ControlCatalog.iOS aborted with SIGABRT at __pthread_kill (libsystem_kernel.dylib).",
+  "  Death     signal=SIGABRT exit_code=134 process=ControlCatalog.iOS",
+  "  #0        __pthread_kill (ips)",
+  "  #1        pthread_kill (ips)",
+  "  #2        abort (ips)",
+  "  #3        sigabrt_signal_handler.cold.1 (ips)",
+  "  #4        sigabrt_signal_handler (ips)",
+  "  #5        _sigtramp (ips)",
+  "  Anomalies 0 total (0 shown): none",
+  "  Suspect   runtime (medium): Top faulting frame is inside runtime library libsystem_kernel.dylib (__pthread_kill).",
+  "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

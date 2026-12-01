@@ -1,0 +1,2 @@
+darlingserver: mach-msg-error stage=send mr=0x8 msgh_id=1 port=0x5 pid=105 n=3
+darling: abort-reason kind=abort pid=108 ns=17 code=0x6 flags=0x0 reason=

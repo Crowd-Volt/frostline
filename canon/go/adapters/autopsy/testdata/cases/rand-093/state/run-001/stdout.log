@@ -1,0 +1,2 @@
+darling: native-fault-symbol tid=4 what=pc addr=0x13f2005 image=libsystem_kernel.dylib offset=0x271e2 path=/x/y
+Fatal error: Index out of range

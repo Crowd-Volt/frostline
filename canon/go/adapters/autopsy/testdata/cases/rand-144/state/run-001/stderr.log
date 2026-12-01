@@ -1,0 +1,22 @@
+noise 0 xxxx
+darling: native-fault tid=5 signal=6 code=2 pc=0xaf1918a5 lr=0x8db5bcfd
+1102 process xpc
+bootstrap libxpc
+ENOSYS error ENOSYS
+noise 5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+darling: native-fault tid=7 signal=4 code=2 pc=0x318ebebf lr=0x76fdc9a0
+linux-display launched actual-child pid=104
+linux-display launched actual-child pid=106
+noise 9 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+plan
+0x10 xpc bootstrap libxpc
+noise 12 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+1102 12 0x10 mach
+12 timed timeout libxpc 0x10
+linux-display bootstrap-stage image pid=109 waited=109 status=000b killed=1
+darling: native-fault tid=3 signal=64 code=-1 pc=0xc2fe2f77 lr=0x54b2e9c8
+darling: native-fault tid=8 signal=7 code=3 pc=0x3ada7d91 lr=0x2515d51d
+noise 18 xxxxxxxxxxxxxx
+linux-display launched actual-child pid=108
+bootstrap thread
+noise 21 

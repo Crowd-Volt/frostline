@@ -1,0 +1,5 @@
+#4  0x2442aaac in raise () from /lib/dyld_sim
+#3  0xc6941eb6 in raise () from /lib/dyld_sim
+linux-display daemon-spawn tag=app pid=107
+linux-display daemon-reaped idx=0 waited=101 status=000b
+darling: native-fault-symbol tid=2 what=pc addr=0x5a05611a image=libdispatch.dylib offset=0x34148 path=/x/y

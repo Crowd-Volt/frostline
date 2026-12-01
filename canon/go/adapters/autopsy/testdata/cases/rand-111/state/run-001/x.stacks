@@ -1,0 +1,4 @@
+* thread #3, tid = 0x5aadd
+linux-display daemon-spawn tag=tccd pid=104
+linux-display daemon-spawn tag=lsd pid=106
+linux-display daemon-spawn tag=DisplayHost pid=103

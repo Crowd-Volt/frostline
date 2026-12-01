@@ -1,0 +1,2 @@
+linux-display real-child pid=103 waited=103 status=0000
+frostline-server-died pid=101 status=1 signal=SIGSEGV generation=1 t=1.5s teardown=True

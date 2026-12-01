@@ -1,0 +1,9 @@
+linux-display launched actual-child pid=109
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+plantimeout
+lookup com.apple.nsurlsessiond failed
+plan-timeout reached
+Unimplemented syscall (451) éééé
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+Unimplemented syscall (451) hunter22 tail
+darling: exit-trace status=3 tid=2 pc=0xdbc21e22

@@ -1,0 +1,5 @@
+BUG IN CLIENT OF LIBDISPATCH: Invalid wlh state
+darling: native-fault tid=3 signal=4 code=0 pc=0x329455b0 lr=0xeda60a1f
+darling: native-fault-symbol tid=5 what=pc addr=0x3e5bbd11 image=AttributeGraph offset=0x1b488 path=/x/y
+linux-display bootstrap-reply routine=209 service=com.apple.nsurlsessiond error=124 rc=0 sender=100
+darling: native-fault-symbol tid=4 what=pc addr=0xc688a447 image=libxpc.dylib offset=0x7ac3 path=/x/y

@@ -1,0 +1,8 @@
+Exception Type:        EXC_BAD_ACCESS
+darling: native-fault-addr tid=8 pid=105 signal=5 code=3 addr=0xcbe99df6 exe=darlingserver
+linux-display launched actual-child pid=100
+Fatal error: ünïcode   sp ace
+darling: native-fault-addr tid=5 pid=101 signal=7 code=3 addr=0x5ce57729 exe=darlingserver
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+darlingserver: mach-msg-error stage=send mr=0x8 msgh_id=4 port=0x5 pid=106 n=3
+darling: native-fault-frame tid=5 frame=0 fp=0xbef35b14 lr=0x5e549821

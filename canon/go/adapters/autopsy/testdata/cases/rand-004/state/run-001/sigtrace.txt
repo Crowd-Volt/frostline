@@ -1,0 +1,64 @@
+plain line 0
+darling: native-fault tid=8 signal=11 code=1 pc=0xe51f6cc5 lr=0x8b14f04 mono_us=32896817
+plain line 2
+plain line 3
+plain line 4
+plain line 5
+plain line 6
+linux-display bootstrap-reply routine=200 service=com.apple.foo.service error=124 rc=5 sender=106
+plain line 8
+plain line 9
+Unimplemented syscall (3)
+plain line 11
+plain line 12
+plan  timeout
+darling: native-fault tid=3 signal=11 code=1 pc=0x6efbde8f lr=0xfc2879c1 mono_us=1028994124
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+plain line 16
+plain line 17
+SIG9 t=1 sender_pid=107 sender_tid=1 sender_comm=DisplayHost x target_pid=108 target_comm=DemoApp code=-2
+darling: native-fault tid=1 signal=11 code=1 pc=0x4d32489c lr=0x63bbd18a mono_us=1038691545
+darling: native-fault tid=3 signal=11 code=1 pc=0xd9a7700f lr=0x189f00ab mono_us=220984123
+darling: native-fault-symbol tid=8 what=pc addr=0x3f2c84db image=dyld_sim offset=0x1afb0 path=/x/y
+darling: native-fault tid=8 signal=11 code=1 pc=0x51425987 lr=0x3e21060b mono_us=574207490
+plain line 23
+darling: native-fault tid=3 signal=11 code=1 pc=0x11dd8007 lr=0xe5678726 mono_us=237127997
+darling: native-fault tid=7 signal=11 code=1 pc=0xb91457d8 lr=0x28cbdc50 mono_us=982566702
+darling: native-fault tid=4 signal=11 code=1 pc=0x3460825b lr=0x38409067 mono_us=30127811
+plain line 27
+plain line 28
+plain line 29
+darling: native-fault tid=1 signal=11 code=1 pc=0x879c58ea lr=0xe550fc90 mono_us=685274217
+plain line 31
+plain line 32
+plain line 33
+linux-display real-child pid=105 waited=105 status=0086
+plain line 35
+darling: native-fault tid=4 signal=11 code=1 pc=0x95c8b955 lr=0xe918fcfe mono_us=758920963
+plain line 37
+linux-display launched actual-child pid=109
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+plain line 40
+darling: native-fault-addr tid=6 pid=105 signal=5 code=0 addr=0x4f5d4d88 exe=tccd
+plain line 42
+linux-display daemon-reaped idx=1 tag=notifyd waited=103 status=0009
+plain line 44
+darling: native-fault tid=6 signal=11 code=1 pc=0xf3364444 lr=0x710ce104 mono_us=266152529
+plain line 46
+plain line 47
+plain line 48
+plain line 49
+plain line 50
+darling: native-fault-symbol tid=4 what=pc addr=0x7de16680 image=UIKitCore offset=0x16738 path=/x/y
+darling: native-fault tid=4 signal=11 code=1 pc=0x3eac2324 lr=0x5fd7a390 mono_us=1015581101
+darling: native-fault tid=6 signal=11 code=1 pc=0xa3090f91 lr=0x914553e3 mono_us=9847553
+frostline-server-died pid=100 status=0 signal=- generation=1 t=1.5s teardown=False
+darling: native-fault tid=3 signal=11 code=1 pc=0xeebb82d8 lr=0xba453125 mono_us=219793191
+darling: native-fault tid=4 signal=11 code=1 pc=0xd9b13a8b lr=0x84d03dc2 mono_us=822643129
+plain line 57
+darling: native-fault tid=3 signal=11 code=1 pc=0x3b2b0b4 lr=0x660ef1bc mono_us=9392487
+plain line 59
+plain line 60
+plain line 61
+plain line 62
+darling: native-fault tid=5 signal=11 code=1 pc=0xcfa0302b lr=0xde596959 mono_us=26892727

@@ -1,0 +1,62 @@
+linux-display daemon-reaped idx=0 waited=105 status=0000
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+Fatal error: tok_abcdef0123456789
+    frame #3: 0x2d1f3243 UIKitCore`start + 9
+darling: native-fault tid=1 signal=11 code=1 pc=0x4d45da38 lr=0xbd163a62 mono_us=307702237
+    frame #2: 0xfb060ac1 libsystem_kernel.dylib`main + 24
+linux-display daemon-reaped idx=4 waited=105 status=0000
+Program received signal SIGABRT, Aborted.
+linux-display daemon-reaped idx=3 waited=109 status=0100
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+darling: native-fault tid=6 signal=11 code=1 pc=0xfd537e53 lr=0xad761a51 mono_us=884721189
+    frame #3: 0xa2805042 libdispatch.dylib`main + 7
+darling: native-fault tid=3 signal=11 code=1 pc=0xa6c63694 lr=0xa8933b17 mono_us=801965957
+    frame #0: 0x46f3637b -`-[VC crash] + 69
+    frame #2: 0x33a6adf4 UIKitCore`-[VC crash] + 61
+linux-display daemon-reaped idx=4 waited=104 status=000b
+linux-display daemon-reaped idx=2 tag=DisplayHost waited=102 status=0000
+darling: native-fault tid=7 signal=11 code=1 pc=0x6ca62357 lr=0xac18955d mono_us=1030155189
+darling: native-fault tid=3 signal=11 code=1 pc=0x62dad498 lr=0xe8b54bd9 mono_us=124036750
+darling: native-fault tid=8 signal=11 code=1 pc=0x3c463e62 lr=0x1caf6caf mono_us=647064832
+Fatal error: Bearer abcdefgh12345678
+linux-display daemon-reaped idx=0 tag=notifyd waited=106 status=0009
+frostline-server-died pid=103 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=False
+linux-display daemon-reaped idx=0 tag=app waited=104 status=0000
+darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=4 port=0x5 pid=102 n=3
+linux-display daemon-reaped idx=4 waited=105 status=0009
+linux-display daemon-reaped idx=1 waited=102 status=0009
+#0  0x32def1dd in raise () from /lib/libdispatch.dylib
+linux-display daemon-reaped idx=1 tag=tccd waited=100 status=0000
+    frame #0: 0xed1051ab libxpc.dylib`start + 80
+linux-display daemon-reaped idx=3 waited=100 status=0100
+Crashed Thread:        1
+linux-display daemon-reaped idx=4 tag=tccd waited=108 status=0009
+darling: native-fault tid=6 signal=11 code=1 pc=0x4ccfbd86 lr=0x6eb1033c mono_us=287309236
+    frame #0: 0xa47128df libdispatch.dylib`-[VC crash] + 58
+Fatal error: Bearer abcdefgh12345678
+darling: native-fault tid=1 signal=11 code=1 pc=0xa756eca7 lr=0xb1034414 mono_us=135298181
+linux-display daemon-reaped idx=1 waited=102 status=0009
+linux-display daemon-reaped idx=4 waited=107 status=0009
+darling: native-fault tid=5 signal=11 code=1 pc=0xaefcd870 lr=0xad2a6d84 mono_us=92271635
+    frame #4: 0xe88ddeea AttributeGraph`start + 34
+darling: native-fault tid=5 signal=11 code=1 pc=0x184032fd lr=0x8059a9f4 mono_us=781238772
+Fatal error: tok_abcdef0123456789
+    frame #1: 0xa0fe2bd DemoApp`-[VC crash] + 13
+darling: native-fault tid=5 signal=11 code=1 pc=0x61a30634 lr=0xe3466a69 mono_us=73271787
+    frame #5: 0xf48e9389 dyld_sim`start + 18
+darling: native-fault tid=5 signal=11 code=1 pc=0xd283d0f4 lr=0x6071a58f mono_us=156760659
+darling: native-fault tid=6 signal=11 code=1 pc=0x139a11ef lr=0xc2268ede mono_us=982595701
+linux-display daemon-reaped idx=1 waited=109 status=0000
+linux-display daemon-reaped idx=4 tag=notifyd waited=109 status=0000
+    frame #3: 0xb27a1b10 DemoApp`start + 62
+darling: native-fault tid=2 signal=11 code=1 pc=0xef4668ee lr=0x311253c8 mono_us=163087504
+linux-display daemon-reaped idx=2 tag=DemoApp waited=105 status=0100
+    frame #3: 0x363c4804 libdispatch.dylib`start + 97
+linux-display daemon-reaped idx=3 waited=107 status=000b
+darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=7 port=0x5 pid=106 n=3
+darling: native-fault tid=8 signal=11 code=1 pc=0x89552104 lr=0x5594d390 mono_us=341486601
+    frame #0: 0xc75290b0 libsystem_kernel.dylib`start + 50
+    frame #4: 0xa99c30f8 -`start + 21
+    frame #5: 0x9422d766 libsystem_kernel.dylib`main + 9
+darling: native-fault tid=3 signal=11 code=1 pc=0x4768fc0c lr=0xf990a0ab mono_us=748700481
+linux-display daemon-reaped idx=3 waited=109 status=0000

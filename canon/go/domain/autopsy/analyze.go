@@ -1,0 +1,698 @@
+package autopsy
+
+import (
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// RootError is why a folder could not be opened as a root. Class is the kind of failure, named as the engine named it in the notes
+// of an answer ("PermissionError" for a symbolic link, "FileNotFoundError" for a missing or not-a-folder path).
+type RootError struct {
+	Class, Message string
+	// Refused is the name of a symbolic-linked root, noted among the refused links.
+	Refused string
+}
+
+func (e *RootError) Error() string { return e.Message }
+
+// ControllerStep says what became of a controller path.
+type ControllerStep int
+
+// The outcomes of opening a controller folder.
+const (
+	// ControllerFound: the folder is open.
+	ControllerFound ControllerStep = iota
+	// ControllerSkip: not the real path of itself (a link): the next row of the launch record is tried.
+	ControllerSkip
+	// ControllerStop: it cannot be read: no controller is used.
+	ControllerStop
+)
+
+// ExtraRoot is a folder beside the run that holds evidence of it: the app's own run folder, the frames.
+type ExtraRoot struct{ Label, Path string }
+
+// Source is what the analysis reads and how it opens what the run names.
+type Source struct {
+	// Run is the run's folder, Name its name and Path the path the answer shows.
+	Run        Folder
+	OpenExtra  func(label, path string) (Folder, *RootError)
+	OpenCtl    func(path string) (Folder, ControllerStep)
+	Session    *Obj
+	Device     value
+	Name, Path string
+	// ControllerParent is the folder the runner's controller folders are in, "" when this run may name none.
+	ControllerParent string
+	Extra            []ExtraRoot
+	Secrets          [][]byte
+}
+
+// Options bound one analysis.
+type Options struct {
+	// Now is the clock (monotonic) and Seconds how long the analysis may read: 1.5 seconds.
+	Now     func() time.Time
+	Seconds float64
+}
+
+// DefaultSeconds is how long an analysis may read.
+const DefaultSeconds = 1.5
+
+var controllerName = regexp.MustCompile(`^app-h85-I-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$`)
+
+type discovered struct {
+	root     *Root
+	rel      string
+	priority int
+}
+
+type treeCandidate struct {
+	root  *Root
+	rel   string
+	mtime float64
+}
+
+type frameCandidate struct {
+	path  string
+	kind  string
+	mtime float64
+	size  int64
+}
+
+type namedRoot struct {
+	root *Root
+	rel  string
+}
+
+// filePriority is _file_priority: which files are read first when there are more than can be.
+func filePriority(rel string) int {
+	base := strings.ToLower(baseName(rel))
+	switch base {
+	case "stderr.log", "server.log", "stdout.log", "run-sh.log", "supervisor.log":
+		return 0
+	case "session.json", "result.json", "timeline.jsonl", "agent-calls.jsonl", "memory.events", "pids.events":
+		return 1
+	}
+	for _, suffix := range []string{".ips", ".crash", ".stacks", ".gdb", ".lldb"} {
+		if strings.HasSuffix(base, suffix) {
+			return 2
+		}
+	}
+	if strings.Contains(base, "sigtrace") || strings.Contains(base, "sigkill") {
+		return 2
+	}
+	if strings.Contains(base, "maps") || strings.Contains(base, "sym") {
+		return 3
+	}
+	for _, suffix := range []string{".stderr", ".log", ".out", ".jsonl"} {
+		if strings.HasSuffix(base, suffix) {
+			return 4
+		}
+	}
+	return 5
+}
+
+// Analyze is analyze_run: it reads the run and the folders its evidence is in, and answers the autopsy object.
+func Analyze(src *Source, opt Options) *Obj {
+	t0 := opt.Now()
+	budget := &Budget{Now: opt.Now, Deadline: t0.Add(time.Duration(opt.Seconds * float64(time.Second)))}
+	s := scrubber{secrets: src.Secrets}
+	main := NewRoot(src.Run, budget)
+	roots := []*Root{main}
+	seen := map[string]bool{main.Identity(): true}
+	var notes []string
+	for _, ex := range src.Extra {
+		if ex.Path == "" {
+			continue
+		}
+		f, err := src.OpenExtra(ex.Label, ex.Path)
+		if err != nil {
+			if err.Refused != "" {
+				budget.Refuse(err.Refused)
+			}
+			if len(notes) < notesCap {
+				notes = append(notes, fmt.Sprintf("skipped %s: %s", ex.Label, err.Class))
+			}
+			continue
+		}
+		if !seen[f.Identity()] {
+			seen[f.Identity()] = true
+			roots = append(roots, NewRoot(f, budget))
+		}
+	}
+
+	// Phase 1: discover the files of every root
+	var found []discovered
+	var frames []frameCandidate
+	var trees []treeCandidate
+	var mapsFiles, symFiles, ipsFiles []namedRoot
+	for _, r := range roots {
+		r.Walk(func(rel string, mtime float64) bool {
+			low := strings.ToLower(baseName(rel))
+			e := ext(low)
+			disp := r.Display(rel)
+			if strings.HasPrefix(disp, "controller/") {
+				return true
+			}
+			kind := frameExts[e]
+			if kind == "" && low == "display.rgba" {
+				kind = "rgba"
+			}
+			if kind != "" {
+				if f := r.open(rel); f != nil {
+					frames = append(frames, frameCandidate{path: disp, kind: kind, mtime: f.ModTime(), size: f.Size()})
+					_ = f.Close()
+				}
+				return true
+			}
+			if e == ".json" && (strings.Contains(low, "tree") || low == "ui-tree.json" || low == "ax-tree.json") {
+				trees = append(trees, treeCandidate{root: r, rel: rel, mtime: mtime})
+			}
+			if strings.Contains(low, "maps") && (e == ".txt" || e == ".log" || e == "") && !strings.HasSuffix(low, ".json") {
+				mapsFiles = append(mapsFiles, namedRoot{r, rel})
+			}
+			if containsAny(low, "symmap", "symbol", "shared-cache", "shared_cache") && (e == ".json" || e == ".map" || e == ".syms" || e == ".nm" || e == ".txt") {
+				symFiles = append(symFiles, namedRoot{r, rel})
+			}
+			if e == ".ips" {
+				ipsFiles = append(ipsFiles, namedRoot{r, rel})
+			}
+			if hasSuffixAny(low, skipBuildSuffixes) || binaryExts[e] {
+				return true
+			}
+			found = append(found, discovered{root: r, rel: rel, priority: filePriority(rel)})
+			return true
+		})
+	}
+	sort.SliceStable(found, func(i, j int) bool {
+		a, b := found[i], found[j]
+		if a.priority != b.priority {
+			return a.priority < b.priority
+		}
+		if a.root.Label() != b.root.Label() {
+			return a.root.Label() < b.root.Label()
+		}
+		return a.rel < b.rel
+	})
+	filesSkipped := max(0, len(found)-maxScanFiles)
+	scanList := first(found, maxScanFiles)
+	if filesSkipped > 0 {
+		budget.Truncated = true
+	}
+
+	// Phase 2: the maps and symbol maps, so the stacks are named in one pass
+	syms := newSymbolTable()
+	for _, m := range first(mapsFiles, 8) {
+		syms.loadMaps(m.root, m.rel, budget)
+	}
+	for _, m := range first(symFiles, 8) {
+		syms.loadSymbolMap(m.root, m.rel, budget)
+	}
+
+	// Phase 3: the session, the controller and the timeline
+	sess := NewObj()
+	if src.Session != nil {
+		for _, k := range src.Session.Keys() {
+			sess.Set(k, src.Session.Get(k))
+		}
+	}
+	if sess.Len() == 0 {
+		if doc, ok := main.ReadJSON("session.json", maxJSONBytes); ok {
+			if o, isObj := doc.(*Obj); isObj {
+				sess = o
+			}
+		}
+	}
+	controller := runnerController(main, src, budget)
+	var cgroupRecord value
+	if controller != nil {
+		if doc, ok := controller.ReadJSON("unit-cgroup.json", maxJSONBytes); ok {
+			cgroupRecord = doc
+		}
+	}
+
+	var timelineEnd *Row
+	firstUI := false
+	timelineRel := ""
+	for _, r := range roots {
+		for _, cand := range []string{"run/timeline.jsonl", "timeline.jsonl"} {
+			for _, row := range r.ReadJSONL(cand) {
+				timelineRel = r.Display(cand)
+				ev := row.Doc.Get("event")
+				if ev == "first-ui" || ev == "first_ui" || ev == "ui-ready" {
+					firstUI = true
+				}
+				if ev == "end" || truthy(row.Doc.Get("reason")) {
+					rowCopy := row
+					timelineEnd = &rowCopy
+				}
+			}
+			if timelineRel != "" {
+				break
+			}
+		}
+		if timelineRel != "" {
+			break
+		}
+	}
+
+	var lastCall *callTimeout
+	var transcriptTree value
+	transcriptSource := ""
+	for _, row := range main.ReadJSONL("agent-calls.jsonl") {
+		res := asObj(row.Doc.Get("result"))
+		argv, _ := row.Doc.Get("argv").([]value)
+		if res.Get("ok") == false && res.Get("error") == "timeout" {
+			c := &callTimeout{line: row.Line, message: s.str(res.Get("message"), 180), hasArg: len(argv) > 0}
+			if len(argv) > 0 {
+				c.argv0 = argv[0]
+			}
+			lastCall = c
+		}
+		if len(argv) > 0 && isUITreeVerb(argv[0]) {
+			if _, ok := res.Get("nodes").([]value); ok {
+				transcriptTree, transcriptSource = res, fmt.Sprintf("agent-calls.jsonl:%d", row.Line)
+			}
+		}
+	}
+
+	// Phase 4: the controller's cgroup counters
+	ev := newEvidence(budget, s)
+	if controller != nil {
+		ev.cgroupCounters(cgroupRecord)
+	}
+
+	// Phase 5: the crash reports, then every log, for faults, aborts, signals, anomalies and daemon loops
+	filesScanned := 0
+	for _, f := range first(ipsFiles, 6) {
+		raw, ok := f.root.ReadJSONText(f.rel, maxJSONBytes)
+		if !ok || raw == "" {
+			continue
+		}
+		parsed, err := parseIPS(raw, f.root.Display(f.rel), syms, s, budget)
+		if err != nil {
+			budget.ArtifactError(f.root.Display(f.rel), err.Error())
+			continue
+		}
+		if parsed != nil {
+			ev.traces = append(ev.traces, traceFromObj(parsed))
+			filesScanned++
+		}
+	}
+	if controller != nil {
+		scanList = append([]discovered{{root: controller, rel: "app.stderr"}}, scanList...)
+	}
+	for _, d := range scanList {
+		if !budget.TimeLeft() {
+			break
+		}
+		low := strings.ToLower(baseName(d.rel))
+		if hasSuffixAny(low, []string{".ips", ".json", ".jsonl"}) || low == "memory.events" || low == "pids.events" || low == "pids.current" ||
+			low == "pids.max" || low == "cgroup.events" {
+			continue
+		}
+		lines := d.root.ReadLines(d.rel)
+		if len(lines) == 0 {
+			continue
+		}
+		filesScanned++
+		ev.scanFile(d.rel, d.root.Display(d.rel), lines, controller != nil && d.root == controller)
+	}
+	ev.daemonLoops()
+
+	// Phase 6: the verdict and the layer
+	in := &verdictInput{syms: syms, ev: ev, sess: sess, timelineEnd: timelineEnd, timelineRel: timelineRel, lastCall: lastCall, firstUI: firstUI,
+		trustedControl: controller != nil}
+	verdict, hints := buildVerdict(in, s)
+
+	// Phase 7: the UI at death and the last frames
+	ui := NewObj("available", false, "tree_source", nil, "focused_element", nil, "visible_alerts", []value{}, "top_level_views", []value{},
+		"node_count", int64(0), "frames", []value{})
+	sort.SliceStable(trees, func(i, j int) bool {
+		a, b := trees[i], trees[j]
+		if a.mtime != b.mtime {
+			return a.mtime > b.mtime
+		}
+		return a.rel > b.rel
+	})
+	summarized := false
+	for _, t := range first(trees, maxScanFiles) {
+		if !budget.TimeLeft() {
+			summarized = true
+			break
+		}
+		doc, ok := t.root.ReadJSON(t.rel, maxJSONBytes)
+		if !ok {
+			continue
+		}
+		switch doc.(type) {
+		case *Obj, []value:
+			if sum := summarizeTree(doc, t.root.Display(t.rel), s, budget); sum != nil {
+				ui.Update(sum)
+			}
+			summarized = true
+		}
+		if summarized {
+			break
+		}
+	}
+	if !summarized && transcriptTree != nil {
+		if sum := summarizeTree(transcriptTree, transcriptSource, s, budget); sum != nil {
+			ui.Update(sum)
+		}
+	}
+	sort.SliceStable(frames, func(i, j int) bool {
+		a, b := frames[i], frames[j]
+		if a.mtime != b.mtime {
+			return a.mtime > b.mtime
+		}
+		return a.path > b.path
+	})
+	shown := []value{}
+	for _, f := range first(frames, framesCap) {
+		shown = append(shown, NewObj("path", f.path, "kind", f.kind, "timestamp_utc", isoTime(f.mtime), "mtime", roundMillis(f.mtime), "bytes", f.size))
+	}
+	ui.Set("frames", shown)
+
+	appMeta := asObj(sess.Get("app"))
+	var appOut value
+	if appMeta.Len() > 0 {
+		srcName := baseName(strings.TrimRight(pyStr(firstTruthy(appMeta.Get("source"), "")), "/"))
+		var name value
+		if strings.HasSuffix(srcName, ".app") {
+			name = srcName[:len(srcName)-4]
+		} else if d := appMeta.Get("display"); truthy(d) {
+			name = d
+		}
+		appOut = NewObj("name", name, "bundle_id", appMeta.Get("bundle_id"), "version", appMeta.Get("version"))
+	}
+
+	budget.TimeLeft()
+	if budget.Truncated && verdict.Str("kind") == "ok" {
+		hints.Set("confidence", "low")
+		hints.Set("rationale", "No fatal evidence was found in the portion of the run that was scanned.")
+	}
+	elapsed := roundTenth(float64(opt.Now().Sub(t0)) / float64(time.Millisecond))
+	kind := verdict.Str("kind")
+	next := fmt.Sprintf("frostline logs --run %s --native --tail 40", src.Name)
+	if acts := hints.List("next_actions"); len(acts) > 0 {
+		if c := asObj(acts[0]).Get("command"); truthy(c) {
+			next = pyStr(c)
+		}
+	}
+	device := firstTruthy(src.Device, sess.Get("device"))
+
+	anomalies := make([]value, len(ev.anomalies))
+	for i, a := range ev.anomalies {
+		anomalies[i] = a
+	}
+	counts := NewObj()
+	for _, k := range anomalyKinds {
+		counts.Set(k, ev.counts[k])
+	}
+	refused := budget.refused
+	if refused == nil {
+		refused = []string{}
+	}
+	notesV := make([]value, 0, len(notes))
+	for _, n := range notes {
+		notesV = append(notesV, n)
+	}
+	refusedV := make([]value, len(refused))
+	for i, r := range refused {
+		refusedV[i] = r
+	}
+	artErrors := NewObj()
+	for _, file := range budget.errorOrder {
+		artErrors.Set(s.text(file, -1), budget.errors[file])
+	}
+	truncated := budget.Truncated
+	if !budget.TimeLeft() {
+		truncated = true
+	}
+	out := NewObj(
+		"ok", true,
+		"cmd", "autopsy",
+		"schema_version", int64(schemaVersion),
+		"run", NewObj("name", src.Name, "path", src.Path, "device", device, "state", mapRunState(kind, sess), "app", appOut, "elapsed_ms", elapsed),
+		"verdict", verdict,
+		"anomalies", NewObj("total_seen", int64(ev.total), "returned", int64(len(anomalies)), "cap", int64(anomalyCap), "counts_by_kind", counts, "items", anomalies),
+		"ui_state", ui,
+		"hints", hints,
+		"artifacts", NewObj("files_scanned", int64(filesScanned), "files_skipped", int64(filesSkipped), "refused_symlinks", refusedV, "notes", notesV,
+			"truncated_lines", int64(budget.TruncatedLines)),
+		"redacted", true,
+		"artifact_errors", artErrors,
+		"truncated", truncated,
+		"next", next,
+	)
+	cleaned, _ := s.recursive(out).(*Obj)
+	return enforceBudget(cleaned, maxOutputBytes)
+}
+
+func isUITreeVerb(v value) bool {
+	s, ok := v.(string)
+	return ok && (s == "ui-tree" || s == "find" || s == "tap-label" || s == "look")
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSuffixAny(s string, suffixes []string) bool {
+	for _, suffix := range suffixes {
+		if strings.HasSuffix(s, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// mapRunState is _map_run_state: the run's state, as the verdict puts it.
+func mapRunState(kind string, sess *Obj) string {
+	switch kind {
+	case "crash", "abort":
+		return "crashed"
+	case "oom":
+		return "oom"
+	case "resource-limit":
+		return "limit-hit"
+	case "timeout", "hang":
+		return "hung"
+	case "daemon-crash-loop":
+		return "failed"
+	case "exit-nonzero":
+		return "exited"
+	}
+	if truthy(sess.Get("state")) {
+		return pyStr(sess.Get("state"))
+	}
+	if kind == "ok" {
+		return "ok"
+	}
+	return "unknown"
+}
+
+// isoTime is _iso: a time as the answer shows it.
+func isoTime(mtime float64) value {
+	if math.IsNaN(mtime) || math.IsInf(mtime, 0) {
+		return nil
+	}
+	sec := math.Floor(mtime)
+	return time.Unix(int64(sec), 0).UTC().Format("2006-01-02T15:04:05Z")
+}
+
+// roundMillis is round(x, 3), and roundTenth round(x, 1): exact decimal rounding of the binary value, as Python does it.
+func roundMillis(x float64) float64 {
+	r, _ := strconv.ParseFloat(strconv.FormatFloat(x, 'f', 3, 64), 64)
+	return r
+}
+
+func roundTenth(x float64) float64 {
+	r, _ := strconv.ParseFloat(strconv.FormatFloat(x, 'f', 1, 64), 64)
+	return r
+}
+
+// cgroupCounters notes the OOM kills and the pids limit hits the launch cgroup counted.
+func (e *evidence) cgroupCounters(record value) {
+	files := asObj(asObj(asObj(record).Get("cgroup")).Get("files"))
+	const source = "controller/unit-cgroup.json"
+	for _, c := range []struct{ name, counter string }{{"memory.events", "oom_kill"}, {"pids.events", "max"}} {
+		raw, ok := files.Get(c.name).(string)
+		if !ok || chars(raw) > maxLineBytes {
+			continue
+		}
+		for _, line := range splitLines(raw) {
+			key, value, _ := strings.Cut(line, " ")
+			count, ok := parseInt(value)
+			if key != c.counter || !ok || count == 0 || count < 0 {
+				continue
+			}
+			if c.name == "memory.events" {
+				e.oomHits = append(e.oomHits, cgroupHit{file: source, line: 1, count: count, excerpt: line})
+				e.addAnomaly("cgroup_oom", source, 1, fmt.Sprintf("cgroup memory.events %s=%d", key, count),
+					&anomalyArgs{code: key, hasCode: true, excerpt: line})
+			} else {
+				e.pidsHits = append(e.pidsHits, cgroupHit{file: source, line: 1, count: count, excerpt: line})
+				e.addAnomaly("cgroup_pids_max", source, 1, fmt.Sprintf("cgroup pids.events max=%d", count),
+					&anomalyArgs{code: "pids.max", hasCode: true, excerpt: line})
+			}
+			break
+		}
+	}
+}
+
+// splitLines is str.splitlines().
+func splitLines(s string) []string {
+	var out []string
+	start := 0
+	runes := []rune(s)
+	pos := make([]int, 0, len(runes)+1)
+	for i := range s {
+		pos = append(pos, i)
+	}
+	pos = append(pos, len(s))
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch r {
+		case '\n', '\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', ' ', ' ':
+			out = append(out, s[start:pos[i]])
+			start = pos[i+1]
+		case '\r':
+			out = append(out, s[start:pos[i]])
+			if i+1 < len(runes) && runes[i+1] == '\n' {
+				i++
+			}
+			start = pos[i+1]
+		}
+	}
+	if start < len(s) {
+		out = append(out, s[start:])
+	}
+	return out
+}
+
+// daemonLoops notes the daemons that were reaped or respawned over and over, and a darlingserver that died.
+func (e *evidence) daemonLoops() {
+	for _, name := range sortedKeys(e.reaps) {
+		reaps := e.reaps[name]
+		if len(reaps) < 2 {
+			continue
+		}
+		last := reaps[len(reaps)-1]
+		how := last.status.signame
+		if how == "" {
+			how = "exit " + pyInt(last.status.exitCode)
+		}
+		detail := fmt.Sprintf("daemon %s crash-looped (%d exits, last %s)", name, len(reaps), how)
+		e.loops = append(e.loops, daemonLoop{name: name, count: len(reaps), file: last.file, line: last.ln, status: last.status, excerpt: last.line})
+		e.addAnomaly("daemon_crash_loop", last.file, last.ln, detail, &anomalyArgs{process: name, code: how, hasCode: true, excerpt: last.line})
+	}
+	for _, tag := range sortedKeys(e.spawns) {
+		spawns := e.spawns[tag]
+		if _, reaped := e.reaps[tag]; len(spawns) < 3 || reaped {
+			continue
+		}
+		last := spawns[len(spawns)-1]
+		detail := fmt.Sprintf("daemon %s respawned %d times (last pid=%s)", tag, len(spawns), last.text)
+		e.loops = append(e.loops, daemonLoop{name: tag, count: len(spawns), file: last.file, line: last.line, excerpt: detail})
+		e.addAnomaly("daemon_crash_loop", last.file, last.line, detail, &anomalyArgs{process: tag, code: "respawn-loop", hasCode: true, excerpt: detail})
+	}
+	if d := e.serverDeath; d != nil {
+		how := "exit " + strconv.FormatInt(d.exitState, 10)
+		if d.hasSignal && d.signal != "" {
+			how = d.signal
+		}
+		e.addAnomaly("daemon_crash_loop", d.file, d.line, fmt.Sprintf("darlingserver died (%s)", how),
+			&anomalyArgs{process: "darlingserver", code: how, hasCode: true})
+	}
+}
+
+// runnerController opens the controller folder a verified agent run links to: one in the box's own controller-runs folder, named as
+// the runner names them, that is its own real path.
+func runnerController(main *Root, src *Source, b *Budget) *Root {
+	if src.ControllerParent == "" || src.OpenCtl == nil {
+		return nil
+	}
+	for _, row := range main.ReadJSONL("run/launch.stdout") {
+		p, ok := row.Doc.Get("controller").(string)
+		if row.Doc.Get("installed") != true || !ok {
+			continue
+		}
+		clean := CleanPath(p)
+		dir, name := splitPath(clean)
+		if dir != src.ControllerParent || !controllerName.MatchString(name) {
+			continue
+		}
+		f, step := src.OpenCtl(clean)
+		switch step {
+		case ControllerFound:
+			return NewRoot(f, b)
+		case ControllerSkip:
+			continue
+		case ControllerStop:
+			return nil
+		}
+	}
+	return nil
+}
+
+// CleanPath is str(Path(p)): the empty parts and "." parts of the path go, ".." stays.
+func CleanPath(p string) string {
+	abs := strings.HasPrefix(p, "/")
+	var parts []string
+	for _, part := range strings.Split(p, "/") {
+		if part != "" && part != "." {
+			parts = append(parts, part)
+		}
+	}
+	out := strings.Join(parts, "/")
+	if abs {
+		return "/" + out
+	}
+	if out == "" {
+		return "."
+	}
+	return out
+}
+
+func splitPath(p string) (dir, name string) {
+	i := strings.LastIndexByte(p, '/')
+	switch {
+	case i < 0:
+		return ".", p
+	case i == 0:
+		return "/", p[1:]
+	}
+	return p[:i], p[i+1:]
+}
+
+// traceFromObj reads the crash an .ips report parsed into back as a trace.
+func traceFromObj(o *Obj) *traceCrash {
+	t := &traceCrash{kind: o.Str("kind"), file: o.Str("file"), excerpt: o.Str("excerpt"), thread: o.Get("thread"), faultAddress: o.Get("fault_address"),
+		abortReason: o.Get("abort_reason"), signal: o.Obj("signal"), process: o.Obj("process"), frames: o.List("frames")}
+	if n, ok := o.Get("line").(int64); ok {
+		t.line = int(n)
+	}
+	return t
+}
+
+// ReadSession reads the session record a saved run holds, as the engine does before it asks about the run: a record that cannot be
+// read, is too big or is not an object is none.
+func ReadSession(f Folder, opt Options) *Obj {
+	b := &Budget{Now: opt.Now, Deadline: opt.Now().Add(time.Duration(opt.Seconds * float64(time.Second)))}
+	doc, ok := NewRoot(f, b).ReadJSON("session.json", maxJSONBytes)
+	if !ok {
+		return nil
+	}
+	o, _ := doc.(*Obj)
+	return o
+}

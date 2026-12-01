@@ -1,0 +1,17 @@
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+* thread #1
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+linux-display bootstrap-reply routine=201 service=com.apple.mobile.keybagd error=0 rc=0 sender=108
+frostline-server-died pid=105 status=1 signal=- generation=1 t=1.5s teardown=False
+darling: exit-trace status=3 tid=1 pc=0x1c572dc5
+frostline-server-died pid=106 status=1 signal=SIGKILL generation=1 t=1.5s teardown=True
+frostline-server-died pid=100 status=3 signal=- generation=1 t=1.5s teardown=False
+linux-display bootstrap-reply routine=206 service=com.apple.foo.service error=124 rc=5 sender=102
+* thread #1, stop reason = signal SIGABRT
+linux-display bootstrap-reply routine=203 service=com.apple.foo.service error=0 rc=5 sender=100
+Exception Type:        EXC_CRASH (SIGABRT)
+linux-display bootstrap-reply routine=209 service=com.apple.nsurlsessiond error=0 rc=0 sender=100
+Fatal error: hunter22
+* thread #1, stop reason = EXC_BREAKPOINT
+Fatal error: Bearer abcdefgh12345678
+frostline-server-died pid=107 status=3 signal=- generation=1 t=1.5s teardown=True

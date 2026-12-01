@@ -1,0 +1,18 @@
+NSCocoaErrorDomain Code=4099
+bootstrap_look_up of com.apple.foo.service failed with 1102
+linux-display daemon-spawn tag=lsd pid=109
+Fatal error: ünïcode   sp ace
+NSCocoaErrorDomain Code=4098 "service named com.apple.mobile.keybagd"
+NSCocoaErrorDomain Code=4098 "service named com.apple.nsurlsessiond"
+Fatal error: ünïcode   sp ace
+lookup com.example.Bar failed
+linux-display daemon-spawn tag=lsd pid=106
+linux-display daemon-spawn tag=app pid=109
+Fatal error: ünïcode   sp ace
+darling: native-fault tid=5 signal=11 code=1 pc=0x6f0dbc13 lr=0x6a33e27e
+linux-display daemon-spawn tag=DemoApp pid=102
+linux-display daemon-spawn tag=tccd pid=101
+linux-display daemon-spawn tag=darlingserver pid=108
+mach port "com.apple.nsurlsessiond" failed
+NSCocoaErrorDomain Code=4099
+Fatal error: ünïcode   sp ace

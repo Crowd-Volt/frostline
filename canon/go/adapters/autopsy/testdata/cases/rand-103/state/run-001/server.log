@@ -1,0 +1,33 @@
+frostline-server-died pid=104 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=True
+linux-display daemon-reaped idx=1 waited=103 status=0100
+frostline-limit-hit name=unit-memory lane=canon pid=100 proc=lsd value=23 limit=89 real=unbounded action= n=4 t_us=5
+frostline-limit-hit name=bogus-limit lane=canon pid=101 proc=lsd value=44 limit=66 real=unbounded action=hit n=2 t_us=5
+linux-display fatal bootstrap-request-bound
+linux-display daemon-reaped idx=4 tag=notifyd waited=109 status=0100
+frostline-limit-hit name=scene-layers lane=canon pid=108 proc=app value=40 limit=26 real=unbounded action=hit n=3 t_us=5
+linux-display fatal bootstrap-request-bound=7
+linux-display daemon-spawn tag=app pid=102
+darling: abort-reason kind=abort ns=17 code=0x4 flags=0x0 reason=uncaught exception in app
+linux-display fatal bootstrap-request-bound
+linux-display daemon-spawn tag=app pid=105
+Unimplemented syscall (451) ééé
+Unimplemented syscall (451) 
+linux-display daemon-spawn tag=app pid=102
+Unimplemented syscall (451) éé
+frostline-server-died pid=105 status=3 signal=- generation=1 t=1.5s teardown=False
+linux-display daemon-spawn tag=tccd pid=104
+linux-display daemon-spawn tag=darlingserver pid=107
+linux-display daemon-spawn tag=tccd pid=103
+Fatal error: ünïcode   sp ace
+Fatal error: ünïcode   sp ace
+linux-display daemon-reaped idx=4 tag=app waited=106 status=0000
+linux-display fatal bootstrap-request-bound
+linux-display daemon-reaped idx=2 tag=lsd waited=107 status=0100
+linux-display daemon-reaped idx=2 tag=lsd waited=106 status=0100
+frostline-limit-hit name=unit-pids lane=canon pid=104 proc=darlingserver value=41 limit=47 real=unbounded action=high-water n=7 t_us=5
+linux-display daemon-reaped idx=3 tag=DemoApp waited=100 status=0100
+linux-display daemon-spawn tag=notifyd pid=109
+linux-display daemon-spawn tag=app pid=102
+linux-display daemon-spawn tag=notifyd pid=102
+linux-display daemon-spawn tag=tccd pid=105
+Fatal error: ünïcode   sp ace

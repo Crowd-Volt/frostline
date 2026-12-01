@@ -1,0 +1,213 @@
+package autopsy
+
+import (
+	"fmt"
+	"strings"
+)
+
+var unknownFrame = map[string]bool{"": true, "??": true, "???": true, "unknown": true, "unmapped": true, "<unknown>": true, "-": true}
+
+// notUnknown is `v not in unknown_frame` for a value that may be None: only a string can be one of the names.
+func notUnknown(v value) bool {
+	switch v := v.(type) {
+	case nil:
+		return false
+	case string:
+		return !unknownFrame[v]
+	}
+	return true
+}
+
+func isAppException(verdict *Obj) bool {
+	reason := strings.ToLower(pyStr(firstTruthy(verdict.Get("abort_reason"), "")))
+	summary := strings.ToLower(pyStr(firstTruthy(verdict.Get("summary"), "")))
+	for _, w := range []string{"uncaught exception", "nsexception", "fatal error:", "unhandled js exception", "rctredbox", "swift"} {
+		if strings.Contains(reason, w) || strings.Contains(summary, w) {
+			return true
+		}
+	}
+	return false
+}
+
+func action(layer, text, command string, evidence []string) *Obj {
+	ev := make([]value, len(evidence))
+	for i, e := range evidence {
+		ev[i] = e
+	}
+	return NewObj("layer", layer, "action", text, "command", command, "evidence", ev)
+}
+
+// classifyHints is _classify_hints: the layer the failure is in (the app, the runtime, a daemon, a limit, a timeout), how sure that
+// is, and what to run next with the evidence to read.
+func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
+	ev := in.ev
+	citations := []string{}
+	for _, e := range first(evidence, 6) {
+		o := asObj(e)
+		citations = append(citations, fmt.Sprintf("%s:%s", pyStr(o.Get("file")), pyStr(o.Get("line"))))
+	}
+	kind := verdict.Str("kind")
+	sigID := verdict.Get("signature")
+	frames := verdict.List("stack_frames")
+	proc := asObj(verdict.Get("faulting_process"))
+	var topImg, topSym value
+	if len(frames) > 0 {
+		topImg, topSym = asObj(frames[0]).Get("image"), asObj(frames[0]).Get("symbol")
+	}
+	attributable := notUnknown(topImg) || notUnknown(topSym)
+	counts := ev.counts
+
+	var layer, confidence, rationale string
+	var next []*Obj
+	signal := asObj(verdict.Get("signal"))
+	switch {
+	case kind == "oom" || kind == "resource-limit":
+		layer, confidence = "resource-limit", "high"
+		switch {
+		case len(ev.oomHits) > 0:
+			rationale = "The runner recorded an OOM kill in the launch cgroup."
+			next = append(next, action("resource-limit", "Inspect memory growth before the OOM kill and reduce peak allocation or raise device memory budget.",
+				"frostline stats --seconds 5 --json", cgroupRefs(ev.oomHits, citations)))
+		case len(ev.pidsHits) > 0:
+			rationale = "cgroup pids.max / TasksMax ceiling was reached, blocking thread or process creation."
+			next = append(next, action("resource-limit", "Audit thread/process leaks or raise the device TasksMax/pids.max budget.",
+				"frostline ps --json", cgroupRefs(ev.pidsHits, citations)))
+		default:
+			lim := ev.limitHits[0].row
+			rationale = fmt.Sprintf("Frostline fixed bound %s was hit (%s/%s, action=%s).", lim.Name, pyInt(lim.Value), pyInt(lim.Limit), lim.Action)
+			owner := lim.Lane
+			if owner == "" {
+				owner = "runtime"
+			}
+			var refs []string
+			for i := range first(ev.limitHits, 3) {
+				refs = append(refs, fmt.Sprintf("%s:%d", ev.limitHits[i].file, ev.limitHits[i].ln))
+			}
+			if refs == nil {
+				refs = citations
+			}
+			next = append(next, action("resource-limit", fmt.Sprintf("Report Frostline limit %s (owner: %s) or stay below limit %s.", lim.Name, owner, pyInt(lim.Limit)),
+				"frostline logs --run last --native --grep frostline-limit-hit", refs))
+		}
+
+	case kind == "daemon-crash-loop":
+		layer, confidence = "daemon", "high"
+		rationale = fmt.Sprintf("A host/system daemon (%s) died or crash-looped during the run.", pyStr(firstTruthy(proc.Get("name"), "daemon")))
+		service := "list"
+		if n := proc.Get("name"); n != nil && n != "darlingserver" && n != "app" {
+			service = pyStr(n)
+		}
+		next = append(next, action("daemon", "Inspect the daemon stderr log and restart the device cleanly with frostline down.",
+			fmt.Sprintf("frostline logs --run last --service %s --tail 40", service), citations))
+
+	case kind == "timeout" || kind == "hang" || sigID == "startup-stall" || sigID == "input-stall" || sigID == "render-watchdog":
+		layer, confidence = "timeout", "medium"
+		rationale = "The app or render loop stopped making progress before the timeout/watchdog bound."
+		next = append(next, action("timeout", "Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces.",
+			"frostline doctor --last --json", citations))
+
+	case (signal.Get("name") == "SIGSEGV" || signal.Get("number") == int64(11)) && !attributable:
+		layer, confidence = "unknown", "low"
+		rationale = "SIGSEGV was recorded without an attributable faulting frame."
+		next = append(next, action("unknown", "Re-run with --doctor enabled to capture symbolizable fault frames.", "frostline doctor --last --json", citations))
+
+	case isRuntimeSignature(sigID) || runtimeImage(topImg) && !isAppException(verdict):
+		layer, confidence = "runtime", "medium"
+		if sigID != nil {
+			rationale = fmt.Sprintf("Matched known Frostline/Darling runtime signature %s.", pyStr(sigID))
+		} else {
+			rationale = fmt.Sprintf("Top faulting frame is inside runtime library %s (%s).", pyStr(topImg), pyStr(firstTruthy(topSym, "unsymbolized")))
+		}
+		next = append(next, action("runtime", "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.", "frostline doctor --last --json", citations))
+
+	case kind == "crash" || kind == "abort" || kind == "exit-nonzero":
+		if len(frames) == 0 && (counts["enosys_syscall"] > 0 || counts["mach_xpc_miss"] >= 3) && !isAppException(verdict) {
+			layer, confidence = "runtime", "medium"
+			rationale = "Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception."
+			next = append(next, action("runtime", "Check the cited ENOSYS / Mach lookup failures immediately before exit.", "frostline doctor --last --json", citations))
+		} else {
+			layer = "app"
+			confidence = "low"
+			if attributable || isAppException(verdict) {
+				confidence = "medium"
+			}
+			rationale = "Fault originated in application code or an uncaught app exception."
+			next = append(next, action("app", "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+				"frostline logs --run last --native --tail 40", citations))
+		}
+
+	case kind == "ok":
+		layer, confidence = "none", "high"
+		rationale = "No fatal fault or resource exhaustion observed."
+		next = append(next, action("none", "Run looks healthy; inspect native logs if unexpected app behavior occurred.", "frostline run show --json", citations))
+
+	default:
+		layer, confidence = "unknown", "low"
+		rationale = "Insufficient crash or timeout artifacts in the run directory to classify a root cause."
+		next = append(next, action("unknown", "Re-run with --doctor enabled to capture signal traces and stall snapshots.", "frostline doctor --last --json", citations))
+	}
+
+	if layer != "runtime" && (counts["enosys_syscall"] > 0 || counts["mach_xpc_miss"] > 0) {
+		var cites []string
+		for _, a := range ev.anomalies {
+			if k := a.Str("kind"); k == "enosys_syscall" || k == "mach_xpc_miss" {
+				cites = append(cites, fmt.Sprintf("%s:%s", a.Str("file"), pyStr(a.Get("line"))))
+			}
+		}
+		if len(cites) > 4 {
+			cites = cites[len(cites)-4:]
+		}
+		if len(cites) > 0 {
+			next = append(next, action("runtime", fmt.Sprintf("Review %d Mach/XPC miss(es) and %d ENOSYS syscall(s) recorded before failure.",
+				counts["mach_xpc_miss"], counts["enosys_syscall"]), "frostline doctor --last --json", cites))
+		}
+	}
+
+	actions := []value{}
+	for _, a := range next {
+		var sources []value
+		for _, src := range a.List("evidence") {
+			file := pyStr(src)
+			trust := "app-writable"
+			if i := strings.LastIndexByte(file, ':'); i >= 0 && in.trusted(file[:i]) {
+				trust = "runner-written"
+			}
+			sources = append(sources, NewObj("source", file, "trust", trust))
+		}
+		if sources == nil {
+			sources = []value{}
+		}
+		a.Set("evidence_sources", sources)
+		actions = append(actions, a)
+	}
+	return NewObj("suspected_layer", layer, "confidence", confidence, "rationale", rationale, "next_actions", first(actions, 5))
+}
+
+func (in *verdictInput) trusted(file string) bool {
+	return in.trustedControl && (file == "controller/unit-cgroup.json" || file == "controller/app.stderr")
+}
+
+func cgroupRefs(hits []cgroupHit, fallback []string) []string {
+	var refs []string
+	for _, h := range first(hits, 3) {
+		refs = append(refs, fmt.Sprintf("%s:%d", h.file, h.line))
+	}
+	if refs == nil {
+		return fallback
+	}
+	return refs
+}
+
+func isRuntimeSignature(sig value) bool {
+	s, _ := sig.(string)
+	switch s {
+	case "libxpc-invalid-recv-port", "libdispatch-invalid-wlh", "libdispatch-workloop-return-uaf", "simple-abort", "attributegraph-precondition":
+		return true
+	}
+	return false
+}
+
+func runtimeImage(img value) bool {
+	s, ok := img.(string)
+	return ok && runtimeImages[s]
+}

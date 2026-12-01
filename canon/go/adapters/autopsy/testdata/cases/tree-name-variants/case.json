@@ -1,0 +1,17 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "run-001/ax-tree.json": 1796000000.0,
+  "run-001/mytree.json": 1796000000.0,
+  "run-001/tree-a.json": 1796000000.0
+ },
+ "name": "tree-name-variants",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

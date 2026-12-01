@@ -1,0 +1,122 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "crash-ips",
+   "path": "@STATE@/crash-ips",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "PhotoApp aborted with SIGABRT at PhotoApp.crashNow() (PhotoApp).",
+   "signal": {
+    "number": 6,
+    "name": "SIGABRT",
+    "code": "0x0000"
+   },
+   "exit_code": 134,
+   "fault_address": null,
+   "abort_reason": "EXC_CRASH",
+   "faulting_process": {
+    "name": "PhotoApp",
+    "pid": 444,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 9001,
+    "name": "com.apple.main-thread",
+    "index": 0
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x100001234",
+     "image": "PhotoApp",
+     "offset": "0x1234",
+     "symbol": "PhotoApp.crashNow()",
+     "symbolized_by": "ips",
+     "source": "PhotoApp-2026.ips:1"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "PhotoApp-2026.ips",
+     "line": 1,
+     "excerpt": "EXC_CRASH SIGABRT in PhotoApp"
+    },
+    {
+     "file": "PhotoApp-2026.ips",
+     "line": 1,
+     "excerpt": "PhotoApp.crashNow()"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "PhotoApp-2026.ips:1",
+      "PhotoApp-2026.ips:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "PhotoApp-2026.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "PhotoApp-2026.ips:1",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ }
+}

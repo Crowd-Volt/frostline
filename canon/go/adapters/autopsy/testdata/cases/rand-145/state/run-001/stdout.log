@@ -1,0 +1,2 @@
+darling: native-fault-symbol tid=6 what=pc addr=0x21b4f7a5 image=- offset=0x3ae95 path=/x/y
+errno=39

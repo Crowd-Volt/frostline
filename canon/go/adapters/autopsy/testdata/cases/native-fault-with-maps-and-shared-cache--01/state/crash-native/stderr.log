@@ -1,0 +1,5 @@
+linux-display launched actual-child pid=1001
+darling: native-fault-addr tid=1002 pid=1001 signal=11 code=1 addr=0x0000000000000018 exe=DemoApp
+darling: native-fault tid=1002 signal=11 code=1 pc=0x104002114 lr=0x104003408
+darling: native-fault-frame tid=1002 frame=0 fp=0x16f000 lr=0x104003408
+linux-display real-child pid=1001 waited=1001 status=000b

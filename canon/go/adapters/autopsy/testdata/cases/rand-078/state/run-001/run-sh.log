@@ -1,0 +1,2 @@
+darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=-1 port=0x5 pid=103 n=3
+    frame #4: 0xfeca58ac libdispatch.dylib`-[VC crash] + 15

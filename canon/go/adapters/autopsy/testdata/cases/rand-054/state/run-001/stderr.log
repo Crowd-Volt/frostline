@@ -1,0 +1,2 @@
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+darling: native-fault-symbol tid=2 what=pc addr=0x38260bc9 image=dyld_sim offset=0x83ee path=/x/y

@@ -1,0 +1,17 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "run-001/agent-calls.jsonl": 1796091920.297829,
+  "run-001/older-tree.json": 1.0,
+  "run-001/timeline.jsonl": 1796091920.297829,
+  "run-001/ui-tree.json": 1796091920.297829
+ },
+ "name": "nested-json-reports-errors-and-continues-01",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

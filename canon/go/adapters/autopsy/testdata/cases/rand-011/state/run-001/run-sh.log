@@ -1,0 +1,5 @@
+linux-display launched actual-child pid=109
+Assertion failed: (x)
+linux-display launched actual-child pid=101
+Disconnect with invalid receive port
+linux-display launched actual-child pid=101

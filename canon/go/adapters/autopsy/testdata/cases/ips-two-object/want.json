@@ -1,0 +1,211 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "DemoApp crashed with SIGSEGV at -[VC crash] (DemoApp).",
+   "signal": {
+    "number": 11,
+    "name": "SIGSEGV",
+    "code": "0x0000000000000001, 0x0000000000000018"
+   },
+   "exit_code": 139,
+   "fault_address": null,
+   "abort_reason": "Segmentation fault: 11",
+   "faulting_process": {
+    "name": "DemoApp",
+    "pid": 4242,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 2,
+    "name": "main",
+    "index": 1
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x100002100",
+     "image": "DemoApp",
+     "offset": "0x2100",
+     "symbol": "-[VC crash]",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 1,
+     "address": "0x180000064",
+     "image": "libswiftCore.dylib",
+     "offset": "0x64",
+     "symbol": null,
+     "symbolized_by": "maps",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 2,
+     "address": "0x100001000",
+     "image": "DemoApp",
+     "offset": "0x1000",
+     "symbol": "main_sym",
+     "symbolized_by": "shared-cache-map",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 3,
+     "address": null,
+     "image": null,
+     "offset": "0x1",
+     "symbol": null,
+     "symbolized_by": "maps",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 4,
+     "address": null,
+     "image": null,
+     "offset": "0x1",
+     "symbol": null,
+     "symbolized_by": "maps",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 6,
+     "address": null,
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "maps",
+     "source": "crash.ips:1"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "EXC_BAD_ACCESS SIGSEGV in DemoApp"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "-[VC crash]"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "libswiftCore.dylib"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "main_sym"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": null
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: DemoApp crashed with SIGSEGV at -[VC crash] (DemoApp).",
+  "  Death     signal=SIGSEGV exit_code=139 process=DemoApp",
+  "  #0        -[VC crash] (ips)",
+  "  #1        libswiftCore.dylib+0x64 (maps)",
+  "  #2        main_sym (shared-cache-map)",
+  "  #3        ? (maps)",
+  "  #4        ? (maps)",
+  "  #6        ? (maps)",
+  "  Anomalies 0 total (0 shown): none",
+  "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

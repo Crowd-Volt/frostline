@@ -1,0 +1,4 @@
+libfoo.dylib:
+ 0x1000 T _foo_start
+libfoo.dylib+0x1020 _foo_two
+0x10000 T abs_sym

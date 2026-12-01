@@ -1,0 +1,6 @@
+linux-display bootstrap-reply routine=203 service=com.apple.nsurlsessiond error=124 rc=5 sender=102
+linux-display bootstrap-reply routine=206 service=com.apple.mobile.keybagd error=0 rc=0 sender=100
+* thread #3, name = 'main'
+darling: abort-reason kind=exit pid=107 ns=13 code=0x7 flags=0x0 reason=
+frostline-server-died pid=101 status=3 signal=- generation=1 t=1.5s teardown=False
+frostline-server-died pid=103 status=0 signal=SIGKILL generation=1 t=1.5s teardown=True

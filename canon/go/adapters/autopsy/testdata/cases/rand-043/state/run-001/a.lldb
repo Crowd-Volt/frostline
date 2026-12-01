@@ -1,0 +1,24 @@
+xpc connection to 'com.apple.nsurlsessiond' invalid
+xpc connection to 'com.apple.mobile.keybagd' invalid
+bootstrap_look_up of com.apple.foo.service failed with 1102
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+xpc connection to 'com.example.Bar' invalid
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+darling: native-fault tid=5 signal=64 code=2 pc=0x8fceeabb lr=0xfd1d4c78
+frostline-server-died pid=103 status=1 signal=- generation=1 t=1.5s teardown=False
+bootstrap_look_up of com.apple.mobile.keybagd failed with 1102
+    frame #3: 0x99d8bac2 UIKitCore`main + 63
+mach port "com.apple.mobile.keybagd" failed
+linux-display bootstrap-reply routine=200 service=com.example.Bar error=0 rc=0 sender=103
+darling: native-fault tid=6 signal=5 code=-1 pc=0xeb60487f lr=0x7cf541c2
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+frostline-server-died pid=102 status=3 signal=SIGKILL generation=1 t=1.5s teardown=True
+xpc connection to 'com.example.Bar' invalid
+frostline-server-died pid=102 status=3 signal=SIGKILL generation=1 t=1.5s teardown=True
+frostline-limit-hit name=unit-pids lane=canon pid=106 proc=tccd value=5 limit=14 real=unbounded action= n=6 t_us=5
+darling: native-fault tid=2 signal=4 code=0 pc=0x74dac09f lr=0x79f4b28b
+frostline-server-died pid=102 status=-1 signal=- generation=1 t=1.5s teardown=True
+darling: native-fault tid=4 signal=4 code=3 pc=0xe3d6cb74 lr=0x51061e24
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+darling: native-fault tid=2 signal=0 code=1 pc=0x6c104aaf lr=0x5cf7738f

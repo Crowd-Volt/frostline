@@ -1,0 +1,806 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with signal at libxpc.dylib+0x37662.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 6,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x93af07c0",
+     "image": "libxpc.dylib",
+     "offset": "0x37662",
+     "symbol": null,
+     "symbolized_by": "native-fault-symbol",
+     "source": "sigtrace.txt:19"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "sigtrace.txt",
+     "line": 19,
+     "excerpt": "darling: native-fault-symbol tid=6 what=pc addr=0x93af07c0 image=libxpc.dylib offset=0x37662 path=/x/y"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 19,
+     "excerpt": "libxpc.dylib"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 51,
+     "excerpt": "Unimplemented syscall (20)"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 53,
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=103 proc=DisplayHost value=16 limit=64 real=unbounded action= n=6 t_us=5"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 54,
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=108 proc=darlingserver value=7 limit=91 real=unbounded action= n=3 t_us=5"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 56,
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=108 proc=lsd value=93 limit=49 real=unbounded action=hit n=7 t_us=5"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 36,
+   "returned": 36,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 12,
+    "limit_hit": 24,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "limit_hit",
+     "file": "b.gdb",
+     "line": 2,
+     "detail": "scene-layers hit (55/49)",
+     "process": "app",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 55,
+      "limit": 49,
+      "action": "hit",
+      "count": 5,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=104 proc=app value=55 limit=49 real=unbounded action= n=5 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 3,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno 38"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "b.gdb",
+     "line": 4,
+     "detail": "scene-layers hit (43/90)",
+     "process": "DisplayHost",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 43,
+      "limit": 90,
+      "action": "hit",
+      "count": 8,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=104 proc=DisplayHost value=43 limit=90 real=unbounded action=hit n=8 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "b.gdb",
+     "line": 6,
+     "detail": "unit-memory hit (46/16)",
+     "process": "tccd",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 46,
+      "limit": 16,
+      "action": "hit",
+      "count": 4,
+      "hit": true,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=108 proc=tccd value=46 limit=16 real=unbounded action=hit n=4 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "b.gdb",
+     "line": 15,
+     "detail": "unit-memory high-water (46/58)",
+     "process": "app",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 46,
+      "limit": 58,
+      "action": "high-water",
+      "count": 3,
+      "hit": false,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=105 proc=app value=46 limit=58 real=unbounded action=high-water n=3 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "b.gdb",
+     "line": 22,
+     "detail": "bogus-limit hit (33/74)",
+     "process": "tccd",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 33,
+      "limit": 74,
+      "action": "hit",
+      "count": 7,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=108 proc=tccd value=33 limit=74 real=unbounded action= n=7 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 25,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno 38"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "b.gdb",
+     "line": 31,
+     "detail": "scene-layers hit (31/91)",
+     "process": "darlingserver",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 31,
+      "limit": 91,
+      "action": "hit",
+      "count": 2,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=102 proc=darlingserver value=31 limit=91 real=unbounded action=hit n=2 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 32,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "Function not implemented here"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "b.gdb",
+     "line": 33,
+     "detail": "scene-layers high-water (34/98)",
+     "process": "DemoApp",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 34,
+      "limit": 98,
+      "action": "high-water",
+      "count": 4,
+      "hit": false,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=109 proc=DemoApp value=34 limit=98 real=unbounded action=high-water n=4 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "b.gdb",
+     "line": 37,
+     "detail": "bogus-limit hit (39/93)",
+     "process": "darlingserver",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 39,
+      "limit": 93,
+      "action": "hit",
+      "count": 4,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=101 proc=darlingserver value=39 limit=93 real=unbounded action= n=4 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 42,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno 38"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "b.gdb",
+     "line": 46,
+     "detail": "unit-pids high-water (43/35)",
+     "process": "notifyd",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 43,
+      "limit": 35,
+      "action": "high-water",
+      "count": 8,
+      "hit": false,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=107 proc=notifyd value=43 limit=35 real=unbounded action=high-water n=8 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 47,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "Function not implemented here"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "b.gdb",
+     "line": 55,
+     "detail": "bogus-limit high-water (45/60)",
+     "process": "DemoApp",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 45,
+      "limit": 60,
+      "action": "high-water",
+      "count": 7,
+      "hit": false,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=102 proc=DemoApp value=45 limit=60 real=unbounded action=high-water n=7 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 1,
+     "detail": "bogus-limit high-water (78/11)",
+     "process": "tccd",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 78,
+      "limit": 11,
+      "action": "high-water",
+      "count": 5,
+      "hit": false,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=102 proc=tccd value=78 limit=11 real=unbounded action=high-water n=5 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 2,
+     "detail": "scene-layers hit (42/61)",
+     "process": "DemoApp",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 42,
+      "limit": 61,
+      "action": "hit",
+      "count": 6,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=109 proc=DemoApp value=42 limit=61 real=unbounded action= n=6 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 6,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "Function not implemented here"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 10,
+     "detail": "unit-pids hit (61/21)",
+     "process": "notifyd",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 61,
+      "limit": 21,
+      "action": "hit",
+      "count": 8,
+      "hit": true,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=109 proc=notifyd value=61 limit=21 real=unbounded action= n=8 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 13,
+     "detail": "unit-pids hit (1/92)",
+     "process": "lsd",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 1,
+      "limit": 92,
+      "action": "hit",
+      "count": 3,
+      "hit": true,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=100 proc=lsd value=1 limit=92 real=unbounded action= n=3 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 14,
+     "detail": "bogus-limit hit (11/71)",
+     "process": "lsd",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 11,
+      "limit": 71,
+      "action": "hit",
+      "count": 5,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=100 proc=lsd value=11 limit=71 real=unbounded action=hit n=5 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 18,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "Function not implemented here"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 22,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno=78"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 24,
+     "detail": "bogus-limit high-water (41/57)",
+     "process": "DemoApp",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 41,
+      "limit": 57,
+      "action": "high-water",
+      "count": 7,
+      "hit": false,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=107 proc=DemoApp value=41 limit=57 real=unbounded action=high-water n=7 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 26,
+     "detail": "bogus-limit high-water (32/89)",
+     "process": "notifyd",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 32,
+      "limit": 89,
+      "action": "high-water",
+      "count": 1,
+      "hit": false,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=102 proc=notifyd value=32 limit=89 real=unbounded action=high-water n=1 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 27,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "Function not implemented here"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 33,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno=78"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 37,
+     "detail": "bogus-limit high-water (42/43)",
+     "process": "darlingserver",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 42,
+      "limit": 43,
+      "action": "high-water",
+      "count": 3,
+      "hit": false,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=102 proc=darlingserver value=42 limit=43 real=unbounded action=high-water n=3 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 40,
+     "detail": "scene-layers hit (55/72)",
+     "process": "tccd",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 55,
+      "limit": 72,
+      "action": "hit",
+      "count": 5,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=108 proc=tccd value=55 limit=72 real=unbounded action=hit n=5 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 42,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "Function not implemented here"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 43,
+     "detail": "scene-layers hit (93/41)",
+     "process": "DisplayHost",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 93,
+      "limit": 41,
+      "action": "hit",
+      "count": 7,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=102 proc=DisplayHost value=93 limit=41 real=unbounded action=hit n=7 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 46,
+     "detail": "unit-pids hit (44/89)",
+     "process": "darlingserver",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 44,
+      "limit": 89,
+      "action": "hit",
+      "count": 8,
+      "hit": true,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=106 proc=darlingserver value=44 limit=89 real=unbounded action= n=8 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 51,
+     "detail": "Unimplemented BSD syscall 20 (getpid) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 20,
+      "name": "getpid"
+     },
+     "excerpt": "Unimplemented syscall (20)"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 53,
+     "detail": "bogus-limit hit (16/64)",
+     "process": "DisplayHost",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 16,
+      "limit": 64,
+      "action": "hit",
+      "count": 6,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=103 proc=DisplayHost value=16 limit=64 real=unbounded action= n=6 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 54,
+     "detail": "bogus-limit hit (7/91)",
+     "process": "darlingserver",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 7,
+      "limit": 91,
+      "action": "hit",
+      "count": 3,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=108 proc=darlingserver value=7 limit=91 real=unbounded action= n=3 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 56,
+     "detail": "unit-memory hit (93/49)",
+     "process": "lsd",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 93,
+      "limit": 49,
+      "action": "hit",
+      "count": 7,
+      "hit": true,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=108 proc=lsd value=93 limit=49 real=unbounded action=hit n=7 t_us=5"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "ui-tree.json",
+   "focused_element": {
+    "type": "Alert",
+    "label": "<redacted>",
+    "id": null,
+    "value": "<redacted>",
+    "frame": [
+     0,
+     0,
+     10,
+     10
+    ],
+    "secure": true
+   },
+   "visible_alerts": [
+    {
+     "type": "alert",
+     "title": "L0",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "alert",
+     "title": "<redacted>",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "top_level_views": [
+    {
+     "type": "Alert",
+     "label": "L0",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Alert",
+     "label": "<redacted>",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "node_count": 2,
+   "frames": [
+    {
+     "path": "f3.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:22Z",
+     "mtime": 1796000062.0,
+     "bytes": 4
+    },
+    {
+     "path": "f2.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:14Z",
+     "mtime": 1796000054.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:59Z",
+     "mtime": 1796000039.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Top faulting frame is inside runtime library libxpc.dylib (unsymbolized).",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "sigtrace.txt:19",
+      "sigtrace.txt:19",
+      "sigtrace.txt:51",
+      "sigtrace.txt:53",
+      "sigtrace.txt:54",
+      "sigtrace.txt:56"
+     ],
+     "evidence_sources": [
+      {
+       "source": "sigtrace.txt:19",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:19",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:51",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:53",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:54",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:56",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / runtime]: app crashed with signal at libxpc.dylib+0x37662.",
+  "  #0        libxpc.dylib+0x37662 (native-fault-symbol)",
+  "  Anomalies 36 total (36 shown): enosys_syscall=12, limit_hit=24",
+  "  UI        nodes=2 alerts=2 focused=<redacted> frames=3",
+  "  Suspect   runtime (medium): Top faulting frame is inside runtime library libxpc.dylib (unsymbolized).",
+  "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [sigtrace.txt:19, sigtrace.txt:19, sigtrace.txt:51, sigtrace.txt:53, sigtrace.txt:54, sigtrace.txt:56]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

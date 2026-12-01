@@ -1,0 +1,8 @@
+x1102x 12 error libxpc loop
+darling: native-fault-symbol tid=4 what=pc addr=0x7993950e image=anon offset=0x3c7c9 path=/x/y
+* thread #3
+darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=3 port=0x5 pid=105 n=3
+darling: native-fault-symbol tid=7 what=pc addr=0xab95f7a3 image=UIKitCore offset=0x9c99 path=/x/y
+Unimplemented syscall (451) éééé
+darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=5 port=0x5 pid=102 n=3
+plain line 7

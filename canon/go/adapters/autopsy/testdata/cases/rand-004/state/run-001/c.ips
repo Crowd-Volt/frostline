@@ -1,0 +1,1 @@
+{"procName": "Demo", "pid": 9, "faultingThread": 0, "exception": {"type": "EXC_CRASH", "signal": "SIGABRT"}, "usedImages": [{"name": "Demo", "base": 4096}], "threads": [{"id": 1, "frames": [{"imageIndex": 0, "imageOffset": 76, "symbol": "main"}]}]}

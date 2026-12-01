@@ -1,0 +1,18 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [
+  [
+   "run-001/stderr.log",
+   "run-001/twin.log"
+  ]
+ ],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "links-hardlink",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

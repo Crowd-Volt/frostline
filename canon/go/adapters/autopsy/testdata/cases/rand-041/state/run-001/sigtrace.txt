@@ -1,0 +1,11 @@
+darling: native-fault-addr tid=4 pid=102 signal=5 code=-1 addr=0x766c5bba
+darling: native-fault-addr tid=3 pid=109 signal=6 code=2 addr=0x379f6a07 exe=lsd
+    frame #2: 0x405231d0 -`start + 14
+* thread #1, name = 'main', stop reason = EXC_BAD_ACCESS (code=1)
+    frame #3: 0x587f348c -`start + 36
+darling: native-fault-addr tid=8 pid=106 signal=5 code=-1 addr=0xb0c58b7c
+darling: native-fault-addr tid=8 pid=105 signal=5 code=3 addr=0x9e333c24
+darling: native-fault-addr tid=4 pid=103 signal=6 code=2 addr=0xf4073caa exe=tccd
+    frame #1: 0xd1ed9af1 anon`main + 35
+    frame #4: 0xe5a82f8 dyld_sim`-[VC crash] + 97
+    frame #5: 0xd2cceecb AttributeGraph`main + 33

@@ -1,0 +1,24 @@
+Fatal error: ünïcode   sp ace
+Exception Type:        EXC_CRASH (SIGABRT)
+darling: native-fault-symbol tid=2 what=pc addr=0x435d797d image=DemoApp offset=0x23f99 path=/x/y
+darling: native-fault-symbol tid=4 what=pc addr=0xb3fac91b image=dyld_sim offset=0x8508 path=/x/y
+Fatal error: hunter22
+Unimplemented syscall (451) ééééé
+Unimplemented syscall (451) ééééé
+Exception Type:        EXC_BAD_ACCESS
+Unimplemented syscall (451) é
+Fatal error: hunter22
+Fatal error: hunter22
+darling: abort-reason kind=abort pid=100 ns=13 code=0x8 flags=0x0 reason=uncaught exception in app
+darling: native-fault-symbol tid=1 what=pc addr=0x676b8295 image=- offset=0x2bbec path=/x/y
+3   libsystem_kernel.dylib   0xa0fec1e main + 4
+Fatal error: ünïcode   sp ace
+Assertion failed: (x)
+1   dyld_sim   0x9ef5da36 main + 4
+darling: native-fault-symbol tid=8 what=pc addr=0xe98ee61d image=dyld_sim offset=0x8f84 path=/x/y
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+darling: native-fault-symbol tid=6 what=pc addr=0xff6dd222 image=libxpc.dylib offset=0x3c859 path=/x/y
+Unimplemented syscall (451) 
+darling: native-fault-symbol tid=8 what=pc addr=0x4df1f080 image=libxpc.dylib offset=0xd877 path=/x/y
+Exception Type:        EXC_BAD_ACCESS
+Unhandled JS Exception: boom

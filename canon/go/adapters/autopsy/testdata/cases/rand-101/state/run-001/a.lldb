@@ -1,0 +1,5 @@
+linux-display daemon-reaped idx=2 tag=DemoApp waited=103 status=0000
+darling: native-fault tid=4 signal=11 code=1 pc=0x101cf6f5 lr=0xfc594e46 mono_us=609017407
+linux-display bootstrap-reply routine=209 service=com.apple.foo.service error=1102 rc=5 sender=108
+linux-display bootstrap-reply routine=205 service=com.apple.foo.service error=124 rc=5 sender=100
+Program received signal SIGABRT, Aborted.

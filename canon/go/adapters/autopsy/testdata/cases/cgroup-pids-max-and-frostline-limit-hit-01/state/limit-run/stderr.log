@@ -1,0 +1,2 @@
+frostline-limit-hit name=workloop-table lane=lab3 pid=41 proc=SampleApp value=257 limit=256 real=unbounded action=refused n=3 t_us=5000
+frostline-limit-hit name=scene-layers lane=lab2 pid=50 proc=DisplayHost value=48 limit=64 real=unbounded action=high-water n=1 t_us=6000

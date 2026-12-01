@@ -1,0 +1,2 @@
+RCTRedBox [error]: red
+Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: 'x'

@@ -1,0 +1,5 @@
+darling: abort-reason kind=exit ns=22 code=0x4 flags=0x0 reason=uncaught exception in app
+darling: abort-reason kind=exit pid=100 ns=19 code=0x7 flags=0x0 reason=uncaught exception in app
+NSCocoaErrorDomain Code=4099
+plain line 3
+darling: abort-reason kind=exit ns=5 code=0x0 flags=0x0 reason=Disconnect with invalid receive port

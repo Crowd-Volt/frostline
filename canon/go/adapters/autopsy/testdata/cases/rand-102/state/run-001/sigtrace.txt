@@ -1,0 +1,27 @@
+#2  0xd62c8ab7 in abort () from /lib/libdispatch.dylib
+Unimplemented syscall (451) hunter22 tail
+#3  0xde603788 in raise () from /lib/AttributeGraph
+darling: native-fault-symbol tid=8 what=pc addr=0x1dc840a6 image=dyld_sim offset=0x13efd path=/x/y
+#1  0x252b76c8 in abort () from /lib/libxpc.dylib
+#0  0xd0c51aec in main () from /lib/dyld_sim
+darling: native-fault-symbol tid=3 what=pc addr=0x3d6e12c9 image=UIKitCore offset=0x20a73 path=/x/y
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+darling: native-fault-symbol tid=5 what=pc addr=0x506af09f image=DemoApp offset=0x37914 path=/x/y
+Unimplemented syscall (451) hunter22 tail
+Unimplemented syscall (451) hunter22 tail
+darling: native-fault-symbol tid=6 what=pc addr=0xab78c123 image=AttributeGraph offset=0x45eb path=/x/y
+darling: native-fault-symbol tid=1 what=pc addr=0xc784954b image=UIKitCore offset=0x5bd1 path=/x/y
+Unimplemented syscall (451) ghp_aaaaaaaaaaaaaaaaaaaaaaaa tail
+darling: native-fault tid=4 signal=11 code=1 pc=0x4dc1a1c6 lr=0xe3412c69 mono_us=750137514
+Unimplemented syscall (451) ghp_aaaaaaaaaaaaaaaaaaaaaaaa tail
+Unimplemented syscall (451) hunter22 tail
+#3  0x172d660b in raise () from /lib/anon
+#3  0xc9a78e5f in abort () from /lib/libdispatch.dylib
+frostline-abort pid=103 caller=main frames=-+0x30895
+#4  0x9fa63b55 in main () from /lib/dyld_sim
+#1  0xa028071a in abort () from /lib/anon
+darling: native-fault-symbol tid=2 what=pc addr=0x278a06c6 image=- offset=0x14b4d path=/x/y
+#0  0xadf73b6a in raise () from /lib/libxpc.dylib
+darling: native-fault-symbol tid=7 what=pc addr=0xf5153693 image=dyld_sim offset=0x205e3 path=/x/y
+Unimplemented syscall (451) ghp_aaaaaaaaaaaaaaaaaaaaaaaa tail
+Unimplemented syscall (451) tok_abcdef0123456789 tail

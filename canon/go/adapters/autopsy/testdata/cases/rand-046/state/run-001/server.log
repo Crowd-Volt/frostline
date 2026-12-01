@@ -1,0 +1,10 @@
+darling: abort-reason kind=exit ns=13 code=0x7 flags=0x0 reason=Disconnect with invalid receive port
+darling: abort-reason kind=abort pid=104 ns=21 code=0x8 flags=0x0 reason=
+Fatal error: tok_abcdef0123456789
+linux-display fatal bootstrap-request-bound=7
+Unimplemented syscall (451) ééééééééé
+* thread #2, name = 'main', stop reason = EXC_BAD_ACCESS (code=1)
+linux-display daemon-spawn tag=DisplayHost pid=109
+linux-display daemon-spawn tag=lsd pid=108
+linux-display fatal bootstrap-request-bound=7
+linux-display daemon-spawn tag=darlingserver pid=103

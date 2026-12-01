@@ -1,0 +1,245 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGSEGV at 0x101cf6f5.",
+   "signal": {
+    "number": 11,
+    "name": "SIGSEGV",
+    "code": 1
+   },
+   "exit_code": 139,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 4,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0x101cf6f5",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "a.lldb:2"
+    },
+    {
+     "address": "0xfc594e46",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "a.lldb:2"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "a.lldb",
+     "line": 2,
+     "excerpt": "darling: native-fault tid=4 signal=11 code=1 pc=0x101cf6f5 lr=0xfc594e46"
+    },
+    {
+     "file": "a.lldb",
+     "line": 2,
+     "excerpt": "0x101cf6f5"
+    },
+    {
+     "file": "a.lldb",
+     "line": 2,
+     "excerpt": "0xfc594e46"
+    },
+    {
+     "file": "a.lldb",
+     "line": 3,
+     "excerpt": "linux-display bootstrap-reply routine=209 service=com.apple.foo.service error=1102 rc=5 sender=108"
+    },
+    {
+     "file": "a.lldb",
+     "line": 4,
+     "excerpt": "linux-display bootstrap-reply routine=205 service=com.apple.foo.service error=124 rc=5 sender=100"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 2,
+   "returned": 2,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 2,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "a.lldb",
+     "line": 3,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=1102)",
+     "code": "1102",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=209 service=com.apple.foo.service error=1102 rc=5 sender=108"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "a.lldb",
+     "line": 4,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=124)",
+     "code": "124",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=205 service=com.apple.foo.service error=124 rc=5 sender=100"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "ui-tree.json",
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [
+    {
+     "type": "Button",
+     "label": "L0",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "node_count": 1,
+   "frames": [
+    {
+     "path": "f3.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:55Z",
+     "mtime": 1796000095.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:27Z",
+     "mtime": 1796000067.0,
+     "bytes": 4
+    },
+    {
+     "path": "f2.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:20Z",
+     "mtime": 1796000060.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "SIGSEGV was recorded without an attributable faulting frame.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "a.lldb:2",
+      "a.lldb:2",
+      "a.lldb:2",
+      "a.lldb:3",
+      "a.lldb:4"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:3",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:4",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 2 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "a.lldb:3",
+      "a.lldb:4"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:3",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:4",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / unknown]: app crashed with SIGSEGV at 0x101cf6f5.",
+  "  Death     signal=SIGSEGV exit_code=139 process=app",
+  "  #0        0x101cf6f5 (raw)",
+  "  #1        0xfc594e46 (raw)",
+  "  Anomalies 2 total (2 shown): mach_xpc_miss=2",
+  "  UI        nodes=1 alerts=0 focused=none frames=3",
+  "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
+  "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [a.lldb:2, a.lldb:2, a.lldb:2, a.lldb:3, a.lldb:4]",
+  "  Next      Review 2 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [a.lldb:3, a.lldb:4]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

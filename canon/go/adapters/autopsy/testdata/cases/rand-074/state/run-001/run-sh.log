@@ -1,0 +1,8 @@
+linux-display launched actual-child pid=104
+darling: native-fault-frame tid=6 frame=0 fp=0x8b00b04f lr=0xa1d5e9dc
+linux-display launched actual-child pid=106
+frostline-abort pid=107 caller=libxpc.dylib+0x3d602 frames=0x4cfac92c,0x63ec15e4
+darling: native-fault-frame tid=3 frame=3 fp=0xb57ab98d lr=0x8304128c
+darling: native-fault-frame tid=3 frame=4 fp=0x3638f2ed lr=0xb605e17
+linux-display bootstrap-stage image pid=103 waited=103 status=000b killed=0
+linux-display launched actual-child pid=105

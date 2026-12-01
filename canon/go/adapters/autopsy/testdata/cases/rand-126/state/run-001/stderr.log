@@ -1,0 +1,16 @@
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+darling: native-fault-symbol tid=6 what=pc addr=0x17c691c3 image=libsystem_kernel.dylib offset=0x287d4
+linux-display daemon-spawn tag=DemoApp pid=100
+darling: native-fault-symbol tid=3 what=fp addr=0x94dd6a42 image=dyld_sim offset=0x24b56
+  frame_6
+darling: native-fault-symbol tid=8 what=pc addr=0xa7e95bf5 image=DemoApp offset=0x1cd8d
+darling: native-fault-symbol tid=3 what=lr addr=0x1c2973c image=libxpc.dylib offset=0x38689
+darling: native-fault-symbol tid=6 what=fp addr=0x252d18c1 image=dyld_sim offset=0x38d53
+darling: unknown-machdep-trap nr=20 n=1 caller=libx+0x1
+* thread #2, stop reason = EXC_BAD_ACCESS (code=1)
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+darling: native-fault-symbol tid=3 what=lr addr=0xf71ed899 image=libdispatch.dylib offset=0xdbdf
+darling: native-fault-symbol tid=2 what=lr addr=0x1fd516a5 image=dyld_sim offset=0x19949
+darling: native-fault-symbol tid=3 what=fp addr=0x4a27086d image=dyld_sim offset=0x1d1c0

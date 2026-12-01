@@ -1,0 +1,9 @@
+linux-display daemon-reaped idx=1 waited=108 status=0000
+USTACK
+Program received signal SIGSEGV, Segmentation fault.
+Program received signal SIGSEGV, Segmentation fault.
+# note
+Crashed Thread:        1
+Unimplemented syscall (451) ééééééééé
+xENOSYS
+frostline-server-died pid=105 status=1 signal=- generation=1 t=1.5s teardown=False

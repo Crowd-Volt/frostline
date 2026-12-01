@@ -1,0 +1,3 @@
+SIG15 t=1 sender_pid=1 sender_tid=1 sender_comm=x y=z target_pid=2 target_comm=Foo code=0
+ustack:
+ a

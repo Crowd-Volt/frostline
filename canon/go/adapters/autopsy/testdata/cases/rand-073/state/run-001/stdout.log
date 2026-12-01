@@ -1,0 +1,25 @@
+Unimplemented syscall (451) 
+* thread #2, stop reason = EXC_BREAKPOINT
+frostline-abort pid=109 caller=0x32bdec50
+frostline-server-died pid=106 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=True
+* thread #1, tid = 0xdf1a0, stop reason = EXC_BREAKPOINT
+darling: native-fault tid=5 signal=64 code=1 pc=0xe9f344af lr=0x982a1c64
+Unimplemented syscall (451) éé
+Unimplemented syscall (451) ééé
+frostline-abort pid=101 caller=DemoApp+0x310cf
+darling: native-fault tid=7 signal=11 code=3 pc=0x4bab5b62 lr=0x4356ed25
+* thread #3, tid = 0xa034b
+Fatal error: ünïcode   sp ace
+frostline-server-died pid=102 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=True
+frostline-server-died pid=109 status=3 signal=- generation=1 t=1.5s teardown=True
+darling: native-fault-addr tid=8 pid=101 signal=5 code=-1 addr=0x7c0dc97 exe=tccd
+Fatal error: ünïcode   sp ace
+frostline-abort pid=104 caller=0x6ba1d8c1
+darling: native-fault tid=1 signal=11 code=1 pc=0x9d5f62ff lr=0xf959c741 mono_us=144059911
+darling: native-fault tid=3 signal=11 code=1 pc=0x2c407e7c lr=0x429a9443 mono_us=376224833
+darling: native-fault tid=7 signal=11 code=1 pc=0xa8109d16 lr=0x31e3baf3 mono_us=226567461
+darling: native-fault tid=8 signal=7 code=3 pc=0xd9f1f809 lr=0xfbd4010c
+Fatal error: ünïcode   sp ace
+Unimplemented syscall (451) éé
+darling: native-fault-addr tid=5 pid=104 signal=6 code=0 addr=0x59e562cd exe=darlingserver
+darling: native-fault-addr tid=1 pid=100 signal=11 code=-1 addr=0xe8f9099

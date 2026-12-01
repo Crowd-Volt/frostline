@@ -1,0 +1,8 @@
+-----BEGIN PRIVATE KEY----- aGVsbG8= -----END PRIVATE KEY-----
+Fatal error: after key
+-----BEGIN EC PRIVATE KEY-----
+AAAA
+ZZZZ
+Fatal error: inside the key block?
+-----END EC PRIVATE KEY-----
+Fatal error: done

@@ -1,0 +1,24 @@
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+darling: native-fault tid=2 signal=11 code=1 pc=0xd0429b4d lr=0x5d9c741e
+darling: native-fault tid=6 signal=64 code=2 pc=0x85eec4ce lr=0x591b9dba
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+ustack:
+darlingserver: mach-msg-error stage=send mr=0x2 msgh_id=6 port=0x5 pid=108 n=3
+mach port "com.example.Bar" failed
+SIG9 t=1 sender_pid=108 sender_tid=1 sender_comm=DisplayHost x target_pid=109 target_comm=darlingserver code=-2
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+darling: native-fault tid=8 signal=5 code=0 pc=0x81fff44 lr=0x5145a6b9
+darling: native-fault tid=6 signal=5 code=1 pc=0x2cb490b lr=0x2d82b763
+# note
+linux-display fatal bootstrap-request-bound=7
+bootstrap lookup "com.apple.mobile.keybagd" not found
+USTACK
+linux-display bootstrap-reply routine=204 service=com.example.Bar error=0 rc=0 sender=104
+darling: native-fault tid=1 signal=4 code=2 pc=0x5a5e0401 lr=0xd76d5b3f
+plain line 17
+mach port "com.apple.nsurlsessiond" failed
+darlingserver: mach-msg-error stage=send mr=0x5 msgh_id=0 port=0x5 pid=107 n=3
+darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=4 port=0x5 pid=108 n=3
+bootstrap_look_up of com.apple.nsurlsessiond failed with 1102
+SIG9 t=1 sender_pid=102 sender_tid=1 sender_comm=DemoApp x target_pid=103 target_comm=darlingserver code=0
+darling: native-fault-addr tid=6 pid=109 signal=11 code=3 addr=0xf90cb73b

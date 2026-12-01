@@ -1,0 +1,5 @@
+frostline-limit-hit name=unit-pids lane=canon pid=7 proc=App value=100 limit=100 real=unbounded action=hit n=2 t_us=5
+frostline-limit-hit name=made-up-limit lane=lab9 pid=8 proc=DisplayHost value=3 limit=3 real=3 action=hit n=1 t_us=6
+frostline-limit-hit name=unit-memory lane=canon proc=x value=75 limit=100 action=high-water n=1
+frostline-limit-hit lane=canon
+frostline-limit-hit name=Bad_Name value=1

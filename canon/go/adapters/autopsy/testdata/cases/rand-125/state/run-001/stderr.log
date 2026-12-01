@@ -1,0 +1,9 @@
+Crashed Thread:        0
+Fatal error: tok_abcdef0123456789
+linux-display bootstrap-stage image pid=108 waited=108 status=0000 killed=1
+Fatal error: hunter22
+bootstrap_look_up of com.example.Bar failed with 1102
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+darling: exit-trace status=139 tid=5 pc=0xa827f3ec
+kstack:
+Fatal error: Bearer abcdefgh12345678

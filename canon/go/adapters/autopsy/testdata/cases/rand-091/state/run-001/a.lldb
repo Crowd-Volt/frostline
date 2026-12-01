@@ -1,0 +1,28 @@
+plain line 0
+plain line 1
+darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=6 port=0x5 pid=108 n=3
+bootstrap_look_up of com.apple.foo.service failed with 1102
+bootstrap_look_up of com.example.Bar failed with 1102
+SIG6 t=1 sender_pid=109 sender_tid=1 sender_comm=DemoApp x target_pid=110 target_comm=DemoApp code=0
+Program received signal SIGABRT, Aborted.
+bootstrap_look_up of com.apple.mobile.keybagd failed with 1102
+SIG9 t=1 sender_pid=101 sender_tid=1 sender_comm=app x target_pid=102 target_comm=notifyd code=0
+darlingserver: mach-msg-error stage=send mr=0x6 msgh_id=2 port=0x5 pid=104 n=3
+linux-display fatal bootstrap-interface-serial=7
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+USTACK
+darling: native-fault tid=5 signal=11 code=2 pc=0xb4246c2f lr=0xa3155ff8
+darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=-3 port=0x5 pid=109 n=3
+Fatal error: hunter22
+SIG15 t=1 sender_pid=100 sender_tid=1 sender_comm=tccd x target_pid=101 target_comm=app code=128
+darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=8 port=0x5 pid=109 n=3
+ENOSYSx
+plain line 19
+  frame_5
+END
+linux-display fatal bootstrap-interface-serial
+lookup com.example.Bar failed
+darlingserver: mach-msg-error stage=send mr=0x5 msgh_id=3 port=0x5 pid=102 n=3
+NSCocoaErrorDomain Code=4097
+darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=7 port=0x5 pid=103 n=3
+SIG6 t=1 sender_pid=106 sender_tid=1 sender_comm=tccd x target_pid=107 target_comm=notifyd code=0

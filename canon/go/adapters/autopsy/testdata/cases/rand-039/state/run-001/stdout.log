@@ -1,0 +1,4 @@
+darling: exit-trace status=139 tid=2 pc=0x46bd85a1
+mach port "com.example.Bar" failed
+darling: exit-trace status=1 tid=5 pc=0x470bf8db
+bootstrap lookup "com.apple.foo.service" not found

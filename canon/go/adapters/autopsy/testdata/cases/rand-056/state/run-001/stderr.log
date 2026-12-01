@@ -1,0 +1,2 @@
+* thread #2, stop reason = EXC_BAD_ACCESS (code=1)
+linux-display fatal bootstrap-request-bound=7

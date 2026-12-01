@@ -1,0 +1,673 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": "d0",
+   "state": "crashed",
+   "app": {
+    "name": "Demo",
+    "bundle_id": "com.e.demo",
+    "version": "1.0"
+   },
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "tccd crashed with SIGSEGV.",
+   "signal": {
+    "number": 11,
+    "name": "SIGSEGV",
+    "code": 0
+   },
+   "exit_code": 139,
+   "fault_address": "0x40326d5b",
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "tccd",
+    "pid": 108,
+    "role": "daemon"
+   },
+   "faulting_thread": {
+    "tid": 8,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "server.log",
+     "line": 2,
+     "excerpt": "darling: native-fault-addr tid=8 pid=103 signal=6 code=1 addr=0xea6e482f"
+    },
+    {
+     "file": "x.stacks",
+     "line": 18,
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=107 proc=darlingserver value=29 limit=80 real=unbounded action= n=7 t_us=5"
+    },
+    {
+     "file": "x.stacks",
+     "line": 19,
+     "excerpt": "NSCocoaErrorDomain Code=4099"
+    },
+    {
+     "file": "x.stacks",
+     "line": 22,
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=104 proc=darlingserver value=88 limit=87 real=unbounded action=high-water n=1 t_us=5"
+    },
+    {
+     "file": "x.stacks",
+     "line": 27,
+     "excerpt": "darling: unknown-machdep-trap nr=530 n=1 caller=libx+0x1"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 31,
+   "returned": 31,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 10,
+    "enosys_syscall": 1,
+    "limit_hit": 20,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "limit_hit",
+     "file": "server.log",
+     "line": 9,
+     "detail": "bogus-limit hit (22/68)",
+     "process": "notifyd",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 22,
+      "limit": 68,
+      "action": "hit",
+      "count": 6,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=106 proc=notifyd value=22 limit=68 real=unbounded action=hit n=6 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "server.log",
+     "line": 11,
+     "detail": "unit-pids high-water (13/51)",
+     "process": "notifyd",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 13,
+      "limit": 51,
+      "action": "high-water",
+      "count": 6,
+      "hit": false,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=103 proc=notifyd value=13 limit=51 real=unbounded action=high-water n=6 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "server.log",
+     "line": 12,
+     "detail": "bogus-limit hit (0/99)",
+     "process": "tccd",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 0,
+      "limit": 99,
+      "action": "hit",
+      "count": 5,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=109 proc=tccd value=0 limit=99 real=unbounded action= n=5 t_us=5"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 13,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "process": "darlingserver",
+     "code": "4097",
+     "service": "named",
+     "excerpt": "NSCocoaErrorDomain Code=4097 \"service named com.apple.nsurlsessiond\""
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 17,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4099",
+     "process": "darlingserver",
+     "code": "4099",
+     "service": "named",
+     "excerpt": "NSCocoaErrorDomain Code=4099 \"service named com.example.Bar\""
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 18,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "process": "darlingserver",
+     "code": "4097",
+     "service": "named",
+     "excerpt": "NSCocoaErrorDomain Code=4097 \"service named com.example.Bar\""
+    },
+    {
+     "kind": "limit_hit",
+     "file": "server.log",
+     "line": 23,
+     "detail": "bogus-limit hit (35/69)",
+     "process": "notifyd",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 35,
+      "limit": 69,
+      "action": "hit",
+      "count": 5,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=102 proc=notifyd value=35 limit=69 real=unbounded action= n=5 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "server.log",
+     "line": 26,
+     "detail": "unit-pids hit (94/17)",
+     "process": "notifyd",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 94,
+      "limit": 17,
+      "action": "hit",
+      "count": 2,
+      "hit": true,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=104 proc=notifyd value=94 limit=17 real=unbounded action= n=2 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "server.log",
+     "line": 31,
+     "detail": "bogus-limit hit (15/21)",
+     "process": "DisplayHost",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 15,
+      "limit": 21,
+      "action": "hit",
+      "count": 6,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=107 proc=DisplayHost value=15 limit=21 real=unbounded action= n=6 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "server.log",
+     "line": 36,
+     "detail": "bogus-limit hit (18/92)",
+     "process": "darlingserver",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 18,
+      "limit": 92,
+      "action": "hit",
+      "count": 7,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=106 proc=darlingserver value=18 limit=92 real=unbounded action= n=7 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "server.log",
+     "line": 37,
+     "detail": "scene-layers high-water (34/58)",
+     "process": "lsd",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 34,
+      "limit": 58,
+      "action": "high-water",
+      "count": 8,
+      "hit": false,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=102 proc=lsd value=34 limit=58 real=unbounded action=high-water n=8 t_us=5"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 40,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "process": "darlingserver",
+     "code": "4097",
+     "service": "named",
+     "excerpt": "NSCocoaErrorDomain Code=4097 \"service named com.apple.foo.service\""
+    },
+    {
+     "kind": "limit_hit",
+     "file": "server.log",
+     "line": 42,
+     "detail": "unit-memory hit (20/32)",
+     "process": "DemoApp",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 20,
+      "limit": 32,
+      "action": "hit",
+      "count": 8,
+      "hit": true,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=106 proc=DemoApp value=20 limit=32 real=unbounded action=hit n=8 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "server.log",
+     "line": 45,
+     "detail": "scene-layers high-water (63/52)",
+     "process": "DemoApp",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 63,
+      "limit": 52,
+      "action": "high-water",
+      "count": 3,
+      "hit": false,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=109 proc=DemoApp value=63 limit=52 real=unbounded action=high-water n=3 t_us=5"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 52,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4099",
+     "process": "darlingserver",
+     "code": "4099",
+     "service": "named",
+     "excerpt": "NSCocoaErrorDomain Code=4099 \"service named com.apple.mobile.keybagd\""
+    },
+    {
+     "kind": "limit_hit",
+     "file": "server.log",
+     "line": 63,
+     "detail": "unit-memory hit (99/0)",
+     "process": "DisplayHost",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 99,
+      "limit": 0,
+      "action": "hit",
+      "count": 5,
+      "hit": true,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=108 proc=DisplayHost value=99 limit=0 real=unbounded action=hit n=5 t_us=5"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 65,
+     "detail": "bootstrap lookup failed for com.apple.mobile.keybagd (error=1102)",
+     "process": "darlingserver",
+     "code": "1102",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "linux-display bootstrap-reply routine=200 service=com.apple.mobile.keybagd error=1102 rc=5 sender=100"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 66,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=1102)",
+     "process": "darlingserver",
+     "code": "1102",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=204 service=com.apple.nsurlsessiond error=1102 rc=0 sender=107"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stderr.log",
+     "line": 2,
+     "detail": "bogus-limit hit (82/68)",
+     "process": "lsd",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 82,
+      "limit": 68,
+      "action": "hit",
+      "count": 6,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=101 proc=lsd value=82 limit=68 real=unbounded action= n=6 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stderr.log",
+     "line": 5,
+     "detail": "bogus-limit hit (91/19)",
+     "process": "DisplayHost",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 91,
+      "limit": 19,
+      "action": "hit",
+      "count": 1,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=101 proc=DisplayHost value=91 limit=19 real=unbounded action= n=1 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stderr.log",
+     "line": 6,
+     "detail": "scene-layers high-water (10/63)",
+     "process": "lsd",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 10,
+      "limit": 63,
+      "action": "high-water",
+      "count": 3,
+      "hit": false,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=103 proc=lsd value=10 limit=63 real=unbounded action=high-water n=3 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "x.stacks",
+     "line": 6,
+     "detail": "scene-layers hit (55/10)",
+     "process": "DisplayHost",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 55,
+      "limit": 10,
+      "action": "hit",
+      "count": 6,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=109 proc=DisplayHost value=55 limit=10 real=unbounded action=hit n=6 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "x.stacks",
+     "line": 8,
+     "detail": "bogus-limit hit (73/99)",
+     "process": "DisplayHost",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 73,
+      "limit": 99,
+      "action": "hit",
+      "count": 6,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=106 proc=DisplayHost value=73 limit=99 real=unbounded action= n=6 t_us=5"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 9,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "code": "4097",
+     "service": "named",
+     "excerpt": "NSCocoaErrorDomain Code=4097 \"service named com.apple.mobile.keybagd\""
+    },
+    {
+     "kind": "limit_hit",
+     "file": "x.stacks",
+     "line": 11,
+     "detail": "unit-memory high-water (60/20)",
+     "process": "notifyd",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 60,
+      "limit": 20,
+      "action": "high-water",
+      "count": 3,
+      "hit": false,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=108 proc=notifyd value=60 limit=20 real=unbounded action=high-water n=3 t_us=5"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 13,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=0)",
+     "code": "0",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=200 service=com.apple.nsurlsessiond error=0 rc=5 sender=103"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "x.stacks",
+     "line": 16,
+     "detail": "bogus-limit high-water (75/47)",
+     "process": "darlingserver",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 75,
+      "limit": 47,
+      "action": "high-water",
+      "count": 3,
+      "hit": false,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=104 proc=darlingserver value=75 limit=47 real=unbounded action=high-water n=3 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "x.stacks",
+     "line": 18,
+     "detail": "scene-layers hit (29/80)",
+     "process": "darlingserver",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 29,
+      "limit": 80,
+      "action": "hit",
+      "count": 7,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=107 proc=darlingserver value=29 limit=80 real=unbounded action= n=7 t_us=5"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "x.stacks",
+     "line": 19,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4099",
+     "code": "4099",
+     "excerpt": "NSCocoaErrorDomain Code=4099"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "x.stacks",
+     "line": 22,
+     "detail": "unit-pids high-water (88/87)",
+     "process": "darlingserver",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 88,
+      "limit": 87,
+      "action": "high-water",
+      "count": 1,
+      "hit": false,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=104 proc=darlingserver value=88 limit=87 real=unbounded action=high-water n=1 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "x.stacks",
+     "line": 27,
+     "detail": "Unknown machdep-trap 530 (machdep_trap_530) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 530,
+      "name": "machdep_trap_530"
+     },
+     "excerpt": "darling: unknown-machdep-trap nr=530 n=1 caller=libx+0x1"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "SIGSEGV was recorded without an attributable faulting frame.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "server.log:2",
+      "x.stacks:18",
+      "x.stacks:19",
+      "x.stacks:22",
+      "x.stacks:27"
+     ],
+     "evidence_sources": [
+      {
+       "source": "server.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:18",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:19",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:22",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:27",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 10 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "x.stacks:9",
+      "x.stacks:13",
+      "x.stacks:19",
+      "x.stacks:27"
+     ],
+     "evidence_sources": [
+      {
+       "source": "x.stacks:9",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:13",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:19",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:27",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / unknown]: tccd crashed with SIGSEGV.",
+  "  Death     signal=SIGSEGV exit_code=139 process=tccd",
+  "  Anomalies 31 total (31 shown): mach_xpc_miss=10, enosys_syscall=1, limit_hit=20",
+  "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
+  "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [server.log:2, x.stacks:18, x.stacks:19, x.stacks:22, x.stacks:27]",
+  "  Next      Review 10 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [x.stacks:9, x.stacks:13, x.stacks:19, x.stacks:27]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

@@ -1,0 +1,2 @@
+ustack:
+linux-display fatal bootstrap-interface-serial

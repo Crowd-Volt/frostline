@@ -1,0 +1,2 @@
+{"argv": ["ui-tree"], "result": {"nodes": [{"type": "Text", "label": "Hello", "secure": "true", "value": "s3cret"}]}}
+{"argv": ["find", "x"], "result": {"nodes": [{"type": "Button", "label": "Later"}]}}

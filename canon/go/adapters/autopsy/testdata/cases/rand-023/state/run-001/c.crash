@@ -1,0 +1,5 @@
+#0  0xc05777dd in abort () from /lib/-
+errno 38
+frostline-server-died pid=100 status=3 signal=- generation=1 t=1.5s teardown=True
+darling: native-fault-addr tid=1 pid=100 signal=5 code=2 addr=0x4194da31
+frostline-server-died pid=102 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=True

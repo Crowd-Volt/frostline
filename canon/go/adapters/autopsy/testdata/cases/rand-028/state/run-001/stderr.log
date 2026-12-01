@@ -1,0 +1,5 @@
+darling: native-fault tid=2 signal=11 code=1 pc=0xafae51f7 lr=0x1b295799 mono_us=674497488
+darling: native-fault-frame tid=3 frame=4 fp=0x24f6ea06 lr=0xba952e94
+linux-display fatal bootstrap-interface-serial=7
+darling: native-fault tid=2 signal=11 code=1 pc=0x22a5acb7 lr=0x7ac5b872 mono_us=390373136
+frostline-limit-hit name=unit-pids lane=canon pid=105 proc=tccd value=51 limit=25 real=unbounded action=hit n=5 t_us=5

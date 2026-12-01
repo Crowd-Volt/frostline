@@ -1,0 +1,611 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "DisplayHost exited with SIGKILL.",
+   "signal": {
+    "number": 9,
+    "name": "SIGKILL",
+    "code": null
+   },
+   "exit_code": 137,
+   "fault_address": null,
+   "abort_reason": "DYLD (0x4)",
+   "faulting_process": {
+    "name": "DisplayHost",
+    "pid": 100,
+    "role": "daemon"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "server.log",
+     "line": 22,
+     "excerpt": "darling: abort-reason kind=abort ns=6 code=0x4 flags=0x0 reason="
+    },
+    {
+     "file": "server.log",
+     "line": 17,
+     "excerpt": "linux-display bootstrap-stage image pid=100 waited=100 status=0009 killed=0"
+    },
+    {
+     "file": "b.gdb",
+     "line": 22,
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "file": "b.gdb",
+     "line": 23,
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "file": "b.gdb",
+     "line": 24,
+     "excerpt": "NSCocoaErrorDomain Code=4097"
+    },
+    {
+     "file": "b.gdb",
+     "line": 26,
+     "excerpt": "NSCocoaErrorDomain Code=4099"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 39,
+   "returned": 39,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 11,
+    "enosys_syscall": 28,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 1,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "process": "darlingserver",
+     "code": "4097",
+     "excerpt": "NSCocoaErrorDomain Code=4097"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 2,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 3,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 4,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 5,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 6,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 7,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 8,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 10,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 11,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 12,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 13,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 14,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4099",
+     "process": "darlingserver",
+     "code": "4099",
+     "service": "named",
+     "excerpt": "NSCocoaErrorDomain Code=4099 \"service named com.example.Bar\""
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 16,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "process": "darlingserver",
+     "code": "4097",
+     "excerpt": "NSCocoaErrorDomain Code=4097"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 19,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4099",
+     "process": "darlingserver",
+     "code": "4099",
+     "excerpt": "NSCocoaErrorDomain Code=4099"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 20,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 23,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "process": "darlingserver",
+     "code": "4097",
+     "excerpt": "NSCocoaErrorDomain Code=4097"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "server.log",
+     "line": 24,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "process": "darlingserver",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 3,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 4,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 5,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 6,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 8,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "b.gdb",
+     "line": 9,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "code": "4097",
+     "excerpt": "NSCocoaErrorDomain Code=4097"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 10,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 11,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 12,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "b.gdb",
+     "line": 13,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "code": "4097",
+     "excerpt": "NSCocoaErrorDomain Code=4097"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "b.gdb",
+     "line": 14,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "code": "4097",
+     "service": "named",
+     "excerpt": "NSCocoaErrorDomain Code=4097 \"service named com.apple.foo.service\""
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 15,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 18,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 19,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "b.gdb",
+     "line": 20,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "code": "4097",
+     "service": "named",
+     "excerpt": "NSCocoaErrorDomain Code=4097 \"service named com.apple.nsurlsessiond\""
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 21,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 22,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 23,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "b.gdb",
+     "line": 24,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "code": "4097",
+     "excerpt": "NSCocoaErrorDomain Code=4097"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "b.gdb",
+     "line": 26,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4099",
+     "code": "4099",
+     "excerpt": "NSCocoaErrorDomain Code=4099"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:35Z",
+     "mtime": 1796000075.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Check the cited ENOSYS / Mach lookup failures immediately before exit.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "server.log:22",
+      "server.log:17",
+      "b.gdb:22",
+      "b.gdb:23",
+      "b.gdb:24",
+      "b.gdb:26"
+     ],
+     "evidence_sources": [
+      {
+       "source": "server.log:22",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:17",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:22",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:23",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:24",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:26",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / runtime]: DisplayHost exited with SIGKILL.",
+  "  Death     signal=SIGKILL exit_code=137 process=DisplayHost",
+  "  Anomalies 39 total (39 shown): mach_xpc_miss=11, enosys_syscall=28",
+  "  UI        nodes=0 alerts=0 focused=none frames=1",
+  "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
+  "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [server.log:22, server.log:17, b.gdb:22, b.gdb:23, b.gdb:24, b.gdb:26]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

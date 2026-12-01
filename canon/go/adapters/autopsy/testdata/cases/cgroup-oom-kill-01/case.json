@@ -1,0 +1,22 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "controller_state": "@STATE@"
+ },
+ "hardlinks": [],
+ "modes": {
+  "controller-runs/app-h85-I-20261121T120000Z-00cafe": 448
+ },
+ "mtimes": {
+  "controller-runs/app-h85-I-20261121T120000Z-00cafe/unit-cgroup.json": 1796091919.4028084,
+  "oom-run/run/launch.stdout": 1796091919.4028084,
+  "oom-run/stderr.log": 1796091919.4038084
+ },
+ "name": "cgroup-oom-kill-01",
+ "run": "oom-run",
+ "subst": [
+  "oom-run/run/launch.stdout"
+ ],
+ "symlinks": [],
+ "via": "analyze"
+}

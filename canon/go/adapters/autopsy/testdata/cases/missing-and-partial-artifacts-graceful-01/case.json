@@ -1,0 +1,15 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "empty-partial/session.json": 1796091918.8227952,
+  "empty-partial/stderr.log": 1796091918.823795
+ },
+ "name": "missing-and-partial-artifacts-graceful-01",
+ "run": "empty-partial",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

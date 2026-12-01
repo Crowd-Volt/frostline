@@ -1,0 +1,19 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "ui-death/expect/last-tree.json": 1796091918.8277953,
+  "ui-death/last-frame.jpg": 1795000040.0,
+  "ui-death/shots/f1.png": 1795000000.0,
+  "ui-death/shots/f2.png": 1795000010.0,
+  "ui-death/shots/f3.png": 1795000020.0,
+  "ui-death/shots/f4.jpg": 1795000030.0
+ },
+ "name": "ui-state-and-last-3-frames-with-secure-r-01",
+ "run": "ui-death",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

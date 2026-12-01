@@ -1,0 +1,33 @@
+linux-display fatal bootstrap-interface-serial=7
+linux-display bootstrap-stage image pid=103 waited=103 status=000b killed=1
+linux-display fatal bootstrap-request-bound=7
+    frame #0: 0x37998914 UIKitCore`start + 68
+plan  timeout
+linux-display bootstrap-stage image pid=104 waited=104 status=000b killed=0
+plain line 6
+plain line 7
+noise 8 
+frostline-abort pid=107 caller=DemoApp+0x2136e frames=x,0xa6ff943e
+plan  timeout
+linux-display fatal bootstrap-request-bound=7
+plain line 12
+NSCocoaErrorDomain Code=4099
+plain line 14
+linux-display bootstrap-stage image pid=109 waited=109 status=0000 killed=0
+plantimeout
+linux-display bootstrap-stage image pid=109 waited=109 status=0000 killed=1
+linux-display fatal bootstrap-interface-serial=7
+plantimeout
+plantimeout
+frostline-abort pid=104 caller=0x822f8d5
+darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=8 port=0x5 pid=107 n=3
+plan  timeout
+plain line 24
+plain line 25
+    frame #5: 0xfb8d5ed3 -`main + 18
+noise 27 xxxxxx
+linux-display bootstrap-stage image pid=109 waited=109 status=0000 killed=1
+plain line 29
+plan timeout
+noise 31 x
+input plan p1 timed out

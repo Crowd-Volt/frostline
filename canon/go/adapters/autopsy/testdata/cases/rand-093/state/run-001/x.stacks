@@ -1,0 +1,4 @@
+oom Process process frame crash
+timed
+darling: native-fault-addr tid=3 pid=105 signal=6 code=1 addr=0xfc6a20bb exe=lsd
+darling: native-fault-symbol tid=6 what=lr addr=0x29d89ce9 image=dyld_sim offset=0x65d8

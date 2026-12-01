@@ -1,0 +1,151 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "limit-run",
+   "path": "@STATE@/limit-run",
+   "device": null,
+   "state": "limit-hit",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "resource-limit",
+   "severity": "fatal",
+   "summary": "Run hit cgroup pids.max / task budget limit (controller/unit-cgroup.json:1).",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "device-cgroup",
+    "pid": null,
+    "role": "daemon"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "controller/unit-cgroup.json",
+     "line": 1,
+     "excerpt": "max 4"
+    },
+    {
+     "file": "stderr.log",
+     "line": 1,
+     "excerpt": "frostline-limit-hit name=workloop-table lane=lab3 pid=41 proc=SampleApp value=257 limit=256 real=unbounded action=refused n=3 t_us=5000"
+    },
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "frostline-limit-hit name=scene-layers lane=lab2 pid=50 proc=DisplayHost value=48 limit=64 real=unbounded action=high-water n=1 t_us=6000"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 3,
+   "returned": 3,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 2,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 1,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "cgroup_pids_max",
+     "file": "controller/unit-cgroup.json",
+     "line": 1,
+     "detail": "cgroup pids.events max=4",
+     "code": "pids.max",
+     "excerpt": "max 4"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stderr.log",
+     "line": 1,
+     "detail": "workloop-table refused (257/256)",
+     "process": "SampleApp",
+     "code": "workloop-table",
+     "limit": {
+      "name": "workloop-table",
+      "value": 257,
+      "limit": 256,
+      "action": "refused",
+      "count": 3,
+      "hit": true,
+      "owner": "lab 3",
+      "what": "workloop records of one process (#2)"
+     },
+     "excerpt": "frostline-limit-hit name=workloop-table lane=lab3 pid=41 proc=SampleApp value=257 limit=256 real=unbounded action=refused n=3 t_us=5000"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stderr.log",
+     "line": 2,
+     "detail": "scene-layers high-water (48/64)",
+     "process": "DisplayHost",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 48,
+      "limit": 64,
+      "action": "high-water",
+      "count": 1,
+      "hit": false,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=lab2 pid=50 proc=DisplayHost value=48 limit=64 real=unbounded action=high-water n=1 t_us=6000"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "resource-limit",
+   "confidence": "high",
+   "rationale": "cgroup pids.max / TasksMax ceiling was reached, blocking thread or process creation.",
+   "next_actions": [
+    {
+     "layer": "resource-limit",
+     "action": "Audit thread/process leaks or raise the device TasksMax/pids.max budget.",
+     "command": "frostline ps --json",
+     "evidence": [
+      "controller/unit-cgroup.json:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "controller/unit-cgroup.json:1",
+       "trust": "runner-written"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline ps --json"
+ }
+}

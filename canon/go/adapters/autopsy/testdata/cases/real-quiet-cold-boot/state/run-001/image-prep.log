@@ -1,0 +1,11 @@
+{"ok":true,"for":"cache-ready","waited_s":0.0,"seen":{"background":"idle","eta_s":null,"shared_cache":"done","last_launch":null,"admitted_key":"4ff8afd841d1c4e392e0f8a969886d3ed913f77cf2804d0e4673fccefeb975f5","background_running":false,"background_queued":false},"cmd":"wait","ms":36.6}
+{"ok":true,"for":"background-idle","waited_s":0.0,"seen":{"background":"idle","eta_s":null,"shared_cache":"done","last_launch":null},"cmd":"wait","ms":36.9}
+I/O ready: full avg10 0.24% for 8 consecutive samples
+ok    disk           55 GB free on /var/lib/frostline (floor 55 GB)
+ok    io             I/O pressure full avg10 0.24 (max 2)
+ok    devices        live devices: none (allowed 0)
+ok    bgcache        shared cache state done; newest background run record changed 19025 s ago (need 540 s quiet; a kit swap restarts the passes, about 36 min)
+ok    cli            /usr/local/bin/frostline is the installed CLI; this run says route=installed
+ok    kit            installed kit canon4.37.9-lab5-proof content 141723ef1486 installed 46 min ago (expected 141723ef1486)
+ok    env            no result-changing variable set
+PREFLIGHT PASS route=installed kit=canon4.37.9-lab5-proof/141723ef1486 cli=/usr/local/bin/frostline disk=55G io_full=0.24 quiet=19025s env=-

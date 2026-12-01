@@ -1,0 +1,5 @@
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+kstack:
+ustack:
+darling: native-fault tid=2 signal=11 code=-1 pc=0x80a0256c lr=0xf5cee3d
+darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=8 port=0x5 pid=108 n=3

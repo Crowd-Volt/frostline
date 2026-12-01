@@ -28,8 +28,7 @@ type AutopsyAnswer struct {
 	Human          []string
 }
 
-// AutopsyEngine reads a retained run, read-only, and says what killed it (the kit's autopsy analysis, the runtime step behind the
-// verb).
+// AutopsyEngine reads a retained run, read-only, and says what killed it (adapters/autopsy: domain/autopsy over the run's folder).
 type AutopsyEngine interface {
 	Analyze(ctx context.Context, req *AutopsyRequest) (AutopsyAnswer, error)
 }

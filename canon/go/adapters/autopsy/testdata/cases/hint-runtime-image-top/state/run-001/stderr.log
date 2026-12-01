@@ -1,0 +1,2 @@
+darling: native-fault-symbol tid=1 what=pc addr=0x180001000 image=libsystem_kernel.dylib offset=0x1000
+darling: native-fault tid=1 signal=11 code=1 pc=0x180001000 lr=0x1

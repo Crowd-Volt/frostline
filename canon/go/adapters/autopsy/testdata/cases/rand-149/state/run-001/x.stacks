@@ -1,0 +1,9 @@
+process mach mach-o machine
+Fatal error: ünïcode   sp ace
+* thread #2, tid = 0x343e9, stop reason = signal SIGABRT
+time 0x10
+darling: native-fault-frame tid=3 frame=1 fp=0xc524ca35 lr=0xdd6e1607
+darlingserver: mach-msg-error stage=send mr=0x8 msgh_id=7 port=0x5 pid=107 n=3
+darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=-1 port=0x5 pid=108 n=3
+darling: native-fault-frame tid=2 frame=2 fp=0x421a9730 lr=0xb629ecf1
+Fatal error: ünïcode   sp ace

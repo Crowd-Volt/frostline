@@ -1,0 +1,4 @@
+    frame #5: 0x3445766 libdispatch.dylib`start + 35
+bootstrap_look_up of com.apple.nsurlsessiond failed with 1102
+lookup com.example.Bar failed
+    frame #1: 0x12b31192 -`main + 30

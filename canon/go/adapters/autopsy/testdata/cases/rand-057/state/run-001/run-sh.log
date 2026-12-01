@@ -1,0 +1,8 @@
+frostline-limit-hit name=unit-pids lane=canon pid=100 proc=DemoApp value=32 limit=77 real=unbounded action=hit n=2 t_us=5
+lookup com.apple.mobile.keybagd failed
+Process:               app [109]
+Fatal error: ünïcode   sp ace
+bootstrap lookup "com.apple.nsurlsessiond" not found
+linux-display launched actual-child pid=105
+Fatal error: ünïcode   sp ace
+Exception Type:        EXC_BAD_ACCESS

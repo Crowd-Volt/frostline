@@ -1,0 +1,909 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGSEGV at 0x20e77688.",
+   "signal": {
+    "number": 11,
+    "name": "SIGSEGV",
+    "code": 1
+   },
+   "exit_code": 139,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 3,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0x20e77688",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "stderr.log:2"
+    },
+    {
+     "address": "0x497bef97",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "stderr.log:2"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "darling: native-fault tid=3 signal=11 code=1 pc=0x20e77688 lr=0x497bef97"
+    },
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "0x20e77688"
+    },
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "0x497bef97"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 21,
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=109 proc=tccd value=55 limit=62 real=unbounded action=hit n=7 t_us=5"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 27,
+     "excerpt": "Unimplemented machdep trap (99999)"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 44,
+     "excerpt": "darling: unknown-machdep-trap nr=99999 n=1 caller=libx+0x1"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 51,
+     "excerpt": "Unimplemented machdep trap (99999)"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 45,
+   "returned": 45,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 25,
+    "limit_hit": 20,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "limit_hit",
+     "file": "stderr.log",
+     "line": 1,
+     "detail": "scene-layers hit (88/60)",
+     "process": "DisplayHost",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 88,
+      "limit": 60,
+      "action": "hit",
+      "count": 5,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=101 proc=DisplayHost value=88 limit=60 real=unbounded action= n=5 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 4,
+     "detail": "Unimplemented machdep trap 451 -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "machdep_trap_451"
+     },
+     "excerpt": "Unimplemented machdep trap (451)"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stderr.log",
+     "line": 5,
+     "detail": "unit-memory high-water (2/37)",
+     "process": "tccd",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 2,
+      "limit": 37,
+      "action": "high-water",
+      "count": 3,
+      "hit": false,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=108 proc=tccd value=2 limit=37 real=unbounded action=high-water n=3 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 8,
+     "detail": "Unknown machdep-trap 20 (machdep_trap_20) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 20,
+      "name": "machdep_trap_20"
+     },
+     "excerpt": "darling: unknown-machdep-trap nr=20 n=1 caller=libx+0x1"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stderr.log",
+     "line": 9,
+     "detail": "unit-pids high-water (19/64)",
+     "process": "lsd",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 19,
+      "limit": 64,
+      "action": "high-water",
+      "count": 3,
+      "hit": false,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=107 proc=lsd value=19 limit=64 real=unbounded action=high-water n=3 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stderr.log",
+     "line": 11,
+     "detail": "unit-memory high-water (87/51)",
+     "process": "notifyd",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 87,
+      "limit": 51,
+      "action": "high-water",
+      "count": 3,
+      "hit": false,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=103 proc=notifyd value=87 limit=51 real=unbounded action=high-water n=3 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 26,
+     "detail": "Unimplemented BSD syscall 530 (kqueue_workloop_ctl) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 530,
+      "name": "kqueue_workloop_ctl"
+     },
+     "excerpt": "Unimplemented syscall (530)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 28,
+     "detail": "Unknown syscall 530 (kqueue_workloop_ctl) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 530,
+      "name": "kqueue_workloop_ctl"
+     },
+     "excerpt": "darling: unknown-syscall nr=530 n=2 caller=libx+0x1"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 33,
+     "detail": "Unknown machdep-trap 451 (machdep_trap_451) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "machdep_trap_451"
+     },
+     "excerpt": "darling: unknown-machdep-trap nr=451 n=1 caller=libx+0x1"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stderr.log",
+     "line": 34,
+     "detail": "bogus-limit hit (47/78)",
+     "process": "tccd",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 47,
+      "limit": 78,
+      "action": "hit",
+      "count": 7,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=108 proc=tccd value=47 limit=78 real=unbounded action= n=7 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stdout.log",
+     "line": 2,
+     "detail": "bogus-limit hit (96/21)",
+     "process": "DisplayHost",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 96,
+      "limit": 21,
+      "action": "hit",
+      "count": 8,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=100 proc=DisplayHost value=96 limit=21 real=unbounded action=hit n=8 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 3,
+     "detail": "Unknown machdep-trap 3 (machdep_trap_3) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 3,
+      "name": "machdep_trap_3"
+     },
+     "excerpt": "darling: unknown-machdep-trap nr=3 n=1 caller=libx+0x1"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 4,
+     "detail": "Unimplemented BSD syscall 3 (read) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 3,
+      "name": "read"
+     },
+     "excerpt": "Unimplemented syscall (3)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 6,
+     "detail": "Unknown syscall 530 (kqueue_workloop_ctl) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 530,
+      "name": "kqueue_workloop_ctl"
+     },
+     "excerpt": "darling: unknown-syscall nr=530 n=2 caller=libx+0x1"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stdout.log",
+     "line": 10,
+     "detail": "bogus-limit high-water (29/70)",
+     "process": "DisplayHost",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 29,
+      "limit": 70,
+      "action": "high-water",
+      "count": 7,
+      "hit": false,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=106 proc=DisplayHost value=29 limit=70 real=unbounded action=high-water n=7 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stdout.log",
+     "line": 13,
+     "detail": "bogus-limit hit (87/60)",
+     "process": "DisplayHost",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 87,
+      "limit": 60,
+      "action": "hit",
+      "count": 3,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=106 proc=DisplayHost value=87 limit=60 real=unbounded action=hit n=3 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 14,
+     "detail": "Unknown syscall 20 (getpid) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 20,
+      "name": "getpid"
+     },
+     "excerpt": "darling: unknown-syscall nr=20 n=2 caller=libx+0x1"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stdout.log",
+     "line": 16,
+     "detail": "scene-layers hit (14/94)",
+     "process": "app",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 14,
+      "limit": 94,
+      "action": "hit",
+      "count": 3,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=105 proc=app value=14 limit=94 real=unbounded action=hit n=3 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 21,
+     "detail": "Unknown syscall 530 (kqueue_workloop_ctl) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 530,
+      "name": "kqueue_workloop_ctl"
+     },
+     "excerpt": "darling: unknown-syscall nr=530 n=2 caller=libx+0x1"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 22,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "got ENOSYS"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 23,
+     "detail": "Unknown syscall 20 (getpid) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 20,
+      "name": "getpid"
+     },
+     "excerpt": "darling: unknown-syscall nr=20 n=2 caller=libx+0x1"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stdout.log",
+     "line": 24,
+     "detail": "unit-memory hit (59/19)",
+     "process": "tccd",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 59,
+      "limit": 19,
+      "action": "hit",
+      "count": 8,
+      "hit": true,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=102 proc=tccd value=59 limit=19 real=unbounded action= n=8 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stdout.log",
+     "line": 27,
+     "detail": "unit-pids high-water (19/64)",
+     "process": "app",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 19,
+      "limit": 64,
+      "action": "high-water",
+      "count": 1,
+      "hit": false,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=105 proc=app value=19 limit=64 real=unbounded action=high-water n=1 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stdout.log",
+     "line": 28,
+     "detail": "scene-layers hit (73/86)",
+     "process": "tccd",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 73,
+      "limit": 86,
+      "action": "hit",
+      "count": 8,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=100 proc=tccd value=73 limit=86 real=unbounded action= n=8 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 29,
+     "detail": "Unimplemented machdep trap 99999 -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 99999,
+      "name": "machdep_trap_99999"
+     },
+     "excerpt": "Unimplemented machdep trap (99999)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 32,
+     "detail": "Unknown syscall 20 (getpid) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 20,
+      "name": "getpid"
+     },
+     "excerpt": "darling: unknown-syscall nr=20 n=2 caller=libx+0x1"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 37,
+     "detail": "Unknown syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "darling: unknown-syscall nr=451 n=2 caller=libx+0x1"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stdout.log",
+     "line": 39,
+     "detail": "bogus-limit high-water (72/55)",
+     "process": "tccd",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 72,
+      "limit": 55,
+      "action": "high-water",
+      "count": 5,
+      "hit": false,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=100 proc=tccd value=72 limit=55 real=unbounded action=high-water n=5 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 42,
+     "detail": "Unimplemented machdep trap 451 -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "machdep_trap_451"
+     },
+     "excerpt": "Unimplemented machdep trap (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 45,
+     "detail": "Unimplemented machdep trap 3 -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 3,
+      "name": "machdep_trap_3"
+     },
+     "excerpt": "Unimplemented machdep trap (3)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 49,
+     "detail": "Unknown machdep-trap 530 (machdep_trap_530) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 530,
+      "name": "machdep_trap_530"
+     },
+     "excerpt": "darling: unknown-machdep-trap nr=530 n=1 caller=libx+0x1"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stdout.log",
+     "line": 54,
+     "detail": "unit-pids high-water (46/98)",
+     "process": "DisplayHost",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 46,
+      "limit": 98,
+      "action": "high-water",
+      "count": 1,
+      "hit": false,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=109 proc=DisplayHost value=46 limit=98 real=unbounded action=high-water n=1 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 58,
+     "detail": "Unimplemented machdep trap 99999 -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 99999,
+      "name": "machdep_trap_99999"
+     },
+     "excerpt": "Unimplemented machdep trap (99999)"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "stdout.log",
+     "line": 67,
+     "detail": "bogus-limit hit (35/48)",
+     "process": "DemoApp",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 35,
+      "limit": 48,
+      "action": "hit",
+      "count": 5,
+      "hit": true,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=107 proc=DemoApp value=35 limit=48 real=unbounded action=hit n=5 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 2,
+     "detail": "unit-memory hit (35/40)",
+     "process": "DisplayHost",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 35,
+      "limit": 40,
+      "action": "hit",
+      "count": 5,
+      "hit": true,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=107 proc=DisplayHost value=35 limit=40 real=unbounded action=hit n=5 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 5,
+     "detail": "Unknown syscall 530 (kqueue_workloop_ctl) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 530,
+      "name": "kqueue_workloop_ctl"
+     },
+     "excerpt": "darling: unknown-syscall nr=530 n=2 caller=libx+0x1"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 6,
+     "detail": "scene-layers high-water (87/71)",
+     "process": "lsd",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 87,
+      "limit": 71,
+      "action": "high-water",
+      "count": 1,
+      "hit": false,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=109 proc=lsd value=87 limit=71 real=unbounded action=high-water n=1 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 7,
+     "detail": "Unimplemented BSD syscall 99999 (syscall_99999) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 99999,
+      "name": "syscall_99999"
+     },
+     "excerpt": "Unimplemented syscall (99999)"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 13,
+     "detail": "scene-layers high-water (9/76)",
+     "process": "app",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 9,
+      "limit": 76,
+      "action": "high-water",
+      "count": 1,
+      "hit": false,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=107 proc=app value=9 limit=76 real=unbounded action=high-water n=1 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 16,
+     "detail": "Unimplemented machdep trap 3 -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 3,
+      "name": "machdep_trap_3"
+     },
+     "excerpt": "Unimplemented machdep trap (3)"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 19,
+     "detail": "scene-layers high-water (8/76)",
+     "process": "darlingserver",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 8,
+      "limit": 76,
+      "action": "high-water",
+      "count": 8,
+      "hit": false,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=102 proc=darlingserver value=8 limit=76 real=unbounded action=high-water n=8 t_us=5"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 21,
+     "detail": "unit-pids hit (55/62)",
+     "process": "tccd",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 55,
+      "limit": 62,
+      "action": "hit",
+      "count": 7,
+      "hit": true,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=109 proc=tccd value=55 limit=62 real=unbounded action=hit n=7 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 27,
+     "detail": "Unimplemented machdep trap 99999 -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 99999,
+      "name": "machdep_trap_99999"
+     },
+     "excerpt": "Unimplemented machdep trap (99999)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 44,
+     "detail": "Unknown machdep-trap 99999 (machdep_trap_99999) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 99999,
+      "name": "machdep_trap_99999"
+     },
+     "excerpt": "darling: unknown-machdep-trap nr=99999 n=1 caller=libx+0x1"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 51,
+     "detail": "Unimplemented machdep trap 99999 -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 99999,
+      "name": "machdep_trap_99999"
+     },
+     "excerpt": "Unimplemented machdep trap (99999)"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:59Z",
+     "mtime": 1796000099.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:38Z",
+     "mtime": 1796000078.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "SIGSEGV was recorded without an attributable faulting frame.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stderr.log:2",
+      "stderr.log:2",
+      "stderr.log:2",
+      "sigtrace.txt:21",
+      "sigtrace.txt:27",
+      "sigtrace.txt:44"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:21",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:27",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:44",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 0 Mach/XPC miss(es) and 25 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "sigtrace.txt:16",
+      "sigtrace.txt:27",
+      "sigtrace.txt:44",
+      "sigtrace.txt:51"
+     ],
+     "evidence_sources": [
+      {
+       "source": "sigtrace.txt:16",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:27",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:44",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:51",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 10
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": true,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / unknown]: app crashed with SIGSEGV at 0x20e77688.",
+  "  Death     signal=SIGSEGV exit_code=139 process=app",
+  "  #0        0x20e77688 (raw)",
+  "  #1        0x497bef97 (raw)",
+  "  Anomalies 45 total (45 shown): enosys_syscall=25, limit_hit=20",
+  "  UI        nodes=0 alerts=0 focused=none frames=2",
+  "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
+  "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [stderr.log:2, stderr.log:2, stderr.log:2, sigtrace.txt:21, sigtrace.txt:27, sigtrace.txt:44]",
+  "  Next      Review 0 Mach/XPC miss(es) and 25 ENOSYS syscall(s) recorded before failure. [sigtrace.txt:16, sigtrace.txt:27, sigtrace.txt:44, sigtrace.txt:51]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

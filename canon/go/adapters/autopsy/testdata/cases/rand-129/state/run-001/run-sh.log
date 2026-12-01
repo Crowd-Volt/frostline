@@ -1,0 +1,77 @@
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+darling: native-fault-frame tid=6 frame=2 fp=0x9dd49384 lr=0xb1ff6e13
+linux-display fatal bootstrap-interface-serial
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+plain line 4
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+plain line 8
+darling: native-fault-frame tid=6 frame=2 fp=0x1aaee16c lr=0xc3922e1d
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+darling: native-fault-frame tid=5 frame=2 fp=0x71620378 lr=0x5f55db1
+plain line 12
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+linux-display fatal bootstrap-interface-serial
+plain line 16
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+linux-display fatal bootstrap-request-bound
+darling: native-fault-frame tid=7 frame=1 fp=0x64ff2e70 lr=0x1179fb93
+plain line 20
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+darling: exit-trace status=0 tid=6 pc=0xedc0d229
+darling: native-fault-frame tid=4 frame=4 fp=0x755aef76 lr=0x3b85f69e
+plain line 25
+linux-display daemon-reaped idx=4 waited=101 status=0009
+plain line 27
+plain line 28
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+darling: native-fault-frame tid=6 frame=0 fp=0x5994893b lr=0xb64e41da
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+darling: native-fault-frame tid=6 frame=0 fp=0xb894945d lr=0xc7dac6f
+linux-display fatal bootstrap-interface-serial
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+linux-display daemon-reaped idx=3 tag=DemoApp waited=105 status=0009
+darling: native-fault-frame tid=6 frame=4 fp=0x2633bd60 lr=0x82002029
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+darling: native-fault-frame tid=7 frame=1 fp=0x5ccffe20 lr=0x9fd49719
+darling: native-fault-frame tid=6 frame=4 fp=0xe82dae5f lr=0xcd05d148
+darling: native-fault-frame tid=2 frame=3 fp=0x3bc15f98 lr=0x1a96a9a1
+#4  0x63f74935 in raise () from /lib/dyld_sim
+darling: native-fault-frame tid=5 frame=0 fp=0x50d206d3 lr=0x93833b69
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+linux-display fatal bootstrap-interface-serial
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+bootstrap_look_up of com.apple.mobile.keybagd failed with 1102
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+Fatal error: tok_abcdef0123456789
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+darling: native-fault-frame tid=8 frame=4 fp=0xef77258e lr=0x5ebeb0e2
+darling: native-fault-frame tid=8 frame=3 fp=0x4ff81d81 lr=0x62baf692
+darling: native-fault-frame tid=4 frame=2 fp=0x35164f7f lr=0xf526a712
+frostline-abort pid=106 caller=anon+0xe82b
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+plain line 58
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+plain line 60
+plain line 61
+darling: native-fault-frame tid=8 frame=4 fp=0x671bbc5a lr=0x52929cd8
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+darlingserver: mach-msg-error stage=send mr=0x8 msgh_id=0 port=0x5 pid=102 n=3
+darling: native-fault-frame tid=2 frame=0 fp=0xb73bb18d lr=0xc8c034c
+darling: native-fault-frame tid=8 frame=0 fp=0x144af9a0 lr=0xf8b93f88
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+plain line 68
+darling: native-fault-frame tid=5 frame=0 fp=0x4a7902f8 lr=0xd200c46a
+darling: native-fault-frame tid=8 frame=3 fp=0x7a4da2da lr=0x9c1eb1a4
+linux-display daemon-spawn tag=DemoApp pid=103
+    frame #1: 0xb68bf4c3 libsystem_kernel.dylib`start + 92
+darling: native-fault-frame tid=2 frame=3 fp=0x3458be92 lr=0x5fe598e1
+linux-display fatal bootstrap-request-bound
+plain line 75
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'

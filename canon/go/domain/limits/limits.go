@@ -682,3 +682,9 @@ func CgroupRows(record json.RawMessage, source string) []Row {
 	}
 	return out
 }
+
+// Lookup is frostline_runs.LIMITS.get(name): who owns a bound and what it is. ok is false for a name the registry does not know.
+func Lookup(name string) (owner, what string, ok bool) {
+	k, ok := registry[name]
+	return k.owner, k.what, ok
+}

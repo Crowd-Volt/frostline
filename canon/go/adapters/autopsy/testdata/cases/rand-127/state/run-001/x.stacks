@@ -1,0 +1,30 @@
+darling: exit-trace status=139 tid=3 pc=0x28239992
+darling: exit-trace status=134 tid=4 pc=0x2c96a5
+darling: exit-trace status=134 tid=7 pc=0xf509fdf7
+linux-display launched actual-child pid=108
+darling: exit-trace status=3 tid=4 pc=0x5aae6a0c
+NSCocoaErrorDomain Code=4099
+frostline-server-died pid=102 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=False
+linux-display launched actual-child pid=106
+NSCocoaErrorDomain Code=4098 "service named com.apple.foo.service"
+darling: exit-trace status=139 tid=4 pc=0x16a41999
+darling: exit-trace status=139 tid=3 pc=0xa84c2a8c
+linux-display launched actual-child pid=101
+linux-display launched actual-child pid=108
+linux-display launched actual-child pid=104
+darling: exit-trace status=200 tid=2 pc=0xfd0f7c8c
+darling: exit-trace status=3 tid=1 pc=0xfb7e4ee6
+linux-display launched actual-child pid=105
+darling: exit-trace status=139 tid=7 pc=0x2ef8651a
+NSCocoaErrorDomain Code=4099 "service named com.apple.mobile.keybagd"
+darling: exit-trace status=139 tid=3 pc=0x562dc2fb
+darling: exit-trace status=134 tid=2 pc=0xf1e9f44a
+errno 38
+NSCocoaErrorDomain Code=4099
+NSCocoaErrorDomain Code=4098 "service named com.apple.mobile.keybagd"
+noise 24 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+NSCocoaErrorDomain Code=4098 "service named com.apple.mobile.keybagd"
+NSCocoaErrorDomain Code=4098 "service named com.apple.mobile.keybagd"
+linux-display launched actual-child pid=109
+darling: exit-trace status=0 tid=6 pc=0x7f18f9dd
+NSCocoaErrorDomain Code=4099

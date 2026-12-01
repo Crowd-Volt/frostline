@@ -1,0 +1,5 @@
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+linux-display real-child pid=107 waited=107 status=0086
+plain line 2
+darling: native-fault-symbol tid=1 what=pc addr=0x341011cb image=anon offset=0x26ded path=/x/y
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'

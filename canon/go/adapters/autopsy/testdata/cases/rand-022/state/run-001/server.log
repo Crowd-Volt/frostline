@@ -1,0 +1,8 @@
+darling: abort-reason kind=abort ns=12 code=0x7 flags=0x0 reason=
+darling: native-fault tid=3 signal=11 code=1 pc=0xf152e381 lr=0x953d872e mono_us=276191208
+Program received signal SIGABRT, Aborted.
+darling: native-fault-symbol tid=4 what=pc addr=0x34672e56 image=anon offset=0x11055 path=/x/y
+darling: native-fault tid=6 signal=11 code=1 pc=0x5fdd719b lr=0xc22beca5 mono_us=716485484
+* thread #2, stop reason = EXC_BAD_ACCESS (code=1)
+Program received signal SIGABRT, Aborted.
+darling: abort-reason kind=abort pid=103 ns=0 code=0x3 flags=0x0 reason=Disconnect with invalid receive port

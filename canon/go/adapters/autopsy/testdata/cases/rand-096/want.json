@@ -1,0 +1,146 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "app fatal error: Fatal error: ünïcode   sp ace",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": "Fatal error: ünïcode   sp ace",
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "a.lldb",
+     "line": 11,
+     "excerpt": "darling: abort-reason kind=abort pid=100 ns=1 code=0x2 flags=0x0 reason=uncaught exception in app"
+    },
+    {
+     "file": "a.lldb",
+     "line": 12,
+     "excerpt": "Fatal error: ünïcode   sp ace"
+    },
+    {
+     "file": "a.lldb",
+     "line": 36,
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 1,
+   "returned": 1,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 1,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "a.lldb",
+     "line": 36,
+     "detail": "bootstrap_check_in failed for com.apple.foo.service",
+     "code": "checkin-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "a.lldb:11",
+      "a.lldb:12",
+      "a.lldb:36"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:11",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:12",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:36",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 1 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "a.lldb:36"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:36",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [abort / app]: app fatal error: Fatal error: ünïcode   sp ace",
+  "  Anomalies 1 total (1 shown): mach_xpc_miss=1",
+  "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [a.lldb:11, a.lldb:12, a.lldb:36]",
+  "  Next      Review 1 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [a.lldb:36]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

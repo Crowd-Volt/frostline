@@ -1,0 +1,18 @@
+linux-display launched actual-child pid=109
+darling: exit-trace status=1 tid=5 pc=0x42916360
+Unimplemented syscall (451) ééé
+Program received signal SIGABRT, Aborted.
+plan-timeout reached
+darling: exit-trace status=134 tid=8 pc=0x54224e30
+mach port "com.apple.foo.service" failed
+input plan p1 timed out
+linux-display launched actual-child pid=108
+Unimplemented syscall (451) hunter22 tail
+Unimplemented syscall (451) hunter22 tail
+* thread #3, tid = 0x8d8a7, stop reason = EXC_BAD_ACCESS (code=1)
+Unimplemented syscall (451) ghp_aaaaaaaaaaaaaaaaaaaaaaaa tail
+bootstrap_look_up of com.apple.nsurlsessiond failed with 1102
+linux-display launched actual-child pid=109
+linux-display launched actual-child pid=109
+bootstrap lookup "com.apple.foo.service" not found
+linux-display bootstrap-reply routine=206 service=com.apple.mobile.keybagd error=0 rc=0 sender=105

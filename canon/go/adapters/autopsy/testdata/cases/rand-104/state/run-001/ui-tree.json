@@ -1,0 +1,1 @@
+{"nodes": [{"type": "Alert", "label": "L0", "secure": false, "value": "hunter22", "focused": false, "frame": [0, 0, 10, 10]}, {"type": "Button", "label": "L1", "secure": true, "value": "hunter22", "focused": false, "frame": [0, 0, 10, 10]}]}

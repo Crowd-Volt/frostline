@@ -1,0 +1,121 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "limit-hit",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "resource-limit",
+   "severity": "error",
+   "summary": "Run hit Frostline limit unit-pids (1/1, action=hit) in App.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "App",
+    "pid": 7,
+    "role": "app"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "controller/app.stderr",
+     "line": 1,
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=7 proc=App value=1 limit=1 action=hit n=1"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 1,
+   "returned": 1,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 1,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "limit_hit",
+     "file": "controller/app.stderr",
+     "line": 1,
+     "detail": "unit-pids hit (1/1)",
+     "process": "App",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 1,
+      "limit": 1,
+      "action": "hit",
+      "count": 1,
+      "hit": true,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=7 proc=App value=1 limit=1 action=hit n=1"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "resource-limit",
+   "confidence": "high",
+   "rationale": "Frostline fixed bound unit-pids was hit (1/1, action=hit).",
+   "next_actions": [
+    {
+     "layer": "resource-limit",
+     "action": "Report Frostline limit unit-pids (owner: canon) or stay below limit 1.",
+     "command": "frostline logs --run last --native --grep frostline-limit-hit",
+     "evidence": [
+      "controller/app.stderr:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "controller/app.stderr:1",
+       "trust": "runner-written"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --grep frostline-limit-hit"
+ },
+ "human": [
+  "Autopsy run-001 [resource-limit / resource-limit]: Run hit Frostline limit unit-pids (1/1, action=hit) in App.",
+  "  Anomalies 1 total (1 shown): limit_hit=1",
+  "  Suspect   resource-limit (high): Frostline fixed bound unit-pids was hit (1/1, action=hit).",
+  "  Next      Report Frostline limit unit-pids (owner: canon) or stay below limit 1. [controller/app.stderr:1]",
+  "  Command   frostline logs --run last --native --grep frostline-limit-hit"
+ ]
+}

@@ -1,0 +1,30 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "links-symlink-file-and-dir",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [
+  {
+   "path": "run-001/evil.log",
+   "target": "/etc/passwd"
+  },
+  {
+   "path": "run-001/evildir",
+   "target": "/etc"
+  },
+  {
+   "path": "run-001/ui-tree.json",
+   "target": "/etc/hostname"
+  },
+  {
+   "path": "run-001/session.json",
+   "target": "/etc/hostname"
+  }
+ ],
+ "via": "analyze"
+}

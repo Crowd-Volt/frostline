@@ -1,0 +1,4 @@
+{
+ "error": "permission",
+ "message": "Refused a symlinked run directory."
+}

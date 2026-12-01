@@ -1,0 +1,209 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with signal at libxpc.dylib+0x22f4f.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 1,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0xd69c15d8",
+     "image": "libxpc.dylib",
+     "offset": "0x22f4f",
+     "symbol": null,
+     "symbolized_by": "native-fault-symbol",
+     "source": "run-sh.log:11"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "run-sh.log",
+     "line": 11,
+     "excerpt": "darling: native-fault-symbol tid=1 what=pc addr=0x95c0fc49 image=dyld_sim offset=0x1ed5 path=/x/y"
+    },
+    {
+     "file": "run-sh.log",
+     "line": 11,
+     "excerpt": "libxpc.dylib"
+    },
+    {
+     "file": "run-sh.log",
+     "line": 12,
+     "excerpt": "Unimplemented syscall (451) é"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 11,
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=106 proc=darlingserver value=62 limit=41 real=unbounded action=high-water n=8 t_us=5"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 14,
+     "excerpt": "Unimplemented syscall (451) hunter22 tail"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 3,
+   "returned": 3,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 2,
+    "limit_hit": 1,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "run-sh.log",
+     "line": 12,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) é"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 11,
+     "detail": "unit-memory high-water (62/41)",
+     "process": "darlingserver",
+     "code": "unit-memory",
+     "limit": {
+      "name": "unit-memory",
+      "value": 62,
+      "limit": 41,
+      "action": "high-water",
+      "count": 8,
+      "hit": false,
+      "owner": "canon",
+      "what": "memory of the whole device (#12)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-memory lane=canon pid=106 proc=darlingserver value=62 limit=41 real=unbounded action=high-water n=8 t_us=5"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 14,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) hunter22 tail"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:51Z",
+     "mtime": 1796000091.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Top faulting frame is inside runtime library libxpc.dylib (unsymbolized).",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "run-sh.log:11",
+      "run-sh.log:11",
+      "run-sh.log:12",
+      "sigtrace.txt:11",
+      "sigtrace.txt:14"
+     ],
+     "evidence_sources": [
+      {
+       "source": "run-sh.log:11",
+       "trust": "app-writable"
+      },
+      {
+       "source": "run-sh.log:11",
+       "trust": "app-writable"
+      },
+      {
+       "source": "run-sh.log:12",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:11",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:14",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 2
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": true,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / runtime]: app crashed with signal at libxpc.dylib+0x22f4f.",
+  "  #0        libxpc.dylib+0x22f4f (native-fault-symbol)",
+  "  Anomalies 3 total (3 shown): enosys_syscall=2, limit_hit=1",
+  "  UI        nodes=0 alerts=0 focused=none frames=1",
+  "  Suspect   runtime (medium): Top faulting frame is inside runtime library libxpc.dylib (unsymbolized).",
+  "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [run-sh.log:11, run-sh.log:11, run-sh.log:12, sigtrace.txt:11, sigtrace.txt:14]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

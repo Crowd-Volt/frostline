@@ -1,0 +1,16 @@
+darling: abort-reason kind=exit pid=104 ns=20 code=0x7 flags=0x0 reason=
+BUG IN CLIENT OF LIBDISPATCH: Invalid wlh state
+Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: 'x'
+Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: 'x'
+linux-display real-child pid=100 waited=100 status=000b
+linux-display real-child pid=104 waited=104 status=0000
+linux-display real-child pid=102 waited=102 status=0100
+darling: abort-reason kind=exit pid=107 ns=15 code=0x8 flags=0x0 reason=uncaught exception in app
+linux-display real-child pid=103 waited=103 status=0009
+linux-display real-child pid=104 waited=104 status=0006
+darling: abort-reason kind=abort ns=22 code=0x5 flags=0x0 reason=
+darling: abort-reason kind=exit pid=106 ns=1 code=0x5 flags=0x0 reason=
+linux-display real-child pid=108 waited=108 status=000b
+plantimeout
+Fatal error: Index out of range
+RCTRedBox [error]: red

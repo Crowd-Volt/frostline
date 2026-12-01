@@ -1,0 +1,151 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "darlingserver crashed with SIGILL at 0x10.",
+   "signal": {
+    "number": 4,
+    "name": "SIGILL",
+    "code": 1
+   },
+   "exit_code": 132,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "darlingserver",
+    "pid": null,
+    "role": "daemon"
+   },
+   "faulting_thread": {
+    "tid": 71,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0x10",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "server.log:2"
+    },
+    {
+     "address": "0x20",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "server.log:2"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "server.log",
+     "line": 2,
+     "excerpt": "darling: native-fault tid=71 signal=4 code=1 pc=0x10 lr=0x20"
+    },
+    {
+     "file": "server.log",
+     "line": 2,
+     "excerpt": "0x10"
+    },
+    {
+     "file": "server.log",
+     "line": 2,
+     "excerpt": "0x20"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "low",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "server.log:2",
+      "server.log:2",
+      "server.log:2"
+     ],
+     "evidence_sources": [
+      {
+       "source": "server.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "server.log:2",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: darlingserver crashed with SIGILL at 0x10.",
+  "  Death     signal=SIGILL exit_code=132 process=darlingserver",
+  "  #0        0x10 (raw)",
+  "  #1        0x20 (raw)",
+  "  Anomalies 0 total (0 shown): none",
+  "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [server.log:2, server.log:2, server.log:2]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

@@ -1,0 +1,63 @@
+errno=78
+xENOSYS
+USTACK
+errno 38
+Exception Type:        EXC_BAD_ACCESS
+END
+Fatal error: ünïcode   sp ace
+Crashed Thread:        1
+Fatal error: ünïcode   sp ace
+darling: unknown-syscall nr=99999 n=2 caller=libx+0x1
+ENOSYSx
+END
+Unimplemented syscall (451) é
+linux-display fatal bootstrap-interface-serial=7
+Unimplemented syscall (99999)
+SIG6 t=1 sender_pid=101 sender_tid=1 sender_comm=darlingserver x target_pid=102 target_comm=lsd code=-2
+linux-display fatal bootstrap-request-bound=7
+  other
+Program received signal SIGABRT, Aborted.
+linux-display fatal bootstrap-request-bound=7
+END
+Fatal error: ünïcode   sp ace
+ustack:
+Unimplemented machdep trap (3)
+linux-display fatal bootstrap-interface-serial=7
+1   DemoApp   0x924db4da main + 4
+Unimplemented machdep trap (3)
+USTACK
+END
+Unimplemented syscall (451) 
+Exception Type:        EXC_CRASH (SIGABRT)
+Unimplemented syscall (451) ééééééééé
+Fatal error: ünïcode   sp ace
+  other
+Fatal error: ünïcode   sp ace
+Unimplemented machdep trap (530)
+linux-display fatal bootstrap-request-bound=7
+linux-display daemon-spawn tag=DemoApp pid=102
+xENOSYS
+  frame_1
+darling: unknown-machdep-trap nr=451 n=1 caller=libx+0x1
+Exception Type:        EXC_BAD_ACCESS
+Unimplemented syscall (451) ééééééééé
+Unimplemented machdep trap (451)
+darling: unknown-machdep-trap nr=451 n=1 caller=libx+0x1
+Fatal error: ünïcode   sp ace
+  frame_6
+darling: exit-trace status=200 tid=6 pc=0x237ca196
+darling: exit-trace status=139 tid=5 pc=0x14c868d
+ustack:
+linux-display fatal bootstrap-request-bound=7
+END
+Exception Type:        EXC_BAD_ACCESS
+Unimplemented syscall (451) éééééé
+linux-display fatal bootstrap-interface-serial
+errno=39
+linux-display fatal bootstrap-interface-serial=7
+linux-display fatal bootstrap-request-bound
+darling: native-fault-symbol tid=4 what=pc addr=0x4ec1d2b1 image=- offset=0x1f81c path=/x/y
+  other
+darling: native-fault-frame tid=8 frame=4 fp=0xebd7c8c3 lr=0x61e34a89
+Fatal error: ünïcode   sp ace
+darling: unknown-syscall nr=3 n=2 caller=libx+0x1

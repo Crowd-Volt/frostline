@@ -1,0 +1,25 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "controller_state": "@STATE@"
+ },
+ "hardlinks": [],
+ "modes": {
+  "controller-runs/app-h85-I-20261121T120000Z-00cafe": 448
+ },
+ "mtimes": {
+  "controller-runs/app-h85-I-20261121T120000Z-00cafe/unit-cgroup.json": 1796091919.388808,
+  "run-001/app.stderr": 1796091919.3958082,
+  "run-001/memory.events": 1796091919.388808,
+  "run-001/result.json": 1796091919.388808,
+  "run-001/run/launch.stdout": 1796091919.388808,
+  "run-001/unit-cgroup.json": 1796091919.388808
+ },
+ "name": "app-logs-and-native-records-cannot-claim-02",
+ "run": "run-001",
+ "subst": [
+  "run-001/run/launch.stdout"
+ ],
+ "symlinks": [],
+ "via": "analyze"
+}

@@ -1,0 +1,19 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "controller_state": "/tmp/tmp_45xroyp/state",
+  "session": {
+   "state": "ended"
+  }
+ },
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "test-controller/run/launch.stdout": 1796091919.383808
+ },
+ "name": "native-output-controller-cannot-supply-t-01",
+ "run": "test-controller",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

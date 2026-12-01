@@ -1,0 +1,67 @@
+linux-display fatal bootstrap-interface-serial
+Unimplemented syscall (451) ééééééé
+linux-display fatal bootstrap-interface-serial
+darling: native-fault tid=4 signal=11 code=1 pc=0xefef1c1b lr=0xb9f36a09 mono_us=38007454
+linux-display fatal bootstrap-request-bound=7
+Unimplemented syscall (451) éééé
+Unimplemented syscall (451) ééé
+darling: native-fault tid=7 signal=11 code=1 pc=0x575f7722 lr=0x2137f85e mono_us=659366751
+Unimplemented syscall (451) éé
+darling: native-fault tid=1 signal=11 code=1 pc=0xed201a4b lr=0x2e03ac3b mono_us=418767921
+Fatal error: ünïcode   sp ace
+Fatal error: ünïcode   sp ace
+darling: native-fault tid=3 signal=11 code=1 pc=0xbf9d50fa lr=0x240b7457 mono_us=665920396
+linux-display fatal bootstrap-interface-serial
+errno=78
+darling: native-fault tid=7 signal=11 code=1 pc=0x82fa33f6 lr=0x70f3af5a mono_us=638974460
+Unimplemented syscall (451) éééé
+linux-display fatal bootstrap-request-bound
+darling: native-fault tid=5 signal=11 code=1 pc=0xd4a37e5b lr=0xf52e52a mono_us=846365250
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+Fatal error: ünïcode   sp ace
+linux-display fatal bootstrap-request-bound=7
+linux-display fatal bootstrap-interface-serial=7
+Fatal error: ünïcode   sp ace
+Unimplemented syscall (451) 
+linux-display daemon-spawn tag=app pid=101
+Fatal error: ünïcode   sp ace
+Fatal error: ünïcode   sp ace
+Unimplemented syscall (451) éé
+darling: native-fault tid=8 signal=11 code=1 pc=0x4d97b764 lr=0x4ce54243 mono_us=1047942177
+linux-display fatal bootstrap-interface-serial
+darling: native-fault tid=3 signal=11 code=1 pc=0xc684ea55 lr=0x154b832c mono_us=991035149
+darling: native-fault tid=4 signal=11 code=1 pc=0xbb9c9f31 lr=0xbbae9458 mono_us=479962762
+linux-display fatal bootstrap-interface-serial=7
+linux-display fatal bootstrap-interface-serial=7
+Fatal error: ünïcode   sp ace
+darling: native-fault tid=7 signal=11 code=1 pc=0xdfa7b06c lr=0xcff7d9d1 mono_us=989140224
+Unimplemented syscall (451) é
+darling: native-fault tid=2 signal=11 code=1 pc=0x85bd73ca lr=0xbe93b802 mono_us=49074028
+darling: exit-trace status=200 tid=4 pc=0xf3d0177b
+Unimplemented syscall (451) é
+frostline-server-died pid=107 status=0 signal=- generation=1 t=1.5s teardown=False
+Fatal error: ünïcode   sp ace
+darlingserver: mach-msg-error stage=send mr=0x3 msgh_id=1 port=0x5 pid=101 n=3
+darling: native-fault tid=4 signal=11 code=3 pc=0x6b85cf0f lr=0xb179cd46
+Unimplemented syscall (451) éééééééé
+linux-display fatal bootstrap-interface-serial
+darling: native-fault tid=4 signal=11 code=1 pc=0xed1028c5 lr=0xb448381b mono_us=642886308
+Fatal error: ünïcode   sp ace
+Fatal error: ünïcode   sp ace
+END
+linux-display fatal bootstrap-interface-serial
+darling: native-fault tid=5 signal=11 code=1 pc=0xad2f7d21 lr=0x4d2ed3b7 mono_us=361470752
+darling: native-fault tid=7 signal=11 code=1 pc=0x7a1382ec lr=0x2a3f4e4 mono_us=59018804
+linux-display fatal bootstrap-interface-serial
+darling: native-fault tid=1 signal=11 code=1 pc=0x588be35e lr=0x79ff8648 mono_us=607307680
+linux-display fatal bootstrap-request-bound=7
+linux-display fatal bootstrap-request-bound=7
+darling: native-fault tid=1 signal=11 code=1 pc=0x7bb961ba lr=0xa6134d84 mono_us=359173172
+Fatal error: ünïcode   sp ace
+Fatal error: ünïcode   sp ace
+darling: native-fault tid=4 signal=11 code=1 pc=0xe651fa58 lr=0xe1ba90e mono_us=622883888
+    frame #3: 0xed3a915f anon`main + 19
+linux-display fatal bootstrap-request-bound=7
+darling: native-fault tid=1 signal=11 code=1 pc=0x1beffebe lr=0xf481dde0 mono_us=550394290
+darling: native-fault tid=2 signal=11 code=1 pc=0x60b1590a lr=0x123364c4 mono_us=472994597
+darling: native-fault tid=7 signal=11 code=1 pc=0xbeaca6f5 lr=0xc45f4087 mono_us=573989478

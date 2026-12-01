@@ -1,0 +1,3 @@
+darling: abort-reason kind=abort pid=9 ns=8 code=0x1 flags=0x0 reason=Terminating app due to uncaught exception
+darling: native-fault-symbol tid=1 what=pc addr=0x180001000 image=libsystem_kernel.dylib offset=0x1000
+darling: native-fault tid=1 signal=6 code=0 pc=0x180001000 lr=0x1

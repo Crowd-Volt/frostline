@@ -1,0 +1,14 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "huge-log/stderr.log": 1796091919.4348092
+ },
+ "name": "bounded-output-and-fast-on-large-log-01",
+ "run": "huge-log",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

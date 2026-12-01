@@ -1,0 +1,16 @@
+    frame #4: 0xe5b0cce2 anon`main + 76
+lookup com.apple.foo.service failed
+xpc connection to 'com.apple.mobile.keybagd' invalid
+darling: exit-trace status=139 tid=7 pc=0x34fe5755
+darling: exit-trace status=1 tid=1 pc=0x7cc0816e
+Fatal error: ünïcode   sp ace
+linux-display launched actual-child pid=101
+linux-display launched actual-child pid=104
+Unimplemented syscall (451) hunter22 tail
+darling: exit-trace status=0 tid=5 pc=0x49bcfeb5
+Unimplemented syscall (451) éééé
+linux-display launched actual-child pid=104
+Unimplemented syscall (451) ghp_aaaaaaaaaaaaaaaaaaaaaaaa tail
+linux-display launched actual-child pid=101
+input plan p1 timed out
+darling: exit-trace status=0 tid=1 pc=0xe9dbde2d

@@ -1,0 +1,485 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "Wikipedia aborted with SIGABRT at __pthread_kill (libsystem_kernel.dylib).",
+   "signal": {
+    "number": 6,
+    "name": "SIGABRT",
+    "code": "0x0000000000000000, 0x0000000000000000"
+   },
+   "exit_code": 134,
+   "fault_address": null,
+   "abort_reason": "Abort trap: 6",
+   "faulting_process": {
+    "name": "Wikipedia",
+    "pid": 34819,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 3591425,
+    "name": "com.apple.main-thread",
+    "index": 0
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "index": 0,
+     "address": "0x101d188a0",
+     "image": "libsystem_kernel.dylib",
+     "offset": "0x88a0",
+     "symbol": "__pthread_kill",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 1,
+     "address": "0x101a3e35c",
+     "image": "libsystem_pthread.dylib",
+     "offset": "0x635c",
+     "symbol": "pthread_kill",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 2,
+     "address": "0x18017b984",
+     "image": "libsystem_c.dylib",
+     "offset": "0x73984",
+     "symbol": "abort",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 3,
+     "address": "0x1802d27d0",
+     "image": "libc++abi.dylib",
+     "offset": "0x147d0",
+     "symbol": "__abort_message",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 4,
+     "address": "0x1802bf134",
+     "image": "libc++abi.dylib",
+     "offset": "0x1134",
+     "symbol": "demangling_terminate_handler()",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 5,
+     "address": "0x18003f19c",
+     "image": "libobjc.A.dylib",
+     "offset": "0x719c",
+     "symbol": "_objc_terminate()",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 6,
+     "address": "0x1802ce790",
+     "image": "libc++abi.dylib",
+     "offset": "0x10790",
+     "symbol": "std::__terminate(void (*)())",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 7,
+     "address": "0x1802d170c",
+     "image": "libc++abi.dylib",
+     "offset": "0x1370c",
+     "symbol": "__cxxabiv1::failed_throw(__cxxabiv1::__cxa_exception*)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 8,
+     "address": "0x1802d16ec",
+     "image": "libc++abi.dylib",
+     "offset": "0x136ec",
+     "symbol": "__cxa_throw",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 9,
+     "address": "0x180063570",
+     "image": "libobjc.A.dylib",
+     "offset": "0x2b570",
+     "symbol": "objc_exception_throw",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 10,
+     "address": "0x181159e94",
+     "image": "Foundation",
+     "offset": "0x919e94",
+     "symbol": "-[NSURL(NSURL) initFileURLWithPath:isDirectory:]",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 11,
+     "address": "0x18115a818",
+     "image": "Foundation",
+     "offset": "0x91a818",
+     "symbol": "+[NSURL(NSURL) fileURLWithPath:isDirectory:]",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 12,
+     "address": "0x105a44f2c",
+     "image": "WMF",
+     "offset": "0x8f2c",
+     "symbol": "-[MWKDataStore setupLegacyDataStore]",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 13,
+     "address": "0x105a4183c",
+     "image": "WMF",
+     "offset": "0x583c",
+     "symbol": "-[MWKDataStore initWithContainerURL:]",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 14,
+     "address": "0x105a416e4",
+     "image": "WMF",
+     "offset": "0x56e4",
+     "symbol": "-[MWKDataStore init]",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 15,
+     "address": "0x105a41614",
+     "image": "WMF",
+     "offset": "0x5614",
+     "symbol": "__22+[MWKDataStore shared]_block_invoke",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 16,
+     "address": "0x1801a0e98",
+     "image": "libdispatch.dylib",
+     "offset": "0x1be98",
+     "symbol": "_dispatch_client_callout",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 17,
+     "address": "0x180188fa4",
+     "image": "libdispatch.dylib",
+     "offset": "0x3fa4",
+     "symbol": "_dispatch_once_callout",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 18,
+     "address": "0x105a41600",
+     "image": "WMF",
+     "offset": "0x5600",
+     "symbol": "+[MWKDataStore shared]",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 19,
+     "address": "0x1006038ac",
+     "image": "Wikipedia",
+     "offset": "0x1eb8ac",
+     "symbol": "WMFAppViewController.setupReadingListsHelpers()",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 20,
+     "address": "0x100603368",
+     "image": "Wikipedia",
+     "offset": "0x1eb368",
+     "symbol": "WMFAppViewController.viewDidLoad()",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 21,
+     "address": "0x100603a9c",
+     "image": "Wikipedia",
+     "offset": "0x1eba9c",
+     "symbol": "@objc WMFAppViewController.viewDidLoad()",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 22,
+     "address": "0x185b5e024",
+     "image": "UIKitCore",
+     "offset": "0x8d5024",
+     "symbol": "-[UITabBarController initWithNibName:bundle:]",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 23,
+     "address": "0x1006028e8",
+     "image": "Wikipedia",
+     "offset": "0x1ea8e8",
+     "symbol": "WMFAppViewController.init(nibName:bundle:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 24,
+     "address": "0x100602a74",
+     "image": "Wikipedia",
+     "offset": "0x1eaa74",
+     "symbol": "@objc WMFAppViewController.init(nibName:bundle:)",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 25,
+     "address": "0x100761eb4",
+     "image": "Wikipedia",
+     "offset": "0x349eb4",
+     "symbol": "@objc AppDelegate.init()",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 26,
+     "address": "0x1864a9d78",
+     "image": "UIKitCore",
+     "offset": "0x1220d78",
+     "symbol": "_UIApplicationMainPreparations",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 27,
+     "address": "0x186b9f8fc",
+     "image": "UIKitCore",
+     "offset": "0x19168fc",
+     "symbol": "UIApplicationMain",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 28,
+     "address": "0x18564a820",
+     "image": "UIKitCore",
+     "offset": "0x3c1820",
+     "symbol": null,
+     "symbolized_by": "maps",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 29,
+     "address": "0x100761fc0",
+     "image": "Wikipedia",
+     "offset": "0x349fc0",
+     "symbol": "main",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 30,
+     "address": "0x101a970e4",
+     "image": "dyld_sim",
+     "offset": "0xb0e4",
+     "symbol": "start_sim",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    },
+    {
+     "index": 31,
+     "address": "0x101de1d7c",
+     "image": "dyld",
+     "offset": "0x31d7c",
+     "symbol": "start",
+     "symbolized_by": "ips",
+     "source": "crash.ips:1"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "EXC_CRASH SIGABRT in Wikipedia"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "__pthread_kill"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "pthread_kill"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "abort"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "__abort_message"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "demangling_terminate_handler()"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "_objc_terminate()"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "std::__terminate(void (*)())"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "__cxxabiv1::failed_throw(__cxxabiv1::__cxa_exception*)"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "__cxa_throw"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "objc_exception_throw"
+    },
+    {
+     "file": "crash.ips",
+     "line": 1,
+     "excerpt": "-[NSURL(NSURL) initFileURLWithPath:isDirectory:]"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Top faulting frame is inside runtime library libsystem_kernel.dylib (__pthread_kill).",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1",
+      "crash.ips:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "crash.ips:1",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [abort / runtime]: Wikipedia aborted with SIGABRT at __pthread_kill (libsystem_kernel.dylib).",
+  "  Death     signal=SIGABRT exit_code=134 process=Wikipedia",
+  "  #0        __pthread_kill (ips)",
+  "  #1        pthread_kill (ips)",
+  "  #2        abort (ips)",
+  "  #3        __abort_message (ips)",
+  "  #4        demangling_terminate_handler() (ips)",
+  "  #5        _objc_terminate() (ips)",
+  "  Anomalies 0 total (0 shown): none",
+  "  Suspect   runtime (medium): Top faulting frame is inside runtime library libsystem_kernel.dylib (__pthread_kill).",
+  "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

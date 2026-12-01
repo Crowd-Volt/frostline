@@ -1,0 +1,16 @@
+darling: exit-trace status=139 tid=1 pc=0x161c32a6
+darling: native-fault-frame tid=5 frame=3 fp=0x17c28fae lr=0x6613e0b3
+darling: exit-trace status=0 tid=1 pc=0xf26b4f06
+SIG9 t=1 sender_pid=103 sender_tid=1 sender_comm=DisplayHost x target_pid=104 target_comm=DemoApp code=-2
+plan  timeout
+input plan p1 timed out
+darling: exit-trace status=200 tid=6 pc=0x14ea61cd
+plantimeout
+plan  timeout
+plan  timeout
+darling: exit-trace status=139 tid=4 pc=0x8ba67b9f
+  other
+plan  timeout
+darling: exit-trace status=200 tid=1 pc=0x9fea2b
+SIG6 t=1 sender_pid=104 sender_tid=1 sender_comm=notifyd x target_pid=105 target_comm=darlingserver code=-2
+darling: exit-trace status=139 tid=4 pc=0x56e2ba35

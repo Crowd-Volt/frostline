@@ -1,0 +1,77 @@
+darling: native-fault-symbol tid=8 what=pc addr=0x3f2dd341 image=DemoApp offset=0x2d594 path=/x/y
+linux-display daemon-reaped idx=0 tag=lsd waited=101 status=0100
+linux-display daemon-reaped idx=1 tag=DisplayHost waited=108 status=0009
+darling: native-fault-symbol tid=1 what=pc addr=0xd405f2eb image=AttributeGraph offset=0x1bb3d path=/x/y
+darling: native-fault-symbol tid=8 what=pc addr=0x8b73e585 image=- offset=0x268f2 path=/x/y
+linux-display daemon-reaped idx=3 tag=tccd waited=106 status=0100
+linux-display daemon-reaped idx=2 tag=app waited=108 status=000b
+linux-display daemon-reaped idx=1 tag=darlingserver waited=102 status=0100
+darling: native-fault-symbol tid=5 what=pc addr=0xc59cd33d image=libdispatch.dylib offset=0x13ec path=/x/y
+darling: native-fault-symbol tid=3 what=pc addr=0x9f1e098e image=anon offset=0x8806 path=/x/y
+darling: native-fault-symbol tid=5 what=pc addr=0x2f1070a image=AttributeGraph offset=0x1de9a path=/x/y
+linux-display daemon-reaped idx=4 waited=104 status=0100
+darling: native-fault-symbol tid=4 what=pc addr=0x60bff41 image=UIKitCore offset=0x19c76 path=/x/y
+linux-display daemon-reaped idx=3 waited=108 status=0009
+linux-display daemon-reaped idx=0 waited=109 status=0000
+linux-display daemon-reaped idx=1 tag=notifyd waited=109 status=000b
+linux-display daemon-reaped idx=3 tag=lsd waited=104 status=0000
+linux-display daemon-reaped idx=4 tag=DemoApp waited=102 status=000b
+linux-display launched actual-child pid=100
+darling: native-fault-symbol tid=4 what=pc addr=0x488fa49c image=UIKitCore offset=0x1b010 path=/x/y
+linux-display daemon-reaped idx=2 waited=106 status=0100
+Unimplemented syscall (451) ghp_aaaaaaaaaaaaaaaaaaaaaaaa tail
+errno 38
+darling: native-fault-symbol tid=7 what=pc addr=0x2bde8147 image=AttributeGraph offset=0x11370 path=/x/y
+linux-display daemon-reaped idx=2 waited=101 status=0000
+linux-display daemon-reaped idx=3 tag=tccd waited=103 status=0000
+linux-display daemon-reaped idx=1 waited=102 status=000b
+darling: native-fault-symbol tid=8 what=pc addr=0x2d19980d image=libsystem_kernel.dylib offset=0x1ee5d path=/x/y
+linux-display daemon-reaped idx=2 tag=darlingserver waited=106 status=0100
+darling: native-fault-symbol tid=5 what=pc addr=0xcddd824f image=UIKitCore offset=0x21a3c path=/x/y
+darling: native-fault-symbol tid=4 what=pc addr=0x3dd90c35 image=DemoApp offset=0x109b8 path=/x/y
+linux-display daemon-reaped idx=0 tag=darlingserver waited=105 status=0009
+darling: native-fault-symbol tid=7 what=pc addr=0xeff51d46 image=libdispatch.dylib offset=0x181f7 path=/x/y
+linux-display daemon-reaped idx=1 waited=106 status=0000
+darling: native-fault-symbol tid=8 what=pc addr=0xac37a2d5 image=AttributeGraph offset=0x61f8 path=/x/y
+linux-display daemon-reaped idx=2 waited=108 status=0000
+darling: native-fault-symbol tid=2 what=pc addr=0xb8ef7a59 image=- offset=0xfef path=/x/y
+darling: native-fault-symbol tid=8 what=pc addr=0xf909128f image=DemoApp offset=0x1da54 path=/x/y
+darling: native-fault-symbol tid=6 what=pc addr=0xfabc5584 image=libxpc.dylib offset=0x27d08 path=/x/y
+darling: native-fault-symbol tid=8 what=pc addr=0x275ec67b image=- offset=0x1a615 path=/x/y
+linux-display daemon-reaped idx=1 waited=108 status=0009
+darling: native-fault-symbol tid=6 what=pc addr=0x7c012760 image=libdispatch.dylib offset=0x2d238 path=/x/y
+darling: native-fault-symbol tid=5 what=pc addr=0x1546c867 image=DemoApp offset=0x29eef path=/x/y
+darling: native-fault-symbol tid=7 what=pc addr=0x9a9bed5c image=libdispatch.dylib offset=0x5268 path=/x/y
+darling: native-fault-symbol tid=7 what=pc addr=0x8ac00c07 image=DemoApp offset=0xcf3d path=/x/y
+darling: native-fault-symbol tid=1 what=pc addr=0xccd22efa image=libdispatch.dylib offset=0x286a1 path=/x/y
+linux-display daemon-reaped idx=1 tag=DemoApp waited=102 status=0000
+darling: native-fault-symbol tid=8 what=pc addr=0x6b337a4f image=DemoApp offset=0x254a path=/x/y
+darling: native-fault-symbol tid=5 what=pc addr=0xaab5dcdd image=AttributeGraph offset=0x1792c path=/x/y
+darling: native-fault-symbol tid=2 what=pc addr=0x5e823611 image=libxpc.dylib offset=0x1bb0b path=/x/y
+linux-display daemon-reaped idx=4 waited=109 status=0100
+darling: native-fault-symbol tid=8 what=pc addr=0xcfc97e43 image=DemoApp offset=0x21819 path=/x/y
+darling: native-fault-symbol tid=7 what=pc addr=0xd0b1f972 image=UIKitCore offset=0xe3c3 path=/x/y
+linux-display daemon-reaped idx=3 waited=104 status=0009
+darling: native-fault-symbol tid=4 what=pc addr=0x214bc7c8 image=DemoApp offset=0x3a72 path=/x/y
+linux-display daemon-reaped idx=1 waited=106 status=0000
+linux-display daemon-reaped idx=4 waited=100 status=0000
+darling: native-fault-symbol tid=2 what=pc addr=0x97fb21ad image=libxpc.dylib offset=0x15e88 path=/x/y
+linux-display daemon-reaped idx=0 tag=lsd waited=107 status=0009
+linux-display daemon-reaped idx=2 tag=DemoApp waited=109 status=0009
+Fatal error: ünïcode   sp ace
+linux-display daemon-reaped idx=3 waited=102 status=000b
+darling: native-fault-symbol tid=3 what=pc addr=0x28392301 image=AttributeGraph offset=0x33626 path=/x/y
+darling: native-fault tid=5 signal=5 code=1 pc=0x3aae4f38 lr=0xc82d3f82
+linux-display daemon-reaped idx=1 waited=107 status=0100
+linux-display daemon-reaped idx=2 tag=DemoApp waited=100 status=0100
+linux-display daemon-reaped idx=3 tag=notifyd waited=106 status=000b
+darling: native-fault-symbol tid=2 what=pc addr=0xea10ff91 image=libxpc.dylib offset=0x31bdd path=/x/y
+linux-display daemon-reaped idx=3 waited=102 status=0009
+darling: native-fault-symbol tid=5 what=pc addr=0xb6ebd0fe image=libsystem_kernel.dylib offset=0x3bb95 path=/x/y
+darling: native-fault-symbol tid=5 what=pc addr=0x3313567d image=DemoApp offset=0x347d3 path=/x/y
+linux-display daemon-reaped idx=3 waited=102 status=0000
+darling: native-fault-symbol tid=6 what=pc addr=0xe9fe211f image=AttributeGraph offset=0x3ef0e path=/x/y
+darling: native-fault-symbol tid=6 what=pc addr=0x1d683528 image=libxpc.dylib offset=0x37b98 path=/x/y
+linux-display daemon-reaped idx=4 tag=DisplayHost waited=102 status=0100
+darling: native-fault-symbol tid=8 what=pc addr=0xbc4b94d4 image=UIKitCore offset=0x2901 path=/x/y
+darling: native-fault-symbol tid=3 what=pc addr=0x42551dec image=DemoApp offset=0x19487 path=/x/y

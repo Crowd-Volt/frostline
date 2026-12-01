@@ -1,0 +1,17 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "extra_roots": {
+   "controller": "@STATE@/xx"
+  }
+ },
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "extras-labelled-controller",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

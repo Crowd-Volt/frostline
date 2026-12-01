@@ -1,0 +1,20 @@
+#2  0x5b4d8d33 in raise () from /lib/libsystem_kernel.dylib
+#3  0x8afdc499 in abort () from /lib/anon
+# note
+  frame_5
+ustack:
+* thread #1, name = 'main', stop reason = signal SIGABRT
+linux-display fatal bootstrap-interface-serial=7
+#1  0xf68a34d7 in main () from /lib/dyld_sim
+bootstrap lookup "com.example.Bar" not found
+#2  0x5433e499 in raise () from /lib/libxpc.dylib
+bootstrap lookup "com.apple.foo.service" not found
+lookup com.apple.nsurlsessiond failed
+bootstrap_look_up of com.apple.nsurlsessiond failed with 1102
+  other
+linux-display bootstrap-stage image pid=106 waited=106 status=0009 killed=0
+* thread #2, tid = 0x945d9, stop reason = EXC_BREAKPOINT
+frostline-abort pid=104 caller=0x86769dea frames=0x3267d7f1,0x74c8778f,x
+xpc connection to 'com.apple.mobile.keybagd' invalid
+darling: unknown-syscall nr=99999 n=2 caller=libx+0x1
+#4  0x2b9565ca in raise () from /lib/libxpc.dylib

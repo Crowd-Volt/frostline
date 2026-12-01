@@ -1,0 +1,2 @@
+linux-display real-child pid=10 waited=10 status=0006
+darling: exit-trace status=134 tid=1 pc=0x10

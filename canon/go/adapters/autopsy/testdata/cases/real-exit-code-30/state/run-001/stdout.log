@@ -1,0 +1,10 @@
+display-start rc=0
+display-client-start pid=1485194 ppid=1485191 argc=2 bootstrap-global=1027 kernel=1027 get-rc=0 type-rc=0 type=10000
+display-xpc-send nonce=163da525b8c635 synchronous=0 mutated=0
+darling: msg2-call data=0xF4EC54C79880 options=500000031 bits_size=280130013 remote_local=1303 voucher_id=7730307400001703 descriptors_receive=2 receive_priority=44FF0000000000 timeout=0
+darling: msg2-result data=0xF4EC54C79880 options=500000031 result=0
+darling: msg2-call data=0xF4EC54C79980 options=500000231 bits_size=200131513 remote_local=150300001103 voucher_id=1000000000001703 descriptors_receive=0 receive_priority=44FF0000000000 timeout=0
+darling: msg2-result data=0xF4EC54C79980 options=500000231 result=0
+display-xpc-server-reply nonce=163da525b8c635 mutated=0
+darling: msg2-call data=0xF4EC543E6900 options=500000001 bits_size=200000012 remote_local=1803 voucher_id=2000000000000000 descriptors_receive=0 receive_priority=0 timeout=0
+darling: msg2-result data=0xF4EC543E6900 options=500000001 result=10000003

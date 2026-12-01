@@ -1,0 +1,1 @@
+{"cgroup": {"unit": "u", "files": {"memory.events": "low 0\nhigh 0\nmax 3\noom 2\noom_kill 2\n", "pids.events": "max 0\n"}}}

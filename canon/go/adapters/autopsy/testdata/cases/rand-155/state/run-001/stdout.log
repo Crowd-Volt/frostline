@@ -1,0 +1,6 @@
+linux-display bootstrap-reply routine=206 service=com.apple.foo.service error=124 rc=5 sender=102
+linux-display bootstrap-reply routine=203 service=com.example.Bar error=1102 rc=0 sender=104
+Unimplemented machdep trap (20)
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+Fatal error: ünïcode   sp ace
+frostline-abort pid=103 caller=AttributeGraph+0x28c6e frames=x

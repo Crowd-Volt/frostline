@@ -1,0 +1,2 @@
+Process:               DemoApp [100]
+frostline-server-died pid=106 status=3 signal=SIGKILL generation=1 t=1.5s teardown=True

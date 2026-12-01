@@ -1,0 +1,444 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": "d1",
+   "state": "crashed",
+   "app": {
+    "name": "Demo",
+    "bundle_id": "com.e.demo",
+    "version": "1.0"
+   },
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGBUS at 0xbb53061c.",
+   "signal": {
+    "number": 7,
+    "name": "SIGBUS",
+    "code": 2
+   },
+   "exit_code": 135,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 6,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0xbb53061c",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "stderr.log:2"
+    },
+    {
+     "address": "0x9818a8be",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "stderr.log:2"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "darling: native-fault tid=6 signal=7 code=2 pc=0xbb53061c lr=0x9818a8be"
+    },
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "0xbb53061c"
+    },
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "0x9818a8be"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 40,
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=100 proc=lsd value=60 limit=56 real=unbounded action=hit n=8 t_us=5"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 56,
+     "excerpt": "linux-display bootstrap-reply routine=206 service=com.example.Bar error=0 rc=5 sender=107"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 61,
+     "excerpt": "linux-display bootstrap-reply routine=208 service=com.apple.nsurlsessiond error=124 rc=0 sender=106"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 62,
+     "excerpt": "linux-display bootstrap-reply routine=203 service=com.apple.nsurlsessiond error=1102 rc=5 sender=104"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 21,
+   "returned": 21,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 17,
+    "enosys_syscall": 3,
+    "limit_hit": 1,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 1,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno=78"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 14,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=124)",
+     "code": "124",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=205 service=com.apple.foo.service error=124 rc=5 sender=102"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 37,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "errno 38"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 47,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=124)",
+     "code": "124",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=201 service=com.apple.nsurlsessiond error=124 rc=0 sender=104"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 51,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=1102)",
+     "code": "1102",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=204 service=com.example.Bar error=1102 rc=0 sender=101"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 53,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=124)",
+     "code": "124",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=208 service=com.example.Bar error=124 rc=0 sender=106"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 54,
+     "detail": "bootstrap lookup failed for com.apple.mobile.keybagd (error=0)",
+     "code": "0",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "linux-display bootstrap-reply routine=201 service=com.apple.mobile.keybagd error=0 rc=5 sender=106"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 55,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=0)",
+     "code": "0",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=206 service=com.example.Bar error=0 rc=5 sender=107"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 3,
+     "detail": "bootstrap_check_in failed for com.apple.foo.service",
+     "code": "checkin-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 9,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=124)",
+     "code": "124",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=206 service=com.apple.foo.service error=124 rc=5 sender=102"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 11,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=0)",
+     "code": "0",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=203 service=com.apple.foo.service error=0 rc=5 sender=100"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "sigtrace.txt",
+     "line": 3,
+     "detail": "Unknown syscall 99999 (syscall_99999) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 99999,
+      "name": "syscall_99999"
+     },
+     "excerpt": "darling: unknown-syscall nr=99999 n=2 caller=libx+0x1"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 10,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=124)",
+     "code": "124",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=202 service=com.apple.nsurlsessiond error=124 rc=0 sender=104"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 11,
+     "detail": "bootstrap lookup failed for com.apple.mobile.keybagd (error=1102)",
+     "code": "1102",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "linux-display bootstrap-reply routine=209 service=com.apple.mobile.keybagd error=1102 rc=5 sender=109"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 16,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=124)",
+     "code": "124",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=205 service=com.apple.foo.service error=124 rc=5 sender=103"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 30,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=1102)",
+     "code": "1102",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=202 service=com.example.Bar error=1102 rc=5 sender=105"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 36,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=0)",
+     "code": "0",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=207 service=com.apple.foo.service error=0 rc=5 sender=109"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 40,
+     "detail": "unit-pids hit (60/56)",
+     "process": "lsd",
+     "code": "unit-pids",
+     "limit": {
+      "name": "unit-pids",
+      "value": 60,
+      "limit": 56,
+      "action": "hit",
+      "count": 8,
+      "hit": true,
+      "owner": "canon",
+      "what": "threads and processes of the whole device (#9)"
+     },
+     "excerpt": "frostline-limit-hit name=unit-pids lane=canon pid=100 proc=lsd value=60 limit=56 real=unbounded action=hit n=8 t_us=5"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 56,
+     "detail": "bootstrap lookup failed for com.example.Bar (error=0)",
+     "code": "0",
+     "service": "com.example.Bar",
+     "excerpt": "linux-display bootstrap-reply routine=206 service=com.example.Bar error=0 rc=5 sender=107"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 61,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=124)",
+     "code": "124",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=208 service=com.apple.nsurlsessiond error=124 rc=0 sender=106"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 62,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=1102)",
+     "code": "1102",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=203 service=com.apple.nsurlsessiond error=1102 rc=5 sender=104"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f3.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:29Z",
+     "mtime": 1796000069.0,
+     "bytes": 4
+    },
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:54Z",
+     "mtime": 1796000034.0,
+     "bytes": 4
+    },
+    {
+     "path": "f2.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:44Z",
+     "mtime": 1796000024.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "low",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "stderr.log:2",
+      "stderr.log:2",
+      "stderr.log:2",
+      "sigtrace.txt:40",
+      "sigtrace.txt:56",
+      "sigtrace.txt:61"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:40",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:56",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:61",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 17 Mach/XPC miss(es) and 3 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "sigtrace.txt:36",
+      "sigtrace.txt:56",
+      "sigtrace.txt:61",
+      "sigtrace.txt:62"
+     ],
+     "evidence_sources": [
+      {
+       "source": "sigtrace.txt:36",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:56",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:61",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:62",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 4,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: app crashed with SIGBUS at 0xbb53061c.",
+  "  Death     signal=SIGBUS exit_code=135 process=app",
+  "  #0        0xbb53061c (raw)",
+  "  #1        0x9818a8be (raw)",
+  "  Anomalies 21 total (21 shown): mach_xpc_miss=17, enosys_syscall=3, limit_hit=1",
+  "  UI        nodes=0 alerts=0 focused=none frames=3",
+  "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stderr.log:2, stderr.log:2, stderr.log:2, sigtrace.txt:40, sigtrace.txt:56, sigtrace.txt:61]",
+  "  Next      Review 17 Mach/XPC miss(es) and 3 ENOSYS syscall(s) recorded before failure. [sigtrace.txt:36, sigtrace.txt:56, sigtrace.txt:61, sigtrace.txt:62]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

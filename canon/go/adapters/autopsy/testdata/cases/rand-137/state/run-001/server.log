@@ -1,0 +1,67 @@
+    frame #0: 0x989b9f91 AttributeGraph`-[VC crash] + 35
+darling: native-fault-addr tid=8 pid=103 signal=6 code=1 addr=0xea6e482f
+linux-display fatal bootstrap-request-bound
+linux-display bootstrap-reply routine=208 service=com.apple.foo.service error=0 rc=0 sender=107
+darling: native-fault-addr tid=7 pid=106 signal=6 code=0 addr=0x83d727c5
+darling: native-fault-addr tid=8 pid=108 signal=11 code=0 addr=0x40326d5b exe=tccd
+    frame #5: 0xf1bfd190 libsystem_kernel.dylib`start + 80
+NSCocoaErrorDomain Code=4098 "service named com.example.Bar"
+frostline-limit-hit name=bogus-limit lane=canon pid=106 proc=notifyd value=22 limit=68 real=unbounded action=hit n=6 t_us=5
+linux-display fatal bootstrap-request-bound=7
+frostline-limit-hit name=unit-pids lane=canon pid=103 proc=notifyd value=13 limit=51 real=unbounded action=high-water n=6 t_us=5
+frostline-limit-hit name=bogus-limit lane=canon pid=109 proc=tccd value=0 limit=99 real=unbounded action= n=5 t_us=5
+NSCocoaErrorDomain Code=4097 "service named com.apple.nsurlsessiond"
+    frame #0: 0x2cdc4239 libxpc.dylib`main + 59
+    frame #5: 0xb3e0908d AttributeGraph`start + 3
+    frame #4: 0x9198a313 libdispatch.dylib`main + 97
+NSCocoaErrorDomain Code=4099 "service named com.example.Bar"
+NSCocoaErrorDomain Code=4097 "service named com.example.Bar"
+darling: native-fault-addr tid=2 pid=101 signal=4 code=2 addr=0xc3a17309
+darling: native-fault-addr tid=2 pid=104 signal=6 code=1 addr=0xdd8ceb1f exe=DisplayHost
+darling: native-fault-addr tid=3 pid=101 signal=4 code=-1 addr=0x21b37fc3 exe=DemoApp
+    frame #4: 0x5f268f28 libxpc.dylib`start + 0
+frostline-limit-hit name=bogus-limit lane=canon pid=102 proc=notifyd value=35 limit=69 real=unbounded action= n=5 t_us=5
+    frame #5: 0x22d7b16 anon`-[VC crash] + 43
+linux-display fatal bootstrap-interface-serial=7
+frostline-limit-hit name=unit-pids lane=canon pid=104 proc=notifyd value=94 limit=17 real=unbounded action= n=2 t_us=5
+    frame #1: 0xb3242526 anon`start + 84
+linux-display fatal bootstrap-interface-serial
+    frame #1: 0x3af5b55f libdispatch.dylib`start + 46
+darling: native-fault-symbol tid=3 what=lr addr=0x3a81110f image=AttributeGraph offset=0x11e66
+frostline-limit-hit name=bogus-limit lane=canon pid=107 proc=DisplayHost value=15 limit=21 real=unbounded action= n=6 t_us=5
+linux-display bootstrap-reply routine=206 service=com.example.Bar error=0 rc=0 sender=102
+darling: native-fault-frame tid=1 frame=1 fp=0xab946162 lr=0x37ef0368
+linux-display daemon-spawn tag=darlingserver pid=106
+    frame #2: 0x9540f086 dyld_sim`main + 9
+frostline-limit-hit name=bogus-limit lane=canon pid=106 proc=darlingserver value=18 limit=92 real=unbounded action= n=7 t_us=5
+frostline-limit-hit name=scene-layers lane=canon pid=102 proc=lsd value=34 limit=58 real=unbounded action=high-water n=8 t_us=5
+* thread #3, tid = 0xd8a00, stop reason = signal SIGABRT
+Fatal error: ünïcode   sp ace
+NSCocoaErrorDomain Code=4097 "service named com.apple.foo.service"
+linux-display fatal bootstrap-interface-serial=7
+frostline-limit-hit name=unit-memory lane=canon pid=106 proc=DemoApp value=20 limit=32 real=unbounded action=hit n=8 t_us=5
+    frame #3: 0x7d1d8831 dyld_sim`main + 77
+darling: native-fault-addr tid=5 pid=102 signal=6 code=-1 addr=0x47675871 exe=DemoApp
+frostline-limit-hit name=scene-layers lane=canon pid=109 proc=DemoApp value=63 limit=52 real=unbounded action=high-water n=3 t_us=5
+darling: native-fault-addr tid=1 pid=103 signal=11 code=1 addr=0x15277f2 exe=lsd
+linux-display fatal bootstrap-interface-serial
+NSCocoaErrorDomain Code=4098
+    frame #0: 0x5206c9ff DemoApp`-[VC crash] + 66
+NSCocoaErrorDomain Code=4098 "service named com.apple.nsurlsessiond"
+NSCocoaErrorDomain Code=4098
+NSCocoaErrorDomain Code=4099 "service named com.apple.mobile.keybagd"
+linux-display fatal bootstrap-interface-serial=7
+    frame #2: 0xa3da6ea AttributeGraph`main + 68
+linux-display fatal bootstrap-request-bound
+frostline-abort pid=103 caller=main
+linux-display fatal bootstrap-interface-serial=7
+darling: native-fault-addr tid=3 pid=107 signal=11 code=-1 addr=0x194b6590
+    frame #5: 0xd5c3cc59 AttributeGraph`main + 76
+NSCocoaErrorDomain Code=4098 "service named com.apple.mobile.keybagd"
+linux-display fatal bootstrap-request-bound
+darling: native-fault-addr tid=6 pid=107 signal=4 code=-1 addr=0x522a3b47 exe=DisplayHost
+frostline-limit-hit name=unit-memory lane=canon pid=108 proc=DisplayHost value=99 limit=0 real=unbounded action=hit n=5 t_us=5
+    frame #4: 0x3c1250c9 AttributeGraph`start + 7
+linux-display bootstrap-reply routine=200 service=com.apple.mobile.keybagd error=1102 rc=5 sender=100
+linux-display bootstrap-reply routine=204 service=com.apple.nsurlsessiond error=1102 rc=0 sender=107
+darling: native-fault-addr tid=1 pid=102 signal=5 code=-1 addr=0xa1847387

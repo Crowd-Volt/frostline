@@ -1,0 +1,63 @@
+Fatal error: Bearer abcdefgh12345678
+0   dyld_sim   0x8405e4c4 main + 4
+darling: unknown-syscall nr=99999 n=2 caller=libx+0x1
+Exception Type:        EXC_BAD_ACCESS
+Exception Type:        EXC_CRASH (SIGABRT)
+Exception Type:        EXC_BAD_ACCESS
+Process:               darlingserver [103]
+Crashed Thread:        3
+frostline-server-died pid=104 status=1 signal=- generation=1 t=1.5s teardown=False
+linux-display bootstrap-reply routine=202 service=com.apple.nsurlsessiond error=124 rc=0 sender=104
+linux-display bootstrap-reply routine=209 service=com.apple.mobile.keybagd error=1102 rc=5 sender=109
+* thread #1, tid = 0x36790, stop reason = signal SIGABRT
+Fatal error: Bearer abcdefgh12345678
+Process:               tccd [100]
+Fatal error: tok_abcdef0123456789
+linux-display bootstrap-reply routine=205 service=com.apple.foo.service error=124 rc=5 sender=103
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+frostline-server-died pid=108 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=False
+frostline-server-died pid=101 status=-1 signal=- generation=1 t=1.5s teardown=False
+frostline-abort pid=101 caller=main
+* thread #2, tid = 0x1f4fd, stop reason = EXC_BAD_ACCESS (code=1)
+Crashed Thread:        3
+Fatal error: Bearer abcdefgh12345678
+Fatal error: Bearer abcdefgh12345678
+frostline-server-died pid=100 status=3 signal=- generation=1 t=1.5s teardown=True
+Fatal error: hunter22
+Process:               darlingserver [106]
+Crashed Thread:        1
+Fatal error: hunter22
+linux-display bootstrap-reply routine=202 service=com.example.Bar error=1102 rc=5 sender=105
+linux-display bootstrap-reply routine=209 service=com.apple.nsurlsessiond error=0 rc=0 sender=100
+* thread #1, stop reason = signal SIGABRT
+* thread #1, stop reason = signal SIGABRT
+4   AttributeGraph   0xdc81c165 main + 4
+* thread #3, name = 'main', stop reason = EXC_BAD_ACCESS (code=1)
+linux-display bootstrap-reply routine=207 service=com.apple.foo.service error=0 rc=5 sender=109
+* thread #1, stop reason = EXC_BREAKPOINT
+frostline-server-died pid=109 status=3 signal=SIGKILL generation=1 t=1.5s teardown=False
+Exception Type:        EXC_BAD_ACCESS
+frostline-limit-hit name=unit-pids lane=canon pid=100 proc=lsd value=60 limit=56 real=unbounded action=hit n=8 t_us=5
+frostline-server-died pid=106 status=1 signal=SIGKILL generation=1 t=1.5s teardown=True
+Process:               app [108]
+Fatal error: tok_abcdef0123456789
+* thread #1, name = 'main', stop reason = EXC_BAD_ACCESS (code=1)
+Exception Type:        EXC_CRASH (SIGABRT)
+linux-display bootstrap-reply routine=208 service=com.apple.nsurlsessiond error=0 rc=0 sender=106
+Exception Type:        EXC_BAD_ACCESS
+frostline-server-died pid=104 status=0 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-server-died pid=109 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=True
+Fatal error: hunter22
+Fatal error: Bearer abcdefgh12345678
+Fatal error: Bearer abcdefgh12345678
+Fatal error: tok_abcdef0123456789
+frostline-server-died pid=109 status=0 signal=- generation=1 t=1.5s teardown=True
+frostline-server-died pid=109 status=3 signal=- generation=1 t=1.5s teardown=True
+linux-display bootstrap-reply routine=206 service=com.example.Bar error=0 rc=5 sender=107
+Fatal error: Bearer abcdefgh12345678
+frostline-server-died pid=102 status=3 signal=SIGSEGV generation=1 t=1.5s teardown=True
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+3   AttributeGraph   0xf93fd38b main + 4
+linux-display bootstrap-reply routine=208 service=com.apple.nsurlsessiond error=124 rc=0 sender=106
+linux-display bootstrap-reply routine=203 service=com.apple.nsurlsessiond error=1102 rc=5 sender=104
+frostline-server-died pid=102 status=3 signal=SIGSEGV generation=1 t=1.5s teardown=True

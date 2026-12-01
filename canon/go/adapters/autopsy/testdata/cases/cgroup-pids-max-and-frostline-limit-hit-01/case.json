@@ -1,0 +1,22 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "controller_state": "@STATE@"
+ },
+ "hardlinks": [],
+ "modes": {
+  "controller-runs/app-h85-I-20261121T120000Z-00cafe": 448
+ },
+ "mtimes": {
+  "controller-runs/app-h85-I-20261121T120000Z-00cafe/unit-cgroup.json": 1796091919.4098086,
+  "limit-run/run/launch.stdout": 1796091919.4088085,
+  "limit-run/stderr.log": 1796091919.4098086
+ },
+ "name": "cgroup-pids-max-and-frostline-limit-hit-01",
+ "run": "limit-run",
+ "subst": [
+  "limit-run/run/launch.stdout"
+ ],
+ "symlinks": [],
+ "via": "analyze"
+}

@@ -1,0 +1,13 @@
+frostline-server-died pid=101 status=3 signal=SIGKILL generation=1 t=1.5s teardown=True
+darling: native-fault-frame tid=2 frame=1 fp=0x8abecf7f lr=0x66c02fc4
+SIG9 t=1 sender_pid=105 sender_tid=1 sender_comm=darlingserver x target_pid=106 target_comm=tccd code=-2
+SIG9 t=1 sender_pid=107 sender_tid=1 sender_comm=tccd x target_pid=108 target_comm=DisplayHost code=0
+frostline-server-died pid=104 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=True
+linux-display bootstrap-reply routine=200 service=com.apple.nsurlsessiond error=0 rc=5 sender=106
+frostline-server-died pid=105 status=3 signal=SIGKILL generation=1 t=1.5s teardown=True
+darling: native-fault-frame tid=7 frame=3 fp=0x97ef00a7 lr=0x1d169da7
+frostline-server-died pid=109 status=3 signal=- generation=1 t=1.5s teardown=False
+darling: native-fault-symbol tid=1 what=pc addr=0x26baa3a3 image=- offset=0x1900f path=/x/y
+darling: native-fault-symbol tid=3 what=pc addr=0xb35a7d2f image=- offset=0x100fe path=/x/y
+frostline-server-died pid=104 status=0 signal=SIGKILL generation=1 t=1.5s teardown=False
+SIG9 t=1 sender_pid=104 sender_tid=1 sender_comm=app x target_pid=105 target_comm=lsd code=128

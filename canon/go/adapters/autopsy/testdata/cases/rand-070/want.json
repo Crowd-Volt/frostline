@@ -1,0 +1,133 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": {
+    "name": "Demo",
+    "bundle_id": "com.e.demo",
+    "version": "1.0"
+   },
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "DemoApp crashed with SIGILL.",
+   "signal": {
+    "number": 4,
+    "name": "SIGILL",
+    "code": 1
+   },
+   "exit_code": 132,
+   "fault_address": "0xff8eee93",
+   "abort_reason": "LIBSYSTEM (0x1)",
+   "faulting_process": {
+    "name": "DemoApp",
+    "pid": 107,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 3,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "x.stacks",
+     "line": 14,
+     "excerpt": "darling: abort-reason kind=exit ns=18 code=0x1 flags=0x0 reason="
+    },
+    {
+     "file": "x.stacks",
+     "line": 8,
+     "excerpt": "darling: native-fault-addr tid=3 pid=107 signal=4 code=1 addr=0xff8eee93 exe=DemoApp"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:34Z",
+     "mtime": 1796000014.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "low",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "x.stacks:14",
+      "x.stacks:8"
+     ],
+     "evidence_sources": [
+      {
+       "source": "x.stacks:14",
+       "trust": "app-writable"
+      },
+      {
+       "source": "x.stacks:8",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 2,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: DemoApp crashed with SIGILL.",
+  "  Death     signal=SIGILL exit_code=132 process=DemoApp",
+  "  Anomalies 0 total (0 shown): none",
+  "  UI        nodes=0 alerts=0 focused=none frames=1",
+  "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [x.stacks:14, x.stacks:8]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

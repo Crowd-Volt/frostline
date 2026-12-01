@@ -1,0 +1,19 @@
+Fatal error: tok_abcdef0123456789
+noise 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+darling: native-fault tid=5 signal=11 code=3 pc=0x15274d10 lr=0x324ef25b
+darling: native-fault-addr tid=3 pid=101 signal=6 code=2 addr=0x440b8771 exe=DisplayHost
+darling: native-fault-addr tid=8 pid=105 signal=11 code=0 addr=0xbe3b0306
+Fatal error: Bearer abcdefgh12345678
+darling: native-fault-addr tid=6 pid=102 signal=6 code=-1 addr=0x89bff603
+darling: native-fault tid=8 signal=6 code=0 pc=0x9596d79b lr=0x6a86d89c
+noise 8 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+darling: native-fault-addr tid=3 pid=105 signal=6 code=1 addr=0x33dc44bd exe=app
+Fatal error: hunter22
+darling: native-fault-addr tid=7 pid=108 signal=5 code=1 addr=0xf9dddbe7 exe=lsd
+darling: native-fault tid=3 signal=6 code=-1 pc=0xb338d989 lr=0xfbbf2368
+darling: native-fault tid=6 signal=11 code=0 pc=0x18ac621 lr=0xbf2f96e7
+noise 14 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+frostline-server-died pid=109 status=0 signal=- generation=1 t=1.5s teardown=True
+darling: native-fault-symbol tid=6 what=lr addr=0xb1f05f15 image=DemoApp offset=0x367b8
+noise 17 xxxxxxxxxxxxxxxxxxxxxxxxxxx
+noise 18 xxxxxxxxxxxxxxxxxx

@@ -1,0 +1,48 @@
+darling: abort-reason kind=abort pid=100 ns=11 code=0x5 flags=0x0 reason=
+linux-display bootstrap-reply routine=209 service=com.apple.nsurlsessiond error=0 rc=0 sender=105
+linux-display daemon-reaped idx=0 waited=100 status=0100
+linux-display daemon-reaped idx=1 waited=106 status=0100
+timed machine
+linux-display bootstrap-reply routine=205 service=com.example.Bar error=0 rc=0 sender=109
+linux-display real-child pid=106 waited=106 status=000b
+darling: abort-reason kind=abort ns=13 code=0x5 flags=0x0 reason=Disconnect with invalid receive port
+darlingserver: mach-msg-error stage=send mr=0x6 msgh_id=0 port=0x5 pid=102 n=3
+time fatal error
+linux-display bootstrap-reply routine=200 service=com.apple.foo.service error=0 rc=5 sender=101
+frostline-abort pid=103 caller=0xa2cc08ca frames=0xd9a4de77,x
+linux-display daemon-reaped idx=1 tag=DemoApp waited=100 status=0009
+xpc 0x10 ENOSYS time timeout
+linux-display bootstrap-reply routine=209 service=com.example.Bar error=124 rc=0 sender=101
+linux-display real-child pid=106 waited=106 status=007f
+linux-display daemon-reaped idx=0 waited=107 status=0000
+linux-display real-child pid=103 waited=103 status=0100
+linux-display daemon-reaped idx=3 tag=notifyd waited=107 status=0100
+darling: abort-reason kind=exit ns=17 code=0x7 flags=0x0 reason=Disconnect with invalid receive port
+Unimplemented syscall (451) ééé
+darling: abort-reason kind=exit pid=109 ns=4 code=0x5 flags=0x0 reason=Disconnect with invalid receive port
+frostline-abort pid=104 caller=dyld_sim+0x2b3e
+linux-display bootstrap-reply routine=200 service=com.apple.foo.service error=1102 rc=0 sender=102
+linux-display daemon-reaped idx=1 tag=DisplayHost waited=109 status=0000
+frostline-abort pid=106 caller=0x75dfb15f frames=-+0x337ee
+darling: abort-reason kind=abort pid=101 ns=21 code=0x1 flags=0x0 reason=uncaught exception in app
+linux-display daemon-reaped idx=1 tag=notifyd waited=108 status=0000
+linux-display bootstrap-reply routine=203 service=com.apple.nsurlsessiond error=0 rc=5 sender=107
+xpc connection to 'com.apple.foo.service' invalid
+linux-display daemon-reaped idx=1 tag=tccd waited=106 status=0009
+linux-display daemon-reaped idx=3 waited=101 status=0100
+linux-display daemon-reaped idx=2 waited=106 status=0000
+linux-display daemon-reaped idx=0 waited=104 status=000b
+frostline-abort pid=105 caller=0x88a5bb2a frames=x,libxpc.dylib+0x267e5,libxpc.dylib+0x267e5
+frostline-abort pid=103 caller=0x675fc86
+darling: abort-reason kind=abort pid=105 ns=17 code=0x4 flags=0x0 reason=Disconnect with invalid receive port
+* thread #3, tid = 0xe82b0, stop reason = EXC_BAD_ACCESS (code=1)
+xpc loop 12 timed
+frostline-abort pid=103 caller=main
+Fatal error: ünïcode   sp ace
+linux-display bootstrap-reply routine=200 service=com.apple.nsurlsessiond error=0 rc=0 sender=102
+linux-display bootstrap-reply routine=202 service=com.apple.foo.service error=0 rc=0 sender=103
+linux-display real-child pid=100 waited=100 status=0100
+frostline-abort pid=109 caller=libsystem_kernel.dylib+0xb0d3
+linux-display bootstrap-reply routine=207 service=com.apple.nsurlsessiond error=0 rc=0 sender=101
+linux-display real-child pid=109 waited=109 status=0000
+Unimplemented syscall (451) é

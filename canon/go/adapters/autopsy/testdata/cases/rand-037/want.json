@@ -1,0 +1,167 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIG64 at 0xe15f7825.",
+   "signal": {
+    "number": 64,
+    "name": "SIG64",
+    "code": 3
+   },
+   "exit_code": 192,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 8,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0xe15f7825",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "stdout.log:2"
+    },
+    {
+     "address": "0x3b07d43d",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "stdout.log:2"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "stdout.log",
+     "line": 2,
+     "excerpt": "darling: native-fault tid=8 signal=64 code=3 pc=0xe15f7825 lr=0x3b07d43d"
+    },
+    {
+     "file": "stdout.log",
+     "line": 2,
+     "excerpt": "0xe15f7825"
+    },
+    {
+     "file": "stdout.log",
+     "line": 2,
+     "excerpt": "0x3b07d43d"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:50Z",
+     "mtime": 1796000090.0,
+     "bytes": 4
+    },
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:00Z",
+     "mtime": 1796000040.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "low",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "stdout.log:2",
+      "stdout.log:2",
+      "stdout.log:2"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stdout.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:2",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [crash / app]: app crashed with SIG64 at 0xe15f7825.",
+  "  Death     signal=SIG64 exit_code=192 process=app",
+  "  #0        0xe15f7825 (raw)",
+  "  #1        0x3b07d43d (raw)",
+  "  Anomalies 0 total (0 shown): none",
+  "  UI        nodes=0 alerts=0 focused=none frames=2",
+  "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stdout.log:2, stdout.log:2, stdout.log:2]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

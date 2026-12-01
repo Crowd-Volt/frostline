@@ -1,0 +1,7 @@
+Unimplemented syscall (451) éééé
+darling: native-fault-symbol tid=1 what=pc addr=0xd56ab0bb image=dyld_sim offset=0x2b62 path=/x/y
+errno 38
+Unimplemented syscall (3)
+SIG9 t=1 sender_pid=101 sender_tid=1 sender_comm=notifyd x target_pid=102 target_comm=DemoApp code=-2
+SIG9 t=1 sender_pid=107 sender_tid=1 sender_comm=notifyd x target_pid=108 target_comm=DemoApp code=0
+SIG9 t=1 sender_pid=105 sender_tid=1 sender_comm=notifyd x target_pid=106 target_comm=lsd code=128

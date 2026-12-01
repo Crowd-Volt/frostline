@@ -1,0 +1,28 @@
+plain line 0
+plain line 1
+darling: native-fault tid=7 signal=11 code=1 pc=0x6d4f024a lr=0x1ef65bc3 mono_us=1028621039
+darling: native-fault-frame tid=5 frame=0 fp=0xd89ef93a lr=0xe1b3dd75
+darling: native-fault tid=8 signal=11 code=1 pc=0xcf101971 lr=0x6c59e5a5 mono_us=1054560258
+darling: native-fault tid=8 signal=11 code=1 pc=0x21bd498c lr=0x2c11496b mono_us=1014375549
+plain line 6
+darling: native-fault tid=3 signal=11 code=1 pc=0xe05eacbf lr=0xb892fe9c mono_us=1052051417
+plain line 8
+plain line 9
+darling: native-fault tid=1 signal=11 code=1 pc=0x1c411d02 lr=0xe101b84d mono_us=236645513
+darling: native-fault tid=8 signal=11 code=1 pc=0x5d131420 lr=0xf2915c92 mono_us=24497104
+darling: native-fault tid=4 signal=11 code=1 pc=0x3229d802 lr=0xc9a438a9 mono_us=688121889
+darling: native-fault tid=1 signal=11 code=1 pc=0xfef37332 lr=0xd2d0a4e1 mono_us=744836113
+plain line 14
+plain line 15
+darling: native-fault tid=5 signal=11 code=1 pc=0xe755d190 lr=0x413e6df8 mono_us=502398837
+plain line 17
+plain line 18
+darling: native-fault tid=8 signal=11 code=1 pc=0x39528b5f lr=0xb8b250b2 mono_us=576628122
+plain line 20
+Function not implemented here
+plain line 22
+darling: native-fault tid=2 signal=11 code=1 pc=0x3b32d68 lr=0xe2027a44 mono_us=372455093
+darling: native-fault tid=2 signal=11 code=1 pc=0x861ace50 lr=0x900f7806 mono_us=294488723
+darling: native-fault tid=3 signal=11 code=1 pc=0x428bf619 lr=0x37692936 mono_us=713555999
+darling: native-fault tid=4 signal=11 code=1 pc=0x4edb7d19 lr=0x644fef27 mono_us=388283726
+darling: native-fault tid=7 signal=11 code=1 pc=0x375c4bc2 lr=0x5118eb3 mono_us=110108611

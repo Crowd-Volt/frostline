@@ -1,0 +1,15 @@
+SIG9 t=1 sender_pid=101 sender_tid=1 sender_comm=DisplayHost x target_pid=102 target_comm=app code=128
+linux-display fatal bootstrap-interface-serial=7
+Exception Type:        EXC_BAD_ACCESS
+darling: abort-reason kind=exit pid=101 ns=7 code=0x0 flags=0x0 reason=uncaught exception in app
+darling: abort-reason kind=exit pid=106 ns=11 code=0x5 flags=0x0 reason=Disconnect with invalid receive port
+darling: abort-reason kind=exit ns=12 code=0x3 flags=0x0 reason=
+frostline-server-died pid=107 status=3 signal=SIGKILL generation=1 t=1.5s teardown=False
+darling: native-fault-addr tid=3 pid=107 signal=4 code=1 addr=0xff8eee93 exe=DemoApp
+linux-display daemon-spawn tag=app pid=102
+darling: abort-reason kind=exit ns=3 code=0x2 flags=0x0 reason=
+linux-display daemon-spawn tag=darlingserver pid=106
+linux-display daemon-spawn tag=DisplayHost pid=103
+frostline-server-died pid=105 status=0 signal=- generation=1 t=1.5s teardown=False
+darling: abort-reason kind=exit ns=18 code=0x1 flags=0x0 reason=
+darling: native-fault-addr tid=7 pid=103 signal=4 code=2 addr=0x9122971e exe=notifyd

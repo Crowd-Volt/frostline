@@ -1,0 +1,2 @@
+errno=39
+darling: native-fault tid=7 signal=4 code=2 pc=0xcede32d3 lr=0x3bf2d21b

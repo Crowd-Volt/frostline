@@ -1,0 +1,54 @@
+frostline-server-died pid=106 status=1 signal=- generation=1 t=1.5s teardown=True
+frostline-abort pid=108 caller=DemoApp+0x34fe2
+frostline-abort pid=109 caller=AttributeGraph+0x1b3a0 frames=0x27691fbf
+frostline-abort pid=101 caller=0x786ca7fb
+frostline-abort pid=107 caller=AttributeGraph+0x22d4f frames=x
+frostline-server-died pid=104 status=1 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-server-died pid=107 status=0 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-abort pid=109 caller=0x482d340a
+frostline-server-died pid=107 status=0 signal=- generation=1 t=1.5s teardown=True
+frostline-abort pid=105 caller=dyld_sim+0x1e267 frames=x,x
+frostline-abort pid=100 caller=main frames=libxpc.dylib+0x3b7c6
+frostline-server-died pid=109 status=3 signal=- generation=1 t=1.5s teardown=False
+frostline-abort pid=104 caller=-+0xfc78 frames=x,-+0xfc78,x
+frostline-abort pid=101 caller=0xdb7654c0
+frostline-abort pid=102 caller=libxpc.dylib+0x2853b frames=libxpc.dylib+0x2853b,0x986cd84f
+frostline-abort pid=105 caller=main
+frostline-server-died pid=104 status=1 signal=- generation=1 t=1.5s teardown=False
+frostline-server-died pid=103 status=3 signal=SIGKILL generation=1 t=1.5s teardown=True
+frostline-abort pid=101 caller=main frames=DemoApp+0xed34,0xd376c5bb,DemoApp+0xed34
+frostline-abort pid=109 caller=DemoApp+0x17f8e frames=0x5f92051,0xb9c6756e
+frostline-abort pid=104 caller=main frames=x,AttributeGraph+0x262d4,0xc5cc146f
+frostline-server-died pid=103 status=1 signal=- generation=1 t=1.5s teardown=False
+    frame #0: 0xa4a62f5e AttributeGraph`start + 17
+frostline-server-died pid=108 status=1 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-abort pid=101 caller=0xaac9a26e frames=AttributeGraph+0x1c2a9,0xf8ed014b,0xbd0b1fb7
+frostline-abort pid=104 caller=UIKitCore+0x2ad
+frostline-server-died pid=108 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=False
+frostline-abort pid=109 caller=main frames=dyld_sim+0x24b64
+frostline-server-died pid=101 status=3 signal=SIGKILL generation=1 t=1.5s teardown=True
+frostline-server-died pid=101 status=1 signal=- generation=1 t=1.5s teardown=True
+frostline-server-died pid=108 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=True
+frostline-abort pid=107 caller=0x3f0db9a8 frames=0x9ae79ff5
+frostline-server-died pid=105 status=1 signal=SIGSEGV generation=1 t=1.5s teardown=True
+frostline-abort pid=107 caller=0xb6a06e7a
+frostline-server-died pid=105 status=1 signal=SIGSEGV generation=1 t=1.5s teardown=True
+frostline-abort pid=109 caller=main frames=anon+0x17f92
+frostline-server-died pid=100 status=-1 signal=- generation=1 t=1.5s teardown=False
+frostline-abort pid=103 caller=0x9bf0f01e
+frostline-abort pid=108 caller=main
+frostline-abort pid=101 caller=libsystem_kernel.dylib+0xc50 frames=libsystem_kernel.dylib+0xc50,libsystem_kernel.dylib+0xc50,libsystem_kernel.dylib+0xc50
+frostline-abort pid=107 caller=0xea701c81
+xpc
+frostline-server-died pid=107 status=0 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-abort pid=101 caller=0xec942fa6
+frostline-server-died pid=104 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=False
+frostline-abort pid=105 caller=libdispatch.dylib+0x33d34
+frostline-abort pid=104 caller=0xf3b06764 frames=x
+frostline-abort pid=100 caller=main frames=0xb6b45068,0x14f3fa82
+frostline-server-died pid=107 status=0 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-abort pid=108 caller=libsystem_kernel.dylib+0x3fc69 frames=0x8ae019ab,0x5666615a
+frostline-server-died pid=100 status=3 signal=- generation=1 t=1.5s teardown=False
+frostline-server-died pid=105 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=True
+frostline-server-died pid=100 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=False
+frostline-abort pid=103 caller=0xf1bd2847 frames=libdispatch.dylib+0x1bfef

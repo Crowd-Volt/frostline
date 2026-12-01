@@ -1,0 +1,2 @@
+2026-11-30 app[12:3] Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '-[X foo]: unrecognized selector'
+Fatal error: Index out of range

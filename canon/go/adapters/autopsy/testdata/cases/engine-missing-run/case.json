@@ -1,0 +1,18 @@
+{
+ "analysis_seconds": 1.5,
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "engine-missing-run",
+ "req": {
+  "device": "solo",
+  "human": false,
+  "runs": "@STATE@/runs",
+  "state": "@STATE@"
+ },
+ "run": "runs/gone",
+ "subst": [],
+ "symlinks": [],
+ "via": "engine"
+}

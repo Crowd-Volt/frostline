@@ -1,0 +1,9 @@
+linux-display real-child pid=103 waited=103 status=0009
+plain line 1
+Exception Type:        EXC_BAD_ACCESS
+plain line 3
+plain line 4
+    frame #1: 0x340e62e1 dyld_sim`start + 78
+linux-display real-child pid=107 waited=107 status=0100
+linux-display real-child pid=103 waited=103 status=007f
+linux-display real-child pid=108 waited=108 status=0086

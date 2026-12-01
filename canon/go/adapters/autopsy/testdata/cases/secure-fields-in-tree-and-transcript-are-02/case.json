@@ -1,0 +1,14 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "run-001/agent-calls.jsonl": 1796091920.3588302
+ },
+ "name": "secure-fields-in-tree-and-transcript-are-02",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

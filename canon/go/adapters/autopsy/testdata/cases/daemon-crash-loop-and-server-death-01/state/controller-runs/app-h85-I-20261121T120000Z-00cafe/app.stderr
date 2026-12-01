@@ -1,0 +1,4 @@
+linux-display daemon-spawn tag=securityd pid=301
+linux-display daemon-reaped idx=0 waited=301 status=0006
+linux-display daemon-spawn tag=securityd pid=302
+linux-display daemon-reaped idx=0 waited=302 status=0006

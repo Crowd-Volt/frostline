@@ -1,0 +1,146 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "unknown",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "unknown",
+   "severity": "unknown",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": null,
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "stderr.log",
+     "line": 1,
+     "excerpt": "lookup of com.apple.foo (1102) failed via xpc 'com.apple.foo'"
+    },
+    {
+     "file": "stderr.log",
+     "line": 2,
+     "excerpt": "xpc 1102 'com.apple.zed.service'"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 2,
+   "returned": 2,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 2,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 1,
+     "detail": "Mach/XPC lookup miss for com.apple.foo (1102)",
+     "code": "1102",
+     "service": "com.apple.foo",
+     "excerpt": "lookup of com.apple.foo (1102) failed via xpc 'com.apple.foo'"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 2,
+     "detail": "Mach/XPC lookup miss for com.apple.zed.service (1102)",
+     "code": "1102",
+     "service": "com.apple.zed.service",
+     "excerpt": "xpc 1102 'com.apple.zed.service'"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stderr.log:1",
+      "stderr.log:2"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 2 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stderr.log:1",
+      "stderr.log:2"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:2",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
+  "  Anomalies 2 total (2 shown): mach_xpc_miss=2",
+  "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+  "  Next      Re-run with --doctor enabled to capture signal traces and stall snapshots. [stderr.log:1, stderr.log:2]",
+  "  Next      Review 2 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [stderr.log:1, stderr.log:2]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

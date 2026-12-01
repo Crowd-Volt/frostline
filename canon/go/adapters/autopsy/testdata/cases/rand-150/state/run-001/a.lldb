@@ -1,0 +1,6 @@
+darling: native-fault-symbol tid=8 what=fp addr=0xc732a54a image=UIKitCore offset=0x3226
+darling: native-fault-addr tid=8 pid=108 signal=6 code=-1 addr=0x7a4d717f
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+darling: native-fault-addr tid=6 pid=106 signal=11 code=3 addr=0xbb083d91
+darling: exit-trace status=134 tid=3 pc=0x3afffc38
+darling: native-fault tid=8 signal=11 code=1 pc=0x7b32a389 lr=0xa14cdf41 mono_us=331620704

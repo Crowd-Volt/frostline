@@ -1,0 +1,13 @@
+Program received signal SIGABRT, Aborted.
+darling: native-fault-frame tid=1 frame=0 fp=0x2c96b440 lr=0xd6b58cb5
+frostline-server-died pid=107 status=3 signal=SIGKILL generation=1 t=1.5s teardown=True
+Fatal error: hunter22
+plan timeout
+plan  timeout
+fatal
+frostline-server-died pid=108 status=1 signal=SIGKILL generation=1 t=1.5s teardown=False
+Fatal error: Bearer abcdefgh12345678
+darling: native-fault-frame tid=2 frame=4 fp=0xab707fc6 lr=0x66e0497c
+linux-display daemon-spawn tag=DisplayHost pid=107
+Program received signal SIGABRT, Aborted.
+darling: native-fault tid=2 signal=11 code=1 pc=0xe8e462e5 lr=0x11311c6b mono_us=803258534

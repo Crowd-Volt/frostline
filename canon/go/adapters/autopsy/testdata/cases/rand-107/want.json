@@ -1,0 +1,238 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": {
+    "name": "Demo",
+    "bundle_id": "com.e.demo",
+    "version": "1.0"
+   },
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "app aborted (SIGABRT) in 0xea0c9b6.",
+   "signal": {
+    "number": 6,
+    "name": "SIGABRT",
+    "code": null
+   },
+   "exit_code": 134,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": 102,
+    "role": "app"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0xea0c9b6",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "a.lldb:3"
+    },
+    {
+     "address": "0x439fc21d",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "a.lldb:3"
+    },
+    {
+     "index": 2,
+     "address": null,
+     "image": "anon",
+     "offset": "0x16793",
+     "symbol": null,
+     "symbolized_by": "native-fault-symbol",
+     "source": "a.lldb:3"
+    },
+    {
+     "address": "0x1ae242a1",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 3,
+     "source": "a.lldb:3"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "a.lldb",
+     "line": 3,
+     "excerpt": "frostline-abort pid=102 caller=0xea0c9b6 frames=0x439fc21d,anon+0x16793,0x1ae242a1"
+    },
+    {
+     "file": "a.lldb",
+     "line": 3,
+     "excerpt": "0xea0c9b6"
+    },
+    {
+     "file": "a.lldb",
+     "line": 3,
+     "excerpt": "0x439fc21d"
+    },
+    {
+     "file": "a.lldb",
+     "line": 3,
+     "excerpt": "anon"
+    },
+    {
+     "file": "a.lldb",
+     "line": 3,
+     "excerpt": "0x1ae242a1"
+    },
+    {
+     "file": "a.lldb",
+     "line": 1,
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 1,
+   "returned": 1,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 1,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "a.lldb",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:51Z",
+     "mtime": 1796000091.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "low",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "a.lldb:3",
+      "a.lldb:3",
+      "a.lldb:3",
+      "a.lldb:3",
+      "a.lldb:3",
+      "a.lldb:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:3",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:3",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:3",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:3",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:3",
+       "trust": "app-writable"
+      },
+      {
+       "source": "a.lldb:1",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 0 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "a.lldb:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "a.lldb:1",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [abort / app]: app aborted (SIGABRT) in 0xea0c9b6.",
+  "  Death     signal=SIGABRT exit_code=134 process=app",
+  "  #0        0xea0c9b6 (raw)",
+  "  #1        0x439fc21d (raw)",
+  "  #2        anon+0x16793 (native-fault-symbol)",
+  "  #3        0x1ae242a1 (raw)",
+  "  Anomalies 1 total (1 shown): enosys_syscall=1",
+  "  UI        nodes=0 alerts=0 focused=none frames=1",
+  "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [a.lldb:3, a.lldb:3, a.lldb:3, a.lldb:3, a.lldb:3, a.lldb:1]",
+  "  Next      Review 0 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [a.lldb:1]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

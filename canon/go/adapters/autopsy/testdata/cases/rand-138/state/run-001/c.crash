@@ -1,0 +1,13 @@
+#0  0x25c53763 in raise () from /lib/-
+noise 1 xxxxxxxxxxxxxxxxxxxxxx
+plain line 2
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+Assertion failed: (x)
+noise 5 xxxxxxxx
+libc++abi: terminating due to uncaught exception
+linux-display bootstrap-stage image pid=100 waited=100 status=000b killed=0
+darling: native-fault tid=6 signal=11 code=1 pc=0xa69f2485 lr=0xa2b1ef93 mono_us=799965958
+plain line 9
+#0  0xc1dab3c2 in main () from /lib/dyld_sim
+Assertion failed: (x)
+BUG IN CLIENT OF LIBDISPATCH: Invalid wlh state

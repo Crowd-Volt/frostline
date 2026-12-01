@@ -1,0 +1,2 @@
+frostline-server-died pid=101 status=3 signal=SIGSEGV generation=1 t=1.5s teardown=True
+Process:               tccd [108]

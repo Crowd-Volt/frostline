@@ -1,0 +1,2 @@
+lookup of com.apple.foo (1102) failed via xpc 'com.apple.foo'
+xpc 1102 'com.apple.zed.service'

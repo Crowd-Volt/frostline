@@ -1,0 +1,2 @@
+# the recorded run folders hold logs: they are the corpus
+!*.log

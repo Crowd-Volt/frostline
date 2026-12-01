@@ -1,0 +1,48 @@
+Program received signal SIGABRT, Aborted.
+linux-display daemon-reaped idx=1 tag=DemoApp waited=102 status=0100
+linux-display launched actual-child pid=104
+kstack:
+linux-display daemon-reaped idx=0 tag=darlingserver waited=103 status=0009
+frostline-limit-hit name=unit-pids lane=canon pid=107 proc=DisplayHost value=57 limit=83 real=unbounded action= n=2 t_us=5
+Crashed Thread:        2
+3   AttributeGraph   0x19d605e main + 4
+linux-display daemon-reaped idx=4 tag=notifyd waited=101 status=0009
+darling: exit-trace status=1 tid=5 pc=0x1a78c214
+Program received signal SIGABRT, Aborted.
+darling: exit-trace status=200 tid=4 pc=0xec83c904
+Process:               tccd [101]
+Program received signal SIGABRT, Aborted.
+Crashed Thread:        0
+linux-display daemon-reaped idx=3 tag=DemoApp waited=104 status=0100
+Program received signal SIGABRT, Aborted.
+frostline-abort pid=102 caller=0xc39613c2
+  frame_6
+Program received signal SIGSEGV, Segmentation fault.
+frostline-abort pid=102 caller=0x437f90e5
+Program received signal SIGABRT, Aborted.
+0   anon   0xa9a84d89 main + 4
+frostline-abort pid=106 caller=main frames=x
+# note
+linux-display daemon-reaped idx=0 waited=100 status=0009
+Fatal error: tok_abcdef0123456789
+frostline-abort pid=105 caller=DemoApp+0x10190 frames=0x33c2d6b4
+darling: exit-trace status=3 tid=6 pc=0x1f604051
+frostline-abort pid=107 caller=libsystem_kernel.dylib+0x2eb20 frames=libsystem_kernel.dylib+0x2eb20,libsystem_kernel.dylib+0x2eb20
+frostline-abort pid=107 caller=libxpc.dylib+0x2d15d frames=0xaae3e565
+frostline-limit-hit name=unit-pids lane=canon pid=101 proc=lsd value=88 limit=47 real=unbounded action=high-water n=4 t_us=5
+Exception Type:        EXC_CRASH (SIGABRT)
+plain line 33
+frostline-limit-hit name=unit-memory lane=canon pid=106 proc=tccd value=80 limit=80 real=unbounded action=high-water n=3 t_us=5
+darling: exit-trace status=3 tid=6 pc=0xbb66093a
+2   UIKitCore   0xc7d45a88 main + 4
+frostline-abort pid=105 caller=main frames=0x52f641e8,x,AttributeGraph+0x128a3
+Exception Type:        EXC_BAD_ACCESS
+Exception Type:        EXC_CRASH (SIGABRT)
+Crashed Thread:        1
+darling: exit-trace status=1 tid=1 pc=0xfc26b6e0
+linux-display daemon-reaped idx=0 waited=102 status=0009
+ustack:
+darling: exit-trace status=134 tid=7 pc=0xbb3c5717
+Program received signal SIGABRT, Aborted.
+ENOSYS 1102
+linux-display daemon-reaped idx=4 waited=104 status=0100

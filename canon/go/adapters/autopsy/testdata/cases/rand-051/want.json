@@ -1,0 +1,335 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGILL.",
+   "signal": {
+    "number": 4,
+    "name": "SIGILL",
+    "code": 0
+   },
+   "exit_code": 132,
+   "fault_address": "0x629c4675",
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": 101,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 8,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "b.gdb",
+     "line": 2,
+     "excerpt": "darling: native-fault-addr tid=8 pid=101 signal=4 code=0 addr=0x629c4675"
+    },
+    {
+     "file": "run-sh.log",
+     "line": 2,
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x2 msgh_id=5 port=0x5 pid=108 n=3"
+    },
+    {
+     "file": "b.gdb",
+     "line": 1,
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=2 port=0x5 pid=108 n=3"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 2,
+     "excerpt": "NSCocoaErrorDomain Code=4097 \"service named com.apple.mobile.keybagd\""
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 3,
+   "returned": 3,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 3,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "run-sh.log",
+     "line": 2,
+     "detail": "darlingserver mach_msg send error mr=0x2 msgh_id=5",
+     "process": "darlingserver",
+     "code": "0x2",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x2 msgh_id=5 port=0x5 pid=108 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "b.gdb",
+     "line": 1,
+     "detail": "darlingserver mach_msg send error mr=0x0 msgh_id=2",
+     "process": "darlingserver",
+     "code": "0x0",
+     "excerpt": "darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=2 port=0x5 pid=108 n=3"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 2,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "code": "4097",
+     "service": "named",
+     "excerpt": "NSCocoaErrorDomain Code=4097 \"service named com.apple.mobile.keybagd\""
+    }
+   ]
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "ui-tree.json",
+   "focused_element": {
+    "type": "Sheet",
+    "label": "L4",
+    "id": null,
+    "value": "hunter22",
+    "frame": [
+     0,
+     0,
+     10,
+     10
+    ],
+    "secure": false
+   },
+   "visible_alerts": [
+    {
+     "type": "sheet",
+     "title": "<redacted>",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "alert",
+     "title": "L3",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "sheet",
+     "title": "L4",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "alert",
+     "title": "<redacted>",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "sheet",
+     "title": "L6",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "top_level_views": [
+    {
+     "type": "Button",
+     "label": "L0",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Button",
+     "label": "L1",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Sheet",
+     "label": "<redacted>",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Alert",
+     "label": "L3",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Sheet",
+     "label": "L4",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Alert",
+     "label": "<redacted>",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Sheet",
+     "label": "L6",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "node_count": 7,
+   "frames": [
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:20Z",
+     "mtime": 1796000060.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:27Z",
+     "mtime": 1796000007.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "runtime",
+   "confidence": "medium",
+   "rationale": "Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
+   "next_actions": [
+    {
+     "layer": "runtime",
+     "action": "Check the cited ENOSYS / Mach lookup failures immediately before exit.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "b.gdb:2",
+      "run-sh.log:2",
+      "b.gdb:1",
+      "sigtrace.txt:2"
+     ],
+     "evidence_sources": [
+      {
+       "source": "b.gdb:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "run-sh.log:2",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:2",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 5,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / runtime]: app crashed with SIGILL.",
+  "  Death     signal=SIGILL exit_code=132 process=app",
+  "  Anomalies 3 total (3 shown): mach_xpc_miss=3",
+  "  UI        nodes=7 alerts=5 focused=L4 frames=2",
+  "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
+  "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [b.gdb:2, run-sh.log:2, b.gdb:1, sigtrace.txt:2]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

@@ -1,0 +1,2 @@
+frostline-limit-hit name=scene-layers lane=canon pid=109 proc=DisplayHost value=94 limit=78 real=unbounded action=hit n=2 t_us=5
+frostline-server-died pid=102 status=0 signal=SIGKILL generation=1 t=1.5s teardown=False

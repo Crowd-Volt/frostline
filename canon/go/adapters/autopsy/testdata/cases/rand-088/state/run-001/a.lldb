@@ -1,0 +1,40 @@
+NSCocoaErrorDomain Code=4097 "service named com.example.Bar"
+#0  0x7e153222 in raise () from /lib/libxpc.dylib
+NSCocoaErrorDomain Code=4097 "service named com.apple.nsurlsessiond"
+NSCocoaErrorDomain Code=4097 "service named com.apple.nsurlsessiond"
+#4  0x77dbc691 in abort () from /lib/DemoApp
+NSCocoaErrorDomain Code=4097 "service named com.apple.mobile.keybagd"
+NSCocoaErrorDomain Code=4098
+linux-display bootstrap-stage image pid=107 waited=107 status=0000 killed=0
+NSCocoaErrorDomain Code=4097 "service named com.example.Bar"
+plantimeout
+#1  0x66eb8882 in main () from /lib/libdispatch.dylib
+#4  0x7090c998 in raise () from /lib/-
+#1  0x543badd4 in raise () from /lib/libdispatch.dylib
+#3  0xa22ff30d in main () from /lib/UIKitCore
+plan timeout
+linux-display bootstrap-stage image pid=107 waited=107 status=0009 killed=0
+plantimeout
+#3  0x2d2ed40f in raise () from /lib/UIKitCore
+linux-display bootstrap-stage image pid=109 waited=109 status=0009 killed=1
+plantimeout
+NSCocoaErrorDomain Code=4099 "service named com.apple.mobile.keybagd"
+NSCocoaErrorDomain Code=4099
+linux-display bootstrap-stage image pid=102 waited=102 status=0009 killed=0
+NSCocoaErrorDomain Code=4098 "service named com.apple.nsurlsessiond"
+NSCocoaErrorDomain Code=4098
+frostline-abort pid=106 caller=main
+linux-display real-child pid=109 waited=109 status=0000
+plan-timeout reached
+NSCocoaErrorDomain Code=4097
+plantimeout
+plantimeout
+linux-display bootstrap-stage image pid=109 waited=109 status=0000 killed=1
+input plan p1 timed out
+linux-display bootstrap-stage image pid=103 waited=103 status=000b killed=1
+linux-display bootstrap-stage image pid=100 waited=100 status=0009 killed=1
+linux-display bootstrap-stage image pid=108 waited=108 status=0009 killed=1
+NSCocoaErrorDomain Code=4099
+linux-display bootstrap-stage image pid=100 waited=100 status=0000 killed=0
+linux-display bootstrap-stage image pid=102 waited=102 status=0009 killed=0
+input plan p1 timed out

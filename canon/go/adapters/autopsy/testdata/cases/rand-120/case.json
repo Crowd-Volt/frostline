@@ -1,0 +1,20 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "secrets": [
+   "tok_abcdef0123456789"
+  ]
+ },
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "run-001/f0.png": 1796000060.0,
+  "run-001/f1.png": 1796000083.0
+ },
+ "name": "rand-120",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

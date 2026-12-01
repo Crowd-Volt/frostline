@@ -1,0 +1,21 @@
+{
+ "analysis_seconds": 1.5,
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "engine-active-without-run",
+ "req": {
+  "active": {
+   "id": "S2"
+  },
+  "device": "solo",
+  "human": false,
+  "runs": "@STATE@/runs",
+  "state": "@STATE@"
+ },
+ "run": "runs/r6",
+ "subst": [],
+ "symlinks": [],
+ "via": "engine"
+}

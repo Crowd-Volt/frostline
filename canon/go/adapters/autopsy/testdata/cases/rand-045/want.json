@@ -1,0 +1,126 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": "d2",
+   "state": "running",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "unknown",
+   "severity": "unknown",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": null,
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "run-sh.log",
+     "line": 1,
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=109 proc=DisplayHost value=94 limit=78 real=unbounded action=hit n=2 t_us=5"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 1,
+   "returned": 1,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 1,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "limit_hit",
+     "file": "run-sh.log",
+     "line": 1,
+     "detail": "scene-layers hit (94/78)",
+     "process": "DisplayHost",
+     "code": "scene-layers",
+     "limit": {
+      "name": "scene-layers",
+      "value": 94,
+      "limit": 78,
+      "action": "hit",
+      "count": 2,
+      "hit": true,
+      "owner": "lab 2",
+      "what": "layers composed for one scene (#13)"
+     },
+     "excerpt": "frostline-limit-hit name=scene-layers lane=canon pid=109 proc=DisplayHost value=94 limit=78 real=unbounded action=hit n=2 t_us=5"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:49Z",
+     "mtime": 1796000029.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "run-sh.log:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "run-sh.log:1",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
+  "  Anomalies 1 total (1 shown): limit_hit=1",
+  "  UI        nodes=0 alerts=0 focused=none frames=1",
+  "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+  "  Next      Re-run with --doctor enabled to capture signal traces and stall snapshots. [run-sh.log:1]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

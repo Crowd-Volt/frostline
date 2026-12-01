@@ -134,7 +134,6 @@ class RecordHoldsItsLease(Base):
         "frostline_record.py": "the recorder: its caller holds the lease (CAPTURE.record)",
         "monitor.py": "asks for a frame until the first UI frame is found",
         "frostline_ocr.py": "names the file in its docstring; the frame comes from frame_bytes",
-        "frostline_autopsy.py": "a finished run's files on disk, nothing live",
         "frostline_demand.py": "the module itself",
         "frostline_commands/lifecycle.py": "names the file in TestPixels' docstring: the UI-test lease it describes is taken there; reads no pixels",
         "resident-worker/monitor.go": "the Go worker parks only after the first UI frame (monitor.py asked for frames until then); "

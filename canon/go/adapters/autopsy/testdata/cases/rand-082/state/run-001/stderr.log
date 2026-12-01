@@ -1,0 +1,4 @@
+plain line 0
+darling: native-fault tid=5 signal=64 code=-1 pc=0xa5a13967 lr=0x327cc7fc
+darlingserver: mach-msg-error stage=send mr=0x0 msgh_id=-2 port=0x5 pid=103 n=3
+darlingserver: mach-msg-error stage=send mr=0x6 msgh_id=1 port=0x5 pid=108 n=3

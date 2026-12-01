@@ -1,0 +1,21 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "controller_state": "@STATE@"
+ },
+ "hardlinks": [],
+ "modes": {
+  "controller-runs/app-h85-I-20261121T120000Z-00cafe": 448
+ },
+ "mtimes": {
+  "controller-runs/app-h85-I-20261121T120000Z-00cafe/app.stderr": 1796091919.4158087,
+  "daemon-loop/run/launch.stdout": 1796091919.4158087
+ },
+ "name": "daemon-crash-loop-and-server-death-01",
+ "run": "daemon-loop",
+ "subst": [
+  "daemon-loop/run/launch.stdout"
+ ],
+ "symlinks": [],
+ "via": "analyze"
+}

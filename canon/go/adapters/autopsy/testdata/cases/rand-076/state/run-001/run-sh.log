@@ -1,0 +1,26 @@
+darling: native-fault tid=4 signal=64 code=1 pc=0x37b9cd22 lr=0x71a7048
+darling: native-fault tid=2 signal=11 code=-1 pc=0x32e6886d lr=0x4b615042
+darling: native-fault tid=2 signal=4 code=-1 pc=0x75d3b9cf lr=0x383f7764
+plain line 3
+plain line 4
+darling: native-fault tid=1 signal=11 code=-1 pc=0x2a5b23c6 lr=0xd95a53f3
+12 errno crash oom process
+0x10
+darling: native-fault tid=5 signal=0 code=-1 pc=0x8e436811 lr=0xb4ad1194
+darling: native-fault tid=3 signal=6 code=1 pc=0xd20654c1 lr=0xfe4121b3
+darling: native-fault tid=7 signal=6 code=1 pc=0x76bcd580 lr=0x3f9ed393
+darling: native-fault tid=3 signal=0 code=-1 pc=0x446fe2a9 lr=0x4f3f38c8
+fatal Exception oom
+timed sig xpc plan
+oom 12 oom
+plain line 15
+plain line 16
+timeout 12 machine timed x1102x
+darling: native-fault tid=1 signal=0 code=3 pc=0xc3993581 lr=0xdc8841eb
+process thread
+plain line 20
+plain line 21
+mach machine #3 loop
+darling: native-fault tid=1 signal=7 code=2 pc=0x56f4735c lr=0xb60bc84a
+mach port "com.example.Bar" failed
+darling: native-fault tid=6 signal=6 code=-1 pc=0x36b7624 lr=0xc686e277

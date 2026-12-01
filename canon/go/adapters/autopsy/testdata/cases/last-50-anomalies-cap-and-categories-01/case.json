@@ -1,0 +1,14 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "anomalies-70/stderr.log": 1796091918.8137949
+ },
+ "name": "last-50-anomalies-cap-and-categories-01",
+ "run": "anomalies-70",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

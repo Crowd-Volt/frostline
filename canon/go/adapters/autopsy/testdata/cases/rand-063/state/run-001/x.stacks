@@ -1,0 +1,8 @@
+darling: native-fault tid=6 signal=11 code=1 pc=0xacdedf45 lr=0x8530a7cf mono_us=996631784
+Program received signal SIGABRT, Aborted.
+plain line 2
+Program received signal SIGSEGV, Segmentation fault.
+darling: native-fault tid=6 signal=11 code=1 pc=0x35129a3b lr=0x6e05f23 mono_us=948177280
+darling: native-fault tid=2 signal=11 code=1 pc=0x915d3647 lr=0x3a3b08b2 mono_us=509362167
+Program received signal SIGSEGV, Segmentation fault.
+plain line 7

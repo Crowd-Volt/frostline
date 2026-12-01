@@ -1,0 +1,6 @@
+plan timeout
+END
+frostline-server-died pid=100 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=True
+input plan p1 timed out
+frostline-server-died pid=105 status=0 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-server-died pid=103 status=3 signal=SIGSEGV generation=1 t=1.5s teardown=True

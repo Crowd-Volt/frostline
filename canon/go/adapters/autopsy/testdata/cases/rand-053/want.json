@@ -1,0 +1,374 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": "d0",
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "app aborted (SIGABRT) in 0x86769dea.",
+   "signal": {
+    "number": 6,
+    "name": "SIGABRT",
+    "code": null
+   },
+   "exit_code": 134,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": 104,
+    "role": "app"
+   },
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0x86769dea",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "stdout.log:17"
+    },
+    {
+     "address": "0x3267d7f1",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "stdout.log:17"
+    },
+    {
+     "address": "0x74c8778f",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 2,
+     "source": "stdout.log:17"
+    },
+    {
+     "index": 3,
+     "address": null,
+     "image": null,
+     "offset": null,
+     "symbol": "x",
+     "symbolized_by": "raw",
+     "source": "stdout.log:17"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "stdout.log",
+     "line": 17,
+     "excerpt": "frostline-abort pid=104 caller=0x86769dea frames=0x3267d7f1,0x74c8778f,x"
+    },
+    {
+     "file": "stdout.log",
+     "line": 17,
+     "excerpt": "0x86769dea"
+    },
+    {
+     "file": "stdout.log",
+     "line": 17,
+     "excerpt": "0x3267d7f1"
+    },
+    {
+     "file": "stdout.log",
+     "line": 17,
+     "excerpt": "0x74c8778f"
+    },
+    {
+     "file": "stdout.log",
+     "line": 17,
+     "excerpt": "x"
+    },
+    {
+     "file": "stdout.log",
+     "line": 11,
+     "excerpt": "bootstrap lookup \"com.apple.foo.service\" not found"
+    },
+    {
+     "file": "stdout.log",
+     "line": 13,
+     "excerpt": "bootstrap_look_up of com.apple.nsurlsessiond failed with 1102"
+    },
+    {
+     "file": "stdout.log",
+     "line": 18,
+     "excerpt": "xpc connection to 'com.apple.mobile.keybagd' invalid"
+    },
+    {
+     "file": "stdout.log",
+     "line": 19,
+     "excerpt": "darling: unknown-syscall nr=99999 n=2 caller=libx+0x1"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 11,
+   "returned": 11,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 10,
+    "enosys_syscall": 1,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 1,
+     "detail": "Mach/XPC lookup miss for com.apple.mobile.keybagd (lookup-failed)",
+     "process": "darlingserver",
+     "code": "lookup-failed",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "xpc connection to 'com.apple.mobile.keybagd' invalid"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 4,
+     "detail": "Mach/XPC lookup miss for com.example.Bar (lookup-failed)",
+     "process": "darlingserver",
+     "code": "lookup-failed",
+     "service": "com.example.Bar",
+     "excerpt": "xpc connection to 'com.example.Bar' invalid"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 8,
+     "detail": "bootstrap lookup failed for com.apple.foo.service (error=1102)",
+     "process": "darlingserver",
+     "code": "1102",
+     "service": "com.apple.foo.service",
+     "excerpt": "linux-display bootstrap-reply routine=206 service=com.apple.foo.service error=1102 rc=5 sender=108"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 15,
+     "detail": "Mach/XPC lookup miss for com.apple.foo.service (lookup-failed)",
+     "process": "darlingserver",
+     "code": "lookup-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "mach port \"com.apple.foo.service\" failed"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 23,
+     "detail": "Mach/XPC lookup miss for com.apple.mobile.keybagd (lookup-failed)",
+     "process": "darlingserver",
+     "code": "lookup-failed",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "mach port \"com.apple.mobile.keybagd\" failed"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "server.log",
+     "line": 28,
+     "detail": "Mach/XPC lookup miss for com.example.Bar (lookup-failed)",
+     "process": "darlingserver",
+     "code": "lookup-failed",
+     "service": "com.example.Bar",
+     "excerpt": "mach port \"com.example.Bar\" failed"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 9,
+     "detail": "Mach/XPC lookup miss for com.example.Bar (lookup-failed)",
+     "code": "lookup-failed",
+     "service": "com.example.Bar",
+     "excerpt": "bootstrap lookup \"com.example.Bar\" not found"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 11,
+     "detail": "Mach/XPC lookup miss for com.apple.foo.service (lookup-failed)",
+     "code": "lookup-failed",
+     "service": "com.apple.foo.service",
+     "excerpt": "bootstrap lookup \"com.apple.foo.service\" not found"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 13,
+     "detail": "Mach/XPC lookup miss for com.apple.nsurlsessiond (1102)",
+     "code": "1102",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "bootstrap_look_up of com.apple.nsurlsessiond failed with 1102"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stdout.log",
+     "line": 18,
+     "detail": "Mach/XPC lookup miss for com.apple.mobile.keybagd (lookup-failed)",
+     "code": "lookup-failed",
+     "service": "com.apple.mobile.keybagd",
+     "excerpt": "xpc connection to 'com.apple.mobile.keybagd' invalid"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stdout.log",
+     "line": 19,
+     "detail": "Unknown syscall 99999 (syscall_99999) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 99999,
+      "name": "syscall_99999"
+     },
+     "excerpt": "darling: unknown-syscall nr=99999 n=2 caller=libx+0x1"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:59Z",
+     "mtime": 1796000099.0,
+     "bytes": 4
+    },
+    {
+     "path": "f3.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:17Z",
+     "mtime": 1796000057.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:13Z",
+     "mtime": 1796000053.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "low",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "stdout.log:17",
+      "stdout.log:17",
+      "stdout.log:17",
+      "stdout.log:17",
+      "stdout.log:17",
+      "stdout.log:11"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stdout.log:17",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:17",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:17",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:17",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:17",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:11",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 10 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stdout.log:11",
+      "stdout.log:13",
+      "stdout.log:18",
+      "stdout.log:19"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stdout.log:11",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:13",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:18",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stdout.log:19",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [abort / app]: app aborted (SIGABRT) in 0x86769dea.",
+  "  Death     signal=SIGABRT exit_code=134 process=app",
+  "  #0        0x86769dea (raw)",
+  "  #1        0x3267d7f1 (raw)",
+  "  #2        0x74c8778f (raw)",
+  "  #3        x (raw)",
+  "  Anomalies 11 total (11 shown): mach_xpc_miss=10, enosys_syscall=1",
+  "  UI        nodes=0 alerts=0 focused=none frames=3",
+  "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stdout.log:17, stdout.log:17, stdout.log:17, stdout.log:17, stdout.log:17, stdout.log:11]",
+  "  Next      Review 10 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [stdout.log:11, stdout.log:13, stdout.log:18, stdout.log:19]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

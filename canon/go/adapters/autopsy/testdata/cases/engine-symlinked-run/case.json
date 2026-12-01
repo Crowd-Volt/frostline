@@ -1,0 +1,23 @@
+{
+ "analysis_seconds": 1.5,
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "engine-symlinked-run",
+ "req": {
+  "device": "solo",
+  "human": false,
+  "runs": "@STATE@/runs",
+  "state": "@STATE@"
+ },
+ "run": "runs/linked",
+ "subst": [],
+ "symlinks": [
+  {
+   "path": "runs/linked",
+   "target": "@STATE@/real"
+  }
+ ],
+ "via": "engine"
+}

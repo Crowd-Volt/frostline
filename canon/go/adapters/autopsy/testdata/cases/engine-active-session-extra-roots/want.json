@@ -1,0 +1,161 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "r1",
+   "path": "@STATE@/runs/r1",
+   "device": "solo",
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGSEGV at libz.so+0x10.",
+   "signal": {
+    "number": 11,
+    "name": "SIGSEGV",
+    "code": 1
+   },
+   "exit_code": 139,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 1,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0x10",
+     "image": "libz.so",
+     "offset": "0x10",
+     "symbol": null,
+     "symbolized_by": "maps",
+     "index": 0,
+     "source": "app_run/stderr.log:1"
+    },
+    {
+     "address": "0x20",
+     "image": "libz.so",
+     "offset": "0x20",
+     "symbol": null,
+     "symbolized_by": "maps",
+     "index": 1,
+     "source": "app_run/stderr.log:1"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "app_run/stderr.log",
+     "line": 1,
+     "excerpt": "darling: native-fault tid=1 signal=11 code=1 pc=0x10 lr=0x20"
+    },
+    {
+     "file": "app_run/stderr.log",
+     "line": 1,
+     "excerpt": "libz.so"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 0,
+   "returned": 0,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 0,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": []
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "frames/shot2.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:23Z",
+     "mtime": 1796000003.0,
+     "bytes": 4
+    },
+    {
+     "path": "frames/shot1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:20Z",
+     "mtime": 1796000000.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "app_run/stderr.log:1",
+      "app_run/stderr.log:1"
+     ],
+     "evidence_sources": [
+      {
+       "source": "app_run/stderr.log:1",
+       "trust": "app-writable"
+      },
+      {
+       "source": "app_run/stderr.log:1",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40",
+  "forward_down": [
+   "forward-down: f3",
+   "forward-down: metro.test"
+  ]
+ },
+ "human": [
+  "Autopsy r1 [crash / app]: app crashed with SIGSEGV at libz.so+0x10.",
+  "  Death     signal=SIGSEGV exit_code=139 process=app",
+  "  #0        libz.so+0x10 (maps)",
+  "  #1        libz.so+0x20 (maps)",
+  "  Anomalies 0 total (0 shown): none",
+  "  UI        nodes=0 alerts=0 focused=none frames=2",
+  "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [app_run/stderr.log:1, app_run/stderr.log:1]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

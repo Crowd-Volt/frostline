@@ -1,0 +1,6 @@
+lookup com.example.Bar failed
+Fatal error: Bearer abcdefgh12345678
+kstack:
+plain line 3
+darlingserver: mach-msg-error stage=send mr=0x2 msgh_id=-3 port=0x5 pid=100 n=3
+bootstrap_look_up of com.apple.foo.service failed with 1102

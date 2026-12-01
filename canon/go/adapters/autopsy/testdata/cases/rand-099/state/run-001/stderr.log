@@ -1,0 +1,70 @@
+frame plan timeout loop
+libxpc 1102
+ENOSYS
+darling: native-fault-symbol tid=6 what=lr addr=0x21fc74d0 image=libsystem_kernel.dylib offset=0x3967
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+Error: error time
+frostline-limit-hit name=unit-memory lane=canon pid=107 proc=DemoApp value=77 limit=51 real=unbounded action=high-water n=1 t_us=5
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+time #3 sig Error: error
+thread timeout plan x1102x
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+linux-display daemon-reaped idx=4 waited=101 status=0009
+linux-display daemon-reaped idx=3 tag=DisplayHost waited=106 status=0000
+0x10 12 plan
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+linux-display daemon-reaped idx=3 tag=lsd waited=108 status=000b
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+frame error Process mach plan
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+linux-display daemon-reaped idx=3 tag=DemoApp waited=103 status=0000
+linux-display daemon-reaped idx=0 waited=109 status=0000
+oom plan Process bootstrap Exception
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+error libxpc 1102 #3
+loop timed mach
+darling: exit-trace status=0 tid=7 pc=0x31d8a35d
+time mach-o
+crash 1102
+Exception ENOSYS time loop thread
+linux-display bootstrap-stage image pid=103 waited=103 status=0009 killed=0
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+frame error mach-o
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+ENOSYS #3 x1102x libxpc
+plan plan crash
+linux-display daemon-reaped idx=1 tag=tccd waited=109 status=0100
+* thread #2, name = 'main', stop reason = signal SIGABRT
+libxpc timed
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+linux-display daemon-reaped idx=4 waited=108 status=000b
+error 12 Error: xpc process
+Unable to bootstrap_check_in() to namedDelegatePort 'com.example.Bar'
+x1102x timeout x1102x Exception
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+linux-display bootstrap-stage image pid=108 waited=108 status=0000 killed=0
+plan plan Exception xpc
+linux-display daemon-reaped idx=3 tag=DemoApp waited=106 status=0000
+fatal mach-o
+Error: time libxpc frame #3
+linux-display daemon-reaped idx=3 waited=101 status=0009
+linux-display daemon-reaped idx=1 tag=tccd waited=109 status=0000
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+mach
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+linux-display daemon-reaped idx=2 tag=lsd waited=109 status=0009
+linux-display daemon-reaped idx=0 tag=app waited=103 status=0009
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+1102 0x10 error 0x10 1102
+Process

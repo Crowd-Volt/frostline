@@ -1,0 +1,15 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "crash-ips/PhotoApp-2026.ips": 1796091920.3698306,
+  "crash-lldb/trace.lldb": 1796091920.3718307
+ },
+ "name": "ips-and-lldb-and-gdb-traces-02",
+ "run": "crash-lldb",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

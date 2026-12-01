@@ -1,0 +1,690 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "anomalies-70",
+   "path": "@STATE@/anomalies-70",
+   "device": null,
+   "state": "unknown",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "unknown",
+   "severity": "unknown",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
+   "signal": null,
+   "exit_code": null,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": null,
+   "faulting_thread": null,
+   "signature": null,
+   "stack_frames": [],
+   "evidence": [
+    {
+     "file": "stderr.log",
+     "line": 67,
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "file": "stderr.log",
+     "line": 68,
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "file": "stderr.log",
+     "line": 69,
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "file": "stderr.log",
+     "line": 70,
+     "excerpt": "Unimplemented syscall (440)"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 70,
+   "returned": 50,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 40,
+    "enosys_syscall": 30,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 21,
+     "detail": "Mach/XPC lookup miss for com.apple.svc20 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc20",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc20\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 22,
+     "detail": "Mach/XPC lookup miss for com.apple.svc21 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc21",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc21\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 23,
+     "detail": "Mach/XPC lookup miss for com.apple.svc22 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc22",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc22\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 24,
+     "detail": "Mach/XPC lookup miss for com.apple.svc23 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc23",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc23\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 25,
+     "detail": "Mach/XPC lookup miss for com.apple.svc24 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc24",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc24\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 26,
+     "detail": "Mach/XPC lookup miss for com.apple.svc25 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc25",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc25\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 27,
+     "detail": "Mach/XPC lookup miss for com.apple.svc26 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc26",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc26\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 28,
+     "detail": "Mach/XPC lookup miss for com.apple.svc27 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc27",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc27\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 29,
+     "detail": "Mach/XPC lookup miss for com.apple.svc28 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc28",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc28\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 30,
+     "detail": "Mach/XPC lookup miss for com.apple.svc29 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc29",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc29\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 31,
+     "detail": "Mach/XPC lookup miss for com.apple.svc30 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc30",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc30\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 32,
+     "detail": "Mach/XPC lookup miss for com.apple.svc31 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc31",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc31\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 33,
+     "detail": "Mach/XPC lookup miss for com.apple.svc32 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc32",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc32\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 34,
+     "detail": "Mach/XPC lookup miss for com.apple.svc33 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc33",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc33\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 35,
+     "detail": "Mach/XPC lookup miss for com.apple.svc34 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc34",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc34\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 36,
+     "detail": "Mach/XPC lookup miss for com.apple.svc35 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc35",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc35\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 37,
+     "detail": "Mach/XPC lookup miss for com.apple.svc36 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc36",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc36\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 38,
+     "detail": "Mach/XPC lookup miss for com.apple.svc37 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc37",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc37\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 39,
+     "detail": "Mach/XPC lookup miss for com.apple.svc38 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc38",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc38\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "stderr.log",
+     "line": 40,
+     "detail": "Mach/XPC lookup miss for com.apple.svc39 (1102)",
+     "code": "1102",
+     "service": "com.apple.svc39",
+     "excerpt": "bootstrap_look_up(\"com.apple.svc39\") failed: 1102 unknown service"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 41,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 42,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 43,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 44,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 45,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 46,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 47,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 48,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 49,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 50,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 51,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 52,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 53,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 54,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 55,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 56,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 57,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 58,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 59,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 60,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 61,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 62,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 63,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 64,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 65,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 66,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 67,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 68,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 69,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451)"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "stderr.log",
+     "line": 70,
+     "detail": "Unimplemented BSD syscall 440 (memorystatus_control) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 440,
+      "name": "memorystatus_control"
+     },
+     "excerpt": "Unimplemented syscall (440)"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": []
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stderr.log:67",
+      "stderr.log:68",
+      "stderr.log:69",
+      "stderr.log:70"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:67",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:68",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:69",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:70",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 40 Mach/XPC miss(es) and 30 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "stderr.log:67",
+      "stderr.log:68",
+      "stderr.log:69",
+      "stderr.log:70"
+     ],
+     "evidence_sources": [
+      {
+       "source": "stderr.log:67",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:68",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:69",
+       "trust": "app-writable"
+      },
+      {
+       "source": "stderr.log:70",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ }
+}

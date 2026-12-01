@@ -1,0 +1,10 @@
+linux-display daemon-spawn tag=DisplayHost pid=900
+linux-display launched actual-child pid=1001
+darling: native-fault-addr tid=77 pid=1001 signal=11 code=2 addr=0xdeadbeef exe=Hello
+darling: native-fault-symbol tid=77 what=pc addr=0x104002114 image=/Applications/Hello.app/Hello offset=0x2114 path=/Applications/Hello.app/Hello
+darling: native-fault-symbol tid=77 what=lr addr=0x104003408 image=anon offset=0x0
+darling: native-fault-symbol tid=77 what=fp addr=0x16f000 image=libsystem_kernel.dylib offset=0x1234
+darling: native-fault tid=77 signal=11 code=2 pc=0x104002114 lr=0x104003408
+darling: native-fault-frame tid=77 frame=0 fp=0x16f000 lr=0x104003408
+darling: native-fault-frame tid=78 frame=0 fp=0x16f000 lr=0x104003999
+darling: native-fault-frame tid=77 frame=1 fp=0x16f100 lr=0x104003500

@@ -1,0 +1,2 @@
+darling: native-fault-symbol tid=1 what=pc addr=0x1 image=AttributeGraph offset=0x2bd64
+darling: native-fault tid=1 signal=5 code=1 pc=0x1 lr=0x2

@@ -1,0 +1,5 @@
+darling: native-fault-symbol tid=7 what=pc addr=0xe1b4f760 image=DemoApp offset=0xbdb4 path=/x/y
+SIG15 t=1 sender_pid=108 sender_tid=1 sender_comm=notifyd x target_pid=109 target_comm=lsd code=-2
+SIG9 t=1 sender_pid=104 sender_tid=1 sender_comm=app x target_pid=105 target_comm=DemoApp code=-2
+darling: native-fault-frame tid=5 frame=1 fp=0x2b4965d7 lr=0xbc7a2db6
+SIG9 t=1 sender_pid=104 sender_tid=1 sender_comm=DemoApp x target_pid=105 target_comm=app code=128

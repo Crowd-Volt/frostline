@@ -1,0 +1,21 @@
+Program received signal SIGSEGV, Segmentation fault.
+frostline-server-died pid=106 status=0 signal=SIGSEGV generation=1 t=1.5s teardown=True
+darling: native-fault-symbol tid=8 what=pc addr=0x4240272f image=anon offset=0x11a43
+darling: native-fault-frame tid=5 frame=4 fp=0x75950db9 lr=0xfbbc5605
+frostline-server-died pid=108 status=1 signal=- generation=1 t=1.5s teardown=True
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+Fatal error: tok_abcdef0123456789
+darling: native-fault-symbol tid=2 what=fp addr=0xa62be804 image=libsystem_kernel.dylib offset=0x302e8
+darling: native-fault-frame tid=5 frame=1 fp=0x87f0dd97 lr=0x47b852c3
+darling: native-fault-frame tid=4 frame=4 fp=0x56961a52 lr=0x60b6c026
+plan-timeout reached
+fatal
+frostline-server-died pid=106 status=1 signal=- generation=1 t=1.5s teardown=False
+Fatal error: hunter22
+darling: native-fault-symbol tid=2 what=pc addr=0xc2699d3b image=- offset=0x241ec
+plan  timeout
+darling: native-fault-symbol tid=1 what=fp addr=0xa1049914 image=libdispatch.dylib offset=0x1d76b
+Fatal error: ghp_aaaaaaaaaaaaaaaaaaaaaaaa
+darling: native-fault-symbol tid=4 what=pc addr=0xa6aac8b3 image=libxpc.dylib offset=0x2a8c4
+frostline-server-died pid=102 status=-1 signal=SIGKILL generation=1 t=1.5s teardown=True
+plan timeout

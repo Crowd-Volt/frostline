@@ -1,0 +1,48 @@
+frostline-server-died pid=106 status=3 signal=- generation=1 t=1.5s teardown=True
+frostline-server-died pid=101 status=3 signal=- generation=1 t=1.5s teardown=True
+frostline-server-died pid=103 status=1 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-server-died pid=103 status=1 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-server-died pid=106 status=3 signal=- generation=1 t=1.5s teardown=False
+frostline-abort pid=106 caller=UIKitCore+0x128cd
+frostline-server-died pid=103 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=True
+frostline-abort pid=108 caller=libdispatch.dylib+0xdd6c frames=x,x,0xb773c57a
+frostline-server-died pid=101 status=0 signal=SIGKILL generation=1 t=1.5s teardown=True
+frostline-server-died pid=108 status=3 signal=- generation=1 t=1.5s teardown=True
+frostline-server-died pid=107 status=-1 signal=- generation=1 t=1.5s teardown=False
+darling: native-fault-addr tid=5 pid=101 signal=4 code=3 addr=0xfc25a0d5
+frostline-abort pid=101 caller=0xdc715791 frames=x,x,0x55a7c0b5
+frostline-server-died pid=104 status=1 signal=SIGSEGV generation=1 t=1.5s teardown=False
+frostline-server-died pid=101 status=1 signal=- generation=1 t=1.5s teardown=False
+frostline-abort pid=102 caller=main
+frostline-server-died pid=102 status=3 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-server-died pid=103 status=1 signal=SIGSEGV generation=1 t=1.5s teardown=False
+frostline-abort pid=106 caller=main frames=x,libdispatch.dylib+0x18ca
+frostline-server-died pid=100 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=False
+frostline-abort pid=107 caller=libsystem_kernel.dylib+0x1249a frames=libsystem_kernel.dylib+0x1249a,0x2294f41d
+frostline-abort pid=109 caller=libxpc.dylib+0x37767 frames=libxpc.dylib+0x37767,x
+frostline-abort pid=108 caller=0x7852766f
+frostline-abort pid=101 caller=0x12ac9fd8 frames=0x7b8b842d
+frostline-abort pid=105 caller=main
+frostline-server-died pid=108 status=-1 signal=SIGSEGV generation=1 t=1.5s teardown=False
+frostline-server-died pid=102 status=-1 signal=- generation=1 t=1.5s teardown=True
+frostline-server-died pid=100 status=1 signal=- generation=1 t=1.5s teardown=True
+frostline-server-died pid=100 status=3 signal=SIGKILL generation=1 t=1.5s teardown=False
+frostline-abort pid=103 caller=-+0x1136f
+frostline-server-died pid=105 status=3 signal=- generation=1 t=1.5s teardown=True
+darling: native-fault-addr tid=4 pid=109 signal=6 code=1 addr=0xe37bb035 exe=notifyd
+frostline-server-died pid=107 status=-1 signal=- generation=1 t=1.5s teardown=True
+frostline-server-died pid=102 status=1 signal=SIGSEGV generation=1 t=1.5s teardown=True
+frostline-server-died pid=104 status=3 signal=SIGKILL generation=1 t=1.5s teardown=True
+frostline-server-died pid=102 status=1 signal=- generation=1 t=1.5s teardown=True
+frostline-abort pid=100 caller=main frames=-+0xcdad,x,-+0xcdad
+frostline-abort pid=103 caller=anon+0xc328
+frostline-abort pid=102 caller=0xb1612eec
+frostline-abort pid=102 caller=libxpc.dylib+0x26be0 frames=x
+frostline-abort pid=103 caller=anon+0xd345 frames=0xb71c7318
+frostline-server-died pid=109 status=-1 signal=- generation=1 t=1.5s teardown=False
+frostline-abort pid=107 caller=main frames=libsystem_kernel.dylib+0x2759
+frostline-abort pid=101 caller=main frames=x
+noise 44 xxxxxxxxxxxxxxxxxxx
+frostline-server-died pid=100 status=3 signal=- generation=1 t=1.5s teardown=True
+linux-display real-child pid=108 waited=108 status=0000
+frostline-server-died pid=108 status=-1 signal=- generation=1 t=1.5s teardown=True

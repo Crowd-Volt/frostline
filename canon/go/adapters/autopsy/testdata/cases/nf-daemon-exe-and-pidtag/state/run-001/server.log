@@ -1,0 +1,2 @@
+linux-display daemon-spawn tag=notifyd pid=70
+darling: native-fault tid=71 signal=4 code=1 pc=0x10 lr=0x20

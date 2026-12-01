@@ -1,0 +1,8 @@
+linux-display real-child pid=104 waited=104 status=0006
+fatal timeout libxpc process ENOSYS
+linux-display bootstrap-stage image pid=100 waited=100 status=0000 killed=0
+linux-display bootstrap-stage image pid=109 waited=109 status=0009 killed=0
+frostline-limit-hit name=unit-memory lane=canon pid=105 proc=darlingserver value=81 limit=72 real=unbounded action= n=7 t_us=5
+bootstrap fatal thread Error: process
+frostline-limit-hit name=scene-layers lane=canon pid=109 proc=lsd value=45 limit=66 real=unbounded action= n=5 t_us=5
+frostline-limit-hit name=bogus-limit lane=canon pid=100 proc=lsd value=26 limit=67 real=unbounded action=hit n=2 t_us=5

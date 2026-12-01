@@ -1,0 +1,2 @@
+Program received signal SIGSEGV, Segmentation fault.
+darling: native-fault-frame tid=8 frame=1 fp=0x6bbcdbd7 lr=0x9609be06

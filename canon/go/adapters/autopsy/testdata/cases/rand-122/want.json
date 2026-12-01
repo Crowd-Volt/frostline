@@ -1,0 +1,414 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "abort",
+   "severity": "fatal",
+   "summary": "app crashed with SIGABRT at 0x94602bd8.",
+   "signal": {
+    "number": 6,
+    "name": "SIGABRT",
+    "code": 3
+   },
+   "exit_code": 134,
+   "fault_address": null,
+   "abort_reason": "WATCHDOG (0x7): uncaught exception in app",
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 7,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0x94602bd8",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "sigtrace.txt:6"
+    },
+    {
+     "address": "0xd39087df",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "sigtrace.txt:6"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "sigtrace.txt",
+     "line": 36,
+     "excerpt": "darling: abort-reason kind=exit ns=20 code=0x7 flags=0x0 reason=uncaught exception in app"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 6,
+     "excerpt": "darling: native-fault tid=7 signal=6 code=3 pc=0x94602bd8 lr=0xd39087df"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 6,
+     "excerpt": "0x94602bd8"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 6,
+     "excerpt": "0xd39087df"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 23,
+     "excerpt": "NSCocoaErrorDomain Code=4099"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 26,
+     "excerpt": "NSCocoaErrorDomain Code=4097"
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 30,
+     "excerpt": "NSCocoaErrorDomain Code=4097 \"service named com.apple.foo.service\""
+    },
+    {
+     "file": "sigtrace.txt",
+     "line": 45,
+     "excerpt": "linux-display bootstrap-reply routine=203 service=com.apple.nsurlsessiond error=1102 rc=0 sender=100"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 6,
+   "returned": 6,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 5,
+    "enosys_syscall": 0,
+    "limit_hit": 1,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 2,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4099",
+     "code": "4099",
+     "excerpt": "NSCocoaErrorDomain Code=4099"
+    },
+    {
+     "kind": "limit_hit",
+     "file": "sigtrace.txt",
+     "line": 10,
+     "detail": "bogus-limit high-water (67/14)",
+     "process": "app",
+     "code": "bogus-limit",
+     "limit": {
+      "name": "bogus-limit",
+      "value": 67,
+      "limit": 14,
+      "action": "high-water",
+      "count": 3,
+      "hit": false,
+      "owner": "canon",
+      "what": "bogus-limit"
+     },
+     "excerpt": "frostline-limit-hit name=bogus-limit lane=canon pid=100 proc=app value=67 limit=14 real=unbounded action=high-water n=3 t_us=5"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 23,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4099",
+     "code": "4099",
+     "excerpt": "NSCocoaErrorDomain Code=4099"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 26,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "code": "4097",
+     "excerpt": "NSCocoaErrorDomain Code=4097"
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 30,
+     "detail": "XPC connection error NSCocoaErrorDomain Code=4097",
+     "code": "4097",
+     "service": "named",
+     "excerpt": "NSCocoaErrorDomain Code=4097 \"service named com.apple.foo.service\""
+    },
+    {
+     "kind": "mach_xpc_miss",
+     "file": "sigtrace.txt",
+     "line": 45,
+     "detail": "bootstrap lookup failed for com.apple.nsurlsessiond (error=1102)",
+     "code": "1102",
+     "service": "com.apple.nsurlsessiond",
+     "excerpt": "linux-display bootstrap-reply routine=203 service=com.apple.nsurlsessiond error=1102 rc=0 sender=100"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": true,
+   "tree_source": "ui-tree.json",
+   "focused_element": {
+    "type": "Text",
+    "label": "L0",
+    "id": null,
+    "value": "hunter22",
+    "frame": [
+     0,
+     0,
+     10,
+     10
+    ],
+    "secure": false
+   },
+   "visible_alerts": [
+    {
+     "type": "sheet",
+     "title": "<redacted>",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "alert",
+     "title": "L2",
+     "message": null,
+     "buttons": [],
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "top_level_views": [
+    {
+     "type": "Text",
+     "label": "L0",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Sheet",
+     "label": "<redacted>",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Alert",
+     "label": "L2",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Text",
+     "label": "L3",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Button",
+     "label": "<redacted>",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Button",
+     "label": "L5",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    {
+     "type": "Text",
+     "label": "L6",
+     "id": null,
+     "frame": [
+      0,
+      0,
+      10,
+      10
+     ]
+    }
+   ],
+   "node_count": 7,
+   "frames": [
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:36Z",
+     "mtime": 1796000076.0,
+     "bytes": 4
+    },
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:04Z",
+     "mtime": 1796000044.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "app",
+   "confidence": "medium",
+   "rationale": "Fault originated in application code or an uncaught app exception.",
+   "next_actions": [
+    {
+     "layer": "app",
+     "action": "Inspect the top application stack frame / exception reason and reproduce with native logs.",
+     "command": "frostline logs --run last --native --tail 40",
+     "evidence": [
+      "sigtrace.txt:36",
+      "sigtrace.txt:6",
+      "sigtrace.txt:6",
+      "sigtrace.txt:6",
+      "sigtrace.txt:23",
+      "sigtrace.txt:26"
+     ],
+     "evidence_sources": [
+      {
+       "source": "sigtrace.txt:36",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:23",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:26",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 5 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "sigtrace.txt:23",
+      "sigtrace.txt:26",
+      "sigtrace.txt:30",
+      "sigtrace.txt:45"
+     ],
+     "evidence_sources": [
+      {
+       "source": "sigtrace.txt:23",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:26",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:30",
+       "trust": "app-writable"
+      },
+      {
+       "source": "sigtrace.txt:45",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 1,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline logs --run last --native --tail 40"
+ },
+ "human": [
+  "Autopsy run-001 [abort / app]: app crashed with SIGABRT at 0x94602bd8.",
+  "  Death     signal=SIGABRT exit_code=134 process=app",
+  "  #0        0x94602bd8 (raw)",
+  "  #1        0xd39087df (raw)",
+  "  Anomalies 6 total (6 shown): mach_xpc_miss=5, limit_hit=1",
+  "  UI        nodes=7 alerts=2 focused=L0 frames=2",
+  "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
+  "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [sigtrace.txt:36, sigtrace.txt:6, sigtrace.txt:6, sigtrace.txt:6, sigtrace.txt:23, sigtrace.txt:26]",
+  "  Next      Review 5 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [sigtrace.txt:23, sigtrace.txt:26, sigtrace.txt:30, sigtrace.txt:45]",
+  "  Command   frostline logs --run last --native --tail 40"
+ ]
+}

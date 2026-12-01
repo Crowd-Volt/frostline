@@ -1,0 +1,17 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {
+  "run-001/result.json": 1794046478.0,
+  "run-001/stderr.log": 1794046478.0,
+  "run-001/stdout.log": 1794046478.0
+ },
+ "name": "real-exit-code-30",
+ "run": "run-001",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

@@ -1,0 +1,2 @@
+darling: native-fault-symbol tid=6 what=pc addr=0x107e6463 image=libxpc.dylib offset=0x2b036 path=/x/y
+linux-display launched actual-child pid=109

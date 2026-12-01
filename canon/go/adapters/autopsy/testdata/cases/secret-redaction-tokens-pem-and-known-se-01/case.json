@@ -1,0 +1,18 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {
+  "secrets": [
+   "custom-secret-value-xyz987"
+  ]
+ },
+ "hardlinks": [],
+ "modes": {},
+ "mtimes": {
+  "secrets-run/stderr.log": 1796091920.3518302
+ },
+ "name": "secret-redaction-tokens-pem-and-known-se-01",
+ "run": "secrets-run",
+ "subst": [],
+ "symlinks": [],
+ "via": "analyze"
+}

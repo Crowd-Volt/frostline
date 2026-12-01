@@ -1,0 +1,6 @@
+darlingserver: mach-msg-error stage=send mr=0x4 msgh_id=-2 port=0x5 pid=104 n=3
+darlingserver: mach-msg-error stage=send mr=0x7 msgh_id=-3 port=0x5 pid=100 n=3
+darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=7 port=0x5 pid=105 n=3
+darling: native-fault tid=1 signal=6 code=-1 pc=0x25ca8916 lr=0xa06d1c01
+darling: native-fault tid=2 signal=7 code=3 pc=0x1d2966ef lr=0x5fd6d9a2
+Unimplemented syscall (451) tok_abcdef0123456789 tail

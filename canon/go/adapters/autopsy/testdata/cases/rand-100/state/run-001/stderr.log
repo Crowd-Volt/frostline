@@ -1,0 +1,2 @@
+#3  0x4b61eff2 in abort () from /lib/-
+linux-display bootstrap-stage image pid=102 waited=102 status=000b killed=1

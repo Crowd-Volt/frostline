@@ -1,0 +1,2 @@
+darling: native-fault tid=6 signal=0 code=1 pc=0xf96d43a3 lr=0xe0515bb7
+Exception Type:        EXC_CRASH (SIGABRT)

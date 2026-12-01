@@ -1,0 +1,477 @@
+package autopsy_test
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/adapters/autopsy"
+	"frostline/adapters/hostfacts"
+	domain "frostline/domain/autopsy"
+	"frostline/ports"
+)
+
+// The corpus under testdata/cases is what frostline_autopsy.py answered before the Go engine took its place (testdata/gen records
+// it): one folder per case, with what to ask (case.json), the state folder the box had (state/) and the answer the Python gave
+// (want.json). The Go engine must answer the same, case by case, key by key and in the same order. A difference the port chose on
+// purpose is named in deliberate below, with why.
+
+type caseSpec struct {
+	Args      map[string]json.RawMessage `json:"args"`
+	Req       map[string]json.RawMessage `json:"req"`
+	Mtimes    map[string]float64         `json:"mtimes"`
+	Sparse    map[string]int64           `json:"sparse"`
+	Modes     map[string]uint32          `json:"modes"`
+	Name      string                     `json:"name"`
+	Run       string                     `json:"run"`
+	Via       string                     `json:"via"`
+	Subst     []string                   `json:"subst"`
+	Hardlinks [][]string                 `json:"hardlinks"`
+	Symlinks  []struct{ Path, Target string }
+	Fill      []struct {
+		Dir   string `json:"dir"`
+		Name  string `json:"name"`
+		Text  string `json:"text"`
+		Count int    `json:"count"`
+	} `json:"fill"`
+	Seconds float64 `json:"analysis_seconds"`
+	Human   bool    `json:"human"`
+}
+
+// recordSeconds is the time the Python recorder gave an analysis (a case that asks for none gets none): the answers are not a matter
+// of how fast a box is.
+const recordSeconds = 120
+
+// deliberate are the cases the Go engine answers differently from the Python engine on purpose, and what is different.
+func deliberate() map[string]string {
+	const app = "the app's own fields of the session record are dropped when the answer is still over its 128 KiB bound (Python left it over); want.json holds Go's answer"
+	return map[string]string{"budget-over-128k": app, "budget-over-128k-frames": app}
+}
+
+func TestCorpus(t *testing.T) {
+	t.Parallel()
+	dirs, err := filepath.Glob("testdata/cases/*")
+	if err != nil || len(dirs) < 100 {
+		t.Fatalf("the corpus is missing: %d cases, %v", len(dirs), err)
+	}
+	for _, dir := range dirs {
+		name := filepath.Base(dir)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			runCase(t, dir, name)
+		})
+	}
+}
+
+func runCase(t *testing.T, dir, name string) {
+	t.Helper()
+	var c caseSpec
+	readJSON(t, filepath.Join(dir, "case.json"), &c)
+	state := filepath.Join(t.TempDir(), "state")
+	build(t, dir, &c, state)
+	want, err := domain.ParseObject(string(mustRead(t, filepath.Join(dir, "want.json"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ask(t, &c, state)
+	normalize(got, state)
+	if _, isErr := want.Get("error").(string); isErr {
+		// the message of a refusal that came from the operating system is its own words, the kind of refusal is the answer
+		if gotObj := got.Obj(); gotObj == nil || gotObj.Str("error") != want.Str("error") {
+			t.Fatalf("%s: got %s, want error %s", name, domain.Marshal(got.Obj()), want.Str("error"))
+		}
+		return
+	}
+	if _, ok := deliberate()[name]; ok {
+		res := got.Obj().Obj("result")
+		if n := len(domain.Marshal(res)); n > 128<<10 {
+			t.Fatalf("%s: the answer is %d bytes, over its bound", name, n)
+		}
+	}
+	if diff := firstDiff("", got.Obj(), want); diff != "" {
+		t.Fatalf("%s differs from the recorded answer:\n%s", name, diff)
+	}
+}
+
+type answer struct{ v any }
+
+func (a answer) Obj() *domain.Obj { o, _ := a.v.(*domain.Obj); return o }
+
+// ask puts the case's question to the Go engine and returns what the Python recorded: {"result", "human"} or {"error", "message"}.
+func ask(t *testing.T, c *caseSpec, state string) answer {
+	t.Helper()
+	engine := &autopsy.Engine{Forwards: hostfacts.ForwardsDown, Seconds: recordSeconds}
+	var req ports.AutopsyRequest
+	run := filepath.Join(state, c.Run)
+	switch c.Via {
+	case "engine":
+		req = ports.AutopsyRequest{RunDir: run, State: state, Runs: filepath.Join(state, "runs"), Device: str(t, c.Req["device"]),
+			Human: boolOf(c.Req["human"]), ForwardDir: sub(str(t, c.Req["forward_dir"]), state)}
+		if raw, ok := c.Req["active"]; ok && string(raw) != "null" {
+			req.Active = []byte(sub(string(raw), state))
+		}
+		for _, s := range strList(t, c.Req["secrets"]) {
+			req.Secrets = append(req.Secrets, []byte(s))
+		}
+	default:
+		return askAnalyze(t, c, state, run)
+	}
+	got, err := engine.Analyze(context.Background(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wrap(t, &got)
+}
+
+// wrap is the answer of the engine as the Python's main() printed it.
+func wrap(t *testing.T, got *ports.AutopsyAnswer) answer {
+	t.Helper()
+	if got.Error != "" {
+		return answer{domain.NewObj("error", got.Error, "message", got.Message)}
+	}
+	res, err := domain.ParseObject(string(got.Result))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := domain.NewObj("result", res)
+	if got.Human != nil {
+		human := make([]any, len(got.Human))
+		for i, l := range got.Human {
+			human[i] = l
+		}
+		out.Set("human", human)
+	}
+	return answer{out}
+}
+
+// askAnalyze is analyze_run, which the Python tests called directly: the case names the session, extra folders and controller state.
+func askAnalyze(t *testing.T, c *caseSpec, state, run string) answer {
+	t.Helper()
+	f, rerr := autopsy.OpenFolder("", run)
+	if rerr != nil {
+		kind := "not-found"
+		if rerr.Class == "PermissionError" {
+			kind = "permission"
+		}
+		return answer{domain.NewObj("error", kind, "message", rerr.Message)}
+	}
+	abs, _ := filepath.Abs(run)
+	src := &domain.Source{Run: f, Name: filepath.Base(abs), Path: abs, OpenExtra: func(label, path string) (domain.Folder, *domain.RootError) {
+		f, err := autopsy.OpenFolder(label, path)
+		if err != nil {
+			return nil, err
+		}
+		return f, nil
+	}}
+	if raw, ok := c.Args["session"]; ok && string(raw) != "null" {
+		doc, err := domain.ParseObject(sub(string(raw), state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		src.Session = doc
+	}
+	if d := str(t, c.Args["device"]); d != "" {
+		src.Device = d
+	}
+	if raw, ok := c.Args["extra_roots"]; ok {
+		o, err := domain.ParseObject(sub(string(raw), state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range o.Keys() {
+			src.Extra = append(src.Extra, domain.ExtraRoot{Label: k, Path: o.Str(k)})
+		}
+	}
+	if cs := sub(str(t, c.Args["controller_state"]), state); cs != "" {
+		resolved, _ := filepath.EvalSymlinks(cs)
+		src.ControllerParent = resolved + "/controller-runs"
+		src.OpenCtl = func(path string) (domain.Folder, domain.ControllerStep) {
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return nil, domain.ControllerStop
+			}
+			if resolved != path {
+				return nil, domain.ControllerSkip
+			}
+			f, rerr := autopsy.OpenFolder("controller", path)
+			if rerr != nil {
+				return nil, domain.ControllerStop
+			}
+			return f, domain.ControllerFound
+		}
+	}
+	for _, s := range strList(t, c.Args["secrets"]) {
+		src.Secrets = append(src.Secrets, []byte(s))
+	}
+	seconds := c.Seconds
+	if seconds > 0 {
+		seconds = recordSeconds
+	}
+	result := domain.Analyze(src, domain.Options{Now: time.Now, Seconds: seconds})
+	out := domain.NewObj("result", result)
+	if c.Human {
+		human := []any{}
+		for _, l := range domain.RenderHuman(result) {
+			human = append(human, l)
+		}
+		out.Set("human", human)
+	}
+	return answer{out}
+}
+
+// normalize is the Python recorder's: the state folder is a placeholder, the time the analysis took is zero, and what the box lists
+// in no fixed order is sorted.
+func normalize(a answer, state string) {
+	o := a.Obj()
+	replace(o, state)
+	res := o.Obj("result")
+	if res == nil {
+		return
+	}
+	res.Obj("run").Set("elapsed_ms", int64(0))
+	art := res.Obj("artifacts")
+	list := art.List("refused_symlinks")
+	names := make([]string, len(list))
+	for i, v := range list {
+		names[i], _ = v.(string)
+	}
+	sort.Strings(names)
+	sorted := make([]any, len(names))
+	for i, n := range names {
+		sorted[i] = n
+	}
+	art.Set("refused_symlinks", sorted)
+	errs := res.Obj("artifact_errors")
+	keys := append([]string(nil), errs.Keys()...)
+	sort.Strings(keys)
+	ordered := domain.NewObj()
+	for _, k := range keys {
+		ordered.Set(k, errs.Get(k))
+	}
+	res.Set("artifact_errors", ordered)
+}
+
+func replace(v any, state string) any {
+	switch v := v.(type) {
+	case string:
+		return strings.ReplaceAll(v, state, "@STATE@")
+	case []any:
+		for i := range v {
+			v[i] = replace(v[i], state)
+		}
+		return v
+	case *domain.Obj:
+		if v == nil {
+			return nil
+		}
+		out := domain.NewObj()
+		for _, k := range v.Keys() {
+			out.Set(strings.ReplaceAll(k, state, "@STATE@"), replace(v.Get(k), state))
+		}
+		*v = *out
+		return v
+	}
+	return v
+}
+
+// firstDiff describes where two answers first differ, "" when they are the same, comparing every value as JSON text and the keys of
+// every object in order.
+func firstDiff(path string, got, want any) string {
+	switch w := want.(type) {
+	case *domain.Obj:
+		g, ok := got.(*domain.Obj)
+		if !ok {
+			return fmt.Sprintf("%s: got %s, want an object %s", path, show(got), show(want))
+		}
+		if gk, wk := strings.Join(g.Keys(), ","), strings.Join(w.Keys(), ","); gk != wk {
+			return fmt.Sprintf("%s: keys %s, want %s", path, gk, wk)
+		}
+		for _, k := range w.Keys() {
+			if d := firstDiff(path+"."+k, g.Get(k), w.Get(k)); d != "" {
+				return d
+			}
+		}
+		return ""
+	case []any:
+		g, ok := got.([]any)
+		if !ok || len(g) != len(w) {
+			return fmt.Sprintf("%s: got %s\nwant %s", path, show(got), show(want))
+		}
+		for i := range w {
+			if d := firstDiff(fmt.Sprintf("%s[%d]", path, i), g[i], w[i]); d != "" {
+				return d
+			}
+		}
+		return ""
+	}
+	if !reflect.DeepEqual(got, want) {
+		return fmt.Sprintf("%s: got %s, want %s", path, show(got), show(want))
+	}
+	return ""
+}
+
+// show prints a value of an answer for a failure message.
+func show(v any) string {
+	switch v := v.(type) {
+	case *domain.Obj:
+		return clip(domain.Marshal(v))
+	case []any:
+		parts := make([]string, len(v))
+		for i, x := range v {
+			parts[i] = show(x)
+		}
+		return clip([]byte("[" + strings.Join(parts, ",") + "]"))
+	}
+	return fmt.Sprintf("%#v", v)
+}
+
+func clip(b []byte) string {
+	if len(b) > 400 {
+		return string(b[:400]) + "..."
+	}
+	return string(b)
+}
+
+// build makes the state folder of a case: its files, then what git cannot keep (times, links, sparse files, gzipped files).
+func build(t *testing.T, dir string, c *caseSpec, state string) {
+	t.Helper()
+	src := filepath.Join(dir, "state")
+	if _, err := os.Stat(src); err != nil {
+		src = t.TempDir() // a case of nothing but empty folders: git keeps none
+	}
+	err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		dst := filepath.Join(state, rel)
+		switch {
+		case d.IsDir():
+			return os.MkdirAll(dst, 0o750)
+		case d.Type()&os.ModeSymlink != 0:
+			target, lerr := os.Readlink(p)
+			if lerr != nil {
+				return fmt.Errorf("readlink: %w", lerr)
+			}
+			return os.Symlink(target, dst)
+		}
+		data, rerr := os.ReadFile(p) //nolint:gosec // a fixture of the test's own corpus
+		if rerr != nil {
+			return fmt.Errorf("read fixture: %w", rerr)
+		}
+		if strings.HasSuffix(dst, ".fixture.gz") {
+			zr, zerr := gzip.NewReader(bytes.NewReader(data))
+			if zerr != nil {
+				return fmt.Errorf("gunzip fixture: %w", zerr)
+			}
+			if data, zerr = io.ReadAll(zr); zerr != nil {
+				return fmt.Errorf("gunzip fixture: %w", zerr)
+			}
+			dst = strings.TrimSuffix(dst, ".fixture.gz")
+		}
+		return os.WriteFile(dst, data, 0o600) //nolint:gosec // a test fixture
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(state, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range c.Fill {
+		if err := os.MkdirAll(filepath.Join(state, f.Dir), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		for i := range f.Count {
+			must(t, os.WriteFile(filepath.Join(state, f.Dir, fmt.Sprintf(f.Name, i)), []byte(f.Text), 0o600)) //nolint:gosec // a test fixture
+		}
+	}
+	for rel, size := range c.Sparse {
+		must(t, os.MkdirAll(filepath.Dir(filepath.Join(state, rel)), 0o750))
+		fh, err := os.Create(filepath.Join(state, rel)) //nolint:gosec // a fixture of the test's own corpus
+		must(t, err)
+		must(t, fh.Truncate(size))
+		must(t, fh.Close())
+	}
+	for _, rel := range c.Subst {
+		p := filepath.Join(state, rel)
+		must(t, os.WriteFile(p, []byte(strings.ReplaceAll(string(mustRead(t, p)), "@STATE@", state)), 0o600)) //nolint:gosec // a test fixture
+	}
+	for _, group := range c.Hardlinks {
+		for _, other := range group[1:] {
+			_ = os.Remove(filepath.Join(state, other))
+			must(t, os.Link(filepath.Join(state, group[0]), filepath.Join(state, other)))
+		}
+	}
+	for _, l := range c.Symlinks {
+		p := filepath.Join(state, l.Path)
+		_ = os.Remove(p)
+		must(t, os.MkdirAll(filepath.Dir(p), 0o750))
+		must(t, os.Symlink(strings.ReplaceAll(l.Target, "@STATE@", state), p))
+	}
+	for rel, mode := range c.Modes {
+		must(t, os.Chmod(filepath.Join(state, rel), os.FileMode(mode)))
+	}
+	for rel, mt := range c.Mtimes {
+		p := filepath.Join(state, rel)
+		if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink == 0 {
+			sec := int64(mt)
+			at := time.Unix(sec, int64((mt-float64(sec))*1e9))
+			must(t, os.Chtimes(p, at, at))
+		}
+	}
+}
+
+func readJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	if err := json.Unmarshal(mustRead(t, path), v); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // a fixture of the test's own corpus
+	must(t, err)
+	return data
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sub(s, state string) string { return strings.ReplaceAll(s, "@STATE@", state) }
+
+func str(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	must(t, json.Unmarshal(raw, &s))
+	return s
+}
+
+func strList(t *testing.T, raw json.RawMessage) []string {
+	t.Helper()
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []string
+	must(t, json.Unmarshal(raw, &out))
+	return out
+}
+
+func boolOf(raw json.RawMessage) bool { return string(raw) == "true" }

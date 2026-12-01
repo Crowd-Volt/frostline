@@ -1,0 +1,2 @@
+frostline-server-died pid=106 status=1 signal=- generation=1 t=1.5s teardown=False
+darling: exit-trace status=0 tid=6 pc=0x855ab3a8

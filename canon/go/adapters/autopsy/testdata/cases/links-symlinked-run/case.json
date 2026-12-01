@@ -1,0 +1,18 @@
+{
+ "analysis_seconds": 1.5,
+ "args": {},
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "links-symlinked-run",
+ "run": "link-run",
+ "subst": [],
+ "symlinks": [
+  {
+   "path": "link-run",
+   "target": "@STATE@/run-001"
+  }
+ ],
+ "via": "analyze"
+}

@@ -1,0 +1,2 @@
+Crashed Thread:        2
+Exception Type:        EXC_BAD_ACCESS

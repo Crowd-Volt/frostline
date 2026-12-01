@@ -1,0 +1,1 @@
+{"state": "running", "reason": "stall", "app_exit": {"pid": 7, "exit_status": 0}, "app": {"source": "/x/Demo.app", "bundle_id": "com.e.demo", "version": "1.0"}, "device": "d1"}

@@ -1,0 +1,1 @@
+{"state": "failed", "reason": "stall", "app_exit": {"pid": 5, "exit_signal": "SIGSEGV"}}

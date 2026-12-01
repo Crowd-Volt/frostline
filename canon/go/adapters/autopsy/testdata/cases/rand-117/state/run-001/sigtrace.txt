@@ -1,0 +1,56 @@
+frostline-limit-hit name=bogus-limit lane=canon pid=102 proc=tccd value=78 limit=11 real=unbounded action=high-water n=5 t_us=5
+frostline-limit-hit name=scene-layers lane=canon pid=109 proc=DemoApp value=42 limit=61 real=unbounded action= n=6 t_us=5
+Program received signal SIGSEGV, Segmentation fault.
+SIG6 t=1 sender_pid=101 sender_tid=1 sender_comm=lsd x target_pid=102 target_comm=tccd code=0
+Disconnect with invalid receive port
+Function not implemented here
+* thread #2, tid = 0x37cb4, stop reason = EXC_BAD_ACCESS (code=1)
+Program received signal SIGABRT, Aborted.
+darling: native-fault-frame tid=1 frame=2 fp=0x266ed4b4 lr=0xe58bbd79
+frostline-limit-hit name=unit-pids lane=canon pid=109 proc=notifyd value=61 limit=21 real=unbounded action= n=8 t_us=5
+SIG15 t=1 sender_pid=103 sender_tid=1 sender_comm=lsd x target_pid=104 target_comm=DisplayHost code=0
+SIG6 t=1 sender_pid=107 sender_tid=1 sender_comm=notifyd x target_pid=108 target_comm=notifyd code=-2
+frostline-limit-hit name=unit-pids lane=canon pid=100 proc=lsd value=1 limit=92 real=unbounded action= n=3 t_us=5
+frostline-limit-hit name=bogus-limit lane=canon pid=100 proc=lsd value=11 limit=71 real=unbounded action=hit n=5 t_us=5
+* thread #1, tid = 0x9c7ab, stop reason = EXC_BAD_ACCESS (code=1)
+* thread #3, tid = 0xf6f17, stop reason = EXC_BAD_ACCESS (code=1)
+Program received signal SIGSEGV, Segmentation fault.
+Function not implemented here
+darling: native-fault-symbol tid=6 what=pc addr=0x93af07c0 image=libxpc.dylib offset=0x37662 path=/x/y
+SIG9 t=1 sender_pid=105 sender_tid=1 sender_comm=DemoApp x target_pid=106 target_comm=DemoApp code=-2
+SIG9 t=1 sender_pid=109 sender_tid=1 sender_comm=darlingserver x target_pid=110 target_comm=DemoApp code=0
+errno=78
+frostline-server-died pid=105 status=-1 signal=SIGKILL generation=1 t=1.5s teardown=True
+frostline-limit-hit name=bogus-limit lane=canon pid=107 proc=DemoApp value=41 limit=57 real=unbounded action=high-water n=7 t_us=5
+frame sig xpc
+frostline-limit-hit name=bogus-limit lane=canon pid=102 proc=notifyd value=32 limit=89 real=unbounded action=high-water n=1 t_us=5
+Function not implemented here
+darling: native-fault-frame tid=3 frame=4 fp=0xd216421 lr=0x1b6dcd9f
+ENOSYSx
+darling: native-fault-frame tid=7 frame=0 fp=0x69aa4483 lr=0x4592da2c
+* thread #1, name = 'main', stop reason = signal SIGABRT
+SIG6 t=1 sender_pid=105 sender_tid=1 sender_comm=notifyd x target_pid=106 target_comm=tccd code=0
+errno=78
+Program received signal SIGABRT, Aborted.
+* thread #2, name = 'main', stop reason = EXC_BAD_ACCESS (code=1)
+* thread #2, stop reason = EXC_BREAKPOINT
+frostline-limit-hit name=bogus-limit lane=canon pid=102 proc=darlingserver value=42 limit=43 real=unbounded action=high-water n=3 t_us=5
+darling: native-fault-frame tid=8 frame=1 fp=0x585111ed lr=0xe6bf6f79
+* thread #3
+frostline-limit-hit name=scene-layers lane=canon pid=108 proc=tccd value=55 limit=72 real=unbounded action=hit n=5 t_us=5
+darling: native-fault-frame tid=8 frame=2 fp=0x4c5f0455 lr=0x38f094e3
+Function not implemented here
+frostline-limit-hit name=scene-layers lane=canon pid=102 proc=DisplayHost value=93 limit=41 real=unbounded action=hit n=7 t_us=5
+* thread #2, tid = 0xf911a, stop reason = EXC_BAD_ACCESS (code=1)
+Program received signal SIGABRT, Aborted.
+frostline-limit-hit name=unit-pids lane=canon pid=106 proc=darlingserver value=44 limit=89 real=unbounded action= n=8 t_us=5
+SIG15 t=1 sender_pid=102 sender_tid=1 sender_comm=tccd x target_pid=103 target_comm=DemoApp code=0
+SIG15 t=1 sender_pid=103 sender_tid=1 sender_comm=lsd x target_pid=104 target_comm=darlingserver code=128
+darling: native-fault-frame tid=1 frame=4 fp=0xe325c159 lr=0xc16a6edb
+errno=39
+Unimplemented syscall (20)
+* thread #1, stop reason = signal SIGABRT
+frostline-limit-hit name=bogus-limit lane=canon pid=103 proc=DisplayHost value=16 limit=64 real=unbounded action= n=6 t_us=5
+frostline-limit-hit name=bogus-limit lane=canon pid=108 proc=darlingserver value=7 limit=91 real=unbounded action= n=3 t_us=5
+SIG15 t=1 sender_pid=100 sender_tid=1 sender_comm=notifyd x target_pid=101 target_comm=darlingserver code=0
+frostline-limit-hit name=unit-memory lane=canon pid=108 proc=lsd value=93 limit=49 real=unbounded action=hit n=7 t_us=5

@@ -1,0 +1,26 @@
+NSCocoaErrorDomain Code=4097
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+Unimplemented syscall (451) hunter22 tail
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+1102 process #3 1102 xpc
+Unimplemented syscall (451) ghp_aaaaaaaaaaaaaaaaaaaaaaaa tail
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+Unimplemented syscall (451) Bearer abcdefgh12345678 tail
+NSCocoaErrorDomain Code=4099 "service named com.example.Bar"
+NSCocoaErrorDomain Code=4098
+NSCocoaErrorDomain Code=4097
+linux-display bootstrap-stage image pid=100 waited=100 status=0009 killed=0
+NSCocoaErrorDomain Code=4098 "service named com.apple.foo.service"
+NSCocoaErrorDomain Code=4099
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+NSCocoaErrorDomain Code=4098
+darling: abort-reason kind=abort ns=6 code=0x4 flags=0x0 reason=
+NSCocoaErrorDomain Code=4097
+Unimplemented syscall (451) tok_abcdef0123456789 tail
+NSCocoaErrorDomain Code=4098 "service named com.apple.nsurlsessiond"
+NSCocoaErrorDomain Code=4098 "service named com.apple.foo.service"

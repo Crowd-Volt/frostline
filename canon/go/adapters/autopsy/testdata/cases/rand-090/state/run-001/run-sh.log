@@ -1,0 +1,31 @@
+* thread #1, tid = 0x8302d, stop reason = EXC_BREAKPOINT
+bootstrap lookup "com.apple.foo.service" not found
+Program received signal SIGSEGV, Segmentation fault.
+* thread #2, stop reason = EXC_BREAKPOINT
+xpc connection to 'com.apple.nsurlsessiond' invalid
+Program received signal SIGABRT, Aborted.
+* thread #1, name = 'main', stop reason = signal SIGABRT
+* thread #3, tid = 0x46721, stop reason = signal SIGABRT
+Program received signal SIGABRT, Aborted.
+* thread #1, tid = 0x306c7, stop reason = signal SIGABRT
+* thread #1, name = 'main', stop reason = EXC_BAD_ACCESS (code=1)
+lookup com.apple.mobile.keybagd failed
+Program received signal SIGSEGV, Segmentation fault.
+* thread #2, tid = 0xa39a1, stop reason = EXC_BREAKPOINT
+mach port "com.apple.foo.service" failed
+lookup com.apple.nsurlsessiond failed
+Program received signal SIGABRT, Aborted.
+lookup com.example.Bar failed
+mach port "com.apple.foo.service" failed
+bootstrap lookup "com.apple.nsurlsessiond" not found
+xpc connection to 'com.apple.nsurlsessiond' invalid
+Program received signal SIGSEGV, Segmentation fault.
+bootstrap lookup "com.apple.mobile.keybagd" not found
+* thread #3, name = 'main', stop reason = EXC_BREAKPOINT
+* thread #3, tid = 0x82832, stop reason = EXC_BAD_ACCESS (code=1)
+Program received signal SIGABRT, Aborted.
+bootstrap_look_up of com.apple.mobile.keybagd failed with 1102
+* thread #3, name = 'main', stop reason = EXC_BAD_ACCESS (code=1)
+mach port "com.example.Bar" failed
+* thread #3, stop reason = signal SIGABRT
+* thread #3

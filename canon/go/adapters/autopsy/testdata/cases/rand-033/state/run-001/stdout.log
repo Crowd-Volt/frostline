@@ -1,0 +1,3 @@
+darling: native-fault-addr tid=7 pid=100 signal=7 code=-1 addr=0xa0c88d3f exe=notifyd
+    frame #2: 0xaecbfb48 UIKitCore`start + 20
+frostline-abort pid=101 caller=main frames=0x883f5bf1

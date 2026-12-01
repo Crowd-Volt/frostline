@@ -1,0 +1,320 @@
+{
+ "result": {
+  "ok": true,
+  "cmd": "autopsy",
+  "schema_version": 1,
+  "run": {
+   "name": "run-001",
+   "path": "@STATE@/run-001",
+   "device": null,
+   "state": "crashed",
+   "app": null,
+   "elapsed_ms": 0
+  },
+  "verdict": {
+   "kind": "crash",
+   "severity": "fatal",
+   "summary": "app crashed with SIGSEGV at 0x5ebf3636.",
+   "signal": {
+    "number": 11,
+    "name": "SIGSEGV",
+    "code": 1
+   },
+   "exit_code": 139,
+   "fault_address": null,
+   "abort_reason": null,
+   "faulting_process": {
+    "name": "app",
+    "pid": null,
+    "role": "app"
+   },
+   "faulting_thread": {
+    "tid": 8,
+    "name": null,
+    "index": null
+   },
+   "signature": null,
+   "stack_frames": [
+    {
+     "address": "0x5ebf3636",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 0,
+     "source": "b.gdb:6"
+    },
+    {
+     "address": "0xfcd17b6b",
+     "image": null,
+     "offset": null,
+     "symbol": null,
+     "symbolized_by": "raw",
+     "index": 1,
+     "source": "b.gdb:6"
+    }
+   ],
+   "evidence": [
+    {
+     "file": "b.gdb",
+     "line": 6,
+     "excerpt": "darling: native-fault tid=8 signal=11 code=1 pc=0x5ebf3636 lr=0xfcd17b6b"
+    },
+    {
+     "file": "b.gdb",
+     "line": 6,
+     "excerpt": "0x5ebf3636"
+    },
+    {
+     "file": "b.gdb",
+     "line": 6,
+     "excerpt": "0xfcd17b6b"
+    },
+    {
+     "file": "b.gdb",
+     "line": 17,
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "file": "b.gdb",
+     "line": 19,
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "file": "b.gdb",
+     "line": 20,
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "file": "c.crash",
+     "line": 4,
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    }
+   ]
+  },
+  "anomalies": {
+   "total_seen": 7,
+   "returned": 7,
+   "cap": 50,
+   "counts_by_kind": {
+    "mach_xpc_miss": 0,
+    "enosys_syscall": 7,
+    "limit_hit": 0,
+    "cgroup_oom": 0,
+    "cgroup_pids_max": 0,
+    "daemon_crash_loop": 0
+   },
+   "items": [
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 3,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 12,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 15,
+     "detail": "ENOSYS / Function not implemented",
+     "code": "ENOSYS",
+     "excerpt": "got ENOSYS"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 17,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 19,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "b.gdb",
+     "line": 20,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) <redacted> tail"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "c.crash",
+     "line": 4,
+     "detail": "Unimplemented BSD syscall 451 (telemetry) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 451,
+      "name": "telemetry"
+     },
+     "excerpt": "Unimplemented syscall (451) tok_abcdef0123456789 tail"
+    }
+   ]
+  },
+  "ui_state": {
+   "available": false,
+   "tree_source": null,
+   "focused_element": null,
+   "visible_alerts": [],
+   "top_level_views": [],
+   "node_count": 0,
+   "frames": [
+    {
+     "path": "f2.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:53Z",
+     "mtime": 1796000093.0,
+     "bytes": 4
+    },
+    {
+     "path": "f1.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:54:49Z",
+     "mtime": 1796000089.0,
+     "bytes": 4
+    },
+    {
+     "path": "f0.png",
+     "kind": "png",
+     "timestamp_utc": "2026-11-30T00:53:57Z",
+     "mtime": 1796000037.0,
+     "bytes": 4
+    }
+   ]
+  },
+  "hints": {
+   "suspected_layer": "unknown",
+   "confidence": "low",
+   "rationale": "SIGSEGV was recorded without an attributable faulting frame.",
+   "next_actions": [
+    {
+     "layer": "unknown",
+     "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "b.gdb:6",
+      "b.gdb:6",
+      "b.gdb:6",
+      "b.gdb:17",
+      "b.gdb:19",
+      "b.gdb:20"
+     ],
+     "evidence_sources": [
+      {
+       "source": "b.gdb:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:6",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:17",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:19",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:20",
+       "trust": "app-writable"
+      }
+     ]
+    },
+    {
+     "layer": "runtime",
+     "action": "Review 0 Mach/XPC miss(es) and 7 ENOSYS syscall(s) recorded before failure.",
+     "command": "frostline doctor --last --json",
+     "evidence": [
+      "b.gdb:17",
+      "b.gdb:19",
+      "b.gdb:20",
+      "c.crash:4"
+     ],
+     "evidence_sources": [
+      {
+       "source": "b.gdb:17",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:19",
+       "trust": "app-writable"
+      },
+      {
+       "source": "b.gdb:20",
+       "trust": "app-writable"
+      },
+      {
+       "source": "c.crash:4",
+       "trust": "app-writable"
+      }
+     ]
+    }
+   ]
+  },
+  "artifacts": {
+   "files_scanned": 3,
+   "files_skipped": 0,
+   "refused_symlinks": [],
+   "notes": [],
+   "truncated_lines": 0
+  },
+  "redacted": true,
+  "artifact_errors": {},
+  "truncated": false,
+  "next": "frostline doctor --last --json"
+ },
+ "human": [
+  "Autopsy run-001 [crash / unknown]: app crashed with SIGSEGV at 0x5ebf3636.",
+  "  Death     signal=SIGSEGV exit_code=139 process=app",
+  "  #0        0x5ebf3636 (raw)",
+  "  #1        0xfcd17b6b (raw)",
+  "  Anomalies 7 total (7 shown): enosys_syscall=7",
+  "  UI        nodes=0 alerts=0 focused=none frames=3",
+  "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
+  "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [b.gdb:6, b.gdb:6, b.gdb:6, b.gdb:17, b.gdb:19, b.gdb:20]",
+  "  Next      Review 0 Mach/XPC miss(es) and 7 ENOSYS syscall(s) recorded before failure. [b.gdb:17, b.gdb:19, b.gdb:20, c.crash:4]",
+  "  Command   frostline doctor --last --json"
+ ]
+}

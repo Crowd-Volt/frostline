@@ -1,0 +1,2 @@
+darlingserver: mach-msg-error stage=send mr=0x1 msgh_id=3 port=0x5 pid=101 n=3
+darling: native-fault-symbol tid=1 what=pc addr=0x55d1a6d3 image=libsystem_kernel.dylib offset=0x2a3d8 path=/x/y

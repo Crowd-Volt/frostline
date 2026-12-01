@@ -1,0 +1,2 @@
+darling: native-fault-addr tid=4 pid=108 signal=4 code=1 addr=0x367a08a2
+darling: abort-reason kind=abort ns=18 code=0x5 flags=0x0 reason=uncaught exception in app

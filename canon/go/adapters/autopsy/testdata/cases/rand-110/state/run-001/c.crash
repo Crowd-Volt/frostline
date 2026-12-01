@@ -1,0 +1,72 @@
+darling: abort-reason kind=abort ns=21 code=0x0 flags=0x0 reason=uncaught exception in app
+darling: abort-reason kind=exit ns=0 code=0x3 flags=0x0 reason=uncaught exception in app
+darling: native-fault-addr tid=3 pid=104 signal=7 code=-1 addr=0xca1516d5
+darling: abort-reason kind=exit pid=103 ns=10 code=0x1 flags=0x0 reason=
+darling: abort-reason kind=abort ns=9 code=0x8 flags=0x0 reason=uncaught exception in app
+plain line 5
+darling: native-fault-addr tid=5 pid=102 signal=4 code=3 addr=0xef2214c2
+darling: native-fault-addr tid=8 pid=108 signal=6 code=3 addr=0xfb73e46a exe=DemoApp
+darling: native-fault-addr tid=1 pid=109 signal=4 code=3 addr=0x7e094881 exe=lsd
+darling: native-fault-addr tid=3 pid=101 signal=6 code=1 addr=0xf3bfd14d
+plain line 10
+darling: abort-reason kind=exit ns=4 code=0x7 flags=0x0 reason=uncaught exception in app
+darling: native-fault-addr tid=6 pid=109 signal=4 code=0 addr=0xeb12fcce exe=DemoApp
+plain line 13
+darling: native-fault-symbol tid=4 what=pc addr=0xd268c7d7 image=libdispatch.dylib offset=0x777 path=/x/y
+plain line 15
+plain line 16
+darling: abort-reason kind=exit ns=18 code=0x6 flags=0x0 reason=uncaught exception in app
+darling: native-fault-addr tid=4 pid=104 signal=11 code=1 addr=0xccc64046 exe=darlingserver
+darling: native-fault-addr tid=7 pid=102 signal=6 code=3 addr=0x5c8c8aa8 exe=DisplayHost
+plain line 20
+plain line 21
+darling: native-fault-addr tid=8 pid=101 signal=7 code=2 addr=0x61ae167f
+darling: native-fault-addr tid=6 pid=108 signal=4 code=2 addr=0xf8362c23 exe=notifyd
+darling: native-fault-addr tid=4 pid=107 signal=4 code=1 addr=0x6ef26d88 exe=tccd
+plain line 25
+darling: abort-reason kind=abort pid=107 ns=19 code=0x5 flags=0x0 reason=Disconnect with invalid receive port
+plain line 27
+darling: native-fault-addr tid=6 pid=101 signal=7 code=0 addr=0x2861e2aa
+darling: native-fault-frame tid=8 frame=1 fp=0x50d6de84 lr=0xab12a09
+darling: native-fault-addr tid=7 pid=104 signal=4 code=1 addr=0xe334d0e2 exe=lsd
+plain line 31
+plain line 32
+plain line 33
+darling: native-fault-addr tid=1 pid=103 signal=6 code=0 addr=0x8db7b684 exe=notifyd
+darling: native-fault-addr tid=1 pid=108 signal=4 code=1 addr=0x8bce21f3
+darling: abort-reason kind=abort pid=102 ns=9 code=0x2 flags=0x0 reason=uncaught exception in app
+darling: abort-reason kind=abort pid=101 ns=3 code=0x2 flags=0x0 reason=Disconnect with invalid receive port
+darling: abort-reason kind=abort pid=105 ns=21 code=0x3 flags=0x0 reason=uncaught exception in app
+darling: native-fault-addr tid=5 pid=102 signal=4 code=2 addr=0xc079a1a3
+darling: abort-reason kind=exit pid=109 ns=12 code=0x8 flags=0x0 reason=Disconnect with invalid receive port
+plain line 41
+darling: abort-reason kind=exit ns=10 code=0x7 flags=0x0 reason=
+darling: native-fault-addr tid=6 pid=106 signal=5 code=-1 addr=0x4098c61a
+darling: abort-reason kind=exit pid=102 ns=6 code=0x5 flags=0x0 reason=uncaught exception in app
+darling: abort-reason kind=exit ns=13 code=0x4 flags=0x0 reason=
+plain line 46
+darling: native-fault-addr tid=3 pid=108 signal=6 code=1 addr=0x5e284178
+darling: native-fault-addr tid=4 pid=104 signal=4 code=2 addr=0x641a6b2c exe=notifyd
+plain line 49
+plain line 50
+plain line 51
+darling: native-fault-addr tid=1 pid=101 signal=11 code=2 addr=0xdeb331a8
+darling: native-fault-addr tid=2 pid=100 signal=4 code=1 addr=0xfb87bb5
+darling: abort-reason kind=abort pid=103 ns=12 code=0x2 flags=0x0 reason=Disconnect with invalid receive port
+darling: abort-reason kind=exit ns=14 code=0x4 flags=0x0 reason=
+darling: abort-reason kind=abort ns=14 code=0x5 flags=0x0 reason=uncaught exception in app
+linux-display fatal bootstrap-request-bound
+darling: abort-reason kind=exit ns=20 code=0x6 flags=0x0 reason=Disconnect with invalid receive port
+darling: abort-reason kind=abort pid=109 ns=23 code=0x4 flags=0x0 reason=Disconnect with invalid receive port
+darling: native-fault-addr tid=3 pid=102 signal=7 code=2 addr=0x9cca0e6c exe=DisplayHost
+darling: abort-reason kind=abort pid=104 ns=22 code=0x3 flags=0x0 reason=Disconnect with invalid receive port
+plain line 62
+darling: abort-reason kind=exit pid=102 ns=0 code=0x5 flags=0x0 reason=uncaught exception in app
+plain line 64
+darling: abort-reason kind=exit ns=5 code=0x7 flags=0x0 reason=uncaught exception in app
+plain line 66
+darling: native-fault-addr tid=2 pid=108 signal=7 code=-1 addr=0xe2542fd4
+plain line 68
+darling: native-fault-addr tid=6 pid=106 signal=7 code=2 addr=0xdf698de2
+plain line 70
+darling: abort-reason kind=abort ns=21 code=0x5 flags=0x0 reason=Disconnect with invalid receive port

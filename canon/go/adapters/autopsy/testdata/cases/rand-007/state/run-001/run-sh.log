@@ -1,0 +1,2 @@
+darling: native-fault-symbol tid=1 what=pc addr=0xeccd642b image=libdispatch.dylib offset=0x1ee38 path=/x/y
+darling: native-fault-symbol tid=5 what=pc addr=0x3a5449c0 image=libxpc.dylib offset=0x2518f path=/x/y

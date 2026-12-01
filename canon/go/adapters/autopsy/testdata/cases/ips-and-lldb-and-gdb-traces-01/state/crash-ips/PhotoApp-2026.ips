@@ -1,0 +1,2 @@
+{"app_name": "PhotoApp", "pid": 444}
+{"procName": "PhotoApp", "pid": 444, "faultingThread": 0, "exception": {"type": "EXC_CRASH", "signal": "SIGABRT", "codes": "0x0000"}, "usedImages": [{"base": 4294967296, "name": "PhotoApp"}], "threads": [{"id": 9001, "name": "com.apple.main-thread", "frames": [{"imageIndex": 0, "imageOffset": 4660, "symbol": "PhotoApp.crashNow()"}]}]}

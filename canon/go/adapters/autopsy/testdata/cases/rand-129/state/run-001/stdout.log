@@ -1,0 +1,18 @@
+linux-display bootstrap-stage image pid=109 waited=109 status=0009 killed=1
+darling: native-fault-addr tid=6 pid=106 signal=5 code=3 addr=0xf593238
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.nsurlsessiond'
+darling: native-fault-frame tid=2 frame=1 fp=0x45ff2469 lr=0xc814f1a
+darling: native-fault-frame tid=6 frame=3 fp=0x188c4de6 lr=0x40cbef4
+linux-display fatal bootstrap-request-bound=7
+darling: native-fault-frame tid=3 frame=3 fp=0x67221157 lr=0x369db88c
+plain line 9
+linux-display fatal bootstrap-interface-serial=7
+plain line 11
+plain line 12
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.foo.service'
+darling: native-fault-frame tid=6 frame=4 fp=0xe1ae6e11 lr=0x731651d9
+linux-display fatal bootstrap-interface-serial=7
+Unable to bootstrap_check_in() to namedDelegatePort 'com.apple.mobile.keybagd'
+linux-display fatal bootstrap-request-bound

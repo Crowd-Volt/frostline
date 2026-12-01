@@ -1,0 +1,25 @@
+{
+ "analysis_seconds": 1.5,
+ "hardlinks": [],
+ "human": true,
+ "modes": {},
+ "mtimes": {},
+ "name": "engine-extra-root-outside-state",
+ "req": {
+  "active": {
+   "app_run": "/etc",
+   "frames": "@STATE@/../elsewhere",
+   "id": "S1",
+   "other": 1,
+   "run": "@STATE@/runs/r9"
+  },
+  "device": "solo",
+  "human": false,
+  "runs": "@STATE@/runs",
+  "state": "@STATE@"
+ },
+ "run": "runs/r9",
+ "subst": [],
+ "symlinks": [],
+ "via": "engine"
+}
