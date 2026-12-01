@@ -202,20 +202,29 @@ func (d *ctrlDevice) stillLive(fr string) bool {
 	return syscall.Stat(fr, &a) == nil && syscall.Stat(d.frames, &b) == nil && a.Dev == b.Dev && a.Ino == b.Ino
 }
 
-// sample is present_wait's probe: the activity count of the pinned directory while the path still names it.
-func (d *ctrlDevice) sample() (uint64, bool) {
+// dupPinned is a duplicate of the pinned frames directory's descriptor while the path still names that directory.
+func (d *ctrlDevice) dupPinned() (int, bool) {
 	var st syscall.Stat_t
 	if syscall.Stat(d.frames, &st) != nil {
-		return 0, false
+		return -1, false
 	}
 	d.mu.Lock()
 	if d.closed || d.pinFd < 0 || d.pinKey[1] != st.Dev || d.pinKey[2] != st.Ino {
 		d.mu.Unlock()
-		return 0, false
+		return -1, false
 	}
 	fd, err := syscall.Dup(d.pinFd)
 	d.mu.Unlock()
 	if err != nil {
+		return -1, false
+	}
+	return fd, true
+}
+
+// sample is present_wait's probe: the activity count of the pinned directory while the path still names it.
+func (d *ctrlDevice) sample() (uint64, bool) {
+	fd, ok := d.dupPinned()
+	if !ok {
 		return 0, false
 	}
 	defer syscall.Close(fd)

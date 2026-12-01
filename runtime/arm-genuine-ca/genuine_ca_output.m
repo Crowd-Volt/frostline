@@ -724,6 +724,19 @@ static void cvpres_composed(uint32_t w,uint32_t h,uint64_t ns) {
     c->version=1;c->count++;c->ns=ns;c->magic=0x4f434c46u;
     atomic_store_explicit(&c->seq,seq+2,memory_order_release);
 }
+/* E0c r2: the wake for the host's present wait. A store into the shared page above wakes no one (inotify sees write(2), not a
+ * mapped store), so the resident worker used to read the activity count every 10 ms. After each bump of the count, one pwrite of
+ * the count (8 bytes, little endian) to /frames/display.tick: IN_MODIFY wakes the worker's inotify watch, which then re-reads the
+ * count under the page's seqlock. The write is only a hint: it carries nothing the host believes, a guest can write the file
+ * with no effect beyond one extra read, and with no watcher it costs one syscall per bump. O_NOFOLLOW. With the present
+ * record off (FROSTLINE_PRESENT_RECORD=0) nothing publishes, so nothing ticks. */
+static int cvTickFd=-1,cvTickTried;
+static void cvpres_tick(uint64_t count) {
+    if(!cvTickTried){
+        cvTickTried=1;cvTickFd=open("/frames/display.tick",O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0644);
+    }
+    if(cvTickFd>=0)(void)pwrite(cvTickFd,&count,sizeof count,0);
+}
 /* active-density r7: the activity record at display.present + 192, the host's "screen changed" signal, published whether or
  * not the tick rasterized (render on demand). Independent seqlock like + 64: u32 magic 'FLAC', u32 version 1, u64 seq,
  * u64 count (prepared CA updates whose damage was not empty; unknown damage counts as the whole screen), u64 ns (this
@@ -742,6 +755,7 @@ static void cvact_publish(uint32_t w,uint32_t h,const int32_t *box,uint64_t ns,i
     if(rasterized>=0)a->rasterized=(uint32_t)rasterized;
     a->served=served;a->reserved=cvDemand.installed?1u:0u;a->magic=0x43414c46u;   /* flags bit 0: demand mode (informational; no host reader acts on a guest-writable bit) */
     atomic_store_explicit(&a->seq,seq+2,memory_order_release);
+    if(box)cvpres_tick(a->count);   /* after the even seq: a woken reader sees the new count */
 }
 /* r10: how each request was answered, at display.present + 256 (independent seqlock like + 192): u32 magic 'FLDS', u32 version 1,
  * u64 seq, u64 rendered (answered by a raster), u64 unchanged (answered without one: "served unchanged"), u64 requests. */

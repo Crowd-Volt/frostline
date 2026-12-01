@@ -235,7 +235,7 @@ func (s *supervisor) startCtrl(rec map[string]any) {
 		logf("control socket unavailable: %v", err)
 		return
 	}
-	srv, err := startCtrlServer(dev.socketRoot, rStr(rec, "key"), rStr(rec, "key"), dev.dispatch, dev.sample)
+	srv, err := startCtrlServer(dev.socketRoot, rStr(rec, "key"), rStr(rec, "key"), dev.dispatch, dev.sample, dev.tickWatch)
 	if err != nil {
 		dev.close()
 		logf("control socket unavailable: %v", err)

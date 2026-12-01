@@ -275,7 +275,7 @@ func TestTheEndpointIsNeverAnotherInode(t *testing.T) {
 	bindHook = func(tmp string) {
 		os.Rename(foreign, filepath.Join(dir, tmp)) // the foreign, listening socket takes the private name
 	}
-	if srv, err := startCtrlServer(f.state, f.key, f.key, echo, nil); err == nil {
+	if srv, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
 		srv.close()
 		t.Fatal("a swapped-in socket was published")
 	}
@@ -295,7 +295,7 @@ func TestTheEndpointIsNeverAnotherInode(t *testing.T) {
 		os.Remove(filepath.Join(dir, tmp))
 		os.Symlink(target, filepath.Join(dir, tmp))
 	}
-	if srv, err := startCtrlServer(f.state, f.key, f.key, echo, nil); err == nil {
+	if srv, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
 		srv.close()
 		t.Fatal("a swapped-in link was published")
 	}

@@ -66,7 +66,7 @@ func (f *fixture) startScreen(t *testing.T, w, h float64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := startCtrlServer(f.state, f.key, f.key, dev.dispatch, dev.sample)
+	srv, err := startCtrlServer(f.state, f.key, f.key, dev.dispatch, dev.sample, dev.tickWatch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestASymlinkedStateDirectoryIsRefused(t *testing.T) {
 	f := newFixture(t)
 	link := f.state + "-link"
 	os.Symlink(f.state, link)
-	if _, err := startCtrlServer(link, f.key, f.key, nil, nil); err == nil {
+	if _, err := startCtrlServer(link, f.key, f.key, nil, nil, nil); err == nil {
 		t.Fatal("served through a symlinked state directory")
 	}
 }
@@ -405,7 +405,7 @@ func TestASymlinkedStateDirectoryIsRefused(t *testing.T) {
 
 func serveWith(t *testing.T, f *fixture, dispatch ctrlDispatch, sample func() (uint64, bool)) *ctrlServer {
 	t.Helper()
-	srv, err := startCtrlServer(f.state, f.key, f.key, dispatch, sample)
+	srv, err := startCtrlServer(f.state, f.key, f.key, dispatch, sample, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +448,7 @@ func TestStartupKeepsASymlinkOrForeignSocketAtItsName(t *testing.T) {
 	target := filepath.Join(f.state, "protected")
 	os.WriteFile(target, []byte("keep"), 0o600)
 	os.Symlink(target, f.address())
-	if _, err := startCtrlServer(f.state, f.key, f.key, echo, nil); err == nil {
+	if _, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
 		t.Fatal("replaced a symlink")
 	}
 	if b, _ := os.ReadFile(target); string(b) != "keep" {
@@ -461,7 +461,7 @@ func TestStartupKeepsASymlinkOrForeignSocketAtItsName(t *testing.T) {
 	}
 	defer l.Close()
 	before, _ := os.Lstat(f.address())
-	if _, err := startCtrlServer(f.state, f.key, f.key, echo, nil); err == nil {
+	if _, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
 		t.Fatal("replaced a foreign socket")
 	}
 	if after, _ := os.Lstat(f.address()); !os.SameFile(before, after) {
@@ -660,5 +660,165 @@ func TestAFreshEndpointIsKeptAndTheReclaimIsBounded(t *testing.T) {
 	}
 	if gone != 3 {
 		t.Fatalf("%d removed, want the bound 3", gone)
+	}
+}
+
+// --- present_wait ends on DisplayHost's display.tick (E0c r2) ---------------------------------------------------------
+
+// tickFixture serves a device whose present page holds count 10 and whose display.tick exists; the sample calls are counted.
+func tickFixture(t *testing.T) (*fixture, *atomic.Int64, func(count uint64)) {
+	t.Helper()
+	f := newFixture(t)
+	page := make([]byte, 4096)
+	binary.LittleEndian.PutUint32(page[192:], actMagic)
+	binary.LittleEndian.PutUint32(page[196:], 1)
+	binary.LittleEndian.PutUint64(page[208:], 10)
+	presentPath := filepath.Join(f.frames, "display.present")
+	if err := os.WriteFile(presentPath, page, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tickPath := filepath.Join(f.frames, tickName)
+	if err := os.WriteFile(tickPath, make([]byte, 8), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dev, err := newCtrlDevice(map[string]any{"state": f.state, "socket_root": f.state, "key": f.key, "session_key": f.session, "core_socket": f.sock, "sid": "test", "t_up": 1.5,
+		"frames": f.frames, "text_timeout_s": f.textWait, "screen_w": 402.0, "screen_h": 874.0, "app_scale": 3.0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	srv, err := startCtrlServer(f.state, f.key, f.key, dev.dispatch, func() (uint64, bool) { calls.Add(1); return dev.sample() }, dev.tickWatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv, f.dev = srv, dev
+	t.Cleanup(func() { srv.close(); dev.close() })
+	bump := func(count uint64) { // DisplayHost: the count into the page, then the hint
+		pg, err := os.OpenFile(presentPath, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b [8]byte
+		binary.LittleEndian.PutUint64(b[:], count)
+		pg.WriteAt(b[:], 208)
+		pg.Close()
+		tk, err := os.OpenFile(tickPath, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tk.WriteAt(b[:], 0)
+		tk.Close()
+	}
+	return f, &calls, bump
+}
+
+func TestPresentWaitEndsOnTheTickWriteNotOnAPoll(t *testing.T) {
+	f, calls, bump := tickFixture(t)
+	got := make(chan any, 1)
+	go func() {
+		r := call(t, f.dial(t), 1, "present_wait", map[string]any{"after": 10, "timeout_ms": 1000})
+		if r["result"] == nil {
+			t.Errorf("%v", r)
+			got <- nil
+			return
+		}
+		got <- r["result"].(map[string]any)["count"]
+	}()
+	time.Sleep(600 * time.Millisecond) // a 10 ms poll would have sampled ~60 times by now; the watch samples at most every tickSafety
+	if n := calls.Load(); n > 6 {
+		t.Fatalf("%d samples in 600 ms with no change: the wait polls", n)
+	}
+	start := time.Now()
+	bump(11)
+	select {
+	case c := <-got:
+		if c != 11.0 {
+			t.Fatalf("count %v", c)
+		}
+		if d := time.Since(start); d > 150*time.Millisecond {
+			t.Fatalf("the wait ended %v after the tick: it was not woken", d)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the wait did not end on the tick")
+	}
+}
+
+func TestPresentWaitWithoutATickFilePollsAsBefore(t *testing.T) {
+	f := newFixture(t)
+	page := make([]byte, 256)
+	binary.LittleEndian.PutUint32(page[192:], actMagic)
+	binary.LittleEndian.PutUint32(page[196:], 1)
+	binary.LittleEndian.PutUint64(page[208:], 10)
+	presentPath := filepath.Join(f.frames, "display.present")
+	os.WriteFile(presentPath, page, 0o600)
+	f.start(t) // no display.tick: an older DisplayHost
+	got := make(chan any, 1)
+	go func() {
+		r := call(t, f.dial(t), 1, "present_wait", map[string]any{"after": 10, "timeout_ms": 1000})
+		got <- r["result"].(map[string]any)["count"]
+	}()
+	time.Sleep(150 * time.Millisecond)
+	pg, _ := os.OpenFile(presentPath, os.O_RDWR, 0)
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], 12)
+	pg.WriteAt(b[:], 208)
+	pg.Close()
+	select {
+	case c := <-got:
+		if c != 12.0 {
+			t.Fatalf("count %v", c)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the polling wait did not see the new count")
+	}
+}
+
+func TestPresentWaitIgnoresATickThatChangedNothingAndEndsAtTheTimeout(t *testing.T) {
+	f, calls, _ := tickFixture(t)
+	tk, err := os.OpenFile(filepath.Join(f.frames, tickName), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tk.Close()
+	got := make(chan any, 1)
+	go func() {
+		r := call(t, f.dial(t), 1, "present_wait", map[string]any{"after": 10, "timeout_ms": 600})
+		got <- r["result"].(map[string]any)["count"]
+	}()
+	for range 5 { // a hostile guest hammering the hint only costs one more read of the page per write
+		time.Sleep(50 * time.Millisecond)
+		tk.WriteAt([]byte{1, 2, 3, 4, 5, 6, 7, 8}, 0)
+	}
+	select {
+	case c := <-got:
+		if c != nil {
+			t.Fatalf("a tick with no new count ended the wait with %v", c)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the wait outlived its timeout")
+	}
+	if n := calls.Load(); n > 20 {
+		t.Fatalf("%d samples for 5 hint writes", n)
+	}
+}
+
+func TestPresentWaitEndsAtOnceWhenTheServerCloses(t *testing.T) {
+	f, _, _ := tickFixture(t)
+	got := make(chan any, 1)
+	go func() {
+		c := f.dial(t)
+		call(t, c, 1, "present_wait", map[string]any{"after": 10, "timeout_ms": 1000})
+		got <- nil
+	}()
+	time.Sleep(200 * time.Millisecond)
+	start := time.Now()
+	f.srv.close()
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("close did not end the wait")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("close took %v", d)
 	}
 }

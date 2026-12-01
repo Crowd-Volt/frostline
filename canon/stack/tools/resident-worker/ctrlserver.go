@@ -58,6 +58,7 @@ type ctrlDispatch func(method string, p map[string]json.RawMessage, deadline tim
 type ctrlServer struct {
 	dispatch  ctrlDispatch
 	sample    func() (uint64, bool) // the activity count now (present_wait), or false: none
+	tick      func() *tickWatch     // a watch on the file DisplayHost writes after each count bump (present_wait), or nil: poll
 	ln        *net.UnixListener
 	conns     map[net.Conn]int32 // connection -> peer pid
 	work      chan struct{}
@@ -112,7 +113,7 @@ func fdPath(fd int) string { return "/proc/self/fd/" + strconv.Itoa(fd) }
 
 // startCtrlServer publishes the endpoint for key under socketRoot/control-socket (the state root: one directory that
 // nsguard hides from every guarded tree) and serves until close.
-func startCtrlServer(socketRoot, key, session string, dispatch ctrlDispatch, sample func() (uint64, bool)) (*ctrlServer, error) {
+func startCtrlServer(socketRoot, key, session string, dispatch ctrlDispatch, sample func() (uint64, bool), tick func() *tickWatch) (*ctrlServer, error) {
 	if !kernelHasPeerPidfd() {
 		return nil, errors.New("the kernel has no SO_PEERPIDFD")
 	}
@@ -138,7 +139,7 @@ func startCtrlServer(socketRoot, key, session string, dispatch ctrlDispatch, sam
 		syscall.Close(dirFd)
 		return nil, errors.New("control socket directory must be owned by the service user and mode 0700")
 	}
-	s := &ctrlServer{dispatch: dispatch, sample: sample, conns: map[net.Conn]int32{}, work: make(chan struct{}, ctrlMaxWork),
+	s := &ctrlServer{dispatch: dispatch, sample: sample, tick: tick, conns: map[net.Conn]int32{}, work: make(chan struct{}, ctrlMaxWork),
 		cancel: make(chan struct{}), session: session, dirFd: dirFd, name: ctrlEndpointName(key), uid: ctrlPeerUID()}
 	address := fdPath(dirFd) + "/" + s.name
 	if len(address) > 107 {
@@ -785,10 +786,17 @@ func (s *ctrlServer) reply(req *ctrlRequest) (out ctrlReply) {
 	return out
 }
 
-// presentWait returns the activity count as soon as it differs from after, or nil at the timeout or shutdown. The record
-// is sampled (a pread of the shared page) every 10 ms; samples are cheap and there is no writer to notify us.
+// presentWait returns the activity count as soon as it differs from after, or nil at the timeout or shutdown. DisplayHost
+// writes display.tick after every bump of the count, so with that file present the wait blocks on its inotify watch and
+// reads the count once per wake (and at most every tickSafety without one: a wake is a hint, the seqlocked page is the
+// answer). Without the file (an older DisplayHost, a directory switching generations) it samples every 10 ms as before.
 func (s *ctrlServer) presentWait(after uint64, timeout time.Duration) any {
 	end := time.Now().Add(timeout)
+	var w *tickWatch
+	if s.tick != nil {
+		w = s.tick() // armed before the first sample: a bump after it is a queued event
+		defer w.close()
+	}
 	for {
 		if s.cancelled() {
 			return nil
@@ -802,7 +810,11 @@ func (s *ctrlServer) presentWait(after uint64, timeout time.Duration) any {
 		if left <= 0 {
 			return nil
 		}
-		time.Sleep(min(left, 10*time.Millisecond))
+		if w != nil {
+			w.wait(s.cancel, min(left, tickSafety))
+		} else {
+			time.Sleep(min(left, 10*time.Millisecond))
+		}
 	}
 }
 
@@ -880,7 +892,7 @@ func ctrlServeMain(args []string) int {
 		logf("ctrl-serve: %v", err)
 		return 3
 	}
-	srv, err := startCtrlServer(dev.socketRoot, rStr(rec, "key"), rStr(rec, "key"), dev.dispatch, dev.sample)
+	srv, err := startCtrlServer(dev.socketRoot, rStr(rec, "key"), rStr(rec, "key"), dev.dispatch, dev.sample, dev.tickWatch)
 	if err != nil {
 		dev.close()
 		logf("ctrl-serve: %v", err)
