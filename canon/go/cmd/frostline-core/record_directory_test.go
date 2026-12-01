@@ -258,7 +258,7 @@ func TestDeferredRecordAndUploadShareTheFreeSpaceFloor(t *testing.T) {
 	}}
 	first := principal.Principal{UID: 1000, Account: "alice"}
 	scope := writeRecordSessionFixture(t, state)
-	hold := take(t)(b.reserve(t.Context(), state, "bob", 1001, archiveBytes))
+	hold := take(t)(b.reserve(t.Context(), state, "bob", 1001, archiveBytes, -1))
 	if _, err := b.beginRecording(t.Context(), state, first, "dev", scope, args); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("recording crossed floor while archive reserved: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestDeferredRecordAndUploadShareTheFreeSpaceFloor(t *testing.T) {
 		t.Fatal(err)
 	}
 	recording.Close()
-	if _, err := b.reserve(t.Context(), state, "bob", 1001, archiveBytes); !errors.Is(err, errArchiveSpace) {
+	if _, err := b.reserve(t.Context(), state, "bob", 1001, archiveBytes, -1); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("archive crossed floor while recording reserved: %v", err)
 	}
 }

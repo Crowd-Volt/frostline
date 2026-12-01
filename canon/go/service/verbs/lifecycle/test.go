@@ -325,7 +325,9 @@ func (h *Test) reserveInputs(ctx context.Context, c *service.Request, s *stage) 
 		}
 		total += info.Size()
 	}
-	hold, err := h.Budget.Reserve(ctx, c.Principal.Account, c.Principal.UID, total)
+	// The call counts each archive's entries before it writes it (Fit), so it holds only what its own folders take until then:
+	// the worst case an archive's size allows would keep a caller's other calls out of room they will never use.
+	hold, err := h.Budget.Reserve(ctx, c.Principal.Account, c.Principal.UID, total, callEntries+archiveEntries)
 	if err != nil {
 		failed := stagingFailure("could not stage the test products", err)
 		if !errors.Is(err, ports.ErrNoRoom) {

@@ -120,7 +120,7 @@ func (h *addHarness) handler() *Add {
 			h.warmed = append(h.warmed, in)
 			return h.warmOut, h.warmErr
 		},
-		Budget: Budget{Reserve: func(_ context.Context, _ string, _ uint32, size int64) (uint64, error) {
+		Budget: Budget{Reserve: func(_ context.Context, _ string, _ uint32, size int64, _ int) (uint64, error) {
 			h.held++
 			h.reserved = append(h.reserved, size)
 			return h.next(), h.budget

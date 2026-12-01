@@ -175,10 +175,10 @@ func TestBlobAndResidentUploadsShareOneLedger(t *testing.T) {
 		t.Fatalf("second upload crossed the floor: %v", err)
 	}
 	// Resident ingestion sees the same charge: an add of 600 MiB (twice that staged) does not fit, one of 400 MiB does.
-	if _, err := budget.reserve(t.Context(), s.state, "carol", 1002, 600<<20); !errors.Is(err, errArchiveSpace) {
+	if _, err := budget.reserve(t.Context(), s.state, "carol", 1002, 600<<20, -1); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("a resident add crossed the floor beside an upload: %v", err)
 	}
-	hold, err := budget.reserve(t.Context(), s.state, "carol", 1002, 400<<20)
+	hold, err := budget.reserve(t.Context(), s.state, "carol", 1002, 400<<20, -1)
 	if err != nil {
 		t.Fatalf("a resident add that fits: %v", err)
 	}
@@ -408,16 +408,16 @@ func TestCommittedBlobsCountAgainstTheBoxAndTheOwner(t *testing.T) {
 	s, budget := testBlobStore(t, 1000*gib)
 	budget.uidLimit = testUIDBytes
 	sparseBlob(t, s, 1001, "others", testBoxBytes-mib)
-	if _, err := budget.reserve(t.Context(), s.state, "carol", 1002, add); !errors.Is(err, errArchiveSpace) {
+	if _, err := budget.reserve(t.Context(), s.state, "carol", 1002, add, -1); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("a resident add crossed the box limit beside committed blobs: %v", err)
 	}
 	s2, budget2 := testBlobStore(t, 1000*gib)
 	budget2.uidLimit = testUIDBytes
 	sparseBlob(t, s2, 1000, "mine", testUIDBytes-mib/2)
-	if _, err := budget2.reserve(t.Context(), s2.state, "alice", 1000, add); !errors.Is(err, errArchiveSpace) {
+	if _, err := budget2.reserve(t.Context(), s2.state, "alice", 1000, add, -1); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("a member's add crossed its share beside its own blobs: %v", err)
 	}
-	if _, err := budget2.reserve(t.Context(), s2.state, "bob", 1001, add); err != nil {
+	if _, err := budget2.reserve(t.Context(), s2.state, "bob", 1001, add, -1); err != nil {
 		t.Fatalf("another member was charged for alice's blobs: %v", err)
 	}
 }

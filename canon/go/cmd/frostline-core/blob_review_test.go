@@ -180,7 +180,7 @@ func TestBlobSealedPartialIsRecovered(t *testing.T) {
 	aged := time.Now().Add(-3 * blobPartialTTL)
 	_ = os.Chtimes(old, aged, aged)
 	budget.blobLedger().dirty(blobDirPrefix + "1")
-	hold := take(t)(budget.reserve(t.Context(), s.state, "a", 1, 1))
+	hold := take(t)(budget.reserve(t.Context(), s.state, "a", 1, 1, -1))
 	budget.release(hold)
 	if _, err := os.Lstat(old); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the reaper kept a sealed abandoned partial")
@@ -277,10 +277,10 @@ func TestBlobEntryCapAndBoundedAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	hold := take(t)(budget.reserve(t.Context(), s.state, "c", 3, 1))
+	hold := take(t)(budget.reserve(t.Context(), s.state, "c", 3, 1, -1))
 	budget.release(hold)
 	start := time.Now()
-	hold = take(t)(budget.reserve(t.Context(), s.state, "c", 3, 1))
+	hold = take(t)(budget.reserve(t.Context(), s.state, "c", 3, 1, -1))
 	budget.release(hold)
 	if took := time.Since(start); took > 100*time.Millisecond {
 		t.Fatalf("an admission rescanned an unchanged store of 20000 entries: %v", took)
@@ -365,7 +365,7 @@ func TestBlobRecoveryLeavesALiveWriterAlone(t *testing.T) {
 	_ = os.Chtimes(old, aged, aged)
 	lockFile(t, old)
 	budget.blobLedger().dirty(blobDirPrefix + "1")
-	hold := take(t)(budget.reserve(t.Context(), s.state, "a", 1, 1))
+	hold := take(t)(budget.reserve(t.Context(), s.state, "a", 1, 1, -1))
 	budget.release(hold)
 	if _, err := os.Lstat(old); err != nil {
 		t.Fatal("the reaper removed a partial under a live writer's lock")
@@ -475,7 +475,7 @@ func TestBlobMixedConcurrentBurstHoldsTheFloor(t *testing.T) {
 			}
 		})
 		wg.Go(func() {
-			if _, err := budget.reserve(context.Background(), s.state, "l", uint32(2000+i), 400<<20); err == nil { //nolint:gosec // G115
+			if _, err := budget.reserve(context.Background(), s.state, "l", uint32(2000+i), 400<<20, -1); err == nil { //nolint:gosec // G115
 				mu.Lock()
 				admitted += 2 * (400 << 20)
 				mu.Unlock()
@@ -599,7 +599,7 @@ func TestBlobEvictionMakesRoomInTheSameAdmission(t *testing.T) {
 	dir, _ := s.dir(1)
 	old := time.Now().Add(-2 * blobPinTTL)
 	must(t, os.Chtimes(filepath.Join(dir, digestOf([]byte("old cache")).String()), old, old))
-	hold := take(t)(budget.reserve(t.Context(), s.state, "a", 1, 1)) // the ledger caches the member's 19 MiB
+	hold := take(t)(budget.reserve(t.Context(), s.state, "a", 1, 1, -1)) // the ledger caches the member's 19 MiB
 	budget.release(hold)
 	if _, err := s.put(t.Context(), "a", 1, digestOf([]byte("new")), 2*mib, 0, bytes.NewReader(nil)); err != nil {
 		t.Fatalf("an admission that fits after eviction: %v", err)
@@ -639,7 +639,7 @@ func TestBlobLedgerCacheMatchesAFreshScan(t *testing.T) {
 		case 4:
 			clock = clock.Add(time.Duration(rng.Intn(40)) * time.Minute)
 		case 5:
-			h, _ := budget.reserve(t.Context(), s.state, "r", 50, 1)
+			h, _ := budget.reserve(t.Context(), s.state, "r", 50, 1, -1)
 			budget.release(h)
 		}
 		budget.mu.Lock()

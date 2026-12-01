@@ -68,7 +68,7 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if err != nil || st.Size() < 1 || st.Size() > flowMaxTar {
 		return service.Reply{}, failure(wire.CodeUsage, "the flow's folder is empty or over 64 MiB")
 	}
-	hold, err := h.Budget.Reserve(ctx, c.Principal.Account, c.Principal.UID, st.Size())
+	hold, err := h.Budget.Reserve(ctx, c.Principal.Account, c.Principal.UID, st.Size(), -1)
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "there is no room to hold the flow's folder: try again when your other transfers end")
 	}

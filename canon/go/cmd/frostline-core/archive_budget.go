@@ -3,10 +3,8 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 
 	"frostline/adapters/hostfacts"
@@ -42,7 +40,7 @@ func (a archiveUsage) minus(b archiveUsage) archiveUsage {
 }
 
 type archiveBudget struct {
-	book     holdbook.Book[archiveUsage] // the live holds, one per caller, each ended or changed by its own handle only
+	book     holdbook.Book[archiveUsage] // the live holds, each ended or changed by its own handle only
 	probe    func(string) (archiveUsage, uint64, error)
 	clock    func() time.Time      // tests age partial blobs
 	sessions hostfacts.SessionBook // the session store the recording sweep asks whether a take's session is live
@@ -63,20 +61,20 @@ func (b *archiveBudget) byteLimits() (uid, box uint64) {
 
 func (b *archiveBudget) blobLedger() *blobLedgerCache { return &b.blobs }
 
-// reserve keeps disk usage, the floor and reservations in one admission check. It answers the hold's handle: only that handle
-// ends or resizes the hold (release, resize), whatever else the caller starts meanwhile.
-func (b *archiveBudget) reserve(ctx context.Context, state, account string, uid uint32, size int64) (uint64, error) {
+// reserve admits one call's room against disk, the floor and the caller's other holds in one check. It answers the hold's handle:
+// only that handle ends or resizes the hold, whatever else the caller starts meanwhile.
+func (b *archiveBudget) reserve(ctx context.Context, state, account string, uid uint32, size int64, entries int) (uint64, error) {
 	if size < 1 || size > maxArchiveBytes {
 		return 0, errArchiveInput
 	}
-	return b.reserveInput(ctx, state, account, uid, uint64(size), -1, false)
+	return b.reserveInput(ctx, state, account, uid, uint64(size), -1, false, entries)
 }
 
 func (b *archiveBudget) reservePush(ctx context.Context, state, account string, uid uint32, size int64, depth int, tree bool) (uint64, error) {
 	if size < 0 || size > maxPushBytes || depth < 0 || depth > 37 {
 		return 0, errArchiveInput
 	}
-	return b.reserveInput(ctx, state, account, uid, uint64(size), depth, tree)
+	return b.reserveInput(ctx, state, account, uid, uint64(size), depth, tree, -1)
 }
 
 // archiveReserve is the room an input of size bytes needs: twice its size, and the tar needs one block per explicit member.
@@ -86,20 +84,26 @@ func archiveReserve(size, block uint64) archiveUsage {
 	return archiveUsage{bytes: 2*size + nodes*block, inodes: nodes}
 }
 
-func (b *archiveBudget) reserveInput(ctx context.Context, state, account string, uid uint32, size uint64, pushDepth int, tree bool) (uint64, error) {
+// sizedHold is the room of archives of size bytes: the guess, or their count when it is known (entries >= 0).
+func sizedHold(size uint64, entries int, block uint64) archiveUsage {
+	if entries < 0 {
+		return archiveReserve(size, block)
+	}
+	t := room.TreeReserve(size, uint64(entries), block) //nolint:gosec // not negative
+	return archiveUsage{bytes: t.Bytes, inodes: t.Inodes}
+}
+
+func (b *archiveBudget) reserveInput(ctx context.Context, state, account string, uid uint32, size uint64, pushDepth int, tree bool,
+	entries int) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.book.Busy(uid) {
-		return 0, errArchiveInput
-	}
 	_, block, err := b.volume(state)
 	if err != nil {
 		return 0, err
 	}
-	reserve := archiveReserve(size, block)
+	reserve := sizedHold(size, entries, block)
 	if pushDepth >= 0 {
-		// Quarantine plus the saved and live copies, their parents, and
-		// the saved store lock. Each file can consume one partial block.
+		// Quarantine, the saved and live copies, their parents and the saved store lock; a file can take a partial block.
 		nodes := uint64(2*pushDepth + 8) //nolint:gosec // push depth is bounded above
 		copies := uint64(3)
 		if tree {
@@ -118,13 +122,13 @@ func (b *archiveBudget) reserveInput(ctx context.Context, state, account string,
 }
 
 // resize makes a live archive hold the room an input of size bytes needs, in one step under the lock: the hold's own room is
-// left out while the wider one is judged, and a refusal leaves the hold exactly as it was. A handle that is not live is refused.
+// left out while the wider one is judged, and a refusal leaves it as it was. A handle that is not live is refused.
 func (b *archiveBudget) resize(ctx context.Context, state, account string, handle uint64, size int64) error {
 	return b.fit(ctx, state, account, handle, size, -1)
 }
 
-// fit is resize for archives that have been read, making entries files, folders and links (-1: not counted, guessed). The
-// guess stops at one archive's cap, so several trees are held by their own count.
+// fit is resize for archives that have been read, making entries files, folders and links (-1: not counted, guessed). The guess
+// stops at one archive's cap, so several trees are held by their own count.
 func (b *archiveBudget) fit(ctx context.Context, state, account string, handle uint64, size int64, entries int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -136,11 +140,7 @@ func (b *archiveBudget) fit(ctx context.Context, state, account string, handle u
 	if err != nil {
 		return err
 	}
-	next := archiveReserve(uint64(size), block)
-	if entries >= 0 {
-		t := room.TreeReserve(uint64(size), uint64(entries), block)
-		next = archiveUsage{bytes: t.Bytes, inodes: t.Inodes}
-	}
+	next := sizedHold(uint64(size), entries, block)
 	b.held = b.held.minus(old)
 	b.book.Put(handle, archiveUsage{})
 	if err = b.checkSpace(ctx, state, account, holdbook.UID(handle), block, next, false); err != nil {
@@ -192,8 +192,8 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 	if err != nil {
 		return err
 	}
-	// Member blob stores (remote uploads) are part of the same ledger (ruling 23): committed blobs and partial uploads of
-	// every member count against the floor and the box, and the caller's own against its share.
+	// Member blob stores (remote uploads) are in the same ledger (ruling 23): committed blobs and partial uploads of every
+	// member count against the floor and the box, the caller's own against its share.
 	now := time.Now
 	if b.clock != nil {
 		now = b.clock
@@ -202,15 +202,15 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 	if err != nil {
 		return err
 	}
-	// Export may have allocated the tar and released the active reservation
-	// before classification. Sample free space after that classification.
+	// Export may have allocated the tar and released its reservation before classification: sample free space after it.
 	free, _, err := b.volume(state)
 	if err != nil {
 		return err
 	}
 	use := &room.Use{Free: free.room(), Installed: total.plus(takes.complete).plus(blobs.complete).room(),
 		Peak: b.held.plus(takes.active).plus(blobs.active).room(), Apps: apps.room(), Saved: room.Usage(data),
-		Takes: takes.owner.room(), Uploads: blobs.owner.room(), Held: b.book.Of(uid).room(), Incoming: reserve.room()}
+		Takes: takes.owner.room(), Uploads: blobs.owner.room(), Held: b.book.Sum(uid, archiveUsage.plus).room(), Incoming: reserve.room(),
+		Calls: b.book.CountIf(uid, func(h archiveUsage) bool { return h != archiveUsage{} })}
 	if refused := room.Judge(use, limits, saved, errArchiveSpace); refused != nil {
 		return refused
 	}
@@ -218,18 +218,11 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 }
 
 func archiveVolume(state string) (archiveUsage, uint64, error) {
-	var disk syscall.Statfs_t
-	if err := syscall.Statfs(state, &disk); err != nil {
-		return archiveUsage{}, 0, fmt.Errorf("inspect archive volume: %w", err)
+	free, block, err := hostfacts.Volume(state)
+	if errors.Is(err, hostfacts.ErrVolumeBlock) {
+		err = errArchiveSpace
 	}
-	if disk.Bsize <= 0 {
-		return archiveUsage{}, 0, errArchiveSpace
-	}
-	block := uint64(disk.Bsize)
-	if disk.Frsize > 0 {
-		block = uint64(disk.Frsize)
-	}
-	return archiveUsage{bytes: disk.Bavail * block, inodes: disk.Ffree}, max(block, 4096), nil
+	return usageOf(free), block, err
 }
 
 // release ends the hold the handle names, and no other.

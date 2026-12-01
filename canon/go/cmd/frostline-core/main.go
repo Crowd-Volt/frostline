@@ -81,7 +81,7 @@ type legacyBridge struct {
 }
 
 var errLaunchSecretStdin = errors.New("launch secrets are only taken by up")
-var errArchiveInput = errors.New("archive input missing or caller archive quota is busy")
+var errArchiveInput = errors.New("archive input missing or too large")
 
 func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Reply {
 	stdin := c.Stdin
@@ -99,7 +99,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 			return artifactFailure(c, false, err)
 		}
 		archiveLimit = st.Size()
-		hold, err = b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit)
+		hold, err = b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit, -1)
 		if err != nil {
 			return artifactFailure(c, false, err)
 		}
@@ -307,7 +307,7 @@ func serve(args []string) error {
 	}
 }
 
-// recordTakes is the record verb's custody of recordings (lv.Takes) in the core's private tree; recordTake is one of them.
+// recordTakes is the record verb's custody of recordings (lv.Takes) in the core's private tree.
 type recordTakes struct{ b *legacyBridge }
 type recordTake struct {
 	*recordDirectory
@@ -365,7 +365,7 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	}}, nil
 }
 
-// observations is the observe family, and look, screenshot and ui-tree, which read the device through the core's own observer.
+// observations is the observe family, and look, screenshot and ui-tree, read through the core's own observer.
 func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string, uid uint32) service.Family {
 	history, trees := &lookHistory{}, &treeHistory{}
 	read := func(name string, run func(context.Context, *service.Request) service.Reply) service.Native {
@@ -398,11 +398,11 @@ func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string
 	return family
 }
 
-// archiveReservation is the reservation of archive space the verbs that stage or return files share.
+// archiveReservation is the archive space the verbs that stage or return files share.
 func archiveReservation(bridge *legacyBridge, state string) lv.Budget {
 	return lv.Budget{
-		Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) {
-			return bridge.archives.reserve(ctx, state, account, uid, size)
+		Reserve: func(ctx context.Context, account string, uid uint32, size int64, entries int) (uint64, error) {
+			return bridge.archives.reserve(ctx, state, account, uid, size, entries)
 		},
 		Resize: func(ctx context.Context, account string, hold uint64, size int64) error {
 			return bridge.archives.resize(ctx, state, account, hold, size)

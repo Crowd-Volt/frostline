@@ -25,7 +25,7 @@ func TestSecondArchiveCannotCrossFloorBeforeQuarantine(t *testing.T) {
 		return archiveUsage{bytes: archiveDiskFloor + 300000, inodes: archiveInodeFloor + 1000}, 4096, nil
 	}
 	// A separate authenticated UID has an outstanding reservation.
-	hold := take(t)(b.archives.reserve(t.Context(), state, "alice", 1000, 512))
+	hold := take(t)(b.archives.reserve(t.Context(), state, "alice", 1000, 512, -1))
 	defer b.archives.release(hold)
 	path := filepath.Join(t.TempDir(), "input.tar")
 	must(t, os.WriteFile(path, make([]byte, 512), 0o600))
@@ -77,7 +77,7 @@ func TestArchiveInstalledAppsCountAgainstCaller(t *testing.T) {
 	b := archiveBudget{uidLimit: testUIDBytes, probe: func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}}
-	if _, err := b.reserve(t.Context(), state, "alice", 1000, 512); !errors.Is(err, errArchiveSpace) {
+	if _, err := b.reserve(t.Context(), state, "alice", 1000, 512, -1); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("installed app wasn't charged: %v", err)
 	}
 }
@@ -117,7 +117,7 @@ func TestKilledInstallerLeavesNoCallStaging(t *testing.T) {
 	if len(dir) != 0 {
 		t.Fatalf("killed installer left scratch: %v", dir)
 	}
-	hold := take(t)(b.archives.reserve(t.Context(), state, "alice", c.Principal.UID, 512))
+	hold := take(t)(b.archives.reserve(t.Context(), state, "alice", c.Principal.UID, 512, -1))
 	b.archives.release(hold)
 }
 
@@ -161,7 +161,7 @@ func TestPushReservationAccountsForThreeCopiesAndDirectories(t *testing.T) {
 	}}
 	const size, depth = 8192, 13
 	hold := take(t)(b.reservePush(t.Context(), state, "alice", 1000, size, depth, false))
-	if got, want := b.book.Of(1000), (archiveUsage{bytes: 3*size + (2*depth+8)*4096, inodes: 2*depth + 8}); got != want {
+	if got, want := b.book.Sum(1000, archiveUsage.plus), (archiveUsage{bytes: 3*size + (2*depth+8)*4096, inodes: 2*depth + 8}); got != want {
 		t.Fatalf("reservation %+v, want %+v", got, want)
 	}
 	b.release(hold)

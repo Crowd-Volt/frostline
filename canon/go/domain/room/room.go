@@ -52,10 +52,12 @@ type Limits struct {
 }
 
 // Use is what stands against a reservation. Apps, Saved (counted for a push only), Takes, Uploads and Held are the caller's,
-// Incoming what is asked for. Installed is every installed app, finished recording and upload of the box, and Peak the room of
-// all calls in progress with Incoming not yet in it. Free is the volume's.
+// Incoming what is asked for. Held is the room of the caller's other calls in progress (Calls of them: its calls run side by
+// side, and each holds its own room). Installed is every installed app, finished recording and upload of the box, and Peak the
+// room of all calls in progress with Incoming not yet in it. Free is the volume's.
 type Use struct {
 	Free, Installed, Peak, Apps, Saved, Takes, Uploads, Held, Incoming Usage
+	Calls                                                              int
 }
 
 // SavedStore is one app's saved data on one device ("" is the account's default device), as its record says.
@@ -112,6 +114,14 @@ func (u *Use) short(l *Limits) limit {
 	return fits
 }
 
+// others names the caller's other calls in progress, with how many they are.
+func (u *Use) others() string {
+	if u.Calls == 1 {
+		return "your other call in progress"
+	}
+	return fmt.Sprintf("your %d other calls in progress", u.Calls)
+}
+
 // parts names what holds the room, each with its size in the unit that ran out.
 func (u *Use) parts(files bool) string {
 	var out []string
@@ -119,7 +129,7 @@ func (u *Use) parts(files bool) string {
 		name string
 		use  Usage
 	}{{"installed apps (yours and the shared ones)", u.Apps}, {"saved app data", u.Saved}, {"recordings", u.Takes}, {"remote uploads", u.Uploads},
-		{"your other calls in progress", u.Held}, {"this call", u.Incoming}} {
+		{u.others(), u.Held}, {"this call", u.Incoming}} {
 		switch {
 		case p.use == (Usage{}):
 		case files:

@@ -27,7 +27,7 @@ func TestAnAddedArchiveIsHeldAtItsExpandedSizeInTheRealBudget(t *testing.T) {
 	widen := func(hold uint64, file, unpacked int64) error {
 		return budget.resize(t.Context(), state, "alice", hold, max(file, (file+unpacked+1)/2))
 	}
-	hold := take(t)(budget.reserve(t.Context(), state, "alice", 1000, 4096))
+	hold := take(t)(budget.reserve(t.Context(), state, "alice", 1000, 4096, -1))
 	narrow := budget.held
 	must(t, widen(hold, 4096, 8<<20))
 	wide := budget.held
@@ -54,84 +54,68 @@ func TestAnAddedArchiveIsHeldAtItsExpandedSizeInTheRealBudget(t *testing.T) {
 }
 
 // The second review of #1783 (B3): widening a hold used to release the caller's hold and take a new one, and the budget ended
-// a hold by its caller's uid alone. A second add of the same caller could take the hold in the gap, and then the first add's
-// own release freed the second's, so any number of adds unpacked against one hold. A handle ends only its own hold.
-func TestTwoAddsOfOneCallerNeverEndEachOthersHold(t *testing.T) {
+// a hold by its caller's uid alone, so one add's own release freed another's. A handle ends only its own hold. Since the budget
+// grants a caller as many holds as it has calls (a test and an add run side by side), the same must hold for all of them at once:
+// each handle's late calls reach nothing of any other hold, and the book is exactly the sum of what the live holds need.
+func TestTwoCallsOfOneCallerNeverEndEachOthersHold(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
 	free := archiveUsage{bytes: 1 << 50, inodes: 1 << 40}
 	b := &archiveBudget{probe: func(string) (archiveUsage, uint64, error) { return free, 4096, nil }}
 	const uid = 1000
 	ctx := t.Context()
-	// live is what the live holds were asked for, by the formula: the book must hold exactly that, whatever else ran.
-	live := map[uint64]int64{}
+	// live is what each live hold needs, by the formula: the book must hold exactly that, whatever else ran.
+	live := map[uint64]archiveUsage{}
 	check := func(when string) {
 		t.Helper()
 		var want archiveUsage
-		for _, size := range live {
-			want = want.plus(archiveReserve(uint64(size), 4096)) //nolint:gosec // test sizes
+		for h, need := range live {
+			if got, ok := b.book.Get(h); !ok || got != need {
+				t.Fatalf("%s: hold %d is %+v (live %v), needs %+v", when, h, got, ok, need)
+			}
+			want = want.plus(need)
 		}
-		if b.held != want {
-			t.Fatalf("%s: the budget holds %+v for live holds that need %+v", when, b.held, want)
+		if b.held != want || b.book.Sum(uid, archiveUsage.plus) != want || b.book.Count(uid) != len(live) {
+			t.Fatalf("%s: the budget holds %+v (%d holds) for live holds that need %+v (%d)", when, b.held, b.book.Count(uid), want, len(live))
 		}
 	}
-	a := take(t)(b.reserve(ctx, state, "alice", uid, 4096))
-	live[a] = 4096
-	if _, err := b.reserve(ctx, state, "alice", uid, 4096); err == nil {
-		t.Fatal("a second add of a caller was admitted while the first held")
-	}
-	if _, err := b.reservePush(ctx, state, "alice", uid, 1, 1, false); err == nil {
-		t.Fatal("a push of a caller was admitted while an add held")
-	}
+	a := take(t)(b.reserve(ctx, state, "alice", uid, 4096, -1))
+	live[a] = archiveReserve(4096, 4096)
+	second := take(t)(b.reserve(ctx, state, "alice", uid, 8192, -1)) // a second call of the caller is admitted while the first holds
+	live[second] = archiveReserve(8192, 4096)
+	push := take(t)(b.reservePush(ctx, state, "alice", uid, 1, 1, false)) // so is a push
+	live[push] = archiveUsage{bytes: 3 + 10*4096, inodes: 10}
+	check("three calls")
 	must(t, b.resize(ctx, state, "alice", a, 3<<30))
-	live[a] = 3 << 30
+	live[a] = archiveReserve(3<<30, 4096)
 	check("A widened")
-	b.release(a) // A ends: B may now take the room
+	b.release(a) // A ends: only A's room is given back
 	delete(live, a)
 	check("A ended")
-	next := take(t)(b.reserve(ctx, state, "alice", uid, 4096))
-	live[next] = 4096
-	if next == a {
-		t.Fatalf("two holds share the handle %d", a)
-	}
-	// A's late calls: a second release, and a late widening, reach nothing of the later hold and make no hold of their own.
+	// A's late calls: a second release, and a late widening, reach nothing of the others' holds and make no hold of their own.
 	b.release(a)
 	if err := b.resize(ctx, state, "alice", a, 3<<30); !errors.Is(err, errArchiveInput) {
 		t.Fatalf("a hold that ended was widened: %v", err)
 	}
 	check("A's late calls")
-	if _, err := b.reserve(ctx, state, "alice", uid, 4096); err == nil {
-		t.Fatal("a third add was admitted: an earlier add's late release freed the later one's hold")
-	}
-	must(t, b.resize(ctx, state, "alice", next, 3<<30))
-	live[next] = 3 << 30
-	check("B widened")
-	b.release(next)
-	delete(live, next)
+	b.release(second)
+	delete(live, second)
 	check("B ended")
-	push := take(t)(b.reservePush(ctx, state, "alice", uid, 1, 1, false)) // a push's hold is not an add's to free or widen
-	b.release(next)
-	if err := b.resize(ctx, state, "alice", next, 1<<20); err == nil {
-		t.Fatal("an add widened the hold of a push")
-	}
-	if !b.book.Busy(uid) {
-		t.Fatal("an add's late release freed a push's hold")
-	}
 	b.release(push)
 	if b.held != (archiveUsage{}) || b.book.Len() != 0 {
 		t.Fatalf("holds left: %+v %d", b.held, b.book.Len())
 	}
 }
 
-// One add widens its hold again and again while the same caller starts more adds: no second add is ever admitted in a gap, and
-// no widening is ever refused for it (the review's run: 10 gaps in 2,000 widenings).
+// One call widens its hold again and again while the same caller's other calls start and end: no widening is ever refused or lost
+// for it (the review's run: 10 gaps in 2,000 widenings), and what the others do never changes its hold.
 func TestAHoldIsNeverFreeBetweenItsWidenings(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
 	free := archiveUsage{bytes: 1 << 50, inodes: 1 << 40}
 	b := &archiveBudget{probe: func(string) (archiveUsage, uint64, error) { return free, 4096, nil }}
 	const uid = 1000
-	hold := take(t)(b.reserve(t.Context(), state, "alice", uid, 4096))
+	hold := take(t)(b.reserve(t.Context(), state, "alice", uid, 4096, -1))
 	stop := make(chan struct{})
 	var started sync.WaitGroup
 	admitted := make(chan int, 4)
@@ -147,7 +131,7 @@ func TestAHoldIsNeverFreeBetweenItsWidenings(t *testing.T) {
 					return
 				default:
 				}
-				if h, err := b.reserve(context.Background(), state, "alice", uid, 4096); err == nil {
+				if h, err := b.reserve(context.Background(), state, "alice", uid, 4096, -1); err == nil {
 					n++
 					b.release(h)
 				}
@@ -166,11 +150,14 @@ func TestAHoldIsNeverFreeBetweenItsWidenings(t *testing.T) {
 	for range 4 {
 		total += <-admitted
 	}
-	if total != 0 || lost != 0 {
-		t.Fatalf("2000 widenings: %d second adds admitted while the first was live, %d widenings of the first refused", total, lost)
+	if total == 0 || lost != 0 {
+		t.Fatalf("2000 widenings: %d other calls admitted beside the first (want some), %d widenings of the first refused", total, lost)
+	}
+	if got, _ := b.book.Get(hold); got != archiveReserve(4096+1999, 4096) {
+		t.Fatalf("the widened hold is %+v", got)
 	}
 	b.release(hold)
-	if b.held != (archiveUsage{}) {
-		t.Fatalf("holds left: %+v", b.held)
+	if b.held != (archiveUsage{}) || b.book.Len() != 0 {
+		t.Fatalf("holds left: %+v %d", b.held, b.book.Len())
 	}
 }

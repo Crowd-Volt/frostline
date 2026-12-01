@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -625,12 +626,12 @@ func TestTheStagingRoomIsReservedPerAccountAndAnEmptyRoomRefuses(t *testing.T) {
 	s := newTestStage(t)
 	var held, freed []uint64
 	s.handle.Budget = Budget{
-		Reserve: func(_ context.Context, account string, uid uint32, _ int64) (uint64, error) {
+		Reserve: func(_ context.Context, account string, uid uint32, _ int64, _ int) (uint64, error) {
 			if account != "alice" || uid != 1002 {
 				t.Errorf("reserved for %q %d", account, uid)
 			}
 			if len(held) == 1 {
-				return 0, errors.New("quota is busy")
+				return 0, errors.New("no room for another call")
 			}
 			held = append(held, 7)
 			return 7, nil
@@ -649,7 +650,7 @@ func TestTheStagingRoomIsReservedPerAccountAndAnEmptyRoomRefuses(t *testing.T) {
 		t.Fatalf("reply %+v, freed %v", reply, freed)
 	}
 	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, nil)
-	if reply, _ := s.handle.Handle(t.Context(), c); reply.Code != 125 || !strings.Contains(messageOf(t, out), "quota is busy") {
+	if reply, _ := s.handle.Handle(t.Context(), c); reply.Code != 125 || !strings.Contains(messageOf(t, out), "no room for another call") {
 		t.Fatalf("a call with no room was staged: %s", out.String())
 	}
 }
@@ -719,7 +720,7 @@ func TestEverySamePathTreeIsHeldByItsOwnEntriesAndARefusalSaysHowToFreeRoom(t *t
 	var asked []int
 	var wrote []string
 	s.handle.Budget = Budget{
-		Reserve: func(context.Context, string, uint32, int64) (uint64, error) { return 7, nil },
+		Reserve: func(context.Context, string, uint32, int64, int) (uint64, error) { return 7, nil },
 		Fit: func(_ context.Context, account string, hold uint64, _ int64, entries int) error {
 			if account != "alice" || hold != 7 {
 				t.Errorf("fit for %q %d", account, hold)
@@ -1030,5 +1031,70 @@ func TestSamePathRwWithoutASamePathIsRefusedBeforeAnythingIsStaged(t *testing.T)
 	}
 	if len(s.runner.words) != 0 {
 		t.Fatalf("the runner was asked: %v", s.runner.words)
+	}
+}
+
+// Two tests of one account run side by side: each holds its own staging room from its start to its end, the second is not
+// refused for the first's hold, and each gives back exactly its own.
+func TestTwoTestsOfOneAccountHoldTheirOwnRoomAtOnce(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	live, peak, next := map[uint64]bool{}, 0, uint64(0)
+	budget := Budget{
+		Reserve: func(_ context.Context, _ string, uid uint32, _ int64, _ int) (uint64, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			next++
+			live[next] = true
+			peak = max(peak, len(live))
+			return uint64(uid)<<32 | next, nil
+		},
+		Release: func(h uint64) {
+			mu.Lock()
+			defer mu.Unlock()
+			if !live[h&0xffffffff] {
+				t.Errorf("hold %d released twice or never held", h)
+			}
+			delete(live, h&0xffffffff)
+		},
+	}
+	inRun := make(chan struct{}, 2)
+	proceed := make(chan struct{})
+	var wg sync.WaitGroup
+	replies := make(chan int, 2)
+	for range 2 {
+		s := newTestStage(t)
+		s.handle.Budget = budget
+		s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+			inRun <- struct{}{}
+			<-proceed // both tests are inside their runs, so both holds are live
+			summaryOf(t, in, passing())
+			return ports.StopAnswer{}, nil
+		}
+		c, _, _ := s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, newArtifacts())
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reply, _ := s.handle.Handle(t.Context(), c)
+			replies <- reply.Code
+		}()
+	}
+	<-inRun
+	<-inRun
+	mu.Lock()
+	if len(live) != 2 {
+		t.Errorf("%d holds while two tests run, want 2", len(live))
+	}
+	mu.Unlock()
+	close(proceed)
+	wg.Wait()
+	close(replies)
+	for code := range replies {
+		if code != 0 {
+			t.Errorf("a test was refused or failed: exit %d", code)
+		}
+	}
+	if len(live) != 0 || peak != 2 {
+		t.Fatalf("holds left %d, peak %d", len(live), peak)
 	}
 }

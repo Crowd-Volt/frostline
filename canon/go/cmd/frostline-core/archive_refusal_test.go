@@ -44,7 +44,7 @@ func TestSavedAppDataCountsOnlyAgainstThePushThatWritesIt(t *testing.T) {
 	free := archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}
 	b := &archiveBudget{uidLimit: testUIDBytes, probe: func(string) (archiveUsage, uint64, error) { return free, 4096, nil }}
 
-	hold := take(t)(b.reserve(t.Context(), state, "alice", 1000, 4096))
+	hold := take(t)(b.reserve(t.Context(), state, "alice", 1000, 4096, -1))
 	must(t, b.resize(t.Context(), state, "alice", hold, 8192))
 	must(t, b.fit(t.Context(), state, "alice", hold, 8192, 40))
 	b.release(hold)
@@ -86,14 +86,14 @@ func TestAShareRefusalNamesWhatHoldsTheRoomAndTheCommandForTheBiggestPart(t *tes
 	must(t, os.MkdirAll(dir, 0o700))
 	must(t, os.WriteFile(filepath.Join(dir, "large"), nil, 0o600))
 	must(t, os.Truncate(filepath.Join(dir, "large"), testUIDBytes-4096*4))
-	_, err = budget().reserve(t.Context(), apps, "alice", 1000, 4096)
+	_, err = budget().reserve(t.Context(), apps, "alice", 1000, 4096, -1)
 	full = roomOf(t, err)
 	if !strings.Contains(full.What, "installed apps") || !strings.Contains(full.Next, "frostline remove NAME") {
 		t.Errorf("what %q next %q", full.What, full.Next)
 	}
 
 	// one call that is itself the biggest part is told to send less, not to erase something
-	_, err = budget().reserve(t.Context(), t.TempDir(), "alice", 1000, testUIDBytes)
+	_, err = budget().reserve(t.Context(), t.TempDir(), "alice", 1000, testUIDBytes, -1)
 	if full = roomOf(t, err); full.Next != room.SmallerNext {
 		t.Errorf("what %q next %q", full.What, full.Next)
 	}
@@ -102,7 +102,7 @@ func TestAShareRefusalNamesWhatHoldsTheRoomAndTheCommandForTheBiggestPart(t *tes
 	low := &archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveDiskFloor, inodes: archiveBoxInodes}, 4096, nil
 	}}
-	_, err = low.reserve(t.Context(), t.TempDir(), "alice", 1000, 512)
+	_, err = low.reserve(t.Context(), t.TempDir(), "alice", 1000, 512, -1)
 	if full = roomOf(t, err); !strings.Contains(full.What, "short of disk") || full.Next != room.AdminDiskNext {
 		t.Errorf("what %q next %q", full.What, full.Next)
 	}
@@ -116,7 +116,7 @@ func TestManyTreesAreHeldByTheSumOfTheirEntries(t *testing.T) {
 	state := t.TempDir()
 	free := archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}
 	b := &archiveBudget{probe: func(string) (archiveUsage, uint64, error) { return free, 4096, nil }}
-	hold := take(t)(b.reserve(t.Context(), state, "alice", 1000, 64<<20))
+	hold := take(t)(b.reserve(t.Context(), state, "alice", 1000, 64<<20, -1))
 	if b.held.inodes != archiveInodeLimit+16 {
 		t.Fatalf("the guess before the trees are read: %+v", b.held)
 	}

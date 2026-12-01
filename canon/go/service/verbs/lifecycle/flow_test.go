@@ -78,7 +78,7 @@ func (h *flowHarness) call(t *testing.T, raw string, edit func(*service.Request)
 		edit(c)
 	}
 	flow := &Flow{Runs: h.runs, Budget: Budget{
-		Reserve: func(_ context.Context, _ string, _ uint32, size int64) (uint64, error) {
+		Reserve: func(_ context.Context, _ string, _ uint32, size int64, _ int) (uint64, error) {
 			h.reserved = append(h.reserved, size)
 			return uint64(len(h.reserved)), h.reserveEr
 		},

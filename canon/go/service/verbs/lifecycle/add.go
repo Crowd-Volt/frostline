@@ -31,13 +31,16 @@ type WarmApp struct {
 // Warmer runs WarmApp as the caller and answers the keys it adds to the reply ("warm", "ls_prep"): at most those two.
 type Warmer func(ctx context.Context, c *service.Request, in WarmApp) (map[string]json.RawMessage, error)
 
-// Budget holds room for one caller's staged input while it is unpacked (the archive budget's one-at-a-time, per-caller and
-// per-box limits and the disk floor). Reserve refuses what does not fit and answers the hold's handle. Resize changes the hold
-// of that handle to the room a larger input needs, in one step: if the larger one does not fit the hold stays as it was.
+// Budget holds room for one call's staged input while it is unpacked (the archive budget's per-caller and per-box limits and the
+// disk floor: a caller's calls run side by side, each holding its own room, and one is refused only when the sum would pass
+// them). Reserve refuses what does not fit and answers the hold's handle. Resize changes the hold of that handle to the room a
+// larger input needs, in one step: if the larger one does not fit the hold stays as it was.
 // Release ends the hold of that handle and no other, so a hold is never freed by a call that did not take it. It holds twice
 // the size it is asked for: the input and its copy.
 type Budget struct {
-	Reserve func(ctx context.Context, account string, uid uint32, size int64) (hold uint64, err error)
+	// Reserve holds the room of size bytes of archives; entries is how many files, folders and links they make when that is known
+	// (-1: not counted, so the worst the size allows).
+	Reserve func(ctx context.Context, account string, uid uint32, size int64, entries int) (hold uint64, err error)
 	Resize  func(ctx context.Context, account string, hold uint64, size int64) error
 	// Fit changes the hold to the room archives of size bytes need once they are known to make entries files, folders and
 	// links: bytes for the archives and what is written out of them, and one inode for each entry (a refusal leaves the hold).
@@ -185,7 +188,7 @@ func (h *Add) reserve(ctx context.Context, c *service.Request) (*hold, error) {
 		return nil, fmt.Errorf("stat the input: %w", err)
 	}
 	k := &hold{h: h, ctx: ctx, account: c.Principal.Account, file: st.Size()}
-	handle, err := h.Budget.Reserve(ctx, k.account, c.Principal.UID, k.file)
+	handle, err := h.Budget.Reserve(ctx, k.account, c.Principal.UID, k.file, -1)
 	if err != nil {
 		return nil, fmt.Errorf("reserve staging room: %w", err)
 	}
