@@ -45,7 +45,7 @@ class Minutes(unittest.TestCase):
         p = F.parser()
         for v in (1, 5, 30, 45, 90, 1440):
             self.assertEqual(p.parse_args(['up', 'X', '--minutes', str(v)]).minutes, v)
-        self.assertEqual(p.parse_args(['up', 'X']).minutes, 23)
+        self.assertIsNone(p.parse_args(['up', 'X']).minutes)   # not said: the app's recipe, else 23 (test_up_launch_settings)
         self.assertEqual(p.parse_args(['test', 'X', '--minutes', '30']).minutes, 30)
 
     def test_refusal_says_unit_and_range(self):

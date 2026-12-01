@@ -361,28 +361,54 @@ def launch_settings(path: str | Path, cfg: Config | SimpleNamespace | None = Non
     return {}
 
 
-def explicit_flag(argv: list[str], flag: str) -> bool:
-    for token in argv:
-        if token == '--':
-            break
-        if token == flag or token.startswith(flag + '='):
-            return True
-    return False
+# The variant tokens each launch option writes. A recipe keeps a setting other than minutes and the time zone only as such a
+# token of its variant: an option the caller gives replaces it for this launch.
+OPTION_TOKENS = (
+    ('appearance', r'uis(light|dark)'),
+    ('auto_allow_alerts', r'alertdeny'),
+    ('autocorrect', r'set\.autocorrect\..*'),
+    ('device_type', r'devicetype\..*'),
+    ('language', r'lang\..*'),
+    ('locale', r'locale\..*'),
+    ('location', r'location\..*'),
+    ('non_blinking_cursor', r'set\.nonblinkingcursor\..*'),
+    ('posture', r'posture\..*'),
+    ('prediction', r'set\.prediction\..*'),
+    ('profile', r'lean'),
+    ('reduce_motion', r'set\.reducemotion\..*'),
+    ('scale', r'screenscale\..*'),
+    ('status_bar_941', r'sbtime\..*'),  # a sbtime token would win over --status-bar-941 (launch.py)
+    ('time_scale', r'timescale\..*'),
+    ('timezone', r'tz\..*'),
+)
 
 
-def up_recipe(a: argparse.Namespace, stored: dict | None, argv: list[str]) -> tuple[dict, dict]:
-    """Replay only options the caller omitted, before variant tokens are added."""
-    argv = getattr(a, '_typed_argv', argv)   # a launch step of the core is handed the words (its own process has none of them)
-    given = {'variant': a.variant or None, 'minutes': a.minutes if explicit_flag(argv, '--minutes') else None,
-             'timezone': getattr(a, 'timezone', None)}
+def _without_tokens(variant: str, patterns: list[str]) -> tuple[str, list[str]]:
+    """(the variant without the tokens any pattern names, those tokens)"""
+    kept, dropped = [], []
+    for token in variant.split('+'):
+        (dropped if any(re.fullmatch(p, token) for p in patterns) else kept).append(token)
+    return '+'.join(t for t in kept if t), dropped
+
+
+def up_recipe(a: argparse.Namespace, stored: dict | None) -> tuple[dict, dict]:
+    """Caller > recipe: replay what the caller left unsaid (None: the grammar has no default for it), before the options are
+    turned into variant tokens and before up_plan.apply_defaults."""
+    given = {'variant': a.variant or None, 'minutes': a.minutes, 'timezone': getattr(a, 'timezone', None)}
     replayed = {}
     if not stored or getattr(a, 'no_recipe', False):
         return given, replayed
-    if stored.get('variant') and not given['variant'] and not explicit_flag(argv, '--variant'):
-        a.variant = replayed['variant'] = stored['variant']
-    if stored.get('timezone') and not given['timezone'] and not re.search(r'(^|\+)tz\.', a.variant or ''):
+    if stored.get('variant') and a.variant is None:
+        said = [p for dest, p in OPTION_TOKENS if getattr(a, dest, None) not in (None, False)]
+        a.variant, dropped = _without_tokens(stored['variant'], said)
+        replayed['variant'] = a.variant
+        if dropped:
+            replayed['overridden'] = dropped
+        if 'lean' in a.variant.split('+') and getattr(a, 'profile', None) is None:
+            a.profile = 'lean'  # the recipe's profile beats FROSTLINE_DEVICE_PROFILE, which is a default
+    if stored.get('timezone') and given['timezone'] is None and not re.search(r'(^|\+)tz\.', a.variant or ''):
         a.timezone = replayed['timezone'] = stored['timezone']
-    if stored.get('minutes') and given['minutes'] is None:
+    if stored.get('minutes') and a.minutes is None:
         try:
             a.minutes = replayed['minutes'] = CU.minutes(str(stored['minutes']))
         except argparse.ArgumentTypeError:
@@ -411,7 +437,13 @@ def save_recipe(cfg: Config | SimpleNamespace, app_path: str | Path, given: dict
 
 
 def launch_recipe_result(cfg: Config | SimpleNamespace, app_path: str | Path, given: dict, replayed: dict) -> dict:
-    kept = save_recipe(cfg, app_path, {**replayed, **{k: v for k, v in given.items() if v not in (None, '')}})
+    keep = {**replayed, **{k: v for k, v in given.items() if v not in (None, '')}}
+    if 'overridden' in replayed:
+        # the options that replaced recipe tokens are not recipe keys, so the recipe keeps its variant as it was; a time
+        # zone is one (the caller's is kept under its own key), so its old token goes
+        stored = (launch_settings(app_path, cfg).get('recipe') or {}).get('variant') or ''
+        keep['variant'], _ = _without_tokens(stored, [r'tz\..*'] if given.get('timezone') else [])
+    kept = save_recipe(cfg, app_path, keep)
     out: dict[str, object] = {'replayed': replayed} if replayed else {}
     if kept:
         out['kept'] = {k: v for k, v in kept.items() if k != 'at'}

@@ -19,6 +19,7 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_cliux as CU  # noqa: E402
 import frostline_core as F  # noqa: E402
+from frostline_commands import up_plan  # noqa: E402
 
 
 def args(*argv):
@@ -27,7 +28,9 @@ def args(*argv):
 
 class Minutes(unittest.TestCase):
     def test_minutes_are_host_minutes_at_any_scale(self):
-        self.assertEqual(args().minutes, 23)
+        unsaid = args()
+        up_plan.apply_defaults(unsaid)   # what a launch does once the recipe has had its say
+        self.assertEqual(unsaid.minutes, 23)
         self.assertEqual(args('--minutes', '240', '--time-scale', '6').minutes, 240)   # 240 host minutes = 40 app minutes: no division
 
     def test_there_is_one_way_to_say_the_limit(self):

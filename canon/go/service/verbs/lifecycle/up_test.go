@@ -48,11 +48,11 @@ func TestForceIsTheOwnerGatesUnlessClearStateTakesIt(t *testing.T) {
 	t.Parallel()
 	yes, demo := true, "Demo"
 	owner := &schema.UpArgs{Force: &yes, Target: &demo}
-	if spec := bootSpec(owner, nil); spec.Force != nil {
+	if spec := bootSpec(owner); spec.Force != nil {
 		t.Fatalf("the owner gate's --force reached the launch's own words: %v", *spec.Force)
 	}
 	keychain := &schema.UpArgs{Force: &yes, ClearState: &yes, Target: &demo}
-	if spec := bootSpec(keychain, nil); spec.Force == nil || !*spec.Force {
+	if spec := bootSpec(keychain); spec.Force == nil || !*spec.Force {
 		t.Fatal("the keychain's own --force was lost")
 	}
 	if spec := relaunchSpec(&schema.RelaunchArgs{Force: &yes}); spec.Force != nil {

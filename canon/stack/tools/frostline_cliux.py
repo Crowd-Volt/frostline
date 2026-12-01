@@ -657,6 +657,13 @@ def _verb(name, sp, summary):
     sub = _sub(sp)
     if sub is not None:
         v['actions'] = sorted(sub.choices)
+    if name == 'up':  # its grammar has no defaults (None = not said, so that the app's recipe can speak): the launch's own
+        from frostline_commands.up_plan import UP_DEFAULTS
+
+        defaults = dict(UP_DEFAULTS)
+        for d in args:
+            if d['name'] in defaults:
+                d['default'] = defaults[d['name']]
     return v
 
 

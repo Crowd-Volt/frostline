@@ -60,6 +60,7 @@ with contextlib.ExitStack() as stack:
                         ("_launch_secrets", lambda *_a: (None, None)), ("session_lifetime", stop)):
         stack.enter_context(patch.object(core, name, value))
     args = core.parser().parse_args(["up", "Inert", "--name", run.name])
+    up_effects.plan.apply_defaults(args)  # configure_launch's, which this staging step comes after
     intent = up_effects.LaunchIntent(None, None, None, 0, 0, None, {}, {})
     reservation = up_effects.Reservation(-1, None, 0, None, None, None, None)
     try:

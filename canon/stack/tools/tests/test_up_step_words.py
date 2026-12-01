@@ -1,6 +1,6 @@
 """lab 5 r19: `up --minutes 3` through the core ran 10 minutes. Which options the caller gave decides what the app's recipe
 replays; the launch step read the words from its own process (`_runtime up`, `boot.launch`), so nothing was ever given and the
-last launch's 10 minutes won. The step reads the words it was handed.
+last launch's 10 minutes won. The step reads the words it was handed, parsed with no grammar default (test_up_launch_settings).
 
 Run: cd canon/stack/tools && python3 -m unittest tests.test_up_step_words"""
 
@@ -33,7 +33,7 @@ def launch_args(*words: str) -> argparse.Namespace:
 class TypedWords(unittest.TestCase):
     def test_a_minutes_the_caller_typed_beats_the_recipe(self) -> None:
         ua = launch_args("helloswiftui", "--minutes", "3")
-        given, replayed = F.H.up_recipe(ua, dict(RECIPE), [])
+        given, replayed = F.H.up_recipe(ua, dict(RECIPE))
         self.assertEqual((given["minutes"], ua.minutes), (3, 3))
         self.assertNotIn("minutes", replayed)
         self.assertEqual(
@@ -42,13 +42,13 @@ class TypedWords(unittest.TestCase):
 
     def test_what_she_did_not_type_is_replayed(self) -> None:
         ua = launch_args("helloswiftui")
-        given, replayed = F.H.up_recipe(ua, dict(RECIPE), [])
+        given, replayed = F.H.up_recipe(ua, dict(RECIPE))
         self.assertIsNone(given["minutes"])
         self.assertEqual(replayed, RECIPE)
 
     def test_a_variant_she_typed_is_not_replaced(self) -> None:
         ua = launch_args("helloswiftui", "--variant", "pwpicker")
-        given, replayed = F.H.up_recipe(ua, dict(RECIPE), [])
+        given, replayed = F.H.up_recipe(ua, dict(RECIPE))
         self.assertEqual((given["variant"], ua.variant), ("pwpicker", "pwpicker"))
         self.assertNotIn("variant", replayed)
 

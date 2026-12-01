@@ -3816,8 +3816,8 @@ class UpArgs:
         help="session name ([0-9A-Za-z.-]+); default agent-<UTC time>",
         visibility=Visibility.ADVANCED,
     )
-    minutes: int = flag(
-        23,
+    minutes: int | None = flag(
+        None,
         "--minutes",
         metavar="N",
         help="how long the session may live, in HOST (wall-clock) minutes whatever --time-scale is: any whole number 1..1440 (default 23; `frostline status` shows remaining_s). The app's clock runs at 1/N of that: --minutes 240 --time-scale 6 is 40 app minutes. For A app minutes ask --minutes A x N",
@@ -3830,8 +3830,8 @@ class UpArgs:
         help="do not replay the options of this app's last launch that worked (frostline apps shows them)",
         visibility=Visibility.ADVANCED,
     )
-    variant: str = flag(
-        "",
+    variant: str | None = flag(
+        None,
         "--variant",
         help="launch variant tokens joined by + (ALPHA-KNOWN-ISSUES.md names the ones to try)",
     )
@@ -3851,8 +3851,8 @@ class UpArgs:
     fixture_route: tuple[str, ...] = flag(
         (), "--fixture-route", action="append", visibility=Visibility.HIDDEN
     )
-    time_scale: int = flag(
-        1,
+    time_scale: int | None = flag(
+        None,
         "--time-scale",
         metavar="N",
         help="run the device clocks at 1/N (2..1000): a slow renderer completes every frame; timings report wall and app time",

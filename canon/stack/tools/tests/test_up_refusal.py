@@ -53,6 +53,7 @@ class UpRefusal(unittest.TestCase):
             stack.enter_context(patch.object(F, '_launch_secrets', return_value=(None, None)))
             stack.enter_context(patch.object(F, 'session_lifetime', side_effect=F.Fail('usage', 'stop after staging')))
             args = F.parser().parse_args(['up', 'Inert', '--name', 'lab-run'])
+            up_effects.plan.apply_defaults(args)   # configure_launch's, which this test skips
             intent = up_effects.LaunchIntent(None, None, None, 0, 0, None, {}, {})
             reservation = up_effects.Reservation(-1, None, 0, None, None, None, None)
             with self.assertRaisesRegex(F.Fail, 'stop after staging'):

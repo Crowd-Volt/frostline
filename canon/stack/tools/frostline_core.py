@@ -4297,7 +4297,7 @@ def _locale_variant(a):
         raise Fail('usage', '--language wants a language ID such as en-US, fr-FR, zh-Hans or ja')
     if loc and not re.fullmatch(_LOCALE_RE, loc):
         raise Fail('usage', '--locale wants a locale ID such as en_US, de_DE or fr_CA')
-    if re.search(r'(^|\+)(lang|locale)\.', a.variant or ''):
+    if re.search(r'(^|\+)(%s)\.' % '|'.join(k for k, v in (('lang', lang), ('locale', loc)) if v), a.variant or ''):
         raise Fail('usage', 'give the language once (--language/--locale or a lang./locale. variant token)')
     a.variant = '+'.join(x for x in (a.variant, 'lang.' + lang if lang else '', 'locale.' + loc if loc else '') if x)
 

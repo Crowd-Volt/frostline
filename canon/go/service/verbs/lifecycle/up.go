@@ -178,7 +178,7 @@ func launchSecrets(values map[string]string) (map[string]string, error) {
 
 // bootSpec is the call's typed arguments as the runtime's launch: `--force` stays only where it is the verb's own (with
 // --clear-state, beside the keychain words), else it is the owner gate's and went with the target.
-func bootSpec(a *schema.UpArgs, secrets map[string]string) ports.BootSpec {
+func bootSpec(a *schema.UpArgs) ports.BootSpec {
 	spec := ports.BootSpec{App: a.App, Appearance: a.Appearance, AutoAllowAlerts: a.AutoAllowAlerts, Autocorrect: a.Autocorrect,
 		ClearState: a.ClearState, Cpus: a.Cpus, Deadline: a.Deadline, Dev: a.Dev, DeviceType: a.DeviceType, Doctor: a.Doctor,
 		Ephemeral: a.Ephemeral, ExecHost: a.ExecHost, FrameRate: a.FrameRate, FromDevice: a.FromDevice, FromLimitMib: a.FromLimitMib,
@@ -188,7 +188,7 @@ func bootSpec(a *schema.UpArgs, secrets map[string]string) ports.BootSpec {
 		ReduceMotion: a.ReduceMotion, Scale: a.Scale, Sigtrace: a.Sigtrace, Slots: a.Slots, Standby: a.Standby,
 		StandbyIdle: a.StandbyIdle, StatusBar941: a.StatusBar941, StatusBarTime: a.StatusBarTime, TakeOverData: a.TakeOverData,
 		Target: a.Target, TimeScale: a.TimeScale, Timeout: a.Timeout, Timezone: a.Timezone, UITimeout: a.UiTimeout, Variant: a.Variant,
-		FixtureRoute: a.FixtureRoute, SecretEnv: a.SecretEnv, Secrets: secrets}
+		FixtureRoute: a.FixtureRoute, SecretEnv: a.SecretEnv}
 	if isSet(a.ClearState) {
 		spec.Force = a.Force
 	}
@@ -220,7 +220,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, cliFail("usage", err.Error(), nil)), nil
 	}
-	spec := bootSpec(args, nil)
+	spec := bootSpec(args)
 	if c.InputFile != nil {
 		path, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &spec, deref(args.App), deref(args.Target))
 		if failed != nil {

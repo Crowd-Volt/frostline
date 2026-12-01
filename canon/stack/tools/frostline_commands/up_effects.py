@@ -321,8 +321,9 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
         if hit and host.H.recipe_allowed(host.CFG, hit):
             recipe_app = hit
             given, replayed = host.H.up_recipe(
-                a, host.H.launch_settings(hit, host.CFG).get("recipe"), sys.argv[1:]
+                a, host.H.launch_settings(hit, host.CFG).get("recipe")
             )
+    plan.apply_defaults(a)  # after the recipe: caller > recipe > default
     readiness = plan.readiness(a.timeout, getattr(a, "ui_timeout", None))
     budget = readiness.seconds
     if readiness.warning:
@@ -680,6 +681,39 @@ def reserve_launch(
     )
 
 
+def staged_variant(a: argparse.Namespace, host: Host, plain_args: list[str]) -> int:
+    """the options that reach the runner as variant tokens, written into a.variant; answers the device clocks' scale"""
+    # canon4.10 H12 (lab 2 H14): scene appearance, the Mac status-bar override and extra app arguments become variant tokens
+    extra = (
+        (["uis" + a.appearance] if getattr(a, "appearance", None) else [])
+        + (["sb941"] if getattr(a, "status_bar_941", False) else [])
+        + (["posture." + a.posture] if getattr(a, "posture", None) else [])
+        + [
+            f"set.{n}.{getattr(a, d)}"
+            for n, d in host.DEVICE_SETTING_FLAGS
+            if getattr(a, d, None)
+        ]
+        + ["arg." + x.encode().hex() for x in plain_args]
+    )  # lab 2 C188: device settings (--reduce-motion on|off, ...)
+    if extra:
+        a.variant = "+".join(([a.variant] if a.variant else []) + extra)
+    if getattr(a, "scale", None):  # lab 3 v126: frostline up --scale N
+        a.variant = "+".join(x for x in (a.variant, f"screenscale.{a.scale:d}") if x)
+    # canon4.37.6: without --scale no token is added, so launch.py's own default applies: 3x, and 1x by rule for apps that draw
+    # their whole screen on the GPU. 4.37.5 forced 1x here because XCUITest found fewer elements hittable at 3x; #730 (hit test
+    # answered by DisplayHost) and #739 (web-view helpers are not AX apps) fixed that (parity gate at 3x: hittable 57/57).
+    # `--scale 1` is the opt-out.
+    ts_n = int(
+        getattr(a, "time_scale", 1) or 1
+    )  # lab 3 v61 L3-0331: frostline up --time-scale N
+    if ts_n != 1:
+        a.variant, ts_n = plan.clock_variant(a.variant or "", ts_n)
+        # C146: these are host wall-clock budgets. Slowing device clocks must
+        # not turn --timeout 240 into a 960-second CLI wait. Callers may ask for
+        # longer host budgets explicitly when testing a slow device clock.
+    return ts_n
+
+
 def stage_launch(
     a: argparse.Namespace,
     host: Host,
@@ -730,7 +764,6 @@ def stage_launch(
         if getattr(a, "exec_host", False)
         else host.session_lifetime(a.minutes, ts_life)
     )
-    # canon4.10 H12 (lab 2 H14): scene appearance, the Mac status-bar override and extra app arguments become variant tokens
     plain_args = (
         []
         if launch_secrets_file
@@ -739,33 +772,7 @@ def stage_launch(
         )
         else (getattr(a, "app_arg", None) or [])
     )  # with a --secret-arg every argument goes through the secrets file, in order
-    extra = (
-        (["uis" + a.appearance] if getattr(a, "appearance", None) else [])
-        + (["sb941"] if getattr(a, "status_bar_941", False) else [])
-        + (["posture." + a.posture] if getattr(a, "posture", None) else [])
-        + [
-            f"set.{n}.{getattr(a, d)}"
-            for n, d in host.DEVICE_SETTING_FLAGS
-            if getattr(a, d, None)
-        ]
-        + ["arg." + x.encode().hex() for x in plain_args]
-    )  # lab 2 C188: device settings (--reduce-motion on|off, ...)
-    if extra:
-        a.variant = "+".join(([a.variant] if a.variant else []) + extra)
-    if getattr(a, "scale", None):  # lab 3 v126: frostline up --scale N
-        a.variant = "+".join(x for x in (a.variant, f"screenscale.{a.scale:d}") if x)
-    # canon4.37.6: without --scale no token is added, so launch.py's own default applies: 3x, and 1x by rule for apps that draw
-    # their whole screen on the GPU. 4.37.5 forced 1x here because XCUITest found fewer elements hittable at 3x; #730 (hit test
-    # answered by DisplayHost) and #739 (web-view helpers are not AX apps) fixed that (parity gate at 3x: hittable 57/57).
-    # `--scale 1` is the opt-out.
-    ts_n = int(
-        getattr(a, "time_scale", 1) or 1
-    )  # lab 3 v61 L3-0331: frostline up --time-scale N
-    if ts_n != 1:
-        a.variant, ts_n = plan.clock_variant(a.variant or "", ts_n)
-        # C146: these are host wall-clock budgets. Slowing device clocks must
-        # not turn --timeout 240 into a 960-second CLI wait. Callers may ask for
-        # longer host budgets explicitly when testing a slow device clock.
+    ts_n = staged_variant(a, host, plain_args)
     s: dict[str, Any] = {
         "id": sid,
         "state": "booting",
@@ -1188,6 +1195,7 @@ def finish_launch(
     the wait ended, `transient` the reads that wait ignored. The record is read once more; a launch that is not ready raises."""
     # Nothing in `c` names a file or a process: the run is the session's own folder, the app and variant are the record's, and a
     # recipe is read only from an app of the registry. What `c` carries shapes the answer's numbers and words.
+    plan.apply_defaults(a)  # the finish step parses the launch's words again
     sid = c["session"]
     if not isinstance(sid, str) or not re.fullmatch(r"[0-9A-Za-z.-]+", sid):
         raise host.Fail("usage", "no such launch")

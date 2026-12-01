@@ -59,6 +59,16 @@ def idle_seconds(text: str) -> int:
     return int(seconds)
 
 
+# For what neither the caller nor the app's recipe says. The grammar has none of these: None is "not said".
+UP_DEFAULTS = (("minutes", 23), ("variant", ""), ("time_scale", 1))
+
+
+def apply_defaults(args: object) -> None:
+    for name, value in UP_DEFAULTS:
+        if getattr(args, name, None) is None:
+            setattr(args, name, value)
+
+
 def target_plan(args: UpArgs, target: str | None) -> LaunchTarget:
     idle = None
     if args.exec_host:

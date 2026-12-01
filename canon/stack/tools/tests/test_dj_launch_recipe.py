@@ -34,7 +34,7 @@ WORKED = {"variant": "indiummetal", "minutes": 60, "timezone": "America/New_York
 
 def ns(**kw: object) -> argparse.Namespace:
     return argparse.Namespace(
-        **dict(dict(variant="", minutes=23, timezone=None, no_recipe=False), **kw)
+        **dict(dict(variant=None, minutes=None, timezone=None, no_recipe=False), **kw)
     )
 
 
@@ -44,7 +44,7 @@ from frostline_commands import up_effects  # noqa: E402
 class Replay(unittest.TestCase):
     def test_a_plain_up_gets_the_options_of_the_launch_that_worked(self) -> None:
         a = ns()
-        given, replayed = H.up_recipe(a, dict(WORKED, at=1), [])
+        given, replayed = H.up_recipe(a, dict(WORKED, at=1))
         self.assertEqual(
             (a.variant, a.minutes, a.timezone), ("indiummetal", 60, "America/New_York")
         )
@@ -53,9 +53,7 @@ class Replay(unittest.TestCase):
 
     def test_an_option_the_caller_gives_wins_and_the_rest_is_replayed(self) -> None:
         a = ns(minutes=180, variant="indiummetal+alertallow")
-        given, replayed = H.up_recipe(
-            a, WORKED, ["--variant=indiummetal+alertallow", "--minutes", "180"]
-        )
+        given, replayed = H.up_recipe(a, WORKED)
         self.assertEqual(
             (a.variant, a.minutes, a.timezone),
             ("indiummetal+alertallow", 180, "America/New_York"),
@@ -68,18 +66,16 @@ class Replay(unittest.TestCase):
 
     def test_no_recipe_no_stored_recipe_and_a_tz_token_in_the_variant(self) -> None:
         a = ns(no_recipe=True)
-        self.assertEqual(H.up_recipe(a, WORKED, [])[1], {})
-        self.assertEqual((a.variant, a.minutes, a.timezone), ("", 23, None))
-        self.assertEqual(H.up_recipe(ns(), None, [])[1], {})
+        self.assertEqual(H.up_recipe(a, WORKED)[1], {})
+        self.assertEqual((a.variant, a.minutes, a.timezone), (None, None, None))
+        self.assertEqual(H.up_recipe(ns(), None)[1], {})
         a = ns(variant="tz.Europe.Paris")
-        self.assertNotIn(
-            "timezone", H.up_recipe(a, WORKED, ["--variant=tz.Europe.Paris"])[1]
-        )
+        self.assertNotIn("timezone", H.up_recipe(a, WORKED)[1])
 
     def test_a_stored_minutes_value_this_kit_refuses_is_not_replayed(self) -> None:
         a = ns()
-        self.assertNotIn("minutes", H.up_recipe(a, dict(WORKED, minutes=99999), [])[1])
-        self.assertEqual(a.minutes, 23)
+        self.assertNotIn("minutes", H.up_recipe(a, dict(WORKED, minutes=99999))[1])
+        self.assertIsNone(a.minutes)
 
 
 class Store(unittest.TestCase):
@@ -208,9 +204,3 @@ class Surface(unittest.TestCase):
     def test_switch_is_in_parser_and_scoped_verb_manifest(self) -> None:
         self.assertTrue(fl.parser().parse_args(["up", "DJ", "--no-recipe"]).no_recipe)
         self.assertIn('"--no-recipe": "F"', (HERE / "verbs.json").read_text())
-
-    def test_minutes_given_is_read_from_the_command_line(self) -> None:
-        self.assertTrue(H.explicit_flag(["up", "DJ", "--minutes=60"], "--minutes"))
-        self.assertFalse(
-            H.explicit_flag(["up", "DJ", "--", "--minutes=60"], "--minutes")
-        )
