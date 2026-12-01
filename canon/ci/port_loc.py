@@ -122,7 +122,7 @@ def record_findings(root, ledger):
     return findings
 
 
-def base_findings(root, ledger, previous):
+def base_findings(root, ledger, previous, cap=FIX_CAP):
     """The ledger against the one at the merge base: a change cannot just write itself a higher number."""
     findings = [f'{path}: left "port" but the file still exists; a PORT file leaves the list only when it is deleted'
                 for path in sorted(set(previous['port']) - set(ledger['port'])) if (root / path).is_file()]
@@ -143,8 +143,8 @@ def base_findings(root, ledger, previous):
             findings.append(f'bad "raises" entry {entry}: need lines > 0, kind "fix" or "security", and a reason')
             return findings
     fixes = sum(entry['lines'] for entry in added if entry['kind'] == 'fix')
-    if fixes > FIX_CAP:
-        findings.append(f'new "fix" raises add {fixes} lines; the cap is {FIX_CAP} net per change. Put it in Go or delete PORT lines.')
+    if cap and fixes > cap:
+        findings.append(f'new "fix" raises add {fixes} lines; the cap is {cap} net per change. Put it in Go or delete PORT lines.')
     before, after = sum(previous['port'].values()), sum(ledger['port'].values())
     permitted = sum(entry['lines'] for entry in added)
     if after - before > permitted:
@@ -157,7 +157,7 @@ def base_findings(root, ledger, previous):
     return findings
 
 
-def check(root, base):
+def check(root, base, cap=FIX_CAP):
     commit, previous = base_ledger(root, base)
     if not (root / LEDGER).is_file():
         if previous is not None:
@@ -168,7 +168,7 @@ def check(root, base):
     ledger = load(root)
     findings = record_findings(root, ledger)
     if previous is not None:
-        findings += base_findings(root, ledger, previous)
+        findings += base_findings(root, ledger, previous, cap)
     if findings:
         print('PORT ratchet FAIL')
         print('\n'.join(findings))
@@ -243,7 +243,9 @@ def main(argv=None, root=ROOT):
     args = parser.parse_args(argv)
     try:
         if args.check:
-            return check(root, os.environ.get('FROSTLINE_CLI_QUALITY_BASE') or 'origin/main')
+            # FROSTLINE_PORT_RANGE: the base is a release's seal, not one change's merge base (the canary's check), so the sum of the
+            # fix raises of every merge in between is not one change's: each was held to the cap by its own pr_check
+            return check(root, os.environ.get('FROSTLINE_CLI_QUALITY_BASE') or 'origin/main', 0 if os.environ.get('FROSTLINE_PORT_RANGE') else FIX_CAP)
         if args.fix:
             return fix(root)
         return report(root, args.since)

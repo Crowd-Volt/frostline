@@ -142,6 +142,19 @@ class Ratchet(unittest.TestCase):
         self.raised(41, 'fix')
         self.check(1, 'cap is 40')
 
+    def test_a_range_of_merges_is_not_one_change_the_cap_does_not_sum_them(self):
+        # the canary's check runs on a base that is a release's seal (FROSTLINE_PORT_RANGE): each merge in between met the cap in its own
+        # pr_check, and a raise still has to be written and bought line for line
+        self.raised(200, 'fix')
+        with mock.patch.dict(os.environ, FROSTLINE_PORT_RANGE='1'):
+            self.check(0)
+        ledger = self.ledger()
+        ledger['port'][BIG] += 5   # a higher number the raises do not buy: still refused in a range
+        self.save(ledger)
+        self.write(BIG, 305)
+        with mock.patch.dict(os.environ, FROSTLINE_PORT_RANGE='1'):
+            self.check(1, 'raises')
+
     def test_a_security_fix_has_no_cap_and_an_old_raise_buys_nothing(self):
         self.raised(60, 'security')
         self.check(0)
