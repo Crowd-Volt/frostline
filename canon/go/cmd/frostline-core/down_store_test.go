@@ -117,8 +117,13 @@ func downOn(t *testing.T, d *lifecycleverbs.Down) string {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	c := &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: args, Team: true, Device: "d1",
-		Principal: principal.Principal{Role: principal.RoleMember, Account: "alice", UID: 1001}}
+	c := &service.Request{
+		Caller: service.Caller{Team: true, Principal: principal.Principal{Role: principal.RoleMember, Account: "alice", UID: 1001}},
+		Stdout: &out,
+		Output: wire.OutputJSON,
+		Args:   args,
+		Device: "d1",
+	}
 	if _, err := d.Handle(t.Context(), c); err != nil {
 		t.Fatal(err)
 	}

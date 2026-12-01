@@ -152,8 +152,16 @@ func recordArgs(t *testing.T, raw string) service.Args {
 func (h *recordHarness) call(raw string, mode wire.OutputMode) (service.Reply, string, string, map[string]any) {
 	h.t.Helper()
 	var out, errOut bytes.Buffer
-	c := &service.Request{Stdout: &out, Stderr: &errOut, Output: mode, Args: recordArgs(h.t, raw),
-		Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true, Device: "d1", Env: map[string]string{"LANG": "C.UTF-8"}, Remote: h.remote}
+	c := &service.Request{
+		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true},
+		Stdout: &out,
+		Stderr: &errOut,
+		Output: mode,
+		Args:   recordArgs(h.t, raw),
+		Device: "d1",
+		Env:    map[string]string{"LANG": "C.UTF-8"},
+		Remote: h.remote,
+	}
 	reply, err := h.record.Handle(h.t.Context(), c)
 	if err != nil {
 		h.t.Fatal(err)
@@ -313,8 +321,14 @@ func asList(v any) []any { l, _ := v.([]any); return l }
 func (h *recordHarness) recordCallNoJSON(raw string) (service.Reply, string, string) {
 	h.t.Helper()
 	var out, errOut bytes.Buffer
-	c := &service.Request{Stdout: &out, Stderr: &errOut, Output: wire.OutputJSON, Args: recordArgs(h.t, raw),
-		Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true, Device: "d1"}
+	c := &service.Request{
+		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true},
+		Stdout: &out,
+		Stderr: &errOut,
+		Output: wire.OutputJSON,
+		Args:   recordArgs(h.t, raw),
+		Device: "d1",
+	}
 	reply, err := h.record.Handle(h.t.Context(), c)
 	if err != nil {
 		h.t.Fatal(err)
@@ -378,8 +392,14 @@ func TestAnArtifactThatCouldNotBePublishedKeepsTheTake(t *testing.T) {
 	h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 1})
 	h.takes.take.sendErr = errors.New("publish refused")
 	var errOut bytes.Buffer
-	c := &service.Request{Stdout: &bytes.Buffer{}, Stderr: &errOut, Output: wire.OutputJSON, Args: recordArgs(t, `{"out":"`+callerPath+`","seconds":2}`),
-		Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true, Device: "d1"}
+	c := &service.Request{
+		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true},
+		Stdout: &bytes.Buffer{},
+		Stderr: &errOut,
+		Output: wire.OutputJSON,
+		Args:   recordArgs(t, `{"out":"`+callerPath+`","seconds":2}`),
+		Device: "d1",
+	}
 	reply, err := h.record.Handle(t.Context(), c)
 	if err != nil || reply.Code != 125 || h.takes.discarded != 0 {
 		t.Fatalf("reply %+v err %v discarded %d", reply, err, h.takes.discarded)

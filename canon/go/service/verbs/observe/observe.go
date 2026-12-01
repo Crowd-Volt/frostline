@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"frostline/domain/status"
 	"math"
 	"regexp"
 	"strconv"
@@ -19,7 +20,6 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/domain/observe"
-	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -87,65 +87,6 @@ func (v *Verbs) Natives() []service.Native {
 		read("expect", v.expect, false), read("logs", v.serveLogs, true), read("audio", v.serveAudio, true), read("report", v.serveReport, false), read("autopsy", v.serveAutopsy, false), v.motionNative(), v.frameNative()}, v.NetNatives()...)
 }
 
-// OwnsDevice reports whether the caller may act as the owner of a run in the observation verbs that take the owner's authority (refs
-// that authorize input, and owner-only calls). A run the caller owns is theirs. A run with no recorded owner belongs to a box with a
-// single user: the admin, root and the service account use it, but a member of a team box must own what they touch. The service's own
-// authorization has already decided who may reach the device.
-func OwnsDevice(caller *principal.Principal, owner model.Owner) bool {
-	if caller.Account == "" || owner == model.Owner(caller.Account) {
-		return true
-	}
-	// An allow-list, so a role added later fails closed.
-	switch caller.Role {
-	case principal.RoleAdmin, principal.RoleRoot, principal.RoleService:
-		return owner == ""
-	case principal.RoleMember:
-		return false
-	}
-	return false
-}
-
-// exitCode is the Python CLI's exit code for an error name.
-func exitCode(kind string) int {
-	switch kind {
-	case "usage", "permission":
-		return 2
-	case "no-session", "stale-session":
-		return 3
-	case "busy":
-		return 4
-	case "timeout":
-		return 5
-	case "gone":
-		return 6
-	case "not-found":
-		return 7
-	case "unsupported", "no-first-frame":
-		return 12
-	case "launch-failed":
-		return 8
-	case "disk":
-		return 9
-	case "verify":
-		return 10
-	case "full":
-		return 4
-	case "internal":
-		return 22
-	case "ambiguous":
-		return 13
-	case "audit":
-		return 14
-	case "expectation":
-		return 16
-	case "device-failed":
-		return 20
-	case "evidence-unavailable", "tool-failed":
-		return 21
-	}
-	return 1
-}
-
 // object is a JSON object that keeps the order its keys were set in, as the Python CLI's dicts do.
 type object struct {
 	values map[string]json.RawMessage
@@ -208,21 +149,8 @@ func pyList(values []float64) json.RawMessage {
 	return encode(list)
 }
 
-// failure is a Python Fail: an error name, a message, and the fields the answer carries beside them.
-type failure struct {
-	extra   *object
-	kind    string
-	message string
-	// after is what a human reads below the sentence: the lines of a probe that did not pass.
-	after []string
-	gate  bool // the read gate's refusal (permission, or no-session for a device nobody has started)
-}
-
-func fail(kind, message string) *failure {
-	return &failure{kind: kind, message: message, extra: newObject()}
-}
-
-func (f *failure) with(key string, v any) *failure { f.extra.set(key, v); return f }
+// fail is a Python Fail: an error name, a message, and (With) the fields the answer carries beside them.
+func fail(kind, message string) *service.Failure { return service.Fail(service.Class(kind), message) }
 
 // run is one call of one verb: the arguments' decoded form, the timings and the answer under construction.
 type run struct {
@@ -243,7 +171,7 @@ var durationText = regexp.MustCompile(`^\s*(?:(app|wall)\s*:\s*)?(\d+(?:\.\d+)?)
 
 // duration is the app-time value of a duration argument in unit seconds (true) or milliseconds, as Python's dur(): a bare number is in
 // the unit, "800ms" and "1.5s" say theirs, "wall:64s" is host time divided by the time scale. It records the answer's time echo.
-func (r *run) duration(value *schema.NumberOrText, fallback float64, what string, seconds, integer bool) (float64, *failure) {
+func (r *run) duration(value *schema.NumberOrText, fallback float64, what string, seconds, integer bool) (float64, *service.Failure) {
 	defaultInteger := integer
 	var text, given string
 	switch {
@@ -258,7 +186,7 @@ func (r *run) duration(value *schema.NumberOrText, fallback float64, what string
 	match := durationText.FindStringSubmatch(text)
 	if match == nil {
 		return 0, fail("usage", fmt.Sprintf("%s %s: use a number of %s, 800ms, 1.5s, app:4s or wall:64s", what, observe.PyRepr(text),
-			map[bool]string{true: "seconds", false: "ms"}[seconds])).with("next", "frostline help time   (durations are app time; wall: gives host time)")
+			map[bool]string{true: "seconds", false: "ms"}[seconds])).With("next", encode("frostline help time   (durations are app time; wall: gives host time)"))
 	}
 	number, _ := strconv.ParseFloat(match[2], 64)
 	unit := match[3]
@@ -292,11 +220,18 @@ func pyNumber(v float64, integer bool) string {
 func roundMillis(v float64) float64 { return math.RoundToEven(v*1000) / 1000 }
 
 // finish adds what the Python CLI adds to every answer (ms, the app's time on a scaled device, the durations given) and writes it.
-func (r *run) finish(reply *object, failed *failure) service.Reply {
+func (r *run) finish(reply *object) service.Reply {
+	reply.set("cmd", r.verb)
+	r.stamp(reply)
+	body := encode(reply)
+	out := r.answer(reply, body)
+	out.Row = body // the call log keeps what the CLI prints
+	return out
+}
+
+// stamp adds what every answer carries: ms, the app's time on a scaled device and the durations given.
+func (r *run) stamp(reply *object) {
 	ms := float64(r.clock.Now().Sub(r.started).Microseconds()) / 1000
-	if failed == nil {
-		reply.set("cmd", r.verb)
-	}
 	reply.set("ms", py(math.Round(ms*10)/10))
 	if r.scale > 1 {
 		reply.set("app_ms", py(math.Round(ms/float64(r.scale)*10)/10)).set("time_scale", r.scale)
@@ -304,65 +239,31 @@ func (r *run) finish(reply *object, failed *failure) service.Reply {
 	if len(r.echo.keys) != 0 {
 		reply.set("time", newObject().set("base", "app").set("scale", r.scale).set("durations", r.echo))
 	}
-	body := encode(reply)
-	out := r.answer(reply, failed, body)
-	out.Row = body // the call log keeps what the CLI prints
-	return out
 }
 
-// answer is the outcome of a finished answer: its text on stdout, or its typed result, or the failure object.
-func (r *run) answer(reply *object, failed *failure, body json.RawMessage) service.Reply {
+// failedWith answers a failure whose object is the reply itself (a probe's whole result), not the standard failure object.
+func (r *run) failedWith(f *service.Failure, reply *object) service.Reply {
+	r.stamp(reply)
+	f.Cmd, f.Body, f.Human = r.verb, encode(reply), terseLines(f)
+	return f.Reply(r.call, status.ASCIIMarks)
+}
+
+// answer is the outcome of a finished answer: its text on stdout, or its typed result.
+func (r *run) answer(reply *object, body json.RawMessage) service.Reply {
 	c := r.call
-	if failed == nil {
-		switch {
-		case c.Reply == wire.ReplyText && c.Output == wire.OutputHuman:
-			return r.human(reply)
-		case c.Reply == wire.ReplyTyped:
-			if len(body) > wire.MaxFrame-4096 {
-				return service.Reply{Code: 21, Err: &wire.Error{Code: wire.CodeEvidenceUnavailable, Message: "the " + r.verb + " result exceeds the typed reply limit"}}
-			}
-			return service.Reply{Started: true, Result: body}
-		}
-		if _, err := fmt.Fprintln(c.Stdout, string(body)); err != nil {
-			return service.Reply{Code: 20, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: "could not write " + r.verb}}
-		}
-		return service.Reply{Started: true}
-	}
-	exit := exitCode(failed.kind)
-	code := wire.CodeDeviceFailure
-	switch failed.kind {
-	case "timeout":
-		code = wire.CodeDeadline
-	case "usage":
-		code = wire.CodeUsage
-	case "busy", "full":
-		code = wire.CodeBusy
-	case "no-session":
-		code = wire.CodeNoSession
-	case "stale-session":
-		code = wire.CodeStaleSession
-	case "permission":
-		code = wire.CodeDenied
-	case "evidence-unavailable":
-		code = wire.CodeEvidenceUnavailable
-	}
-	var nextText string
-	_ = json.Unmarshal(failed.extra.values["next"], &nextText)
-	out := service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: failed.message, Effect: wire.EffectNone, Data: body}}
 	switch {
-	case c.Reply != wire.ReplyText:
-	case c.Output == wire.OutputJSON:
-		_, _ = fmt.Fprintln(c.Stdout, string(body))
-	default:
-		_, _ = fmt.Fprintf(c.Stderr, "x %s\n", failed.message)
-		for _, line := range failed.after {
-			_, _ = fmt.Fprintln(c.Stderr, line)
+	case c.Reply == wire.ReplyText && c.Output == wire.OutputHuman:
+		return r.human(reply)
+	case c.Reply == wire.ReplyTyped:
+		if len(body) > wire.MaxFrame-4096 {
+			return service.FailCode(wire.CodeEvidenceUnavailable, "the "+r.verb+" result exceeds the typed reply limit").Outcome()
 		}
-		if nextText != "" {
-			_, _ = fmt.Fprintf(c.Stderr, "  Next:  %s\n", nextText)
-		}
+		return service.Reply{Started: true, Result: body}
 	}
-	return out
+	if _, err := fmt.Fprintln(c.Stdout, string(body)); err != nil {
+		return service.FailCode(wire.CodeDeviceFailure, "could not write "+r.verb).Outcome()
+	}
+	return service.Reply{Started: true}
 }
 
 // defaultNext is the next step an error that names none gets (frostline_core.NEXT_BY_KIND).
@@ -388,19 +289,38 @@ func defaultNext(kind, verb string) string {
 	return ""
 }
 
-// failed is finish for a failure: the answer is ok false, the command, the error and its message, then the fields.
-func (r *run) failed(f *failure) service.Reply {
-	if !f.extra.has("next") {
-		if next := defaultNext(f.kind, r.verb); next != "" {
-			f.extra.set("next", next)
+// failed answers a failure: ok false, the command, the error and its message, then the fields, with what every answer carries (ms,
+// the app's time on a scaled device, the durations given).
+func (r *run) failed(f *service.Failure) service.Reply {
+	if f.Next == "" && f.Text("next") == "" {
+		f.Next = defaultNext(string(f.Class), r.verb)
+	}
+	ms := float64(r.clock.Now().Sub(r.started).Microseconds()) / 1000
+	f.Cmd = r.verb
+	f.Set("ms", encode(py(math.Round(ms*10)/10)))
+	if r.scale > 1 {
+		f.With("app_ms", encode(py(math.Round(ms/float64(r.scale)*10)/10))).Set("time_scale", encode(r.scale))
+	}
+	if len(r.echo.keys) != 0 {
+		f.Set("time", encode(newObject().set("base", "app").set("scale", r.scale).set("durations", r.echo)))
+	}
+	f.Human = terseLines(f)
+	return f.Reply(r.call, status.ASCIIMarks)
+}
+
+// terseLines is how a failed observation reads: the sentence behind a mark, the lines of what did not pass, the next step.
+func terseLines(f *service.Failure) func(status.Marks) []string {
+	return func(m status.Marks) []string {
+		lines := append([]string{m.Fail + " " + f.Message}, f.After...)
+		next := f.Next
+		if t := f.Text("next"); t != "" {
+			next = t
 		}
+		if next != "" {
+			lines = append(lines, "  Next:  "+next)
+		}
+		return lines
 	}
-	reply := newObject()
-	for _, key := range f.extra.keys {
-		reply.set(key, f.extra.values[key])
-	}
-	reply.set("ok", false).set("cmd", r.verb).set("error", f.kind).set("message", f.message)
-	return r.finish(reply, f)
 }
 
 // human is the readable line of an answer.
@@ -444,7 +364,7 @@ func (r *run) human(reply *object) service.Reply {
 		}
 	}
 	if _, err := fmt.Fprintln(r.call.Stdout, text); err != nil {
-		return service.Reply{Code: 20, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: "could not write " + r.verb}}
+		return service.FailCode(wire.CodeDeviceFailure, "could not write "+r.verb).Outcome()
 	}
 	return service.Reply{Started: true}
 }
@@ -459,21 +379,21 @@ func sentence(text, fallback string) string {
 // opened is a device's observer for a call that passed its checks; when it did not, ok is false and out is the answer.
 func (v *Verbs) opened(ctx context.Context, c *service.Request, r *run, verb string) (obs ports.Observer, out service.Reply, ok bool) {
 	if err := c.Commit(); err != nil {
-		return nil, service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: verb + " authorization changed"}}, false
+		return nil, service.FailCode(wire.CodeDenied, verb+" authorization changed").Outcome(), false
 	}
 	opened, err := v.Open(ctx, model.DeviceID(c.Device))
 	if err != nil || opened == nil {
 		return nil, r.failed(readFailure(err)), false
 	}
-	if c.RunOwnerOnly && !OwnsDevice(&c.Principal, opened.Owner()) {
-		return nil, service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: "the run is private to its owner"}}, false
+	if c.RunOwnerOnly && !c.Owns(opened.Owner()) {
+		return nil, service.FailCode(wire.CodeDenied, "the run is private to its owner").Outcome(), false
 	}
 	r.scale = opened.TimeScale()
 	return opened, service.Reply{}, true
 }
 
 // readFailure is the answer to a read of the screen that did not come.
-func readFailure(err error) *failure {
+func readFailure(err error) *service.Failure {
 	var read *ports.ReadError
 	if err == nil || !errors.As(err, &read) || read == nil {
 		text := "no answer"
@@ -484,47 +404,46 @@ func readFailure(err error) *failure {
 	}
 	switch read.Kind {
 	case ports.ReadNoSocket:
-		return fail("evidence-unavailable", "nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)").
-			with("why", "evidence-unavailable").with("next", "frostline relaunch   (restarts the app and keeps its data)")
+		return fail("evidence-unavailable", "nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)").With("why", encode("evidence-unavailable")).With("next", encode("frostline relaunch   (restarts the app and keeps its data)"))
 	case ports.ReadRelaunching:
-		return fail("no-session", "the device is relaunching").with("next", "frostline wait-stable   (then try again)")
+		return fail("no-session", "the device is relaunching").With("next", encode("frostline wait-stable   (then try again)"))
 	case ports.ReadNoSession:
-		return fail("no-session", "no current device session").with("next", "frostline up NAME   (frostline apps lists the names; frostline status says what is running)")
+		return fail("no-session", "no current device session").With("next", encode("frostline up NAME   (frostline apps lists the names; frostline status says what is running)"))
 	case ports.ReadStale:
-		return fail("stale-session", "the device session changed while observing").with("next", "frostline status   (the session changed), then repeat")
+		return fail("stale-session", "the device session changed while observing").With("next", encode("frostline status   (the session changed), then repeat"))
 	case ports.ReadStalled:
 		return stallFailure(read)
 	case ports.ReadTimedOut:
-		return fail("timeout", "the observation timed out").with("next", "frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)")
+		return fail("timeout", "the observation timed out").With("next", encode("frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)"))
 	case ports.ReadFailed:
 	}
-	return fail("device-failed", "the resident could not observe the device").with("next", "frostline status   (is the app still up?), then repeat; frostline doctor --last if it repeats")
+	return fail("device-failed", "the resident could not observe the device").With("next", encode("frostline status   (is the app still up?), then repeat; frostline doctor --last if it repeats"))
 }
 
 const relaunchAdvice = "if reads keep timing out, frostline relaunch restarts the app and keeps its data"
 
 // stallFailure says why a read timed out: not picked up, not started by the app's main thread, blocked, or started and not finished.
-func stallFailure(read *ports.ReadError) *failure {
+func stallFailure(read *ports.ReadError) *service.Failure {
 	waited := read.WaitedMS / 1000
-	f := fail("timeout", "").with("read_state", read.State).with("waited_ms", int64(math.Round(read.WaitedMS)))
+	f := fail("timeout", "").With("read_state", encode(read.State)).With("waited_ms", encode(int64(math.Round(read.WaitedMS))))
 	switch read.State {
 	case "no-pickup":
-		f.message = fmt.Sprintf("the in-app observer did not pick the read up in %.1f s (it is not running)", waited)
-		f.with("next", "frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)")
+		f.Message = fmt.Sprintf("the in-app observer did not pick the read up in %.1f s (it is not running)", waited)
+		f.Set("next", encode("frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)"))
 	case "blocked":
-		f.message = "the app's main thread has not started this read or the one before it (blocked)"
-		f.with("next", "frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked")
+		f.Message = "the app's main thread has not started this read or the one before it (blocked)"
+		f.Set("next", encode("frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked"))
 	case "queued":
-		f.message = fmt.Sprintf("the app's main thread has not started the read after %.1f s (busy or blocked)", waited)
-		f.with("next", "retry in a moment (frostline status shows how busy the host is), or frostline wait-for LABEL --timeout 20, which waits longer; "+relaunchAdvice)
+		f.Message = fmt.Sprintf("the app's main thread has not started the read after %.1f s (busy or blocked)", waited)
+		f.Set("next", encode("retry in a moment (frostline status shows how busy the host is), or frostline wait-for LABEL --timeout 20, which waits longer; "+relaunchAdvice))
 	default:
-		f.message = fmt.Sprintf("the app's main thread has not finished the read after %.1f s (busy or blocked)", waited)
+		f.Message = fmt.Sprintf("the app's main thread has not finished the read after %.1f s (busy or blocked)", waited)
 		if read.HasQueued {
 			queued := int64(math.Round(read.QueuedMS))
-			f.with("queued_ms", queued)
-			f.message = fmt.Sprintf("the read started after %.1f s in the app's main-thread queue and has not finished after %.1f s (busy or blocked)", float64(queued)/1000, waited)
+			f.Set("queued_ms", encode(queued))
+			f.Message = fmt.Sprintf("the read started after %.1f s in the app's main-thread queue and has not finished after %.1f s (busy or blocked)", float64(queued)/1000, waited)
 		}
-		f.with("next", "retry in a moment, or frostline ui-tree --compact to read less; "+relaunchAdvice)
+		f.Set("next", encode("retry in a moment, or frostline ui-tree --compact to read less; "+relaunchAdvice))
 	}
 	return f
 }

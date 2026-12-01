@@ -40,8 +40,16 @@ func serveAutopsy(t *testing.T, host ports.LogHost, w *oracleWorld, engine *fake
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	call := &service.Request{Verb: "autopsy", Args: decoded, Stdout: &out, Stderr: io.Discard, Reply: wire.ReplyText, Output: output,
-		Commit: func() error { return nil }, Principal: principal, Team: team}
+	call := &service.Request{
+		Caller: service.Caller{Principal: principal, Team: team},
+		Verb:   "autopsy",
+		Args:   decoded,
+		Stdout: &out,
+		Stderr: io.Discard,
+		Reply:  wire.ReplyText,
+		Output: output,
+		Commit: func() error { return nil },
+	}
 	clock := Clock{Now: func() time.Time { return time.Unix(1_700_000_000, 0) }}
 	verbs := &Verbs{Logs: host, Facts: worldFacts{owners: w.Owners}, Clock: clock}
 	if engine != nil {

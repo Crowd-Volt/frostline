@@ -26,21 +26,25 @@ type remoteStop struct {
 }
 
 func (r *remoteStop) call(p principal.Principal) *service.Request {
-	return &service.Request{Remote: true, Principal: p, Artifact: func(a wire.Artifact, f *os.File) error {
-		if a.Out == "" {
-			if a.Size <= wire.MaxInlineArtifact {
-				return errors.New("an inline artifact in a test that parks")
+	return &service.Request{
+		Caller: service.Caller{Principal: p},
+		Remote: true,
+		Artifact: func(a wire.Artifact, f *os.File) error {
+			if a.Out == "" {
+				if a.Size <= wire.MaxInlineArtifact {
+					return errors.New("an inline artifact in a test that parks")
+				}
+				out, err := r.store.parkArtifact(context.Background(), p.Account, p.UID, a.Size, f) // the service's Park hook
+				if err != nil {
+					return err
+				}
+				a.Out = out
 			}
-			out, err := r.store.parkArtifact(context.Background(), p.Account, p.UID, a.Size, f) // the service's Park hook
-			if err != nil {
-				return err
-			}
-			a.Out = out
-		}
-		r.outs = append(r.outs, a.Out)
-		r.sizes = append(r.sizes, a.Size)
-		return nil
-	}}
+			r.outs = append(r.outs, a.Out)
+			r.sizes = append(r.sizes, a.Size)
+			return nil
+		},
+	}
 }
 
 // A recording near the box's free-space floor stops over a remote front (REVIEW-1666 item 3): the stop's archive moves into

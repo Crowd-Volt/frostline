@@ -147,8 +147,17 @@ func (s *testStage) request(t *testing.T, raw string, got *artifacts) (*service.
 	_ = made.Close()
 	t.Cleanup(func() { _ = input.Close() })
 	var out, errOut strings.Builder
-	c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &errOut, Args: testArgs(t, raw), InputFile: input, InputKind: wire.FDInDir,
-		Principal: principal.Principal{Account: "alice", Role: principal.RoleMember, UID: 1002}, Team: true, Device: "u1002-d1", Verb: "test"}
+	c := &service.Request{
+		Caller:    service.Caller{Principal: principal.Principal{Account: "alice", Role: principal.RoleMember, UID: 1002}, Team: true},
+		Output:    wire.OutputJSON,
+		Stdout:    &out,
+		Stderr:    &errOut,
+		Args:      testArgs(t, raw),
+		InputFile: input,
+		InputKind: wire.FDInDir,
+		Device:    "u1002-d1",
+		Verb:      "test",
+	}
 	if got != nil {
 		c.Artifact = got.send
 	}
@@ -294,7 +303,7 @@ func TestARefusedDeviceGateStopsBeforeAnythingIsStaged(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
 	s.runner.check = func(ports.RunAs, *ports.TestIn) (ports.StopAnswer, error) {
-		return nil, stopFailure("permission", "device u1002-d1 is not yours: test needs its owner", map[string]any{"next": "frostline test"})
+		return nil, stepErr("permission", "device u1002-d1 is not yours: test needs its owner", map[string]any{"next": "frostline test"})
 	}
 	s.handle.Extract = func(context.Context, func(io.Writer, int64) (int64, error), int64, string, func(int) error) error {
 		t.Error("the products were staged for a call the device gate refused")
@@ -512,7 +521,7 @@ func TestALaunchThatFailedHandsOverWhatWasPublishedAndNamesTheCallersCopy(t *tes
 	s := newTestStage(t)
 	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		summaryOf(t, in, passing())
-		return nil, stopFailure("launch-failed", "the test launch stopped before the runner started: boom", map[string]any{
+		return nil, stepErr("launch-failed", "the test launch stopped before the runner started: boom", map[string]any{
 			"test_dir": "/var/lib/frostline/runs/x.test", "evidence": "/var/lib/frostline/runs/x.test/test.log", "why": "launch-blocked", "next": "frostline logs --run x --launcher"})
 	}
 	got := newArtifacts()
@@ -590,7 +599,7 @@ func TestAnArgumentOfAnotherKindIsAUsageError(t *testing.T) {
 	t.Parallel()
 	h := &Test{}
 	_, err := h.Handle(t.Context(), &service.Request{Args: upArgs(t)})
-	var wireErr *wire.Error
+	var wireErr *service.Failure
 	if !errors.As(err, &wireErr) || wireErr.Code != wire.CodeUsage {
 		t.Fatalf("err %v", err)
 	}

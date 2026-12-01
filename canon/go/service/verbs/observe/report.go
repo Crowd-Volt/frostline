@@ -58,24 +58,24 @@ func (v *Verbs) serveReport(ctx context.Context, c *service.Request) (service.Re
 	if f != nil {
 		return r.failed(f), nil
 	}
-	return r.finish(reply, nil), nil
+	return r.finish(reply), nil
 }
 
 // limits refuses the numbers no bundle can be built to.
-func (rc *reportCall) limits() *failure {
+func (rc *reportCall) limits() *service.Failure {
 	o := rc.opts
 	switch {
 	case math.IsNaN(o.maxMB) || o.maxMB <= 0 || o.maxMB > report.HardMaxMB:
-		return fail("usage", fmt.Sprintf("--max-mb is a size from above 0 to %g", report.HardMaxMB)).with("next", "frostline report --help")
+		return fail("usage", fmt.Sprintf("--max-mb is a size from above 0 to %g", report.HardMaxMB)).With("next", encode("frostline report --help"))
 	case o.shots < 0:
-		return fail("usage", "--shots is a number of screenshots, 0 or more").with("next", "frostline report --help")
+		return fail("usage", "--shots is a number of screenshots, 0 or more").With("next", encode("frostline report --help"))
 	case o.out == "":
-		return fail("usage", "report needs a folder to write the bundle into").with("next", "frostline report --out /tmp")
+		return fail("usage", "report needs a folder to write the bundle into").With("next", encode("frostline report --out /tmp"))
 	}
 	return nil
 }
 
-func (rc *reportCall) answer(ctx context.Context, args *schema.ReportArgs) (*object, *failure) {
+func (rc *reportCall) answer(ctx context.Context, args *schema.ReportArgs) (*object, *service.Failure) {
 	run, saved, f := rc.runArg(ctx, deref(args.Run))
 	if f != nil {
 		return nil, f
@@ -96,7 +96,7 @@ func (rc *reportCall) answer(ctx context.Context, args *schema.ReportArgs) (*obj
 		err = fmt.Errorf("%w: bundle is %.1f MB (cap %.1f MB); reduce with --max-mb or fewer logs", report.ErrAudit, float64(len(archive))/(1<<20), rc.opts.maxMB)
 	}
 	if err != nil {
-		return nil, fail("audit", strings.TrimPrefix(err.Error(), report.ErrAudit.Error()+": ")).with("path", nil)
+		return nil, fail("audit", strings.TrimPrefix(err.Error(), report.ErrAudit.Error()+": ")).With("path", encode(nil))
 	}
 	if err := rc.c.Commit(); err != nil {
 		return nil, fail("permission", "report authorization changed")
@@ -163,10 +163,10 @@ func reportHuman(reply *object) string {
 }
 
 // redactValues reads the --redact file: a JSON object's values, or a JSON list's items.
-func redactValues(file *os.File) ([][]byte, *failure) {
+func redactValues(file *os.File) ([][]byte, *service.Failure) {
 	data, err := io.ReadAll(io.LimitReader(file, 1<<20))
 	if err != nil {
-		return nil, fail("usage", "cannot read the --redact file").with("next", "frostline report --help")
+		return nil, fail("usage", "cannot read the --redact file").With("next", encode("frostline report --help"))
 	}
 	var values [][]byte
 	var object map[string]json.RawMessage
@@ -192,13 +192,13 @@ const (
 )
 
 // usableRedactions refuses what the scrubber cannot take safely, rather than leave a value the caller asked to hide in the bundle.
-func usableRedactions(in [][]byte) ([][]byte, *failure) {
+func usableRedactions(in [][]byte) ([][]byte, *service.Failure) {
 	if len(in) > maxRedactions {
-		return nil, fail("usage", fmt.Sprintf("--redact holds %d values; the most is %d", len(in), maxRedactions)).with("next", "frostline report --help")
+		return nil, fail("usage", fmt.Sprintf("--redact holds %d values; the most is %d", len(in), maxRedactions)).With("next", encode("frostline report --help"))
 	}
 	for _, v := range in {
 		if len(v) < minRedactBytes || isPartOfMark(v) {
-			return nil, fail("usage", fmt.Sprintf("--redact values must be %d bytes or longer, and not part of %s", minRedactBytes, redact.Redacted)).with("next", "frostline report --help")
+			return nil, fail("usage", fmt.Sprintf("--redact values must be %d bytes or longer, and not part of %s", minRedactBytes, redact.Redacted)).With("next", encode("frostline report --help"))
 		}
 	}
 	return in, nil

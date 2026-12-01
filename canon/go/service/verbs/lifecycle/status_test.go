@@ -113,8 +113,13 @@ func statusCall(t *testing.T, account string, team bool, device string) *service
 	if account == "" {
 		role = principal.RoleService
 	}
-	return &service.Request{Args: args, Principal: principal.Principal{Account: account, Role: role},
-		Team: team, Device: wire.DeviceID(device), Output: wire.OutputJSON, Reply: wire.ReplyText}
+	return &service.Request{
+		Caller: service.Caller{Principal: principal.Principal{Account: account, Role: role}, Team: team},
+		Args:   args,
+		Device: wire.DeviceID(device),
+		Output: wire.OutputJSON,
+		Reply:  wire.ReplyText,
+	}
 }
 
 func statusSession(t *testing.T, fields map[string]any) ports.StatusSession {
@@ -520,7 +525,7 @@ func TestACodeModeCallCarriesItsMarkIntoTheStep(t *testing.T) {
 	t.Parallel()
 	var got ports.RunAs
 	r := &Reads{Steps: targetSteps{&got}, Now: time.Now}
-	c := &service.Request{RunOwnerOnly: true, Device: "d1"}
+	c := &service.Request{Caller: service.Caller{RunOwnerOnly: true}, Device: "d1"}
 	if _, err := r.step(t.Context(), c, "run-done"); err != nil || !got.RunOwnerOnly || got.Device != "d1" {
 		t.Fatalf("%+v %v", got, err)
 	}

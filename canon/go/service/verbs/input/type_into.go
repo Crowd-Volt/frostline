@@ -5,6 +5,7 @@ package inputverbs
 import (
 	"context"
 	"encoding/json"
+	"frostline/service"
 	"slices"
 	"strings"
 	"time"
@@ -138,7 +139,7 @@ func (t *typed) focusField(ctx context.Context, before *seen) (target, error) {
 			return out, err
 		}
 		if !t.now().Before(end) {
-			return out, notTyped("no-effect", exitNoEffect, nextLook, "tapped %s but no text input has focus", quoted(t.call.into))
+			return out, notTyped("no-effect", service.ClassNoEffect, nextLook, "tapped %s but no text input has focus", quoted(t.call.into))
 		}
 		t.pause(ctx, intoFocusPoll)
 	}
@@ -263,7 +264,7 @@ func (t *typed) labelled(ctx context.Context, before *seen) (*seen, []int, error
 		current = next
 	}
 	if len(matches) == 0 {
-		failed := notTyped("not-found", exitNotFound,
+		failed := notTyped("not-found", service.ClassNotFound,
 			`frostline look   (type --into takes a label it prints; a password field is "`+secureFieldLabel+`")`,
 			"no visible node labelled %s to type into", quoted(label))
 		failed.extra = []member{{"visible", observe.VisibleNames(current.upright, 60)}}
@@ -283,11 +284,11 @@ func (t *typed) labelled(ctx context.Context, before *seen) (*seen, []int, error
 	if len(among) == 0 {
 		slices.Sort(classes)
 		classes = slices.Compact(classes)
-		return nil, nil, notTyped("usage", exitUsage, "frostline ui-tree   (the field has its own label, or use --index)",
+		return nil, nil, notTyped("usage", service.ClassUsage, "frostline ui-tree   (the field has its own label, or use --index)",
 			"%s is on the screen but is not a text field (%s)", quoted(label), strings.Join(classes[:min(len(classes), 3)], ", "))
 	}
 	if t.call.index == nil && len(among) > 1 && secure && strings.EqualFold(label, secureFieldLabel) {
-		failed := notTyped("usage", exitUsage, typeHelpNext,
+		failed := notTyped("usage", service.ClassUsage, typeHelpNext,
 			"%d secure fields are on the screen: say which with --index N (0 is the first)", len(among))
 		failed.extra = []member{{"count", len(among)}}
 		return nil, nil, failed
@@ -326,7 +327,7 @@ func (t *typed) referenced(ctx context.Context, before *seen, out *target) (*see
 			return before, i, nil
 		}
 	}
-	return nil, 0, notTyped("usage", exitUsage, "frostline look --only fields", "%s is not a text field", ref)
+	return nil, 0, notTyped("usage", service.ClassUsage, "frostline look --only fields", "%s is not a text field", ref)
 }
 
 func abs(v float64) float64 { return max(v, -v) }
@@ -385,7 +386,7 @@ func (t *typed) tapField(ctx context.Context, current *seen, index int, out *tar
 			}
 		}
 		if len(matches) == 0 {
-			return notTyped("not-found", exitNotFound, nextLook, "no visible text field labelled %s after the screen settled",
+			return notTyped("not-found", service.ClassNotFound, nextLook, "no visible text field labelled %s after the screen settled",
 				quoted(t.call.into))
 		}
 		index = t.chosen(ctx, current, matches)
@@ -408,7 +409,7 @@ func (t *typed) tapField(ctx context.Context, current *seen, index int, out *tar
 			break
 		}
 		if scrolled == keyboardScrolls {
-			return notTyped("occluded", exitFailed, "frostline key escape, or scroll the field into view, then repeat",
+			return notTyped("occluded", service.ClassFailed, "frostline key escape, or scroll the field into view, then repeat",
 				"%s is only under the keyboard; scrolled twice and it stayed covered", quoted(t.call.into))
 		}
 		top, aim := frame[1], node.Center[1]
@@ -432,7 +433,7 @@ func (t *typed) tapField(ctx context.Context, current *seen, index int, out *tar
 	node := &current.upright[index]
 	out.class, out.center = node.Class, node.Center
 	if len(node.Center) != 2 {
-		return notTyped("not-found", exitNotFound, nextLook, "%s has no place on the screen to tap", quoted(t.call.into))
+		return notTyped("not-found", service.ClassNotFound, nextLook, "%s has no place on the screen to tap", quoted(t.call.into))
 	}
 	x, y := current.screen.Geometry.DisplayPoint(current.screen.Orientation, node.Center[0], node.Center[1])
 	done, err := t.keys(ctx, tapSteps(x, y), false)
@@ -440,7 +441,7 @@ func (t *typed) tapField(ctx context.Context, current *seen, index int, out *tar
 		return err
 	}
 	if !done.done() {
-		return notTyped("device-failed", exitFailed, nextLook, "the tap on %s did not finish", quoted(t.call.into))
+		return notTyped("device-failed", service.ClassFailed, nextLook, "the tap on %s did not finish", quoted(t.call.into))
 	}
 	return nil
 }

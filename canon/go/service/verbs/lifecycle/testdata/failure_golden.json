@@ -1,0 +1,2516 @@
+[
+ {
+  "name": "launch/usage/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"usage\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up --help\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"usage\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up --help\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "usage",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline up --help",
+   "ok": false
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "launch/usage/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline up --help\n",
+  "wire_code": "usage",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"usage\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up --help\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "usage",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline up --help",
+   "ok": false
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "down/usage/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"usage\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline down --help\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"usage\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline down --help\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "usage",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline down --help",
+   "ok": false
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "down/usage/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline down --help\n",
+  "wire_code": "usage",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"usage\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline down --help\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "usage",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline down --help",
+   "ok": false
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "launch/permission/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"permission\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"permission\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "permission",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "launch/permission/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "denied",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"permission\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "permission",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "down/permission/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"permission\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"permission\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "permission",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "down/permission/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "denied",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"permission\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "permission",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "launch/no-session/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline apps lists the names; frostline status says what is running)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "no-session",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline apps lists the names; frostline status says what is running)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "no-session",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline up NAME   (frostline apps lists the names; frostline status says what is running)",
+   "ok": false
+  },
+  "exit": 3,
+  "started": true
+ },
+ {
+  "name": "launch/no-session/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline up NAME   (frostline apps lists the names; frostline status says what is running)\n",
+  "wire_code": "no-session",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline apps lists the names; frostline status says what is running)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "no-session",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline up NAME   (frostline apps lists the names; frostline status says what is running)",
+   "ok": false
+  },
+  "exit": 3,
+  "started": true
+ },
+ {
+  "name": "down/no-session/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline apps lists the names; frostline status says what is running)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "no-session",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline apps lists the names; frostline status says what is running)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "no-session",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline up NAME   (frostline apps lists the names; frostline status says what is running)",
+   "ok": false
+  },
+  "exit": 3,
+  "started": true
+ },
+ {
+  "name": "down/no-session/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline up NAME   (frostline apps lists the names; frostline status says what is running)\n",
+  "wire_code": "no-session",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline apps lists the names; frostline status says what is running)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "no-session",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline up NAME   (frostline apps lists the names; frostline status says what is running)",
+   "ok": false
+  },
+  "exit": 3,
+  "started": true
+ },
+ {
+  "name": "launch/session/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status   (the session changed), then start the recording again\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "no-session",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status   (the session changed), then start the recording again\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "session",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline status   (the session changed), then start the recording again",
+   "ok": false
+  },
+  "exit": 3,
+  "started": true
+ },
+ {
+  "name": "launch/session/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline status   (the session changed), then start the recording again\n",
+  "wire_code": "no-session",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"session\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status   (the session changed), then start the recording again\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "session",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline status   (the session changed), then start the recording again",
+   "ok": false
+  },
+  "exit": 3,
+  "started": true
+ },
+ {
+  "name": "down/session/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"session\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "no-session",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"session\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "session",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 3,
+  "started": true
+ },
+ {
+  "name": "down/session/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "no-session",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"session\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "session",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 3,
+  "started": true
+ },
+ {
+  "name": "launch/busy/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"busy\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline down   (or use another device: --device d2)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "busy",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"busy\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline down   (or use another device: --device d2)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "busy",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline down   (or use another device: --device d2)",
+   "ok": false
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "launch/busy/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Another launch is using this box or device.\n  Next:  frostline down   (or use another device: --device d2)\n",
+  "wire_code": "busy",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"busy\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline down   (or use another device: --device d2)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "busy",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline down   (or use another device: --device d2)",
+   "ok": false
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "down/busy/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"busy\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline devices\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "busy",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"busy\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline devices\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "busy",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline devices",
+   "ok": false
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "down/busy/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline devices\n",
+  "wire_code": "busy",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"busy\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline devices\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "busy",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline devices",
+   "ok": false
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "launch/full/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "busy",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "full",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "launch/full/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "busy",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "full",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "down/full/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "busy",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "full",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "down/full/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "busy",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"full\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "full",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "launch/timeout/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "timeout",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)",
+   "ok": false
+  },
+  "exit": 5,
+  "started": true
+ },
+ {
+  "name": "launch/timeout/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)\n",
+  "wire_code": "deadline",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "timeout",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)",
+   "ok": false
+  },
+  "exit": 5,
+  "started": true
+ },
+ {
+  "name": "down/timeout/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "timeout",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)",
+   "ok": false
+  },
+  "exit": 5,
+  "started": true
+ },
+ {
+  "name": "down/timeout/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)\n",
+  "wire_code": "deadline",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"timeout\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "timeout",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)",
+   "ok": false
+  },
+  "exit": 5,
+  "started": true
+ },
+ {
+  "name": "launch/gone/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"gone\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"gone\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "gone",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 6,
+  "started": true
+ },
+ {
+  "name": "launch/gone/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  The app process exited.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"gone\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "gone",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 6,
+  "started": true
+ },
+ {
+  "name": "down/gone/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"gone\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"gone\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "gone",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 6,
+  "started": true
+ },
+ {
+  "name": "down/gone/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"gone\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "gone",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 6,
+  "started": true
+ },
+ {
+  "name": "launch/not-found/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"not-found\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"not-found\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "not-found",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10",
+   "ok": false
+  },
+  "exit": 7,
+  "started": true
+ },
+ {
+  "name": "launch/not-found/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Nothing on screen has that label.\n  Next:  frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"not-found\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "not-found",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10",
+   "ok": false
+  },
+  "exit": 7,
+  "started": true
+ },
+ {
+  "name": "down/not-found/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"not-found\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"not-found\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "not-found",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 7,
+  "started": true
+ },
+ {
+  "name": "down/not-found/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"not-found\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "not-found",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 7,
+  "started": true
+ },
+ {
+  "name": "launch/launch-failed/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"launch-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor --last\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"launch-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor --last\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "launch-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline doctor --last",
+   "ok": false
+  },
+  "exit": 8,
+  "started": true
+ },
+ {
+  "name": "launch/launch-failed/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline doctor --last\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"launch-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor --last\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "launch-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline doctor --last",
+   "ok": false
+  },
+  "exit": 8,
+  "started": true
+ },
+ {
+  "name": "down/launch-failed/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"launch-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"launch-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "launch-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 8,
+  "started": true
+ },
+ {
+  "name": "down/launch-failed/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"launch-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "launch-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 8,
+  "started": true
+ },
+ {
+  "name": "launch/disk/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"disk\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"free disk space (frostline doctor lists what Frostline keeps), then retry\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"disk\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"free disk space (frostline doctor lists what Frostline keeps), then retry\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "disk",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "free disk space (frostline doctor lists what Frostline keeps), then retry",
+   "ok": false
+  },
+  "exit": 9,
+  "started": true
+ },
+ {
+  "name": "launch/disk/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Launches need free space for their working copy.\n  Next:  free disk space (frostline doctor lists what Frostline keeps), then retry\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"disk\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"free disk space (frostline doctor lists what Frostline keeps), then retry\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "disk",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "free disk space (frostline doctor lists what Frostline keeps), then retry",
+   "ok": false
+  },
+  "exit": 9,
+  "started": true
+ },
+ {
+  "name": "down/disk/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"disk\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"disk\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "disk",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 9,
+  "started": true
+ },
+ {
+  "name": "down/disk/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"disk\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "disk",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 9,
+  "started": true
+ },
+ {
+  "name": "launch/verify/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"verify\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"verify\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "verify",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline doctor",
+   "ok": false
+  },
+  "exit": 10,
+  "started": true
+ },
+ {
+  "name": "launch/verify/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  The installed kit or runtime isn't what this kit expects.\n  Next:  frostline doctor\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"verify\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline doctor\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "verify",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline doctor",
+   "ok": false
+  },
+  "exit": 10,
+  "started": true
+ },
+ {
+  "name": "down/verify/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"verify\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"verify\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "verify",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 10,
+  "started": true
+ },
+ {
+  "name": "down/verify/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"verify\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "verify",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 10,
+  "started": true
+ },
+ {
+  "name": "launch/unsupported/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "unsupported",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline update   (a newer kit may have it)",
+   "ok": false
+  },
+  "exit": 12,
+  "started": true
+ },
+ {
+  "name": "launch/unsupported/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline update   (a newer kit may have it)\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline update   (a newer kit may have it)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "unsupported",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline update   (a newer kit may have it)",
+   "ok": false
+  },
+  "exit": 12,
+  "started": true
+ },
+ {
+  "name": "down/unsupported/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "unsupported",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 12,
+  "started": true
+ },
+ {
+  "name": "down/unsupported/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"unsupported\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "unsupported",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 12,
+  "started": true
+ },
+ {
+  "name": "launch/no-first-frame/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"no-first-frame\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status, then frostline screenshot PATH to check the device display\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"no-first-frame\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status, then frostline screenshot PATH to check the device display\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "no-first-frame",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline status, then frostline screenshot PATH to check the device display",
+   "ok": false
+  },
+  "exit": 12,
+  "started": true
+ },
+ {
+  "name": "launch/no-first-frame/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline status, then frostline screenshot PATH to check the device display\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"no-first-frame\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline status, then frostline screenshot PATH to check the device display\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "no-first-frame",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline status, then frostline screenshot PATH to check the device display",
+   "ok": false
+  },
+  "exit": 12,
+  "started": true
+ },
+ {
+  "name": "down/no-first-frame/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"no-first-frame\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"no-first-frame\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "no-first-frame",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 12,
+  "started": true
+ },
+ {
+  "name": "down/no-first-frame/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"no-first-frame\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "no-first-frame",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 12,
+  "started": true
+ },
+ {
+  "name": "launch/still/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"still\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"still\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "still",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)",
+   "ok": false
+  },
+  "exit": 17,
+  "started": true
+ },
+ {
+  "name": "launch/still/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"still\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "still",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)",
+   "ok": false
+  },
+  "exit": 17,
+  "started": true
+ },
+ {
+  "name": "down/still/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"still\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"still\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "still",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 17,
+  "started": true
+ },
+ {
+  "name": "down/still/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"still\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "still",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 17,
+  "started": true
+ },
+ {
+  "name": "launch/stage/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"stage\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"stage\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "stage",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 125,
+  "started": true
+ },
+ {
+  "name": "launch/stage/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "usage",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"stage\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "stage",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 125,
+  "started": true
+ },
+ {
+  "name": "down/stage/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"stage\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"stage\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "stage",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 125,
+  "started": true
+ },
+ {
+  "name": "down/stage/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "usage",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"stage\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "stage",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 125,
+  "started": true
+ },
+ {
+  "name": "launch/device-failed/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"device-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"device-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "device-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 20,
+  "started": true
+ },
+ {
+  "name": "launch/device-failed/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"device-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "device-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 20,
+  "started": true
+ },
+ {
+  "name": "down/device-failed/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"device-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"device-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "device-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 20,
+  "started": true
+ },
+ {
+  "name": "down/device-failed/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"device-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "device-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 20,
+  "started": true
+ },
+ {
+  "name": "launch/tool-failed/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"tool-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"tool-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "tool-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 21,
+  "started": true
+ },
+ {
+  "name": "launch/tool-failed/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"tool-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "tool-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 21,
+  "started": true
+ },
+ {
+  "name": "down/tool-failed/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"tool-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"tool-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "tool-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 21,
+  "started": true
+ },
+ {
+  "name": "down/tool-failed/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"tool-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "tool-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 21,
+  "started": true
+ },
+ {
+  "name": "launch/internal/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "internal",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline report --out /tmp   (a bundle to attach)",
+   "ok": false
+  },
+  "exit": 22,
+  "started": true
+ },
+ {
+  "name": "launch/internal/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline report --out /tmp   (a bundle to attach)\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "internal",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline report --out /tmp   (a bundle to attach)",
+   "ok": false
+  },
+  "exit": 22,
+  "started": true
+ },
+ {
+  "name": "down/internal/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "internal",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline report --out /tmp   (a bundle to attach)",
+   "ok": false
+  },
+  "exit": 22,
+  "started": true
+ },
+ {
+  "name": "down/internal/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  frostline report --out /tmp   (a bundle to attach)\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"internal\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"frostline report --out /tmp   (a bundle to attach)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "internal",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "frostline report --out /tmp   (a bundle to attach)",
+   "ok": false
+  },
+  "exit": 22,
+  "started": true
+ },
+ {
+  "name": "launch/cleanup-failed/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "cleanup-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "ask the administrator to check cleanup helper permissions and retry down",
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "launch/cleanup-failed/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  ask the administrator to check cleanup helper permissions and retry down\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "cleanup-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "ask the administrator to check cleanup helper permissions and retry down",
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "down/cleanup-failed/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "cleanup-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "ask the administrator to check cleanup helper permissions and retry down",
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "down/cleanup-failed/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  ask the administrator to check cleanup helper permissions and retry down\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"cleanup-failed\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"ask the administrator to check cleanup helper permissions and retry down\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "cleanup-failed",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "ask the administrator to check cleanup helper permissions and retry down",
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "launch/ownership/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"ownership\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"record into a new output directory (the existing take is kept as it is)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"ownership\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"record into a new output directory (the existing take is kept as it is)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "ownership",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "record into a new output directory (the existing take is kept as it is)",
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "launch/ownership/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  record into a new output directory (the existing take is kept as it is)\n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"ownership\",\"message\":\"That did not work.\",\"ms\":1.2,\"next\":\"record into a new output directory (the existing take is kept as it is)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "ownership",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "next": "record into a new output directory (the existing take is kept as it is)",
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "down/ownership/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"ownership\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"ownership\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "ownership",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "down/ownership/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"ownership\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "ownership",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "launch/weird/json",
+  "stdout": "{\"cmd\":\"up\",\"error\":\"weird\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"weird\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "weird",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "launch/weird/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"up\",\"error\":\"weird\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "up",
+   "error": "weird",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "down/weird/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"weird\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"weird\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "weird",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "down/weird/human",
+  "stdout": "",
+  "stderr": "✗ That did not work.\n  Next:  \n",
+  "wire_code": "device_failure",
+  "wire_message": "That did not work.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"weird\",\"message\":\"That did not work.\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "weird",
+   "message": "That did not work.",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "launch/fields/json",
+  "stdout": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline down\",\"next_options\":[\"frostline down\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}\n",
+  "stderr": "",
+  "wire_code": "busy",
+  "wire_message": "Demo is already running on device a1.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline down\",\"next_options\":[\"frostline down\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}",
+  "wire_data": {
+   "cmd": "relaunch",
+   "device": "a1",
+   "error": "busy",
+   "log": "/var/lib/frostline/runs/r1/launch.log",
+   "message": "Demo is already running on device a1.",
+   "ms": 1.2,
+   "next": "frostline down",
+   "next_options": [
+    "frostline down",
+    "frostline --device d2 up Demo"
+   ],
+   "ok": false,
+   "why": "One app runs per device at a time."
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "launch/fields/human",
+  "stdout": "",
+  "stderr": "✗ Demo is already running on device a1.\n  One app runs per device at a time.\n  Next:  frostline down\n  Or:    frostline --device d2 up Demo\n  Log:   /var/lib/frostline/runs/r1/launch.log\n",
+  "wire_code": "busy",
+  "wire_message": "Demo is already running on device a1.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"relaunch\",\"device\":\"a1\",\"error\":\"busy\",\"log\":\"/var/lib/frostline/runs/r1/launch.log\",\"message\":\"Demo is already running on device a1.\",\"ms\":1.2,\"next\":\"frostline down\",\"next_options\":[\"frostline down\",\"frostline --device d2 up Demo\"],\"ok\":false,\"why\":\"One app runs per device at a time.\"}",
+  "wire_data": {
+   "cmd": "relaunch",
+   "device": "a1",
+   "error": "busy",
+   "log": "/var/lib/frostline/runs/r1/launch.log",
+   "message": "Demo is already running on device a1.",
+   "ms": 1.2,
+   "next": "frostline down",
+   "next_options": [
+    "frostline down",
+    "frostline --device d2 up Demo"
+   ],
+   "ok": false,
+   "why": "One app runs per device at a time."
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "down/fields/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"busy\",\"log\":\"/l\",\"message\":\"Still stopping.\",\"ms\":1.2,\"next\":\"frostline ps\",\"ok\":false,\"teardown\":\"partial\",\"why\":\"x\"}\n",
+  "stderr": "",
+  "wire_code": "busy",
+  "wire_message": "Still stopping.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"busy\",\"log\":\"/l\",\"message\":\"Still stopping.\",\"ms\":1.2,\"next\":\"frostline ps\",\"ok\":false,\"teardown\":\"partial\",\"why\":\"x\"}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "busy",
+   "log": "/l",
+   "message": "Still stopping.",
+   "ms": 1.2,
+   "next": "frostline ps",
+   "ok": false,
+   "teardown": "partial",
+   "why": "x"
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "down/fields/human",
+  "stdout": "",
+  "stderr": "✗ Still stopping.\n  Next:  frostline ps\n",
+  "wire_code": "busy",
+  "wire_message": "Still stopping.",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"busy\",\"log\":\"/l\",\"message\":\"Still stopping.\",\"ms\":1.2,\"next\":\"frostline ps\",\"ok\":false,\"teardown\":\"partial\",\"why\":\"x\"}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "busy",
+   "log": "/l",
+   "message": "Still stopping.",
+   "ms": 1.2,
+   "next": "frostline ps",
+   "ok": false,
+   "teardown": "partial",
+   "why": "x"
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "down/no-session/json",
+  "stdout": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"no frostline session\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline apps lists the names; frostline status says what is running)\",\"ok\":false,\"shutdown_resources\":{\"cleanup_verified\":false,\"errors\":[\"no-session\"],\"private_mounts\":\"unknown\",\"retained_shared_caches\":[],\"runtime_stopped\":null}}\n",
+  "stderr": "",
+  "wire_code": "no-session",
+  "wire_message": "no frostline session",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"no frostline session\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline apps lists the names; frostline status says what is running)\",\"ok\":false,\"shutdown_resources\":{\"cleanup_verified\":false,\"errors\":[\"no-session\"],\"private_mounts\":\"unknown\",\"retained_shared_caches\":[],\"runtime_stopped\":null}}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "no-session",
+   "message": "no frostline session",
+   "ms": 1.2,
+   "next": "frostline up NAME   (frostline apps lists the names; frostline status says what is running)",
+   "ok": false,
+   "shutdown_resources": {
+    "cleanup_verified": false,
+    "errors": [
+     "no-session"
+    ],
+    "private_mounts": "unknown",
+    "retained_shared_caches": [],
+    "runtime_stopped": null
+   }
+  },
+  "exit": 3,
+  "started": true
+ },
+ {
+  "name": "down/no-session/human",
+  "stdout": "",
+  "stderr": "✗ No frostline session.\n  Next:  frostline up NAME   (frostline apps lists the names; frostline status says what is running)\n",
+  "wire_code": "no-session",
+  "wire_message": "no frostline session",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"error\":\"no-session\",\"message\":\"no frostline session\",\"ms\":1.2,\"next\":\"frostline up NAME   (frostline apps lists the names; frostline status says what is running)\",\"ok\":false,\"shutdown_resources\":{\"cleanup_verified\":false,\"errors\":[\"no-session\"],\"private_mounts\":\"unknown\",\"retained_shared_caches\":[],\"runtime_stopped\":null}}",
+  "wire_data": {
+   "cmd": "down",
+   "error": "no-session",
+   "message": "no frostline session",
+   "ms": 1.2,
+   "next": "frostline up NAME   (frostline apps lists the names; frostline status says what is running)",
+   "ok": false,
+   "shutdown_resources": {
+    "cleanup_verified": false,
+    "errors": [
+     "no-session"
+    ],
+    "private_mounts": "unknown",
+    "retained_shared_caches": [],
+    "runtime_stopped": null
+   }
+  },
+  "exit": 3,
+  "started": true
+ },
+ {
+  "name": "down/all-failure/json",
+  "stdout": "{\"cmd\":\"down\",\"devices\":[\"a1\"],\"error\":\"cleanup-failed\",\"message\":\"down --all stopped 1 device(s) but 1 process(es) are left after 3 s\",\"ms\":1.2,\"next\":\"these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "down --all stopped 1 device(s) but 1 process(es) are left after 3 s",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"devices\":[\"a1\"],\"error\":\"cleanup-failed\",\"message\":\"down --all stopped 1 device(s) but 1 process(es) are left after 3 s\",\"ms\":1.2,\"next\":\"these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "devices": [
+    "a1"
+   ],
+   "error": "cleanup-failed",
+   "message": "down --all stopped 1 device(s) but 1 process(es) are left after 3 s",
+   "ms": 1.2,
+   "next": "these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7",
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "down/all-failure/human",
+  "stdout": "",
+  "stderr": "✗ Down --all stopped 1 device(s) but 1 process(es) are left after 3 s.\n  Next:  these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7\n",
+  "wire_code": "device_failure",
+  "wire_message": "down --all stopped 1 device(s) but 1 process(es) are left after 3 s",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"down\",\"devices\":[\"a1\"],\"error\":\"cleanup-failed\",\"message\":\"down --all stopped 1 device(s) but 1 process(es) are left after 3 s\",\"ms\":1.2,\"next\":\"these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "down",
+   "devices": [
+    "a1"
+   ],
+   "error": "cleanup-failed",
+   "message": "down --all stopped 1 device(s) but 1 process(es) are left after 3 s",
+   "ms": 1.2,
+   "next": "these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7",
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "test/failed/json",
+  "stdout": "{\"cmd\":\"test\",\"error\":\"test-failed\",\"evidence\":\"/tmp/ev\",\"message\":\"3 tests failed\",\"ms\":1.2,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "3 tests failed",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"test\",\"error\":\"test-failed\",\"evidence\":\"/tmp/ev\",\"message\":\"3 tests failed\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "test",
+   "error": "test-failed",
+   "evidence": "/tmp/ev",
+   "message": "3 tests failed",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "test/failed/human",
+  "stdout": "",
+  "stderr": "✗ 3 tests failed.\n  Next:  frostline doctor\n  Evidence:  /tmp/ev\n",
+  "wire_code": "device_failure",
+  "wire_message": "3 tests failed",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"test\",\"error\":\"test-failed\",\"evidence\":\"/tmp/ev\",\"message\":\"3 tests failed\",\"ms\":1.2,\"ok\":false}",
+  "wire_data": {
+   "cmd": "test",
+   "error": "test-failed",
+   "evidence": "/tmp/ev",
+   "message": "3 tests failed",
+   "ms": 1.2,
+   "ok": false
+  },
+  "exit": 1,
+  "started": true
+ },
+ {
+  "name": "test/stage/json",
+  "stdout": "{\"cmd\":\"test\",\"error\":\"stage\",\"message\":\"the bundle is not a test bundle\",\"ms\":1.2,\"next\":\"retry through the frostline command\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "the bundle is not a test bundle",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"test\",\"error\":\"stage\",\"message\":\"the bundle is not a test bundle\",\"ms\":1.2,\"next\":\"retry through the frostline command\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "test",
+   "error": "stage",
+   "message": "the bundle is not a test bundle",
+   "ms": 1.2,
+   "next": "retry through the frostline command",
+   "ok": false
+  },
+  "exit": 125,
+  "started": true
+ },
+ {
+  "name": "test/stage/human",
+  "stdout": "",
+  "stderr": "✗ The bundle is not a test bundle.\n  Next:  retry through the frostline command\n",
+  "wire_code": "usage",
+  "wire_message": "the bundle is not a test bundle",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"test\",\"error\":\"stage\",\"message\":\"the bundle is not a test bundle\",\"ms\":1.2,\"next\":\"retry through the frostline command\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "test",
+   "error": "stage",
+   "message": "the bundle is not a test bundle",
+   "ms": 1.2,
+   "next": "retry through the frostline command",
+   "ok": false
+  },
+  "exit": 125,
+  "started": true
+ },
+ {
+  "name": "app/usage/json",
+  "stdout": "{\"cmd\":\"remove\",\"error\":\"usage\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"usage\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "usage",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "app/usage/human",
+  "stdout": "",
+  "stderr": "✗ No such app.\n  why\n  Next:  frostline apps\n",
+  "wire_code": "usage",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"usage\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "usage",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "app/permission/json",
+  "stdout": "{\"cmd\":\"remove\",\"error\":\"permission\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}\n",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"permission\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "permission",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "app/permission/human",
+  "stdout": "",
+  "stderr": "✗ No such app.\n  why\n  Next:  frostline apps\n",
+  "wire_code": "denied",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"permission\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "permission",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "app/stage/json",
+  "stdout": "{\"cmd\":\"remove\",\"error\":\"stage\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"stage\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "stage",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 125,
+  "started": true
+ },
+ {
+  "name": "app/stage/human",
+  "stdout": "",
+  "stderr": "✗ No such app.\n  why\n  Next:  frostline apps\n",
+  "wire_code": "usage",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"stage\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "stage",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 125,
+  "started": true
+ },
+ {
+  "name": "app/busy/json",
+  "stdout": "{\"cmd\":\"remove\",\"error\":\"busy\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}\n",
+  "stderr": "",
+  "wire_code": "busy",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"busy\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "busy",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "app/busy/human",
+  "stdout": "",
+  "stderr": "✗ No such app.\n  why\n  Next:  frostline apps\n",
+  "wire_code": "busy",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"busy\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "busy",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "app/not-found/json",
+  "stdout": "{\"cmd\":\"remove\",\"error\":\"not-found\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"not-found\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "not-found",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 7,
+  "started": true
+ },
+ {
+  "name": "app/not-found/human",
+  "stdout": "",
+  "stderr": "✗ No such app.\n  why\n  Next:  frostline apps\n",
+  "wire_code": "device_failure",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"not-found\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "not-found",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 7,
+  "started": true
+ },
+ {
+  "name": "app/weird/json",
+  "stdout": "{\"cmd\":\"remove\",\"error\":\"weird\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"weird\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "weird",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "app/weird/human",
+  "stdout": "",
+  "stderr": "✗ No such app.\n  why\n  Next:  frostline apps\n",
+  "wire_code": "usage",
+  "wire_message": "no such app",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"remove\",\"error\":\"weird\",\"message\":\"no such app\",\"ms\":1.2,\"names\":[\"A\"],\"next\":\"frostline apps\",\"ok\":false,\"why\":\"why\"}",
+  "wire_data": {
+   "cmd": "remove",
+   "error": "weird",
+   "message": "no such app",
+   "ms": 1.2,
+   "names": [
+    "A"
+   ],
+   "next": "frostline apps",
+   "ok": false,
+   "why": "why"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "status-denied/that device belongs to alice/json",
+  "stdout": "{\"cmd\":\"status\",\"error\":\"permission\",\"message\":\"that device belongs to alice\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline status /tmp/out\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "that device belongs to alice",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"status\",\"error\":\"permission\",\"message\":\"that device belongs to alice\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline status /tmp/out\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "status",
+   "error": "permission",
+   "message": "that device belongs to alice",
+   "ms": 1.2,
+   "next": "write under /tmp, e.g. frostline status /tmp/out",
+   "ok": false
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "status-denied/that device belongs to alice/human",
+  "stdout": "",
+  "stderr": "✗ That device belongs to alice.\n  Next:  write under /tmp, e.g. frostline status /tmp/out\n",
+  "wire_code": "denied",
+  "wire_message": "that device belongs to alice",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"status\",\"error\":\"permission\",\"message\":\"that device belongs to alice\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline status /tmp/out\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "status",
+   "error": "permission",
+   "message": "that device belongs to alice",
+   "ms": 1.2,
+   "next": "write under /tmp, e.g. frostline status /tmp/out",
+   "ok": false
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "status-denied/no app is running/json",
+  "stdout": "{\"cmd\":\"status\",\"error\":\"no-session\",\"message\":\"no app is running\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline status /tmp/out\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "no-session",
+  "wire_message": "no app is running",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"status\",\"error\":\"no-session\",\"message\":\"no app is running\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline status /tmp/out\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "status",
+   "error": "no-session",
+   "message": "no app is running",
+   "ms": 1.2,
+   "next": "write under /tmp, e.g. frostline status /tmp/out",
+   "ok": false
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "status-denied/no app is running/human",
+  "stdout": "",
+  "stderr": "✗ No app is running.\n  Next:  write under /tmp, e.g. frostline status /tmp/out\n",
+  "wire_code": "no-session",
+  "wire_message": "no app is running",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"status\",\"error\":\"no-session\",\"message\":\"no app is running\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline status /tmp/out\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "status",
+   "error": "no-session",
+   "message": "no app is running",
+   "ms": 1.2,
+   "next": "write under /tmp, e.g. frostline status /tmp/out",
+   "ok": false
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "status-denied/Frostline could not read the account or device records it needs to check this call; nothing was done/json",
+  "stdout": "{\"cmd\":\"status\",\"error\":\"permission\",\"message\":\"Frostline could not read the account or device records it needs to check this call; nothing was done\",\"ms\":1.2,\"next\":\"frostline doctor   (or ask an admin)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "Frostline could not read the account or device records it needs to check this call; nothing was done",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"status\",\"error\":\"permission\",\"message\":\"Frostline could not read the account or device records it needs to check this call; nothing was done\",\"ms\":1.2,\"next\":\"frostline doctor   (or ask an admin)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "status",
+   "error": "permission",
+   "message": "Frostline could not read the account or device records it needs to check this call; nothing was done",
+   "ms": 1.2,
+   "next": "frostline doctor   (or ask an admin)",
+   "ok": false
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "status-denied/Frostline could not read the account or device records it needs to check this call; nothing was done/human",
+  "stdout": "",
+  "stderr": "✗ Frostline could not read the account or device records it needs to check this call; nothing was done.\n  Next:  frostline doctor   (or ask an admin)\n",
+  "wire_code": "denied",
+  "wire_message": "Frostline could not read the account or device records it needs to check this call; nothing was done",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"status\",\"error\":\"permission\",\"message\":\"Frostline could not read the account or device records it needs to check this call; nothing was done\",\"ms\":1.2,\"next\":\"frostline doctor   (or ask an admin)\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "status",
+   "error": "permission",
+   "message": "Frostline could not read the account or device records it needs to check this call; nothing was done",
+   "ms": 1.2,
+   "next": "frostline doctor   (or ask an admin)",
+   "ok": false
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "status-failure/usage/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "status takes no arguments in the native route",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "status-failure/usage/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "status takes no arguments in the native route",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "record/no-take/json",
+  "stdout": "{\"cmd\":\"record\",\"error\":\"not-found\",\"exit\":2,\"message\":\"no recording at /tmp/take (no running take of yours, no finished one)\",\"next\":\"frostline record DIR --background ..., then frostline record --stop DIR\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "no recording at /tmp/take (no running take of yours, no finished one)",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"record\",\"error\":\"not-found\",\"exit\":2,\"message\":\"no recording at /tmp/take (no running take of yours, no finished one)\",\"next\":\"frostline record DIR --background ..., then frostline record --stop DIR\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "record",
+   "error": "not-found",
+   "exit": 2,
+   "message": "no recording at /tmp/take (no running take of yours, no finished one)",
+   "next": "frostline record DIR --background ..., then frostline record --stop DIR",
+   "ok": false
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "record/no-take/human",
+  "stdout": "",
+  "stderr": "✗ No recording at /tmp/take (no running take of yours, no finished one)\n  Next:  frostline record DIR --background ..., then frostline record --stop DIR\n",
+  "wire_code": "usage",
+  "wire_message": "no recording at /tmp/take (no running take of yours, no finished one)",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"record\",\"error\":\"not-found\",\"exit\":2,\"message\":\"no recording at /tmp/take (no running take of yours, no finished one)\",\"next\":\"frostline record DIR --background ..., then frostline record --stop DIR\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "record",
+   "error": "not-found",
+   "exit": 2,
+   "message": "no recording at /tmp/take (no running take of yours, no finished one)",
+   "next": "frostline record DIR --background ..., then frostline record --stop DIR",
+   "ok": false
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "record/custody/json",
+  "stdout": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours on this box\",\"ms\":1.2,\"next\":\"frostline gc --dry-run, or a smaller --max-mb, or another directory\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "there is no room for another recording of yours on this box",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours on this box\",\"ms\":1.2,\"next\":\"frostline gc --dry-run, or a smaller --max-mb, or another directory\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "record",
+   "error": "disk",
+   "message": "there is no room for another recording of yours on this box",
+   "ms": 1.2,
+   "next": "frostline gc --dry-run, or a smaller --max-mb, or another directory",
+   "ok": false
+  },
+  "exit": 9,
+  "started": true
+ },
+ {
+  "name": "record/custody/human",
+  "stdout": "",
+  "stderr": "✗ There is no room for another recording of yours on this box.\n  Launches need free space for their working copy.\n  Next:  frostline gc --dry-run, or a smaller --max-mb, or another directory\n",
+  "wire_code": "device_failure",
+  "wire_message": "there is no room for another recording of yours on this box",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"record\",\"error\":\"disk\",\"message\":\"there is no room for another recording of yours on this box\",\"ms\":1.2,\"next\":\"frostline gc --dry-run, or a smaller --max-mb, or another directory\",\"ok\":false}",
+  "wire_data": {
+   "cmd": "record",
+   "error": "disk",
+   "message": "there is no room for another recording of yours on this box",
+   "ms": 1.2,
+   "next": "frostline gc --dry-run, or a smaller --max-mb, or another directory",
+   "ok": false
+  },
+  "exit": 9,
+  "started": true
+ },
+ {
+  "name": "failure/typed/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "evidence_unavailable",
+  "wire_message": "the up result exceeds the typed reply limit",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 21,
+  "started": false
+ },
+ {
+  "name": "failure/typed/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "evidence_unavailable",
+  "wire_message": "the up result exceeds the typed reply limit",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 21,
+  "started": false
+ },
+ {
+  "name": "session/refusal-usage/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "usage: _session get|put|merge|list DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get RUN [--doc JSON]",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "session/refusal-usage/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "usage: _session get|put|merge|list DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get RUN [--doc JSON]",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "session/refusal-denied/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "_session is for the Frostline service and frostline-admin only",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "session/refusal-denied/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "_session is for the Frostline service and frostline-admin only",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "session/refusal-device/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "usage: _session get|put|merge|list DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get RUN [--doc JSON]",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "session/refusal-device/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "usage: _session get|put|merge|list DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get RUN [--doc JSON]",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "session/transition/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "stale_session",
+  "wire_message": "illegal session transition: ended -\u003e up",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "from": "ended",
+   "to": "up"
+  },
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "session/transition/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "stale_session",
+  "wire_message": "illegal session transition: ended -\u003e up",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "from": "ended",
+   "to": "up"
+  },
+  "exit": 20,
+  "started": false
+ }
+]

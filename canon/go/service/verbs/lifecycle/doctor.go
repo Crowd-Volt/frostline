@@ -47,12 +47,12 @@ func (h *Doctor) finish(c *service.Request, cmd string, started time.Time, res m
 	}
 	delete(res, "_exit")
 	if res["mode"] == "host" && res["ok"] == false {
-		exit = 1
+		exit = service.ExitFor(service.ClassFindings)
 	}
 	reply, err := h.reply(c, cmd, started, res, human)
 	if exit != 0 && err == nil {
 		reply.Code = exit
-		reply.Err = &wire.Error{Code: wire.CodeDeviceFailure, Message: "the doctor report has findings", Effect: wire.EffectNone}
+		reply.Err = service.FailCode(wire.CodeDeviceFailure, "the doctor report has findings").Wire()
 	}
 	return reply, err
 }

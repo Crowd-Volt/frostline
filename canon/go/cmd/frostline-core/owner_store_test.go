@@ -112,7 +112,7 @@ func TestOwnerHandlerRoles(t *testing.T) {
 				h := ownerHandler(owners, tc.facts)
 				args, err := decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(raw))
 				must(t, err)
-				out, _ := h(t.Context(), &service.Request{Principal: tc.who, Args: args, Origin: tc.origin, RunOwnerOnly: tc.inner})
+				out, _ := h(t.Context(), &service.Request{Caller: service.Caller{Principal: tc.who, Origin: tc.origin, RunOwnerOnly: tc.inner}, Args: args})
 				want := slices.Contains(tc.allowed, raw)
 				if got := out.Code == 0 && out.Err == nil; got != want {
 					t.Fatalf("%s: allowed %v, want %v (%+v)", raw, got, want, out.Err)
@@ -176,7 +176,7 @@ func TestOwnerAdminSetNeverTakesOver(t *testing.T) {
 			raw := `{"action":"set","kind":"` + string(tc.kind) + `","name":"` + tc.record + `","owner":"ada"}`
 			args, err := decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(raw))
 			must(t, err)
-			out, _ := h(t.Context(), &service.Request{Principal: ada, Args: args, Origin: wire.OriginCLI})
+			out, _ := h(t.Context(), &service.Request{Caller: service.Caller{Principal: ada, Origin: wire.OriginCLI}, Args: args})
 			after, _, err := owners.Owner(t.Context(), tc.kind, tc.record)
 			must(t, err)
 			want := "ada"
@@ -208,7 +208,7 @@ func TestOwnerReadsFailClosed(t *testing.T) {
 	for _, raw := range []string{`{"action":"get","kind":"run","name":"r1"}`, `{"action":"list","kind":"run"}`} {
 		args, err := decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(raw))
 		must(t, err)
-		out, _ := h(t.Context(), &service.Request{Principal: principal.Principal{Account: "ada", Role: principal.RoleAdmin}, Args: args})
+		out, _ := h(t.Context(), &service.Request{Caller: service.Caller{Principal: principal.Principal{Account: "ada", Role: principal.RoleAdmin}}, Args: args})
 		if out.Code == 0 || out.Err == nil || out.Result != nil {
 			t.Fatalf("%s on a closed store: %+v", raw, out)
 		}

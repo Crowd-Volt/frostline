@@ -14,7 +14,6 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/logs"
-	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -176,9 +175,9 @@ func (r *recordCall) words() []string {
 }
 
 // refuse answers a refusal of the call in the CLI's words (the class's exit, JSON on stdout or the human lines on stderr).
-func (r *recordCall) refuse(f *ports.StopFailure) service.Reply {
+func (r *recordCall) refuse(f *service.Failure) service.Reply {
 	if len(r.echo) != 0 && f.Fields["time"] == nil {
-		f.Fields["time"] = mustRaw(r.timeBlock())
+		f.Set("time", mustRaw(r.timeBlock()))
 	}
 	return r.refuseLaunch(r.c, "record", r.started, f)
 }
@@ -205,12 +204,12 @@ func (r *recordCall) noSession() service.Reply {
 		device = ""
 	}
 	message, fields := logs.NoSession(r.raw, state, alive, device)
-	f := &ports.StopFailure{Class: "no-session", Message: message, Fields: map[string]json.RawMessage{}}
+	f := cliFail("no-session", message, nil)
 	for _, field := range fields {
-		f.Fields[field.Key] = field.Value
+		f.Set(field.Key, field.Value)
 	}
 	if state == "" {
-		f.Fields["state"] = mustRaw(nil)
+		f.Set("state", mustRaw(nil))
 	}
 	return r.refuse(f)
 }
@@ -221,36 +220,24 @@ func (r *recordCall) custodyFailure(err error) service.Reply {
 	case errors.Is(err, ErrTakeNone):
 		return r.refuseNoTake()
 	case errors.Is(err, ErrTakeExists):
-		return r.refuse(stopFailure("ownership", "recording evidence already exists; use a new output directory", nil))
+		return r.refuse(cliFail("ownership", "recording evidence already exists; use a new output directory", nil))
 	case errors.Is(err, ErrTakeSpace):
-		return r.refuse(stopFailure("disk", "there is no room for another recording of yours on this box",
+		return r.refuse(cliFail("disk", "there is no room for another recording of yours on this box",
 			map[string]any{"next": "frostline gc --dry-run, or a smaller --max-mb, or another directory"}))
 	case errors.Is(err, ErrTakeSession):
-		return r.refuse(stopFailure("session", "the recording's source session changed or is not running", nil))
+		return r.refuse(cliFail("session", "the recording's source session changed or is not running", nil))
 	}
 	// the custody's own words name the box's private folders: the caller is told what to do, not where
-	return r.refuse(stopFailure("publication", "the recording could not be prepared on the box", nil))
+	return r.refuse(cliFail("publication", "the recording could not be prepared on the box", nil))
 }
 
 // refuseNoTake is a stop or a status of a folder no take of the caller's is in (the answer of the CLI client before the core served
 // it: not-found, exit 2, no "why").
 func (r *recordCall) refuseNoTake() service.Reply {
-	message := "no recording at " + r.out() + " (no running take of yours, no finished one)"
-	next := "frostline record DIR --background ..., then frostline record --stop DIR"
-	obj := map[string]any{"ok": false, "cmd": "record", "error": "not-found", "message": message, "next": next, "exit": 2}
-	body, _ := json.Marshal(obj)
-	out, text := r.c.Stdout, string(body)+"\n"
-	if r.c.Output != wire.OutputJSON {
-		marks := status.UnicodeMarks
-		if r.Marks != nil {
-			marks = r.Marks(r.c)
-		}
-		out, text = r.c.Stderr, strings.Join(failureLines(marks, message, "", next), "\n")+"\n"
-	}
-	if out != nil {
-		_, _ = fmt.Fprint(out, text)
-	}
-	return service.Reply{Code: 2, Started: true, Err: &wire.Error{Code: wire.CodeUsage, Message: message, Effect: wire.EffectNone, Data: body}}
+	f := service.Fail(service.ClassUsage, "no recording at "+r.out()+" (no running take of yours, no finished one)").WithInt("exit", 2)
+	f.Name, f.Cmd, f.Started = string(service.ClassNotFound), "record", true
+	f.Next = "frostline record DIR --background ..., then frostline record --stop DIR"
+	return f.Reply(r.c, r.marks(r.c))
 }
 
 // unmask puts the caller's name for the folder where the step wrote the take's private one, in every text of the answer.
@@ -351,7 +338,7 @@ func (r *recordCall) start(ctx context.Context) (service.Reply, error) {
 	case errors.Is(err, ports.ErrNotCommitted):
 		// the sender or its authorization changed between admission and the step's start: nothing started
 		_ = take.Discard(context.WithoutCancel(ctx))
-		return service.Reply{Code: principal.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: principal.RefusedMessage, Effect: wire.EffectNone}}, nil
+		return service.RefusedFailure().Outcome(), nil
 	case err != nil && !background && r.finished(take):
 		// the take ran and ended in a failure of its own (a still screen, no first frame): its folder is kept and handed over
 		failed := failureOf(err)
@@ -386,13 +373,13 @@ func (r *recordCall) alive() bool {
 func (r *recordCall) finished(take Take) bool { return r.Folders.Complete(output(take)) }
 
 // unmasked is a step's refusal with the caller's name for the take's folder in its words.
-func (r *recordCall) unmasked(f *ports.StopFailure, take Take) *ports.StopFailure {
+func (r *recordCall) unmasked(f *service.Failure, take Take) *service.Failure {
 	private := output(take)
 	f.Message = strings.ReplaceAll(f.Message, private, r.out())
 	for k, v := range f.Fields {
-		f.Fields[k] = bytes.ReplaceAll(v, []byte(private), []byte(r.out()))
+		f.Set(k, json.RawMessage(bytes.ReplaceAll(v, []byte(private), []byte(r.out()))))
 	}
-	f.Fields["out"] = mustRaw(r.out())
+	f.Set("out", mustRaw(r.out()))
 	return f
 }
 
@@ -413,7 +400,7 @@ func (r *recordCall) deliver(ctx context.Context, take Take) *service.Reply {
 // openedReply is the reply a failed open made (a bare failure when it made none).
 func openedReply(failed *service.Reply) service.Reply {
 	if failed == nil {
-		return service.Reply{Code: service.ExitFor(wire.CodeDeviceFailure), Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: "the recording could not be opened", Effect: wire.EffectNone}}
+		return service.FailCode(wire.CodeDeviceFailure, "the recording could not be opened").Outcome()
 	}
 	return *failed
 }
@@ -437,7 +424,7 @@ func (r *recordCall) status(ctx context.Context) (service.Reply, error) {
 	defer take.Close()
 	liveDoc, session, err := r.Folders.Live(output(take))
 	if err != nil {
-		return r.refuse(stopFailure("not-found", "no recording status at "+r.out()+" (live.json): not a recording directory, or the take has not started",
+		return r.refuse(cliFail("not-found", "no recording status at "+r.out()+" (live.json): not a recording directory, or the take has not started",
 			map[string]any{"next": "frostline record DIR --background ..., then frostline record --status DIR"})), nil
 	}
 	live := plainNumbers(liveDoc)
@@ -526,7 +513,7 @@ func (r *recordCall) stop(ctx context.Context) (service.Reply, error) {
 	if err != nil {
 		var own *ports.OwnershipError
 		if errors.As(err, &own) {
-			return r.refuse(stopFailure("ownership", strings.ReplaceAll(own.Message, output(take), r.out()), map[string]any{"recovery": []map[string]string{{
+			return r.refuse(cliFail("ownership", strings.ReplaceAll(own.Message, output(take), r.out()), map[string]any{"recovery": []map[string]string{{
 				"path": r.out(), "role": "recording", "state": "retained; stop incomplete", "authorization": "service-administrator"}}})), nil
 		}
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the recording could not be ended: "+strings.ReplaceAll(err.Error(), output(take), r.out()))

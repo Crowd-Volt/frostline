@@ -35,13 +35,13 @@ func (v *Verbs) serveAutopsy(ctx context.Context, c *service.Request) (service.R
 	if human != nil {
 		r.lines = human
 	}
-	return r.finish(reply, nil), nil
+	return r.finish(reply), nil
 }
 
-func (l *logsCall) autopsy(ctx context.Context, engine ports.AutopsyEngine, name string) (*object, []string, *failure) {
+func (l *logsCall) autopsy(ctx context.Context, engine ports.AutopsyEngine, name string) (*object, []string, *service.Failure) {
 	run, _, f := l.runArg(ctx, name)
 	if f != nil {
-		return nil, nil, f.with("next", "frostline run list")
+		return nil, nil, f.With("next", encode("frostline run list"))
 	}
 	current, _, f := l.currentSession(ctx)
 	if f != nil {
@@ -63,18 +63,18 @@ func (l *logsCall) autopsy(ctx context.Context, engine ports.AutopsyEngine, name
 	}
 	got, err := engine.Analyze(ctx, req)
 	if err != nil {
-		return nil, nil, fail("device-failed", "the autopsy could not be read: "+firstLine(err.Error())).with("next", "frostline doctor")
+		return nil, nil, fail("device-failed", "the autopsy could not be read: "+firstLine(err.Error())).With("next", encode("frostline doctor"))
 	}
 	switch got.Error {
 	case "":
 	case "permission", "not-found":
-		return nil, nil, fail(got.Error, got.Message).with("next", "frostline run list")
+		return nil, nil, fail(got.Error, got.Message).With("next", encode("frostline run list"))
 	default:
-		return nil, nil, fail("device-failed", "the autopsy tool refused: "+got.Error).with("next", "frostline doctor")
+		return nil, nil, fail("device-failed", "the autopsy tool refused: "+got.Error).With("next", encode("frostline doctor"))
 	}
 	reply, err := orderedObject(got.Result)
 	if err != nil {
-		return nil, nil, fail("device-failed", "the autopsy tool answered something unreadable").with("next", "frostline doctor")
+		return nil, nil, fail("device-failed", "the autopsy tool answered something unreadable").With("next", encode("frostline doctor"))
 	}
 	return reply, got.Human, nil
 }

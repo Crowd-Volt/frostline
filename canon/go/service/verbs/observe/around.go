@@ -35,8 +35,7 @@ func (v *Verbs) prepare(ctx context.Context, c *service.Request, r *run, want *s
 	for _, text := range want.Pixel {
 		spec, err := observe.ParsePixel(text, e.width, e.height)
 		if err != nil {
-			return nil, r.failed(fail("usage", err.Error()).
-				with("next", "frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2")), false
+			return nil, r.failed(fail("usage", err.Error()).With("next", encode("frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2"))), false
 		}
 		e.pixels = append(e.pixels, spec)
 	}
@@ -88,7 +87,7 @@ func (j *judging) Check(ctx context.Context, done *service.InputDone) service.Ex
 		r.echo.set(name, done.Durations[name])
 	}
 	if done.Effect != nil {
-		f.with("effect", done.Effect)
+		f.Set("effect", encode(done.Effect))
 	}
 	out := r.failed(f)
 	out.Started = true // the input was sent, whatever its conditions found

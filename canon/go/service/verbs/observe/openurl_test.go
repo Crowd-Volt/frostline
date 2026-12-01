@@ -541,7 +541,7 @@ func TestExitCodesOfAFailedStartAreThePythonOnes(t *testing.T) {
 	t.Parallel()
 	for kind, want := range map[string]int{"launch-failed": 8, "disk": 9, "verify": 10, "full": 4, "busy": 4, "no-first-frame": 12, "unsupported": 12, "internal": 22, "tool-failed": 21,
 		"usage": 2, "gone": 6, "timeout": 5, "mystery": 1} {
-		if got := exitCode(kind); got != want {
+		if got := service.ExitFor(service.Class(kind)); got != want {
 			t.Errorf("exit of %s = %d, want %d", kind, got, want)
 		}
 	}

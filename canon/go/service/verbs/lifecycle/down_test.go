@@ -222,7 +222,7 @@ func downArgs(t *testing.T, raw string) service.Args {
 func (h *downHarness) call(p principal.Principal, device, raw string) (service.Reply, map[string]any) {
 	h.t.Helper()
 	var out bytes.Buffer
-	c := &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: downArgs(h.t, raw), Principal: p, Team: true, Device: wire.DeviceID(device)}
+	c := &service.Request{Caller: service.Caller{Principal: p, Team: true}, Stdout: &out, Output: wire.OutputJSON, Args: downArgs(h.t, raw), Device: wire.DeviceID(device)}
 	reply, err := h.down().Handle(h.t.Context(), c)
 	if err != nil {
 		h.t.Fatal(err)
@@ -386,7 +386,7 @@ func TestADeviceThatRunsANewerSessionAfterTheWaitIsLeftAlone(t *testing.T) {
 		return true, nil
 	}
 	var out bytes.Buffer
-	reply, err := d.Handle(t.Context(), &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: downArgs(t, `{}`), Principal: member, Team: true, Device: "d1"})
+	reply, err := d.Handle(t.Context(), &service.Request{Caller: service.Caller{Principal: member, Team: true}, Stdout: &out, Output: wire.OutputJSON, Args: downArgs(t, `{}`), Device: "d1"})
 	if err != nil || reply.Err != nil {
 		t.Fatalf("down: %v %+v", err, reply.Err)
 	}
@@ -555,7 +555,7 @@ func TestAHumanRefusalPrintsItsNextStep(t *testing.T) {
 		"named by the failure": {`{"timeout":12}`, "  Next:  frostline --device d1 wait --for device-gone --timeout 120"},
 	} {
 		var out, errOut bytes.Buffer
-		c := &service.Request{Stdout: &out, Stderr: &errOut, Output: wire.OutputHuman, Args: downArgs(t, tc.raw), Principal: member, Team: true, Device: "d1"}
+		c := &service.Request{Caller: service.Caller{Principal: member, Team: true}, Stdout: &out, Stderr: &errOut, Output: wire.OutputHuman, Args: downArgs(t, tc.raw), Device: "d1"}
 		if _, err := h.down().Handle(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}

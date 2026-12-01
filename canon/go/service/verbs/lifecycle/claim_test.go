@@ -115,12 +115,12 @@ func runClaim(t *testing.T, book *claimBook, p *principal.Principal, device wire
 	t.Helper()
 	var out bytes.Buffer
 	h := &Claim{Reads: claimReads(book)}
-	reply, err := h.Handle(t.Context(), &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: claimArgs(t, raw), Principal: *p, Device: device, Team: true})
+	reply, err := h.Handle(t.Context(), &service.Request{Caller: service.Caller{Principal: *p, Team: true}, Stdout: &out, Output: wire.OutputJSON, Args: claimArgs(t, raw), Device: device})
 	return &claimed{err: err, out: out.String(), reply: reply}
 }
 
 func (c *claimed) code() wire.Code {
-	var wireErr *wire.Error
+	var wireErr *service.Failure
 	if errors.As(c.err, &wireErr) {
 		return wireErr.Code
 	}
@@ -213,7 +213,7 @@ func TestAClaimOnASingleOwnerBoxChangesNothing(t *testing.T) {
 	book := &claimBook{owners: map[string]string{}}
 	var out bytes.Buffer
 	h := &Claim{Reads: claimReads(book)}
-	reply, err := h.Handle(t.Context(), &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: claimArgs(t, `{"session":"s1"}`), Principal: *carolP})
+	reply, err := h.Handle(t.Context(), &service.Request{Caller: service.Caller{Principal: *carolP}, Stdout: &out, Output: wire.OutputJSON, Args: claimArgs(t, `{"session":"s1"}`)})
 	if err != nil || reply.Err != nil || len(book.owners) != 0 || !strings.Contains(out.String(), `"ok":true`) {
 		t.Fatalf("%v %v %v %s", err, reply.Err, book.owners, out.String())
 	}

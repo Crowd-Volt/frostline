@@ -13,7 +13,6 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
-	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -59,13 +58,40 @@ func (o downOpts) words(ask lifecycle.DownAsk) ports.StopSpec {
 
 func unixSeconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
 
-// stopFailure is a refusal as the CLI's Fail makes it.
-func stopFailure(class, message string, fields map[string]any) *ports.StopFailure {
-	raw := make(map[string]json.RawMessage, len(fields))
+// cliFail is a refusal as the CLI's Fail makes it: a class, its words and the fields the object carries beside them.
+func cliFail(class, message string, fields map[string]any) *service.Failure {
+	f := service.StepFailure(class, message)
 	for k, v := range fields {
-		raw[k] = mustRaw(v)
+		f.Set(k, mustRaw(v))
 	}
-	return &ports.StopFailure{Class: class, Message: message, Fields: raw}
+	if next := f.Text("next"); next != "" {
+		f.Next = next
+	}
+	return f
+}
+
+// failWithRaw is fail with the fields as raw JSON.
+func failWithRaw(class, message string, fields map[string]json.RawMessage) *service.Failure {
+	f := service.StepFailure(class, message)
+	for k, v := range fields {
+		f.Set(k, v)
+	}
+	if next := f.Text("next"); next != "" {
+		f.Next = next
+	}
+	return f
+}
+
+// stepFailureOf is a step's refusal (ports.StopFailure: its class and words, with the fields it answered with) as the verb's failure.
+func stepFailureOf(step *ports.StopFailure) *service.Failure {
+	f := service.StepFailure(step.Class, step.Message)
+	for k, v := range step.Fields {
+		f.Set(k, v)
+	}
+	if next := f.Text("next"); next != "" {
+		f.Next = next
+	}
+	return f
 }
 
 // plain is a step's answer as the object the verb works on.
@@ -90,12 +116,16 @@ func rowsOf(raw json.RawMessage) []map[string]any {
 }
 
 // failureOf is err as a refusal: a step's own, else an internal failure.
-func failureOf(err error) *ports.StopFailure {
-	var f *ports.StopFailure
-	if errors.As(err, &f) {
-		return f
+func failureOf(err error) *service.Failure {
+	var own *service.Failure
+	if errors.As(err, &own) {
+		return own
 	}
-	return stopFailure("internal", err.Error(), nil)
+	var step *ports.StopFailure
+	if errors.As(err, &step) {
+		return stepFailureOf(step)
+	}
+	return cliFail("internal", err.Error(), nil)
 }
 
 // defaultNext is frostline_core.NEXT_BY_KIND for the classes `down` answers with: the next step of an error that names none.
@@ -107,23 +137,6 @@ var defaultNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
 	"cleanup-failed": "ask the administrator to check cleanup helper permissions and retry down",
 	"error":          "frostline doctor --last",
 	"internal":       "frostline report --out /tmp   (a bundle to attach)",
-}
-
-// exitOf is frostline_core.EXIT for the classes `down` answers with (anything else is a plain error, 1).
-func exitOf(class string) (exit int, code wire.Code) {
-	switch class {
-	case "usage":
-		return 2, wire.CodeUsage
-	case "no-session":
-		return 3, wire.CodeNoSession
-	case "busy":
-		return 4, wire.CodeBusy
-	case "timeout":
-		return 5, wire.CodeDeadline
-	case "internal":
-		return 22, wire.CodeDeviceFailure
-	}
-	return 1, wire.CodeDeviceFailure
 }
 
 // downRec is a stored session as `down` judges it.
@@ -201,11 +214,7 @@ func (h *Down) supervisorGone(ctx context.Context, r *downRec, until time.Time) 
 }
 
 func target(c *service.Request, device string) ports.RunAs {
-	account := c.Principal.Account
-	if c.Principal.Role == principal.RoleService {
-		account = ""
-	}
-	return ports.RunAs{Device: device, Account: account, Env: c.Env}
+	return ports.RunAs{Device: device, Account: c.StepAccount(), Env: c.Env}
 }
 
 // Handle answers one down call.
@@ -222,12 +231,12 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	}
 	if isSet(args.All) {
 		if msg := lifecycle.DownAllUsage(ask); msg != "" {
-			return h.refuse(c, started, stopFailure("usage", msg, nil)), nil
+			return h.refuse(c, started, cliFail("usage", msg, nil)), nil
 		}
 		return h.all(ctx, c, started, opts)
 	}
 	if ask.StartedBefore != nil && !lifecycle.ValidStartedBefore(*ask.StartedBefore) {
-		return h.refuse(c, started, stopFailure("usage", fmt.Sprintf("--started-before takes a time in seconds since 1970 (got %v)", *ask.StartedBefore), nil)), nil
+		return h.refuse(c, started, cliFail("usage", fmt.Sprintf("--started-before takes a time in seconds since 1970 (got %v)", *ask.StartedBefore), nil)), nil
 	}
 	res, err := h.one(ctx, c, string(c.Device), ask, opts, started)
 	if err != nil {
@@ -266,7 +275,7 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 				if device != "" {
 					dv = "--device " + device + " "
 				}
-				return nil, stopFailure("busy", "a warm claim of the standby on this device is in progress: nothing was stopped",
+				return nil, cliFail("busy", "a warm claim of the standby on this device is in progress: nothing was stopped",
 					map[string]any{"next": "frostline " + dv + "down   (again, once the claim is done)"})
 			}
 			return nil, err
@@ -297,7 +306,7 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		if device != "" {
 			dv = "--device " + device + " "
 		}
-		return nil, stopFailure("timeout", fmt.Sprintf("the stop was asked for, but the device is still tearing down after %d s (it goes on by itself)", int(o.timeout)),
+		return nil, cliFail("timeout", fmt.Sprintf("the stop was asked for, but the device is still tearing down after %d s (it goes on by itself)", int(o.timeout)),
 			map[string]any{"session": cur.id, "stopping": true, "teardown": "partial",
 				"remaining_resources": []map[string]any{{"kind": "supervisor", "pid": cur.rec.SupervisorPID}},
 				"next":                "frostline " + dv + "wait --for device-gone --timeout 120   (returns when it is down); or frostline " + dv + "down --wait --timeout 120"})
@@ -580,7 +589,7 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 }
 
 // allFailure is the cleanup-failed refusal of a `down --all` that left something: it carries the whole answer.
-func allFailure(out map[string]any, stopped []map[string]any, left []map[string]any, live []string, waited float64) *ports.StopFailure {
+func allFailure(out map[string]any, stopped []map[string]any, left []map[string]any, live []string, waited float64) *service.Failure {
 	what := "a down failed"
 	next := "frostline ps   (what is still up)"
 	switch {
@@ -602,7 +611,7 @@ func allFailure(out map[string]any, stopped []map[string]any, left []map[string]
 			fields[k] = v
 		}
 	}
-	return stopFailure("cleanup-failed", fmt.Sprintf("down --all stopped %d device(s) but %s", len(stopped), what), fields)
+	return cliFail("cleanup-failed", fmt.Sprintf("down --all stopped %d device(s) but %s", len(stopped), what), fields)
 }
 
 // answer writes a `down` result; one that is not ok (a teardown that left something) is a refusal of class cleanup-failed.
@@ -616,43 +625,22 @@ func (h *Down) answer(c *service.Request, started time.Time, res map[string]any)
 				fields[k] = v
 			}
 		}
-		return h.refuse(c, started, stopFailure(class, message, fields)), nil
+		return h.refuse(c, started, cliFail(class, message, fields)), nil
 	}
 	return h.reply(c, "down", started, res, func(m status.Marks) []string { return downLines(m, res) })
 }
 
 // refuse is frostline_core's Fail for `down`: the JSON object on stdout (the human line on stderr), the exit of its class.
-func (h *Down) refuse(c *service.Request, started time.Time, f *ports.StopFailure) service.Reply {
-	exit, code := exitOf(f.Class)
-	obj := map[string]any{"ok": false, "cmd": "down", "error": f.Class, "message": f.Message}
-	for k, v := range f.Fields {
-		obj[k] = v
+func (h *Down) refuse(c *service.Request, started time.Time, f *service.Failure) service.Reply {
+	f.Cmd, f.Started = "down", true
+	if next := f.Text("next"); next != "" {
+		f.Next = next
 	}
-	next := ""
-	if raw, ok := f.Fields["next"]; ok {
-		_ = json.Unmarshal(raw, &next) // the fields are raw JSON: a string only after decoding
+	if f.Next == "" {
+		f.Next = defaultNext[f.Public()]
 	}
-	if next == "" && defaultNext[f.Class] != "" {
-		next = defaultNext[f.Class]
-		obj["next"] = next
-	}
-	obj["ms"] = round1(float64(h.now().Sub(started).Microseconds()) / 1000)
-	body, err := json.Marshal(obj)
-	if err != nil {
-		body = nil
-	}
-	out, text := c.Stdout, string(body)+"\n"
-	if c.Output != wire.OutputJSON {
-		marks := status.UnicodeMarks
-		if h.Marks != nil {
-			marks = h.Marks(c)
-		}
-		out, text = c.Stderr, strings.Join(failureLines(marks, f.Message, "", next), "\n")+"\n"
-	}
-	if out != nil {
-		_, _ = fmt.Fprint(out, text)
-	}
-	return service.Reply{Code: exit, Started: true, Err: &wire.Error{Code: code, Message: f.Message, Effect: wire.EffectNone, Data: body}}
+	f.SetMS(float64(h.now().Sub(started).Microseconds()) / 1000)
+	return f.Reply(c, h.marks(c))
 }
 
 // downLines is frostline_human.r_down (no colour).
@@ -718,7 +706,7 @@ func (h *Down) nothingRunning(c *service.Request) service.Reply {
 }
 
 // noSession is the refusal of a stop with nothing to stop, with the shutdown block of a teardown that was not done.
-func noSession() *ports.StopFailure {
-	return stopFailure("no-session", "no frostline session", map[string]any{"shutdown_resources": map[string]any{
+func noSession() *service.Failure {
+	return cliFail("no-session", "no frostline session", map[string]any{"shutdown_resources": map[string]any{
 		"runtime_stopped": nil, "private_mounts": "unknown", "retained_shared_caches": []string{}, "errors": []string{"no-session"}, "cleanup_verified": false}})
 }

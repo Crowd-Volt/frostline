@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"frostline/domain/status"
 	"math"
 	"path/filepath"
 	"strings"
@@ -37,33 +38,33 @@ type screenshotReply struct {
 func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Request, uid uint32) (answered service.Reply) {
 	args, ok := service.TypedArguments(c.Args).(*schema.ScreenshotArgs)
 	if !ok {
-		return observeError(wire.CodeUsage, "invalid screenshot arguments", 2)
+		return observeError(wire.CodeUsage, "invalid screenshot arguments")
 	}
 	var path string
 	if args.Path != nil {
 		path = *args.Path
 	}
 	if path != "" && path != "-" && !filepath.IsAbs(path) {
-		return observeError(wire.CodeUsage, "screenshot needs an absolute caller destination", 2)
+		return observeError(wire.CodeUsage, "screenshot needs an absolute caller destination")
 	}
 	opts := ctrl.CaptureOptions{TimeoutMS: 5000}
 	opts.Native = args.Native != nil && *args.Native
 	if args.Scale != nil {
 		if *args.Scale < 1 || *args.Scale > 3 {
-			return observeError(wire.CodeUsage, "screenshot scale must be 1, 2 or 3", 2)
+			return observeError(wire.CodeUsage, "screenshot scale must be 1, 2 or 3")
 		}
 		opts.Scale = uint8(*args.Scale)
 		opts.Native = true
 	}
 	if commitErr := c.Commit(); commitErr != nil {
-		return observeError(wire.CodeDenied, "screenshot authorization changed", 2)
+		return observeError(wire.CodeDenied, "screenshot authorization changed")
 	}
 	session, err := hostfacts.OpenObservation(ctx, b.r.State, uid, model.DeviceID(c.Device), b.owners)
 	if err != nil {
 		return captureFailure(err)
 	}
-	if c.RunOwnerOnly && !ownsDevice(&c.Principal, session.Owner()) {
-		return observeError(wire.CodeDenied, "the run is private to its owner", 2)
+	if c.RunOwnerOnly && !c.Owns(session.Owner()) {
+		return observeError(wire.CodeDenied, "the run is private to its owner")
 	}
 	started := time.Now()
 	sample, err := session.CapturePNG(ctx, opts, args.Alpha != nil && *args.Alpha)
@@ -75,7 +76,7 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 		return captureFailure(errScreenshotArtifact)
 	}
 	if commitErr := c.Commit(); commitErr != nil {
-		return observeError(wire.CodeDenied, "screenshot authorization changed", 2)
+		return observeError(wire.CodeDenied, "screenshot authorization changed")
 	}
 	if checkErr := session.Check(ctx); checkErr != nil {
 		return captureFailure(checkErr)
@@ -154,30 +155,28 @@ func captureFailure(err error) service.Reply {
 	stall := observerStall(remote)
 	switch {
 	case errors.Is(err, hostfacts.ErrNoControlSocket):
-		return observeNext(wire.CodeEvidenceUnavailable,
-			"nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)", 21,
+		return observeNext(wire.CodeEvidenceUnavailable, "nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)",
 			"evidence-unavailable", "frostline relaunch   (restarts the app and keeps its data)")
 	case errors.As(err, &relaunch) && relaunch.Abandoned:
 		// The relaunch command ended without finishing and nothing will clear the record: say what to run.
-		return observeNext(wire.CodeNoSession, "the device relaunch was abandoned; nothing is finishing it", 3,
+		return observeNext(wire.CodeNoSession, "the device relaunch was abandoned; nothing is finishing it",
 			"relaunch-abandoned", "frostline relaunch   (or frostline down)")
 	case errors.As(err, &relaunch):
-		return observeNext(wire.CodeNoSession, "the device is relaunching", 3, "no-session", "frostline wait-stable   (then try again)")
+		return observeNext(wire.CodeNoSession, "the device is relaunching", "no-session", "frostline wait-stable   (then try again)")
 	case errors.Is(err, hostfacts.ErrNoControlSession), code == "no-session":
-		return observeError(wire.CodeNoSession, "no current device session", 3)
+		return observeError(wire.CodeNoSession, "no current device session")
 	case errors.Is(err, ctrl.ErrStale), code == "stale-session", code == "stale":
-		return observeError(wire.CodeStaleSession, "the device session changed while observing", 3)
+		return observeError(wire.CodeStaleSession, "the device session changed while observing")
 	case code == "timeout" && stall != nil:
 		return observerStallOutcome(stall)
 	case errors.Is(err, context.DeadlineExceeded), code == "timeout":
-		return observeError(wire.CodeDeadline, "the observation timed out", 5)
+		return observeError(wire.CodeDeadline, "the observation timed out")
 	case code == "busy":
-		return observeError(wire.CodeBusy, "the resident is busy", 4)
+		return observeError(wire.CodeBusy, "the resident is busy")
 	case code == "device-failed":
-		return observeError(wire.CodeDeviceFailure, "the resident could not observe the device", 20)
+		return observeError(wire.CodeDeviceFailure, "the resident could not observe the device")
 	default:
-		return observeDetail(wire.CodeEvidenceUnavailable, "the resident could not supply checked evidence", 21,
-			&service.Failure{Error: "evidence-unavailable", Why: evidenceWhy(err)})
+		return service.FailCode(wire.CodeEvidenceUnavailable, "the resident could not supply checked evidence").WithText("why", evidenceWhy(err)).Outcome()
 	}
 }
 
@@ -204,16 +203,10 @@ func evidenceWhy(err error) string {
 }
 
 // observeNext is observeError with the public error name and the command to run next, which the text and JSON replies show.
-func observeNext(code wire.Code, message string, exit int, name, next string) service.Reply {
-	return observeDetail(code, message, exit, &service.Failure{Error: name, Next: next})
-}
-
-func observeDetail(code wire.Code, message string, exit int, fields *service.Failure) service.Reply {
-	data, err := json.Marshal(fields)
-	if err != nil {
-		data = nil
-	}
-	return service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone, Data: data}}
+func observeNext(code wire.Code, message, name, next string) service.Reply {
+	f := service.FailCode(code, message)
+	f.Name, f.Next = name, next
+	return f.Outcome()
 }
 
 // stallReport is the part of a resident's timeout answer a reply uses (soak 11-25): the state of the read, and the numbers
@@ -250,12 +243,13 @@ func observerStall(remote *ctrl.RemoteError) *stallReport {
 // (two reads in a row not started) or started and not finished. It never says the host is busy: nothing here measures that.
 func observerStallOutcome(report *stallReport) service.Reply {
 	if report == nil {
-		return observeError(wire.CodeDeadline, "the observation timed out", 5)
+		return observeError(wire.CodeDeadline, "the observation timed out")
 	}
 	const relaunch = "if reads keep timing out, frostline relaunch restarts the app and keeps its data"
 	waited := report.WaitedMS / 1000
 	waitedMS := int64(math.Round(report.WaitedMS))
-	fields := &service.Failure{Error: "timeout", ReadState: report.ReadState, WaitedMS: &waitedMS}
+	fields := &service.Failure{Class: service.ClassTimeout, Code: wire.CodeDeadline}
+	fields.WithText("read_state", report.ReadState).SetInt("waited_ms", waitedMS)
 	var message string
 	switch report.ReadState {
 	case "no-pickup":
@@ -271,16 +265,17 @@ func observerStallOutcome(report *stallReport) service.Reply {
 		message = fmt.Sprintf("the app's main thread has not finished the read after %.1f s (busy or blocked)", waited)
 		if report.QueuedMS != nil {
 			queuedMS := int64(math.Round(*report.QueuedMS))
-			fields.QueuedMS = &queuedMS
+			fields.SetInt("queued_ms", queuedMS)
 			message = fmt.Sprintf("the read started after %.1f s in the app's main-thread queue and has not finished after %.1f s (busy or blocked)", float64(queuedMS)/1000, waited)
 		}
 		fields.Next = "retry in a moment, or frostline ui-tree --compact to read less; " + relaunch
 	}
-	return observeDetail(wire.CodeDeadline, message, 5, fields)
+	fields.Message = message
+	return fields.Outcome()
 }
 
-func observeError(code wire.Code, message string, exit int) service.Reply {
-	return service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone}}
+func observeError(code wire.Code, message string) service.Reply {
+	return service.FailCode(code, message).Outcome()
 }
 
 // renderObservationFailure keeps CLI failures visible to callers that consume
@@ -289,17 +284,17 @@ func renderObservationFailure(call *service.Request, outcome service.Reply) serv
 	if outcome.Err == nil || call.Reply != wire.ReplyText {
 		return outcome
 	}
-	reply, detail := service.FailureReply(call.Verb, outcome.Err)
-	if call.Output != wire.OutputJSON {
-		_, _ = fmt.Fprintf(call.Stderr, "x %s\n", outcome.Err.Message)
-		if detail.Why != "" {
-			_, _ = fmt.Fprintf(call.Stderr, "  Why:   %s\n", detail.Why)
+	f := service.FailureOf(call.Verb, outcome.Err)
+	f.Human = func(m status.Marks) []string {
+		lines := []string{m.Fail + " " + f.Message}
+		if why := f.Text("why"); why != "" {
+			lines = append(lines, "  Why:   "+why)
 		}
-		if detail.Next != "" {
-			_, _ = fmt.Fprintf(call.Stderr, "  Next:  %s\n", detail.Next)
+		if f.Next != "" {
+			lines = append(lines, "  Next:  "+f.Next)
 		}
-		return outcome
+		return lines
 	}
-	_, _ = fmt.Fprintf(call.Stdout, "%s\n", reply)
+	f.Reply(call, status.ASCIIMarks)
 	return outcome
 }

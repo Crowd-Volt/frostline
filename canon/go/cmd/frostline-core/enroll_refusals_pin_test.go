@@ -153,7 +153,7 @@ func TestEnrollRefusalsPinned(t *testing.T) {
 			h := enrollHandler(store, member, tc.sign)
 			args, err := decoders(map[string]service.Handler{"_enroll": h})["_enroll"](json.RawMessage(tc.args))
 			must(t, err)
-			out, _ := h(t.Context(), &service.Request{Principal: tc.who, Args: args, Origin: tc.origin})
+			out, _ := h(t.Context(), &service.Request{Caller: service.Caller{Principal: tc.who, Origin: tc.origin}, Args: args})
 			if out.Code != tc.exit || out.Err == nil || out.Err.Code != tc.code || out.Err.Message != tc.message {
 				t.Fatalf("%s: got exit %d err %+v, want exit %d %s %q", tc.args, out.Code, out.Err, tc.exit, tc.code, tc.message)
 			}
@@ -168,7 +168,7 @@ func TestEnrollRefusalsPinned(t *testing.T) {
 // schema decoder: usage, never a panic.
 func TestEnrollHandlerWithoutDecodedArguments(t *testing.T) {
 	out, _ := enrollHandler(pinEnrollStore{}, func(string) (uint32, error) { return 1001, nil }, nil)(t.Context(),
-		&service.Request{Principal: principal.Principal{Account: "boss", Role: principal.RoleAdmin, UID: 1000}, Origin: wire.OriginCLI})
+		&service.Request{Caller: service.Caller{Principal: principal.Principal{Account: "boss", Role: principal.RoleAdmin, UID: 1000}, Origin: wire.OriginCLI}})
 	if out.Code != 2 || out.Err == nil || out.Err.Code != wire.CodeUsage || !strings.HasPrefix(out.Err.Message, "usage: _enroll mint NAME") {
 		t.Fatalf("got %+v", out)
 	}

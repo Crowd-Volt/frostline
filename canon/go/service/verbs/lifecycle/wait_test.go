@@ -51,8 +51,12 @@ func newWaitRig(t *testing.T, session map[string]any, sessErr error, steps map[s
 
 func (r *waitRig) run(t *testing.T, account string, team bool, device, args string) (service.Reply, map[string]any, string) {
 	t.Helper()
-	c := &service.Request{Args: decoded(t, "wait", args), Principal: principal.Principal{Account: account, Role: principal.RoleMember}, Team: team,
-		Device: wire.DeviceID(device), Output: wire.OutputJSON}
+	c := &service.Request{
+		Caller: service.Caller{Principal: principal.Principal{Account: account, Role: principal.RoleMember}, Team: team},
+		Args:   decoded(t, "wait", args),
+		Device: wire.DeviceID(device),
+		Output: wire.OutputJSON,
+	}
 	if account == "" {
 		c.Principal.Role = principal.RoleService
 	}

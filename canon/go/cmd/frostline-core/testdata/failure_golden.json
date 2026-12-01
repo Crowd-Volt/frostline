@@ -1,0 +1,866 @@
+[
+ {
+  "name": "gate/that device belongs to alice/json",
+  "stdout": "",
+  "stderr": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"that device belongs to alice\",\"ok\":false}\n",
+  "wire_code": "denied",
+  "wire_message": "that device belongs to alice",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "cmd": "look",
+   "error": "permission",
+   "message": "that device belongs to alice",
+   "ok": false
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "gate/that device belongs to alice/human",
+  "stdout": "",
+  "stderr": "frostline: that device belongs to alice\n",
+  "wire_code": "denied",
+  "wire_message": "that device belongs to alice",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "cmd": "look",
+   "error": "permission",
+   "message": "that device belongs to alice",
+   "ok": false
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "gate/no app is running/json",
+  "stdout": "",
+  "stderr": "{\"cmd\":\"look\",\"error\":\"no-session\",\"message\":\"no app is running\",\"ok\":false}\n",
+  "wire_code": "no-session",
+  "wire_message": "no app is running",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "cmd": "look",
+   "error": "no-session",
+   "message": "no app is running",
+   "ok": false
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "gate/no app is running/human",
+  "stdout": "",
+  "stderr": "frostline: no app is running\n",
+  "wire_code": "no-session",
+  "wire_message": "no app is running",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "cmd": "look",
+   "error": "no-session",
+   "message": "no app is running",
+   "ok": false
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "observe/no-session/json",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"no-session\",\"message\":\"no current device session\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "no-session",
+  "wire_message": "no current device session",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "observe/no-session/human",
+  "stdout": "",
+  "stderr": "x no current device session\n",
+  "wire_code": "no-session",
+  "wire_message": "no current device session",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "observe/stale/json",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"stale-session\",\"message\":\"the device session changed while observing\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "stale_session",
+  "wire_message": "the device session changed while observing",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "observe/stale/human",
+  "stdout": "",
+  "stderr": "x the device session changed while observing\n",
+  "wire_code": "stale_session",
+  "wire_message": "the device session changed while observing",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "observe/deadline/json",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"message\":\"the observation timed out\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "the observation timed out",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "observe/deadline/human",
+  "stdout": "",
+  "stderr": "x the observation timed out\n",
+  "wire_code": "deadline",
+  "wire_message": "the observation timed out",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "observe/busy/json",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"busy\",\"message\":\"the resident is busy\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "busy",
+  "wire_message": "the resident is busy",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 4,
+  "started": false
+ },
+ {
+  "name": "observe/busy/human",
+  "stdout": "",
+  "stderr": "x the resident is busy\n",
+  "wire_code": "busy",
+  "wire_message": "the resident is busy",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 4,
+  "started": false
+ },
+ {
+  "name": "observe/device/json",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"device-failed\",\"message\":\"the resident could not observe the device\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the resident could not observe the device",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "observe/device/human",
+  "stdout": "",
+  "stderr": "x the resident could not observe the device\n",
+  "wire_code": "device_failure",
+  "wire_message": "the resident could not observe the device",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "observe/next/json",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"no-session\",\"message\":\"the device is relaunching\",\"next\":\"frostline wait-stable   (then try again)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "no-session",
+  "wire_message": "the device is relaunching",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "no-session",
+   "next": "frostline wait-stable   (then try again)"
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "observe/next/human",
+  "stdout": "",
+  "stderr": "x the device is relaunching\n  Next:  frostline wait-stable   (then try again)\n",
+  "wire_code": "no-session",
+  "wire_message": "the device is relaunching",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "no-session",
+   "next": "frostline wait-stable   (then try again)"
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "observe/evidence/json",
+  "stdout": "{\"cmd\":\"screenshot\",\"error\":\"evidence-unavailable\",\"message\":\"the resident could not supply checked evidence\",\"ok\":false,\"why\":\"read resident tree: boom\"}\n",
+  "stderr": "",
+  "wire_code": "evidence_unavailable",
+  "wire_message": "the resident could not supply checked evidence",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "evidence-unavailable",
+   "next": "",
+   "why": "read resident tree: boom"
+  },
+  "exit": 21,
+  "started": false
+ },
+ {
+  "name": "observe/evidence/human",
+  "stdout": "",
+  "stderr": "x the resident could not supply checked evidence\n  Why:   read resident tree: boom\n",
+  "wire_code": "evidence_unavailable",
+  "wire_message": "the resident could not supply checked evidence",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "evidence-unavailable",
+   "next": "",
+   "why": "read resident tree: boom"
+  },
+  "exit": 21,
+  "started": false
+ },
+ {
+  "name": "observe/stall-no-pickup/json",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"message\":\"the in-app observer did not pick the read up in 4.1 s (it is not running)\",\"next\":\"frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)\",\"ok\":false,\"read_state\":\"no-pickup\",\"waited_ms\":4100}\n",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "the in-app observer did not pick the read up in 4.1 s (it is not running)",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "timeout",
+   "next": "frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)",
+   "read_state": "no-pickup",
+   "waited_ms": 4100
+  },
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "observe/stall-no-pickup/human",
+  "stdout": "",
+  "stderr": "x the in-app observer did not pick the read up in 4.1 s (it is not running)\n  Next:  frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)\n",
+  "wire_code": "deadline",
+  "wire_message": "the in-app observer did not pick the read up in 4.1 s (it is not running)",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "timeout",
+   "next": "frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)",
+   "read_state": "no-pickup",
+   "waited_ms": 4100
+  },
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "observe/stall-blocked/json",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"message\":\"the app's main thread has not started this read or the one before it (blocked)\",\"next\":\"frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked\",\"ok\":false,\"read_state\":\"blocked\",\"waited_ms\":4100}\n",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "the app's main thread has not started this read or the one before it (blocked)",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "timeout",
+   "next": "frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked",
+   "read_state": "blocked",
+   "waited_ms": 4100
+  },
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "observe/stall-blocked/human",
+  "stdout": "",
+  "stderr": "x the app's main thread has not started this read or the one before it (blocked)\n  Next:  frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked\n",
+  "wire_code": "deadline",
+  "wire_message": "the app's main thread has not started this read or the one before it (blocked)",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "timeout",
+   "next": "frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked",
+   "read_state": "blocked",
+   "waited_ms": 4100
+  },
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "observe/stall-queued/json",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"message\":\"the app's main thread has not started the read after 4.1 s (busy or blocked)\",\"next\":\"retry in a moment (frostline status shows how busy the host is), or frostline wait-for LABEL --timeout 20, which waits longer; if reads keep timing out, frostline relaunch restarts the app and keeps its data\",\"ok\":false,\"read_state\":\"queued\",\"waited_ms\":4100}\n",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "the app's main thread has not started the read after 4.1 s (busy or blocked)",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "timeout",
+   "next": "retry in a moment (frostline status shows how busy the host is), or frostline wait-for LABEL --timeout 20, which waits longer; if reads keep timing out, frostline relaunch restarts the app and keeps its data",
+   "read_state": "queued",
+   "waited_ms": 4100
+  },
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "observe/stall-queued/human",
+  "stdout": "",
+  "stderr": "x the app's main thread has not started the read after 4.1 s (busy or blocked)\n  Next:  retry in a moment (frostline status shows how busy the host is), or frostline wait-for LABEL --timeout 20, which waits longer; if reads keep timing out, frostline relaunch restarts the app and keeps its data\n",
+  "wire_code": "deadline",
+  "wire_message": "the app's main thread has not started the read after 4.1 s (busy or blocked)",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "timeout",
+   "next": "retry in a moment (frostline status shows how busy the host is), or frostline wait-for LABEL --timeout 20, which waits longer; if reads keep timing out, frostline relaunch restarts the app and keeps its data",
+   "read_state": "queued",
+   "waited_ms": 4100
+  },
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "observe/stall-walking/json",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"message\":\"the read started after 1.5 s in the app's main-thread queue and has not finished after 4.1 s (busy or blocked)\",\"next\":\"retry in a moment, or frostline ui-tree --compact to read less; if reads keep timing out, frostline relaunch restarts the app and keeps its data\",\"ok\":false,\"queued_ms\":1500,\"read_state\":\"walking\",\"waited_ms\":4100}\n",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "the read started after 1.5 s in the app's main-thread queue and has not finished after 4.1 s (busy or blocked)",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "timeout",
+   "next": "retry in a moment, or frostline ui-tree --compact to read less; if reads keep timing out, frostline relaunch restarts the app and keeps its data",
+   "queued_ms": 1500,
+   "read_state": "walking",
+   "waited_ms": 4100
+  },
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "observe/stall-walking/human",
+  "stdout": "",
+  "stderr": "x the read started after 1.5 s in the app's main-thread queue and has not finished after 4.1 s (busy or blocked)\n  Next:  retry in a moment, or frostline ui-tree --compact to read less; if reads keep timing out, frostline relaunch restarts the app and keeps its data\n",
+  "wire_code": "deadline",
+  "wire_message": "the read started after 1.5 s in the app's main-thread queue and has not finished after 4.1 s (busy or blocked)",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "error": "timeout",
+   "next": "retry in a moment, or frostline ui-tree --compact to read less; if reads keep timing out, frostline relaunch restarts the app and keeps its data",
+   "queued_ms": 1500,
+   "read_state": "walking",
+   "waited_ms": 4100
+  },
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "observe/stall-nil/json",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"timeout\",\"message\":\"the observation timed out\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "the observation timed out",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "observe/stall-nil/human",
+  "stdout": "",
+  "stderr": "x the observation timed out\n",
+  "wire_code": "deadline",
+  "wire_message": "the observation timed out",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 5,
+  "started": false
+ },
+ {
+  "name": "owner/usage/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "usage: _owner get|set|clear|list KIND [NAME [OWNER]]",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "owner/usage/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "usage: _owner get|set|clear|list KIND [NAME [OWNER]]",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "enroll/usage/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "usage: _owner get|set|clear|list KIND [NAME [OWNER]]",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "enroll/usage/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "usage: _owner get|set|clear|list KIND [NAME [OWNER]]",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "owner/denied/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "_owner is for the Frostline service and frostline-admin only",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "owner/denied/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "_owner is for the Frostline service and frostline-admin only",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "enroll/denied/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "_owner is for the Frostline service and frostline-admin only",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "enroll/denied/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "_owner is for the Frostline service and frostline-admin only",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "owner/device/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the store failed",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "owner/device/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the store failed",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "enroll/device/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the store failed",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "enroll/device/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the store failed",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": null,
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "blob/missing/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "blob is not committed",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "missing"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/missing/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "blob is not committed",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "missing"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/mismatch/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "blob does not match its sha256",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "mismatch"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/mismatch/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "blob does not match its sha256",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "mismatch"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/range/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "upload range does not continue the blob",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "range"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/range/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "upload range does not continue the blob",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "range"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/busy/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "busy",
+  "wire_message": "another upload of this blob is in progress",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "range"
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "blob/busy/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "busy",
+  "wire_message": "another upload of this blob is in progress",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "range"
+  },
+  "exit": 4,
+  "started": true
+ },
+ {
+  "name": "blob/input/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "invalid blob request",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "input"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/input/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "invalid blob request",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "input"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/toolarge/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "a blob is at most 4 GiB",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "input"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/toolarge/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "a blob is at most 4 GiB",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "input"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/space/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "archive would exceed caller or box storage limits",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "space"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/space/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "denied",
+  "wire_message": "archive would exceed caller or box storage limits",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "blob": "space"
+  },
+  "exit": 2,
+  "started": true
+ },
+ {
+  "name": "blob/eof/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "unexpected EOF",
+  "wire_effect": "unknown",
+  "row": "",
+  "wire_data": {
+   "blob": "interrupted"
+  },
+  "exit": 5,
+  "started": true
+ },
+ {
+  "name": "blob/eof/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "unexpected EOF",
+  "wire_effect": "unknown",
+  "row": "",
+  "wire_data": {
+   "blob": "interrupted"
+  },
+  "exit": 5,
+  "started": true
+ },
+ {
+  "name": "blob/stall/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "the upload stalled: no byte arrived within 30 s",
+  "wire_effect": "unknown",
+  "row": "",
+  "wire_data": {
+   "blob": "interrupted"
+  },
+  "exit": 5,
+  "started": true
+ },
+ {
+  "name": "blob/stall/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "deadline",
+  "wire_message": "the upload stalled: no byte arrived within 30 s",
+  "wire_effect": "unknown",
+  "row": "",
+  "wire_data": {
+   "blob": "interrupted"
+  },
+  "exit": 5,
+  "started": true
+ },
+ {
+  "name": "blob/store/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the blob store failed",
+  "wire_effect": "unknown",
+  "row": "",
+  "wire_data": {
+   "blob": "store"
+  },
+  "exit": 20,
+  "started": true
+ },
+ {
+  "name": "blob/store/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the blob store failed",
+  "wire_effect": "unknown",
+  "row": "",
+  "wire_data": {
+   "blob": "store"
+  },
+  "exit": 20,
+  "started": true
+ },
+ {
+  "name": "blob/other/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the blob store failed",
+  "wire_effect": "unknown",
+  "row": "",
+  "wire_data": {
+   "blob": "store"
+  },
+  "exit": 20,
+  "started": true
+ },
+ {
+  "name": "blob/other/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the blob store failed",
+  "wire_effect": "unknown",
+  "row": "",
+  "wire_data": {
+   "blob": "store"
+  },
+  "exit": 20,
+  "started": true
+ }
+]

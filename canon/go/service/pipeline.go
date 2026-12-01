@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -103,11 +102,12 @@ func (s *Server) answer(req *Request, out *Reply, said *spoken) {
 	}
 	failed := out.Err
 	if failed == nil {
-		failed = &wire.Error{Code: wire.CodeDeviceFailure, Message: fmt.Sprintf("%s ended with exit %d and no answer", req.Verb, out.Code),
-			Effect: wire.EffectUnknown}
+		silent := Fail(ClassDeviceFailed, fmt.Sprintf("%s ended with exit %d and no answer", req.Verb, out.Code))
+		silent.Effect = wire.EffectUnknown
+		failed = silent.Wire()
 	}
 	if out.Code == 0 {
-		out.Code = ExitFor(failed.Code)
+		out.Code = ExitFor(ClassOf(failed.Code))
 	}
 	to, text := io.Writer(said.out.w), []byte(nil)
 	if req.Output == wire.OutputJSON {
@@ -124,14 +124,13 @@ func (s *Server) answer(req *Request, out *Reply, said *spoken) {
 // CallerIOFailure is the reply to a caller I/O step that failed (staging an input, publishing an output): the cause on stderr, exit
 // 125 and a typed error whose class is stage before the call's work began and publication after it, with the cause in the message.
 func CallerIOFailure(stderr io.Writer, started bool, cause error) Reply {
-	class, effect := "stage", wire.EffectNone
+	f := Fail(ClassCallerIO, fmt.Sprintf("caller I/O failed: %v", cause))
+	f.Name, f.Started, f.Next = "stage", started, "frostline status   (is the device up?), then repeat"
 	if started {
-		class, effect = "publication", wire.EffectUnknown
+		f.Name, f.Effect = "publication", wire.EffectUnknown
 	}
-	data, _ := json.Marshal(Failure{Error: class, Next: "frostline status   (is the device up?), then repeat"})
 	_, _ = fmt.Fprintf(stderr, "frostline: caller I/O failed: %v\n", cause)
-	return Reply{Code: 125, Started: started, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: fmt.Sprintf("caller I/O failed: %v", cause),
-		Effect: effect, Data: data}}
+	return f.Outcome()
 }
 
 // nextFor is the next step a failure that names none is given, for the codes whose answer is the same for every verb.
@@ -152,8 +151,7 @@ func nextFor(code wire.Code) string {
 // serve runs a Go verb's handler under the panic guard and makes one outcome of what it returned.
 func (s *Server) serve(ctx context.Context, native Native, registered bool, req *Request) (out Reply) {
 	if !registered {
-		return Reply{Code: ExitFor(wire.CodeDeviceFailure), Err: &wire.Error{Code: wire.CodeDeviceFailure,
-			Message: string(req.Verb) + " has no Go handler", Effect: wire.EffectNone}}
+		return Fail(ClassDeviceFailed, string(req.Verb)+" has no Go handler").Outcome()
 	}
 	defer func() {
 		if r := recover(); r != nil {
@@ -163,8 +161,9 @@ func (s *Server) serve(ctx context.Context, native Native, registered bool, req 
 	}()
 	reply, err := native.Handle(ctx, req)
 	if err != nil {
-		var refusal *wire.Error
-		if !errors.As(err, &refusal) { // a *wire.Error is a refusal the handler worded for the caller; any other is the core's to explain
+		var refusal *Failure
+		var wired *wire.Error
+		if !errors.As(err, &refusal) && !errors.As(err, &wired) { // a *Failure is a refusal the handler worded for the caller; any other is the core's to explain
 			s.cfg.Log.Error("handler failed", "verb", req.Verb, "call", req.ID, "why", err)
 		}
 		return failedReply(req, err)
@@ -176,12 +175,17 @@ func (s *Server) serve(ctx context.Context, native Native, registered bool, req 
 // it is, with the standard exit for its code; anything else is a device failure with a fixed message, whose cause is only
 // in the core's log.
 func failedReply(req *Request, err error) Reply {
+	var failure *Failure
+	if errors.As(err, &failure) && failure != nil {
+		return failure.Outcome()
+	}
 	var failed *wire.Error
 	if errors.As(err, &failed) && failed != nil {
-		return Reply{Code: ExitFor(failed.Code), Err: failed}
+		return Reply{Code: ExitFor(ClassOf(failed.Code)), Err: failed}
 	}
-	return Reply{Code: ExitFor(wire.CodeDeviceFailure), Err: &wire.Error{Code: wire.CodeDeviceFailure,
-		Message: "the service failed while it served " + string(req.Verb), Effect: wire.EffectUnknown}}
+	f := Fail(ClassDeviceFailed, "the service failed while it served "+string(req.Verb))
+	f.Effect = wire.EffectUnknown
+	return f.Outcome()
 }
 
 // logServed writes the one line that says who served a call: the Go handler or the Python CLI (and why a call a Go handler took

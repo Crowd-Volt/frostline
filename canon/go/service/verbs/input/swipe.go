@@ -208,8 +208,8 @@ func onScreen(display model.Geometry, from, to [2]float64) error {
 	}
 	both := []([2]float64){from, to}
 	message := fmt.Sprintf("point %.6g,%.6g is outside the %dx%d screen (points, not pixels)", from[0], from[1], width, height)
-	out := &InputRefusal{Message: message, Screen: []int64{width, height},
-		Next: "frostline ui-tree --compact   (the frames of what is on screen, in points)"}
+	out := service.Fail(service.ClassUsage, message).WithInts("screen", []int64{width, height})
+	out.Next = "frostline ui-tree --compact   (the frames of what is on screen, in points)"
 	pixels := !slices.ContainsFunc(both, func(p [2]float64) bool { return !inside([2]float64{p[0] / 3, p[1] / 3}) })
 	if pixels {
 		fixed := make([]string, len(both))

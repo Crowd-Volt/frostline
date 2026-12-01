@@ -70,7 +70,7 @@ func TestExclusiveCallsRunOneAtATimeAndAWaiterThatLeavesFreesItsPlace(t *testing
 func TestWedgedDeviceIsBusyUntilResetOrTheCallEnds(t *testing.T) {
 	s := NewScheduler(16)
 	s.Wedge("d1", "c1")
-	if _, e := s.Admit(t.Context(), "d1", 1000, Shared); e == nil || e.Code != wire.CodeBusy || string(e.Data) != `{"reason":"wedged"}` {
+	if _, e := s.Admit(t.Context(), "d1", 1000, Shared); e == nil || e.Code != wire.CodeBusy || string(e.Wire().Data) != `{"reason":"wedged"}` {
 		t.Fatalf("%v", e)
 	}
 	gen := s.Generation("d1")
@@ -135,7 +135,7 @@ func TestBoxWideCap(t *testing.T) {
 		}
 		held = append(held, tk)
 	}
-	if _, e := s.Admit(t.Context(), "other", 1000, Shared); e == nil || string(e.Data) != `{"reason":"box-full"}` {
+	if _, e := s.Admit(t.Context(), "other", 1000, Shared); e == nil || string(e.Wire().Data) != `{"reason":"box-full"}` {
 		t.Fatalf("%v", e)
 	}
 	for _, tk := range held {

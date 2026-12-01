@@ -1,0 +1,610 @@
+[
+ {
+  "name": "refusal/next/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"tap takes X Y or REF\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "tap takes X Y or REF",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"tap takes X Y or REF\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "refusal/next/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"tap takes X Y or REF\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "tap takes X Y or REF",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"tap takes X Y or REF\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "refusal/default-next/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"swipe wants four numbers\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "swipe wants four numbers",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"swipe wants four numbers\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "refusal/default-next/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"swipe wants four numbers\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "swipe wants four numbers",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"swipe wants four numbers\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "refusal/restart/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline --device d2 down   (then frostline --device d2 up APP; relaunch keeps the old supervisor)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline --device d2 down   (then frostline --device d2 up APP; relaunch keeps the old supervisor)\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "refusal/restart/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline --device d2 down   (then frostline --device d2 up APP; relaunch keeps the old supervisor)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline --device d2 down   (then frostline --device d2 up APP; relaunch keeps the old supervisor)\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "refusal/restart-solo/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline down   (then frostline up APP; relaunch keeps the old supervisor)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline down   (then frostline up APP; relaunch keeps the old supervisor)\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "refusal/restart-solo/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline down   (then frostline up APP; relaunch keeps the old supervisor)\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again (nothing was sent)\",\"ms\":0,\"next\":\"frostline down   (then frostline up APP; relaunch keeps the old supervisor)\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "refusal/screen/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "refusal/screen/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "refusal/pixels/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "refusal/pixels/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "outside/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "outside/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "outside-pixels/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "outside-pixels/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "stale-ref/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"stale-ref\",\"message\":\"that ref is from an older screen\",\"ms\":0,\"next\":\"frostline look --only buttons\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "that ref is from an older screen",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"stale-ref\",\"message\":\"that ref is from an older screen\",\"ms\":0,\"next\":\"frostline look --only buttons\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "stale-ref/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"stale-ref\",\"message\":\"that ref is from an older screen\",\"ms\":0,\"next\":\"frostline look --only buttons\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "that ref is from an older screen",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"stale-ref\",\"message\":\"that ref is from an older screen\",\"ms\":0,\"next\":\"frostline look --only buttons\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "aim/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"tap takes X Y or REF\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "tap takes X Y or REF",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"tap takes X Y or REF\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "aim/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"tap takes X Y or REF\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "tap takes X Y or REF",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"tap takes X Y or REF\",\"ms\":0,\"next\":\"frostline tap --help\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "pixel/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \\\"not\\\"): got 'oops'\",\"ms\":0,\"next\":\"frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \"not\"): got 'oops'",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \\\"not\\\"): got 'oops'\",\"ms\":0,\"next\":\"frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "pixel/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \\\"not\\\"): got 'oops'\",\"ms\":0,\"next\":\"frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \"not\"): got 'oops'",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \\\"not\\\"): got 'oops'\",\"ms\":0,\"next\":\"frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2\",\"ok\":false}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "no-session/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stderr": "",
+  "wire_code": "stale_session",
+  "wire_message": "no app is running: nothing has been started",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "no-session/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stderr": "",
+  "wire_code": "stale_session",
+  "wire_message": "no app is running: nothing has been started",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "no-session-device/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stderr": "",
+  "wire_code": "stale_session",
+  "wire_message": "no app is running: nothing has been started on device d2",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "no-session-device/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stderr": "",
+  "wire_code": "stale_session",
+  "wire_message": "no app is running: nothing has been started on device d2",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 3,
+  "started": false
+ },
+ {
+  "name": "other/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "tap failed",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "other/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "tap failed",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "usage-typed/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "bad input",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "usage-typed/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "bad input",
+  "wire_effect": "none",
+  "row": "",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "device-typed/json",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the device failed",
+  "wire_effect": "unknown",
+  "row": "",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "device-typed/human",
+  "stdout": "",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the device failed",
+  "wire_effect": "unknown",
+  "row": "",
+  "wire_data": {
+   "id": "r1"
+  },
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "no-effect/json",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-effect\",\"message\":\"the screen did not change\",\"ms\":0,\"ok\":false,\"screen_changed\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the screen did not change",
+  "wire_effect": "applied",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-effect\",\"message\":\"the screen did not change\",\"ms\":0,\"ok\":false,\"screen_changed\":false}",
+  "wire_data": {
+   "error": "no-effect",
+   "id": "r1",
+   "next": ""
+  },
+  "exit": 18,
+  "started": false
+ },
+ {
+  "name": "no-effect/human",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-effect\",\"message\":\"the screen did not change\",\"ms\":0,\"ok\":false,\"screen_changed\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the screen did not change",
+  "wire_effect": "applied",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-effect\",\"message\":\"the screen did not change\",\"ms\":0,\"ok\":false,\"screen_changed\":false}",
+  "wire_data": {
+   "error": "no-effect",
+   "id": "r1",
+   "next": ""
+  },
+  "exit": 18,
+  "started": false
+ },
+ {
+  "name": "back/not-navigated/json",
+  "stdout": "{\"cmd\":\"back\",\"error\":\"not-navigated\",\"message\":\"back did not leave this screen\",\"ms\":0,\"next\":\"frostline look\",\"ok\":false,\"screen_changed\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "back did not leave this screen",
+  "wire_effect": "applied",
+  "row": "{\"cmd\":\"back\",\"error\":\"not-navigated\",\"message\":\"back did not leave this screen\",\"ms\":0,\"next\":\"frostline look\",\"ok\":false,\"screen_changed\":false}",
+  "wire_data": {
+   "error": "not-navigated",
+   "id": "r1",
+   "next": "frostline look"
+  },
+  "exit": 15,
+  "started": true
+ },
+ {
+  "name": "back/not-navigated/human",
+  "stdout": "{\"cmd\":\"back\",\"error\":\"not-navigated\",\"message\":\"back did not leave this screen\",\"ms\":0,\"next\":\"frostline look\",\"ok\":false,\"screen_changed\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "back did not leave this screen",
+  "wire_effect": "applied",
+  "row": "{\"cmd\":\"back\",\"error\":\"not-navigated\",\"message\":\"back did not leave this screen\",\"ms\":0,\"next\":\"frostline look\",\"ok\":false,\"screen_changed\":false}",
+  "wire_data": {
+   "error": "not-navigated",
+   "id": "r1",
+   "next": "frostline look"
+  },
+  "exit": 15,
+  "started": true
+ },
+ {
+  "name": "back/device-failed/json",
+  "stdout": "{\"cmd\":\"back\",\"error\":\"device-failed\",\"message\":\"the screen could not be read: boom\",\"ms\":0,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the screen could not be read: boom",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"back\",\"error\":\"device-failed\",\"message\":\"the screen could not be read: boom\",\"ms\":0,\"ok\":false}",
+  "wire_data": {
+   "error": "device-failed",
+   "id": "r1",
+   "next": ""
+  },
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "back/device-failed/human",
+  "stdout": "{\"cmd\":\"back\",\"error\":\"device-failed\",\"message\":\"the screen could not be read: boom\",\"ms\":0,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the screen could not be read: boom",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"back\",\"error\":\"device-failed\",\"message\":\"the screen could not be read: boom\",\"ms\":0,\"ok\":false}",
+  "wire_data": {
+   "error": "device-failed",
+   "id": "r1",
+   "next": ""
+  },
+  "exit": 20,
+  "started": false
+ },
+ {
+  "name": "type/usage/json",
+  "stdout": "{\"cmd\":\"type\",\"error\":\"usage\",\"message\":\"type takes TEXT\",\"ms\":0,\"next\":\"frostline type --help\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "type takes TEXT",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"type\",\"error\":\"usage\",\"message\":\"type takes TEXT\",\"ms\":0,\"next\":\"frostline type --help\",\"ok\":false}",
+  "wire_data": {
+   "error": "usage",
+   "id": "r1",
+   "next": "frostline type --help"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "type/usage/human",
+  "stdout": "{\"cmd\":\"type\",\"error\":\"usage\",\"message\":\"type takes TEXT\",\"ms\":0,\"next\":\"frostline type --help\",\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "usage",
+  "wire_message": "type takes TEXT",
+  "wire_effect": "none",
+  "row": "{\"cmd\":\"type\",\"error\":\"usage\",\"message\":\"type takes TEXT\",\"ms\":0,\"next\":\"frostline type --help\",\"ok\":false}",
+  "wire_data": {
+   "error": "usage",
+   "id": "r1",
+   "next": "frostline type --help"
+  },
+  "exit": 2,
+  "started": false
+ },
+ {
+  "name": "type/verify/json",
+  "stdout": "{\"cmd\":\"type\",\"error\":\"verify\",\"message\":\"the field does not hold the text\",\"ms\":0,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the field does not hold the text",
+  "wire_effect": "applied",
+  "row": "{\"cmd\":\"type\",\"error\":\"verify\",\"message\":\"the field does not hold the text\",\"ms\":0,\"ok\":false}",
+  "wire_data": {
+   "error": "verify",
+   "id": "r1",
+   "next": ""
+  },
+  "exit": 10,
+  "started": true
+ },
+ {
+  "name": "type/verify/human",
+  "stdout": "{\"cmd\":\"type\",\"error\":\"verify\",\"message\":\"the field does not hold the text\",\"ms\":0,\"ok\":false}\n",
+  "stderr": "",
+  "wire_code": "device_failure",
+  "wire_message": "the field does not hold the text",
+  "wire_effect": "applied",
+  "row": "{\"cmd\":\"type\",\"error\":\"verify\",\"message\":\"the field does not hold the text\",\"ms\":0,\"ok\":false}",
+  "wire_data": {
+   "error": "verify",
+   "id": "r1",
+   "next": ""
+  },
+  "exit": 10,
+  "started": true
+ }
+]

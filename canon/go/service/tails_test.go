@@ -243,7 +243,7 @@ func TestAWatchHoldsItsDeviceUntilItEnds(t *testing.T) {
 			}
 			return func() { released.Add(1) }
 		}}}
-	call := &Request{Principal: principal.Principal{UID: 1000, Account: "alice"}, Device: "d1"}
+	call := &Request{Caller: Caller{Principal: principal.Principal{UID: 1000, Account: "alice"}}, Device: "d1"}
 	running := make(chan struct{})
 	end := s.track(call, func(context.Context) *Tail { close(running); return &Tail{} }, "d1", time.Now().Add(time.Minute))
 	if held.Load() != 1 || released.Load() != 0 || deviceHeld != "d1" {

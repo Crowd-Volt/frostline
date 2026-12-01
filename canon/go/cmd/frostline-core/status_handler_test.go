@@ -89,8 +89,13 @@ func statusCall(t *testing.T, account string, team bool, device string) *service
 	if account == "" {
 		role = principal.RoleService
 	}
-	return &service.Request{Args: args, Principal: principal.Principal{Account: account, Role: role},
-		Team: team, Device: wire.DeviceID(device), Output: wire.OutputJSON, Reply: wire.ReplyText}
+	return &service.Request{
+		Caller: service.Caller{Principal: principal.Principal{Account: account, Role: role}, Team: team},
+		Args:   args,
+		Device: wire.DeviceID(device),
+		Output: wire.OutputJSON,
+		Reply:  wire.ReplyText,
+	}
 }
 
 type statusOut struct {

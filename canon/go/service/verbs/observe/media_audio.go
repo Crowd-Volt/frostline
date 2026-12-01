@@ -43,7 +43,7 @@ func (v *Verbs) serveAudio(ctx context.Context, c *service.Request) (service.Rep
 	if failed != nil {
 		return m.r.failed(failed), nil
 	}
-	return m.r.finish(reply, nil), nil
+	return m.r.finish(reply), nil
 }
 
 // capture is where a session's audio is: the folder, and whether it is the live device's.
@@ -72,7 +72,7 @@ func (v *Verbs) findAudio(ctx context.Context, rec *record) (capture, bool) {
 }
 
 // noAudio is frostline_errors.no_audio: which of the three it is.
-func (v *Verbs) noAudio(ctx context.Context, rec *record, env string) *failure {
+func (v *Verbs) noAudio(ctx context.Context, rec *record, env string) *service.Failure {
 	live, run := audioDirs(rec)
 	var dirs []string
 	have := false
@@ -87,19 +87,16 @@ func (v *Verbs) noAudio(ctx context.Context, rec *record, env string) *failure {
 	}
 	switch {
 	case env == "0":
-		return fail("not-found", "no audio capture in this session: FROSTLINE_AUDIO_CAPTURE=0 is set, which turns the capture off").
-			with("why", "capture-off").with("next", "unset FROSTLINE_AUDIO_CAPTURE; frostline down; frostline up NAME")
+		return fail("not-found", "no audio capture in this session: FROSTLINE_AUDIO_CAPTURE=0 is set, which turns the capture off").With("why", encode("capture-off")).With("next", encode("unset FROSTLINE_AUDIO_CAPTURE; frostline down; frostline up NAME"))
 	case have:
-		return fail("not-found", "no audio capture in this session yet: the device's audio server is on, but the app has not played a sound").
-			with("why", "nothing-played").with("next", "make the app play something (tap what starts it), then: frostline audio")
+		return fail("not-found", "no audio capture in this session yet: the device's audio server is on, but the app has not played a sound").With("why", encode("nothing-played")).With("next", encode("make the app play something (tap what starts it), then: frostline audio"))
 	}
 	where := "audio folder"
 	if len(dirs) > 0 {
 		where = dirs[0]
 	}
 	return fail("not-found", fmt.Sprintf("no audio capture in this session: the device's audio server did not start one (no %s). The session was started "+
-		"without audio, or with FROSTLINE_AUDIO_CAPTURE=0", where)).with("why", "audio-server-off").
-		with("next", "frostline down; frostline up NAME   (without FROSTLINE_AUDIO_CAPTURE=0), then play a sound and run frostline audio")
+		"without audio, or with FROSTLINE_AUDIO_CAPTURE=0", where)).With("why", encode("audio-server-off")).With("next", encode("frostline down; frostline up NAME   (without FROSTLINE_AUDIO_CAPTURE=0), then play a sound and run frostline audio"))
 }
 
 // The bounds of a capture verb's work: the windows of a stats pass, a take's frame list, its frame size and its video bytes.
@@ -110,32 +107,32 @@ const (
 	maxMuxBytes    = 128 << 30
 )
 
-func (v *Verbs) audio(ctx context.Context, m *mediaCall, a *schema.AudioArgs) (*object, *failure) {
+func (v *Verbs) audio(ctx context.Context, m *mediaCall, a *schema.AudioArgs) (*object, *service.Failure) {
 	window := 1.0
 	if a.Window != nil {
 		window = *a.Window
 	}
 	if math.IsNaN(window) || window <= 0 || window > 3600 {
-		return nil, fail("usage", "--window must be a number of seconds above 0 and at most 3600").with("next", "frostline audio --window 1")
+		return nil, fail("usage", "--window must be a number of seconds above 0 and at most 3600").With("next", encode("frostline audio --window 1"))
 	}
 	fps := int64(60)
 	if a.Fps != nil {
 		fps = *a.Fps
 	}
 	if fps < 1 || fps > 240 {
-		return nil, fail("usage", "--fps must be between 1 and 240").with("next", "frostline audio --mux TAKE --out FILE.mp4 --fps 60")
+		return nil, fail("usage", "--fps must be between 1 and 240").With("next", encode("frostline audio --mux TAKE --out FILE.mp4 --fps 60"))
 	}
 	var rec *record
 	var ident *takeIdent
 	var files tarFiles
 	if deref(a.Mux) != "" {
-		var f *failure
+		var f *service.Failure
 		if files, ident, rec, f = v.takeSource(ctx, m); f != nil || rec == nil || ident == nil {
 			return nil, orNoSession(f)
 		}
 		defer files.close()
 	} else {
-		var f *failure
+		var f *service.Failure
 		if rec, _, f = m.session(ctx); f != nil {
 			return nil, f
 		}
@@ -180,8 +177,7 @@ func (v *Verbs) audio(ctx context.Context, m *mediaCall, a *schema.AudioArgs) (*
 		out.set("copy", newObject().set("path", deref(a.Out)).set("frames", n).set("seconds", py(observe.Round(float64(n)/float64(rate), 3))))
 	}
 	if n, rate := meta.Frames(wav.Size()); n > 0 && float64(n)/math.Max(1, math.Floor(float64(rate)*window)) > maxWindows {
-		return nil, fail("usage", fmt.Sprintf("--window %g gives more than %d windows for this capture: use a longer window", window, maxWindows)).
-			with("next", "frostline audio --window 1")
+		return nil, fail("usage", fmt.Sprintf("--window %g gives more than %d windows for this capture: use a longer window", window, maxWindows)).With("next", encode("frostline audio --window 1"))
 	}
 	st, err := audio.Measure(wav, wav.Size(), meta, window, mixSilenceDBFS, v.dirName(found.dir)+"/device.wav")
 	if err != nil {
@@ -242,7 +238,7 @@ func statsObject(st *audio.Stats, window float64, perWindow bool) *object {
 }
 
 // sendWAV gives the caller a standalone WAV of the capture, its header written for the bytes on disk.
-func (m *mediaCall) sendWAV(wav ports.LogFile, n, rate int64) *failure {
+func (m *mediaCall) sendWAV(wav ports.LogFile, n, rate int64) *service.Failure {
 	file, err := os.CreateTemp("", "frostline-audio-*")
 	if err != nil {
 		return fail("device-failed", "could not make the copy")
@@ -267,7 +263,7 @@ type takeIdent struct {
 
 // takeSource is _take_source: a take names the session it was recorded from. Only a trusted run record provides source paths on a
 // team box; on a single-user box the take's own record names them.
-func (v *Verbs) takeSource(ctx context.Context, m *mediaCall) (tarFiles, *takeIdent, *record, *failure) {
+func (v *Verbs) takeSource(ctx context.Context, m *mediaCall) (tarFiles, *takeIdent, *record, *service.Failure) {
 	if m.c.InputFile == nil {
 		return nil, nil, nil, fail("permission", "The recording has no verifiable source session.")
 	}
@@ -289,7 +285,7 @@ func (v *Verbs) takeSource(ctx context.Context, m *mediaCall) (tarFiles, *takeId
 		files.close()
 		return nil, nil, nil, fail("permission", "The recording source could not be verified.")
 	}
-	if !m.logs.team {
+	if !m.logs.who.Team {
 		rec := parseRecord(body)
 		if rec == nil {
 			files.close()
@@ -327,7 +323,7 @@ func (v *Verbs) takeSource(ctx context.Context, m *mediaCall) (tarFiles, *takeId
 	return nil, nil, nil, fail("permission", "The recording source could not be verified.")
 }
 
-func (m *mediaCall) sendFile(name string, file *os.File) *failure {
+func (m *mediaCall) sendFile(name string, file *os.File) *service.Failure {
 	size, err := file.Seek(0, io.SeekEnd)
 	if _, rerr := file.Seek(0, io.SeekStart); err != nil || rerr != nil || m.c.Artifact == nil {
 		return fail("device-failed", "could not deliver the file")
@@ -424,13 +420,13 @@ func muxWindow(f *takeFrames, meta audio.Meta, wavSize int64) (*object, float64,
 		set("overlap_s", py(observe.Round(overlap, 3))).set("epoch_monotonic_ns", epoch).set("basis", "seconds from the take's first frame on the device CLOCK_MONOTONIC"), overlap, true
 }
 
-func muxFailure(err error) *failure {
-	return fail("tool-failed", "mux failed: "+err.Error()).with("next", "frostline doctor --host   (is ffmpeg installed?), then frostline audio --window 1")
+func muxFailure(err error) *service.Failure {
+	return fail("tool-failed", "mux failed: "+err.Error()).With("next", encode("frostline doctor --host   (is ffmpeg installed?), then frostline audio --window 1"))
 }
 
 // muxAudio is the mux of frostline_audio.mux: the take's frames sampled onto an fps grid (each slot shows the newest frame at its
 // time) and the audio placed by its epoch on the same clock, trimmed or delayed, never resampled; the MP4 goes to the caller.
-func (v *Verbs) muxAudio(ctx context.Context, m *mediaCall, a *schema.AudioArgs, out *object, files tarFiles, ident *takeIdent, wav ports.LogFile, meta audio.Meta, fps int64) *failure {
+func (v *Verbs) muxAudio(ctx context.Context, m *mediaCall, a *schema.AudioArgs, out *object, files tarFiles, ident *takeIdent, wav ports.LogFile, meta audio.Meta, fps int64) *service.Failure {
 	framesFile := files["frames.json"]
 	if framesFile == nil {
 		return muxFailure(errors.New("no frames.json in the take"))
@@ -449,11 +445,11 @@ func (v *Verbs) muxAudio(ctx context.Context, m *mediaCall, a *schema.AudioArgs,
 	if want := ident.Epoch; want != 0 && ok {
 		if got, _ := meta.Epoch("monotonic_ns"); float64(got) != want {
 			return fail("mismatch", fmt.Sprintf("this audio capture is not the one the take was recorded with (capture epoch %d, take %d): "+
-				"mux while the take's session is up, or use the take's own video.mkv", got, int64(want))).with("window", window).with("dir", "")
+				"mux while the take's session is up, or use the take's own video.mkv", got, int64(want))).With("window", encode(window)).With("dir", encode(""))
 		}
 	}
 	if ok && overlap <= 0 {
-		return fail("mismatch", "the audio capture does not overlap the take").with("window", window)
+		return fail("mismatch", "the audio capture does not overlap the take").With("window", encode(window))
 	}
 	ff, err := ffmpegPath()
 	if err != nil {

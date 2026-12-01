@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"frostline/domain/status"
-	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -52,7 +51,7 @@ func (r *Reads) refuseUsage(c *service.Request, cmd string, started time.Time, m
 	if next != "" {
 		fields["next"], _ = json.Marshal(next) //nolint:errchkjson // a string
 	}
-	return r.refuseLaunch(c, cmd, started, &ports.StopFailure{Class: "usage", Message: message, Fields: fields})
+	return r.refuseLaunch(c, cmd, started, failWithRaw("usage", message, fields))
 }
 
 // pathish is frostline_core._pathish without the look at the caller's folder: an APP argument that names a path, not an added

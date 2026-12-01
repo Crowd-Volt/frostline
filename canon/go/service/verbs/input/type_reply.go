@@ -125,28 +125,28 @@ const effectApplied = wire.EffectApplied
 
 // unreadType is a read that did not answer while typing, in the CLI's words.
 func unreadType(err error) *typeFailure {
-	out := &typeFailure{kind: "device-failed", exit: 20, next: "frostline status   (is the app still up?), then repeat",
+	out := &typeFailure{kind: "device-failed", class: service.ClassDeviceFailed, next: "frostline status   (is the app still up?), then repeat",
 		message: err.Error()}
 	var read *ports.ReadError
 	if errors.As(err, &read) {
 		switch read.Kind {
 		case ports.ReadNoSession:
-			out.kind, out.exit, out.next = "no-session", 3, "frostline up APP"
+			out.kind, out.class, out.next = "no-session", service.ClassNoSession, "frostline up APP"
 			out.message = "no app is running"
 		case ports.ReadStale:
-			out.kind, out.exit, out.next = "stale-session", exitFailed, nextLook
+			out.kind, out.class, out.next = "stale-session", service.ClassFailed, nextLook
 			out.message = "the session changed while type ran"
 		case ports.ReadStalled, ports.ReadTimedOut:
-			out.kind, out.exit, out.next = "timeout", exitTimedOut, "frostline screenshot, then frostline wait-stable --timeout 20"
+			out.kind, out.class, out.next = "timeout", service.ClassTimeout, "frostline screenshot, then frostline wait-stable --timeout 20"
 		case ports.ReadFailed, ports.ReadNoSocket, ports.ReadRelaunching:
 		}
 	}
 	var typed model.CommandError
 	if errors.As(err, &typed) && typed.Code == model.CodeStaleSession {
-		out.kind, out.exit, out.next = "stale-session", exitFailed, nextLook
+		out.kind, out.class, out.next = "stale-session", service.ClassFailed, nextLook
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		out.kind, out.exit = "timeout", exitTimedOut
+		out.kind, out.class = "timeout", service.ClassTimeout
 	}
 	return out
 }
@@ -171,35 +171,14 @@ func (e *typeFailure) outcome(call *service.Request, start time.Time) service.Re
 	if err != nil {
 		return writeTapFailure(call, start, err)
 	}
-	if call.Reply == wire.ReplyText {
-		_, _ = fmt.Fprintln(call.Stdout, string(raw))
-	}
-	data, err := json.Marshal(struct {
-		ID    model.RequestID `json:"id"`
-		Error string          `json:"error"`
-		Next  string          `json:"next"`
-	}{call.RequestID, e.kind, e.next})
-	if err != nil {
-		return writeTapFailure(call, start, err)
-	}
-	code := wire.CodeDeviceFailure
-	switch e.kind {
-	case "timeout":
-		code = wire.CodeDeadline
-	case "no-session":
-		code = wire.CodeNoSession
-	case "stale-session":
-		code = wire.CodeStaleSession
-	case "usage":
-		code = wire.CodeUsage
-	}
-	effect := wire.EffectNone
-	if e.applied {
-		effect = wire.EffectApplied
-	}
 	message := e.message
 	if message == "" {
 		message = "type failed: " + e.kind
 	}
-	return service.Reply{Row: raw, Code: e.exit, Started: e.applied, Err: &wire.Error{Code: code, Message: message, Effect: effect, Data: data}}
+	f := service.Fail(e.class, message)
+	f.Name, f.Next, f.Code, f.Started = e.kind, e.next, codeOf(e.kind), e.applied
+	if e.applied {
+		f.Effect = wire.EffectApplied
+	}
+	return inputFailure(call, f, raw)
 }

@@ -271,7 +271,7 @@ func (s *Server) track(call *Request, run func(ctx context.Context) *Tail, devic
 // previousFor makes the call wait for the settle still running on its device, and takes the last result for a reply that can
 // carry it. The returned carrier is nil when there is nothing to carry. ranOut is true when the call's own time ended while it
 // waited: nothing was sent, and the caller says so.
-func (s *Server) previousFor(ctx context.Context, call *Request, verb *Verb, device wire.DeviceID, class Class) (held *carrier, ranOut bool) {
+func (s *Server) previousFor(ctx context.Context, call *Request, verb *Verb, device wire.DeviceID, class Share) (held *carrier, ranOut bool) {
 	if class == Reset || class == Store || !settlesFirst(verb) {
 		return nil, false
 	}

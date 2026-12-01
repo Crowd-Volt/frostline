@@ -104,11 +104,11 @@ func TestSeveralDevicesRefusalNamesEveryDeviceAndTheNextCommand(t *testing.T) {
 		Devices []string `json:"devices"`
 		OK      bool     `json:"ok"`
 	}
-	if err := json.Unmarshal(refusal.Data, &got); err != nil {
+	if err := json.Unmarshal(refusal.Printed("look"), &got); err != nil {
 		t.Fatal(err)
 	}
 	const next = "frostline --device alice look   (or export FROSTLINE_DEVICE=NAME once for this shell)"
 	if got.OK || got.Cmd != "look" || got.Error != "usage" || len(got.Devices) != 2 || got.Devices[1] != "alice-2" || got.Message != refusal.Message || got.Next != next {
-		t.Fatalf("refusal data %s", refusal.Data)
+		t.Fatalf("refusal data %s", refusal.Printed("look"))
 	}
 }

@@ -132,8 +132,16 @@ func (h *pushHarness) call(t *testing.T, p principal.Principal, device, raw stri
 	t.Helper()
 	input := plistFile(t, "source")
 	var out bytes.Buffer
-	c := &service.Request{Stdout: &out, Output: mode, Args: pushArgs(t, raw), InputFile: input, InputKind: kind, InputApp: plist,
-		Principal: p, Team: true, Device: wire.DeviceID(device)}
+	c := &service.Request{
+		Caller:    service.Caller{Principal: p, Team: true},
+		Stdout:    &out,
+		Output:    mode,
+		Args:      pushArgs(t, raw),
+		InputFile: input,
+		InputKind: kind,
+		InputApp:  plist,
+		Device:    wire.DeviceID(device),
+	}
 	reply, err := h.handler(t).Handle(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
@@ -341,7 +349,7 @@ func TestAPushNamesItsDataKeyAsTheLaunchDoes(t *testing.T) {
 			}
 			input := plistFile(t, "x")
 			var out bytes.Buffer
-			req := &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: pushArgs(t, args), InputFile: input, InputKind: wire.FDInFile, Principal: c.who, Team: c.team, Device: wire.DeviceID(c.device)}
+			req := &service.Request{Caller: service.Caller{Principal: c.who, Team: c.team}, Stdout: &out, Output: wire.OutputJSON, Args: pushArgs(t, args), InputFile: input, InputKind: wire.FDInFile, Device: wire.DeviceID(c.device)}
 			reply, err := h.handler(t).Handle(t.Context(), req)
 			if err != nil || reply.Code != 0 || decode(t, out.String())["device"] != c.want {
 				t.Fatalf("exit %d, %v: %s", reply.Code, err, out.String())
@@ -409,8 +417,15 @@ func TestAPushOfMoreThanTheLimitIsRefusedBeforeAnythingIsHeld(t *testing.T) {
 	}
 	defer func() { _ = input.Close() }()
 	var out bytes.Buffer
-	reply, err := h.handler(t).Handle(t.Context(), &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: pushArgs(t, `{"app":"Probe","source":"/c/f"}`),
-		InputFile: input, InputKind: wire.FDInFile, Principal: member, Team: true, Device: "alice"})
+	reply, err := h.handler(t).Handle(t.Context(), &service.Request{
+		Caller:    service.Caller{Principal: member, Team: true},
+		Stdout:    &out,
+		Output:    wire.OutputJSON,
+		Args:      pushArgs(t, `{"app":"Probe","source":"/c/f"}`),
+		InputFile: input,
+		InputKind: wire.FDInFile,
+		Device:    "alice",
+	})
 	o := decode(t, out.String())
 	if err != nil || reply.Code != 2 || o["message"] != "push-file takes at most 64 MiB at a time" || len(h.reserved) != 0 {
 		t.Fatalf("exit %d, %v: %v, held %v", reply.Code, err, o, h.reserved)
@@ -462,9 +477,16 @@ func TestAStorageFailureNeverNamesThePrivatePathItFailedOn(t *testing.T) {
 			h := &pushHarness{files: &fakeFiles{entries: []ports.PushEntry{{Name: "f"}}, stageErr: c.stage, publishErr: c.publish}, apps: probeApps()}
 			input := plistFile(t, "x")
 			var out bytes.Buffer
-			_, err := h.handler(t).Handle(t.Context(), &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: pushArgs(t, `{"app":"Probe","source":"/c/f"}`),
-				InputFile: input, InputKind: wire.FDInFile, Principal: member, Team: true, Device: "alice"})
-			var failed *wire.Error
+			_, err := h.handler(t).Handle(t.Context(), &service.Request{
+				Caller:    service.Caller{Principal: member, Team: true},
+				Stdout:    &out,
+				Output:    wire.OutputJSON,
+				Args:      pushArgs(t, `{"app":"Probe","source":"/c/f"}`),
+				InputFile: input,
+				InputKind: wire.FDInFile,
+				Device:    "alice",
+			})
+			var failed *service.Failure
 			if !errors.As(err, &failed) || strings.Contains(failed.Message, "/private") || out.Len() != 0 || len(h.released) != 1 {
 				t.Fatalf("err %v, out %q, released %v", err, out.String(), h.released)
 			}
@@ -506,8 +528,15 @@ func TestACodeModePushReachesOnlyADeviceItsMemberOwns(t *testing.T) {
 				return map[string]string{"r1": c.runOwner}, nil
 			}
 			var out bytes.Buffer
-			req := &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: pushArgs(t, c.args), InputFile: plistFile(t, "x"), InputKind: wire.FDInFile,
-				Principal: c.who, Team: true, Device: wire.DeviceID(c.device), RunOwnerOnly: true}
+			req := &service.Request{
+				Caller:    service.Caller{Principal: c.who, Team: true, RunOwnerOnly: true},
+				Stdout:    &out,
+				Output:    wire.OutputJSON,
+				Args:      pushArgs(t, c.args),
+				InputFile: plistFile(t, "x"),
+				InputKind: wire.FDInFile,
+				Device:    wire.DeviceID(c.device),
+			}
 			if _, err := handler.Handle(t.Context(), req); err != nil {
 				t.Fatal(err)
 			}

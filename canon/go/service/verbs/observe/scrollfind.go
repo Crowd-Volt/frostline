@@ -35,7 +35,7 @@ func interfaceScrollers(screen *ports.Screen) []observe.Scroller {
 // labels: the search ends when a page moves the offset by less than a point (the end of the content), however often a label repeats.
 // Only the largest visible scroll view moves, and the viewport stays where the search stopped, found or not.
 func (v *Verbs) scrollFind(ctx context.Context, c *service.Request, r *run, obs ports.Observer, args *schema.FindArgs,
-	pages int64) (searched, *observe.ScrollReport, *failure) {
+	pages int64) (searched, *observe.ScrollReport, *service.Failure) {
 	later := deref(args.ScrollDir) != "up"
 	report := &observe.ScrollReport{Pages: 0, Stopped: "none", Requested: deref64(args.Scroll)}
 	if pages > 0 {
@@ -82,8 +82,7 @@ func (v *Verbs) scrollFind(ctx context.Context, c *service.Request, r *run, obs 
 			return last, report, fail("usage", "find --scroll has no swipe to move the screen with")
 		}
 		if err = v.Pages.Page(ctx, c, report.Pages+1, x0, y0, x1, y1, observe.ScrollSwipeMS); err != nil {
-			return last, report, fail("device-failed", "the swipe that scrolls the screen failed: "+err.Error()).
-				with("next", "frostline status   (is the app still up?), then repeat")
+			return last, report, fail("device-failed", "the swipe that scrolls the screen failed: "+err.Error()).With("next", encode("frostline status   (is the app still up?), then repeat"))
 		}
 		report.Pages++
 		_ = r.clock.Wait(ctx, scrollSettle)

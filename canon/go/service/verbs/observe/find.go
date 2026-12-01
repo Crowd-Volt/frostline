@@ -38,8 +38,7 @@ func (v *Verbs) find(ctx context.Context, c *service.Request) (service.Reply, er
 	}
 	pages := min(max(deref64(args.Scroll), 0), observe.ScrollMaxPages)
 	if pages > 0 && v.Pages == nil && !flag(args.Unique) {
-		return r.failed(fail("usage", "find --scroll moves the screen, and this core has no swipe to move it with yet").
-			with("next", "frostline swipe, then frostline find LABEL")), nil
+		return r.failed(fail("usage", "find --scroll moves the screen, and this core has no swipe to move it with yet").With("next", encode("frostline swipe, then frostline find LABEL"))), nil
 	}
 	obs, refused, ok := v.opened(ctx, c, r, "find")
 	if !ok {
@@ -101,27 +100,25 @@ func (v *Verbs) find(ctx context.Context, c *service.Request) (service.Reply, er
 	if report != nil {
 		reply.set("scroll", report)
 	}
-	return r.finish(reply, nil), nil
+	return r.finish(reply), nil
 }
 
 // noMatch is the failure of a search that found nothing.
-func noMatch(label string, screen *ports.Screen, report *observe.ScrollReport) *failure {
-	failed := fail("not-found", fmt.Sprintf("no visible node labelled %s%s", observe.PyRepr(label), report.Note())).
-		with("visible", observe.VisibleNames(screen.Nodes, 60))
+func noMatch(label string, screen *ports.Screen, report *observe.ScrollReport) *service.Failure {
+	failed := fail("not-found", fmt.Sprintf("no visible node labelled %s%s", observe.PyRepr(label), report.Note())).With("visible", encode(observe.VisibleNames(screen.Nodes, 60)))
 	if report != nil {
-		failed.with("scroll", report)
+		failed.Set("scroll", encode(report))
 	}
-	return failed.with("next", "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10")
+	return failed.With("next", encode("frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10"))
 }
 
 // ambiguous is the failure of --unique over more than one match.
-func ambiguous(screen *ports.Screen, hits []int) *failure {
-	return fail("ambiguous", "expected one visible match").with("count", len(hits)).
-		with("candidates", candidates(screen.Nodes, hits)).with("next", "add --index N or a longer label")
+func ambiguous(screen *ports.Screen, hits []int) *service.Failure {
+	return fail("ambiguous", "expected one visible match").With("count", encode(len(hits))).With("candidates", encode(candidates(screen.Nodes, hits))).With("next", encode("add --index N or a longer label"))
 }
 
 // seek looks for the label, waiting for it up to wait app seconds and scrolling to it when --scroll says so.
-func (v *Verbs) seek(ctx context.Context, c *service.Request, r *run, obs ports.Observer, args *schema.FindArgs, wait float64) (searched, *observe.ScrollReport, *failure) {
+func (v *Verbs) seek(ctx context.Context, c *service.Request, r *run, obs ports.Observer, args *schema.FindArgs, wait float64) (searched, *observe.ScrollReport, *service.Failure) {
 	deadline := r.clock.Now().Add(time.Duration(wait * float64(r.scale) * float64(time.Second)))
 	found, f := v.search(ctx, r, obs, args, deadline)
 	if f != nil {
@@ -134,7 +131,7 @@ func (v *Verbs) seek(ctx context.Context, c *service.Request, r *run, obs ports.
 }
 
 // search reads the screen until a label matches or the deadline passes, and with --drawn until a match holds ink.
-func (v *Verbs) search(ctx context.Context, r *run, obs ports.Observer, args *schema.FindArgs, deadline time.Time) (searched, *failure) {
+func (v *Verbs) search(ctx context.Context, r *run, obs ports.Observer, args *schema.FindArgs, deadline time.Time) (searched, *service.Failure) {
 	label, contains := deref(args.Label), flag(args.Contains)
 	tw := newTreeWait(obs, r.clock, 300*time.Millisecond)
 	out := searched{drawn: map[observe.NodeID]bool{}}
@@ -164,7 +161,7 @@ func (v *Verbs) search(ctx context.Context, r *run, obs ports.Observer, args *sc
 				return out, notDrawn(label, ink, out.screen.Nodes, out.hits)
 			}
 		} else if len(out.hits) != 0 || !r.clock.Now().Before(deadline) || ctx.Err() != nil {
-			return out, nil
+			return out, nil //nolint:nilerr // a search that ends with matches or at its deadline is the answer, whatever the read said
 		}
 		tw.pause(ctx, deadline.Sub(r.clock.Now()))
 	}
@@ -210,7 +207,7 @@ func (v *Verbs) ocrShows(ctx context.Context, c *service.Request, obs ports.Obse
 }
 
 // notDrawn is the failure of matches that are in the tree with no ink in their frames, and that the frame's OCR does not show.
-func notDrawn(label string, inks []*observe.Ink, nodes []observe.Node, hits []int) *failure {
+func notDrawn(label string, inks []*observe.Ink, nodes []observe.Node, hits []int) *service.Failure {
 	plural := "s"
 	if len(hits) == 1 {
 		plural = ""
@@ -226,8 +223,7 @@ func notDrawn(label string, inks []*observe.Ink, nodes []observe.Node, hits []in
 		frames = append(frames, pyList(nodes[index].Frame))
 	}
 	return fail("not-drawn", fmt.Sprintf("%s is in the ui-tree but not drawn: no ink in its frame%s and OCR does not show it",
-		observe.PyRepr(label), plural)).with("ink", shares).with("frames", frames).
-		with("next", "frostline screenshot   (is it on screen?), or tap --text LABEL (OCR)")
+		observe.PyRepr(label), plural)).With("ink", encode(shares)).With("frames", encode(frames)).With("next", encode("frostline screenshot   (is it on screen?), or tap --text LABEL (OCR)"))
 }
 
 // annotate asks the app's hit test about the matches a selector may tap (visible, centred, not a hosted node), at most 64. The hit

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"frostline/api/wire"
-	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -77,9 +76,7 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	step := &ports.FlowStep{Env: c.Env, Stdout: c.Stdout, Stderr: c.Stderr, Commit: c.Commit, Output: string(c.Output), Device: string(c.Device),
 		Args: c.Args.Argv(), RunOwnerOnly: c.RunOwnerOnly, WantOutput: args.Output != nil, WantPicture: args.FailureAs != nil,
 		Tree: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) }}
-	if c.Principal.Role != principal.RoleService {
-		step.Account = c.Principal.Account
-	}
+	step.Account = c.StepAccount()
 	if c.TTY.Stdout {
 		step.Cols = c.TTY.Cols
 	}
@@ -101,28 +98,33 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	}()
 	switch {
 	case errors.Is(err, ports.ErrFlowNotCommitted):
-		return service.Reply{Code: principal.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: principal.RefusedMessage, Effect: wire.EffectNone}}, nil
+		return service.RefusedFailure().Outcome(), nil
 	case err != nil && !ran.Started:
 		if ctx.Err() != nil {
-			return service.Reply{Code: 130}, nil // the call ended before the engine started: the pipeline reports it
+			return service.Interrupted(), nil // the call ended before the engine started: the pipeline reports it
 		}
 		_, _ = fmt.Fprintf(c.Stderr, "frostline: could not start the command: %v\n", err)
-		return service.Reply{Code: 22}, nil
+		return service.Reply{Code: service.ExitFor(service.ClassInternal)}, nil
 	case err != nil && ran.Code == 0:
 		// The engine said success but its output did not all arrive, or what it left could not be taken: not a success.
-		return service.Reply{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
-			Message: "the command's output was cut off: " + err.Error(), Effect: wire.EffectUnknown}}, nil
+		return handedOver("the command's output was cut off: " + err.Error()), nil
 	}
 	if err != nil { // the flow ended, but what it left for the caller could not be taken: its own exit status stands, and this says why
 		_, _ = fmt.Fprintf(c.Stderr, "frostline: the flow's output could not be handed over: %v\n", err)
 	}
 	if ctx.Err() == nil && c.Artifact != nil {
 		if sendErr := sendFlowArtifacts(c, ran); sendErr != nil {
-			return service.Reply{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
-				Message: "the flow ran but its output could not be handed over: " + sendErr.Error(), Effect: wire.EffectUnknown}}, nil
+			return handedOver("the flow ran but its output could not be handed over: " + sendErr.Error()), nil
 		}
 	}
 	return service.Reply{Code: ran.Code, Started: ran.Started}, nil
+}
+
+// handedOver is the reply of a flow whose output did not all arrive: the engine ran, so what it did is unknown.
+func handedOver(message string) service.Reply {
+	f := service.Fail(service.ClassInternal, message)
+	f.Effect, f.Started = wire.EffectUnknown, true
+	return f.Outcome()
 }
 
 // flowProblem is what is wrong with a flow call's arguments, in the words the caller reads, or "".

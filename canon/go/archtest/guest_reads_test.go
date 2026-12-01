@@ -15,7 +15,8 @@ import (
 // guest folder is never one of them (guest_paths_test.go).
 func hostReadHelper(file, function string) bool {
 	switch file + ":" + function {
-	case "api/local/listen.go:systemdListener", // host: the socket systemd passed
+	case "service/servicetest/golden.go:Check", // host: a test's own record of what a family's refusals answer (testdata)
+		"api/local/listen.go:systemdListener",                            // host: the socket systemd passed
 		"api/local/peer.go:statusIdentity",                               // host: /proc status of a connected peer, by pidfd
 		"api/local/peer.go:readCgroup",                                   // host: /proc cgroup of a connected peer
 		"api/local/peer.go:taskIDs",                                      // host: /proc task list of a connected peer

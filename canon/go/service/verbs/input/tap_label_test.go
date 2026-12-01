@@ -90,7 +90,7 @@ func (l *labelScreens) Frame(context.Context) (ports.Pixels, error) {
 	return ports.Pixels{RGBA: make([]byte, 402*874*4), Width: 402, Height: 874}, nil
 }
 
-func (l *labelScreens) Seek(_ context.Context, _ *service.Request, _ ports.Observer, q service.SeekQuery) (service.Found, *service.SeekFailure) {
+func (l *labelScreens) Seek(_ context.Context, _ *service.Request, _ ports.Observer, q service.SeekQuery) (service.Found, *service.Failure) {
 	l.seeks = append(l.seeks, q)
 	screen := l.screen()
 	return service.Found{Screen: screen, Hits: observe.MatchWithSubstring(screen.Nodes, q.Label, q.Contains), Drawn: map[observe.NodeID]bool{}}, nil

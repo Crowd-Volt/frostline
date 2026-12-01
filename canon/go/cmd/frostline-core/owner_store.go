@@ -246,7 +246,7 @@ func directAdmin(c *service.Request, facts groupFacts) bool {
 // admin-only) and here. A refusal or an unreadable store is an error to the caller, never "no owner".
 func ownerHandler(store ownerStore, facts groupFacts) service.Handler {
 	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
-		box := c.Principal.Role == principal.RoleService || c.Principal.Role == principal.RoleRoot
+		box := c.Box()
 		if !box && !directAdmin(c, facts) {
 			return ownerRefusal(wire.CodeDenied, errOwnerCaller), nil
 		}
@@ -316,9 +316,5 @@ func deref(s *string) string {
 }
 
 func ownerRefusal(code wire.Code, err error) service.Reply {
-	exit := 2
-	if code == wire.CodeDeviceFailure {
-		exit = 20
-	}
-	return service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: err.Error(), Effect: wire.EffectNone}}
+	return service.FailCode(code, err.Error()).Outcome()
 }

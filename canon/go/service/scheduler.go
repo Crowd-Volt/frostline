@@ -2,19 +2,20 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"time"
 
 	"frostline/api/wire"
 )
 
-// Class is how a call shares its device.
-type Class int
+// Share is how a call shares its device.
+type Share int
 
 // The classes.
 const (
 	// Shared calls run concurrently on a device (reads; and every legacy verb, which keeps its own Python locks).
-	Shared Class = iota
+	Shared Share = iota
 	// Exclusive calls run one at a time per device, in arrival order (Go mutations).
 	Exclusive
 	// Reset is `down --force`: it bypasses the queue and a wedge, and bumps the device's generation.
@@ -93,9 +94,10 @@ type Ticket struct {
 	released bool
 }
 
-func busy(reason, message string) *wire.Error {
-	data := []byte(`{"reason":"` + reason + `"}`)
-	return &wire.Error{Code: wire.CodeBusy, Message: message, Effect: wire.EffectNone, Data: data}
+func busy(reason, message string) *Failure {
+	f := Fail(ClassBusy, message)
+	f.Data = json.RawMessage(`{"reason":"` + reason + `"}`)
+	return f
 }
 
 // Admit places uid's call on its device. It returns Busy when the device's queue is full, uid already holds its share of
@@ -104,7 +106,7 @@ func busy(reason, message string) *wire.Error {
 //
 // Reset (`down --force`) is the explicit exception: it passes a wedge and the queue and box limits, so a wedged or full
 // device can always be reset, and is bounded on its own: one Reset per device at a time.
-func (s *Scheduler) Admit(ctx context.Context, device wire.DeviceID, uid uint32, class Class) (*Ticket, *wire.Error) {
+func (s *Scheduler) Admit(ctx context.Context, device wire.DeviceID, uid uint32, class Share) (*Ticket, *Failure) {
 	s.mu.Lock()
 	if class == Store {
 		defer s.mu.Unlock()
@@ -150,8 +152,7 @@ func (s *Scheduler) Admit(ctx context.Context, device wire.DeviceID, uid uint32,
 		return t, nil
 	case <-ctx.Done():
 		t.Release()
-		return nil, &wire.Error{Code: wire.CodeDeadline, Message: "the call ended while it waited for its device; nothing was sent",
-			Effect: wire.EffectNone}
+		return nil, Fail(ClassTimeout, "the call ended while it waited for its device; nothing was sent")
 	}
 }
 

@@ -143,7 +143,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	defer hold.release()
 	staged, err := h.Store.Stage(ctx, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) }, Grow: hold.grow, Root: filepath.Base(src), Shown: filepath.Base(src), Tree: c.InputKind == wire.FDInDir})
 	if err != nil {
-		return h.refused(c, started, err)
+		return h.cliFail(c, started, err)
 	}
 	defer func() { _ = staged.Close() }()
 	plan := &ports.AppPlan{Alias: args.Name, Owner: owner, Shared: shared, Sig: sig, ResourcesOnly: isSet(args.ResourcesOnly)}
@@ -155,7 +155,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	}
 	added, err := h.Store.Install(staged, plan)
 	if err != nil {
-		return h.refused(c, started, err)
+		return h.cliFail(c, started, err)
 	}
 	res := h.row(added, w)
 	extra := h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), Warm: !isSet(args.NoWarm)})
@@ -267,7 +267,7 @@ func (h *Add) warm(ctx context.Context, c *service.Request, in WarmApp) map[stri
 }
 
 // refused answers an error of the install: a refusal of the caller's app, else a failure of the service.
-func (h *Add) refused(c *service.Request, started time.Time, err error) (service.Reply, error) {
+func (h *Add) cliFail(c *service.Request, started time.Time, err error) (service.Reply, error) {
 	var refusal *ports.AppError
 	if errors.As(err, &refusal) {
 		return h.refuse(c, started, refusal)

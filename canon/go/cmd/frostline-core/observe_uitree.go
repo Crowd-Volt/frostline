@@ -66,18 +66,18 @@ func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint3
 	history *treeHistory) (answered service.Reply) {
 	args, ok := service.TypedArguments(c.Args).(*schema.UiTreeArgs)
 	if !ok {
-		return observeError(wire.CodeUsage, "invalid ui-tree arguments", 2)
+		return observeError(wire.CodeUsage, "invalid ui-tree arguments")
 	}
 	if err := c.Commit(); err != nil {
-		return observeError(wire.CodeDenied, "ui-tree authorization changed", 2)
+		return observeError(wire.CodeDenied, "ui-tree authorization changed")
 	}
 	started := time.Now()
 	device, sessionErr := hostfacts.OpenObservation(ctx, state, uid, model.DeviceID(c.Device), owners)
 	if sessionErr != nil {
 		return captureFailure(sessionErr)
 	}
-	if c.RunOwnerOnly && !ownsDevice(&c.Principal, device.Owner()) {
-		return observeError(wire.CodeDenied, "the run is private to its owner", 2)
+	if c.RunOwnerOnly && !c.Owns(device.Owner()) {
+		return observeError(wire.CodeDenied, "the run is private to its owner")
 	}
 	orientation, err := device.Orientation(ctx)
 	if err != nil {
@@ -116,15 +116,15 @@ func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint3
 		reply["nodes"], listed = uiTreeNodes(nodes, orientation, lookFlag(args.Compact))
 	}
 	if commitErr := c.Commit(); commitErr != nil {
-		return observeError(wire.CodeDenied, "ui-tree authorization changed", 2)
+		return observeError(wire.CodeDenied, "ui-tree authorization changed")
 	}
 	if checkErr := device.Check(ctx); checkErr != nil {
-		return observeError(wire.CodeStaleSession, "the device session changed during ui-tree", 3)
+		return observeError(wire.CodeStaleSession, "the device session changed during ui-tree")
 	}
 	reply["ms"] = marshalOrNull(float64(time.Since(started).Microseconds()) / 1_000)
 	body, marshalErr := json.Marshal(reply)
 	if marshalErr != nil {
-		return observeError(wire.CodeDeviceFailure, "could not encode ui-tree", 20)
+		return observeError(wire.CodeDeviceFailure, "could not encode ui-tree")
 	}
 	defer func() { answered.Row = body }() // the call log keeps what the CLI prints, a later failure too
 	switch {
@@ -132,12 +132,12 @@ func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint3
 		return uiTreeText(c, listed, reply)
 	case c.Reply == wire.ReplyTyped:
 		if len(body) > wire.MaxFrame-4096 {
-			return observeError(wire.CodeEvidenceUnavailable, "the ui-tree result exceeds the typed reply limit", 21)
+			return observeError(wire.CodeEvidenceUnavailable, "the ui-tree result exceeds the typed reply limit")
 		}
 		return service.Reply{Started: true, Result: body}
 	}
 	if _, writeErr := fmt.Fprintln(c.Stdout, string(body)); writeErr != nil {
-		return observeError(wire.CodeDeviceFailure, "could not write ui-tree", 20)
+		return observeError(wire.CodeDeviceFailure, "could not write ui-tree")
 	}
 	return service.Reply{Started: true}
 }
@@ -148,7 +148,7 @@ func uiTreeText(c *service.Request, nodes []observe.Node, reply map[string]json.
 	_ = json.Unmarshal(reply["truncated_note"], &note)
 	_ = json.Unmarshal(reply["truncated_next"], &next)
 	if _, err := fmt.Fprintln(c.Stdout, strings.Join(observe.Rows(nodes, note, next), "\n")); err != nil {
-		return observeError(wire.CodeDeviceFailure, "could not write ui-tree", 20)
+		return observeError(wire.CodeDeviceFailure, "could not write ui-tree")
 	}
 	return service.Reply{Started: true}
 }

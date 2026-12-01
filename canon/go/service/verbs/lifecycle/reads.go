@@ -13,7 +13,6 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
-	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
@@ -60,13 +59,14 @@ type who struct {
 	Admin   bool
 }
 
+// authz is the caller as the rules see it, on a team box.
+func (w who) authz() authz.Caller { return authz.Caller{Account: w.Account, Team: w.Team} }
+
 func (r *Reads) who(c *service.Request) who {
-	w := who{Team: c.Team}
-	if c.Principal.Role == principal.RoleAdmin || c.Principal.Role == principal.RoleMember {
-		w.Account = c.Principal.Account
-	}
+	a := c.Authz()
+	w := who{Team: a.Team, Account: a.Account}
 	if w.Account != "" && w.Team {
-		w.Admin = authz.IsAdmin(authz.Caller{Account: w.Account, Team: true}, r.Facts)
+		w.Admin = authz.IsAdmin(a, r.Facts)
 	}
 	return w
 }
@@ -119,9 +119,7 @@ func (r *Reads) reply(c *service.Request, cmd string, started time.Time, res map
 }
 
 // failure is a read that could not be answered, nothing changed: the pipeline answers it with the standard exit of its code.
-func failure(code wire.Code, message string) *wire.Error {
-	return &wire.Error{Code: code, Message: message, Effect: wire.EffectNone}
-}
+func failure(code wire.Code, message string) *service.Failure { return service.FailCode(code, message) }
 
 // stored is one session record with the facts every read verb needs from it.
 type stored struct {
@@ -212,23 +210,14 @@ func (r *Reads) readDenial(c *service.Request, w who, s *stored, owners ownerBoo
 		device = "solo"
 	}
 	sub := authz.StatusSubject{Device: device, HasSession: true, RunOwner: owners.of(s)}
-	return authz.ReadDenial(authz.Caller{Account: w.Account, Team: true}, sub, c.RunOwnerOnly, r.Facts)
+	return authz.ReadDenial(w.authz(), sub, c.RunOwnerOnly, r.Facts)
 }
 
-// fail answers as frostline_core's Fail(error, message, phase=, next=) does: the JSON refusal on stdout (the human line on
-// stderr), the exit code of its class, and the same refusal as the wire error's data. Exit codes: timeout 5, internal 22.
-func fail(c *service.Request, cmd string, code wire.Code, class, message, phase, next string, exit int) service.Reply {
-	obj := map[string]any{"ok": false, "cmd": cmd, "error": class, "message": message, "phase": phase, "next": next}
-	data, err := json.Marshal(obj)
-	if err != nil {
-		data = nil
-	}
-	out, text := c.Stdout, string(data)+"\n"
-	if c.Output != wire.OutputJSON {
-		out, text = c.Stderr, "frostline: "+message+"\n  Next:  "+next+"\n"
-	}
-	if out != nil {
-		_, _ = fmt.Fprint(out, text)
-	}
-	return service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone, Data: data}}
+// psFailure answers as frostline_core's Fail(error, message, phase=, next=) does for `ps`: the JSON refusal on stdout (the human line on
+// stderr), the exit code of its class, and the same refusal as the wire error's data.
+func psFailure(c *service.Request, class service.Class, message, next string) service.Reply {
+	f := service.Fail(class, message).WithText("phase", "process-inspection")
+	f.Cmd, f.Next = "ps", next
+	f.Human = func(status.Marks) []string { return []string{"frostline: " + message, "  Next:  " + next} }
+	return f.Reply(c, status.UnicodeMarks)
 }

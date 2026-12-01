@@ -8,7 +8,6 @@ import (
 
 	"frostline/adapters/hostfacts"
 	"frostline/api/wire"
-	"frostline/domain/principal"
 	"frostline/service"
 	"frostline/service/authz"
 )
@@ -24,10 +23,7 @@ import (
 // the verb runs.
 func readGated(d statusDeps, verb string, next service.Handler) service.Handler {
 	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
-		caller := authz.Caller{Team: c.Team}
-		if c.Principal.Role == principal.RoleAdmin || c.Principal.Role == principal.RoleMember {
-			caller.Account = c.Principal.Account
-		}
+		caller := c.Authz()
 		if !caller.Team {
 			return next(ctx, c)
 		}
@@ -52,7 +48,7 @@ func readGated(d statusDeps, verb string, next service.Handler) service.Handler 
 		case errors.Is(err, os.ErrNotExist):
 		default:
 			return renderObservationFailure(c, observeError(wire.CodeDeviceFailure,
-				"the device's session record could not be read; nothing was done", 20)), nil
+				"the device's session record could not be read; nothing was done")), nil
 		}
 		if denial := authz.ReadDenial(caller, subject, c.RunOwnerOnly, d.facts); denial != nil {
 			return readDenied(c, verb, denial), nil
@@ -64,13 +60,15 @@ func readGated(d statusDeps, verb string, next service.Handler) service.Handler 
 
 // readDenied answers as frostline_core's Fail('permission', ...) does, on the error stream as the server's own refusals are.
 func readDenied(c *service.Request, verb string, d *authz.Denial) service.Reply {
-	data := fmt.Sprintf(`{"ok": false, "cmd": %q, "error": %q, "message": %q}`, verb, d.Class(), d.Message)
+	f := service.DenialFailure(d)
+	body := fmt.Sprintf(`{"ok": false, "cmd": %q, "error": %q, "message": %q}`, verb, f.Public(), d.Message)
 	text := "frostline: " + d.Message + "\n"
 	if c.Output == wire.OutputJSON {
-		text = data + "\n"
+		text = body + "\n"
 	}
 	if c.Stderr != nil {
 		_, _ = fmt.Fprint(c.Stderr, text)
 	}
-	return service.Reply{Code: d.ExitCode(), Err: &wire.Error{Code: service.DeniedCode(d), Message: d.Message, Effect: wire.EffectNone, Data: []byte(data)}}
+	f.Data = []byte(body)
+	return f.Outcome()
 }

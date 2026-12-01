@@ -11,9 +11,9 @@ import (
 	"frostline/service/calllog"
 )
 
-// Failure is what a failure reply carries beyond its message, as the data of its wire error: the public error name, the
+// FailureDetail is what a failure reply carries beyond its message, as the data of its wire error: the public error name, the
 // next step and, for a read that timed out, where the time went.
-type Failure struct {
+type FailureDetail struct {
 	QueuedMS  *int64 `json:"queued_ms,omitempty"`
 	WaitedMS  *int64 `json:"waited_ms,omitempty"`
 	Error     string `json:"error"`
@@ -24,12 +24,12 @@ type Failure struct {
 }
 
 // FailureReply is the CLI's JSON object for a failed call, and the detail it was built from.
-func FailureReply(verb wire.VerbName, failed *wire.Error) (json.RawMessage, Failure) {
+func FailureReply(verb wire.VerbName, failed *wire.Error) (json.RawMessage, FailureDetail) {
 	return failureReply(verb, failed, "")
 }
 
 // failureReply is FailureReply with the next step a failure that names none gets.
-func failureReply(verb wire.VerbName, failed *wire.Error, defaultNext string) (json.RawMessage, Failure) {
+func failureReply(verb wire.VerbName, failed *wire.Error, defaultNext string) (json.RawMessage, FailureDetail) {
 	name := string(failed.Code)
 	switch failed.Code { //nolint:exhaustive // codes with different public spellings
 	case wire.CodeStaleSession:
@@ -45,7 +45,7 @@ func failureReply(verb wire.VerbName, failed *wire.Error, defaultNext string) (j
 	case wire.CodeOutcomeUnknown:
 		name = "outcome-unknown"
 	}
-	var detail Failure
+	var detail FailureDetail
 	if len(failed.Data) != 0 && json.Unmarshal(failed.Data, &detail) == nil && detail.Error != "" {
 		name = detail.Error
 	}

@@ -115,15 +115,15 @@ func (s *stage) remove() {
 	}
 }
 
-func stageRefusal(why string) *ports.StopFailure {
-	return stopFailure("stage", why, map[string]any{"next": "retry through the frostline command"})
+func stageRefusal(why string) *service.Failure {
+	return cliFail("stage", why, map[string]any{"next": "retry through the frostline command"})
 }
 
 // stagingFailure is why an archive could not be staged: when the budget refused, what is using the room and how to free it.
-func stagingFailure(what string, err error) *ports.StopFailure {
+func stagingFailure(what string, err error) *service.Failure {
 	var full *ports.RoomError
 	if errors.As(err, &full) {
-		return stopFailure("stage", what+": no room: "+full.What, map[string]any{"next": full.Next})
+		return cliFail("stage", what+": no room: "+full.What, map[string]any{"next": full.Next})
 	}
 	return stageRefusal(what + ": " + err.Error())
 }
@@ -156,15 +156,15 @@ func within(dir, path string) (string, bool) {
 
 // xctestrunOf is the .xctestrun file of the products (frostline_commands.lifecycle._cmd_test): the one the caller named inside
 // them, or the only one beside the target.
-func (p products) xctestrunOf(named, explicit string) (string, *ports.StopFailure) {
+func (p products) xctestrunOf(named, explicit string) (string, *service.Failure) {
 	if explicit != "" {
 		rel, ok := within(p.base, explicit)
 		if !ok {
-			return "", stopFailure("usage", "--xctestrun "+explicit+" must be inside the test products folder "+p.base, nil)
+			return "", cliFail("usage", "--xctestrun "+explicit+" must be inside the test products folder "+p.base, nil)
 		}
 		file := filepath.Join(p.tree, rel)
 		if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
-			return "", stopFailure("usage", "--xctestrun "+explicit+" is not in the test products", nil)
+			return "", cliFail("usage", "--xctestrun "+explicit+" is not in the test products", nil)
 		}
 		return file, nil
 	}
@@ -174,7 +174,7 @@ func (p products) xctestrunOf(named, explicit string) (string, *ports.StopFailur
 	}
 	found := globRuns(dir)
 	if len(found) != 1 {
-		return "", stopFailure("usage", fmt.Sprintf("pass --xctestrun FILE (found %d .xctestrun files next to %s)", len(found), named), nil)
+		return "", cliFail("usage", fmt.Sprintf("pass --xctestrun FILE (found %d .xctestrun files next to %s)", len(found), named), nil)
 	}
 	return found[0], nil
 }
@@ -260,12 +260,12 @@ func inputFiles(c *service.Request) []*os.File {
 
 // extractInputs expands the call's archives: the products, then each directory --same-path names, in the order the caller
 // named them. It answers where each went.
-func (h *Test) extractInputs(ctx context.Context, c *service.Request, s *stage, named string, samePaths []string) (products, []string, *ports.StopFailure) {
+func (h *Test) extractInputs(ctx context.Context, c *service.Request, s *stage, named string, samePaths []string) (products, []string, *service.Failure) {
 	if c.InputFile == nil {
 		return products{}, nil, stageRefusal("could not stage the test products: no folder came with the call")
 	}
 	if !filepath.IsAbs(named) || filepath.Clean(named) != named || named == "/" || strings.ContainsAny(named, "=\x00") {
-		return products{}, nil, stopFailure("usage", "the test products must be named by an absolute path without . or .. parts", nil)
+		return products{}, nil, cliFail("usage", "the test products must be named by an absolute path without . or .. parts", nil)
 	}
 	admit, failed := h.reserveInputs(ctx, c, s)
 	if failed != nil {
@@ -306,7 +306,7 @@ const (
 // copies stay on disk for the whole run). It answers what each archive's extraction asks before it writes: the hold then
 // covers every file, folder and link of all the archives so far, so many --same-path trees cannot take more inodes between
 // them than the caller and the box have room for.
-func (h *Test) reserveInputs(ctx context.Context, c *service.Request, s *stage) (func(int) error, *ports.StopFailure) {
+func (h *Test) reserveInputs(ctx context.Context, c *service.Request, s *stage) (func(int) error, *service.Failure) {
 	if h.Budget.Reserve == nil {
 		return nil, nil
 	}
@@ -364,13 +364,13 @@ func positional(argv []string) string {
 
 // pickDevice is frostline_core._test_device: with no device named and another session live, a hosted test runs on a device of
 // its own (the first free tN), as it would be refused where the solo session is busy. "" is the solo session.
-func (h *Test) pickDevice(ctx context.Context) (string, *ports.StopFailure) {
+func (h *Test) pickDevice(ctx context.Context) (string, *service.Failure) {
 	if h.Reads.Sessions == nil {
 		return "", nil
 	}
 	all, err := h.Reads.Sessions(ctx)
 	if err != nil {
-		return "", stopFailure("internal", "could not read the sessions: "+err.Error(), nil)
+		return "", cliFail("internal", "could not read the sessions: "+err.Error(), nil)
 	}
 	judge := h.Judge()
 	live := func(raw json.RawMessage) bool {
@@ -394,11 +394,11 @@ func (h *Test) pickDevice(ctx context.Context) (string, *ports.StopFailure) {
 		}
 		return name, nil
 	}
-	return "", stopFailure("busy", fmt.Sprintf("All %d test devices are in use by other test runs. Wait for one to finish (`frostline devices`), then try again.", testDeviceMax),
+	return "", cliFail("busy", fmt.Sprintf("All %d test devices are in use by other test runs. Wait for one to finish (`frostline devices`), then try again.", testDeviceMax),
 		map[string]any{"next": "frostline devices   (which test runs are live)"})
 }
 
-func (h *Test) refuse(c *service.Request, started time.Time, f *ports.StopFailure) (service.Reply, error) {
+func (h *Test) refuse(c *service.Request, started time.Time, f *service.Failure) (service.Reply, error) {
 	return h.refuseLaunch(c, "test", started, f), nil
 }
 
@@ -411,11 +411,11 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 			name = "test-" + h.now().UTC().Format("20060102T150405")
 		}
 		if !testNameRE.MatchString(name) {
-			return h.refuse(c, started, stopFailure("usage", "name must match [0-9A-Za-z.-]+", nil))
+			return h.refuse(c, started, cliFail("usage", "name must match [0-9A-Za-z.-]+", nil))
 		}
 	}
 	if (isSet(args.Keychain) || isSet(args.KeepKeychain)) && !isSet(args.ClearState) {
-		return h.refuse(c, started, stopFailure("usage", "--keychain / --keep-keychain / --force go with --clear-state", nil))
+		return h.refuse(c, started, cliFail("usage", "--keychain / --keep-keychain / --force go with --clear-state", nil))
 	}
 	tgt := launchTarget(c, c.Args)
 	if !list && tgt.Device == "" {
@@ -588,7 +588,7 @@ func (s *stage) published() map[string]bool {
 func (h *Test) answer(ctx context.Context, c *service.Request, started time.Time, args *schema.TestArgs, st *stage, res map[string]any) (service.Reply, error) {
 	sum, err := st.readSummary()
 	if err != nil {
-		return h.refuse(c, started, stopFailure("internal", "the test runner left no summary", map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"}))
+		return h.refuse(c, started, cliFail("internal", "the test runner left no summary", map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"}))
 	}
 	have := st.published()
 	dest := deref(args.EvidenceDir)
@@ -652,32 +652,27 @@ func strs(v []string) []string {
 // failed answers a run that did not pass: the object with its error, exit 1 as every error of a kind the table names none for.
 func (h *Test) failed(c *service.Request, started time.Time, out map[string]any) (service.Reply, error) {
 	message, _ := out["message"].(string)
-	out["cmd"] = "test"
-	out["ms"] = round1(float64(h.now().Sub(started).Microseconds()) / 1000)
-	body, err := json.Marshal(out)
-	if err != nil {
-		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not encode test")
-	}
-	text, w := string(body)+"\n", c.Stdout
-	if c.Output != wire.OutputJSON {
-		marks := status.UnicodeMarks
-		if h.Marks != nil {
-			marks = h.Marks(c)
+	name, _ := out["error"].(string)
+	f := service.StepFailure(name, message)
+	f.Cmd, f.Started = "test", true
+	for k, v := range out {
+		if k != "ok" && k != "error" && k != "message" && k != "cmd" && k != "ms" {
+			f.Set(k, mustRaw(v))
 		}
-		lines := failureLines(marks, message, "", "frostline doctor")
+	}
+	f.SetMS(float64(h.now().Sub(started).Microseconds()) / 1000)
+	f.Human = func(m status.Marks) []string {
+		lines := service.FailureLines(m, message, "", "frostline doctor")
 		if ev, _ := out["evidence"].(string); ev != "" {
 			lines = append(lines, "  Evidence:  "+ev)
 		}
-		text, w = strings.Join(lines, "\n")+"\n", c.Stderr
+		return lines
 	}
-	if w != nil {
-		_, _ = fmt.Fprint(w, text)
-	}
-	return service.Reply{Code: 1, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: message, Effect: wire.EffectNone, Data: body}}, nil
+	return f.Reply(c, h.marks(c)), nil
 }
 
 // callerPaths names a refusal's evidence by the caller's own folder: the run folder it carries is the service user's.
-func (h *Test) callerPaths(f *ports.StopFailure, st *stage, dest string) *ports.StopFailure {
+func (h *Test) callerPaths(f *service.Failure, st *stage, dest string) *service.Failure {
 	if _, ok := f.Fields["test_dir"]; !ok {
 		return f
 	}
@@ -687,9 +682,9 @@ func (h *Test) callerPaths(f *ports.StopFailure, st *stage, dest string) *ports.
 	if dest == "" || len(have) == 0 {
 		return f
 	}
-	f.Fields["test_dir"] = mustRaw(dest)
+	f.Set("test_dir", mustRaw(dest))
 	if have["test.log"] {
-		f.Fields["evidence"] = mustRaw(filepath.Join(dest, "test.log"))
+		f.Set("evidence", mustRaw(filepath.Join(dest, "test.log")))
 	}
 	return f
 }
@@ -822,13 +817,13 @@ func (h *Test) headless(ctx context.Context, c *service.Request, started time.Ti
 	}
 	code, ok := answer["exit"].(float64)
 	if !ok {
-		return h.refuse(c, started, stopFailure("internal", "the headless runner answered no exit status", map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"}))
+		return h.refuse(c, started, cliFail("internal", "the headless runner answered no exit status", map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"}))
 	}
 	return service.Reply{Code: int(code), Started: true}, nil
 }
 
-func lostOutput(err error) *ports.StopFailure {
-	return stopFailure("internal", "the headless run's output could not be handed back: "+err.Error(), map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"})
+func lostOutput(err error) *service.Failure {
+	return cliFail("internal", "the headless run's output could not be handed back: "+err.Error(), map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"})
 }
 
 // maxSaidBytes bounds one stream of a headless run: the runner already keeps only the end of each.

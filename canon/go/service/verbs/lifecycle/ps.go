@@ -72,10 +72,10 @@ func (h *Ps) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	defer cancel()
 	procs, err := h.Procs(qctx, h.scope(w))
 	if errors.Is(err, lifecycle.ErrProcDeadline) || qctx.Err() != nil {
-		return fail(c, "ps", wire.CodeDeadline, "timeout", "process inspection did not finish within 5 seconds", "process-inspection", "retry frostline ps", 5), nil
+		return psFailure(c, service.ClassTimeout, "process inspection did not finish within 5 seconds", "retry frostline ps"), nil
 	}
 	if err != nil {
-		return fail(c, "ps", wire.CodeDeviceFailure, "internal", "cannot inspect the host process table", "process-inspection", "frostline doctor", 22), nil
+		return psFailure(c, service.ClassInternal, "cannot inspect the host process table", "frostline doctor"), nil
 	}
 	now := float64(h.now().UnixNano()) / 1e9
 	devices, leftover := h.table(live, procs, owners, w, now)

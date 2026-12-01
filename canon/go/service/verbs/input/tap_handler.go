@@ -455,8 +455,9 @@ func tapFailure(id model.RequestID, err error) service.Reply {
 		ID model.RequestID `json:"id"`
 	}{ID: id}
 	raw, _ := json.Marshal(data)
-	return service.Reply{Code: service.ExitFor(code), Err: &wire.Error{Code: code, Message: typed.Reason,
-		Phase: typed.Phase.String(), Effect: effect, Data: raw}}
+	f := service.FailCode(code, typed.Reason)
+	f.Phase, f.Effect, f.Data = typed.Phase.String(), effect, raw
+	return f.Outcome()
 }
 
 // verbError names the verb that failed when the error itself says nothing a caller can read.
@@ -514,10 +515,11 @@ func writeTapFailure(call *service.Request, start time.Time, err error) service.
 	var outside *domaintap.OutsideScreen
 	var pixel *tapPixelSyntaxError
 	var staleRef *locator.StaleReference
-	var refused *InputRefusal
+	var refused *service.Failure
 	switch {
-	case errors.As(err, &refused):
-		reply.Error, reply.Next, reply.Screen = "usage", refused.Next, refused.Screen
+	case errors.As(err, &refused) && refused.Class == service.ClassUsage:
+		reply.Error, reply.Next = "usage", refused.Next
+		_ = json.Unmarshal(refused.Fields["screen"], &reply.Screen)
 		if reply.Next == "" {
 			reply.Next = "frostline " + reply.Command + " --help"
 		}

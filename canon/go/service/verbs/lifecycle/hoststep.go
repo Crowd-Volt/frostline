@@ -15,7 +15,7 @@ import (
 )
 
 // step asks the device runtime one question as the caller (`_host-step`). A refusal of the step (the CLI's own: no session, a
-// device that is private) is a *ports.StopFailure; any other error is the step itself failing.
+// device that is private) is a *service.Failure; any other error is the step itself failing.
 func (r *Reads) step(ctx context.Context, c *service.Request, phase string, flags ...string) (map[string]json.RawMessage, error) {
 	if r.Steps == nil {
 		return nil, errors.New("no host steps")
@@ -43,10 +43,11 @@ func stepAnswerOf(obj map[string]json.RawMessage) (map[string]any, error) {
 
 // stepFailure answers a step that failed: its own refusal as the CLI made it, else the verb's device failure.
 func (r *Reads) stepFailure(c *service.Request, cmd string, started time.Time, err error) (service.Reply, error) {
-	var refused *ports.StopFailure
-	if errors.As(err, &refused) {
-		if next := rawText(refused.Fields, "next"); strings.HasPrefix(next, "frostline _host-step") { // the step's own name is nobody's to type
-			refused.Fields["next"], _ = json.Marshal("frostline " + cmd + " --help") //nolint:errchkjson // a string
+	var step *ports.StopFailure
+	if errors.As(err, &step) {
+		refused := stepFailureOf(step)
+		if strings.HasPrefix(refused.Text("next"), "frostline _host-step") { // the step's own name is nobody's to type
+			refused.SetText("next", "frostline "+cmd+" --help")
 		}
 		return r.refuseLaunch(c, cmd, started, refused), nil
 	}

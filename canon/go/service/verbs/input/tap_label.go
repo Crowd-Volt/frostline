@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -58,8 +59,6 @@ const (
 	pointsBelow = 4.0
 	// controlHoldMS is the longest hold a tap presses for as down, wait, up; a longer one is a plan of keep-alive frames.
 	controlHoldMS = 10_000
-
-	exitSelection = 13
 )
 
 type labelCall struct { //nolint:govet // read order
@@ -112,14 +111,14 @@ func parseTapLabel(call *service.Request) (labelCall, error) {
 }
 
 // seekFailure is a search that did not find, as a refusal of this verb.
-func seekFailure(f *service.SeekFailure) *typeFailure {
-	out := &typeFailure{kind: f.Kind, exit: f.Exit, message: f.Message}
-	for _, field := range f.Fields {
-		if field.Key == "next" {
-			_ = json.Unmarshal(field.Value, &out.next)
+func seekFailure(f *service.Failure) *typeFailure {
+	out := &typeFailure{kind: f.Public(), class: f.Class, message: f.Message, next: f.Next}
+	for _, key := range slices.Sorted(maps.Keys(f.Fields)) {
+		if key == "next" {
+			_ = json.Unmarshal(f.Fields[key], &out.next)
 			continue
 		}
-		out.extra = append(out.extra, member{field.Key, field.Value})
+		out.extra = append(out.extra, member{key, f.Fields[key]})
 	}
 	return out
 }
@@ -141,7 +140,7 @@ func (h *TapLabel) Handle(ctx context.Context, request Request) (Reply, error) {
 	}
 	if device.device.Held != nil {
 		// the tree cannot answer while a frame-step take holds the clock
-		return Reply{}, notTyped("usage", exitUsage, `frostline take DIR --frame-step 60 --step 'tap-label "General"'`,
+		return Reply{}, notTyped("usage", service.ClassUsage, `frostline take DIR --frame-step 60 --step 'tap-label "General"'`,
 			"tap-label reads the screen, and a frame-step take holds the device clock: use tap X Y (frostline take --frame-step "+
 				"turns tap-label steps into points before it starts)")
 	}
@@ -267,7 +266,7 @@ func (r *labelRun) clearOfKeyboard(ctx context.Context, view *labelView, pool []
 			for _, i := range pool[:min(len(pool), labelReceivers)] {
 				frames = append(frames, view.raw[i].Frame)
 			}
-			failed := notTyped("occluded", exitFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
+			failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
 				"%s is only under the keyboard%s", observe.PyRepr(r.label), tail)
 			failed.extra = []member{{"frames", frames}}
 			return nil, nil, failed
@@ -282,7 +281,7 @@ func (r *labelRun) clearOfKeyboard(ctx context.Context, view *labelView, pool []
 		}
 		view = next
 		if pool = r.candidates(ctx, r.obs, view, found.Hits, r.keep); len(pool) == 0 {
-			return nil, nil, notTyped("not-found", exitNotFound, "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10",
+			return nil, nil, notTyped("not-found", service.ClassNotFound, "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10",
 				"no visible node labelled %s after scrolling it out from under the keyboard", observe.PyRepr(r.label))
 		}
 	}
@@ -395,7 +394,7 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 			return Reply{}, err
 		}
 		if r.unique && (len(found.Hits) != 1 || !sameSelection(&w.raw[node], &fresh.raw[found.Hits[0]])) {
-			return Reply{}, notTyped("selection-changed", exitSelection, "read the current tree and retry",
+			return Reply{}, notTyped("selection-changed", service.ClassAmbiguous, "read the current tree and retry",
 				"the unique candidate changed while settling")
 		}
 		if len(found.Hits) != 0 {
@@ -404,7 +403,7 @@ func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Re
 				keyboards := fresh.keyboardViews()
 				pool = slices.DeleteFunc(pool, func(i int) bool { return fresh.covering(i, keyboards) })
 				if len(pool) == 0 {
-					failed := notTyped("occluded", exitFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
+					failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
 						"%s moved under the keyboard before the tap", observe.PyRepr(r.label))
 					failed.extra = []member{{"covered_by", []map[string]string{{"cls": "keyboard"}}}}
 					return Reply{}, failed

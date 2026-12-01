@@ -77,8 +77,9 @@ func blobHandler(store *blobStore) service.Handler {
 				return blobRefusal(errBlobStore), nil
 			}
 			if sendErr := c.Artifact(wire.Artifact{Name: "blob", Kind: wire.ArtifactFile, Size: info.Size(), Mode: 0o400}, f); sendErr != nil {
-				return service.Reply{Code: 20, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
-					Message: "the blob could not be sent", Effect: wire.EffectNone}}, nil
+				f := service.FailCode(wire.CodeDeviceFailure, "the blob could not be sent")
+				f.Started = true
+				return f.Outcome(), nil
 			}
 			return service.Reply{Code: 0, Started: true}, nil
 		}
@@ -180,22 +181,7 @@ func blobRefusal(err error) service.Reply {
 		kind, code, message, effect = string(wire.BlobStore), wire.CodeDeviceFailure, "the blob store failed", wire.EffectUnknown
 	}
 	data, _ := json.Marshal(map[string]string{"blob": kind}) //nolint:errchkjson // a map of strings always encodes
-	return service.Reply{Code: exitForBlob(code), Started: true,
-		Err: &wire.Error{Code: code, Message: message, Effect: effect, Data: data}}
-}
-
-func exitForBlob(c wire.Code) int {
-	switch c {
-	case wire.CodeBusy:
-		return 4
-	case wire.CodeDeadline:
-		return 5
-	case wire.CodeNoSession:
-		return 3
-	case wire.CodeDeviceFailure, wire.CodeOutcomeUnknown:
-		return 20
-	case wire.CodeUsage, wire.CodeDenied, wire.CodeStaleSession, wire.CodeEvidenceUnavailable, wire.CodeServiceRestarting:
-		return 2
-	}
-	return 2
+	f := service.FailCode(code, message)
+	f.Started, f.Effect, f.Data = true, effect, data
+	return f.Outcome()
 }

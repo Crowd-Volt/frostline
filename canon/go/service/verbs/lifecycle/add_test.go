@@ -151,7 +151,7 @@ func (h *addHarness) call(t *testing.T, p principal.Principal, raw string, mode 
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	c := &service.Request{Stdout: &out, Stderr: &errOut, Output: mode, Args: addArgs(t, raw), InputFile: input, InputKind: wire.FDInDir, Principal: p, Team: true}
+	c := &service.Request{Caller: service.Caller{Principal: p, Team: true}, Stdout: &out, Stderr: &errOut, Output: mode, Args: addArgs(t, raw), InputFile: input, InputKind: wire.FDInDir}
 	reply, err := h.handler().Handle(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
@@ -328,9 +328,9 @@ func TestAnInputTheServiceCannotTakeInIsAStageFailureAndAFailureOfTheServiceIsNo
 	}
 	h = &addHarness{store: &fakeStore{installErr: errors.New("disk on fire: /secret/path")}}
 	input, _ := os.Create(t.TempDir() + "/in")
-	c := &service.Request{Stdout: &bytes.Buffer{}, Output: wire.OutputJSON, Args: addArgs(t, `{"source":"/x/Probe.app"}`), InputFile: input, InputKind: wire.FDInDir, Principal: member, Team: true}
+	c := &service.Request{Caller: service.Caller{Principal: member, Team: true}, Stdout: &bytes.Buffer{}, Output: wire.OutputJSON, Args: addArgs(t, `{"source":"/x/Probe.app"}`), InputFile: input, InputKind: wire.FDInDir}
 	_, err := h.handler().Handle(t.Context(), c)
-	var wireErr *wire.Error
+	var wireErr *service.Failure
 	if !errors.As(err, &wireErr) || wireErr.Code != wire.CodeDeviceFailure || strings.Contains(wireErr.Message, "secret") {
 		t.Fatalf("an unexpected failure must answer a fixed message: %v", err)
 	}
@@ -386,7 +386,7 @@ func archiveCall(t *testing.T, size int64) *service.Request {
 	if err = input.Truncate(size); err != nil {
 		t.Fatal(err)
 	}
-	return &service.Request{Stdout: &bytes.Buffer{}, Output: wire.OutputJSON, Args: addArgs(t, `{"source":"/x/Probe.tar.gz"}`), InputFile: input, InputKind: wire.FDInFile, Principal: member, Team: true}
+	return &service.Request{Caller: service.Caller{Principal: member, Team: true}, Stdout: &bytes.Buffer{}, Output: wire.OutputJSON, Args: addArgs(t, `{"source":"/x/Probe.tar.gz"}`), InputFile: input, InputKind: wire.FDInFile}
 }
 
 func TestAnArchiveFilesUnpackedSizeIsHeldInTheCallersBudget(t *testing.T) {

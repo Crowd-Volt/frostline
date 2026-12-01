@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"frostline/service"
 	"os"
 	"path"
 	"regexp"
@@ -41,10 +42,10 @@ type lookup struct {
 	next    string
 }
 
-func (l *lookup) failure() *failure {
-	f := fail("not-found", l.message).with("next", l.next)
+func (l *lookup) failure() *service.Failure {
+	f := fail("not-found", l.message).With("next", encode(l.next))
 	for _, key := range l.extra.keys {
-		f.with(key, l.extra.values[key])
+		f.Set(key, encode(l.extra.values[key]))
 	}
 	return f
 }
@@ -55,7 +56,7 @@ func (l *logsCall) runsDir() string { return path.Join(l.Logs.StateDir(), "runs"
 // storedSessions are the stored session records by key, parsed; a record that is not an object is left out. With a needle, only the
 // records whose text holds it are parsed: a record names its run in full, so the others cannot be the one asked for, and a box
 // that has kept many sessions does not pay to read them all.
-func (l *logsCall) storedSessions(ctx context.Context, needle string) (keys []string, records map[string]*record, f *failure) {
+func (l *logsCall) storedSessions(ctx context.Context, needle string) (keys []string, records map[string]*record, f *service.Failure) {
 	raw, err := l.Logs.Sessions(ctx)
 	if err != nil {
 		return nil, nil, fail("device-failed", "the session records could not be read; nothing was done")
@@ -88,7 +89,7 @@ func storedRecordOf(run string, keys []string, records map[string]*record) *reco
 // runSource is frostline_core._run_source: the session record the run belongs to, and the device it was on. The store keeps one
 // session record per device, so for a run that is no longer its device's last it answers with the launch it recorded beside the
 // run's owner: an ended session of that run alone, on the recorded device, with the app's logs and no live folders.
-func (l *logsCall) runSource(ctx context.Context, name string, current *record) (saved *record, device string, f *failure) {
+func (l *logsCall) runSource(ctx context.Context, name string, current *record) (saved *record, device string, f *service.Failure) {
 	keys, records, f := l.storedSessions(ctx, name)
 	if f != nil {
 		return nil, "", f
@@ -139,7 +140,7 @@ func (l *logsCall) runIsDir(ctx context.Context, run string) bool {
 
 // newestRun is the newest run record that is not the kit's own launch and that the caller may read: a member's implicit "last" never
 // lands on a run that was only shared with them.
-func (l *logsCall) newestRun(ctx context.Context, current *record) (string, *failure) {
+func (l *logsCall) newestRun(ctx context.Context, current *record) (string, *service.Failure) {
 	runs, err := l.Logs.Runs(ctx)
 	if err != nil {
 		return "", fail("device-failed", "the run records could not be listed; nothing was done")
@@ -148,12 +149,12 @@ func (l *logsCall) newestRun(ctx context.Context, current *record) (string, *fai
 		if internalRun(r.Name) {
 			continue
 		}
-		if l.team && l.account != "" {
+		if l.who.Team && l.who.Account != "" {
 			owner, ownerErr := l.runOwner(ctx, path.Join(l.runsDir(), r.Name))
 			if ownerErr != nil {
 				return "", fail("device-failed", "the run's owner record could not be read; nothing was done")
 			}
-			if owner != l.account {
+			if owner != l.who.Account {
 				continue
 			}
 			_, device, f := l.runSource(ctx, r.Name, current)
@@ -161,7 +162,7 @@ func (l *logsCall) newestRun(ctx context.Context, current *record) (string, *fai
 				return "", f
 			}
 			if f := l.gate(ctx, device, &record{Run: path.Join(l.runsDir(), r.Name)}); f != nil {
-				if !f.denied() {
+				if !f.Denied() {
 					return "", f
 				}
 				continue
@@ -173,26 +174,26 @@ func (l *logsCall) newestRun(ctx context.Context, current *record) (string, *fai
 }
 
 // runArg is frostline_core._run_arg: the run folder a --run means, and the session record it belongs to.
-func (l *logsCall) runArg(ctx context.Context, name string) (run string, saved *record, f *failure) {
+func (l *logsCall) runArg(ctx context.Context, name string) (run string, saved *record, f *service.Failure) {
 	current, _, f := l.currentSession(ctx)
 	if f != nil {
 		return "", nil, f
 	}
 	named := name != "" && name != "last"
 	how := "no run records yet"
-	if !named && l.team {
+	if !named && l.who.Team {
 		how = "no run records of yours yet"
 	}
 	switch {
 	case !named:
 		if current != nil && l.runIsDir(ctx, current.Run) && !internalRun(path.Base(current.Run)) {
-			if l.team {
+			if l.who.Team {
 				_, device, sourceFailure := l.runSource(ctx, path.Base(current.Run), current)
 				if sourceFailure != nil {
 					return "", nil, sourceFailure
 				}
 				if gateFailure := l.gate(ctx, device, &record{Run: path.Clean(current.Run)}); gateFailure != nil {
-					if !gateFailure.denied() {
+					if !gateFailure.Denied() {
 						return "", nil, gateFailure
 					}
 					break // the device's own last run is not the caller's to read: the newest of theirs is
@@ -228,30 +229,28 @@ func (l *logsCall) runArg(ctx context.Context, name string) (run string, saved *
 			// which run is the newest on the box and how to read it on purpose (a failed launch writes no session record, so the
 			// device's last run can be older than the attempt)
 			whose := "the newest run on this box is " + newest + ", which may belong to another session"
-			if l.team && l.account != "" {
+			if l.who.Team && l.who.Account != "" {
 				whose = "your newest run is " + newest // a team member is only ever offered their own runs
 			}
-			return "", nil, fail("not-found", fmt.Sprintf("device %s has no run record of its own to read as its last run; %s", l.cmdDevice(), whose)).
-				with("newest_run", newest).
-				with("next", "frostline logs --run "+newest+"   (to read that run), or frostline run list")
+			return "", nil, fail("not-found", fmt.Sprintf("device %s has no run record of its own to read as its last run; %s", l.cmdDevice(), whose)).With("newest_run", encode(newest)).With("next", encode("frostline logs --run "+newest+"   (to read that run), or frostline run list"))
 		default:
 			run, how = newest, "the newest run record"
 		}
 	}
 	if run == "" {
-		return "", nil, fail("not-found", how).with("next", "frostline run list")
+		return "", nil, fail("not-found", how).With("next", encode("frostline run list"))
 	}
 	saved, device, f := l.runSource(ctx, run, current)
 	if f != nil {
 		return "", nil, f
 	}
 	if gateFailure := l.gate(ctx, device, &record{Run: path.Join(l.runsDir(), run)}); gateFailure != nil {
-		if !gateFailure.denied() {
+		if !gateFailure.Denied() {
 			return "", nil, gateFailure
 		}
-		if named && l.team && l.account != "" {
+		if named && l.who.Team && l.who.Account != "" {
 			// a run the caller cannot read answers exactly as a run that does not exist: a guessed name confirms nothing
-			return "", nil, fail("not-found", "no run named "+name).with("next", "frostline run list")
+			return "", nil, fail("not-found", "no run named "+name).With("next", encode("frostline run list"))
 		}
 		return "", nil, gateFailure
 	}
@@ -312,7 +311,7 @@ func sortedNames[V any](m map[string]V) []string {
 
 // ofRun is `logs --run`: the logs of one run (the app's stderr or stdout, the launcher's, or a service's), read through the same
 // grant check as the live logs.
-func (l *logsCall) ofRun(ctx context.Context) (*object, *failure) {
+func (l *logsCall) ofRun(ctx context.Context) (*object, *service.Failure) {
 	a := l.args
 	name := deref(a.Run)
 	if name == "" {
@@ -330,8 +329,7 @@ func (l *logsCall) ofRun(ctx context.Context) (*object, *failure) {
 		source = "app-stdout"
 	}
 	if flag(a.Js) {
-		return nil, fail("usage", "the JS console lives on the running device: frostline logs --js (without --run)").
-			with("next", "frostline logs --run "+run+" --native   (the app process stderr of that run)")
+		return nil, fail("usage", "the JS console lives on the running device: frostline logs --js (without --run)").With("next", encode("frostline logs --run "+run+" --native   (the app process stderr of that run)"))
 	}
 	out, miss, f := l.runLogs(ctx, run, s, source)
 	if f != nil {
@@ -348,7 +346,7 @@ func (l *logsCall) ofRun(ctx context.Context) (*object, *failure) {
 }
 
 // runLogs is frostline_runs.logs.
-func (l *logsCall) runLogs(ctx context.Context, run string, s *record, source string) (*object, *lookup, *failure) {
+func (l *logsCall) runLogs(ctx context.Context, run string, s *record, source string) (*object, *lookup, *service.Failure) {
 	a := l.args
 	runDir := path.Join(l.runsDir(), run)
 	var frames, appRun model.GuestPath
@@ -437,7 +435,7 @@ func valueOf(p *int64) int64 {
 }
 
 // serviceLog reads one service's log of a run, or lists the services the run has.
-func (l *logsCall) serviceLog(ctx context.Context, run, service string, sv map[string]svcLog, read *readOpts) (*object, *lookup, *failure) {
+func (l *logsCall) serviceLog(ctx context.Context, run, service string, sv map[string]svcLog, read *readOpts) (*object, *lookup, *service.Failure) {
 	if service == "list" {
 		out := newObject().set("ok", true).set("run", run).set("source", "services").set("services", nonNil(sortedNames(sv)))
 		if len(sv) == 0 {
@@ -494,7 +492,7 @@ type readOpts struct {
 
 // readOne is frostline_runs.read_log over one log: its lines scrubbed, newest last, and how it was read. A log that is not there is
 // a nil answer with no failure (the .tail copy often is not).
-func (l *logsCall) readOne(ctx context.Context, at svcLog, o *readOpts) (*object, []string, *failure) {
+func (l *logsCall) readOne(ctx context.Context, at svcLog, o *readOpts) (*object, []string, *service.Failure) {
 	file, err := l.Logs.Open(ctx, at.dir, at.name)
 	if errors.Is(err, os.ErrNotExist) || err != nil && o.optional {
 		return nil, nil, nil

@@ -61,8 +61,15 @@ func serveReport(t *testing.T, host ports.LogHost, w *oracleWorld, args string, 
 	}
 	var out bytes.Buffer
 	var run reportRun
-	call := &service.Request{Verb: "report", Args: decoded, Stdout: &out, Stderr: io.Discard, Reply: wire.ReplyText, Output: wire.OutputJSON,
-		Commit: func() error { return nil }, Principal: who, Team: team,
+	call := &service.Request{
+		Caller: service.Caller{Principal: who, Team: team},
+		Verb:   "report",
+		Args:   decoded,
+		Stdout: &out,
+		Stderr: io.Discard,
+		Reply:  wire.ReplyText,
+		Output: wire.OutputJSON,
+		Commit: func() error { return nil },
 		Artifact: func(a wire.Artifact, f *os.File) error {
 			if a.Name != "out" || a.Kind != wire.ArtifactDir {
 				t.Errorf("artifact %+v", a)
@@ -74,7 +81,8 @@ func serveReport(t *testing.T, host ports.LogHost, w *oracleWorld, args string, 
 			run.handed = true
 			run.sent, run.bundle = unpackReport(t, data)
 			return nil
-		}}
+		},
+	}
 	if redact != "" {
 		file, createErr := os.CreateTemp(t.TempDir(), "redact")
 		if createErr != nil {

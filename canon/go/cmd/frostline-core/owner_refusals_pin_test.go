@@ -93,7 +93,7 @@ func TestOwnerRefusalsPinned(t *testing.T) {
 				args, err = decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(tc.args))
 				must(t, err)
 			}
-			out, _ := h(t.Context(), &service.Request{Principal: tc.who, Args: args, Origin: tc.origin, RunOwnerOnly: tc.inner})
+			out, _ := h(t.Context(), &service.Request{Caller: service.Caller{Principal: tc.who, Origin: tc.origin, RunOwnerOnly: tc.inner}, Args: args})
 			if out.Code != tc.exit || out.Err == nil || out.Err.Code != tc.code || out.Err.Message != tc.message {
 				t.Fatalf("%s: got exit %d err %+v, want exit %d %s %q", tc.args, out.Code, out.Err, tc.exit, tc.code, tc.message)
 			}
@@ -137,7 +137,7 @@ func TestOwnerStoreFailureIsADeviceFailure(t *testing.T) {
 			h := ownerHandler(owners, fixedAdmins{in: []string{"ada"}})
 			args, err := decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(tc.args))
 			must(t, err)
-			out, _ := h(t.Context(), &service.Request{Principal: tc.who, Args: args, Origin: wire.OriginCLI})
+			out, _ := h(t.Context(), &service.Request{Caller: service.Caller{Principal: tc.who, Origin: wire.OriginCLI}, Args: args})
 			if out.Code != 20 || out.Err == nil || out.Err.Code != wire.CodeDeviceFailure || out.Err.Effect != wire.EffectNone ||
 				!strings.Contains(out.Err.Message, "sql: database is closed") || out.Result != nil || out.Started {
 				t.Fatalf("%s: %+v", tc.args, out)

@@ -42,7 +42,7 @@ func readsWith(steps ports.HostSteps) Reads {
 
 func memberCall(t *testing.T, verb, args string, role principal.Role, account string, out *statusOut, output wire.OutputMode) *service.Request {
 	t.Helper()
-	return &service.Request{Args: decoded(t, verb, args), Principal: principal.Principal{Account: account, Role: role}, Stdout: out, Stderr: &statusOut{}, Output: output}
+	return &service.Request{Caller: service.Caller{Principal: principal.Principal{Account: account, Role: role}}, Args: decoded(t, verb, args), Stdout: out, Stderr: &statusOut{}, Output: output}
 }
 
 func rawObject(t *testing.T, text string) map[string]json.RawMessage {
@@ -120,7 +120,7 @@ func TestDataAsksTheStepAsTheCallerWithTheirWordsAndAnswersItsRows(t *testing.T)
 
 func TestDataClearHandsAnAdminsForceToTheStepAndAnswersABusyApp(t *testing.T) {
 	t.Parallel()
-	rec := &recorder{fail: map[string]error{"data": &ports.StopFailure{Class: "busy", Message: "com.a.b is running on device alice; end it first (frostline down)"}}}
+	rec := &recorder{fail: map[string]error{"data": stepErr("busy", "com.a.b is running on device alice; end it first (frostline down)", nil)}}
 	h := &Data{Reads: readsWith(rec)}
 	var out statusOut
 	c := memberCall(t, "data", `{"action":"clear","target":"Demo","force":true}`, principal.RoleMember, "root", &out, wire.OutputJSON)

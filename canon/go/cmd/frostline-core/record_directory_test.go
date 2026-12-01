@@ -117,7 +117,13 @@ func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 		must(t, err)
 		args, err := service.SchemaDecoder(catalog(), "record")(raw)
 		must(t, err)
-		return &service.Request{Verb: "record", Device: "dev", Args: args, Principal: caller, Stdout: io.Discard, Stderr: io.Discard,
+		return &service.Request{
+			Caller: service.Caller{Principal: caller},
+			Verb:   "record",
+			Device: "dev",
+			Args:   args,
+			Stdout: io.Discard,
+			Stderr: io.Discard,
 			Artifact: func(frame wire.Artifact, file *os.File) error {
 				published++
 				if frame.Name != "out" || frame.Kind != wire.ArtifactDir || frame.Size <= 0 {
@@ -135,7 +141,8 @@ func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 					t.Fatalf("bad recording artifact entry: %+v %q", h, data)
 				}
 				return nil
-			}}
+			},
+		}
 	}
 	// a peer that no mount namespace vouches for gets no take
 	procPeer := filepath.Join(bridge.procRoot, "123", "task", "123")
@@ -222,7 +229,7 @@ func TestADiscardedTakeFreesItsName(t *testing.T) {
 	must(t, err)
 	args, err := service.SchemaDecoder(catalog(), "record")(raw)
 	must(t, err)
-	req := &service.Request{Verb: "record", Device: "dev", Args: args, Principal: principal.Principal{UID: 1000, Account: "alice"}}
+	req := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 1000, Account: "alice"}}, Verb: "record", Device: "dev", Args: args}
 	first, err := custody.Begin(t.Context(), req)
 	must(t, err)
 	if first == nil {

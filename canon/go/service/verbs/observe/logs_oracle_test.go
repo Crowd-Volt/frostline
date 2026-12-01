@@ -232,8 +232,17 @@ func logsReply(t *testing.T, w *oracleWorld, c *oracleCase) (map[string]json.Raw
 	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
 	verbs := &Verbs{Logs: host, Facts: worldFacts{owners: w.Owners}, Clock: clock}
 	var out, errs bytes.Buffer
-	call := &service.Request{Verb: "logs", Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON,
-		Commit: func() error { return nil }, RunOwnerOnly: c.OwnerOnly, Device: wire.DeviceID(c.Device)}
+	call := &service.Request{
+		Caller: service.Caller{RunOwnerOnly: c.OwnerOnly},
+		Verb:   "logs",
+		Args:   decoded,
+		Stdout: &out,
+		Stderr: &errs,
+		Reply:  wire.ReplyText,
+		Output: wire.OutputJSON,
+		Commit: func() error { return nil },
+		Device: wire.DeviceID(c.Device),
+	}
 	if c.Team != nil {
 		call.Team = true
 		account, _ := c.Team[0].(string)
@@ -408,8 +417,16 @@ func servedLogs(t *testing.T, host ports.LogHost, w *oracleWorld, args string) (
 	}
 	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
 	var out bytes.Buffer
-	call := &service.Request{Verb: "logs", Args: decoded, Stdout: &out, Stderr: io.Discard, Reply: wire.ReplyText, Output: wire.OutputJSON,
-		Commit: func() error { return nil }, Principal: principal.Principal{Role: principal.RoleService}}
+	call := &service.Request{
+		Caller: service.Caller{Principal: principal.Principal{Role: principal.RoleService}},
+		Verb:   "logs",
+		Args:   decoded,
+		Stdout: &out,
+		Stderr: io.Discard,
+		Reply:  wire.ReplyText,
+		Output: wire.OutputJSON,
+		Commit: func() error { return nil },
+	}
 	reply, _ := (&Verbs{Logs: host, Facts: worldFacts{owners: w.Owners}, Clock: clock}).handler("logs")(t.Context(), call)
 	var body map[string]json.RawMessage
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &body); err != nil {

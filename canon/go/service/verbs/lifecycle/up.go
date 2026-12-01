@@ -48,47 +48,6 @@ func (h *Relaunch) Native() service.Native {
 	return service.Native{Name: "relaunch", Handle: h.Handle, Repeat: service.Converges, Gate: service.LateWrite, Concurrent: true, OnLiveDevice: true}
 }
 
-// launchExit is frostline_core.EXIT for the classes a launch answers with (anything else is a plain error, 1).
-func launchExit(class string) (exit int, code wire.Code) {
-	switch class {
-	case "usage", "permission":
-		code = wire.CodeUsage
-		if class == "permission" {
-			code = wire.CodeDenied
-		}
-		return 2, code
-	case "no-session", "session":
-		return 3, wire.CodeNoSession
-	case "busy", "full":
-		return 4, wire.CodeBusy
-	case "timeout":
-		return 5, wire.CodeDeadline
-	case "gone":
-		return 6, wire.CodeDeviceFailure
-	case "not-found":
-		return 7, wire.CodeDeviceFailure
-	case "launch-failed":
-		return 8, wire.CodeDeviceFailure
-	case "disk":
-		return 9, wire.CodeDeviceFailure
-	case "verify":
-		return 10, wire.CodeDeviceFailure
-	case "unsupported", "no-first-frame":
-		return 12, wire.CodeDeviceFailure
-	case "still":
-		return 17, wire.CodeDeviceFailure
-	case "stage":
-		return 125, wire.CodeUsage
-	case "device-failed":
-		return 20, wire.CodeDeviceFailure
-	case "tool-failed":
-		return 21, wire.CodeDeviceFailure
-	case "internal":
-		return 22, wire.CodeDeviceFailure
-	}
-	return 1, wire.CodeDeviceFailure
-}
-
 // launchNext is frostline_core.NEXT_BY_KIND for the classes a launch answers with: the next step of an error that names none.
 var launchNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
 	"no-session":     "frostline up NAME   (frostline apps lists the names; frostline status says what is running)",
@@ -112,46 +71,30 @@ var launchNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
 	"publication":    "keep the recording named in the message and ask the administrator to check the outputs directory",
 }
 
-// refuseLaunch is frostline_core's Fail for `up` or `relaunch` (cmd): the JSON object on stdout (the human line on stderr),
-// the exit of its class.
-func (r *Reads) refuseLaunch(c *service.Request, cmd string, started time.Time, f *ports.StopFailure) service.Reply {
-	exit, code := launchExit(f.Class)
-	obj := map[string]any{"ok": false, "cmd": cmd, "error": f.Class, "message": f.Message}
-	for k, v := range f.Fields {
-		obj[k] = v
+// refuseLaunch is frostline_core's Fail for a launch's verbs (up, relaunch, test, record, wait, stats and the steps' own refusals): the JSON
+// object on stdout (the human lines on stderr), the exit of its class.
+func (r *Reads) refuseLaunch(c *service.Request, cmd string, started time.Time, f *service.Failure) service.Reply {
+	f.Cmd, f.Started = cmd, true
+	if next := f.Text("next"); next != "" {
+		f.Next = next
 	}
-	next := ""
-	if raw, ok := f.Fields["next"]; ok {
-		_ = json.Unmarshal(raw, &next) // the fields are raw JSON: a string only after decoding
-	}
-	if next == "" {
-		switch f.Class {
-		case "usage":
-			next = "frostline " + cmd + " --help"
-		default:
-			next = launchNext[f.Class]
-		}
-		if next != "" {
-			obj["next"] = next
+	if f.Next == "" {
+		f.Next = launchNext[f.Public()]
+		if f.Class == service.ClassUsage {
+			f.Next = "frostline " + cmd + " --help"
 		}
 	}
-	obj["ms"] = round1(float64(r.now().Sub(started).Microseconds()) / 1000)
-	body, err := json.Marshal(obj)
-	if err != nil {
-		body = nil
+	f.SetMS(float64(r.now().Sub(started).Microseconds()) / 1000)
+	f.Human = func(m status.Marks) []string { return launchFailureLines(m, f, f.Next) }
+	return f.Reply(c, r.marks(c))
+}
+
+// marks are the marks the caller's locale prints with.
+func (r *Reads) marks(c *service.Request) status.Marks {
+	if r.Marks != nil {
+		return r.Marks(c)
 	}
-	out, text := c.Stdout, string(body)+"\n"
-	if c.Output != wire.OutputJSON {
-		marks := status.UnicodeMarks
-		if r.Marks != nil {
-			marks = r.Marks(c)
-		}
-		out, text = c.Stderr, strings.Join(launchFailureLines(marks, f, next), "\n")+"\n"
-	}
-	if out != nil {
-		_, _ = fmt.Fprint(out, text)
-	}
-	return service.Reply{Code: exit, Started: true, Err: &wire.Error{Code: code, Message: f.Message, Effect: wire.EffectNone, Data: body}}
+	return status.UnicodeMarks
 }
 
 // launchWhy is frostline_human.HINTS' why for the classes a launch answers with, when the error names none of its own.
@@ -174,12 +117,12 @@ func rawText(fields map[string]json.RawMessage, key string) string {
 
 // launchFailureLines is frostline_human.failure for `up` and `relaunch`: the sentence, why (the error's own, else its
 // class's), the next step, the other ways out and the log.
-func launchFailureLines(m status.Marks, f *ports.StopFailure, next string) []string {
+func launchFailureLines(m status.Marks, f *service.Failure, next string) []string {
 	why := rawText(f.Fields, "why")
 	if why == "" {
-		why = launchWhy[f.Class]
+		why = launchWhy[f.Public()]
 	}
-	lines := failureLines(m, f.Message, why, next)
+	lines := service.FailureLines(m, f.Message, why, next)
 	var options []string
 	if raw, ok := f.Fields["next_options"]; ok {
 		_ = json.Unmarshal(raw, &options)
@@ -206,7 +149,7 @@ func (r *Reads) answerLaunch(c *service.Request, cmd string, started time.Time, 
 				fields[k] = v
 			}
 		}
-		return r.refuseLaunch(c, cmd, started, stopFailure(class, message, fields)), nil
+		return r.refuseLaunch(c, cmd, started, cliFail(class, message, fields)), nil
 	}
 	return r.reply(c, cmd, started, res, func(m status.Marks) []string { return lines(m, res) })
 }
@@ -273,7 +216,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	tgt := launchTarget(c, c.Args)
 	secrets, err := launchSecrets(c.LaunchSecrets)
 	if err != nil {
-		return h.refuseLaunch(c, "up", started, stopFailure("usage", err.Error(), nil)), nil
+		return h.refuseLaunch(c, "up", started, cliFail("usage", err.Error(), nil)), nil
 	}
 	spec := bootSpec(args, nil)
 	if c.InputFile != nil {
@@ -512,12 +455,12 @@ var errUploadName = errors.New("the directory source must be an absolute .app pa
 // upload of the same name, never an app someone added. The device check goes first (the step's own, as the caller), then the
 // folder is staged, checked and filed, and the LaunchServices prep of the app is queued. It answers the registry path.
 func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.RunAs, runtime ports.Booter, spec *ports.BootSpec,
-	app, named string) (path string, failed *ports.StopFailure) {
+	app, named string) (path string, failed *service.Failure) {
 	if err := runtime.Admit(ctx, tgt, spec); err != nil {
 		return "", failureOf(err)
 	}
-	stage := func(why string) *ports.StopFailure {
-		return stopFailure("stage", why, map[string]any{"next": "retry through the frostline command"})
+	stage := func(why string) *service.Failure {
+		return cliFail("stage", why, map[string]any{"next": "retry through the frostline command"})
 	}
 	selected := app
 	if selected == "" {
@@ -534,10 +477,10 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	}
 	stem := strings.TrimSuffix(filepath.Base(selected), ".app")
 	if problem := lifecycle.AppNameError(stem); problem != "" {
-		return "", stopFailure("usage", "could not install the selected app: "+problem, map[string]any{"next": addNext})
+		return "", cliFail("usage", "could not install the selected app: "+problem, map[string]any{"next": addNext})
 	}
 	if strings.Contains(owner, ".") {
-		return "", stopFailure("permission", "could not install the selected app: app registry namespace account names cannot contain dots",
+		return "", cliFail("permission", "could not install the selected app: app registry namespace account names cannot contain dots",
 			map[string]any{"next": "ask a box administrator for an account without dots"})
 	}
 	rel := lifecycle.NamespacedApp(stem, owner, false)
@@ -550,13 +493,13 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	existing, exists := h.Store.Existing(rel)
 	if exists {
 		if refused := check(existing); refused != nil {
-			return "", stopFailure("permission", "could not install the selected app: "+refused.Message, map[string]any{"next": refused.Next})
+			return "", cliFail("permission", "could not install the selected app: "+refused.Message, map[string]any{"next": refused.Next})
 		}
 	}
 	held, err := h.reserve(ctx, c)
 	if err != nil {
 		refused := stageRoomRefusal(err)
-		return "", stopFailure(refused.Class, refused.What, map[string]any{"next": refused.Next})
+		return "", cliFail(refused.Class, refused.What, map[string]any{"next": refused.Next})
 	}
 	defer held.release()
 	staged, err := h.Store.Stage(ctx, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) },
@@ -570,7 +513,7 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		return kept.Path, nil
 	}
 	if exists && h.Store.AddedVia(rel) != "upload" { // REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload
-		return "", stopFailure("usage", "could not install the selected app: an app named "+rel+" is already registered, and a launch did not install it; launching this build would replace it",
+		return "", cliFail("usage", "could not install the selected app: an app named "+rel+" is already registered, and a launch did not install it; launching this build would replace it",
 			map[string]any{"next": "frostline add " + selected + "   (replace it on purpose), or rename the .app bundle"})
 	}
 	plan := &ports.AppPlan{Owner: owner, Sig: sig, Via: "upload"}
@@ -587,7 +530,7 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 
 // uploadFailure is an error of the install as the launch says it: the refusal of the caller's app in its class, else a
 // failure to stage.
-func uploadFailure(err error) *ports.StopFailure {
+func uploadFailure(err error) *service.Failure {
 	var refusal *ports.AppError
 	if errors.As(err, &refusal) {
 		fields := map[string]any{}
@@ -597,7 +540,7 @@ func uploadFailure(err error) *ports.StopFailure {
 		if refusal.Why != "" {
 			fields["why"] = refusal.Why
 		}
-		return stopFailure(refusal.Class, "could not install the selected app: "+refusal.What, fields)
+		return cliFail(refusal.Class, "could not install the selected app: "+refusal.What, fields)
 	}
-	return stopFailure("stage", "could not install the selected app", map[string]any{"next": addNext})
+	return cliFail("stage", "could not install the selected app", map[string]any{"next": addNext})
 }

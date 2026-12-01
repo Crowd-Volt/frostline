@@ -60,7 +60,7 @@ func TestForceIsTheOwnerGatesUnlessClearStateTakesIt(t *testing.T) {
 func TestEveryLaunchClassHasAnExitAndOnlyTheStepsAreInternal(t *testing.T) {
 	t.Parallel()
 	for class, want := range map[string]int{"usage": 2, "permission": 2, "busy": 4, "timeout": 5, "not-found": 7, "launch-failed": 8, "stage": 125, "weird": 1} {
-		if got, _ := launchExit(class); got != want {
+		if got := service.ExitFor(service.Class(class)); got != want {
 			t.Errorf("%s exits %d, want %d", class, got, want)
 		}
 	}
@@ -107,7 +107,7 @@ func (l *launcherStub) Settle(_ context.Context, _ ports.RunAs, _ *ports.BootSpe
 func TestARefusedLaunchAnswersOneJSONObjectWithItsClassExit(t *testing.T) {
 	t.Parallel()
 	var out, errOut strings.Builder
-	h := &Up{Runtime: &launcherStub{Runtime: &fake.Runtime{}, err: stopFailure("busy", "Demo is already running on this device.", nil)}}
+	h := &Up{Runtime: &launcherStub{Runtime: &fake.Runtime{}, err: stepErr("busy", "Demo is already running on this device.", nil)}}
 	c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &errOut, Args: upArgs(t)}
 	reply, err := h.Handle(t.Context(), c)
 	if err != nil || reply.Code != 4 {
@@ -188,7 +188,7 @@ func TestLaunchSecretsRevalidatesTheValues(t *testing.T) {
 func TestALaunchRefusalSaysWhyTheOtherWaysOutAndTheLog(t *testing.T) {
 	t.Parallel()
 	m := status.UnicodeMarks
-	busy := stopFailure("busy", "Demo is already running on device a1.", map[string]any{
+	busy := cliFail("busy", "Demo is already running on device a1.", map[string]any{
 		"why": "One app runs per device (or in the solo session) at a time.", "next_options": []string{"frostline down", "frostline --device d2 up Demo"},
 		"log": "/var/lib/frostline/runs/r1/launch.log"})
 	want := []string{m.Fail + " Demo is already running on device a1.", "  One app runs per device (or in the solo session) at a time.", "  Next:  frostline down",
@@ -196,13 +196,13 @@ func TestALaunchRefusalSaysWhyTheOtherWaysOutAndTheLog(t *testing.T) {
 	if got := launchFailureLines(m, busy, "frostline down"); !slices.Equal(got, want) {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
-	if got := launchFailureLines(m, stopFailure("busy", "Another launch.", nil), "frostline devices"); len(got) != 3 || got[1] != "  Another launch is using this box or device." {
+	if got := launchFailureLines(m, cliFail("busy", "Another launch.", nil), "frostline devices"); len(got) != 3 || got[1] != "  Another launch is using this box or device." {
 		t.Fatalf("a class's own why: %q", got)
 	}
-	if got := launchFailureLines(m, stopFailure("launch-failed", "app exited", nil), "frostline doctor --last"); len(got) != 2 {
+	if got := launchFailureLines(m, cliFail("launch-failed", "app exited", nil), "frostline doctor --last"); len(got) != 2 {
 		t.Fatalf("a class with no why says none: %q", got)
 	}
-	if got := launchFailureLines(m, stopFailure("busy", "Another launch is using this box or device", nil), "x"); len(got) != 2 {
+	if got := launchFailureLines(m, cliFail("busy", "Another launch is using this box or device", nil), "x"); len(got) != 2 {
 		t.Fatalf("a why the message already says is not said twice: %q", got)
 	}
 }

@@ -15,7 +15,6 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/logs"
 	"frostline/domain/model"
-	"frostline/domain/principal"
 	"frostline/domain/redact"
 	"frostline/domain/status"
 	"frostline/schema"
@@ -31,26 +30,22 @@ type logsCall struct {
 	args *schema.LogsArgs
 	// started is when the call began: its reads stop logs.GrepSeconds after.
 	started time.Time
-	// account is the caller's account on a team box, "" for the service and root.
-	account string
 	// device is the device the call reads: its own, or the caller's default, or "solo".
 	device string
-	team   bool
+	// who is the caller as the rules see it: its account on a team box, "" for the service and root, and the box's team mode.
+	who authz.Caller
 	// bare keeps the call's arguments out of its call-log row (a bounded read's cursor is no part of the record).
 	bare bool
 }
 
 // runCall is a call that reads the box's runs: the caller's account on a team box, and the device it reads.
 func (v *Verbs) runCall(c *service.Request, r *run) *logsCall {
-	l := &logsCall{Verbs: v, r: r, c: c, team: c.Team, started: v.Clock.Now()}
-	if c.Principal.Role == principal.RoleAdmin || c.Principal.Role == principal.RoleMember {
-		l.account = c.Principal.Account
-	}
+	l := &logsCall{Verbs: v, r: r, c: c, who: c.Authz(), started: v.Clock.Now()}
 	l.device = string(c.Device)
 	if l.device == "" {
 		l.device = "solo"
-		if l.team && l.account != "" {
-			l.device = authz.DefaultDevice(l.account, v.Facts)
+		if l.who.Team && l.who.Account != "" {
+			l.device = authz.DefaultDevice(l.who.Account, v.Facts)
 		}
 	}
 	return l
@@ -78,7 +73,7 @@ func (v *Verbs) serveLogs(ctx context.Context, c *service.Request) (service.Repl
 func (l *logsCall) answer(ctx context.Context) service.Reply {
 	r, c, args := l.r, l.c, l.args
 	var reply *object
-	var failed *failure
+	var failed *service.Failure
 	if deref(args.Run) != "" || args.Service != nil && *args.Service != "" || flag(args.Launcher) {
 		if args.BrokerWindow != nil {
 			return r.failed(fail("usage", "bounded logs read only the selected device"))
@@ -94,12 +89,12 @@ func (l *logsCall) answer(ctx context.Context) service.Reply {
 		return r.failed(failed)
 	}
 	if err := c.Commit(); err != nil {
-		return service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: "logs authorization changed"}}
+		return service.FailCode(wire.CodeDenied, "logs authorization changed").Outcome()
 	}
 	if l.Logs.LaunchAlias(ctx) {
 		publicLaunch(reply, l.Logs.StateDir())
 	}
-	return r.finish(reply, nil)
+	return r.finish(reply)
 }
 
 // The most a read may ask for: lines, and the pattern's length. A caller that needs more reads the log in windows with --cursor.
@@ -109,21 +104,20 @@ const (
 )
 
 // logsLimits refuses the numbers and the pattern no read can honour or afford.
-func logsLimits(a *schema.LogsArgs) *failure {
+func logsLimits(a *schema.LogsArgs) *service.Failure {
 	for _, limit := range [...]struct {
 		n    *int64
 		name string
 	}{{a.Tail, "--tail"}, {a.Head, "--head"}} {
 		if limit.n != nil && (*limit.n < 0 || *limit.n > lineLimit) {
-			return fail("usage", fmt.Sprintf("%s is a number of lines from 1 to %d (0 for none)", limit.name, lineLimit)).
-				with("next", "frostline logs --help")
+			return fail("usage", fmt.Sprintf("%s is a number of lines from 1 to %d (0 for none)", limit.name, lineLimit)).With("next", encode("frostline logs --help"))
 		}
 	}
 	if a.Cursor != nil && *a.Cursor < 0 {
-		return fail("usage", "--cursor is a byte offset, 0 or more").with("next", "frostline logs --help")
+		return fail("usage", "--cursor is a byte offset, 0 or more").With("next", encode("frostline logs --help"))
 	}
 	if len(deref(a.Grep)) > patternLimit {
-		return fail("usage", fmt.Sprintf("--grep is longer than %d characters", patternLimit)).with("next", "frostline logs --help")
+		return fail("usage", fmt.Sprintf("--grep is longer than %d characters", patternLimit)).With("next", encode("frostline logs --help"))
 	}
 	return nil
 }
@@ -142,17 +136,14 @@ func publicLaunch(o *object, state string) {
 }
 
 // denial is the refusal of a read the read gate does not allow, in the CLI's words.
-func denial(d *authz.Denial) *failure {
-	f := fail(d.Class(), d.Message)
-	f.gate = true
+func denial(d *authz.Denial) *service.Failure {
+	f := service.DenialFailure(d)
+	f.Next = ""
 	if d.Next != "" && d.Message == authz.FactErrorMessage {
-		f.with("next", d.Next)
+		f.Next = d.Next
 	}
 	return f
 }
-
-// denied says a failure is the read gate's refusal.
-func (f *failure) denied() bool { return f != nil && (f.gate || f.kind == "permission") }
 
 // record is a session record as the logs verb reads it: the fields it needs, and the record itself.
 type record struct {
@@ -201,8 +192,8 @@ func nilIfEmpty(s string) any {
 
 // gate is the read gate: authz.ReadDenial for the device and, when a session record exists, the owner of its run. A Code Mode call
 // reads only the device it selected. A refusal is a permission failure; a record the gate could not read is a device failure.
-func (l *logsCall) gate(ctx context.Context, device string, rec *record) *failure {
-	caller := authz.Caller{Team: l.team, Account: l.account}
+func (l *logsCall) gate(ctx context.Context, device string, rec *record) *service.Failure {
+	caller := l.who
 	if !caller.Team {
 		return nil
 	}
@@ -238,7 +229,7 @@ func (l *logsCall) runOwner(ctx context.Context, run string) (string, error) {
 
 // currentSession is the stored record of the device the call reads, with the orphan view a reboot or a dead supervisor needs:
 // read_session. alive says its supervisor lives. A device with no record is nil.
-func (l *logsCall) currentSession(ctx context.Context) (rec *record, alive bool, f *failure) {
+func (l *logsCall) currentSession(ctx context.Context) (rec *record, alive bool, f *service.Failure) {
 	raw, err := l.Logs.Session(ctx, l.device)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -259,7 +250,7 @@ func (l *logsCall) currentSession(ctx context.Context) (rec *record, alive bool,
 }
 
 // noSession is live_session's refusal.
-func (l *logsCall) noSession(rec *record, alive bool) *failure {
+func (l *logsCall) noSession(rec *record, alive bool) *service.Failure {
 	var raw []byte
 	state := ""
 	if rec != nil {
@@ -269,11 +260,11 @@ func (l *logsCall) noSession(rec *record, alive bool) *failure {
 	f := fail("no-session", message)
 	have := map[string]bool{}
 	for _, field := range fields {
-		f.with(field.Key, field.Value)
+		f.Set(field.Key, encode(field.Value))
 		have[field.Key] = true
 	}
 	if !have["state"] {
-		f.with("state", nil)
+		f.Set("state", encode(nil))
 	}
 	return f
 }
@@ -287,7 +278,7 @@ func (l *logsCall) cmdDevice() string {
 }
 
 // live reads the running device's log: the JS console (the default), the app's stderr (--native) or stdout (--app-stdout).
-func (l *logsCall) live(ctx context.Context) (*object, *failure) {
+func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 	a := l.args
 	rec, alive, f := l.currentSession(ctx)
 	if f != nil {
@@ -300,7 +291,7 @@ func (l *logsCall) live(ctx context.Context) (*object, *failure) {
 		return nil, l.noSession(rec, alive)
 	}
 	if rec.Frames.IsZero() {
-		return nil, fail("no-session", "session has no launch prefix yet").with("state", rec.State)
+		return nil, fail("no-session", "session has no launch prefix yet").With("state", encode(rec.State))
 	}
 	native, stdout := flag(a.Native), flag(a.AppStdout)
 	dir, name := rec.Frames, "frostline-js-console.log"
@@ -387,10 +378,10 @@ func (l *logsCall) live(ctx context.Context) (*object, *failure) {
 const literalBarNote = `no line matched. This pattern has \| in it, which here means a literal "|": for "a or b" write a|b`
 
 // patternFailure is the refusal of a --grep pattern the dialect does not have.
-func patternFailure(err error) *failure {
+func patternFailure(err error) *service.Failure {
 	var pe *logs.PatternError
 	if errors.As(err, &pe) {
-		return fail("usage", pe.Message).with("next", pe.Next)
+		return fail("usage", pe.Message).With("next", encode(pe.Next))
 	}
 	return fail("usage", err.Error())
 }

@@ -1,0 +1,453 @@
+package service
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"frostline/api/wire"
+	"frostline/domain/principal"
+	"frostline/domain/status"
+	"frostline/service/authz"
+)
+
+// Class is the public name of a failure: the "error" of the CLI's JSON object. It is the one thing that decides a failure's exit
+// status (ExitFor) and, unless the failure says otherwise, its wire code (Class.Code). frostline_core.EXIT is this table.
+type Class string
+
+// The classes the core names. A class this table does not list (a step's own, as cleanup-failed or ownership) exits 1.
+const (
+	ClassUsage        Class = "usage"
+	ClassPermission   Class = "permission"
+	ClassNoSession    Class = "no-session"
+	ClassSession      Class = "session"
+	ClassStaleSession Class = "stale-session"
+	ClassBusy         Class = "busy"
+	ClassFull         Class = "full"
+	ClassTimeout      Class = "timeout"
+	ClassGone         Class = "gone"
+	ClassNotFound     Class = "not-found"
+	ClassLaunchFailed Class = "launch-failed"
+	ClassDisk         Class = "disk"
+	ClassVerify       Class = "verify"
+	ClassUnsupported  Class = "unsupported"
+	ClassNoFirstFrame Class = "no-first-frame"
+	ClassAmbiguous    Class = "ambiguous"
+	ClassAudit        Class = "audit"
+	ClassExpectation  Class = "expectation"
+	ClassStill        Class = "still"
+	ClassNoEffect     Class = "no-effect"
+	ClassNotNavigated Class = "not-navigated"
+	// ClassFailed is a failure of a kind the table gives no exit of its own (exit 1), whatever name it is answered under.
+	ClassFailed Class = "failed"
+	// ClassFindings is a check that ran and found something wrong (the doctor's machine check).
+	ClassFindings          Class = "findings"
+	ClassDeviceFailed      Class = "device-failed"
+	ClassOutcomeUnknown    Class = "outcome-unknown"
+	ClassToolFailed        Class = "tool-failed"
+	ClassEvidence          Class = "evidence-unavailable"
+	ClassInternal          Class = "internal"
+	ClassServiceRestarting Class = "service_restarting"
+	// ClassStage is a caller's input the core could not stage (and ClassCallerIO the I/O of handing a call's files over, whose public
+	// name is stage before the call's work began and publication after it): the exit of a refused connection.
+	ClassStage    Class = "stage"
+	ClassCallerIO Class = "caller-io"
+	// ClassRefused is a connection or a call the admission table refuses (principal.RefusedExit).
+	ClassRefused Class = "refused"
+	// ClassInterrupted is a call the caller ended (SIGINT's 130).
+	ClassInterrupted Class = "interrupted"
+)
+
+type classRow struct {
+	code wire.Code
+	exit int
+}
+
+// classes is every class with an exit status and a wire code of its own. Written once, here.
+var classes = map[Class]classRow{ //nolint:gochecknoglobals // a fixed table
+	ClassUsage:             {wire.CodeUsage, 2},
+	ClassPermission:        {wire.CodeDenied, 2},
+	ClassNoSession:         {wire.CodeNoSession, 3},
+	ClassSession:           {wire.CodeNoSession, 3},
+	ClassStaleSession:      {wire.CodeStaleSession, 3},
+	ClassBusy:              {wire.CodeBusy, 4},
+	ClassFull:              {wire.CodeBusy, 4},
+	ClassTimeout:           {wire.CodeDeadline, 5},
+	ClassGone:              {wire.CodeDeviceFailure, 6},
+	ClassNotFound:          {wire.CodeDeviceFailure, 7},
+	ClassLaunchFailed:      {wire.CodeDeviceFailure, 8},
+	ClassDisk:              {wire.CodeDeviceFailure, 9},
+	ClassVerify:            {wire.CodeDeviceFailure, 10},
+	ClassUnsupported:       {wire.CodeDeviceFailure, 12},
+	ClassNoFirstFrame:      {wire.CodeDeviceFailure, 12},
+	ClassAmbiguous:         {wire.CodeDeviceFailure, 13},
+	ClassAudit:             {wire.CodeDeviceFailure, 14},
+	ClassExpectation:       {wire.CodeDeviceFailure, 16},
+	ClassStill:             {wire.CodeDeviceFailure, 17},
+	ClassNoEffect:          {wire.CodeDeviceFailure, 18},
+	ClassNotNavigated:      {wire.CodeDeviceFailure, 15},
+	ClassFailed:            {wire.CodeDeviceFailure, 1},
+	ClassFindings:          {wire.CodeDeviceFailure, 1},
+	ClassDeviceFailed:      {wire.CodeDeviceFailure, 20},
+	ClassOutcomeUnknown:    {wire.CodeOutcomeUnknown, 20},
+	ClassToolFailed:        {wire.CodeDeviceFailure, 21},
+	ClassEvidence:          {wire.CodeEvidenceUnavailable, 21},
+	ClassInternal:          {wire.CodeDeviceFailure, 22},
+	ClassServiceRestarting: {wire.CodeServiceRestarting, 22},
+	ClassStage:             {wire.CodeUsage, 125},
+	ClassCallerIO:          {wire.CodeDeviceFailure, principal.RefusedExit},
+	ClassRefused:           {wire.CodeDenied, principal.RefusedExit},
+	ClassInterrupted:       {wire.CodeDeviceFailure, 130},
+}
+
+// ExitFor is the exit status of a failure class. It is the only place an exit status is chosen for a failure: a handler names a
+// class, never a number.
+func ExitFor(c Class) int {
+	if row, ok := classes[c]; ok {
+		return row.exit
+	}
+	return 1
+}
+
+// Code is the wire code a class answers with: device_failure for a class the table does not name.
+func (c Class) Code() wire.Code {
+	if row, ok := classes[c]; ok {
+		return row.code
+	}
+	return wire.CodeDeviceFailure
+}
+
+// ClassOf is the class of a wire code, for a failure the core words in a code (and for a code a transport hands back).
+func ClassOf(code wire.Code) Class {
+	switch code {
+	case wire.CodeUsage:
+		return ClassUsage
+	case wire.CodeDenied:
+		return ClassPermission
+	case wire.CodeNoSession:
+		return ClassNoSession
+	case wire.CodeStaleSession:
+		return ClassStaleSession
+	case wire.CodeBusy:
+		return ClassBusy
+	case wire.CodeDeadline:
+		return ClassTimeout
+	case wire.CodeDeviceFailure:
+		return ClassDeviceFailed
+	case wire.CodeOutcomeUnknown:
+		return ClassOutcomeUnknown
+	case wire.CodeEvidenceUnavailable:
+		return ClassEvidence
+	case wire.CodeServiceRestarting:
+		return ClassServiceRestarting
+	}
+	return ClassInternal
+}
+
+// Failure is the one shape of a failed call: what a verb refuses, fails or reports as wrong, in the words the CLI says it. A verb
+// builds one (Fail, FailWith) and either answers it (Reply: it prints the CLI's object or lines and carries the typed error) or
+// returns it as the handler's error (the pipeline prints it when nothing was said). Its exit status is ExitFor(Class), nothing else.
+type Failure struct {
+	// Human, when set, are the lines a person reads instead of the standard sentence, why and next step (a verb with more to say).
+	Human func(status.Marks) []string
+	// Fields are the keys of the CLI's object beside ok, cmd, error, message and next.
+	Fields map[string]json.RawMessage
+	// MS is how long the call took, when the failure says (the "ms" of the object).
+	MS *float64
+	// Cmd is the verb the object names, when it is not the call's.
+	Cmd string
+	// Name is the public error name when it is not the class's own (a caller I/O failure is named stage or publication).
+	Name    string
+	Message string
+	// Next is the way on.
+	Next string
+	// Why is what the human lines add under the sentence when the message does not say it.
+	Why string
+	// Phase is the typed error's phase, when the failure names one.
+	Phase  string
+	Code   wire.Code
+	Class  Class
+	Effect wire.Effect
+	// After is what a human reads below the sentence of a terse failure: the lines of a probe that did not pass.
+	After []string
+	// Data is the typed error's data when a protocol of its own fixes it (the _session store's transition): the object the CLI prints otherwise.
+	Data json.RawMessage
+	// Body is the object the CLI prints when it is not the standard one (a probe's own result).
+	Body json.RawMessage
+	// Started says the call had begun to act when it failed.
+	Started bool
+	// Gate marks the read gate's refusal: a permission failure, or no-session for a device nobody has started.
+	Gate bool
+	// AsObject is a refusal the CLI prints as its object in every output mode (a call that names no device when it must).
+	AsObject bool
+}
+
+// Fail is a failure of a class, with the wire code the class answers with.
+func Fail(class Class, message string) *Failure {
+	return &Failure{Class: class, Code: class.Code(), Message: message, Effect: wire.EffectNone}
+}
+
+// FailCode is a failure worded in a wire code: the class is the code's own.
+func FailCode(code wire.Code, message string) *Failure {
+	return &Failure{Class: ClassOf(code), Code: code, Message: message, Effect: wire.EffectNone}
+}
+
+// stepClasses are the classes a launch's step answers with (frostline_core.EXIT as the launch verbs always used it).
+var stepClasses = []Class{ClassUsage, ClassPermission, ClassNoSession, ClassSession, ClassBusy, ClassFull, ClassTimeout, ClassGone, ClassNotFound, //nolint:gochecknoglobals // a fixed list
+	ClassLaunchFailed, ClassDisk, ClassVerify, ClassUnsupported, ClassNoFirstFrame, ClassStill, ClassStage, ClassDeviceFailed, ClassToolFailed, ClassInternal}
+
+// StepFailure is a refusal a device step or a verb's own words name by a string: a class of the table when it is one a launch answers
+// with, else a failure of no class of its own (exit 1) answered under that name. A string a step makes up never reaches another
+// class's exit.
+func StepFailure(name, message string) *Failure {
+	for _, class := range stepClasses {
+		if name == string(class) {
+			return Fail(class, message)
+		}
+	}
+	f := Fail(ClassFailed, message)
+	f.Name = name
+	return f
+}
+
+// DenialFailure is an authz refusal as a failure: permission, or no-session for a device nobody has started.
+func DenialFailure(d *authz.Denial) *Failure {
+	class := ClassPermission
+	if d.NotStarted {
+		class = ClassNoSession
+	}
+	f := Fail(class, d.Message)
+	f.Next, f.Gate = d.Next, true
+	return f
+}
+
+// Error is the message the caller reads, as the CLI says it (the class is named by the object, not the text).
+func (f *Failure) Error() string { return f.Message }
+
+// With sets one key of the object, given as the JSON it holds, and returns the failure.
+func (f *Failure) With(key string, raw json.RawMessage) *Failure {
+	if f.Fields == nil {
+		f.Fields = map[string]json.RawMessage{}
+	}
+	f.Fields[key] = raw
+	return f
+}
+
+// Set is With for a statement: it sets the key and returns nothing.
+func (f *Failure) Set(key string, raw json.RawMessage) { _ = f.With(key, raw) }
+
+// SetText is WithText for a statement.
+func (f *Failure) SetText(key, text string) { _ = f.WithText(key, text) }
+
+// SetInt is WithInt for a statement.
+func (f *Failure) SetInt(key string, n int64) { _ = f.WithInt(key, n) }
+
+// SetMS is Took for a statement.
+func (f *Failure) SetMS(ms float64) { _ = f.Took(ms) }
+
+// WithText sets a string key of the object.
+func (f *Failure) WithText(key, text string) *Failure { return f.With(key, rawOf(text)) }
+
+// WithInt sets a number key of the object.
+func (f *Failure) WithInt(key string, n int64) *Failure { return f.With(key, rawOf(n)) }
+
+// WithStrings sets a list key of the object.
+func (f *Failure) WithStrings(key string, items []string) *Failure { return f.With(key, rawOf(items)) }
+
+// WithInts sets a list of numbers as a key of the object.
+func (f *Failure) WithInts(key string, items []int64) *Failure { return f.With(key, rawOf(items)) }
+
+// rawOf is the JSON of a value the failure's own helpers hold (text, numbers and lists of them: nothing that cannot encode).
+func rawOf[T string | int64 | []string | []int64](v T) json.RawMessage {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return json.RawMessage("null")
+	}
+	return raw
+}
+
+// Text is a string key of the object ("" when it holds none).
+func (f *Failure) Text(key string) string {
+	var out string
+	if raw, ok := f.Fields[key]; ok {
+		_ = json.Unmarshal(raw, &out)
+	}
+	return out
+}
+
+// Took sets the call's time, in milliseconds to one decimal.
+func (f *Failure) Took(ms float64) *Failure {
+	ms = float64(int64(ms*10+0.5)) / 10
+	f.MS = &ms
+	return f
+}
+
+// Denied says the failure is a refusal of who the caller is (the read gate's, or a permission class).
+func (f *Failure) Denied() bool { return f != nil && (f.Gate || f.Class == ClassPermission) }
+
+// Public is the public error name: the class's own unless the failure answers under another.
+func (f *Failure) Public() string { return f.name() }
+
+// name is the public error name.
+func (f *Failure) name() string {
+	if f.Name != "" {
+		return f.Name
+	}
+	return string(f.Class)
+}
+
+// Object is the CLI's JSON object of the failure: ok false, the verb, the error name, the message, the next step and the fields.
+func (f *Failure) Object(cmd string) map[string]json.RawMessage {
+	obj := make(map[string]json.RawMessage, len(f.Fields)+6)
+	set := func(k string, v any) { raw, _ := json.Marshal(v); obj[k] = raw }
+	set("ok", false)
+	set("cmd", cmd)
+	if f.name() != "" {
+		set("error", f.name())
+	}
+	set("message", f.Message)
+	if f.Next != "" {
+		set("next", f.Next)
+	}
+	if f.MS != nil {
+		set("ms", *f.MS)
+	}
+	for k, v := range f.Fields {
+		obj[k] = v
+	}
+	return obj
+}
+
+// Lines are the human words of the failure: the sentence, why when the message does not say it, the next step.
+func (f *Failure) Lines(m status.Marks) []string {
+	if f.Human != nil {
+		return f.Human(m)
+	}
+	return FailureLines(m, f.Message, f.Why, f.Next)
+}
+
+// FailureLines is frostline_human.failure: the sentence, why when the message does not say it, and the next step.
+func FailureLines(m status.Marks, message, why, next string) []string {
+	text := strings.TrimSpace(message)
+	if text == "" {
+		text = "Something went wrong"
+	}
+	text = strings.ToUpper(text[:1]) + text[1:]
+	if !strings.HasSuffix(text, ".") && !strings.HasSuffix(text, "?") && !strings.HasSuffix(text, "!") && !strings.HasSuffix(text, ")") {
+		text += "."
+	}
+	lines := []string{m.Fail + " " + text}
+	if why != "" && !strings.Contains(message, strings.TrimSuffix(why, ".")) {
+		lines = append(lines, "  "+why)
+	}
+	return append(lines, "  Next:  "+next)
+}
+
+// Printed is the object the CLI prints for the failure: its own body, else the standard object of the verb cmd.
+func (f *Failure) Printed(cmd string) json.RawMessage {
+	if f.Body != nil {
+		return f.Body
+	}
+	body, err := json.Marshal(f.Object(cmd))
+	if err != nil {
+		return nil
+	}
+	return body
+}
+
+// Reply answers the call with the failure: the CLI's one JSON object on stdout (the human lines on stderr), then the reply that
+// carries the exit of its class, the typed error and the call-log row (what the CLI printed). A typed caller reads the error and
+// is told nothing on the streams.
+func (f *Failure) Reply(c *Request, marks status.Marks) Reply {
+	cmd := f.Cmd
+	if cmd == "" {
+		cmd = string(c.Verb)
+	}
+	body := f.Printed(cmd)
+	if c.Reply != wire.ReplyTyped {
+		out, text := c.Stdout, string(body)+"\n"
+		if c.Output != wire.OutputJSON && !f.AsObject {
+			out, text = c.Stderr, strings.Join(f.Lines(marks), "\n")+"\n"
+		}
+		if out != nil {
+			_, _ = fmt.Fprint(out, text)
+		}
+	}
+	data := f.Data
+	if data == nil {
+		data = body
+	}
+	return Reply{Code: ExitFor(f.Class), Started: f.Started, Row: body, Err: f.wire(data)}
+}
+
+// Wire is the typed error of the failure, for a reply the pipeline prints when nothing was said: its data names the error and the
+// next step where the code alone would not.
+func (f *Failure) Wire() *wire.Error {
+	data := f.Data
+	if data == nil && (f.name() != string(ClassOf(f.Code)) || f.Next != "" || len(f.Fields) != 0) {
+		data, _ = json.Marshal(f.detail())
+	}
+	return f.wire(data)
+}
+
+func (f *Failure) wire(data json.RawMessage) *wire.Error {
+	effect := f.Effect
+	if effect == "" {
+		effect = wire.EffectNone
+	}
+	return &wire.Error{Code: f.Code, Message: f.Message, Phase: f.Phase, Effect: effect, Data: data}
+}
+
+// RefusedFailure is a connection or a call the admission table refuses: named permission, exiting principal.RefusedExit.
+func RefusedFailure() *Failure {
+	f := Fail(ClassRefused, principal.RefusedMessage)
+	f.Name = string(ClassPermission)
+	return f
+}
+
+// Interrupted is the reply of a call the caller ended before its work began: the exit of an interrupt, no answer to print (the
+// pipeline reports it).
+func Interrupted() Reply { return Reply{Code: ExitFor(ClassInterrupted)} }
+
+// Outcome is the reply of a failure the pipeline prints (the handler's error, or a reply built without the call's streams).
+func (f *Failure) Outcome() Reply {
+	return Reply{Code: ExitFor(f.Class), Started: f.Started, Err: f.Wire()}
+}
+
+// detail is what the typed error's data says of the failure when the handler printed nothing: the public name, the next step and the
+// few members a read's failure adds (the pipeline's answer prints them).
+func (f *Failure) detail() FailureDetail {
+	d := FailureDetail{Error: f.name(), Next: f.Next, ReadState: f.Text("read_state"), Why: f.Text("why")}
+	if t := f.Text("next"); t != "" {
+		d.Next = t
+	}
+	for key, into := range map[string]**int64{"queued_ms": &d.QueuedMS, "waited_ms": &d.WaitedMS} {
+		var n int64
+		if raw, ok := f.Fields[key]; ok && json.Unmarshal(raw, &n) == nil {
+			*into = &n
+		}
+	}
+	return d
+}
+
+// FailureOf is the failure a typed error carries, read back from its data: the inverse of Wire, for an outcome whose caller prints it.
+func FailureOf(verb wire.VerbName, e *wire.Error) *Failure {
+	_, detail := failureReply(verb, e, "")
+	name := string(ClassOf(e.Code))
+	f := &Failure{Class: ClassOf(e.Code), Code: e.Code, Message: e.Message, Effect: e.Effect, Phase: e.Phase, Next: detail.Next}
+	if detail.Error != "" && detail.Error != name {
+		f.Name = detail.Error
+	}
+	for key, text := range map[string]string{"why": detail.Why, "read_state": detail.ReadState} {
+		if text != "" {
+			f.SetText(key, text)
+		}
+	}
+	if detail.QueuedMS != nil {
+		f.SetInt("queued_ms", *detail.QueuedMS)
+	}
+	if detail.WaitedMS != nil {
+		f.SetInt("waited_ms", *detail.WaitedMS)
+	}
+	return f
+}

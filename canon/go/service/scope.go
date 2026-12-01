@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -58,7 +57,7 @@ func (s *Server) timeScale(device string) model.TimeScale {
 //
 // A Code Mode or MCP call that names no device is not resolved: Decide refuses it, as before. A call that means every device
 // of the caller (Native.EveryDevice) is not resolved either: however many are up, it does not guess one.
-func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, args Args) (device string, refusal *wire.Error) {
+func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, args Args) (device string, refusal *Failure) {
 	native, ok := s.cfg.Natives.Lookup(verb.Name)
 	if !ok || verb.Impl != ImplGo || (!native.OnLiveDevice && !native.OwnDevice) || !caller.Team || caller.Account == "" || w.Device != "" ||
 		w.RunOwnerOnly || everyDevice(&native, args) {
@@ -118,7 +117,7 @@ func (s *Server) nothingRunning(ctx context.Context, caller authz.Caller, verb *
 // A routed verb keeps the resolved device only when the Go handler then serves the call. In every other case the call
 // goes on exactly as it came: the Python CLI resolves a call that named no device itself (a listed fallback of
 // ruling 11-28 (b), removed with the Python verb by 12-12).
-func (s *Server) permit(caller authz.Caller, verb *Verb, w *wire.Call, args Args) (authz.Allowed, authz.LegacyOnly, *authz.Denial, *wire.Error) {
+func (s *Server) permit(caller authz.Caller, verb *Verb, w *wire.Call, args Args) (authz.Allowed, authz.LegacyOnly, *authz.Denial, *Failure) {
 	ctx, cancel := context.WithTimeout(context.Background(), scopeReadLimit)
 	defer cancel()
 	device, refusal := s.defaultScope(ctx, caller, verb, w, args)
@@ -141,7 +140,7 @@ func (s *Server) permit(caller authz.Caller, verb *Verb, w *wire.Call, args Args
 
 // routed decides one call and, for a routed verb, which implementation serves it.
 func (s *Server) routed(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, args Args) (grant authz.Allowed,
-	deferred authz.LegacyOnly, denial *authz.Denial, refusal *wire.Error) {
+	deferred authz.LegacyOnly, denial *authz.Denial, refusal *Failure) {
 	switch v := s.decide(ctx, caller, verb, w, args).(type) {
 	case authz.Denied:
 		return grant, deferred, v.Denial, nil
@@ -166,24 +165,22 @@ func everyDevice(native *Native, args Args) bool {
 }
 
 // severalDevices is the Python CLI's refusal for a call that names no device while two or more are up.
-func severalDevices(verb string, live []string) *wire.Error {
+func severalDevices(verb string, live []string) *Failure {
 	message := fmt.Sprintf("you have %d devices up (%s) and this call names none: no call lands on a device by guessing",
 		len(live), strings.Join(live, ", "))
-	data, _ := json.Marshal(map[string]any{"ok": false, "cmd": verb, "error": "usage", "devices": live, "message": message,
-		"next": fmt.Sprintf("frostline --device %s %s   (or export FROSTLINE_DEVICE=NAME once for this shell)", live[0], verb)})
-	failed := usage(message)
-	failed.Data = data
+	failed := usage(message).WithStrings("devices", live)
+	failed.Cmd, failed.AsObject = verb, true
+	failed.Next = fmt.Sprintf("frostline --device %s %s   (or export FROSTLINE_DEVICE=NAME once for this shell)", live[0], verb)
 	return failed
 }
 
 // unreadDevices refuses a read that names no device when the member's devices could not be read: the default device is
 // never a guess for a read, so the member names the device.
-func unreadDevices(verb string) *wire.Error {
+func unreadDevices(verb string) *Failure {
 	message := fmt.Sprintf("could not read which devices you have up, so this %s names no device by guessing: name the device", verb)
-	data, _ := json.Marshal(map[string]any{"ok": false, "cmd": verb, "error": "usage", "message": message,
-		"next": fmt.Sprintf("frostline --device NAME %s   (or export FROSTLINE_DEVICE=NAME once for this shell)", verb)})
 	failed := usage(message)
-	failed.Data = data
+	failed.Cmd, failed.AsObject = verb, true
+	failed.Next = fmt.Sprintf("frostline --device NAME %s   (or export FROSTLINE_DEVICE=NAME once for this shell)", verb)
 	return failed
 }
 

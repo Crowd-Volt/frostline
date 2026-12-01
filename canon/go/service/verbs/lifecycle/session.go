@@ -23,7 +23,6 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
-	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/authz"
@@ -97,7 +96,7 @@ func (h *Session) Native() service.Native {
 // writes RUN/session.json and RUN/boot.json after a put, merge or boot-put as projections for `run show`, report and doctor:
 // never read back as authority.
 func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
-	box := c.Principal.Role == principal.RoleService || c.Principal.Role == principal.RoleRoot
+	box := c.Box()
 	if !box && !h.DirectAdmin(c) {
 		return refusal(wire.CodeDenied, errSessionCaller), nil
 	}
@@ -147,11 +146,7 @@ func deref(s *string) string {
 }
 
 func refusal(code wire.Code, err error) service.Reply {
-	exit := 2
-	if code == wire.CodeDeviceFailure {
-		exit = 20
-	}
-	return service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: err.Error(), Effect: wire.EffectNone}}
+	return service.FailCode(code, err.Error()).Outcome()
 }
 
 // transitionRefusal is the typed reply to a state change domain/lifecycle refuses: nothing was written. The session the
@@ -161,7 +156,9 @@ func transitionRefusal(e *lifecycle.TransitionError) service.Reply {
 	if err != nil {
 		data = nil
 	}
-	return service.Reply{Code: 20, Err: &wire.Error{Code: wire.CodeStaleSession, Message: e.Error(), Effect: wire.EffectNone, Data: data}}
+	f := service.FailCode(wire.CodeStaleSession, e.Error())
+	f.Class, f.Data = service.ClassDeviceFailed, data // the store's answer to a caller that stepped over a changed record: exit 20
+	return f.Outcome()
 }
 
 func (h *Session) run(ctx context.Context, action, key string, args *schema.InternalSessionArgs, own []lifecycle.BoxState) (any, error) {

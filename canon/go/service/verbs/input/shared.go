@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"frostline/api/wire"
+	"frostline/domain/status"
 	"frostline/service"
 	"strconv"
 	"time"
@@ -20,15 +22,32 @@ import (
 	tapservice "frostline/service/tap"
 )
 
-// InputRefusal is a call an input verb refuses before anything is sent, in the CLI's words. Next is the way on (the verb's
-// own help when empty); Screen is the screen's size, for a point outside it.
-type InputRefusal struct {
-	Message string
-	Next    string
-	Screen  []int64
+// inputFailure answers a failure of an input call: the object the Python tap prints (in every output mode, and kept in the call log) and
+// the typed error that names the request, its error and its next step.
+func inputFailure(call *service.Request, f *service.Failure, body json.RawMessage) service.Reply {
+	f.Body, f.AsObject = body, true
+	f.Data, _ = json.Marshal(struct {
+		ID    model.RequestID `json:"id"`
+		Error string          `json:"error"`
+		Next  string          `json:"next"`
+	}{call.RequestID, f.Public(), f.Next})
+	return f.Reply(call, status.UnicodeMarks)
 }
 
-func (e *InputRefusal) Error() string { return e.Message }
+// codeOf is the wire code of an input failure named kind: the few that are not a device failure.
+func codeOf(kind string) wire.Code {
+	switch kind {
+	case "timeout":
+		return wire.CodeDeadline
+	case "no-session":
+		return wire.CodeNoSession
+	case "stale-session":
+		return wire.CodeStaleSession
+	case "usage":
+		return wire.CodeUsage
+	}
+	return wire.CodeDeviceFailure
+}
 
 // commandOf is the verb a reply's "cmd" names.
 func commandOf(call *service.Request) string {

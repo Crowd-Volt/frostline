@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 
 	"frostline/domain/observe"
 	"frostline/ports"
@@ -35,27 +34,13 @@ type Found struct {
 	ByOCR bool
 }
 
-// SeekField is one member a failure carries beside its message.
-type SeekField struct {
-	Key   string
-	Value json.RawMessage
-}
-
-// SeekFailure is a search that did not find, in the CLI's words: the error's name, its exit status, its message, and the members
-// the answer carries.
-type SeekFailure struct {
-	Kind, Message string
-	Fields        []SeekField
-	Exit          int
-}
-
 // Finder is find's search, for a verb that acts on what it finds.
 type Finder interface {
 	// Seek looks for the query's label on the screen the observer reads: waiting for it, with Drawn until it holds ink, and
 	// scrolling to it. It does not decide what none or many matches are: NoMatch and Ambiguous say so in find's words.
-	Seek(ctx context.Context, request *Request, obs ports.Observer, query SeekQuery) (Found, *SeekFailure)
+	Seek(ctx context.Context, request *Request, obs ports.Observer, query SeekQuery) (Found, *Failure)
 	// NoMatch is the failure of a search that found nothing.
-	NoMatch(label string, found *Found) *SeekFailure
+	NoMatch(label string, found *Found) *Failure
 	// Ambiguous is the failure of a search for one match that found several.
-	Ambiguous(found *Found) *SeekFailure
+	Ambiguous(found *Found) *Failure
 }

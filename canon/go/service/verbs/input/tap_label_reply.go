@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"frostline/service"
 	"math"
 	"strconv"
 	"strings"
@@ -83,7 +84,7 @@ func (r *labelRun) underBar(node *observe.Node, y, band float64) (float64, strin
 	}
 	top, bottom := f[1], f[1]+f[3]
 	if bottom-band < pointsBelow && (node.Hit == nil || !*node.Hit) {
-		failed := notTyped("occluded", exitFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
+		failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
 			"%s lies under the status bar, where a tap goes to the system", observe.PyRepr(r.label))
 		failed.extra = []member{{"blocked_by", "system-overlay"}, {"frames", [][]float64{f}}}
 		return 0, "", failed
@@ -115,7 +116,7 @@ func (r *labelRun) fire(ctx context.Context, w *labelView, node int, out *labelR
 			who += " " + observe.PyRepr(take.Label)
 		}
 		if r.unique || r.strictHit {
-			failed := notTyped("occluded", exitFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
+			failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
 				"%s is covered by %s", observe.PyRepr(r.label), who)
 			failed.extra = []member{{"covered_by", []receiver{*take}}, {"frames", [][]float64{raw.Frame}}}
 			return Reply{}, failed

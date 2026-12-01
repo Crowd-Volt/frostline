@@ -24,12 +24,12 @@ type lookLabelReply struct {
 	ChangedShare *observe.PyFloat `json:"changed_share,omitempty"`
 	Changed      json.RawMessage  `json:"changed_vs_last,omitempty"`
 
-	ImageReason string           `json:"image_reason,omitempty"`
-	Next        string           `json:"next,omitempty"`
+	ImageReason string               `json:"image_reason,omitempty"`
+	Next        string               `json:"next,omitempty"`
 	Rows        *[]observe.PublicRow `json:"rows,omitempty"`
-	RowsTotal   *int             `json:"rows_total,omitempty"`
-	ImageBounds *lookBounds      `json:"image_bounds,omitempty"`
-	Blank       *observe.PyFloat `json:"blank_pct,omitempty"`
+	RowsTotal   *int                 `json:"rows_total,omitempty"`
+	ImageBounds *lookBounds          `json:"image_bounds,omitempty"`
+	Blank       *observe.PyFloat     `json:"blank_pct,omitempty"`
 	*observe.LabelSummary
 	HistoryKey  string `json:"_look_session,omitempty"`
 	SHA256      string `json:"sha256,omitempty"`
@@ -80,13 +80,13 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	history *lookHistory) (answered service.Reply) {
 	args, ok := service.TypedArguments(c.Args).(*schema.LookArgs)
 	if !ok {
-		return observeError(wire.CodeUsage, "invalid look arguments", 2)
+		return observeError(wire.CodeUsage, "invalid look arguments")
 	}
 	limit := 50
 	opts := observe.LabelOptions{Limit: &limit, Raw: lookFlag(args.Raw)}
 	if args.Labels != nil {
 		if *args.Labels < 0 {
-			return observeError(wire.CodeUsage, "--labels takes a nonnegative count", 2)
+			return observeError(wire.CodeUsage, "--labels takes a nonnegative count")
 		}
 		limit = int(min(*args.Labels, 50_000))
 	}
@@ -94,18 +94,18 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		opts.Limit = nil
 	}
 	if args.Zoom != nil && lookFlag(args.Image) {
-		return observeError(wire.CodeUsage, "choose one of --image and --zoom", 2)
+		return observeError(wire.CodeUsage, "choose one of --image and --zoom")
 	}
 	if err := c.Commit(); err != nil {
-		return observeError(wire.CodeDenied, "look authorization changed", 2)
+		return observeError(wire.CodeDenied, "look authorization changed")
 	}
 	started := time.Now()
 	device, sessionErr := hostfacts.OpenObservation(ctx, state, uid, model.DeviceID(c.Device), owners)
 	if sessionErr != nil {
 		return captureFailure(sessionErr)
 	}
-	if c.RunOwnerOnly && !ownsDevice(&c.Principal, device.Owner()) {
-		return observeError(wire.CodeDenied, "the run is private to its owner", 2)
+	if c.RunOwnerOnly && !c.Owns(device.Owner()) {
+		return observeError(wire.CodeDenied, "the run is private to its owner")
 	}
 	var labels observe.LabelSummary
 	var geometry model.Geometry
@@ -121,15 +121,15 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	}
 	switch {
 	case args.Only != nil:
-		if !ownsDevice(&c.Principal, device.Owner()) {
-			return observeError(wire.CodeDenied, "only the run owner may publish input refs", 2)
+		if !c.Owns(device.Owner()) {
+			return observeError(wire.CodeDenied, "only the run owner may publish input refs")
 		}
 		rows, gen, scene, rowErr := device.PublishRefRows(ctx, *args.Only, c.Commit)
 		if errors.Is(rowErr, observe.ErrRefTreeTooLarge) {
-			return observeError(wire.CodeEvidenceUnavailable, observe.ErrRefTreeTooLarge.Error(), 21)
+			return observeError(wire.CodeEvidenceUnavailable, observe.ErrRefTreeTooLarge.Error())
 		}
 		if rowErr != nil {
-			return observeError(wire.CodeEvidenceUnavailable, "the resident could not publish checked screen refs", 21)
+			return observeError(wire.CodeEvidenceUnavailable, "the resident could not publish checked screen refs")
 		}
 		projected := observe.ProjectRefRows(rows)
 		publicRows, generation, geometry = &projected, gen, scene
@@ -186,7 +186,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	if args.Zoom != nil {
 		if zoomErr := addLookZoom(ctx, device, *args.Zoom, geometry.Orientation, &out); zoomErr != nil {
 			if errors.Is(zoomErr, errLookZoom) {
-				return observeError(wire.CodeUsage, zoomErr.Error(), 2)
+				return observeError(wire.CodeUsage, zoomErr.Error())
 			}
 			return captureFailure(zoomErr)
 		}
@@ -195,16 +195,16 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		}
 	}
 	if commitErr := c.Commit(); commitErr != nil {
-		return observeError(wire.CodeDenied, "look authorization changed", 2)
+		return observeError(wire.CodeDenied, "look authorization changed")
 	}
 	if checkErr := device.Check(ctx); checkErr != nil {
-		return observeError(wire.CodeStaleSession, "the device session changed during look", 3)
+		return observeError(wire.CodeStaleSession, "the device session changed during look")
 	}
 	history.compare(c.Principal.UID, &out)
 	out.Milliseconds = float64(time.Since(started).Microseconds()) / 1_000
 	body, marshalErr := json.Marshal(out)
 	if marshalErr != nil {
-		return observeError(wire.CodeDeviceFailure, "could not encode look", 20)
+		return observeError(wire.CodeDeviceFailure, "could not encode look")
 	}
 	defer func() { answered.Row = body }() // the call log keeps what the CLI prints, a later failure too
 	if c.Reply == wire.ReplyText && c.Output == wire.OutputHuman {
@@ -244,18 +244,18 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 			}
 		}
 		if _, writeErr := fmt.Fprint(c.Stdout, page.String()); writeErr != nil {
-			return observeError(wire.CodeDeviceFailure, "could not write look", 20)
+			return observeError(wire.CodeDeviceFailure, "could not write look")
 		}
 		return service.Reply{Started: true}
 	}
 	if c.Reply == wire.ReplyTyped {
 		if len(body) > wire.MaxFrame-4096 {
-			return observeError(wire.CodeEvidenceUnavailable, "the look result exceeds the typed reply limit", 21)
+			return observeError(wire.CodeEvidenceUnavailable, "the look result exceeds the typed reply limit")
 		}
 		return service.Reply{Started: true, Result: body}
 	}
 	if _, writeErr := fmt.Fprintln(c.Stdout, string(body)); writeErr != nil {
-		return observeError(wire.CodeDeviceFailure, "could not write look", 20)
+		return observeError(wire.CodeDeviceFailure, "could not write look")
 	}
 	return service.Reply{Started: true}
 }

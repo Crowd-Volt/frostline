@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"frostline/service"
 	"regexp"
 	"slices"
 	"strconv"
@@ -222,7 +223,7 @@ func (t *typed) text(ctx context.Context) (*fields, error) {
 			return nil, err
 		}
 		if !found.focused() {
-			return nil, notTyped("no-effect", exitNoEffect, nextLook, "%s", noFocusMessage)
+			return nil, notTyped("no-effect", service.ClassNoEffect, nextLook, "%s", noFocusMessage)
 		}
 		held, fieldSecure = found, t.classify(ctx, &found)
 	}
@@ -339,7 +340,7 @@ func (t *typed) insert(ctx context.Context) (*fields, error) {
 		body.set("focus_wait_s", number(round2(t.now().Sub(began).Seconds())))
 	}
 	if held.Status == "no-first-responder" || held.Status == "responder-not-key-input" {
-		return nil, notTyped("no-effect", exitNoEffect, nextLook, "%s", noFocusMessage)
+		return nil, notTyped("no-effect", service.ClassNoEffect, nextLook, "%s", noFocusMessage)
 	}
 	body.set("observer", held.Status)
 	body.set("ok", held.Status == "ok")

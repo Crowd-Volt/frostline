@@ -130,31 +130,27 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 	}
 	argv = append(argv, string(c.Verb))
 	argv = append(argv, c.Args.Argv()...)
-	account := c.Principal.Account
-	if c.Principal.Role == principal.RoleService {
-		account = ""
-	}
 	cols := 0
 	if c.TTY.Stdout {
 		cols = c.TTY.Cols
 	}
 	res, err := b.r.Run(ctx, &pyruntime.Request{Stdin: stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
-		Account: account, IODir: iodir, Output: string(c.Output), Cols: cols, Commit: c.Commit})
+		Account: c.StepAccount(), IODir: iodir, Output: string(c.Output), Cols: cols, Commit: c.Commit})
 	switch {
 	case errors.Is(err, pyruntime.ErrNotCommitted):
 		// The sender or its authorization changed between admission and the CLI's start: nothing started.
-		return service.Reply{Code: principal.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: principal.RefusedMessage,
-			Effect: wire.EffectNone}}
+		return service.RefusedFailure().Outcome()
 	case err != nil && !res.Started:
 		if ctx.Err() != nil {
-			return service.Reply{Code: 130} // the call ended before the CLI started: settle reports it
+			return service.Interrupted() // the call ended before the CLI started: settle reports it
 		}
 		_, _ = fmt.Fprintf(c.Stderr, "frostline: could not start the command: %v\n", err)
-		return service.Reply{Code: 22}
+		return service.Reply{Code: service.ExitFor(service.ClassInternal)}
 	case err != nil && res.Code == 0:
 		// The CLI said success but its output did not all arrive (or did not all leave): not a success.
-		return service.Reply{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
-			Message: "the command's output was cut off: " + err.Error(), Effect: wire.EffectUnknown}}
+		cut := service.Fail(service.ClassInternal, "the command's output was cut off: "+err.Error())
+		cut.Started, cut.Effect = true, wire.EffectUnknown
+		return cut.Outcome()
 	}
 	return service.Reply{Code: res.Code, Started: res.Started}
 }

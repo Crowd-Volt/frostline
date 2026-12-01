@@ -2,13 +2,13 @@ package lifecycleverbs
 
 import (
 	"fmt"
+	"frostline/service"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"frostline/domain/observe"
-	"frostline/ports"
 	"frostline/schema"
 )
 
@@ -43,7 +43,7 @@ func roundTo(v float64, places int) float64 {
 	return math.RoundToEven(v*scale) / scale
 }
 
-func usageFailure(message string, next string, fields map[string]any) *ports.StopFailure {
+func usageFailure(message string, next string, fields map[string]any) *service.Failure {
 	if next == "" {
 		next = "frostline record --help"
 	}
@@ -51,12 +51,12 @@ func usageFailure(message string, next string, fields map[string]any) *ports.Sto
 		fields = map[string]any{}
 	}
 	fields["next"] = next
-	return stopFailure("usage", message, fields)
+	return cliFail("usage", message, fields)
 }
 
 // seconds is frostline_core.dur for a duration in seconds: the app-time value of what the call gave, at time scale n (a bare
 // number is seconds, "800ms" and "1.5s" say theirs, "wall:64s" is host time divided by the scale). It records the answer's echo.
-func (e echoSet) seconds(value *schema.NumberOrText, fallback float64, what string, n float64) (app float64, given string, failed *ports.StopFailure) {
+func (e echoSet) seconds(value *schema.NumberOrText, fallback float64, what string, n float64) (app float64, given string, failed *service.Failure) {
 	var text string
 	switch {
 	case value == nil:
@@ -88,7 +88,7 @@ func (e echoSet) seconds(value *schema.NumberOrText, fallback float64, what stri
 // recordWords are the words of a start the host can judge without the device: frostline_commands.capture._record's checks in
 // the order it made them, so the first refusal is the same. echo is filled as the CLI filled DUR_ECHO. Anything that needs the
 // device (the sizing, the disk, the crop's target, the frame rate) is the capture step's own.
-func checkRecord(args *schema.RecordArgs, scale float64, echo echoSet) *ports.StopFailure {
+func checkRecord(args *schema.RecordArgs, scale float64, echo echoSet) *service.Failure {
 	crop := args.Element != nil || args.Rect != nil
 	raw := isSet(args.Raw)
 	if crop && (raw || deref(args.Region) != "" || (args.Element != nil && args.Rect != nil)) {
@@ -154,7 +154,7 @@ var ownerSpec = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
 
 // checkRecordSession is the checks that follow the session read (the time scale is the session's): the seconds again at that
 // scale, and the options that cannot be asked together.
-func checkRecordSession(args *schema.RecordArgs, scale float64, echo echoSet) *ports.StopFailure {
+func checkRecordSession(args *schema.RecordArgs, scale float64, echo echoSet) *service.Failure {
 	if _, _, failed := echo.seconds(args.Seconds, recordDefaultSeconds, "--seconds", scale); failed != nil {
 		return failed
 	}
@@ -177,7 +177,7 @@ func checkRecordSession(args *schema.RecordArgs, scale float64, echo echoSet) *p
 // session's Code Mode d.record runs on the box as the member: its crops, native and motion are the run broker's own scope check
 // (frostline_run_policy: a token without the verb's scope never reaches the verb), not this one.
 // --motion-timeout, --strip-count and --strip-every only tune options this refuses, and arrive with their defaults.
-func checkRemote(args *schema.RecordArgs) *ports.StopFailure {
+func checkRemote(args *schema.RecordArgs) *service.Failure {
 	var refused []string
 	for _, option := range []struct {
 		name string

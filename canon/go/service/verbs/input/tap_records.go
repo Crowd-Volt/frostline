@@ -118,8 +118,11 @@ func tapGone(call *service.Request, start time.Time, exit *tapservice.AppExit) s
 	id, _ := json.Marshal(struct {
 		ID model.RequestID `json:"id"`
 	}{call.RequestID})
-	return service.Reply{Row: row, Code: 6, Err: &wire.Error{Code: wire.CodeStaleSession, Message: reply.Message,
-		Phase: model.StagePlan.String(), Effect: wire.EffectNone, Data: id}}
+	f := service.FailCode(wire.CodeStaleSession, reply.Message)
+	f.Class, f.Phase, f.Data = service.ClassGone, model.StagePlan.String(), id
+	reply2 := f.Outcome()
+	reply2.Row = row
+	return reply2
 }
 
 // tapKeepAction writes the run's last-action record for the tap that was just sent (frostline_core.remember_action with

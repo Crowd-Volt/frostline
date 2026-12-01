@@ -110,7 +110,7 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 	}}
 	args, err := service.NativeDecoders(catalog())["add"]([]byte(`{"source":"/caller/Tree"}`))
 	must(t, err)
-	c := &service.Request{Verb: "add", InputKind: wire.FDInDir, Args: args, Principal: principal.Principal{UID: 1000, Account: "alice"}, Stdout: io.Discard, Stderr: io.Discard}
+	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 1000, Account: "alice"}}, Verb: "add", InputKind: wire.FDInDir, Args: args, Stdout: io.Discard, Stderr: io.Discard}
 	if outcome := b.Run(t.Context(), c); outcome.Code == 0 || outcome.Started {
 		t.Fatalf("missing archive spawned wrapper: %+v", outcome)
 	}
@@ -171,8 +171,15 @@ test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
 					return archiveUsage{bytes: 64 << 30, inodes: 1_000_000}, 4096, nil
 				},
 			}}
-			c := &service.Request{Verb: wire.VerbName(verb), Args: args, InputFile: input, InputKind: wire.FDInDir,
-				Principal: principal.Principal{UID: uid, Account: "alice"}, Stdout: io.Discard, Stderr: io.Discard}
+			c := &service.Request{
+				Caller:    service.Caller{Principal: principal.Principal{UID: uid, Account: "alice"}},
+				Verb:      wire.VerbName(verb),
+				Args:      args,
+				InputFile: input,
+				InputKind: wire.FDInDir,
+				Stdout:    io.Discard,
+				Stderr:    io.Discard,
+			}
 			hold := take(t)(b.archives.reserve(t.Context(), state, "alice", uid, 7))
 			if outcome := b.Run(t.Context(), c); outcome.Code == 0 || outcome.Started {
 				t.Fatalf("quota refusal crossed staging: %+v", outcome)

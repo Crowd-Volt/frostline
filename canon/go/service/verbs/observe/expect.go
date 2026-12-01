@@ -39,8 +39,7 @@ func (v *Verbs) expect(ctx context.Context, c *service.Request) (service.Reply, 
 	want := &service.Conditions{Visible: args.Visible, Gone: args.Gone, Pixel: args.Pixel, Timeout: args.Timeout, Step: args.Step,
 		Contains: flag(args.Contains), Change: flag(args.Change), Navigated: flag(args.Navigated)}
 	if !want.Asked() {
-		return r.failed(fail("usage", "expect what? --visible LABEL, --gone LABEL, --pixel X,Y=RRGGBB, --change or --navigated").
-			with("next", `frostline expect --visible "Done" --timeout 20 --step save`)), nil
+		return r.failed(fail("usage", "expect what? --visible LABEL, --gone LABEL, --pixel X,Y=RRGGBB, --change or --navigated").With("next", encode(`frostline expect --visible "Done" --timeout 20 --step save`))), nil
 	}
 	e, refused, ok := v.prepare(ctx, c, r, want)
 	if !ok {
@@ -53,7 +52,7 @@ func (v *Verbs) expect(ctx context.Context, c *service.Request) (service.Reply, 
 	if err := e.obs.Check(ctx); err != nil {
 		return r.failed(readFailure(err)), nil
 	}
-	return r.finish(answer.set("ok", true), nil), nil
+	return r.finish(answer.set("ok", true)), nil
 }
 
 type expectation struct { //nolint:govet // read order
@@ -106,7 +105,7 @@ func (e *expectation) wanted() []string {
 }
 
 // arm notes what the screen is now, before the action the expectation is about.
-func (e *expectation) arm(ctx context.Context) *failure {
+func (e *expectation) arm(ctx context.Context) *service.Failure {
 	if e.change {
 		// The activity signal (a prepared CA update damaged the content), never a frame: a blinking caret or a spinner is not a change.
 		e.epoch = e.run.clock.Now()
@@ -155,7 +154,7 @@ func (e *expectation) unmet(nodes []observe.Node) []string {
 }
 
 // check waits, in app time, until everything expected holds; it is the failure with the evidence when it does not.
-func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *failure) {
+func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *service.Failure) {
 	r, clock := e.run, e.run.clock
 	n := float64(r.scale)
 	t0 := clock.Now()
@@ -253,7 +252,7 @@ var evidenceStep = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
 // failure is the failed expectation: what was wanted, what was not met with the labels nearest to it, the screen, and its picture.
 func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline []observe.Node, unmet []string,
-	ownerOnly, needTree bool) *failure {
+	ownerOnly, needTree bool) *service.Failure {
 	r, clock := e.run, e.run.clock
 	if !needTree {
 		nodes = nil
@@ -296,45 +295,42 @@ func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline
 	// A forward that is down is the likeliest reason a screen did not turn up: it is named, and counts as unmet.
 	down := e.obs.ForwardsDown(ctx)
 	unmet = append(unmet, down...)
-	f := fail("expectation", observe.ExpectationMessage(e.step, e.wanted(), fmt.Sprintf("%g", e.timeout), unmet, e.visible, labels)).
-		with("step", e.step).with("expected", e.wanted()).with("unmet", unmet).with("first_unmet", truncateText(unmet[0], 120)).
-		with("screen", screenObject).with("waited_app_ms", int64(math.RoundToEven(e.timeout*1000))).
-		with("waited_wall_ms", clock.Now().Sub(t0).Milliseconds()).with("time_scale", r.scale)
+	f := fail("expectation", observe.ExpectationMessage(e.step, e.wanted(), fmt.Sprintf("%g", e.timeout), unmet, e.visible, labels)).With("step", encode(e.step)).With("expected", encode(e.wanted())).With("unmet", encode(unmet)).With("first_unmet", encode(truncateText(unmet[0], 120))).With("screen", encode(screenObject)).With("waited_app_ms", encode(int64(math.RoundToEven(e.timeout*1000)))).With("waited_wall_ms", encode(clock.Now().Sub(t0).Milliseconds())).With("time_scale", encode(r.scale))
 	e.evidence(ctx, f, nodes, labels, ownerOnly)
 	if len(down) != 0 {
-		f.with("forward_down", down)
+		f.Set("forward_down", encode(down))
 	}
 	return f
 }
 
 // evidence adds what was on screen: its labels, the screenshot (inline, and as files in the run's expect folder unless the run is the
 // owner's alone) and the tree. It never hides the failure itself.
-func (e *expectation) evidence(ctx context.Context, f *failure, nodes []observe.Node, labels []string, ownerOnly bool) {
-	f.with("visible", labels)
+func (e *expectation) evidence(ctx context.Context, f *service.Failure, nodes []observe.Node, labels []string, ownerOnly bool) {
+	f.Set("visible", encode(labels))
 	png, err := e.obs.PNG(ctx)
 	if err != nil {
-		f.with("evidence_error", "evidence not saved: "+truncateText(err.Error(), 280))
+		f.Set("evidence_error", encode("evidence not saved: "+truncateText(err.Error(), 280)))
 		return
 	}
-	f.with("image_reason", "failed-expectation")
+	f.Set("image_reason", encode("failed-expectation"))
 	if ownerOnly {
-		f.with("png_b64", base64.StdEncoding.EncodeToString(png))
+		f.Set("png_b64", encode(base64.StdEncoding.EncodeToString(png)))
 		return
 	}
-	f.with("image_b64", base64.StdEncoding.EncodeToString(png))
+	f.Set("image_b64", encode(base64.StdEncoding.EncodeToString(png)))
 	stem := e.run.clock.Now().UTC().Format("150405") + "-" + truncateText(evidenceStep.ReplaceAllString(e.step, "_"), 40)
 	path, err := e.obs.KeepEvidence(stem+".png", png)
 	if err != nil {
-		f.with("evidence_error", "evidence not saved: "+truncateText(err.Error(), 280))
+		f.Set("evidence_error", encode("evidence not saved: "+truncateText(err.Error(), 280)))
 		return
 	}
-	f.with("screenshot", path)
+	f.Set("screenshot", encode(path))
 	tree, err := e.obs.KeepEvidence(stem+".tree.json", treeJSON(nodes))
 	if err != nil {
-		f.with("evidence_error", "evidence not saved: "+truncateText(err.Error(), 280))
+		f.Set("evidence_error", encode("evidence not saved: "+truncateText(err.Error(), 280)))
 		return
 	}
-	f.with("tree", tree)
+	f.Set("tree", encode(tree))
 }
 
 // treeJSON is the nodes as the observer wrote them, as one JSON list.

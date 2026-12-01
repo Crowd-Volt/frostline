@@ -114,13 +114,13 @@ func sourceOf(files tarFiles, prefix string) *motion.Source {
 }
 
 // motionSource finds the export a reader reads: the caller's folder, else their last stop, else the live export.
-func (v *Verbs) motionSource(ctx context.Context, m *mediaCall, a *schema.MotionArgs) (*motionData, *failure) {
+func (v *Verbs) motionSource(ctx context.Context, m *mediaCall, a *schema.MotionArgs) (*motionData, *service.Failure) {
 	given := deref(a.Dir)
 	hint := "frostline motion start ... frostline motion stop /tmp/motion"
-	load := func(src *motion.Source, where string) (*motion.Export, *failure) {
+	load := func(src *motion.Source, where string) (*motion.Export, *service.Failure) {
 		mo, err := motion.Load(src, where)
 		if err != nil {
-			return nil, fail("usage", err.Error()).with("next", hint)
+			return nil, fail("usage", err.Error()).With("next", encode(hint))
 		}
 		return mo, nil
 	}
@@ -179,7 +179,7 @@ func (v *Verbs) motionSource(ctx context.Context, m *mediaCall, a *schema.Motion
 			return data, nil
 		}
 	}
-	return nil, fail("usage", "no motion export: name its directory").with("next", hint)
+	return nil, fail("usage", "no motion export: name its directory").With("next", encode(hint))
 }
 
 func windowOf(raw []byte) float64 {
@@ -215,10 +215,10 @@ func temp(body []byte) (*os.File, error) {
 }
 
 // maxBytes is --max-mb in bytes.
-func maxBytes(mb *int64) (float64, *failure) {
+func maxBytes(mb *int64) (float64, *service.Failure) {
 	limit := float64(intOr(mb, 512)) * 1e6
 	if math.IsNaN(limit) || math.IsInf(limit, 0) || limit <= 0 {
-		return 0, fail("usage", "--max-mb must be finite and positive").with("next", motionNext)
+		return 0, fail("usage", "--max-mb must be finite and positive").With("next", encode(motionNext))
 	}
 	return limit, nil
 }
@@ -226,14 +226,14 @@ func maxBytes(mb *int64) (float64, *failure) {
 // motionStop ends the export: the observer stops, the ring's segments are merged into one file under --max-mb, the screen's labels
 // at the start and the stop are kept beside it, and the folder goes to the caller as the call's artifact. The last stop is kept for
 // the readers that name no folder.
-func (v *Verbs) motionStop(ctx context.Context, m *mediaCall, a *schema.MotionArgs) (*object, *failure, *service.Reply) {
+func (v *Verbs) motionStop(ctx context.Context, m *mediaCall, a *schema.MotionArgs) (*object, *service.Failure, *service.Reply) {
 	rec, f := m.live(ctx)
 	if f != nil || rec == nil {
 		return nil, orNoSession(f), nil
 	}
 	where := deref(a.Dir)
 	if where == "" {
-		return nil, fail("usage", "motion stop DIR: where to write the export").with("next", "frostline motion stop /tmp/motion"), nil
+		return nil, fail("usage", "motion stop DIR: where to write the export").With("next", encode("frostline motion stop /tmp/motion")), nil
 	}
 	dev, f := v.mediaDevice(ctx, m)
 	if f != nil || dev == nil {
@@ -285,7 +285,7 @@ func (v *Verbs) motionStop(ctx context.Context, m *mediaCall, a *schema.MotionAr
 	}
 	mo, lerr := motion.Load(sourceOf(export, ""), where)
 	if lerr != nil {
-		return nil, fail("usage", lerr.Error()).with("next", motionNext), nil
+		return nil, fail("usage", lerr.Error()).With("next", encode(motionNext)), nil
 	}
 	// the export is whole: the ring goes, and a load that failed leaves it
 	for _, name := range []string{"frostline-motion.1.jsonl", "frostline-motion.jsonl"} {
@@ -347,7 +347,7 @@ func quotedJSON(s string) string {
 }
 
 // collectMotion merges the ring's segments (older first) into one private file, under the byte limit.
-func (v *Verbs) collectMotion(ctx context.Context, rec *record, limit float64, mb int64) (*os.File, *failure) {
+func (v *Verbs) collectMotion(ctx context.Context, rec *record, limit float64, mb int64) (*os.File, *service.Failure) {
 	var files []ports.LogFile
 	defer func() {
 		for _, f := range files {
@@ -367,7 +367,7 @@ func (v *Verbs) collectMotion(ctx context.Context, rec *record, limit float64, m
 		total += file.Size()
 	}
 	if float64(total) > limit {
-		return nil, fail("usage", fmt.Sprintf("the export is %.0f MB, over --max-mb %d", float64(total)/1e6, mb)).with("next", motionNext)
+		return nil, fail("usage", fmt.Sprintf("the export is %.0f MB, over --max-mb %d", float64(total)/1e6, mb)).With("next", encode(motionNext))
 	}
 	target, err := temp(nil)
 	if err != nil {
@@ -388,7 +388,8 @@ func (m *mediaCall) sendFolder(files tarFiles) *service.Reply { return m.sendTar
 // sendTar gives the caller the files as the folder the named slot takes.
 func (m *mediaCall) sendTar(slot wire.SlotName, files tarFiles) *service.Reply {
 	failed := func(text string) *service.Reply {
-		return &service.Reply{Code: 20, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: text, Effect: wire.EffectNone}}
+		reply := service.FailCode(wire.CodeDeviceFailure, text).Outcome()
+		return &reply
 	}
 	if m.c.Artifact == nil {
 		return failed("this call cannot deliver a folder")

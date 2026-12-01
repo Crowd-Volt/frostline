@@ -90,7 +90,7 @@ func (h *Wait) sleep(ctx context.Context, d time.Duration) bool {
 
 // waitUsage is a refusal of how `wait` was called.
 func (h *Wait) waitUsage(c *service.Request, started time.Time, message, next string) service.Reply {
-	f := &ports.StopFailure{Class: "usage", Message: message}
+	f := cliFail("usage", message, nil)
 	if next != "" {
 		f.Fields = map[string]json.RawMessage{"next": rawString(next)}
 	}
@@ -296,7 +296,7 @@ type waitRun struct {
 // waitReport is what one poll saw.
 type waitReport struct {
 	stop    *waitStop
-	refusal *ports.StopFailure
+	refusal *service.Failure
 	denial  *authz.Denial
 	seen    seenRow
 	done    bool
@@ -382,14 +382,14 @@ func (h *Wait) deviceOf(c *service.Request, w who) string {
 }
 
 // denialFailure is the read gate's refusal as `require_read` raised it.
-func denialFailure(d *authz.Denial) *ports.StopFailure {
+func denialFailure(d *authz.Denial) *service.Failure {
 	next := d.Next
 	if next == "" && !d.NotStarted {
 		next = "write under /tmp, e.g. frostline wait /tmp/out"
 	}
-	f := &ports.StopFailure{Class: d.Class(), Message: d.Message}
+	f := cliFail(d.Class(), d.Message, nil)
 	if next != "" {
-		f.Fields = map[string]json.RawMessage{"next": rawString(next)}
+		f.With("next", rawString(next)).Next = next
 	}
 	return f
 }
@@ -427,7 +427,7 @@ func (r *waitRun) session(ctx context.Context) (*waitSession, *authz.Denial, err
 	default:
 		return nil, nil, fmt.Errorf("read session: %w", err)
 	}
-	if d := authz.ReadDenial(authz.Caller{Account: r.w.Account, Team: r.c.Team}, subject, r.c.RunOwnerOnly, h.Facts); d != nil {
+	if d := authz.ReadDenial(r.w.authz(), subject, r.c.RunOwnerOnly, h.Facts); d != nil {
 		return nil, d, nil
 	}
 	if !subject.HasSession || err != nil {
@@ -461,7 +461,7 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	}
 	s, denial, err := r.session(ctx)
 	if err != nil {
-		rep.refusal = &ports.StopFailure{Class: "device-failed", Message: "the device's session record could not be read; nothing was done"}
+		rep.refusal = cliFail("device-failed", "the device's session record could not be read; nothing was done", nil)
 		return rep
 	}
 	if denial != nil {
@@ -529,12 +529,12 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	return rep
 }
 
-func stepRefusal(err error) *ports.StopFailure {
+func stepRefusal(err error) *service.Failure {
 	var f *ports.StopFailure
 	if errors.As(err, &f) {
-		return f
+		return stepFailureOf(f)
 	}
-	return &ports.StopFailure{Class: "device-failed", Message: "the device runtime's records for wait could not be read"}
+	return cliFail("device-failed", "the device runtime's records for wait could not be read", nil)
 }
 
 func (r *waitRun) step(ctx context.Context, phase string, flags ...string) (map[string]json.RawMessage, error) {
@@ -759,11 +759,12 @@ func (h *Wait) refuseWait(c *service.Request, started time.Time, class, message 
 		if _, ok := fields["next"]; !ok && class == "error" {
 			fields["next"] = rawString("frostline doctor --last")
 		}
-		rep := h.refuseLaunch(c, "wait", started, &ports.StopFailure{Class: "internal", Message: message, Fields: fields})
-		rep.Code = 1
-		return rep
+		internal := failWithRaw("internal", message, fields)
+		internal.Class = service.ClassFailed // a stalled job answers as internal and exits 1
+		internal.Name = "internal"
+		return h.refuseLaunch(c, "wait", started, internal)
 	}
-	return h.refuseLaunch(c, "wait", started, &ports.StopFailure{Class: class, Message: message, Fields: fields})
+	return h.refuseLaunch(c, "wait", started, failWithRaw(class, message, fields))
 }
 
 // waitLines is frostline_human.render for a wait: the shared cache's admission has its own line, the rest the generic one.

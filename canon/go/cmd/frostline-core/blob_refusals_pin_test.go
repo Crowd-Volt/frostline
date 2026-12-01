@@ -110,21 +110,14 @@ func TestBlobRefusalMappingPinned(t *testing.T) {
 	}
 }
 
-// TestBlobExitCodesPinned lists exitForBlob (blob_handler.go:187) for every wire code, none of which any test asserted.
+// TestBlobExitCodesPinned lists the exit of every code a blob refusal answers with (the one table, service.ExitFor).
 func TestBlobExitCodesPinned(t *testing.T) {
-	want := map[wire.Code]int{
-		wire.CodeBusy: 4, wire.CodeDeadline: 5, wire.CodeNoSession: 3, wire.CodeDeviceFailure: 20, wire.CodeOutcomeUnknown: 20,
-		wire.CodeUsage: 2, wire.CodeDenied: 2, wire.CodeStaleSession: 2, wire.CodeEvidenceUnavailable: 2, wire.CodeServiceRestarting: 2,
-		wire.Code("not a code"): 2, // :200 the fallthrough
-	}
-	for _, c := range wire.Codes {
-		if _, ok := want[c]; !ok {
-			t.Errorf("wire code %q has no pinned exit code; add it", c)
-		}
-	}
-	for c, exit := range want {
-		if got := exitForBlob(c); got != exit {
-			t.Errorf("exitForBlob(%q) = %d, want %d", c, got, exit)
+	for _, row := range []struct {
+		code wire.Code
+		exit int
+	}{{wire.CodeBusy, 4}, {wire.CodeDeadline, 5}, {wire.CodeDeviceFailure, 20}, {wire.CodeUsage, 2}, {wire.CodeDenied, 2}} {
+		if got := service.FailCode(row.code, "x").Outcome().Code; got != row.exit {
+			t.Errorf("a blob refusal with code %q exits %d, want %d", row.code, got, row.exit)
 		}
 	}
 }

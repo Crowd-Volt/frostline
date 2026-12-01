@@ -64,7 +64,7 @@ func (f *Forward) Handle(ctx context.Context, c *service.Request) (service.Reply
 	if action == "address" {
 		reply := newObject().set("ok", true).set("device", deviceName(c.Device)).set("address", f.Host.Address(string(c.Device))).
 			set("note", "this device reaches its forwards at this address; nothing listens there until a forward is added")
-		return r.finish(reply, nil), nil
+		return r.finish(reply), nil
 	}
 	return f.list(c, r, f.Host.List(ctx, string(c.Device))), nil
 }
@@ -90,7 +90,7 @@ func (f *Forward) list(c *service.Request, r *run, found ports.ForwardList) serv
 	if len(ended) > 0 {
 		reply.set("ended", ended)
 	}
-	return r.finish(reply, nil)
+	return r.finish(reply)
 }
 
 // deviceName is the device as an answer names it: null for the solo session.

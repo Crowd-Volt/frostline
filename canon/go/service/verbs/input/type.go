@@ -56,10 +56,6 @@ const (
 	typeLimitPerRune = 500 * time.Millisecond
 
 	secureFieldLabel = "<secure field>"
-	exitUsage        = 2
-	exitNotFound     = 7
-	exitVerify       = 10
-	exitFailed       = 1
 )
 
 const (
@@ -216,7 +212,7 @@ type typeFailure struct { //nolint:govet // read order
 	body                *fields
 	kind, message, next string
 	extra               []member
-	exit                int
+	class               service.Class
 	applied             bool
 }
 
@@ -227,8 +223,8 @@ func (e *typeFailure) Error() string {
 	return "type failed: " + e.kind
 }
 
-func notTyped(kind string, exit int, next, format string, args ...any) *typeFailure {
-	return &typeFailure{kind: kind, exit: exit, next: next, message: fmt.Sprintf(format, args...)}
+func notTyped(kind string, class service.Class, next, format string, args ...any) *typeFailure {
+	return &typeFailure{kind: kind, class: class, next: next, message: fmt.Sprintf(format, args...)}
 }
 
 // hidden is what a reply shows in place of a text it must not say.
@@ -320,7 +316,7 @@ func (t *typed) repeated() error {
 	body.set("ok", false)
 	body.set("error", "verify")
 	body.set("check", "unverified: this request already reached the device; nothing was typed again")
-	return &typeFailure{body: body, kind: "verify", exit: exitVerify,
+	return &typeFailure{body: body, kind: "verify", class: service.ClassVerify,
 		message: "this request already reached the device; nothing was typed again"}
 }
 
@@ -456,16 +452,16 @@ func (t *typed) run(ctx context.Context) (Reply, error) {
 			body.set("expect", map[string]string{"skipped": "the action itself failed"})
 		}
 		kind, _ := body.get("error").(string)
-		exit := exitFailed
+		class := service.ClassFailed
 		if kind == "verify" {
-			exit = exitVerify
+			class = service.ClassVerify
 		}
 		if kind == "" {
 			kind = "error"
 		}
 		check, _ := body.get("check").(string)
 		body.end(t.o.footer(out))
-		return Reply{Watched: watched}, &typeFailure{body: body, kind: kind, exit: exit, message: check}
+		return Reply{Watched: watched}, &typeFailure{body: body, kind: kind, class: class, message: check}
 	}
 	shown, _ := body.get("text").(string)
 	reply := Reply{Body: body, Watched: watched, Text: "✓ Typed " + strconv.QuoteToASCII(shown)}

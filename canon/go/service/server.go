@@ -36,28 +36,6 @@ const (
 	exitGrace     = KillGrace + time.Second // how long a drained call has to deliver its exit frame
 )
 
-// ExitFor is the exit status of an error the service itself produces (frostline_core.EXIT); render/ owns the table once
-// it lands.
-func ExitFor(c wire.Code) int {
-	switch c {
-	case wire.CodeUsage, wire.CodeDenied:
-		return 2
-	case wire.CodeNoSession, wire.CodeStaleSession:
-		return 3
-	case wire.CodeBusy:
-		return 4
-	case wire.CodeDeadline:
-		return 5
-	case wire.CodeDeviceFailure, wire.CodeOutcomeUnknown:
-		return 20
-	case wire.CodeEvidenceUnavailable:
-		return 21
-	case wire.CodeServiceRestarting:
-		return 22
-	}
-	return 22
-}
-
 // Reply is what a handler reports when it ends.
 type Reply struct {
 	Err *wire.Error
@@ -86,16 +64,14 @@ type Input struct {
 type Request struct {
 	Deadline time.Time
 	// Stages is where the handler's time went, for the finer stages it measures beside the pipeline's own (admit, handler, record).
-	Stages    *Stages
-	Args      Args
-	Stderr    io.Writer
-	Stdin     io.Reader
-	Stdout    io.Writer
-	Artifact  func(wire.Artifact, *os.File) error
-	InputFile *os.File
-	InputApp  *os.File
-	// Inputs are the descriptors that follow the first one, in the order the front attached them (a test's --same-path folders).
-	Inputs        []Input
+	Stages        *Stages
+	Args          Args
+	Stderr        io.Writer
+	Stdin         io.Reader
+	Stdout        io.Writer
+	Artifact      func(wire.Artifact, *os.File) error
+	InputFile     *os.File
+	InputApp      *os.File
 	Env           map[string]string
 	FlowEnv       map[string]string
 	LaunchSecrets map[string]string
@@ -105,21 +81,21 @@ type Request struct {
 	// call the server did not make (tests): the settle then ends inside the call.
 	Track func(run func(ctx context.Context) *Tail)
 	// Previous is what the device's last input did, taken for this call to carry; nil when there is none.
-	Previous     *Tail
-	InputKind    wire.FDKind
-	Device       wire.DeviceID
-	Origin       wire.Origin
-	Verb         wire.VerbName
-	Output       wire.OutputMode
-	Reply        wire.ReplyMode
-	ID           wire.CallID
-	RequestID    model.RequestID
-	Principal    principal.Principal
-	TTY          wire.TTY
-	Gen          uint64
-	Remote       bool
-	RunOwnerOnly bool
-	Team         bool
+	Previous  *Tail
+	InputKind wire.FDKind
+	Device    wire.DeviceID
+	Verb      wire.VerbName
+	Output    wire.OutputMode
+	Reply     wire.ReplyMode
+	ID        wire.CallID
+	RequestID model.RequestID
+	// Inputs are the descriptors that follow the first one, in the order the front attached them (a test's --same-path folders).
+	Inputs []Input
+	// Caller is who the call is made as, built once by the permission stage (and promoted: c.Principal, c.Team, c.Origin).
+	Caller
+	TTY    wire.TTY
+	Gen    uint64
+	Remote bool
 }
 
 // LegacyRunner runs a verb through the Python CLI (adapters/pyruntime, wired by cmd/frostline-core).
@@ -132,7 +108,7 @@ type Config struct {
 	// Admission admits connections (api/local over the kernel's credentials and callers.json).
 	Admission ports.Admission
 	Facts     authz.Facts
-	Legacy   LegacyRunner
+	Legacy    LegacyRunner
 	// CallLog keeps the call records of the verbs Go handlers serve.
 	CallLog *calllog.Log
 	// Sessions is the live state the scope stage reads (scope.go). Without it a Go verb's call keeps authz.Decide's
@@ -384,15 +360,20 @@ func (w frameWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, e *wire.Error, code int) {
-	if output == wire.OutputJSON {
+func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, f *Failure) {
+	e := f.Wire()
+	switch {
+	case f.AsObject:
+		e = f.wire(f.Printed(verb))                              // the typed error carries the object too: a typed caller reads the same fields
+		_ = c.send(wire.Out{B64: append(f.Printed(verb), '\n')}) // the object the Python CLI prints, whatever the output mode
+	case output == wire.OutputJSON:
 		// a script's caller parses stdout (see deny): the object has the public class, as the pipeline's answer does
 		reply, _ := failureReply(wire.VerbName(verb), e, nextFor(e.Code))
 		_ = c.send(wire.Out{B64: append(reply, '\n')}) // best effort: the exit frame carries the same error
-	} else {
+	default:
 		_ = c.send(wire.Err{B64: []byte("frostline: " + e.Message + "\n")})
 	}
-	_ = c.send(wire.Exit{Code: code, Error: e})
+	_ = c.send(wire.Exit{Code: ExitFor(f.Class), Error: e})
 }
 
 func (s *Server) handle(raw *net.UnixConn) {
@@ -411,14 +392,12 @@ func (s *Server) handle(raw *net.UnixConn) {
 		return
 	}
 	if !s.takeSlot(kuid) {
-		s.refuse(c, "", wire.OutputHuman, busy("connections", fmt.Sprintf("this account already has %d Frostline connections open", MaxPerUID+MaxStoreConns)),
-			ExitFor(wire.CodeBusy))
+		s.refuse(c, "", wire.OutputHuman, busy("connections", fmt.Sprintf("this account already has %d Frostline connections open", MaxPerUID+MaxStoreConns)))
 		return
 	}
 	defer s.dropSlot(kuid)
 	if !s.admitting.TryAcquire() {
-		s.refuse(c, "", wire.OutputHuman, busy("admission", "the Frostline service is admitting too many connections; try again"),
-			ExitFor(wire.CodeBusy))
+		s.refuse(c, "", wire.OutputHuman, busy("admission", "the Frostline service is admitting too many connections; try again"))
 		return
 	}
 	admitted := false
@@ -440,8 +419,7 @@ func (s *Server) handle(raw *net.UnixConn) {
 	refusePeer := func(why error) {
 		step(CeRefused)
 		s.cfg.Log.Warn("refused peer", "uid", kuid, "why", why)
-		s.refuse(c, "", wire.OutputHuman, &wire.Error{Code: wire.CodeDenied, Message: principal.RefusedMessage, Effect: wire.EffectNone},
-			principal.RefusedExit)
+		s.refuse(c, "", wire.OutputHuman, RefusedFailure())
 	}
 	pol, err := s.cfg.Admission.Current()
 	if err != nil || pol == nil {
@@ -483,8 +461,7 @@ func (s *Server) handle(raw *net.UnixConn) {
 		if err := checkSender(pol, wc, p); err != nil {
 			step(CeRefused)
 			s.cfg.Log.Warn("refused call sender", "uid", p.UID, "why", err)
-			s.refuse(c, string(call.Verb), call.Output, &wire.Error{Code: wire.CodeDenied, Message: principal.RefusedMessage,
-				Effect: wire.EffectNone}, principal.RefusedExit)
+			s.refuse(c, string(call.Verb), call.Output, RefusedFailure())
 			return
 		}
 	}
@@ -561,10 +538,8 @@ func checkSender(pol ports.Admitter, wc *wire.Conn, p principal.Principal) error
 // reauthorize decides the call again under pol (its team mode) and the host facts as they are: the effect-time half of
 // the commit check. A grant that no longer holds refuses the call; for a native verb only a positive grant holds.
 func (s *Server) reauthorize(pol ports.Admitter, p principal.Principal, verb *Verb, w *wire.Call, args Args) error {
-	caller := authz.Caller{Team: pol.Team()}
-	if p.Role == principal.RoleAdmin || p.Role == principal.RoleMember {
-		caller.Account = p.Account
-	}
+	made := NewCaller(p, pol.Team(), w.Origin, w.RunOwnerOnly)
+	caller := made.Authz()
 	if d := authz.Hidden(caller, verb.Name, s.cfg.Facts); d != nil {
 		return d
 	}
@@ -634,9 +609,7 @@ func (s *Server) dropSlot(uid uint32) {
 	}
 }
 
-func usage(msg string) *wire.Error {
-	return &wire.Error{Code: wire.CodeUsage, Message: msg, Effect: wire.EffectNone}
-}
+func usage(msg string) *Failure { return Fail(ClassUsage, msg) }
 
 func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, team bool, w *wire.Call, files []*os.File,
 	step func(CallEvent)) {
@@ -647,28 +620,25 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	if actErr != nil {
 		step(CeRefused)
 		s.cfg.Log.Warn("refused call made for another account", "uid", peer.UID, "for", w.ActingFor, "why", actErr)
-		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeDenied, Message: principal.RefusedMessage,
-			Effect: wire.EffectNone}, principal.RefusedExit)
+		s.refuse(c, string(w.Verb), w.Output, RefusedFailure())
 		return
 	}
 	if !s.State().Admits() {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeServiceRestarting, Message: "the Frostline service is restarting; nothing was sent",
-			Effect: wire.EffectNone}, ExitFor(wire.CodeServiceRestarting))
+		s.refuse(c, string(w.Verb), w.Output, Fail(ClassServiceRestarting, "the Frostline service is restarting; nothing was sent"))
 		return
 	}
 	verb, ok := s.cfg.Verbs.Lookup(string(w.Verb))
 	if !ok || authz.InternalStep(verb.Name) {
 		// a step of the core's own verbs is never a command a caller can name, whoever the caller is (REVIEW-1787 B1)
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, usage("unknown command "+string(w.Verb)), 2)
+		s.refuse(c, string(w.Verb), w.Output, usage("unknown command "+string(w.Verb)))
 		return
 	}
 	releaseCall, ok := s.takeCall(p.UID, authz.StoreVerb(verb.Name))
 	if !ok {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", MaxPerUID)),
-			ExitFor(wire.CodeBusy))
+		s.refuse(c, string(w.Verb), w.Output, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", MaxPerUID)))
 		return
 	}
 	var slotOnce sync.Once
@@ -686,25 +656,23 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	// caller's default device: the status cutover maps it to the box's single session (TO-W1-core-io-status-solo.md).
 	if w.Solo {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, usage("--solo is not supported for "+string(w.Verb)+" on this service yet"), 2)
+		s.refuse(c, string(w.Verb), w.Output, usage("--solo is not supported for "+string(w.Verb)+" on this service yet"))
 		return
 	}
-	w.RunOwnerOnly = w.RunOwnerOnly || w.Origin == wire.OriginCodeMode
+	made := NewCaller(p, team, w.Origin, w.RunOwnerOnly) // the caller of this call, made once, here
+	w.RunOwnerOnly = made.RunOwnerOnly
 	if err := s.cfg.EnvKeep.Check(w.Env); err != nil {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
+		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
 		return
 	}
 	allowAuto := verb.Name == "up"
 	if problem := authz.DeviceNameError(string(w.Device), allowAuto); problem != "" {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, usage(problem), 2) // before anything is allocated for the name
+		s.refuse(c, string(w.Verb), w.Output, usage(problem)) // before anything is allocated for the name
 		return
 	}
-	caller := authz.Caller{Team: team}
-	if p.Role == principal.RoleAdmin || p.Role == principal.RoleMember {
-		caller.Account = p.Account
-	}
+	caller := made.Authz()
 	if d := authz.Hidden(caller, verb.Name, s.cfg.Facts); d != nil {
 		step(CeRefused)
 		s.deny(c, w, caller.Account, d)
@@ -720,19 +688,19 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	}
 	if problem != "" {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, usage(problem), 2)
+		s.refuse(c, string(w.Verb), w.Output, usage(problem))
 		return
 	}
 	w.Device = wire.DeviceID(mapped)
 	decode := s.cfg.Decoders[verb.Name]
 	if decode == nil {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, usage(verb.Name+" is not available through the Frostline service yet"), 2)
+		s.refuse(c, string(w.Verb), w.Output, usage(verb.Name+" is not available through the Frostline service yet"))
 		return
 	}
 	if err := checkLegacyInput(&verb, w.FDs, files); err != nil {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
+		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
 		return
 	}
 	var input *os.File
@@ -743,18 +711,18 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	args, err := decode(w.Args)
 	if err != nil {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
+		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
 		return
 	}
 	if verb.Name == "up" || verb.Name == "relaunch" {
 		if w.RunOwnerOnly && len(w.FDs) > 0 {
 			step(CeRefused)
-			s.refuse(c, string(w.Verb), w.Output, usage("code mode launches require a registered app"), 2)
+			s.refuse(c, string(w.Verb), w.Output, usage("code mode launches require a registered app"))
 			return
 		}
 		if err := checkLaunchAppBinding(args, w.FDs); err != nil {
 			step(CeRefused)
-			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
+			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
 			return
 		}
 	}
@@ -768,7 +736,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	if verb.Name == "push-file" {
 		if err := checkPushBindings(args, w.FDs); err != nil {
 			step(CeRefused)
-			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
+			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
 			return
 		}
 		if len(files) == 2 {
@@ -781,12 +749,12 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	if verb.Name == "up" {
 		if team && !authz.IsAdmin(caller, s.cfg.Facts) && hasLaunchSecretArgs(args) {
 			step(CeRefused)
-			s.refuse(c, string(w.Verb), w.Output, usage("--secret-arg is unavailable to team members; use --secret-env"), 2)
+			s.refuse(c, string(w.Verb), w.Output, usage("--secret-arg is unavailable to team members; use --secret-env"))
 			return
 		}
 		if err := CheckLaunchSecrets(args, w.LaunchSecrets); err != nil {
 			step(CeRefused)
-			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
+			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
 			return
 		}
 	}
@@ -807,12 +775,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	}
 	if refusal != nil {
 		step(CeRefused)
-		if len(refusal.Data) == 0 {
-			s.refuse(c, string(w.Verb), w.Output, refusal, 2)
-			return
-		}
-		_ = c.send(wire.Out{B64: append(slices.Clone(refusal.Data), '\n')}) // the object the Python CLI prints
-		_ = c.send(wire.Exit{Code: 2, Error: refusal})
+		s.refuse(c, string(w.Verb), w.Output, refusal)
 		return
 	}
 	// A native handler runs only on a positive grant; a deferral is the legacy CLI's to decide, never a native allowance,
@@ -879,7 +842,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	ticket, berr := s.sched.Admit(ctx, device, p.UID, class)
 	if berr != nil {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, berr, ExitFor(berr.Code))
+		s.refuse(c, string(w.Verb), w.Output, berr)
 		return
 	}
 	defer ticket.Release()
@@ -941,9 +904,9 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 		a.Out = out
 		return c.send(a)
 	}
-	call := &Request{Stages: &Stages{}, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
-		Principal: p, Origin: w.Origin, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
-		TTY: w.TTY, Gen: ticket.Gen, Team: team}
+	call := &Request{Stages: &Stages{}, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+		Caller: made, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
+		TTY: w.TTY, Gen: ticket.Gen}
 	var tailEnd func()
 	call.Track = func(run func(ctx context.Context) *Tail) { tailEnd = s.track(call, run, device, deadline) }
 	carrier, ranOut := s.previousFor(ctx, call, &verb, device, class)
@@ -966,18 +929,17 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	if err := s.admitSender(wc, peer); err != nil {
 		step(CeRefused)
 		s.cfg.Log.Warn("sender no longer admitted at dispatch", "uid", p.UID, "why", err)
-		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeDenied, Message: principal.RefusedMessage,
-			Effect: wire.EffectNone}, principal.RefusedExit)
+		s.refuse(c, string(w.Verb), w.Output, RefusedFailure())
 		return
 	}
 	if err := ctx.Err(); err != nil {
 		step(CeCancelled)
-		failed := &wire.Error{Code: wire.CodeDeadline, Message: "the call ended before it ran; nothing was sent", Effect: wire.EffectNone}
+		failed := Fail(ClassTimeout, "the call ended before it ran; nothing was sent")
 		if ranOut {
 			failed.Message = "the call ran out of time waiting for the previous input's screen to settle; nothing was sent"
-			failed.Data = json.RawMessage(`{"next":"repeat once the screen stops moving (that input's --settle-timeout bounds how long the watch runs), or frostline down"}`)
+			failed.Next = "repeat once the screen stops moving (that input's --settle-timeout bounds how long the watch runs), or frostline down"
 		}
-		s.refuse(c, string(w.Verb), w.Output, failed, ExitFor(wire.CodeDeadline))
+		s.refuse(c, string(w.Verb), w.Output, failed)
 		return
 	}
 	step(CeStarted)
@@ -1051,20 +1013,23 @@ func (s *Server) settle(ctx context.Context, out Reply, mut bool) Reply { //noli
 	case cause == nil || errors.Is(cause, context.Canceled) && ctx.Err() == nil:
 		return out
 	case errors.Is(cause, errRestarting) && mut && out.Started:
-		return Reply{Code: ExitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
-			Message: "the service restarted while the call ran; it may have taken effect: look up its receipt", Effect: wire.EffectUnknown}}
+		return unknownOutcome("the service restarted while the call ran; it may have taken effect: look up its receipt")
 	case errors.Is(cause, errRestarting):
-		return Reply{Code: ExitFor(wire.CodeServiceRestarting), Err: &wire.Error{Code: wire.CodeServiceRestarting,
-			Message: "the service restarted while the call ran; run it again", Effect: wire.EffectNone}}
+		return Fail(ClassServiceRestarting, "the service restarted while the call ran; run it again").Outcome()
 	case errors.Is(cause, context.DeadlineExceeded) && mut && out.Started:
-		return Reply{Code: ExitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
-			Message: "the call's deadline passed while it ran; it may have taken effect: look up its receipt", Effect: wire.EffectUnknown}}
+		return unknownOutcome("the call's deadline passed while it ran; it may have taken effect: look up its receipt")
 	case errors.Is(cause, context.DeadlineExceeded):
-		return Reply{Code: ExitFor(wire.CodeDeadline), Err: &wire.Error{Code: wire.CodeDeadline,
-			Message: "the call's deadline passed", Effect: wire.EffectNone}}
+		return Fail(ClassTimeout, "the call's deadline passed").Outcome()
 	default:
 		return out // cancelled by the caller: the handler's own exit (130 for the legacy CLI)
 	}
+}
+
+// unknownOutcome is the answer to a started mutation that the service could not see through: it may have taken effect.
+func unknownOutcome(message string) Reply {
+	f := Fail(ClassOutcomeUnknown, message)
+	f.Effect = wire.EffectUnknown
+	return f.Outcome()
 }
 
 // watch is the stuck-call watchdog: a call still running WatchdogGrace past its deadline is logged with every goroutine's
@@ -1124,33 +1089,22 @@ func (s *Server) readClient(c *conn, stdin *stdinQueue, cancel context.CancelCau
 // deny answers an authz refusal in the CLI's words and on the CLI's streams: the JSON object frostline_core._refuse emits,
 // on stdout, or the human lines on stderr; exit 2.
 func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
-	obj := map[string]any{"ok": false, "cmd": string(w.Verb), "error": d.Class(), "message": d.Message, "next": d.Next,
-		"caller": account}
+	f := DenialFailure(d).WithText("next", d.Next).WithText("caller", account)
+	f.Cmd = string(w.Verb)
 	if string(w.Device) != "" {
-		obj["device"] = string(w.Device)
-		obj["owner"] = nil
+		f.WithText("device", string(w.Device)).Set("owner", json.RawMessage("null"))
 		if d.Owner != "" {
-			obj["owner"] = d.Owner
+			f.SetText("owner", d.Owner)
 		}
 	}
-	data, err := json.Marshal(obj)
-	if err != nil {
-		data = nil
-	}
+	body := f.Printed(f.Cmd)
+	e := f.wire(body)
 	if w.Output == wire.OutputJSON {
-		_ = c.send(wire.Out{B64: []byte(string(data) + "\n")}) // a script's caller parses stdout (Code Mode reads no other)
+		_ = c.send(wire.Out{B64: append(body, '\n')}) // a script's caller parses stdout (Code Mode reads no other)
 	} else {
 		_ = c.send(wire.Err{B64: []byte("frostline: " + sentence(d.Message) + "\n  Next:  " + d.Next + "\n")})
 	}
-	_ = c.send(wire.Exit{Code: d.ExitCode(), Error: &wire.Error{Code: DeniedCode(d), Message: d.Message, Effect: wire.EffectNone, Data: data}})
-}
-
-// DeniedCode is the wire code of an authz refusal: denied, or no-session for a device nobody has started.
-func DeniedCode(d *authz.Denial) wire.Code {
-	if d.NotStarted {
-		return wire.CodeNoSession
-	}
-	return wire.CodeDenied
+	_ = c.send(wire.Exit{Code: ExitFor(f.Class), Error: e})
 }
 
 // lateRead reports whether a deferred call may run the verb's Go handler: only a registered late-gated device read, whose

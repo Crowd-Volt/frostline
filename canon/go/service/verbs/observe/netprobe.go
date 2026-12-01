@@ -58,13 +58,13 @@ func (v *Verbs) netProbe(ctx context.Context, c *service.Request) (service.Reply
 		// A probe that did not pass answers with the whole result and the exit of a failed host tool.
 		result.set("cmd", "net")
 		failed := fail("tool-failed", "Device request or response check failed.")
-		failed.after = netLines(result)
-		return r.finish(result, failed), nil
+		failed.After = netLines(result)
+		return r.failedWith(failed, result), nil
 	}
-	return r.finish(result, nil), nil
+	return r.finish(result), nil
 }
 
-func (v *Verbs) probe(ctx context.Context, c *service.Request, device ports.URLDevice, url, method string, contains *string) (*object, *failure) {
+func (v *Verbs) probe(ctx context.Context, c *service.Request, device ports.URLDevice, url, method string, contains *string) (*object, *service.Failure) {
 	endpoint, err := netprobe.ParseEndpoint(url)
 	if err != nil {
 		return nil, fail("usage", "The probe needs an HTTP(S) URL without credentials or spaces.")
@@ -80,20 +80,18 @@ func (v *Verbs) probe(ctx context.Context, c *service.Request, device ports.URLD
 	own, err := v.Probe.OwnTailnet(ctx)
 	if err != nil {
 		// Fail closed: the device is told these addresses to refuse, so a box that cannot name them sends no probe.
-		return nil, fail("tool-failed", "This box's own network addresses could not be read, so no probe was sent.").
-			with("next", "frostline doctor --host   (a host tool failed or is missing)")
+		return nil, fail("tool-failed", "This box's own network addresses could not be read, so no probe was sent.").With("next", encode("frostline doctor --host   (a host tool failed or is missing)"))
 	}
 	if own == nil {
 		own = []string{}
 	}
 	ip, isAddress := netprobe.Address(endpoint.Host)
 	if isAddress && netprobe.IsOwn(ip, own) {
-		return nil, fail("usage", "A probe never reaches this box's own tailnet address.").
-			with("next", "Run the backend where you run the client and use frostline forward PORT.")
+		return nil, fail("usage", "A probe never reaches this box's own tailnet address.").With("next", encode("Run the backend where you run the client and use frostline forward PORT."))
 	}
 	_, admin := v.Probe.AdminOrigins(ctx)[target]
 	if class == netprobe.Restricted && !admin {
-		return nil, fail("usage", "The box administrator must authorize probes to this restricted origin.").with("next", adminNextFor(target))
+		return nil, fail("usage", "The box administrator must authorize probes to this restricted origin.").With("next", encode(adminNextFor(target)))
 	}
 	if !device.ObservedOrigin(ctx, target) {
 		return nil, fail("usage", "Probes require an origin observed on this device.")
@@ -122,13 +120,12 @@ func (v *Verbs) probe(ctx context.Context, c *service.Request, device ports.URLD
 	case "busy":
 		return nil, fail("busy", "A probe is already running in this app.")
 	case "refused":
-		return nil, fail("usage", "The device refused an address this origin resolves to: a private, loopback, link-local, tailnet or metadata address.").
-			with("next", adminNextFor(target))
+		return nil, fail("usage", "The device refused an address this origin resolves to: a private, loopback, link-local, tailnet or metadata address.").With("next", encode(adminNextFor(target)))
 	case "invalid":
-		return nil, fail("usage", "The device could not use this probe request.").with("next", "Check the URL, --method and --contains.")
+		return nil, fail("usage", "The device could not use this probe request.").With("next", encode("Check the URL, --method and --contains."))
 	case "done":
 	default:
-		return nil, fail("unsupported", "The observer did not complete the device probe.").with("next", "Use a kit with pinned device net probe support.")
+		return nil, fail("unsupported", "The observer did not complete the device probe.").With("next", encode("Use a kit with pinned device net probe support."))
 	}
 	httpOK := false
 	if text := string(bytes.TrimSpace(fields["http_status"])); wholeNumber.MatchString(text) {

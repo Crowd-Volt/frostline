@@ -53,9 +53,7 @@ const (
 	// backNudgeY is inside the status bar: a tap there navigates nowhere (at most a scroll to the top).
 	backNudgeY = 12.0
 
-	edgeSwipe        = "edge-swipe"
-	exitNotNavigated = 15
-	exitTimedOut     = 5
+	edgeSwipe = "edge-swipe"
 )
 
 const (
@@ -96,7 +94,7 @@ type backReply struct { //nolint:govet // wire key order
 type backFailure struct { //nolint:govet // read order
 	reply                      *backReply
 	kind, message, next        string
-	exit                       int
+	class                      service.Class
 	sent, screenChanged, known bool
 }
 
@@ -125,37 +123,17 @@ func (e *backFailure) outcome(call *service.Request, start time.Time) service.Re
 	if err != nil {
 		return writeTapFailure(call, start, err)
 	}
-	if call.Reply == wire.ReplyText {
-		_, _ = fmt.Fprintln(call.Stdout, string(raw))
-	}
-	data, err := json.Marshal(struct {
-		ID    model.RequestID `json:"id"`
-		Error string          `json:"error"`
-		Next  string          `json:"next"`
-	}{call.RequestID, e.kind, e.next})
-	if err != nil {
-		return writeTapFailure(call, start, err)
-	}
-	code := wire.CodeDeviceFailure
-	switch e.kind {
-	case "timeout":
-		code = wire.CodeDeadline
-	case "no-session":
-		code = wire.CodeNoSession
-	case "stale-session":
-		code = wire.CodeStaleSession
-	}
-	effect := wire.EffectNone
+	f := service.Fail(e.class, e.message)
+	f.Name, f.Next, f.Code, f.Started = e.kind, e.next, codeOf(e.kind), e.sent
 	if e.sent {
-		effect = wire.EffectApplied
+		f.Effect = wire.EffectApplied
 	}
-	return service.Reply{Row: raw, Code: e.exit, Started: e.sent,
-		Err: &wire.Error{Code: code, Message: e.message, Effect: effect, Data: data}}
+	return inputFailure(call, f, raw)
 }
 
 // unreadBack is a screen read back could not do without.
 func unreadBack(err error, sent bool) *backFailure {
-	out := &backFailure{kind: "device-failed", exit: 20, sent: sent, message: "the screen could not be read: " + err.Error(),
+	out := &backFailure{kind: "device-failed", class: service.ClassDeviceFailed, sent: sent, message: "the screen could not be read: " + err.Error(),
 		next: "frostline status   (is the app still up?), then repeat; frostline doctor --last if it repeats"}
 	var read *ports.ReadError
 	if !errors.As(err, &read) {
@@ -163,13 +141,13 @@ func unreadBack(err error, sent bool) *backFailure {
 	}
 	switch read.Kind {
 	case ports.ReadNoSession, ports.ReadRelaunching:
-		out.kind, out.exit, out.message = "no-session", 3, "no current device session"
+		out.kind, out.class, out.message = "no-session", service.ClassNoSession, "no current device session"
 		out.next = "frostline up NAME   (frostline apps lists the names; frostline status says what is running)"
 	case ports.ReadStale:
-		out.kind, out.exit, out.message = "stale-session", 3, "the device session changed while back read the screen"
+		out.kind, out.class, out.message = "stale-session", service.ClassStaleSession, "the device session changed while back read the screen"
 		out.next = "frostline status   (the session changed), then repeat"
 	case ports.ReadStalled, ports.ReadTimedOut:
-		out.kind, out.exit, out.message, out.next = "timeout", exitTimedOut, "the observation timed out", backTimeoutNext
+		out.kind, out.class, out.message, out.next = "timeout", service.ClassTimeout, "the observation timed out", backTimeoutNext
 	case ports.ReadNoSocket, ports.ReadFailed:
 	}
 	if sent {
@@ -492,7 +470,7 @@ func seconds(took time.Duration) json.Number {
 // didNotNavigate is the failure of a step that left the app on the same screen: changed pixels, nothing to go back to, or
 // nothing at all.
 func didNotNavigate(reply *backReply, share float64, how string) *backFailure {
-	out := &backFailure{reply: reply, sent: true, known: true, kind: "not-navigated", exit: exitNotNavigated}
+	out := &backFailure{reply: reply, sent: true, known: true, kind: "not-navigated", class: service.ClassNotNavigated}
 	switch {
 	case share >= backChangeShare:
 		out.screenChanged, out.next = true, notNavigatedNext
@@ -502,7 +480,7 @@ func didNotNavigate(reply *backReply, share float64, how string) *backFailure {
 		out.message = "nothing to go back to: this screen has no back control and one edge swipe did not change it"
 		out.next = nothingBackNext
 	default:
-		out.kind, out.exit, out.next = "timeout", exitTimedOut, backTimeoutNext
+		out.kind, out.class, out.next = "timeout", service.ClassTimeout, backTimeoutNext
 		out.message = "the screen did not change after one back step"
 	}
 	return out

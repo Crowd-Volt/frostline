@@ -62,9 +62,10 @@ func restartFirst(device string) error {
 	if device != "" {
 		command += " --device " + device
 	}
-	return &InputRefusal{Next: command + " down   (then " + command + " up APP; relaunch keeps the old supervisor)",
-		Message: "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again " +
-			"(nothing was sent)"}
+	f := service.Fail(service.ClassUsage, "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again "+
+		"(nothing was sent)")
+	f.Next = command + " down   (then " + command + " up APP; relaunch keeps the old supervisor)"
+	return f
 }
 
 // Target opens a device for a call.
@@ -209,14 +210,18 @@ func render(call *service.Request, reply *Reply) service.Reply {
 
 // refusal is a usage error, in the CLI's words.
 func refusal(next, format string, args ...any) error {
-	return &InputRefusal{Message: fmt.Sprintf(format, args...), Next: next}
+	f := service.Fail(service.ClassUsage, fmt.Sprintf(format, args...))
+	f.Next = next
+	return f
 }
 
 // asRefusal turns a planner's refusal into the CLI's.
 func asRefusal(err error) error {
 	var usage *gesture.UsageError
 	if errors.As(err, &usage) {
-		return &InputRefusal{Message: usage.Message, Next: usage.Next}
+		f := service.Fail(service.ClassUsage, usage.Message)
+		f.Next = usage.Next
+		return f
 	}
 	return err
 }
@@ -498,8 +503,6 @@ type noEffect struct {
 
 func (e *noEffect) Error() string { return e.note }
 
-const exitNoEffect = 18
-
 func (e *noEffect) outcome(call *service.Request, start time.Time) service.Reply {
 	e.reply["cmd"], e.reply["ok"], e.reply["error"], e.reply["message"] = string(call.Verb), false, "no-effect", e.note
 	e.reply["ms"] = tenth(float64(time.Since(start)) / float64(time.Millisecond))
@@ -507,22 +510,9 @@ func (e *noEffect) outcome(call *service.Request, start time.Time) service.Reply
 	if err != nil {
 		return writeTapFailure(call, start, err)
 	}
-	if call.Reply == wire.ReplyText {
-		_, _ = fmt.Fprintln(call.Stdout, string(raw))
-	}
-	id, _ := json.Marshal(struct {
-		ID model.RequestID `json:"id"`
-	}{call.RequestID})
-	data, err := json.Marshal(struct {
-		ID    model.RequestID `json:"id"`
-		Error string          `json:"error"`
-		Next  string          `json:"next"`
-	}{call.RequestID, "no-effect", ""})
-	if err != nil {
-		data = id
-	}
-	return service.Reply{Row: raw, Code: exitNoEffect, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: e.note,
-		Effect: wire.EffectApplied, Data: data}}
+	f := service.Fail(service.ClassNoEffect, e.note)
+	f.Effect = wire.EffectApplied
+	return inputFailure(call, f, raw)
 }
 
 // strictly fails a --strict call that showed no effect. keep are the reply's own keys the failure repeats.

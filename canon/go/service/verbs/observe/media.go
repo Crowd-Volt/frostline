@@ -14,7 +14,6 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/model"
-	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/service"
 	"frostline/service/authz"
@@ -33,22 +32,19 @@ type mediaCall struct {
 
 func (v *Verbs) mediaBegin(c *service.Request, verb string) *mediaCall {
 	r := v.begin(c, verb)
-	l := &logsCall{Verbs: v, r: r, c: c, team: c.Team, started: v.Clock.Now()}
-	if c.Principal.Role == principal.RoleAdmin || c.Principal.Role == principal.RoleMember {
-		l.account = c.Principal.Account
-	}
+	l := &logsCall{Verbs: v, r: r, c: c, who: c.Authz(), started: v.Clock.Now()}
 	l.device = string(c.Device)
 	if l.device == "" {
 		l.device = "solo"
-		if l.team && l.account != "" {
-			l.device = authz.DefaultDevice(l.account, v.Facts)
+		if l.who.Team && l.who.Account != "" {
+			l.device = authz.DefaultDevice(l.who.Account, v.Facts)
 		}
 	}
 	return &mediaCall{logs: l, r: r, c: c}
 }
 
 // session is the device's stored session, read through the gate: nil when the device has none.
-func (m *mediaCall) session(ctx context.Context) (rec *record, alive bool, f *failure) {
+func (m *mediaCall) session(ctx context.Context) (rec *record, alive bool, f *service.Failure) {
 	rec, alive, f = m.logs.currentSession(ctx)
 	if f != nil {
 		return nil, false, f
@@ -60,7 +56,7 @@ func (m *mediaCall) session(ctx context.Context) (rec *record, alive bool, f *fa
 }
 
 // orNoSession is the failure a helper gave, or the refusal for a helper that gave neither a result nor a failure.
-func orNoSession(f *failure) *failure {
+func orNoSession(f *service.Failure) *service.Failure {
 	if f != nil {
 		return f
 	}
@@ -68,7 +64,7 @@ func orNoSession(f *failure) *failure {
 }
 
 // live is live_session: the device's session, running and ready.
-func (m *mediaCall) live(ctx context.Context) (*record, *failure) {
+func (m *mediaCall) live(ctx context.Context) (*record, *service.Failure) {
 	rec, alive, f := m.session(ctx)
 	if f != nil {
 		return nil, f
@@ -77,13 +73,13 @@ func (m *mediaCall) live(ctx context.Context) (*record, *failure) {
 		return nil, m.logs.noSession(rec, alive)
 	}
 	if rec.State != "ready" {
-		return nil, fail("no-session", "session is "+rec.State+", not ready").with("state", rec.State)
+		return nil, fail("no-session", "session is "+rec.State+", not ready").With("state", encode(rec.State))
 	}
 	return rec, nil
 }
 
 // device opens the live device's capture side.
-func (v *Verbs) mediaDevice(ctx context.Context, m *mediaCall) (ports.Media, *failure) {
+func (v *Verbs) mediaDevice(ctx context.Context, m *mediaCall) (ports.Media, *service.Failure) {
 	if v.Media == nil {
 		return nil, fail("device-failed", "this core cannot reach the device's observer")
 	}
@@ -94,7 +90,7 @@ func (v *Verbs) mediaDevice(ctx context.Context, m *mediaCall) (ports.Media, *fa
 	if err != nil || dev == nil {
 		return nil, readFailure(err)
 	}
-	if m.c.RunOwnerOnly && !OwnsDevice(&m.c.Principal, dev.Owner()) {
+	if m.c.RunOwnerOnly && !m.c.Owns(dev.Owner()) {
 		return nil, fail("permission", "the run is private to its owner")
 	}
 	return dev, nil

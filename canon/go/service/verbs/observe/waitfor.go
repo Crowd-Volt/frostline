@@ -54,9 +54,9 @@ func (v *Verbs) waitFor(ctx context.Context, c *service.Request) (service.Reply,
 		return r.failed(readFailure(err)), nil
 	}
 	if err := c.Commit(); err != nil {
-		return service.Reply{}, &wire.Error{Code: wire.CodeDenied, Message: "wait-for authorization changed"}
+		return service.Reply{}, service.FailCode(wire.CodeDenied, "wait-for authorization changed")
 	}
-	return r.finish(answer, nil), nil
+	return r.finish(answer), nil
 }
 
 type waiter struct {
@@ -76,7 +76,7 @@ type waiter struct {
 // stalled is the read still unanswered when the wait's time ran out.
 type stalled struct{ read *ports.ReadError }
 
-func (w *waiter) wait(ctx context.Context) (*object, *failure) {
+func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 	r, clock := w.run, w.run.clock
 	timeout, f := r.duration(w.args.Timeout, 10, "--timeout", true, false)
 	if f != nil {
@@ -96,7 +96,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *failure) {
 		}
 		w.evidence = w.lastAction()
 		if w.evidence == nil || w.evidence.Before == nil {
-			return nil, fail("expectation", "no pre-action tree is available to check for a new label").with("next", "frostline look")
+			return nil, fail("expectation", "no pre-action tree is available to check for a new label").With("next", encode("frostline look"))
 		}
 		missing = "no new visible node labelled"
 	} else if !w.gone && !flag(w.args.IncludeTyped) {
@@ -206,18 +206,16 @@ func (w *waiter) wait(ctx context.Context) (*object, *failure) {
 				if len(alerts) != 0 {
 					reason = line
 				}
-				out := fail("expectation", fmt.Sprintf("stopped waiting for %s after %.1f s: %s", want, waited, reason)).
-					with("waited_s", py(waited)).with("stopped_early", true).with("alerts", orEmpty(alerts)).with("appeared", appeared).
-					with("visible", visible).with("polls", polls).with("checks", w.tw.checks)
+				out := fail("expectation", fmt.Sprintf("stopped waiting for %s after %.1f s: %s", want, waited, reason)).With("waited_s", encode(py(waited))).With("stopped_early", encode(true)).With("alerts", encode(orEmpty(alerts))).With("appeared", encode(appeared)).With("visible", encode(visible)).With("polls", encode(polls)).With("checks", encode(w.tw.checks))
 				if next == "" {
 					next = "frostline look"
 				}
-				out.with("next", next)
+				out.Set("next", encode(next))
 				if blocker != "" {
-					out.with("failed_on", blocker)
+					out.Set("failed_on", encode(blocker))
 				}
 				if failedOn {
-					out.with("fail_if", failedLabel)
+					out.Set("fail_if", encode(failedLabel))
 				}
 				return nil, out
 			}
@@ -229,9 +227,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *failure) {
 			return w.goneAnswer(&screen, seen, polls), nil
 		}
 		if w.gone && !seen && !appearBy.IsZero() && !clock.Now().Before(appearBy) {
-			return nil, fail("timeout", fmt.Sprintf("%s did not appear before the appearance deadline", observe.PyRepr(w.label))).
-				with("seen", false).with("polls", polls).with("checks", w.tw.checks).
-				with("visible", observe.VisibleNames(nodes, 40)).with("next", "frostline look")
+			return nil, fail("timeout", fmt.Sprintf("%s did not appear before the appearance deadline", observe.PyRepr(w.label))).With("seen", encode(false)).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(observe.VisibleNames(nodes, 40))).With("next", encode("frostline look"))
 		}
 		if !clock.Now().Before(deadline) {
 			return nil, w.timedOut(ctx, nodes, treeCut(haveScreen, &screen), stall, echoOnly, missing, visible, polls, deadline)
@@ -254,7 +250,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *failure) {
 		}
 		w.tw.pause(ctx, until.Sub(clock.Now()))
 		if ctx.Err() != nil {
-			return nil, fail("timeout", "the wait was cancelled").with("polls", polls).with("checks", w.tw.checks)
+			return nil, fail("timeout", "the wait was cancelled").With("polls", encode(polls)).With("checks", encode(w.tw.checks))
 		}
 	}
 }
@@ -394,7 +390,7 @@ func (w *waiter) goneAnswer(screen *ports.Screen, seen bool, polls int) *object 
 
 // timedOut is the failure of a wait whose time ran out.
 func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, cut *observe.TreeCut, stall *stalled, echoOnly bool, missing string,
-	visible []string, polls int, deadline time.Time) *failure {
+	visible []string, polls int, deadline time.Time) *service.Failure {
 	alerts, appeared, line, next := w.alertExtra(ctx, nodes, deadline)
 	more := newObject()
 	if len(alerts) != 0 || len(appeared) != 0 {
@@ -425,10 +421,9 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, cut *observ
 		if next == "" {
 			next = fmt.Sprintf("frostline wait-for %s --gone --timeout %d   (longer), or frostline screenshot to see why", quote(w.label), longer)
 		}
-		out := fail("timeout", fmt.Sprintf("%s is still on screen after %.1f s%s", observe.PyRepr(w.label), timeout, suffix)).
-			with("polls", polls).with("checks", w.tw.checks)
+		out := fail("timeout", fmt.Sprintf("%s is still on screen after %.1f s%s", observe.PyRepr(w.label), timeout, suffix)).With("polls", encode(polls)).With("checks", encode(w.tw.checks))
 		copyFields(out, more)
-		return out.with("next", next)
+		return out.With("next", encode(next))
 	}
 	if echoOnly && line == "" {
 		line, next = typedFailure(w.label, w.contains)
@@ -453,13 +448,12 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, cut *observ
 	if len(near) != 0 {
 		didYouMean = " Did you mean " + observe.PyRepr(near[0]) + "?"
 	}
-	out := fail("timeout", fmt.Sprintf("%s %s after %.1f s%s%s", missing, observe.PyRepr(w.label), timeout, suffix, didYouMean)).
-		with("polls", polls).with("checks", w.tw.checks).with("visible", visible)
+	out := fail("timeout", fmt.Sprintf("%s %s after %.1f s%s%s", missing, observe.PyRepr(w.label), timeout, suffix, didYouMean)).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(visible))
 	copyFields(out, more)
 	if len(near) != 0 {
-		out.with("near_matches", near)
+		out.Set("near_matches", encode(near))
 	}
-	return out.with("next", next)
+	return out.With("next", encode(next))
 }
 
 func queuedMS(read *ports.ReadError) any {
@@ -469,9 +463,9 @@ func queuedMS(read *ports.ReadError) any {
 	return int64(math.Round(read.QueuedMS))
 }
 
-func copyFields(f *failure, from *object) {
+func copyFields(f *service.Failure, from *object) {
 	for _, key := range from.keys {
-		f.extra.set(key, from.values[key])
+		f.Set(key, encode(from.values[key]))
 	}
 }
 
@@ -486,7 +480,7 @@ func typedFailure(label string, contains bool) (line, next string) {
 // stallReply is the sentence and next step of a wait that ended with its read still unanswered: the wait did not see the screen, so
 // "no visible node" alone would say the label is missing when the app never answered.
 func (w *waiter) stallReply(stall *stalled, line, next string) (string, string) {
-	why := stallFailure(stall.read).message
+	why := stallFailure(stall.read).Message
 	if line != "" {
 		line += "; " + why
 	} else {
@@ -506,11 +500,10 @@ func (w *waiter) stallReply(stall *stalled, line, next string) (string, string) 
 }
 
 // stillFailure is a wait that gave up because the screen stood still without the label.
-func (w *waiter) stillFailure(nodes []observe.Node, echoOnly bool, missing string, visible []string, polls int, waited, stillS float64) *failure {
+func (w *waiter) stillFailure(nodes []observe.Node, echoOnly bool, missing string, visible []string, polls int, waited, stillS float64) *service.Failure {
 	if echoOnly {
 		line, next := typedFailure(w.label, w.contains)
-		return fail("expectation", line).with("stopped_early", true).with("waited_s", py(waited)).with("still_s", py(math.Round(stillS*10)/10)).
-			with("polls", polls).with("checks", w.tw.checks).with("visible", visible).with("typed_echo_only", true).with("next", next)
+		return fail("expectation", line).With("stopped_early", encode(true)).With("waited_s", encode(py(waited))).With("still_s", encode(py(math.Round(stillS*10)/10))).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(visible)).With("typed_echo_only", encode(true)).With("next", encode(next))
 	}
 	var near []string
 	next := "frostline look"
@@ -524,11 +517,9 @@ func (w *waiter) stillFailure(nodes []observe.Node, echoOnly bool, missing strin
 	if len(near) != 0 {
 		didYouMean = " Did you mean " + observe.PyRepr(near[0]) + "?"
 	}
-	out := fail("expectation", fmt.Sprintf("%s %s and the screen has been still for %.1f s%s", missing, observe.PyRepr(w.label), stillS, didYouMean)).
-		with("stopped_early", true).with("waited_s", py(waited)).with("still_s", py(math.Round(stillS*10)/10)).with("polls", polls).
-		with("checks", w.tw.checks).with("visible", visible)
+	out := fail("expectation", fmt.Sprintf("%s %s and the screen has been still for %.1f s%s", missing, observe.PyRepr(w.label), stillS, didYouMean)).With("stopped_early", encode(true)).With("waited_s", encode(py(waited))).With("still_s", encode(py(math.Round(stillS*10)/10))).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(visible))
 	if len(near) != 0 {
-		out.with("near_matches", near)
+		out.Set("near_matches", encode(near))
 	}
-	return out.with("next", next)
+	return out.With("next", encode(next))
 }

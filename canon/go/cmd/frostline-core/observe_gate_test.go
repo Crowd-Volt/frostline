@@ -115,7 +115,10 @@ func TestReadGatedFailsClosedOnAnUnreadableSessionRecord(t *testing.T) {
 	ran := false
 	c := statusCall(t, "alice", true, "alice")
 	c.Stdout, c.Stderr = &statusOut{}, &statusOut{}
-	o, _ := readGated(probe.deps, "screenshot", func(context.Context, *service.Request) (service.Reply, error) { ran = true; return service.Reply{}, nil })(t.Context(), c)
+	o, _ := readGated(probe.deps, "screenshot", func(context.Context, *service.Request) (service.Reply, error) {
+		ran = true
+		return service.Reply{}, nil
+	})(t.Context(), c)
 	if ran || o.Err == nil || o.Err.Code != wire.CodeDeviceFailure {
 		t.Fatalf("ran %v outcome %+v", ran, o)
 	}

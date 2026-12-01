@@ -10,7 +10,6 @@ import (
 
 	"frostline/domain/observe"
 	"frostline/domain/status"
-	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -31,7 +30,7 @@ func (h *Stats) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 		seconds = *args.Seconds
 	}
 	if !(seconds >= 0.2 && seconds <= 600) { // a NaN is refused too
-		return h.refuseLaunch(c, "stats", started, &ports.StopFailure{Class: "usage", Message: "--seconds takes 0.2 to 600 (wall seconds)"}), nil
+		return h.refuseLaunch(c, "stats", started, cliFail("usage", "--seconds takes 0.2 to 600 (wall seconds)", nil)), nil
 	}
 	obj, err := h.step(ctx, c, "stats", "--seconds", strconv.FormatFloat(seconds, 'g', -1, 64))
 	if err != nil {

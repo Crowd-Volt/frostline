@@ -57,15 +57,23 @@ func (h *flowHarness) call(t *testing.T, raw string, edit func(*service.Request)
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	c := &service.Request{Args: flowArgs(t, raw), InputFile: input, InputKind: wire.FDInDir, Stdout: &output, Stderr: &output, Output: wire.OutputJSON,
-		Principal: principal.Principal{Account: "mia", UID: 1001, Role: principal.RoleMember}, Device: "mia-1",
+	c := &service.Request{
+		Caller:    service.Caller{Principal: principal.Principal{Account: "mia", UID: 1001, Role: principal.RoleMember}},
+		Args:      flowArgs(t, raw),
+		InputFile: input,
+		InputKind: wire.FDInDir,
+		Stdout:    &output,
+		Stderr:    &output,
+		Output:    wire.OutputJSON,
+		Device:    "mia-1",
 		Artifact: func(a wire.Artifact, f *os.File) error {
 			if f == nil {
 				t.Errorf("artifact %q has no descriptor", a.Name)
 			}
 			h.artifacts = append(h.artifacts, a)
 			return nil
-		}}
+		},
+	}
 	if edit != nil {
 		edit(c)
 	}
@@ -189,7 +197,7 @@ func TestFlowRefusesWhatItWillNotRun(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := &flowHarness{runs: &fakeFlows{}}
 			_, _, err := h.call(t, tc.raw, tc.edit)
-			var refused *wire.Error
+			var refused *service.Failure
 			if !errors.As(err, &refused) || refused.Code != wire.CodeUsage || !strings.Contains(refused.Message, tc.want) {
 				t.Fatalf("error %v, want a usage refusal naming %q", err, tc.want)
 			}

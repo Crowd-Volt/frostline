@@ -72,7 +72,7 @@ func (v *Verbs) openedURL(ctx context.Context, c *service.Request, r *run, verb 
 	if err != nil || device == nil {
 		return nil, r.failed(readFailure(err)), false
 	}
-	if c.RunOwnerOnly && !OwnsDevice(&c.Principal, device.Owner()) {
+	if c.RunOwnerOnly && !c.Owns(device.Owner()) {
 		device.Close()
 		return nil, r.failed(fail("permission", "the run is private to its owner")), false
 	}
@@ -139,7 +139,7 @@ func isSafariWebKit(session *ports.URLSession) bool {
 }
 
 // waitSeconds is --wait as host seconds, refused before anything is opened when it is not 0.1 to 20 s of app time.
-func (r *run) waitSeconds(value *string) (float64, *failure) {
+func (r *run) waitSeconds(value *string) (float64, *service.Failure) {
 	var given *schema.NumberOrText
 	if value != nil && *value != "" {
 		given = &schema.NumberOrText{Text: value}
@@ -158,9 +158,7 @@ func (r *run) waitSeconds(value *string) (float64, *failure) {
 			text = *value
 		}
 		return 0, fail("usage", fmt.Sprintf("--wait must be %s..%s of app time; %s is %s", durationWords(minWait*1000), durationWords(maxWait*1000),
-			observe.PyRepr(text), both)).with("limit_app_ms", []float64{minWait * 1000, maxWait * 1000}).with("app_ms", observe.PyFloat(roundMillis(app*1000))).
-			with("wall_ms", observe.PyFloat(roundMillis(app*1000*float64(r.scale)))).with("time_scale", r.scale).
-			with("next", "frostline help time   (durations are app time; wall:64s gives host time)")
+			observe.PyRepr(text), both)).With("limit_app_ms", encode([]float64{minWait * 1000, maxWait * 1000})).With("app_ms", encode(observe.PyFloat(roundMillis(app*1000)))).With("wall_ms", encode(observe.PyFloat(roundMillis(app*1000*float64(r.scale))))).With("time_scale", encode(r.scale)).With("next", encode("frostline help time   (durations are app time; wall:64s gives host time)"))
 	}
 	return app * float64(r.scale), nil
 }
@@ -195,7 +193,7 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 	live := device.Session()
 	session := &live
 	if web {
-		var switched *failure
+		var switched *service.Failure
 		if device, session, switched = v.inSafari(ctx, c, r, device, session, url); switched != nil {
 			return r.failed(switched), nil
 		}
@@ -204,14 +202,14 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 	before, haveBefore := device.Presented(ctx)
 	scheme := observe.LinkScheme(url)
 	if scheme == "" {
-		return r.failed(fail("usage", "Use a URL with a scheme and no literal whitespace (at most 4096 bytes).").with("delivered", false)), nil
+		return r.failed(fail("usage", "Use a URL with a scheme and no literal whitespace (at most 4096 bytes).").With("delivered", encode(false))), nil
 	}
 	if !slices.Contains(session.Schemes, scheme) && (!web || !isSafariWebKit(session)) {
-		return r.failed(fail("usage", "The installed app does not register this URL scheme.").with("url_schemes", session.Schemes).with("delivered", false)), nil
+		return r.failed(fail("usage", "The installed app does not register this URL scheme.").With("url_schemes", encode(session.Schemes)).With("delivered", encode(false))), nil
 	}
 	reply, err := device.Ask(ctx, "open-url", url, urlAskTimeout, true)
 	if err != nil {
-		return r.failed(readFailure(err).with("delivered", nil)), nil
+		return r.failed(readFailure(err).With("delivered", encode(nil))), nil
 	}
 	var answer struct {
 		Delivered any    `json:"delivered"`
@@ -225,7 +223,7 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 		if declined {
 			message, next, delivered = "UIKit declined the URL.", "frostline status", false
 		}
-		return r.failed(fail("unsupported", message).with("delivered", delivered).with("url_schemes", session.Schemes).with("next", next)), nil
+		return r.failed(fail("unsupported", message).With("delivered", encode(delivered)).With("url_schemes", encode(session.Schemes)).With("next", encode(next))), nil
 	}
 	frame := v.frameAfter(ctx, device, before, haveBefore, web, wait, args.InlinePng != nil && *args.InlinePng)
 	if frame == nil && device.AppExited(ctx) {
@@ -240,12 +238,12 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 	} else {
 		out.set("frame", frame)
 	}
-	return r.finish(out, nil), nil
+	return r.finish(out), nil
 }
 
 // inSafari moves a web link to Safari when the foreground app is not a browser and registers no web scheme: the foreground
 // session is stopped and Safari started on the same device. The device that answers is the one now up.
-func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device ports.URLDevice, session *ports.URLSession, url string) (ports.URLDevice, *ports.URLSession, *failure) {
+func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device ports.URLDevice, session *ports.URLSession, url string) (ports.URLDevice, *ports.URLSession, *service.Failure) {
 	safari := session.BundleID == safariBundle
 	switch {
 	case safari && isSafariWebKit(session):
@@ -255,13 +253,13 @@ func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device
 	}
 	// The call keeps the device it holds until Safari is up: closed only after the switch, so no other call opens one in between.
 	if v.Browser == nil {
-		return device, session, fail("unsupported", "The installed iOS runtime does not provide Safari.").with("delivered", false)
+		return device, session, fail("unsupported", "The installed iOS runtime does not provide Safari.").With("delivered", encode(false))
 	}
 	if provided, known := v.Browser.Provided(ctx); known && !provided {
-		return device, session, fail("unsupported", "The installed iOS runtime does not provide Safari.").with("delivered", false)
+		return device, session, fail("unsupported", "The installed iOS runtime does not provide Safari.").With("delivered", encode(false))
 	}
-	busy := func() *failure {
-		return fail("busy", "The foreground app changed while opening the URL.").with("delivered", false)
+	busy := func() *service.Failure {
+		return fail("busy", "The foreground app changed while opening the URL.").With("delivered", encode(false))
 	}
 	started, refusal := v.Browser.Switch(ctx, c, session.ID)
 	if refusal != nil {
@@ -275,7 +273,7 @@ func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device
 		if message == "" {
 			message = "Safari did not start."
 		}
-		return device, session, fail(class, message).with("delivered", false)
+		return device, session, service.StepFailure(class, message).With("delivered", encode(false))
 	}
 	device.Close()
 	next, err := v.URL(ctx, model.DeviceID(c.Device))
@@ -291,7 +289,7 @@ func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device
 	return next, &current, nil
 }
 
-func urlAppGone(session *ports.URLSession) *failure {
+func urlAppGone(session *ports.URLSession) *service.Failure {
 	name, runText := "the app", "None"
 	var run any
 	if session.Name != "" {
@@ -300,9 +298,7 @@ func urlAppGone(session *ports.URLSession) *failure {
 	if session.Run != "" {
 		run, runText = session.Run, session.Run
 	}
-	return fail("gone", fmt.Sprintf("%s is not running: its process exited while the session stayed up (run record %s)", name, runText)).
-		with("why", "app-exited").with("run", run).
-		with("next", "frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch")
+	return fail("gone", fmt.Sprintf("%s is not running: its process exited while the session stayed up (run record %s)", name, runText)).With("why", encode("app-exited")).With("run", encode(run)).With("next", encode("frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"))
 }
 
 // frameAfter waits up to wait host seconds for the display to present a frame after the link was handed over, and describes it.

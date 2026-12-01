@@ -11,7 +11,6 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/limits"
 	"frostline/domain/observe"
-	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
@@ -42,12 +41,9 @@ func (h *Status) Native() service.Native {
 func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
 	if !statusArgv(c.Args.Argv()) {
-		return statusFailure(wire.CodeUsage, "status takes no arguments in the native route", 2), nil
+		return statusFailure(wire.CodeUsage, "status takes no arguments in the native route"), nil
 	}
-	caller := authz.Caller{Team: c.Team}
-	if c.Principal.Role == principal.RoleAdmin || c.Principal.Role == principal.RoleMember {
-		caller.Account = c.Principal.Account
-	}
+	caller := c.Authz()
 	gated := caller.Team && caller.Account != ""
 	device := string(c.Device)
 	if device == "" {
@@ -70,7 +66,7 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		subject.HasSession = true // another member's run: the gate refuses it with status's own words
 	case errors.Is(err, os.ErrNotExist):
 	default:
-		return statusFailure(wire.CodeDeviceFailure, "the device's session record could not be read; nothing was done", 20), nil
+		return statusFailure(wire.CodeDeviceFailure, "the device's session record could not be read; nothing was done"), nil
 	}
 	answer, denial := authz.StatusRead(caller, subject, c.RunOwnerOnly, h.Facts)
 	var result status.Result
@@ -90,11 +86,11 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		}
 		parsed, perr := status.ParseSession(sess.Raw)
 		if perr != nil {
-			return statusFailure(wire.CodeDeviceFailure, "the device's session record is malformed; nothing was done", 20), nil //nolint:nilerr // the failure is the reply
+			return statusFailure(wire.CodeDeviceFailure, "the device's session record is malformed; nothing was done"), nil //nolint:nilerr // the failure is the reply
 		}
 		profiles, perr := h.Profiles()
 		if perr != nil {
-			return statusFailure(wire.CodeDeviceFailure, "the kit's device profiles could not be read", 20), nil //nolint:nilerr // the failure is the reply
+			return statusFailure(wire.CodeDeviceFailure, "the kit's device profiles could not be read"), nil //nolint:nilerr // the failure is the reply
 		}
 		timeScale = status.TimeScaleN(parsed, parsed.State) // emit's session_time_scale reads the record as written
 		result = status.Build(&status.Inputs{Session: parsed, Kit: h.StatusHost.Kit(), Device: device, Profiles: profiles, Now: now,
@@ -103,7 +99,7 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	reply := statusReply{Result: result, Command: "status"}
 	body, err := json.Marshal(reply)
 	if err != nil {
-		return statusFailure(wire.CodeDeviceFailure, "could not encode status", 20), nil //nolint:nilerr // the failure is the reply
+		return statusFailure(wire.CodeDeviceFailure, "could not encode status"), nil //nolint:nilerr // the failure is the reply
 	}
 	if full {
 		body = h.withHostRecords(ctx, c, body)
@@ -112,7 +108,7 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	body = withClock(body, ms, timeScale)
 	if c.Reply == wire.ReplyTyped {
 		if len(body) > wire.MaxFrame-4096 {
-			return statusFailure(wire.CodeEvidenceUnavailable, "the status result exceeds the typed reply limit", 21), nil
+			return statusFailure(wire.CodeEvidenceUnavailable, "the status result exceeds the typed reply limit"), nil
 		}
 		return service.Reply{Started: true, Result: body}, nil
 	}
@@ -120,13 +116,13 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		// frostline_human.render as the caller's CLI printed it: no colour, the marks of the caller's locale
 		if lines := status.HumanLines(h.statusMarks(c), body); len(lines) > 0 {
 			if _, err := fmt.Fprintln(c.Stdout, strings.Join(lines, "\n")); err != nil {
-				return statusFailure(wire.CodeDeviceFailure, "could not write status", 20), nil //nolint:nilerr // the failure is the reply
+				return statusFailure(wire.CodeDeviceFailure, "could not write status"), nil //nolint:nilerr // the failure is the reply
 			}
 		}
 		return service.Reply{Started: true}, nil
 	}
 	if _, err := fmt.Fprintln(c.Stdout, string(body)); err != nil {
-		return statusFailure(wire.CodeDeviceFailure, "could not write status", 20), nil //nolint:nilerr // the failure is the reply
+		return statusFailure(wire.CodeDeviceFailure, "could not write status"), nil //nolint:nilerr // the failure is the reply
 	}
 	return service.Reply{Started: true}, nil
 }
@@ -205,8 +201,8 @@ func statusArgv(argv []string) bool {
 	}
 }
 
-func statusFailure(code wire.Code, message string, exit int) service.Reply {
-	return service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone}}
+func statusFailure(code wire.Code, message string) service.Reply {
+	return service.FailCode(code, message).Outcome()
 }
 
 func (h *Status) statusMarks(c *service.Request) status.Marks {
@@ -224,18 +220,11 @@ func (h *Status) denied(c *service.Request, d *authz.Denial, ms float64) service
 	if d.Message == authz.FactErrorMessage && d.Next != "" {
 		next = d.Next
 	}
-	obj := map[string]any{"ok": false, "cmd": "status", "error": d.Class(), "message": d.Message, "next": next, "ms": ms}
-	data, err := json.Marshal(obj)
-	if err != nil {
-		data = nil
-	}
+	f := service.DenialFailure(d)
+	f.Cmd, f.Next, f.MS = "status", next, &ms
 	// emit: a JSON refusal on stdout; frostline_human.failure on stderr
-	out, text := c.Stdout, string(data)+"\n"
-	if c.Output != wire.OutputJSON {
-		out, text = c.Stderr, h.statusMarks(c).Fail+" "+status.Sentence(d.Message)+"\n  Next:  "+observe.TerminalText(next)+"\n"
+	f.Human = func(m status.Marks) []string {
+		return []string{m.Fail + " " + status.Sentence(d.Message), "  Next:  " + observe.TerminalText(next)}
 	}
-	if out != nil {
-		_, _ = fmt.Fprint(out, text)
-	}
-	return service.Reply{Code: d.ExitCode(), Err: &wire.Error{Code: service.DeniedCode(d), Message: d.Message, Effect: wire.EffectNone, Data: data}}
+	return f.Reply(c, h.statusMarks(c))
 }

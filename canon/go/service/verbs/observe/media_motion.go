@@ -52,7 +52,7 @@ func (v *Verbs) serveMotion(ctx context.Context, c *service.Request) (service.Re
 	}
 	action := deref(args.Action)
 	var reply *object
-	var failed *failure
+	var failed *service.Failure
 	var out *service.Reply
 	switch action {
 	case "start":
@@ -70,7 +70,7 @@ func (v *Verbs) serveMotion(ctx context.Context, c *service.Request) (service.Re
 	if failed != nil {
 		return m.r.failed(failed), nil
 	}
-	return m.r.finish(reply, nil), nil
+	return m.r.finish(reply), nil
 }
 
 func intOr(n *int64, fallback int64) int64 {
@@ -80,7 +80,7 @@ func intOr(n *int64, fallback int64) int64 {
 	return *n
 }
 
-func (v *Verbs) motionStart(ctx context.Context, m *mediaCall, a *schema.MotionArgs) (*object, *failure) {
+func (v *Verbs) motionStart(ctx context.Context, m *mediaCall, a *schema.MotionArgs) (*object, *service.Failure) {
 	rec, f := m.live(ctx)
 	if f != nil || rec == nil {
 		return nil, orNoSession(f)
@@ -92,7 +92,7 @@ func (v *Verbs) motionStart(ctx context.Context, m *mediaCall, a *schema.MotionA
 	defer dev.Close()
 	m.r.scale = dev.TimeScale()
 	if mb := intOr(a.Mb, 64); mb < 1 || mb > 1024 {
-		return nil, fail("usage", "--mb must be between 1 and 1024").with("next", "frostline motion start --mb 64")
+		return nil, fail("usage", "--mb must be between 1 and 1024").With("next", encode("frostline motion start --mb 64"))
 	}
 	argument := fmt.Sprintf("start layers=%d frames=%d bytes=%d", intOr(a.Layers, 2000), intOr(a.Frames, 36000), intOr(a.Mb, 64)<<20)
 	raw, err := dev.Command(ctx, "motion", argument, motionTextWait)
@@ -108,10 +108,9 @@ func (v *Verbs) motionStart(ctx context.Context, m *mediaCall, a *schema.MotionA
 	if status != "ok" {
 		_, hasOn := r["on"]
 		if !hasStatus || strings.Contains(status, "unknown") || verb != "motion" || !hasOn {
-			return nil, fail("unsupported", fmt.Sprintf("this kit's observer has no motion export (status %s)", observe.PyRepr(status))).
-				with("next", "frostline update   (motion needs canon 4.36 or later)")
+			return nil, fail("unsupported", fmt.Sprintf("this kit's observer has no motion export (status %s)", observe.PyRepr(status))).With("next", encode("frostline update   (motion needs canon 4.36 or later)"))
 		}
-		return nil, fail("device-failed", "motion start: the observer answered "+status).with("next", "frostline motion status")
+		return nil, fail("device-failed", "motion start: the observer answered "+status).With("next", encode("frostline motion status"))
 	}
 	var tree any
 	if nodes, nerr := dev.Nodes(ctx); nerr == nil {
@@ -148,7 +147,7 @@ func treeDoc(nodes []ports.MediaNode) map[string]any {
 	return map[string]any{"nodes": list}
 }
 
-func (v *Verbs) motionStatus(ctx context.Context, m *mediaCall) (*object, *failure) {
+func (v *Verbs) motionStatus(ctx context.Context, m *mediaCall) (*object, *service.Failure) {
 	if _, f := m.live(ctx); f != nil {
 		return nil, f
 	}
@@ -199,7 +198,7 @@ func orderedKeys(raw []byte) []string {
 }
 
 // motionRead answers list, timeline, analyze and stutter from an export.
-func (v *Verbs) motionRead(ctx context.Context, m *mediaCall, a *schema.MotionArgs, action string) (*object, *failure) {
+func (v *Verbs) motionRead(ctx context.Context, m *mediaCall, a *schema.MotionArgs, action string) (*object, *service.Failure) {
 	src, f := v.motionSource(ctx, m, a)
 	if f != nil || src == nil {
 		return nil, orNoSession(f)
@@ -285,23 +284,23 @@ func (v *Verbs) motionRead(ctx context.Context, m *mediaCall, a *schema.MotionAr
 		}
 		return reply, nil
 	}
-	return nil, fail("usage", "motion "+action+" is not an action").with("next", "frostline motion --help")
+	return nil, fail("usage", "motion "+action+" is not an action").With("next", encode("frostline motion --help"))
 }
 
-func motionFailure(err error) *failure {
+func motionFailure(err error) *service.Failure {
 	var bad *motion.Error
 	var none *motion.ErrNoExport
 	switch {
 	case errors.As(err, &none):
 		return fail("usage", err.Error())
 	case errors.As(err, &bad):
-		return fail("usage", err.Error()).with("next", "frostline motion list   (what moved, and the ids to name)")
+		return fail("usage", err.Error()).With("next", encode("frostline motion list   (what moved, and the ids to name)"))
 	}
 	return fail("device-failed", err.Error())
 }
 
 // sendBytes gives the caller a file under the argument's name.
-func (m *mediaCall) sendBytes(name string, body []byte) *failure {
+func (m *mediaCall) sendBytes(name string, body []byte) *service.Failure {
 	if m.c.Artifact == nil {
 		return fail("device-failed", "this call cannot deliver a file")
 	}
@@ -342,5 +341,5 @@ func (v *Verbs) frameNothingRunning(c *service.Request) service.Reply {
 	if c.Stderr == nil {
 		c.Stderr = c.Stdout // the answer is captured from stdout alone
 	}
-	return v.begin(c, "frame").failed(fail("no-session", "frame needs a running device (no session)").with("next", "frostline up APP"))
+	return v.begin(c, "frame").failed(fail("no-session", "frame needs a running device (no session)").With("next", encode("frostline up APP")))
 }

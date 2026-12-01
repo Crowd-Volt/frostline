@@ -55,14 +55,23 @@ func (m *mediaCase) serve(t *testing.T, verbs *Verbs, verb, args string) (servic
 	if role == "" {
 		role = principal.RoleService
 	}
-	call := &service.Request{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: io.Discard, Reply: wire.ReplyText, Output: wire.OutputJSON,
-		Commit: func() error { return nil }, Principal: principal.Principal{Role: role}, Env: m.env, Device: wire.DeviceID(m.device),
-		RunOwnerOnly: m.owner,
+	call := &service.Request{
+		Caller: service.Caller{Principal: principal.Principal{Role: role}, RunOwnerOnly: m.owner},
+		Verb:   wire.VerbName(verb),
+		Args:   decoded,
+		Stdout: &out,
+		Stderr: io.Discard,
+		Reply:  wire.ReplyText,
+		Output: wire.OutputJSON,
+		Commit: func() error { return nil },
+		Env:    m.env,
+		Device: wire.DeviceID(m.device),
 		Artifact: func(a wire.Artifact, f *os.File) error {
 			body, rerr := io.ReadAll(f)
 			artifacts = append(artifacts, sent{name: string(a.Name), kind: a.Kind, body: body})
 			return rerr
-		}}
+		},
+	}
 	if m.account != "" {
 		call.Team, call.Principal = true, principal.Principal{Account: m.account, Role: principal.RoleMember, UID: 1001}
 	}
@@ -528,8 +537,8 @@ func TestLastStopIsNotSharedAcrossDelegatedCallers(t *testing.T) {
 	if string(got["ok"]) != "true" {
 		t.Fatalf("the stopper reads their own: %v", got)
 	}
-	a := &service.Request{Principal: principal.Principal{UID: 7, Account: "alice"}}
-	b := &service.Request{Principal: principal.Principal{UID: 7, Account: "bob"}}
+	a := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 7, Account: "alice"}}}
+	b := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 7, Account: "bob"}}}
 	if callerKey(a) == callerKey(b) {
 		t.Error("two members behind one uid share a last stop")
 	}

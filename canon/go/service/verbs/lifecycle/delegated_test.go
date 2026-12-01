@@ -60,7 +60,7 @@ func TestAppsMadeForAMemberAsksForHerOwn(t *testing.T) {
 	}
 	for _, p := range []principal.Principal{aliceViaTheService, {Role: principal.RoleService, UID: 990}} {
 		var out bytes.Buffer
-		if _, err := (&Apps{reads}).Handle(context.Background(), &service.Request{Stdout: &out, Stderr: &bytes.Buffer{}, Output: wire.OutputJSON, Args: args, Principal: p, Team: true}); err != nil {
+		if _, err := (&Apps{reads}).Handle(context.Background(), &service.Request{Caller: service.Caller{Principal: p, Team: true}, Stdout: &out, Stderr: &bytes.Buffer{}, Output: wire.OutputJSON, Args: args}); err != nil {
 			t.Fatal(err)
 		}
 	}

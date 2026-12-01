@@ -98,7 +98,7 @@ func removeArgs(t *testing.T, raw string) service.Args {
 func runRemove(t *testing.T, h *Remove, p principal.Principal, raw string, mode wire.OutputMode) (service.Reply, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	reply, err := h.Handle(t.Context(), &service.Request{Stdout: &out, Stderr: &errOut, Output: mode, Args: removeArgs(t, raw), Principal: p, Team: true})
+	reply, err := h.Handle(t.Context(), &service.Request{Caller: service.Caller{Principal: p, Team: true}, Stdout: &out, Stderr: &errOut, Output: mode, Args: removeArgs(t, raw)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,8 +300,8 @@ func TestAStoreThatFailsIsAFailureNotARefusal(t *testing.T) {
 	reg := newRegistry()
 	reg.removeErr = errors.New("rename: permission denied")
 	var out bytes.Buffer
-	_, err := removeHandler(t, reg, nil).Handle(context.Background(), &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: removeArgs(t, `{"target":"Probe"}`), Principal: member, Team: true})
-	var wireErr *wire.Error
+	_, err := removeHandler(t, reg, nil).Handle(context.Background(), &service.Request{Caller: service.Caller{Principal: member, Team: true}, Stdout: &out, Output: wire.OutputJSON, Args: removeArgs(t, `{"target":"Probe"}`)})
+	var wireErr *service.Failure
 	if !errors.As(err, &wireErr) || wireErr.Code != wire.CodeDeviceFailure || out.Len() != 0 {
 		t.Fatalf("got %v with %q", err, out.String())
 	}
