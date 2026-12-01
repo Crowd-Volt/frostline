@@ -13,9 +13,14 @@
 // IMP of -[NSFileManager containerURLForSecurityApplicationGroupIdentifier:] from a constructor. MEASURED on lab 2: the
 // interpose alone never ran under dyld_sim here (no lines, no directory; the observer's existing HID interpose has
 // never logged either), so the method replacement is the effective path.
+//
+// parityfix-B r14: the same file also carries the file-id half of bookmark creation (see frostline_bookmark_data below), because it
+// is the sandbox-compat unit both routes build by default (--app-group-containers: LinuxUIObserver.dylib for `up`,
+// FrostlineAppGroups.dylib in the UI test's app under test; only the `noappgroup` variant turns it off).
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #include <errno.h>
+#include <sys/attr.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,6 +125,80 @@ static void frostline_app_group_precreate(void) {
     }
     fprintf(stderr, "frostline-app-group entitled=%lu precreated=%s\n", (unsigned long)set.count,
             [[made.allObjects componentsJoinedByString:@","] UTF8String] ?: "");
+}
+
+// parityfix-B r14: bookmarks of paths inside the sandbox. A minimal bookmark (URL.bookmarkData(options: .minimalBookmark),
+// what an app does to remember a folder it picked or a default folder) stores the path of its target as the chain of parent
+// ids, which CoreFoundation turns back into names with fsgetpath. Darling's fsgetpath answers only the (fsid, object id) pairs
+// this process was given by getattrlist (D96), and nothing had asked for the ids of the target's ancestors: the bookmark came
+// out with an EMPTY path (only the file's own name), and resolving it answered "The file doesn't exist". Userscripts (iOS) keeps
+// its scripts folder as such a bookmark of Documents: URL(resolvingBookmarkData:) failed, the app fell back to its
+// "default://uninitialized" URL, and its settings page drew the directory button EMPTY (35x10 pt, Mac 'Userscripts App
+// Documents' 246x34): the 12 pt frame shift and the missing button of the five Userscripts steps (MEASURED lab 7, r14).
+// Fix: before the genuine bookmark creation, ask getattrlist for the ids of every ancestor of the target, so fsgetpath knows them.
+// Both the Objective-C and the Swift entry reach -[NSURL bookmarkDataWithOptions:includingResourceValuesForKeys:relativeToURL:
+// error:] (MEASURED: Swift URL.bookmarkData). FROSTLINE_BOOKMARK_FILE_IDS=0 = off.
+static IMP frostline_original_bookmark_data;
+
+static void frostline_note_file_id(const char *path) {
+    struct attrlist al;
+    memset(&al, 0, sizeof al);
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_FSID | ATTR_CMN_OBJID | ATTR_CMN_PAROBJID;
+    char buf[128];
+    (void)getattrlist(path, &al, buf, sizeof buf, 0);
+}
+
+// the ids of the path and of every directory above it; returns how many were asked for. getattrlist follows symlinks, so a
+// path that runs through one also gets the ancestors of its resolved form (a symlinked ancestor's own id is not the id the
+// bookmark's walk asks for)
+static int frostline_note_one(const char *path) {
+    if (!path || path[0] != '/' || strlen(path) >= 1024)
+        return 0;
+    char dir[1024];
+    strlcpy(dir, path, sizeof dir);
+    int n = 0;
+    for (char *q = dir + 1; (q = strchr(q, '/')); q++) {
+        *q = 0;
+        frostline_note_file_id(dir);
+        n++;
+        *q = '/';
+    }
+    frostline_note_file_id(dir);
+    return n + 1;
+}
+
+static int frostline_note_ancestors(NSURL *url) {
+    char path[1024], real[1024];
+    if (!url.isFileURL || ![url getFileSystemRepresentation:path maxLength:sizeof path])
+        return 0;
+    int n = frostline_note_one(path);
+    if (realpath(path, real) && strcmp(real, path))
+        n += frostline_note_one(real);
+    return n;
+}
+
+static NSData *frostline_bookmark_data(NSURL *self, SEL _cmd, NSURLBookmarkCreationOptions options, NSArray *keys, NSURL *relative,
+                                       NSError **error) {
+    static int reports;
+    {
+        int n = frostline_note_ancestors(self) + (relative ? frostline_note_ancestors(relative) : 0);
+        if (n && reports < 4) {
+            reports++;
+            fprintf(stderr, "frostline-bookmark file ids noted for %d path levels before bookmarkData\n", n);
+        }
+    }
+    return ((NSData *(*)(id, SEL, NSURLBookmarkCreationOptions, NSArray *, NSURL *, NSError **))frostline_original_bookmark_data)(
+        self, _cmd, options, keys, relative, error);
+}
+
+__attribute__((constructor)) static void frostline_bookmark_install(void) {
+    const char *off = getenv("FROSTLINE_BOOKMARK_FILE_IDS");
+    if (off && !strcmp(off, "0"))
+        return;
+    Method m = class_getInstanceMethod([NSURL class], @selector(bookmarkDataWithOptions:includingResourceValuesForKeys:relativeToURL:error:));
+    if (m && !frostline_original_bookmark_data)
+        frostline_original_bookmark_data = method_setImplementation(m, (IMP)frostline_bookmark_data);
 }
 
 __attribute__((constructor)) static void frostline_app_group_install(void) {
