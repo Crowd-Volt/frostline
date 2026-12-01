@@ -153,3 +153,32 @@ func TestHelpWithoutAContextStaysLocal(t *testing.T) {
 		t.Fatalf("%d, %d local: %s", code, *r.local, r.stdout)
 	}
 }
+
+// version judges its words against its own grammar: an option it does not have is a usage error (exit 2, the class usage), on the
+// box itself and through a context, and its own options still answer (the contract suite's wrong-unknown-flag case).
+func TestVersionRefusesAnOptionItDoesNotHave(t *testing.T) {
+	for _, context := range []bool{false, true} {
+		r := newRig(t, "")
+		if context {
+			r.save(t, "one", "d1")
+			box := &versionRemote{fakeRemote: fakeRemote{got: r.got}, reply: boxVersion}
+			r.app.dial = func(remote.Resolved) (remoteCaller, error) { return box, nil }
+		}
+		code := r.run(t, "version", "--no-such-option-fl", "--json")
+		if code != 2 || !strings.Contains(r.stdout.String(), `"error": "usage"`) && !strings.Contains(r.stdout.String(), `"error":"usage"`) || strings.Contains(r.stdout.String(), `"ok": true`) {
+			t.Errorf("context %v: unknown option answered %d %s %s", context, code, r.stdout, r.stderr)
+		}
+		if context && r.got.n != 0 {
+			t.Errorf("a refused version still asked the box")
+		}
+		r = newRig(t, "")
+		if context {
+			r.save(t, "one", "d1")
+			box := &versionRemote{fakeRemote: fakeRemote{got: r.got}, reply: boxVersion}
+			r.app.dial = func(remote.Resolved) (remoteCaller, error) { return box, nil }
+		}
+		if code := r.run(t, "version", "--deadline", "9", "--json"); context && code != 0 {
+			t.Errorf("context %v: version --deadline answered %d %s %s", context, code, r.stdout, r.stderr)
+		}
+	}
+}

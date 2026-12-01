@@ -77,12 +77,14 @@ type Verbs struct {
 // records: authz defers it, and the call reaches the handler on a deferral. The read stage (service/readgate.go) applies the gate
 // each verb declares before its handler runs: the screen reads are refused there; logs, report and autopsy judge the run they resolve.
 func (v *Verbs) Family() service.Family {
-	read := func(name string, handle service.Handler, live bool, policy service.ReadPolicy) service.Native {
-		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: policy, OnLiveDevice: live}
+	read := func(name string, handle service.Handler, live bool, policy service.ReadPolicy, usage func(service.Args) *service.Failure) service.Native {
+		return service.Native{Name: name, Handle: handle, Usage: usage, Repeat: service.ReadOnly, Gate: service.LateRead, Read: policy, OnLiveDevice: live}
 	}
-	verbs := append([]service.Native{read("wait-for", v.waitFor, false, service.ReadRefused), read("wait-stable", v.waitStable, false, service.ReadRefused),
-		read("find", v.find, false, service.ReadRefused), read("expect", v.expect, false, service.ReadRefused), read("logs", v.serveLogs, true, service.ReadOwn),
-		read("audio", v.serveAudio, true, service.ReadRefused), read("report", v.serveReport, false, service.ReadOwn), read("autopsy", v.serveAutopsy, false, service.ReadOwn),
+	verbs := append([]service.Native{read("wait-for", v.waitFor, false, service.ReadRefused, usageOf(v, "wait-for", waitForUsage)),
+		read("wait-stable", v.waitStable, false, service.ReadRefused, usageOf(v, "wait-stable", waitStableUsage)),
+		read("find", v.find, false, service.ReadRefused, usageOf(v, "find", v.findUsage)),
+		read("expect", v.expect, false, service.ReadRefused, usageOf(v, "expect", expectUsage)), read("logs", v.serveLogs, true, service.ReadOwn, nil),
+		read("audio", v.serveAudio, true, service.ReadRefused, usageOf(v, "audio", audioUsage)), read("report", v.serveReport, false, service.ReadOwn, nil), read("autopsy", v.serveAutopsy, false, service.ReadOwn, nil),
 		v.motionNative(), v.frameNative()}, v.NetNatives()...)
 	return service.Family{Name: "observe", Verbs: verbs}
 }

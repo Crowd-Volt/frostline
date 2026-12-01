@@ -94,6 +94,12 @@ type Native struct {
 	// NothingRunning, when set, is the answer to a member's call on their default device when nothing was ever started there: the
 	// device has no owner yet, so the call has no grant, and "no app is running" is what it needs to hear (the input verbs).
 	NothingRunning func(*Request) Reply
+	// Usage is the verb's check of its own arguments that needs no device state (a range, a conflict of options, a malformed value): it
+	// returns the usage refusal in the verb's own words, or nil. The server runs it right after the arguments are decoded, before the
+	// permission stage (authz), the read stage and the queue, so a wrong call is a usage error on a device nobody has started too (the
+	// gates answer no-session or a permission refusal for that device otherwise). A verb the read stage refuses (ReadRefused) must
+	// declare one; NoUsage is the declaration of a verb with nothing to check before the device.
+	Usage func(Args) *Failure
 	// EveryDevice reports a call that, when it names no device, means every device of the caller (`down --all`): the scope stage
 	// picks no device for it, authz grants it without one (a Code Mode run is still refused), and the handler alone decides which
 	// devices it touches, so it must scope them to the caller.
@@ -125,6 +131,9 @@ type Native struct {
 	StartScoped bool
 }
 
+// NoUsage is the Usage of a verb whose arguments are all judged against the device (nothing to refuse before the read stage).
+func NoUsage(Args) *Failure { return nil }
+
 // ErrNative is a registration the pipeline refuses to build.
 var ErrNative = errors.New("native verb")
 
@@ -155,6 +164,8 @@ func NewNatives(verbs ...Native) (*Natives, error) {
 			return nil, fmt.Errorf("%w: %s is a read and cannot take the late write gate", ErrNative, v.Name)
 		case v.Read > ReadOwn:
 			return nil, fmt.Errorf("%w: %s declares an unknown read policy", ErrNative, v.Name)
+		case v.Read == ReadRefused && v.Usage == nil:
+			return nil, fmt.Errorf("%w: %s is a read the stage refuses and declares no usage check (the order is usage, then read)", ErrNative, v.Name)
 		case v.Gate == LateRead && v.Read == ReadUndeclared:
 			return nil, fmt.Errorf("%w: %s is a late read and declares no read policy", ErrNative, v.Name)
 		case v.Gate != LateRead && v.Read != ReadUndeclared && v.Read != ReadRefused:

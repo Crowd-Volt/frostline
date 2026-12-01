@@ -16,6 +16,7 @@ import (
 
 // The pipeline is what every call goes through after admission, in this order, and nothing else is a stage:
 //
+//	usage       the verb's check of its own arguments that needs no device (Native.Usage), right after they are decoded (serveCall)
 //	permission  authz.Hidden, authz.Decide and the positive-grant rule (serveCall, before the queue; commitCheck decides again)
 //	scope       the member's device default, the Code Mode grant and the route (scope.go, in permit)
 //	read        the late read gate of every verb that declares a read policy (readgate.go): the device it means, who owns the run there

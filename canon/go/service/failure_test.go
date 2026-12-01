@@ -92,3 +92,25 @@ func TestAFailureTheHandlerReturnsRoundTripsThroughItsTypedError(t *testing.T) {
 		t.Fatal("an interrupted call exits 130")
 	}
 }
+
+// A failure always names a class of the table, whoever built it: the object of a Failure with no class (a handler that forgot it) says
+// failed, exit 1, and not nothing (the contract suite's "ok:false without an error class").
+func TestAFailureWithNoClassIsAnsweredUnderFailed(t *testing.T) {
+	f := &Failure{Message: "m"}
+	obj := f.Object("tap")
+	var name string
+	if err := json.Unmarshal(obj["error"], &name); err != nil || name != string(ClassFailed) {
+		t.Fatalf("error = %q (%v), want %q", name, err, ClassFailed)
+	}
+	if ExitFor(f.Class) != ExitFor(ClassFailed) {
+		t.Fatalf("exit %d", ExitFor(f.Class))
+	}
+	for _, c := range Classes() {
+		if c == "" {
+			t.Fatal("the class table has an unnamed class")
+		}
+		if got := (&Failure{Class: c, Code: c.Code()}).Public(); got != string(c) {
+			t.Errorf("class %s answers as %q", c, got)
+		}
+	}
+}

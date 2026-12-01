@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"frostline/domain/observe"
+	"frostline/domain/room"
 	"frostline/schema"
 )
 
@@ -199,4 +200,30 @@ func checkRemote(args *schema.RecordArgs) *service.Failure {
 	}
 	return usageFailure("not offered to a remote caller: "+strings.Join(refused, ", ")+" (a recording of a remote caller takes --seconds, --fps, --every, --max-mb, --min-frames, --no-audio, --raw, --scale and --video)",
 		"frostline record DIR --seconds 5 --video", nil)
+}
+
+// TakeCaps are the most a take's folder may reach (megabytes) and hold (entries): what it is held at when its call does not bound it.
+const (
+	TakeCapMB     = recordCoreMaxMB
+	TakeCapFrames = 50_000
+)
+
+// TakeAsk is what a record call says about how big its take can get, for the archive budget to size the take's hold from: --max-mb, else
+// --seconds at the frame rate --fps or --every give. A duration it cannot read counts as none, which holds the take at the cap.
+func TakeAsk(args *schema.RecordArgs) room.TakeAsk {
+	ask := room.TakeAsk{Native: isSet(args.Native), Raw: isSet(args.Raw)}
+	if args.MaxMb != nil {
+		ask.MaxMB = *args.MaxMb
+	}
+	if args.Fps != nil {
+		ask.FPS = *args.Fps
+	}
+	if args.Every != nil {
+		ask.EveryMS = *args.Every
+	}
+	ask.NoLength = ask.Native && args.Seconds == nil
+	if seconds, _, failed := (echoSet{}).seconds(args.Seconds, recordDefaultSeconds, "--seconds", 1); failed == nil {
+		ask.Seconds = seconds
+	}
+	return ask
 }

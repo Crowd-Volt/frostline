@@ -36,11 +36,11 @@ func (v *Verbs) expect(ctx context.Context, c *service.Request) (service.Reply, 
 	if !ok {
 		return r.failed(fail("usage", "invalid expect arguments")), nil
 	}
+	if f := expectUsage(r, args); f != nil {
+		return r.failed(f), nil
+	}
 	want := &service.Conditions{Visible: args.Visible, Gone: args.Gone, Pixel: args.Pixel, Timeout: args.Timeout, Step: args.Step,
 		Contains: flag(args.Contains), Change: flag(args.Change), Navigated: flag(args.Navigated)}
-	if !want.Asked() {
-		return r.failed(fail("usage", "expect what? --visible LABEL, --gone LABEL, --pixel X,Y=RRGGBB, --change or --navigated").With("next", encode(`frostline expect --visible "Done" --timeout 20 --step save`))), nil
-	}
 	e, refused, ok := v.prepare(ctx, c, r, want)
 	if !ok {
 		return refused, nil

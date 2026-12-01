@@ -108,19 +108,16 @@ const (
 )
 
 func (v *Verbs) audio(ctx context.Context, m *mediaCall, a *schema.AudioArgs) (*object, *service.Failure) {
+	if f := audioUsage(m.r, a); f != nil {
+		return nil, f
+	}
 	window := 1.0
 	if a.Window != nil {
 		window = *a.Window
 	}
-	if math.IsNaN(window) || window <= 0 || window > 3600 {
-		return nil, fail("usage", "--window must be a number of seconds above 0 and at most 3600").With("next", encode("frostline audio --window 1"))
-	}
 	fps := int64(60)
 	if a.Fps != nil {
 		fps = *a.Fps
-	}
-	if fps < 1 || fps > 240 {
-		return nil, fail("usage", "--fps must be between 1 and 240").With("next", encode("frostline audio --mux TAKE --out FILE.mp4 --fps 60"))
 	}
 	var rec *record
 	var ident *takeIdent

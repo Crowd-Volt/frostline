@@ -57,7 +57,7 @@ func newSettleBox(t *testing.T, watch func(context.Context) *service.Tail) *sett
 	}
 	natives, err := service.NewNatives(
 		service.Native{Name: "swipe", Handle: swipe, Repeat: service.Journaled, Gate: service.GrantRequired},
-		service.Native{Name: "look", Handle: look, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadRefused})
+		service.Native{Name: "look", Handle: look, Usage: service.NoUsage, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadRefused})
 	if err != nil {
 		t.Fatal(err)
 	}

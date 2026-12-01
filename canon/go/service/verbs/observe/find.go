@@ -36,9 +36,8 @@ func (v *Verbs) find(ctx context.Context, c *service.Request) (service.Reply, er
 	if !ok {
 		return r.failed(fail("usage", "invalid find arguments")), nil
 	}
-	pages := min(max(deref64(args.Scroll), 0), observe.ScrollMaxPages)
-	if pages > 0 && v.Pages == nil && !flag(args.Unique) {
-		return r.failed(fail("usage", "find --scroll moves the screen, and this core has no swipe to move it with yet").With("next", encode("frostline swipe, then frostline find LABEL"))), nil
+	if f := v.findUsage(r, args); f != nil {
+		return r.failed(f), nil
 	}
 	obs, refused, ok := v.opened(ctx, c, r, "find")
 	if !ok {

@@ -364,8 +364,7 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	}}, nil
 }
 
-// observations are the observe family: the waits, find, expect, audio, logs and the rest of its package, and look, screenshot and
-// ui-tree, which read the device through the core's own observer and say so in their read policy.
+// observations is the observe family, and look, screenshot and ui-tree, which read the device through the core's own observer.
 func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string, uid uint32) service.Family {
 	history, trees := &lookHistory{}, &treeHistory{}
 	read := func(name string, run func(context.Context, *service.Request) service.Reply) service.Native {
@@ -396,6 +395,7 @@ func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string
 		read("ui-tree", func(ctx context.Context, c *service.Request) service.Reply {
 			return uiTreeRead(ctx, c, state, uid, bridge.owners, trees)
 		}))
+	observeverbs.GiveUsage(family.Verbs)
 	return family
 }
 

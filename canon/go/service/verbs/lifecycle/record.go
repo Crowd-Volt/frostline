@@ -68,7 +68,7 @@ type Record struct {
 // Native is `record`, ready to register: authz counts it among the device reads (a member records a device they may read), so
 // it is a late read, applying the read gate itself.
 func (h *Record) Native() service.Native {
-	return service.Native{Name: "record", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadRefused, OnLiveDevice: true}
+	return service.Native{Name: "record", Handle: h.Handle, Usage: recordUsage, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadRefused, OnLiveDevice: true}
 }
 
 type recordAction int
@@ -80,13 +80,9 @@ const (
 	recordStatusTake
 )
 
-// Handle answers one record call.
-func (h *Record) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
-	started := h.now()
-	args, ok := typedArgs[schema.RecordArgs](c.Args)
-	if !ok {
-		return service.Reply{}, failure(wire.CodeUsage, "record takes no arguments of that kind")
-	}
+// recordChoice is the action the call's flags choose, and the refusal of a call whose flags do not agree (no folder, two actions,
+// an option a remote caller may not ask for): the checks that need no device, in the order the CLI made them.
+func recordChoice(args *schema.RecordArgs, remote bool) (recordAction, *service.Failure) {
 	action := recordForeground
 	chosen := 0
 	for _, choice := range []struct {
@@ -98,15 +94,54 @@ func (h *Record) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		}
 	}
 	if chosen > 1 {
-		return h.refuseLaunch(c, "record", started, usageFailure("choose one of --background, --stop or --status", "", nil)), nil
+		return action, usageFailure("choose one of --background, --stop or --status", "", nil)
 	}
 	if args.Out == nil || *args.Out == "" {
-		return h.refuseLaunch(c, "record", started, usageFailure("record needs the folder the take is written in", "", nil)), nil
+		return action, usageFailure("record needs the folder the take is written in", "", nil)
 	}
-	if c.Remote {
+	if remote {
 		if f := checkRemote(args); f != nil {
-			return h.refuseLaunch(c, "record", started, f), nil
+			return action, f
 		}
+	}
+	return action, nil
+}
+
+// recordUsage is the verb's check that runs before any gate (service.Native.Usage): the words of a start that need no device, which are
+// the handler's own (recordChoice, and checkRecord at the unscaled clock; a remote caller's options are the handler's, from the
+// call). A duration above the host's cap is a usage error whether or not the device has an app running.
+func recordUsage(args service.Args) *service.Failure {
+	a, ok := typedArgs[schema.RecordArgs](args)
+	if !ok {
+		return nil // the handler words it
+	}
+	action, failed := recordChoice(a, false)
+	if failed != nil {
+		return failed
+	}
+	if action != recordForeground && action != recordBackground {
+		return nil
+	}
+	echo := echoSet{}
+	if failed := checkRecord(a, 1, echo); failed != nil {
+		if len(echo) != 0 && failed.Fields["time"] == nil {
+			failed.Set("time", mustRaw(map[string]any{"base": "app", "scale": 1.0, "durations": echo}))
+		}
+		return failed
+	}
+	return nil
+}
+
+// Handle answers one record call.
+func (h *Record) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
+	started := h.now()
+	args, ok := typedArgs[schema.RecordArgs](c.Args)
+	if !ok {
+		return service.Reply{}, failure(wire.CodeUsage, "record takes no arguments of that kind")
+	}
+	action, failed := recordChoice(args, c.Remote)
+	if failed != nil {
+		return h.refuseLaunch(c, "record", started, failed), nil
 	}
 	call := &recordCall{Record: h, c: c, args: args, started: started, action: action, echo: echoSet{}, scale: 1}
 	switch action {

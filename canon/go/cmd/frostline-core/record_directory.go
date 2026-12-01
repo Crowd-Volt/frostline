@@ -20,7 +20,9 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/principal"
+	"frostline/domain/room"
 	"frostline/schema"
+	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
 
 var errRecordDirectory = errors.New("deferred recording directory is unavailable")
@@ -64,7 +66,7 @@ func openRecordDirectory(state string, principal principal.Principal, device wir
 	identity := &takeIdentity{recordScope: scope, Account: principal.Account, Device: device, UID: principal.UID}
 	if action == recordBackground {
 		identity.Instance = rand.Text()
-		return createTake(root, base, key, identity)
+		return createTake(root, base, key, identity, takeSize(args))
 	}
 	take, err := openTake(root, key)
 	if err != nil {
@@ -78,7 +80,7 @@ func openRecordDirectory(state string, principal principal.Principal, device wir
 	return d, nil
 }
 
-func createTake(root *os.Root, base, key string, identity *takeIdentity) (*recordDirectory, error) {
+func createTake(root *os.Root, base, key string, identity *takeIdentity, size room.Take) (*recordDirectory, error) {
 	staged, err := workspace.Stage(base, ports.ScratchTake)
 	if err != nil {
 		return nil, fmt.Errorf("stage recording: %w", err)
@@ -94,7 +96,7 @@ func createTake(root *os.Root, base, key string, identity *takeIdentity) (*recor
 		d.Close()
 		return nil, bindErr
 	}
-	if publishErr := publishTake(base, name, key, d.take); publishErr != nil {
+	if publishErr := workspace.PublishTake(base, name, key, d.take, size.MB, size.Frames, errRecordDirectory); publishErr != nil {
 		d.Close()
 		return nil, publishErr
 	}
@@ -102,32 +104,17 @@ func createTake(root *os.Root, base, key string, identity *takeIdentity) (*recor
 	return d, nil
 }
 
-func publishTake(base, staged, key string, take *os.Root) error {
-	dir, err := take.Open(".")
-	if err != nil {
-		return fmt.Errorf("open staged recording: %w", err)
-	}
-	defer func() { _ = dir.Close() }()
-	if syncErr := dir.Sync(); syncErr != nil {
-		return fmt.Errorf("sync staged recording: %w", syncErr)
-	}
-	fd, err := unix.Open(base, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return fmt.Errorf("open recording directory: %w", err)
-	}
-	defer func() { _ = unix.Close(fd) }()
-	if err := unix.Renameat2(fd, staged, fd, key, unix.RENAME_NOREPLACE); err != nil {
-		return fmt.Errorf("%w: publish take: %w", errRecordDirectory, err)
-	}
-	if err := unix.Fsync(fd); err != nil {
-		// The directory has been published. Its full reservation remains
-		// visible until the startup sweep can check it.
-		return fmt.Errorf("sync recording directory: %w", err)
-	}
-	return nil
+// takeSize is how big the call's take is held at: what its --max-mb, or its --seconds at its frame rate, can write.
+func takeSize(args *schema.RecordArgs) room.Take {
+	return room.SizeTake(lifecycleverbs.TakeAsk(args), lifecycleverbs.TakeCapMB, lifecycleverbs.TakeCapFrames)
 }
 
-// beginRecording reserves a complete take plus its output tar before creating a
+func holding(t room.Take, block uint64) archiveUsage {
+	u := t.Reserve(block)
+	return archiveUsage{bytes: u.Bytes, inodes: u.Inodes}
+}
+
+// beginRecording reserves a take, sized by its call, plus its output tar before creating a
 // directory. Every archive upload shares the same admission mutex.
 func (b *archiveBudget) beginRecording(ctx context.Context, state string, principal principal.Principal,
 	device wire.DeviceID, scope recordScope, args *schema.RecordArgs) (*recordDirectory, error) {
@@ -137,7 +124,7 @@ func (b *archiveBudget) beginRecording(ctx context.Context, state string, princi
 	if err != nil {
 		return nil, err
 	}
-	if err := b.checkSpace(ctx, state, principal.Account, principal.UID, block, takeReservation(block), false); err != nil {
+	if err := b.checkSpace(ctx, state, principal.Account, principal.UID, block, holding(takeSize(args), block), false); err != nil {
 		return nil, err
 	}
 	return openRecordDirectory(state, principal, device, scope, args)
@@ -200,6 +187,9 @@ func recordingUsage(ctx context.Context, state string, uid uint32, block uint64)
 				usage = actual
 				charges.complete = charges.complete.plus(usage)
 			} else {
+				if mb, frames, ok := workspace.ReadTakeSizing(take, lifecycleverbs.TakeCapMB, lifecycleverbs.TakeCapFrames); ok {
+					usage = holding(room.Take{MB: mb, Frames: frames}, block)
+				}
 				charges.active = charges.active.plus(usage)
 			}
 		}

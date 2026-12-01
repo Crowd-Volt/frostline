@@ -221,6 +221,26 @@ func (fc *frameCall) status(ctx context.Context) (*object, *service.Failure) {
 	return out, nil
 }
 
+// frameFreezeUsage is what `frame freeze` refuses of its own arguments, whether or not the device has an app.
+func frameFreezeUsage(a *schema.FrameArgs) *service.Failure {
+	if hz := intOr(a.Hz, 60); hz < 1 || hz > 240 {
+		return fail("usage", "--hz is 1..240")
+	}
+	if idle := intOr(a.IdleTimeout, 300); idle < 1 || idle > 3600 {
+		return fail("usage", "--idle-timeout is 1..3600 seconds")
+	}
+	return nil
+}
+
+// frameUsage is the check the server runs before any gate (service.Native.Usage).
+func frameUsage(a service.Args) *service.Failure {
+	args, ok := service.TypedArguments(a).(*schema.FrameArgs)
+	if !ok || deref(args.Action) != "freeze" {
+		return nil
+	}
+	return frameFreezeUsage(args)
+}
+
 func (fc *frameCall) freeze(ctx context.Context, a *schema.FrameArgs) (*object, *service.Failure) {
 	if off := fc.dev.Unavailable(ctx, fc.m.c.Member()); off != nil {
 		if off.CoreLacks {
@@ -241,13 +261,10 @@ func (fc *frameCall) freeze(ctx context.Context, a *schema.FrameArgs) (*object, 
 	if why, unknown := fc.dev.Unknown(); unknown {
 		return nil, fail("device-failed", "the device clock state is unknown: "+pyText(why)).With("code", encode("clock-unknown")).With("next", encode(frameRelaunch))
 	}
+	if f := frameFreezeUsage(a); f != nil {
+		return nil, f
+	}
 	hz, idle := intOr(a.Hz, 60), intOr(a.IdleTimeout, 300)
-	if hz < 1 || hz > 240 {
-		return nil, fail("usage", "--hz is 1..240")
-	}
-	if idle < 1 || idle > 3600 {
-		return nil, fail("usage", "--idle-timeout is 1..3600 seconds")
-	}
 	rid, status, fault := fc.dev.Freeze(ctx, int(hz), int(idle))
 	if fault != nil {
 		return nil, failed(fault)

@@ -65,7 +65,7 @@ def rotate(a: RotateArgs | argparse.Namespace, host: Host) -> Result:
     names = {v: k for k, v in host.DEVICE_ORIENTATIONS.items()}
     iface = {1: "portrait", 2: "upside-down", 3: "landscape-right", 4: "landscape-left"}
     return {
-        "ok": r.get("status") == "done",
+        "ok": host.FRAME.plan_done(r),
         "device": names[d],
         "interface": iface.get(after, after),
         "interface_before": iface.get(before, before),

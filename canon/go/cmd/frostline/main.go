@@ -140,17 +140,26 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	switch {
 	case dispatchOnly && contextName != "":
-		// _dispatch is the legacy handoff: it always runs on this machine, so a context cannot be honoured. Refuse, never drop it.
+		// _dispatch always runs on this machine, so a context cannot be honoured: refuse it.
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, "_dispatch runs on this machine; --context is not accepted", "", 2)
 	case !dispatchOnly && !app.contextsAllowed() && (contextName != "" || app.getenv("FROSTLINE_CONTEXT") != ""):
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientPermission, contextsRefused, "run frostline from your own account", 2)
 	}
 	kit := configuredKit()
+	catalog, err := schema.Commands()
+	if err != nil {
+		return writeFailure(app.stderr, err)
+	}
+	if command == "version" {
+		if code, handled := argparse.Answer(&catalog, argv, opts, app.stdout, app.stderr, tty.Stderr && app.getenv("NO_COLOR") == ""); handled {
+			return code
+		}
+	}
 	if !dispatchOnly {
 		if slices.Equal(tokens, []string{"help", "team"}) {
 			return app.answered("help", jsonMode, frontdocs.HelpTeam(app.stdout, jsonMode))
 		}
-		// version and help describe this machine and the box together when a context is chosen; a laptop has no kit to read.
+		// version and help describe this machine and the box when a context is chosen.
 		if code, handled := app.routeContextInfo(ctx, tokens, contextName, jsonMode, opts); handled {
 			return code
 		}
@@ -159,7 +168,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		if problem := deviceProblem(device, command); problem != "" {
 			return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
 		}
-		if err := render.Version(ctx, app.stdout, installedKit(kit), jsonMode); err != nil {
+		if err = render.Version(ctx, app.stdout, installedKit(kit), jsonMode); err != nil {
 			return writeFailure(app.stderr, err)
 		}
 		return 0
@@ -207,10 +216,6 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	if forwardMutation(tokens) && restrictedOrigin(app.lookupEnv) {
 		return writeCommandError(app.stdout, app.stderr, "forward", jsonMode, render.ClientPermission, "forward changes require a direct shell as your Unix account", "frostline forward ls", 2)
-	}
-	catalog, err := schema.Commands()
-	if err != nil {
-		return writeFailure(app.stderr, err)
 	}
 	if !dispatchOnly {
 		caller, rc, rerr := app.resolveRemote(contextName)
@@ -299,17 +304,11 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if err != nil {
 		var usage *argparse.UsageError
 		if errors.As(err, &usage) {
-			if parsed.JSON {
-				if command == "screenshot" && !dispatchOnly && !slices.Contains(tokens, "-") {
-					// The public screenshot workflow reports a caller-side result envelope.
-					writeScreenshotError(app, "usage", usage.Message, "frostline status", 2)
-				} else {
-					_, _ = fmt.Fprint(app.stdout, usage.JSON())
-				}
-			} else {
-				_, _ = fmt.Fprint(app.stderr, usage.Human(tty.Stderr && app.getenv("NO_COLOR") == "", true))
+			if parsed.JSON && command == "screenshot" && !dispatchOnly && !slices.Contains(tokens, "-") {
+				writeScreenshotError(app, "usage", usage.Message, "frostline status", 2)
+				return usage.ExitCode()
 			}
-			return usage.ExitCode()
+			return usage.Print(app.stdout, app.stderr, parsed.JSON, tty.Stderr && app.getenv("NO_COLOR") == "")
 		}
 		return writeFailure(app.stderr, err)
 	}

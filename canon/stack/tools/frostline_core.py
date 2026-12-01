@@ -7123,7 +7123,7 @@ def cmd_tap_text(a):
                     x, y = node['c']
                     set_input_baseline(s, nodes)
                     n, r = send_plan(s, plan_tap(x, y, hold_ms))
-                    out = {'ok': r.get('status') == 'done', 'via': 'label',
+                    out = {'ok': FRAME.plan_done(r), 'via': 'label',
                            'text': None if node.get('secure') else node.get('label') or node.get('text'), 'cls': node['cls'],
                            'tap': [x, y], 'frame': node['f'], 'candidates': len(hits), 'plan': n, 'injector': r.get('status')}
                     if ready and ready['waited']:
@@ -7149,7 +7149,7 @@ def cmd_tap_text(a):
     m = ms[a.nth or 0]
     x, y = m['c']
     n, res = send_plan(s, plan_tap(x, y, hold_ms))
-    return {'ok': res.get('status') == 'done', 'via': 'ocr', 'text': m['text'], 'how': m['how'], 'conf': m['conf'], 'tap': [x, y],
+    return {'ok': FRAME.plan_done(res), 'via': 'ocr', 'text': m['text'], 'how': m['how'], 'conf': m['conf'], 'tap': [x, y],
             'box': m['box'], 'candidates': len(ms), 'ocr_ms': r['ms'], 'plan': n, 'injector': res.get('status')}
 
 
@@ -7716,7 +7716,10 @@ def motion_stop(s, out, max_mb=512, *, transient=False):
             pass
     if transient:
         return None
-    mo = M.Motion(out)
+    try:
+        mo = M.Motion(out)
+    except M.MotionError as e:   # nothing was drawn (a frame-step take that holds the clock draws nothing): a class, not an internal error
+        raise Fail('still', str(e), next='frostline frame status   (a held clock draws nothing), then repeat')
     # L4-0231: a still screen exports one frame (span 0); the span is the capture window (app seconds)
     window_s = None
     if live.get('started'):
@@ -15981,7 +15984,7 @@ def main(*, headless_tree=None):
             if problems:
                 out = dict(out or {}, ok=False, error='publication', message='; '.join(problems[:3]))
         if out is not None:
-            emit(dict(out, cmd=a.cmd))
+            emit(dict(out := ERR.classed(out), cmd=a.cmd))
             kind = out.get('error') if isinstance(out.get('error'), str) else None   # a result that names its failure kind
             sys.exit(0 if out.get('ok', True) else EXIT.get(kind, EXIT['error']))
         sys.exit(0)

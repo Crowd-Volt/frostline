@@ -68,7 +68,7 @@ func registered(tb testing.TB, handlers ...map[string]service.Handler) *service.
 			if authz.LateReadGate(name) {
 				native.Gate, native.Read = service.LateRead, service.ReadOwn
 				if slices.Contains(screenReads, name) {
-					native.Read = service.ReadRefused
+					native.Read, native.Usage = service.ReadRefused, service.NoUsage
 				}
 			}
 			verbs = append(verbs, native)

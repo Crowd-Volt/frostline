@@ -15,6 +15,7 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/pyruntime"
 	"frostline/adapters/sqlite"
+	"frostline/adapters/workspace"
 	"frostline/api/wire"
 	"frostline/domain/principal"
 	"frostline/schema"
@@ -250,12 +251,12 @@ func TestDeferredRecordAndUploadShareTheFreeSpaceFloor(t *testing.T) {
 	const block = 4096
 	state := t.TempDir()
 	archiveBytes := int64(1 << 30)
-	b := archiveBudget{sessions: sessionsOf(state), probe: func(string) (archiveUsage, uint64, error) {
-		return archiveUsage{bytes: archiveDiskFloor + takeReservation(block).bytes, inodes: 1_000_000}, block, nil
-	}}
-	first := principal.Principal{UID: 1000, Account: "alice"}
 	path, yes := "/caller/take", true
 	args := &schema.RecordArgs{Out: &path, Background: &yes}
+	b := archiveBudget{sessions: sessionsOf(state), probe: func(string) (archiveUsage, uint64, error) {
+		return archiveUsage{bytes: archiveDiskFloor + holding(takeSize(args), block).bytes, inodes: 1_000_000}, block, nil
+	}}
+	first := principal.Principal{UID: 1000, Account: "alice"}
 	scope := writeRecordSessionFixture(t, state)
 	hold := take(t)(b.reserve(t.Context(), state, "bob", 1001, archiveBytes))
 	if _, err := b.beginRecording(t.Context(), state, first, "dev", scope, args); !errors.Is(err, errArchiveSpace) {
@@ -357,7 +358,99 @@ func TestPublishTakeCannotReplaceAnEmptyDirectory(t *testing.T) {
 	take, err := os.OpenRoot(staged)
 	must(t, err)
 	defer func() { _ = take.Close() }()
-	if err := publishTake(base, "staged", "existing", take); !errors.Is(err, errRecordDirectory) {
+	if err := workspace.PublishTake(base, "staged", "existing", take, 64, 100, errRecordDirectory); !errors.Is(err, errRecordDirectory) {
 		t.Fatalf("publication replaced an existing directory: %v", err)
+	}
+}
+
+// A take is held by what its call can write, not by the artifact's whole cap: four recordings of one account that ask for a few
+// seconds at 5 frames a second are in progress together inside its 20 GiB share (the contract suite's `record --fps 5` was refused
+// "there is no room for another recording" while three background takes of the same account ran). A take that may be as big as the
+// artifact is still held at the cap, so a third of those does not fit.
+func TestConcurrentShortTakesFitTheAccountShare(t *testing.T) {
+	const block = 4096
+	state := t.TempDir()
+	b := archiveBudget{sessions: sessionsOf(state), probe: func(string) (archiveUsage, uint64, error) {
+		return archiveUsage{bytes: 1 << 40, inodes: 10_000_000}, block, nil
+	}}
+	alice := principal.Principal{UID: 1000, Account: "alice"}
+	scope := writeRecordSessionFixture(t, state)
+	yes, fps, seconds := true, 5.0, &schema.NumberOrText{Text: new(string)}
+	*seconds.Text = "wall:60s"
+	var takes []*recordDirectory
+	for i := range 4 {
+		path := fmt.Sprintf("/caller/take%d", i)
+		d, err := b.beginRecording(t.Context(), state, alice, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes, Fps: &fps, Seconds: seconds})
+		if err != nil {
+			t.Fatalf("take %d of 4 short takes was refused: %v", i, err)
+		}
+		takes = append(takes, d)
+	}
+	defer func() {
+		for _, d := range takes {
+			d.Close()
+		}
+	}()
+	charges, err := recordingUsage(t.Context(), state, 1000, block)
+	must(t, err)
+	want := holding(takeSize(&schema.RecordArgs{Fps: &fps, Seconds: seconds}), block)
+	if charges.owner.bytes != 4*want.bytes || charges.owner.bytes >= takeReservation(block).bytes {
+		t.Fatalf("four short takes are charged %d bytes, want 4 x %d (and less than one full take)", charges.owner.bytes, want.bytes)
+	}
+	var biggest []*recordDirectory
+	defer func() {
+		for _, d := range biggest {
+			d.Close()
+		}
+	}()
+	fits := 0
+	for i := range 4 {
+		path, mb := fmt.Sprintf("/caller/big%d", i), int64(lifecycleverbs.TakeCapMB)
+		d, err := b.beginRecording(t.Context(), state, alice, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes, MaxMb: &mb})
+		if err != nil {
+			if !errors.Is(err, errArchiveSpace) {
+				t.Fatal(err)
+			}
+			break
+		}
+		biggest = append(biggest, d)
+		fits++
+	}
+	if fits < 1 || fits > 2 {
+		t.Fatalf("%d takes of the artifact's full cap fit beside four short ones in a 20 GiB share, want 1 or 2", fits)
+	}
+}
+
+// A take whose sizing note is missing or unreadable is charged at the cap; one with a note is charged what it says.
+func TestATakeIsChargedWhatItsSizingNoteSays(t *testing.T) {
+	const block = 4096
+	state := t.TempDir()
+	scope := writeRecordSessionFixture(t, state)
+	alice := principal.Principal{UID: 1000, Account: "alice"}
+	yes, seconds := true, &schema.NumberOrText{Number: new(float64)}
+	*seconds.Number = 5
+	path := "/caller/noted"
+	d, err := openRecordDirectory(state, alice, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes, Seconds: seconds})
+	if err != nil || d == nil {
+		t.Fatal(err)
+	}
+	dir := d.path
+	d.Close()
+	charges, err := recordingUsage(t.Context(), state, 1000, block)
+	must(t, err)
+	if want := holding(takeSize(&schema.RecordArgs{Seconds: seconds}), block); charges.owner != want {
+		t.Fatalf("a take of 5 s is charged %+v, want %+v", charges.owner, want)
+	}
+	must(t, os.WriteFile(filepath.Join(dir, "sizing"), []byte("not a note"), 0o600))
+	charges, err = recordingUsage(t.Context(), state, 1000, block)
+	must(t, err)
+	if charges.owner != takeReservation(block) {
+		t.Fatalf("a take with an unreadable note is charged %+v, want the cap %+v", charges.owner, takeReservation(block))
+	}
+	must(t, os.Remove(filepath.Join(dir, "sizing")))
+	charges, err = recordingUsage(t.Context(), state, 1000, block)
+	must(t, err)
+	if charges.owner != takeReservation(block) {
+		t.Fatalf("a take with no note is charged %+v, want the cap", charges.owner)
 	}
 }

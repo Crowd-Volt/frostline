@@ -18,6 +18,7 @@ import (
 	"frostline/domain/observe"
 	"frostline/schema"
 	"frostline/service"
+	observeverbs "frostline/service/verbs/observe"
 )
 
 type lookLabelReply struct {
@@ -82,19 +83,16 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	if !ok {
 		return observeError(wire.CodeUsage, "invalid look arguments")
 	}
+	if refused := observeverbs.LookUsage(c.Args); refused != nil {
+		return refused.Outcome()
+	}
 	limit := 50
 	opts := observe.LabelOptions{Limit: &limit, Raw: lookFlag(args.Raw)}
 	if args.Labels != nil {
-		if *args.Labels < 0 {
-			return observeError(wire.CodeUsage, "--labels takes a nonnegative count")
-		}
 		limit = int(min(*args.Labels, 50_000))
 	}
 	if args.AllLabels != nil && *args.AllLabels {
 		opts.Limit = nil
-	}
-	if args.Zoom != nil && lookFlag(args.Image) {
-		return observeError(wire.CodeUsage, "choose one of --image and --zoom")
 	}
 	if err := c.Commit(); err != nil {
 		return observeError(wire.CodeDenied, "look authorization changed")

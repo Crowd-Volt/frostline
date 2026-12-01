@@ -22,6 +22,7 @@ import (
 	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
+	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
 
 // The tests of REVIEW-1500-r1's findings (F1–F10), several built from its probes.
@@ -450,9 +451,9 @@ func TestBlobMixedConcurrentBurstHoldsTheFloor(t *testing.T) {
 	s, budget := testBlobStore(t, room)
 	// A recording in progress: a real take with its worker's lock held, as record_cleanup_test makes one.
 	scope := writeRecordSessionFixture(t, s.state)
-	out, yes := "/caller/take", true
-	take, err := openRecordDirectory(s.state, principal.Principal{Account: "rec", UID: 3000}, "dev", scope,
-		&schema.RecordArgs{Out: &out, Background: &yes})
+	out, yes, whole := "/caller/take", true, int64(lifecycleverbs.TakeCapMB)
+	args := &schema.RecordArgs{Out: &out, Background: &yes, MaxMb: &whole} // a take that may be as big as the artifact
+	take, err := openRecordDirectory(s.state, principal.Principal{Account: "rec", UID: 3000}, "dev", scope, args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +483,7 @@ func TestBlobMixedConcurrentBurstHoldsTheFloor(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	recording := takeReservation(4096).bytes
+	recording := holding(takeSize(args), 4096).bytes
 	if admitted == 0 || admitted+recording > room {
 		t.Fatalf("admitted %d bytes beside a %d-byte recording with %d of room above the floor", admitted, recording, room)
 	}

@@ -718,3 +718,8 @@ def oserror_where(exc, operation, path=None):
     if space:
         extra['mount'] = space
     return text, extra
+
+
+def classed(out: dict) -> dict:
+    """an ok:false answer names its class: one with none is a device failure (exit 20), whichever verb built it"""
+    return dict(out, error='device-failed') if out.get('ok') is False and not (isinstance(out.get('error'), str) and out['error']) else out

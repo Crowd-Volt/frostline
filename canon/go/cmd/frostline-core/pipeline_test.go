@@ -196,7 +196,8 @@ func callNative(t *testing.T, sock, name string) reply {
 		device = ""
 	}
 	body, given := map[string]string{"tap": `{"x":10,"y":20}`, "swipe": `{"x1":200,"y1":700,"x2":200,"y2":300,"ms":300}`,
-		"key": `{"name":"return","count":1}`, "type": `{"text":"hello","check":true,"verify":true}`, "tap-label": `{"label":"Next"}`}[name]
+		"key": `{"name":"return","count":1}`, "type": `{"text":"hello","check":true,"verify":true}`, "tap-label": `{"label":"Next"}`,
+		"record": `{"out":"/caller/take"}`, "expect": `{"visible":["Done"]}`}[name]
 	if !given {
 		body = `{}`
 	}
@@ -317,7 +318,7 @@ func TestAHandlerThatFailsIsAnsweredByThePipeline(t *testing.T) {
 	}
 	var verbs []service.Native
 	for name, handle := range failures {
-		verbs = append(verbs, service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadRefused})
+		verbs = append(verbs, service.Native{Name: name, Handle: handle, Usage: service.NoUsage, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadRefused})
 	}
 	natives, err := service.NewNatives(verbs...)
 	if err != nil {

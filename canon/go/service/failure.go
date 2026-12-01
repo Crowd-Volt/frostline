@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"frostline/api/wire"
@@ -98,6 +99,17 @@ var classes = map[Class]classRow{ //nolint:gochecknoglobals // a fixed table
 	ClassCallerIO:          {wire.CodeDeviceFailure, principal.RefusedExit},
 	ClassRefused:           {wire.CodeDenied, principal.RefusedExit},
 	ClassInterrupted:       {wire.CodeDeviceFailure, 130},
+}
+
+// Classes are the classes of the table, sorted: every public error name a failure answers under is one of them or a name a class
+// answers under (Failure.Name).
+func Classes() []Class {
+	out := make([]Class, 0, len(classes))
+	for c := range classes {
+		out = append(out, c)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // ExitFor is the exit status of a failure class. It is the only place an exit status is chosen for a failure: a handler names a
@@ -290,8 +302,11 @@ func (f *Failure) Public() string { return f.name() }
 
 // name is the public error name.
 func (f *Failure) name() string {
-	if f.Name != "" {
+	switch {
+	case f.Name != "":
 		return f.Name
+	case f.Class == "":
+		return string(ClassFailed) // a failure always answers under a class of the table, whatever built it
 	}
 	return string(f.Class)
 }

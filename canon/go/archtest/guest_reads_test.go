@@ -60,7 +60,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/openurl_linux.go:OwnTailnet",                 // host: /proc/net/fib_trie and /proc/net/if_inet6, the box's own addresses
 		"adapters/hostfacts/openurl_linux.go:SafariProvided",             // host: the state's machine.json and the runtime layer it names, whether the layer holds Safari
 		"adapters/hostfacts/stop_linux.go:StandbyClaim",                  // host: STATE/standby-claim.lock, O_NOFOLLOW, the lock `up --warm` holds while it claims a standby
-		"adapters/hostfacts/filewatch_linux.go:Look",        // host: the path a caller named, resolved then opened once (openat2, no link, O_PATH), judged by the path of what was opened
+		"adapters/hostfacts/filewatch_linux.go:Look",                     // host: the path a caller named, resolved then opened once (openat2, no link, O_PATH), judged by the path of what was opened
 		"adapters/hostfacts/filewatch_linux.go:DeviceTrees",              // host: lists the devices folder of the state, so a member's path is held to their own devices
 		"adapters/hostfacts/hostfacts.go:groups",                         // host: the host's group file
 		"adapters/hostfacts/markers_linux.go:ControlledFieldClasses",     // host: the installed kit's extension folder
@@ -71,6 +71,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
 		"adapters/workspace/workspace.go:sweepFolders",                   // host: lists the core-owned headless root to remove what a stopped core left
 		"adapters/workspace/workspace.go:Sweep",                          // host: lists the core-owned private root to remove what a stopped core left
+		"adapters/workspace/take_sizing.go:ReadTakeSizing",               // host: a take's own sizing note in the core-owned private folder
+		"adapters/workspace/take_sizing.go:PublishTake",                  // host: syncs the staged take folder the core owns before it is published
 		"adapters/workspace/namespace_linux.go:CheckNamespaces",          // host: /proc of the core itself
 		"adapters/workspace/namespace_linux.go:checkCoreIOProcess",       // host: /proc of the core itself
 		"service/verbs/lifecycle/test.go:globRuns",                       // host: the .xctestrun files of the core's own copy of a caller's products

@@ -734,6 +734,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
 		return
 	}
+	if native, registered := s.cfg.Natives.Lookup(verb.Name); registered && verb.Impl == ImplGo && native.Usage != nil {
+		if f := native.Usage(args); f != nil { // a wrong call is a usage error whatever the device's state or the caller's rights to it
+			step(CeRefused)
+			s.refuse(c, string(w.Verb), w.Output, f)
+			return
+		}
+	}
 	if verb.Name == "up" || verb.Name == "relaunch" {
 		if w.RunOwnerOnly && len(w.FDs) > 0 {
 			step(CeRefused)

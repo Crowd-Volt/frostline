@@ -73,6 +73,23 @@ func (v *Verbs) serveMotion(ctx context.Context, c *service.Request) (service.Re
 	return m.r.finish(reply), nil
 }
 
+// motionStartUsage is what `motion start` refuses of its own arguments, whether or not the device has an app.
+func motionStartUsage(a *schema.MotionArgs) *service.Failure {
+	if mb := intOr(a.Mb, 64); mb < 1 || mb > 1024 {
+		return fail("usage", "--mb must be between 1 and 1024").With("next", encode("frostline motion start --mb 64"))
+	}
+	return nil
+}
+
+// motionUsage is the check the server runs before any gate (service.Native.Usage).
+func motionUsage(a service.Args) *service.Failure {
+	args, ok := service.TypedArguments(a).(*schema.MotionArgs)
+	if !ok || deref(args.Action) != "start" {
+		return nil
+	}
+	return motionStartUsage(args)
+}
+
 func intOr(n *int64, fallback int64) int64 {
 	if n == nil {
 		return fallback
@@ -91,8 +108,8 @@ func (v *Verbs) motionStart(ctx context.Context, m *mediaCall, a *schema.MotionA
 	}
 	defer dev.Close()
 	m.r.scale = dev.TimeScale()
-	if mb := intOr(a.Mb, 64); mb < 1 || mb > 1024 {
-		return nil, fail("usage", "--mb must be between 1 and 1024").With("next", encode("frostline motion start --mb 64"))
+	if f := motionStartUsage(a); f != nil {
+		return nil, f
 	}
 	argument := fmt.Sprintf("start layers=%d frames=%d bytes=%d", intOr(a.Layers, 2000), intOr(a.Frames, 36000), intOr(a.Mb, 64)<<20)
 	raw, err := dev.Command(ctx, "motion", argument, motionTextWait)
@@ -327,12 +344,12 @@ func (m *mediaCall) sendBytes(name string, body []byte) *service.Failure {
 // read), so every form needs the owner's grant and declares a repeat that converges: a second start restarts the export, a second
 // stop finds none and says so, the readers change nothing.
 func (v *Verbs) motionNative() service.Native {
-	return service.Native{Name: "motion", Handle: v.serveMotion, Repeat: service.Converges, Gate: service.GrantRequired, Read: service.ReadRefused, OnLiveDevice: true}
+	return service.Native{Name: "motion", Handle: v.serveMotion, Usage: motionUsage, Repeat: service.Converges, Gate: service.GrantRequired, Read: service.ReadRefused, OnLiveDevice: true}
 }
 
 func (v *Verbs) frameNative() service.Native {
 	// frame acts on the device the caller has up, as motion, take and record do (a code-mode run resolves its own device only so).
-	return service.Native{Name: "frame", Handle: v.serveFrame, Repeat: service.Converges, Gate: service.GrantRequired, Read: service.ReadRefused, Concurrent: true, OnLiveDevice: true,
+	return service.Native{Name: "frame", Handle: v.serveFrame, Usage: frameUsage, Repeat: service.Converges, Gate: service.GrantRequired, Read: service.ReadRefused, Concurrent: true, OnLiveDevice: true,
 		NothingRunning: v.frameNothingRunning, NothingRunningNamed: true}
 }
 

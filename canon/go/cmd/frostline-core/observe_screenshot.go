@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"frostline/domain/status"
 	"math"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"frostline/domain/model"
 	"frostline/schema"
 	"frostline/service"
+	observeverbs "frostline/service/verbs/observe"
 )
 
 type screenshotReply struct {
@@ -40,20 +40,14 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 	if !ok {
 		return observeError(wire.CodeUsage, "invalid screenshot arguments")
 	}
-	var path string
-	if args.Path != nil {
-		path = *args.Path
+	if refused := observeverbs.ScreenshotUsage(c.Args); refused != nil {
+		return refused.Outcome()
 	}
-	if path != "" && path != "-" && !filepath.IsAbs(path) {
-		return observeError(wire.CodeUsage, "screenshot needs an absolute caller destination")
-	}
+	path := deref(args.Path)
 	opts := ctrl.CaptureOptions{TimeoutMS: 5000}
 	opts.Native = args.Native != nil && *args.Native
 	if args.Scale != nil {
-		if *args.Scale < 1 || *args.Scale > 3 {
-			return observeError(wire.CodeUsage, "screenshot scale must be 1, 2 or 3")
-		}
-		opts.Scale = uint8(*args.Scale)
+		opts.Scale = uint8(*args.Scale) //nolint:gosec // ScreenshotUsage bounds it to 1..3
 		opts.Native = true
 	}
 	if commitErr := c.Commit(); commitErr != nil {
