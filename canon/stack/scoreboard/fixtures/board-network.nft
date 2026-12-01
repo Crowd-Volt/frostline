@@ -1,5 +1,7 @@
 create table inet frostline_board
 add chain inet frostline_board output { type filter hook output priority filter; policy accept; }
+# the account is also the one whose ssh session runs the board: its connections that are already up stay up
+add rule inet frostline_board output ct state established,related accept
 add rule inet frostline_board output meta skuid $board_uid tcp dport 53 reject with tcp reset
 add rule inet frostline_board output meta skuid $board_uid udp dport 53 reject with icmpx type port-unreachable
 add rule inet frostline_board output meta skuid $board_uid ip daddr 127.0.0.0/8 return
