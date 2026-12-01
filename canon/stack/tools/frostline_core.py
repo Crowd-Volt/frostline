@@ -3899,28 +3899,6 @@ def _snapshot_quota():
     return read('FROSTLINE_SNAPSHOT_MAX_COUNT', SNAPSHOT_MAX_COUNT), read('FROSTLINE_SNAPSHOT_MAX_MIB', SNAPSHOT_MAX_MIB)
 
 
-def _snapshot_rows(member_dir):
-    """the caller's snapshots: [{name, bundle_id, bytes, files, saved_at, clone_mode}], by name (hidden stages are not snapshots)"""
-    rows = []
-    try:
-        names = sorted(n for n in os.listdir(member_dir) if not n.startswith('.'))
-    except OSError:
-        return rows
-    for name in names:
-        path = member_dir / name
-        if path.is_symlink() or not path.is_dir():
-            continue
-        try:
-            meta = json.loads((path / 'meta.json').read_text())
-            meta = meta if isinstance(meta, dict) else {}
-        except (OSError, ValueError):
-            meta = {}
-        rows.append({'name': name, 'bundle_id': meta.get('snapshot_bundle'), 'bytes': int(meta.get('bytes') or 0),
-                     'files': int(meta.get('files') or 0), 'saved_at': meta.get('forked_at'), 'clone_mode': meta.get('clone_mode'),
-                     **({} if meta.get('snapshot_bundle') else {'problem': 'no receipt'})})
-    return rows
-
-
 def _clone_app_data(src, dst, limit_mib, *, snapshot_bundle=None, limit_flag='--from-limit-mib', quota_bytes=None, replace=False):
     """Clone one saved home. QUOTA_BYTES (snapshot save): what is left of the member's snapshot quota; the clone stops there."""
     import appdata
@@ -3984,75 +3962,6 @@ def _snapshot_app_target(name):
     if len(candidates) != 1:
         raise Fail('usage', 'pass the app for snapshot %s explicitly (bundle ID %s)' % (name, bundle))
     return candidates[0]
-
-
-def _snapshot_listing(member_dir):
-    rows = _snapshot_rows(member_dir)
-    count, mib = _snapshot_quota()
-    used = sum(r['bytes'] for r in rows)
-    return {'ok': True, 'action': 'list', 'snapshots': rows, 'count': len(rows), 'bytes': used,
-            'quota': {'max_count': count, 'max_mib': mib, 'used_count': len(rows), 'used_mib': round(used / (1 << 20), 1)},
-            'next': 'frostline snapshot rm NAME   (frees one)' if rows else 'frostline snapshot save NAME APP   (after frostline down)'}
-
-
-def cmd_app_data_snapshot(a):
-    """save / restore / list / rm named app-data snapshots. Snapshots belong to the caller (appdata-snapshots/@CALLER/NAME):
-    list and rm only ever see the caller's own. A save refuses to replace one unless --force, and stops at the caller's
-    quota (SNAPSHOT_MAX_COUNT snapshots, SNAPSHOT_MAX_MIB MiB of saved data in all; _snapshot_quota)."""
-    import appdata
-    if a.action == 'list':
-        return _snapshot_listing(_snapshot_member_dir())
-    snapshot = _snapshot_path(a.snapshot_name)
-    if a.action == 'rm':
-        if _snapshot_source(a.snapshot_name)[0] is None:
-            raise Fail('not-found', 'no snapshot called %s' % a.snapshot_name, next='frostline snapshot list')
-        try:
-            appdata.remove_store(snapshot)
-        except (appdata.ForkError, OSError) as error:
-            raise Fail('internal', 'could not remove snapshot %s: %s' % (a.snapshot_name, getattr(error, 'message', error))) from None
-        return dict(_snapshot_listing(snapshot.parent), action='rm', removed=a.snapshot_name)
-    if a.action == 'save':
-        hit = _resolve_caller_app(a, a.snapshot_app)
-        bundle = (H.app_info(hit) or {}).get('bundle_id') if hit else a.snapshot_app
-        store = app_data_store(bundle)
-        if store is None:
-            raise Fail('usage', 'give an added app name or a valid bundle ID')
-        if _saved_app_data_in_use(store):
-            raise Fail('busy', 'stop the app before saving its data snapshot', next='frostline down')
-        member = snapshot.parent
-        member.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with appdata.store_lock(member / '_quota'):   # one account's saves count and publish one at a time
-            rows = _snapshot_rows(member)
-            exists = any(r['name'] == a.snapshot_name for r in rows)
-            if exists and not getattr(a, 'force', False):
-                raise Fail('usage', 'snapshot %s already exists' % a.snapshot_name,
-                           next='frostline snapshot save %s %s --force   (replaces it), or frostline snapshot rm %s' % (a.snapshot_name, a.snapshot_app, a.snapshot_name))
-            others = [r for r in rows if r['name'] != a.snapshot_name]
-            max_count, max_mib = _snapshot_quota()
-            left = (max_mib << 20) - sum(r['bytes'] for r in others)
-            if len(others) >= max_count or left <= 0:
-                raise Fail('full', 'you hold %d snapshots (%.0f MiB): the quota is %d snapshots and %d MiB of saved data'
-                           % (len(others), sum(r['bytes'] for r in others) / (1 << 20), max_count, max_mib),
-                           next='frostline snapshot list   (what you hold), then frostline snapshot rm NAME')
-            result = _clone_app_data(store, snapshot, a.limit_mib, snapshot_bundle=bundle, limit_flag='--limit-mib',
-                                     quota_bytes=left, replace=exists)
-        result = dict(result, replaced=exists)
-    else:
-        _, bundle = _snapshot_source(a.snapshot_name)
-        if bundle is None:
-            raise Fail('not-found', 'no snapshot called %s' % a.snapshot_name, next='frostline snapshot list')
-        store = app_data_store(bundle)
-        LAUNCH_LOCK.parent.mkdir(parents=True, exist_ok=True)
-        with open(LAUNCH_LOCK, 'a') as lock:
-            try:
-                # Allow a boot replay lock probe to finish before reporting a busy host.
-                _launch_lock(lock, fcntl.LOCK_EX, timeout=.2)
-            except BlockingIOError:
-                raise Fail('busy', 'the target device is in use', next='frostline down') from None
-            if _saved_app_data_in_use(store):
-                raise Fail('busy', 'the target app data is in use', next='frostline down')
-            result = _clone_app_data(snapshot, store, a.limit_mib, limit_flag='--limit-mib')
-    return dict(result, ok=True, action=a.action, snapshot=a.snapshot_name, bundle_id=bundle, device=app_data_device())
 
 
 def app_data_busy_next(other):
@@ -4163,15 +4072,6 @@ def app_data_clear(store, keychain=True, force=False):
         except OSError:
             shutil.rmtree(aside, ignore_errors=True)
     return out
-
-
-def app_data_info(store):
-    try:
-        meta = json.loads((store / 'meta.json').read_text())
-    except (OSError, ValueError):
-        meta = {}
-    return {'store': str(store), 'saved': (store / 'home').is_dir(), 'saved_at': meta.get('saved_at'),
-            'files': meta.get('files'), 'bytes': meta.get('bytes')}
 
 
 EXEC_HOST_BOUND_S = 86400   # canon4.25 goal 6: the exec-host device's hard cap (24 h); --idle ends it sooner
@@ -10842,32 +10742,6 @@ def _relaunch_after(s, staged):
     write_session(cur, fields=('app', 'relaunch_app_decisions'))
     return {'app': {k: app.get(k) for k in ('display', 'source', 'dir', 'bundle_id', 'receipt_sha256')},
             'pruned': prune_staged(rc['bundle_id'], also_keep=(staged['dir'],))}
-
-
-def cmd_snapshot(a):
-    """canon4.7 H09: thread + darlingserver microthread snapshot of the running session (RUN/stallsnap/<n>-manual/).
-    With a subcommand: save, restore, list or remove named app-data snapshots."""
-    if getattr(a, 'action', None):
-        return cmd_app_data_snapshot(a)
-    s = require_read(read_session(), DEVICE)
-    if not s or s.get('state') in ('ended', 'failed'):
-        raise Fail('no-session', 'no running session')
-    run = Path(s['run'])
-    before = set(p.name for p in (run / 'stallsnap').glob('*')) if (run / 'stallsnap').is_dir() else set()
-    stall_request(s, 'manual')
-    deadline = time.time() + a.timeout
-    while time.time() < deadline:
-        new = [p for p in (run / 'stallsnap').glob('*') if p.name not in before and (p / 'done').exists()] \
-            if (run / 'stallsnap').is_dir() else []
-        if new:
-            summ = json.loads((new[0] / 'summary.json').read_text())
-            if a.out:
-                from frostline_artifacts import save_snapshot
-                save_snapshot(new[0], Path(a.out), _stage_umask, Fail)
-            return {'ok': True, 'snapshot': str(new[0]), 'processes': summ.get('processes'),
-                    'darlingserver_microthreads': summ.get('darlingserver_microthreads')}
-        time.sleep(0.25)
-    raise Fail('timeout', 'no snapshot within %.0f s (is stallsnap running? see RUN/stallsnap.log)' % a.timeout)
 
 
 def doctor_disk(run, s):

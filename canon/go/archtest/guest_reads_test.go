@@ -61,6 +61,14 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/openurl_linux.go:SafariProvided",             // host: the state's machine.json and the runtime layer it names, whether the layer holds Safari
 		"adapters/hostfacts/stop_linux.go:StandbyClaim",                  // host: STATE/standby-claim.lock, O_NOFOLLOW, the lock `up --warm` holds while it claims a standby
 		"adapters/hostfacts/filewatch_linux.go:Look",                     // host: the path a caller named, resolved then opened once (openat2, no link, O_PATH), judged by the path of what was opened
+		"adapters/saveddata/clone_linux.go:cloneTree",                    // host: a saved home and the clone made of it, every entry reached from its folder's descriptor, O_NOFOLLOW
+		"adapters/saveddata/clone_linux.go:file",                         // host: one file of a saved home, opened O_PATH|O_NOFOLLOW and checked regular before it is read
+		"adapters/saveddata/fs_linux.go:openDirAt",                       // host: a folder of the saved data, O_NOFOLLOW|O_DIRECTORY, below a folder the core made
+		"adapters/saveddata/fs_linux.go:readMeta",                        // host: a store's meta.json, O_NOFOLLOW|O_NONBLOCK, regular, 1 MiB
+		"adapters/saveddata/fs_linux.go:lockAt",                          // host: a store's lock file, O_NOFOLLOW|O_NONBLOCK, owner and links checked
+		"adapters/saveddata/saveddata_linux.go:removeTree",               // host: a clone or a snapshot being removed, whose folders may have a mode that cannot be entered
+		"adapters/saveddata/saveddata_linux.go:Restore",                  // host: the device's launch lock, O_NOFOLLOW
+		"adapters/saveddata/saveddata_linux.go:publish",                  // host: a folder of the saved data, to tell an empty target from one with data
 		"adapters/hostfacts/filewatch_linux.go:DeviceTrees",              // host: lists the devices folder of the state, so a member's path is held to their own devices
 		"adapters/hostfacts/hostfacts.go:groups",                         // host: the host's group file
 		"adapters/hostfacts/markers_linux.go:ControlledFieldClasses",     // host: the installed kit's extension folder

@@ -38,6 +38,7 @@ STATE_METHODS = {
     "state.app-pid": set(),
     "state.stats": {"seconds"},
     "state.run-done": {"run"},
+    "state.threads": {"seconds"},
 }
 
 
@@ -82,6 +83,8 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
         raise host.Fail("usage", "state.stats names its window in seconds")
     if not 0.2 <= seconds <= 600:  # a NaN is refused too
         raise host.Fail("usage", "state.stats takes 0.2 to 600 wall seconds")
+    if method == "state.threads":
+        return _threads(H, float(seconds))
     s = H.live_session(need_ready=False)
     px, pid = str(s.get("prefix") or ""), H.app_pid(s)
     pids = sorted(r["pid"] for r in S.scan() if px and r.get("prefix") == px)
@@ -95,27 +98,54 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
     return ST.measure(s, pids, pid, float(seconds), H.frames(s), log, enabled=on)
 
 
-def host_step(a: argparse.Namespace, host: Host) -> Result:
-    """`_host-step PHASE` (core-only): the verb's own words (data, snapshot, doctor), run for the caller."""
-    ph, H = a.phase, host
-    try:
-        ns = H.parser().parse_args([ph, *json.loads(a.arg or "[]")])
-    except SystemExit:
-        bad = f"frostline {ph}: those arguments are not valid"
-        raise H.Fail("usage", bad, next=f"frostline {ph} --help") from None
-    if ph != "doctor" or ns.bisect:
-        H._owner_gate(ph, H.OWNER_FORCE, sub=getattr(ns, "action", None))
-    if (
-        ph != "doctor"
-    ):  # the app is the registry's, never a path; the thread snapshot writes nowhere the caller names
-        ns._core_registry_app = ph
-        if getattr(ns, "out", None):
-            raise H.Fail("usage", f"frostline {ph} takes no --out here")
-    if ph == "doctor":
-        return doctor(ns, H)
-    from . import lifecycle
+def _threads(H: Host, seconds: float) -> Result:
+    """canon4.7 H09: a thread and darlingserver microthread snapshot of the running session (RUN/stallsnap/<n>-manual/), asked of the
+    snapshotter the supervisor started."""
+    import time
 
-    return lifecycle.data(ns, H) if ph == "data" else H.cmd_snapshot(ns)
+    s = H.require_read(H.read_session(), H.DEVICE)
+    if not s or s.get("state") in ("ended", "failed"):
+        raise H.Fail("no-session", "no running session")
+    snaps = Path(s["run"]) / "stallsnap"
+    before = {p.name for p in snaps.glob("*")} if snaps.is_dir() else set()
+    H.stall_request(s, "manual")
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        new = (
+            [
+                p
+                for p in snaps.glob("*")
+                if p.name not in before and (p / "done").exists()
+            ]
+            if snaps.is_dir()
+            else []
+        )
+        if new:
+            summ = json.loads((new[0] / "summary.json").read_text())
+            return {
+                "ok": True,
+                "snapshot": str(new[0]),
+                "processes": summ.get("processes"),
+                "darlingserver_microthreads": summ.get("darlingserver_microthreads"),
+            }
+        time.sleep(0.25)
+    raise H.Fail(
+        "timeout",
+        f"no snapshot within {seconds:.0f} s (is stallsnap running? see RUN/stallsnap.log)",
+    )
+
+
+def host_step(a: argparse.Namespace, host: Host) -> Result:
+    """`_host-step doctor` (core-only): the verb's own words, run for the caller."""
+    H = host
+    try:
+        ns = H.parser().parse_args(["doctor", *json.loads(a.arg or "[]")])
+    except SystemExit:
+        bad = "frostline doctor: those arguments are not valid"
+        raise H.Fail("usage", bad, next="frostline doctor --help") from None
+    if ns.bisect:
+        H._owner_gate("doctor", H.OWNER_FORCE, sub=None)
+    return doctor(ns, H)
 
 
 def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:

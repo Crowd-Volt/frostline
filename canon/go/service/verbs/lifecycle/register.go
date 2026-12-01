@@ -74,7 +74,9 @@ type Deps struct {
 	Runtime ports.Booter
 	Tests   TestHost
 	Files   ports.AppFiles
-	Push    PushBudget
+	// Saved is the saved app data and the snapshots of it (data, snapshot).
+	Saved ports.SavedData
+	Push  PushBudget
 	// Lent is where up and down are made available to the verbs that run them as part of their own work.
 	Lent   *service.Lent
 	Host   *RuntimeReads
@@ -112,8 +114,8 @@ func (d *Deps) Family() service.Family {
 	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), pushFile.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
 		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges, Gate: service.GrantRequired}, down.Native(),
 		read("apps", (&Apps{Reads: reads}).Handle), read("devices", (&Devices{Reads: reads}).Handle), read("ps", (&Ps{Reads: reads}).Handle),
-		(&Status{Reads: reads}).Native(), (&Stats{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files}).Native(), (&Version{Kit: host.Kit}).Native(), (&Data{Reads: reads}).Native(),
-		(&Snapshot{Reads: reads}).Native(), (&Doctor{Reads: reads}).Native()}
+		(&Status{Reads: reads}).Native(), (&Stats{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files}).Native(), (&Version{Kit: host.Kit}).Native(), (&Data{Reads: reads, Saved: d.Saved}).Native(),
+		(&Snapshot{Reads: reads, Saved: d.Saved}).Native(), (&Doctor{Reads: reads}).Native()}
 	if d.Flow != nil {
 		verbs = append(verbs, d.Flow.Native())
 	}

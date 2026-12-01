@@ -160,3 +160,37 @@ func TestCommitRefusesACodeModeCallWhoseRunChangedHands(t *testing.T) {
 		t.Fatal("a run another member owns passed the commit check")
 	}
 }
+
+// actionArgs are the arguments of a call that names a subcommand.
+type actionArgs struct {
+	noArgs
+	action string
+}
+
+func (a actionArgs) Sub() string { return a.action }
+
+// `snapshot list` was refused with two devices up (it was taken for the thread snapshot, which follows the one live device): an
+// action on saved data acts on the caller's own default device, whatever they have up.
+func TestTheActionsOfSnapshotNeverFollowTheLiveDevice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, action, want string
+		wantDevice         string
+	}{
+		{name: "list, two devices up", action: "list", want: "allowed", wantDevice: "alice"},
+		{name: "save, one device up elsewhere", action: "save", want: "allowed", wantDevice: "alice"},
+		{name: "the thread snapshot, two devices up", action: "", want: "several"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := &Server{cfg: Config{Facts: scopeFacts{map[string]string{"alice": "alice", "alice-2": "alice"}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				Sessions: &scopeSessions{live: map[string][]string{"alice": {"alice", "alice-2"}}},
+				Natives:  liveNatives(t, func(Args, bool, map[string]string) (Impl, error) { return ImplGo, nil })}}
+			call := &wire.Call{Verb: "snapshot"}
+			_, _, _, refusal := server.permit(authz.Caller{Account: "alice", Team: true}, &Verb{Name: "snapshot", Impl: ImplGo}, call, actionArgs{action: tc.action})
+			if (refusal != nil) != (tc.want == "several") || string(call.Device) != tc.wantDevice {
+				t.Fatalf("refusal %v, device %q", refusal, call.Device)
+			}
+		})
+	}
+}

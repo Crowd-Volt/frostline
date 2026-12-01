@@ -85,8 +85,8 @@ func TestScopedVerbsAreThoseOnPythonsLiveDeviceList(t *testing.T) {
 			continue
 		}
 		checked++
-		if native.OnLiveDevice != python[native.Name] {
-			t.Errorf("%s: OnLiveDevice %v, Python's ACTS_ON_LIVE_DEVICE %v", native.Name, native.OnLiveDevice, python[native.Name])
+		if live := native.OnLiveDevice || native.LiveWhen != nil; live != python[native.Name] { // snapshot is live for its thread snapshot only
+			t.Errorf("%s: OnLiveDevice %v, Python's ACTS_ON_LIVE_DEVICE %v", native.Name, live, python[native.Name])
 		}
 	}
 	for name := range python {

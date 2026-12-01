@@ -443,10 +443,10 @@ def build_parser(
     if wanted("_host-step"):
         hs = sub.add_parser(
             "_host-step"
-        )  # (core-only): the device runtime's own records for the verbs the Go core serves (data, snapshot, doctor), one phase per process, asked by the Go verbs (service/verbs/lifecycle/hoststep.go)
+        )  # (core-only): the device runtime's own records for the verbs the Go core serves (doctor), one phase per process, asked by the Go verbs (service/verbs/lifecycle/hoststep.go)
         hs.add_argument(
             "phase",
-            choices=["data", "snapshot", "doctor"],
+            choices=["doctor"],
         )
         hs.add_argument("--arg", default=None)
     if wanted("_order-check"):

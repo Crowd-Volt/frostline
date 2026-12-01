@@ -43,6 +43,7 @@ type Runtime struct {
 	AppPIDFn     func(as ports.RunAs) (int, error)
 	StatsFn      func(as ports.RunAs, seconds float64) (ports.Report, error)
 	RunDoneFn    func(as ports.RunAs, run string) (ports.RunEnd, error)
+	ThreadsFn    func(as ports.RunAs, seconds float64) (ports.Report, error)
 
 	calls []Call
 	mu    sync.Mutex
@@ -237,4 +238,13 @@ func (r *Runtime) RunDone(_ context.Context, as ports.RunAs, run string) (ports.
 		return r.RunDoneFn(as, run)
 	}
 	return ports.RunEnd{Run: run}, nil
+}
+
+// Threads implements ports.Reader.
+func (r *Runtime) Threads(_ context.Context, as ports.RunAs, seconds float64) (ports.Report, error) {
+	r.note(&Call{Method: "state.threads", As: as, Seconds: seconds})
+	if r.ThreadsFn != nil {
+		return r.ThreadsFn(as, seconds)
+	}
+	return ports.Report{}, nil
 }

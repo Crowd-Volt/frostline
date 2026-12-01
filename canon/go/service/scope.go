@@ -59,11 +59,12 @@ func (s *Server) timeScale(device string) model.TimeScale {
 // of the caller (Native.EveryDevice) is not resolved either: however many are up, it does not guess one.
 func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, args Args) (device string, refusal *Failure) {
 	native, ok := s.cfg.Natives.Lookup(verb.Name)
-	if !ok || verb.Impl != ImplGo || (!native.OnLiveDevice && !native.OwnDevice) || !caller.Team || caller.Account == "" || w.Device != "" ||
+	follows := native.OnLiveDevice || (native.LiveWhen != nil && native.LiveWhen(args)) // the one device they have up
+	if !ok || verb.Impl != ImplGo || (!follows && !native.OwnDevice) || !caller.Team || caller.Account == "" || w.Device != "" ||
 		w.RunOwnerOnly || everyDevice(&native, args) {
 		return "", nil
 	}
-	if !native.OnLiveDevice { // the launch verbs: the caller's own default device, whatever they have up
+	if !follows { // the launch verbs: the caller's own default device, whatever they have up
 		return authz.DefaultDevice(caller.Account, s.cfg.Facts), nil
 	}
 	if s.cfg.Sessions == nil {

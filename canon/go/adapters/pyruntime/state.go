@@ -89,3 +89,10 @@ func (r Runtime) RunDone(ctx context.Context, as ports.RunAs, run string) (ports
 	}
 	return out, nil
 }
+
+// Threads implements ports.Reader.
+func (r Runtime) Threads(ctx context.Context, as ports.RunAs, seconds float64) (ports.Report, error) {
+	return r.report(r.state(ctx, as, "state.threads", struct {
+		Seconds float64 `json:"seconds"`
+	}{seconds}))
+}

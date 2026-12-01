@@ -21,6 +21,9 @@ func liveNatives(tb testing.TB, tapRoute Route) *Natives {
 	for _, name := range []string{"look", "screenshot", "ui-tree", "logs"} {
 		verbs = append(verbs, Native{Name: name, Handle: idle, Repeat: ReadOnly, Gate: LateRead, Read: ReadOwn, OnLiveDevice: true})
 	}
+	// the actions of snapshot act on the caller's own device; only the thread snapshot (no action) follows the one device they have up
+	verbs = append(verbs, Native{Name: "snapshot", Handle: idle, Repeat: ReadOnly, Gate: LateRead, Read: ReadOwn, OwnDevice: true,
+		LiveWhen: func(a Args) bool { return a.Sub() == "" }})
 	natives, err := NewNatives(verbs...)
 	if err != nil {
 		tb.Fatal(err)

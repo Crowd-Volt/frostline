@@ -96,6 +96,10 @@ func (f fakeSteps) AppPID(ctx context.Context, as ports.RunAs) (int, error) {
 	return stepReader(f.step).AppPID(ctx, as)
 }
 
+func (f fakeSteps) Threads(ctx context.Context, as ports.RunAs, seconds float64) (ports.Report, error) {
+	return stepReader(f.step).Threads(ctx, as, seconds)
+}
+
 func (f fakeSteps) RunDone(ctx context.Context, as ports.RunAs, run string) (ports.RunEnd, error) {
 	return stepReader(f.step).RunDone(ctx, as, run)
 }

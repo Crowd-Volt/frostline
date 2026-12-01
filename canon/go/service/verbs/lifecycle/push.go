@@ -17,7 +17,6 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // pushMaxBytes is the most one push takes, a file or a whole tar; pushMaxPlist is the most of an app's Info.plist it reads.
@@ -63,7 +62,7 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	}
 	w := h.who(c)
 	device, force := string(c.Device), c.Args.Force()
-	if what, next, denied, err := h.deviceDenial(ctx, w, device, force, c.RunOwnerOnly); err != nil {
+	if what, next, denied, err := h.deviceDenial(ctx, "push-file", w, device, force, c.RunOwnerOnly); err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's records could not be read")
 	} else if denied {
 		return h.refuse(c, started, "permission", what, next)
@@ -79,12 +78,7 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	case refusal != nil:
 		return h.refuseApp(c, "push-file", started, refusal, nil)
 	}
-	key := lifecycle.PushDataKey(w.Team, w.Account, device, authz.DefaultDevice(w.Account, h.Facts))
-	if w.Team && force && w.Admin { // an admin's --force acts on the data of the device's owner
-		if owners, ownersErr := h.Owners(ctx); ownersErr == nil && owners[device] != "" {
-			key = lifecycle.PushDataKey(true, owners[device], device, authz.DefaultDevice(owners[device], h.Facts))
-		}
-	}
+	key := h.dataKey(ctx, w, device, force)
 	store := h.Files.Store(key, bundle)
 	if store == "" {
 		return h.refuse(c, started, "usage", fmt.Sprintf("bundle id %s cannot name a data store", observe.PyRepr(bundle)), pushNext)
@@ -256,73 +250,6 @@ func (h *Push) live(ctx context.Context, device, store string) (string, error) {
 		}
 	}
 	return "", nil
-}
-
-// deviceDenial is frostline_users.device_check for what authz leaves to the live state: a device nobody owns that a session runs
-// (started before accounts) belongs to the admins.
-func (h *Push) deviceDenial(ctx context.Context, w who, device string, force, runOwnerOnly bool) (what, next string, denied bool, err error) {
-	if !w.Team || w.Account == "" {
-		return "", "", false, nil
-	}
-	if runOwnerOnly { // a Code Mode run reaches only a device its member owns, whatever --force says (run_owner_refusal)
-		return h.runDenial(ctx, w, device)
-	}
-	if w.Admin && force {
-		return "", "", false, nil
-	}
-	owners, err := h.Owners(ctx)
-	if err != nil {
-		return "", "", false, fmt.Errorf("device owners: %w", err)
-	}
-	if owners[device] != "" || device == "" {
-		return "", "", false, nil // owned: authz decided it
-	}
-	key := device
-	sessions, err := h.load(ctx)
-	if err != nil {
-		return "", "", false, err
-	}
-	for _, s := range sessions {
-		if s.key != key || terminal(str(s.doc, "state")) || !s.alive {
-			continue
-		}
-		what = fmt.Sprintf("device %s (started before multi-user mode, so it belongs to the admins) is not yours: push-file needs its owner", device)
-		if w.Admin {
-			return what + " (or --force)", "frostline push-file --force   (you are an admin: act on it anyway)", true, nil
-		}
-		return what + " or an admin with --force", fmt.Sprintf("frostline push-file   (on your own device, %s; frostline devices shows who owns what)",
-			authz.DefaultDevice(w.Account, h.Facts)), true, nil
-	}
-	return "", "", false, nil
-}
-
-// runDenial is frostline_core.run_owner_refusal for push-file: the owner is the live session's own (its run's owner), else the one
-// registered for the device; a device nobody owns and nothing runs on is free to the member (authz decided they may start it).
-func (h *Push) runDenial(ctx context.Context, w who, device string) (what, next string, denied bool, err error) {
-	const denial = "a code-mode run reaches only a device its member owns"
-	if device == "" || device == "auto" {
-		return denial, "frostline devices", true, nil
-	}
-	book, err := h.owners(ctx, w)
-	if err != nil {
-		return "", "", false, fmt.Errorf("device owners: %w", err)
-	}
-	sessions, err := h.load(ctx)
-	if err != nil {
-		return "", "", false, err
-	}
-	for _, s := range sessions {
-		if s.key == device && !terminal(str(s.doc, "state")) && s.alive {
-			if book.of(s) == w.Account {
-				return "", "", false, nil
-			}
-			return denial, "frostline devices", true, nil
-		}
-	}
-	if owner := book.device[device]; owner == w.Account || owner == "" {
-		return "", "", false, nil
-	}
-	return denial, "frostline devices", true, nil
 }
 
 // pushLines is frostline_human.r_push (no colour).

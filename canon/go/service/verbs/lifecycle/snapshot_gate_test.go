@@ -47,7 +47,10 @@ func TestSnapshotGateByCaller(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{answers: map[string]map[string]json.RawMessage{"snapshot": rawObject(t, `{"ok":true,"snapshot":"/r/s"}`)}}
+			f := &fakeSaved{anyBundle: true}
 			reads := readsWith(rec)
+			fillStores(&reads)
+			reads.State = threadRecorder{rec: rec}
 			reads.Facts = ownedFacts{owners: map[string]string{"alice": "alice", "bob": "bob"}}
 			reads.StatusHost = fakeHost{session: func(context.Context, string, string) (ports.StatusSession, error) {
 				// The host shows a member only a run of theirs, as ReadStatusSession does.
@@ -59,17 +62,17 @@ func TestSnapshotGateByCaller(t *testing.T) {
 			var out statusOut
 			c := memberCall(t, "snapshot", tc.args, tc.role, tc.account, &out, wire.OutputJSON)
 			c.Team, c.RunOwnerOnly, c.Device = true, tc.codeMode, wire.DeviceID(tc.device)
-			reply, err := (&Snapshot{Reads: reads}).Handle(t.Context(), through(&reads, service.ReadHanded, c))
+			reply, err := (&Snapshot{Reads: reads, Saved: f}).Handle(t.Context(), through(&reads, service.ReadHanded, c))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if tc.allowed {
-				if reply.Code != 0 || len(rec.got) != 1 || rec.got[0].target.Device != tc.device {
+				if reply.Code != 0 || reached(rec, f) != 1 || deviceOf(rec, f) != tc.device {
 					t.Fatalf("refused: %+v %q, asked %+v", reply, out.String(), rec.got)
 				}
 				return
 			}
-			if reply.Code != 2 || reply.Err == nil || reply.Err.Code != wire.CodeDenied || len(rec.got) != 0 {
+			if reply.Code != 2 || reply.Err == nil || reply.Err.Code != wire.CodeDenied || reached(rec, f) != 0 {
 				t.Fatalf("not refused: %+v %q, asked %+v", reply, out.String(), rec.got)
 			}
 			if obj := jsonOut(t, &out); obj["error"] != "permission" || obj["cmd"] != "snapshot" || obj["ok"] != false || obj["next"] == nil {
@@ -99,7 +102,10 @@ func TestSnapshotActionsAreJudgedAsChangesAndTheCaptureAsARead(t *testing.T) {
 			"the admin with --force on alice's":  {account: "carol", role: principal.RoleAdmin, device: "alice", args: withForce(form.args)},
 		} {
 			rec := &recorder{answers: map[string]map[string]json.RawMessage{"snapshot": rawObject(t, `{"ok":true,"snapshot":"/r/s"}`)}}
+			f := &fakeSaved{anyBundle: true}
 			reads := readsWith(rec)
+			fillStores(&reads)
+			reads.State = threadRecorder{rec: rec}
 			reads.Facts = ownedFacts{owners: map[string]string{"alice": "alice"}}
 			reads.StatusHost = fakeHost{session: func(context.Context, string, string) (ports.StatusSession, error) {
 				return ports.StatusSession{}, os.ErrNotExist
@@ -107,9 +113,9 @@ func TestSnapshotActionsAreJudgedAsChangesAndTheCaptureAsARead(t *testing.T) {
 			var out statusOut
 			c := memberCall(t, "snapshot", tc.args, tc.role, tc.account, &out, wire.OutputJSON)
 			c.Team, c.Device = true, wire.DeviceID(tc.device)
-			reply, err := (&Snapshot{Reads: reads}).Handle(t.Context(), through(&reads, service.ReadHanded, c))
-			if err != nil || (len(rec.got) == 1) != form.change {
-				t.Errorf("%s, %s: asked the step %d times: %+v %v %q", form.args, name, len(rec.got), reply, err, out.String())
+			reply, err := (&Snapshot{Reads: reads, Saved: f}).Handle(t.Context(), through(&reads, service.ReadHanded, c))
+			if err != nil || (reached(rec, f) == 1) != form.change {
+				t.Errorf("%s, %s: asked the step %d times: %+v %v %q", form.args, name, reached(rec, f), reply, err, out.String())
 			}
 		}
 	}
@@ -135,7 +141,10 @@ func TestSnapshotGateJudgesTheDeviceTheStepRunsOn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := &recorder{answers: map[string]map[string]json.RawMessage{"snapshot": rawObject(t, `{"ok":true,"snapshot":"/r/s"}`)}}
+			f := &fakeSaved{anyBundle: true}
 			reads := readsWith(rec)
+			fillStores(&reads)
+			reads.State = threadRecorder{rec: rec}
 			reads.Facts = ownedFacts{}
 			judged := ""
 			reads.StatusHost = fakeHost{session: func(_ context.Context, device, _ string) (ports.StatusSession, error) {
@@ -145,17 +154,17 @@ func TestSnapshotGateJudgesTheDeviceTheStepRunsOn(t *testing.T) {
 			var out statusOut
 			c := memberCall(t, "snapshot", `{}`, principal.RoleMember, "bob", &out, wire.OutputJSON)
 			c.Team = true
-			reply, err := (&Snapshot{Reads: reads}).Handle(t.Context(), through(&reads, service.ReadHanded, c))
+			reply, err := (&Snapshot{Reads: reads, Saved: f}).Handle(t.Context(), through(&reads, service.ReadHanded, c))
 			if judged != "bob" {
 				t.Fatalf("judged %q", judged)
 			}
 			if tc.allowed {
-				if err != nil || reply.Code != 0 || len(rec.got) != 1 || rec.got[0].target.Device != "bob" {
+				if err != nil || reply.Code != 0 || reached(rec, f) != 1 || deviceOf(rec, f) != "bob" {
 					t.Fatalf("%+v %v %+v", reply, err, rec.got)
 				}
 				return
 			}
-			if err == nil || len(rec.got) != 0 {
+			if err == nil || reached(rec, f) != 0 {
 				t.Fatalf("%+v %v %+v", reply, err, rec.got)
 			}
 		})
@@ -171,4 +180,28 @@ type ownedFacts struct {
 func (f ownedFacts) Owner(d string) (string, bool, error) {
 	o, ok := f.owners[d]
 	return o, ok, nil
+}
+
+// reached is how many times the call reached the runtime or the saved data, and deviceOf the device it reached them for.
+func reached(rec *recorder, f *fakeSaved) int { return len(rec.got) + len(f.calls) }
+
+func deviceOf(rec *recorder, f *fakeSaved) string {
+	if len(rec.got) > 0 {
+		return rec.got[0].target.Device
+	}
+	if len(f.calls) > 0 {
+		return f.calls[0]
+	}
+	return ""
+}
+
+// threadRecorder is the runtime for the thread snapshot: it answers it from the table and notes who asked.
+type threadRecorder struct {
+	stepReader
+	rec *recorder
+}
+
+func (t threadRecorder) Threads(_ context.Context, as ports.RunAs, _ float64) (ports.Report, error) {
+	t.rec.got = append(t.rec.got, asked{target: as, phase: "snapshot"})
+	return t.rec.answers["snapshot"], nil
 }

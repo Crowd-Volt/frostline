@@ -59,3 +59,7 @@ func (f stepReader) RunDone(_ context.Context, _ ports.RunAs, run string) (ports
 	_ = json.Unmarshal(obj["seen"], &out.Seen)
 	return out, nil
 }
+
+func (f stepReader) Threads(_ context.Context, _ ports.RunAs, seconds float64) (ports.Report, error) {
+	return f("threads", []string{"--seconds", strconv.FormatFloat(seconds, 'g', -1, 64)})
+}

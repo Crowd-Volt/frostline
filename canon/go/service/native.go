@@ -104,6 +104,9 @@ type Native struct {
 	// picks no device for it, authz grants it without one (a Code Mode run is still refused), and the handler alone decides which
 	// devices it touches, so it must scope them to the caller.
 	EveryDevice func(Args) bool
+	// LiveWhen makes a call of the verb act on the live device as OnLiveDevice does, for the calls it says yes to (a snapshot with no
+	// action takes the session's threads; its actions on saved data act on the caller's own device).
+	LiveWhen func(Args) bool
 	// Name is the verb, as the manifest names it.
 	Name string
 	// Repeat is what the same call sent twice does.

@@ -23,6 +23,9 @@ type Reader interface {
 	Stats(ctx context.Context, as RunAs, seconds float64) (Report, error)
 	// RunDone is whether a run has ended, as the caller may see it.
 	RunDone(ctx context.Context, as RunAs, run string) (RunEnd, error)
+	// Threads asks the device's supervisor for a snapshot of the threads and microthreads of the running session and waits at most
+	// seconds for it. The document names the snapshot and what it found.
+	Threads(ctx context.Context, as RunAs, seconds float64) (Report, error)
 }
 
 // Background is what the runtime knows of the box's shared-cache job: the job and the shared cache as documents the runtime names

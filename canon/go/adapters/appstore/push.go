@@ -10,11 +10,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
+	"frostline/domain/appdata"
 	"frostline/ports"
 )
 
@@ -23,7 +23,6 @@ const (
 )
 
 var (
-	bundleIDRE       = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,254}$`) // frostline_core.BUNDLE_ID_RE
 	errPushArchive   = errors.New("unsafe or excessive push entry")
 	errPushNoInput   = errors.New("no input to push")
 	errPushNonRegule = errors.New("push directory contains a nonregular entry")
@@ -43,10 +42,10 @@ func NewPusher(state string, work ports.Workspace) Pusher {
 
 // Store is frostline_core.app_data_store: STATE/appdata/KEY/BUNDLE, or "" when the bundle id cannot name a store.
 func (p Pusher) Store(key, bundle string) string {
-	if key == "" || key == "." || key == ".." || strings.ContainsAny(key, "/\x00") || !bundleIDRE.MatchString(bundle) || strings.Contains(bundle, "..") {
-		return ""
+	if path := appdata.StorePath(filepath.Clean(p.State), key, bundle); path != "" {
+		return path
 	}
-	return filepath.Join(p.State, "appdata", key, bundle)
+	return ""
 }
 
 type pushStaged struct {

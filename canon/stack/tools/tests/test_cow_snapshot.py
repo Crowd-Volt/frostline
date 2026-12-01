@@ -426,130 +426,31 @@ class SnapshotCommand(unittest.TestCase):
         self.source = F.app_data_store(BUNDLE)
         seed(self.source)
 
-    def snapshot(self, *args):
-        return F.cmd_snapshot(F.parser().parse_args(['snapshot', *args]))
+    def snapshot(self, action: str, name: str, app: str) -> dict:
+        """a snapshot as the Go `snapshot save` makes it (service/verbs/lifecycle/snapshot.go): the runtime reads its receipt"""
+        assert action == 'save'
+        member = F._snapshot_member_dir()
+        member.mkdir(mode=0o700, parents=True, exist_ok=True)
+        out = F._clone_app_data(F.app_data_store(app), F._snapshot_path(name), None, snapshot_bundle=app, limit_flag='--limit-mib')
+        return dict(out, ok=True, action='save', snapshot=name, bundle_id=app)
 
-    def test_solo_restore_retries_a_transient_host_lock(self) -> None:
-        with mock.patch.object(F, 'MULTI', False):
-            source = F.app_data_store(BUNDLE)
-            seed(source)
-            self.snapshot('save', 'login', BUNDLE)
-            source.rename(source.with_name('before-restore'))
-            with F.LAUNCH_LOCK.open('a') as held:
-                F.fcntl.flock(held, F.fcntl.LOCK_EX)
-                with mock.patch.object(F.time, 'sleep', side_effect=lambda _: F.fcntl.flock(held, F.fcntl.LOCK_UN)) as wait:
-                    restored = self.snapshot('restore', 'login')
-        self.assertTrue(restored['ok'])
-        wait.assert_called_once()
-
-    def test_snapshot_commands_and_up_source_share_receipts(self):
+    def test_a_snapshot_the_core_saved_is_a_source_of_up(self):
         saved = self.snapshot('save', 'login', BUNDLE)
         self.assertEqual((saved['action'], saved['snapshot'], saved['bundle_id']), ('save', 'login', BUNDLE))
         args = F.parser().parse_args(['up', '--from', 'login'])
         self.assertEqual(args.from_device, 'login')
         with mock.patch.object(F.H, 'list_apps', return_value=[{'name': 'bob/Demo', 'bundle_id': BUNDLE, 'owner': 'bob'}]):
             self.assertEqual(F._snapshot_app_target(args.from_device), 'bob/Demo')
-        with mock.patch.object(F, 'DEVICE', 'a-s1'):
-            restored = self.snapshot('restore', 'login')
-            self.assertEqual(restored['clone_mode'], saved['clone_mode'])
-            self.assertEqual(restored['files'], saved['files'])
         with mock.patch.object(F, 'DEVICE', 'a-s2'):
             out = F.app_data_fork(args.from_device, F.app_data_store(BUNDLE), BUNDLE)
             self.assertEqual(out['snapshot'], 'login')
             with self.assertRaisesRegex(F.Fail, 'belongs to'):
                 F.app_data_fork('login', F.app_data_store('com.other'), 'com.other')
 
-    def test_snapshots_are_private_and_never_replaced(self):
-        self.snapshot('save', 'login', BUNDLE)
-        with self.assertRaisesRegex(F.Fail, 'already exists'):
-            self.snapshot('save', 'login', BUNDLE)
-        with mock.patch.object(F, 'CALLER', 'alice'):
-            with self.assertRaisesRegex(F.Fail, 'no snapshot'):
-                self.snapshot('restore', 'login')
-        with self.assertRaisesRegex(F.Fail, 'snapshot names'):
-            self.snapshot('restore', '../login')
-
-
     # ---- lifecycle (review finding 3)
 
     def _resave(self, text):
         (self.source / 'home/Documents/login.json').write_text(text)
-
-    def test_list_shows_only_the_callers_snapshots_with_the_quota(self):
-        self.assertEqual(self.snapshot('list')['snapshots'], [])
-        self.snapshot('save', 'login', BUNDLE)
-        self.snapshot('save', 'other-login', BUNDLE)
-        listing = self.snapshot('list')
-        self.assertEqual([(r['name'], r['bundle_id']) for r in listing['snapshots']], [('login', BUNDLE), ('other-login', BUNDLE)])
-        self.assertEqual((listing['count'], listing['quota']['max_count'], listing['quota']['max_mib']), (2, 16, 8192))
-        self.assertEqual(listing['bytes'], sum(r['bytes'] for r in listing['snapshots']))
-        self.assertGreater(listing['snapshots'][0]['bytes'], 0)
-        with mock.patch.object(F, 'CALLER', 'alice'):
-            self.assertEqual(self.snapshot('list')['snapshots'], [])
-            with self.assertRaisesRegex(F.Fail, 'no snapshot'):
-                self.snapshot('rm', 'login')
-        self.assertEqual(self.snapshot('list')['count'], 2)   # alice's rm touched nothing of bob's
-
-    def test_rm_removes_one_snapshot_even_with_a_read_only_directory_and_frees_the_name(self):
-        self.snapshot('save', 'login', BUNDLE)
-        folder = F._snapshot_path('login') / 'home/Documents'
-        os.chmod(folder, 0o555)
-        out = self.snapshot('rm', 'login')
-        self.assertEqual((out['removed'], out['count']), ('login', 0))
-        self.assertFalse(F._snapshot_path('login').exists())
-        self.assertEqual([p.name for p in F._snapshot_member_dir().iterdir() if not p.name.endswith('.lock')], [])
-        with self.assertRaisesRegex(F.Fail, 'no snapshot'):
-            self.snapshot('rm', 'login')
-        self.snapshot('save', 'login', BUNDLE)   # the name is free again
-
-    def test_save_refuses_to_overwrite_without_force_and_force_replaces_atomically(self):
-        self.snapshot('save', 'login', BUNDLE)
-        self._resave('{"token": "second"}')
-        with self.assertRaises(F.Fail) as refused:
-            self.snapshot('save', 'login', BUNDLE)
-        self.assertIn('--force', refused.exception.extra['next'])
-        self.assertEqual((F._snapshot_path('login') / 'home/Documents/login.json').read_text(), '{"token": "t-123"}')
-        with mock.patch.object(cow, '_transfer', side_effect=OSError(errno.EIO, 'injected')):
-            with self.assertRaisesRegex(F.Fail, 'injected'):
-                self.snapshot('save', 'login', BUNDLE, '--force')
-        self.assertEqual((F._snapshot_path('login') / 'home/Documents/login.json').read_text(), '{"token": "t-123"}')
-        out = self.snapshot('save', 'login', BUNDLE, '--force')
-        self.assertTrue(out['replaced'])
-        self.assertEqual((F._snapshot_path('login') / 'home/Documents/login.json').read_text(), '{"token": "second"}')
-        self.assertEqual(self.snapshot('list')['count'], 1)
-        args = F.parser().parse_args(['snapshot', '--force', 'save', 'x', BUNDLE])   # the flag where the owner gate reads it too
-        self.assertTrue(args.force)
-        self.assertFalse(getattr(F.parser().parse_args(['snapshot', 'save', 'x', BUNDLE]), 'force', False))
-
-    def test_the_count_quota_stops_the_next_save_and_a_replace_is_not_a_new_snapshot(self):
-        with mock.patch.dict(os.environ, {'FROSTLINE_SNAPSHOT_MAX_COUNT': '2'}):
-            self.snapshot('save', 'a', BUNDLE)
-            self.snapshot('save', 'b', BUNDLE)
-            with self.assertRaises(F.Fail) as full:
-                self.snapshot('save', 'c', BUNDLE)
-            self.assertEqual(full.exception.kind, 'full')
-            self.assertIn('snapshot rm', full.exception.extra['next'])
-            self.snapshot('save', 'b', BUNDLE, '--force')   # replaces: still two
-            self.assertEqual(self.snapshot('list')['count'], 2)
-            self.snapshot('rm', 'a')
-            self.snapshot('save', 'c', BUNDLE)
-            self.assertEqual(self.snapshot('list')['quota']['used_count'], 2)
-        with mock.patch.object(F, 'CALLER', 'alice'):   # the quota is the account's own
-            self.assertEqual(self.snapshot('list')['count'], 0)
-
-    def test_the_byte_quota_stops_a_save_part_way_and_leaves_nothing_behind(self):
-        (self.source / 'home/Documents/big.bin').write_bytes(os.urandom(700 << 10))
-        with mock.patch.dict(os.environ, {'FROSTLINE_SNAPSHOT_MAX_MIB': '1'}):
-            self.snapshot('save', 'a', BUNDLE)
-            with self.assertRaises(F.Fail) as full:
-                self.snapshot('save', 'b', BUNDLE)
-            self.assertEqual(full.exception.kind, 'full')
-            self.assertIn('quota', full.exception.message)
-            member = F._snapshot_member_dir()
-            self.assertEqual([p.name for p in member.iterdir() if not p.name.endswith('.lock')], ['a'])
-            self.assertEqual(self.snapshot('save', 'a', BUNDLE, '--force')['replaced'], True)   # its own bytes do not count against it
-            self.snapshot('rm', 'a')
-            self.assertEqual(self.snapshot('list')['bytes'], 0)
 
     def test_from_limit_zero_means_the_default_not_a_limit_of_zero_bytes(self):
         self.snapshot('save', 'login', BUNDLE)

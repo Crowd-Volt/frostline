@@ -59,8 +59,6 @@
         "action": "store",
         "type": "str",
         "choices": [
-          "data",
-          "snapshot",
           "doctor"
         ],
         "nargs": null,

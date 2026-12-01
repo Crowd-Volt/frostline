@@ -21,6 +21,7 @@ import (
 	"frostline/adapters/appstore"
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/pyruntime"
+	"frostline/adapters/saveddata"
 	"frostline/adapters/sqlite"
 	"frostline/api/local"
 	"frostline/api/signedmanifest"
@@ -31,7 +32,7 @@ import (
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/calllog"
-	lifeverbs "frostline/service/verbs/lifecycle"
+	lv "frostline/service/verbs/lifecycle"
 	observeverbs "frostline/service/verbs/observe"
 )
 
@@ -306,7 +307,7 @@ func serve(args []string) error {
 	}
 }
 
-// recordTakes is the record verb's custody of recordings (lifeverbs.Takes) in the core's private tree; recordTake is one of them.
+// recordTakes is the record verb's custody of recordings (lv.Takes) in the core's private tree; recordTake is one of them.
 type recordTakes struct{ b *legacyBridge }
 type recordTake struct {
 	*recordDirectory
@@ -323,20 +324,20 @@ func (t recordTake) Discard(ctx context.Context) error {
 	return t.discard(ctx)
 }
 
-func (t recordTakes) Begin(ctx context.Context, c *service.Request) (lifeverbs.Take, error) {
+func (t recordTakes) Begin(ctx context.Context, c *service.Request) (lv.Take, error) {
 	return t.take(ctx, c, true)
 }
-func (t recordTakes) Open(ctx context.Context, c *service.Request) (lifeverbs.Take, error) {
+func (t recordTakes) Open(ctx context.Context, c *service.Request) (lv.Take, error) {
 	return t.take(ctx, c, false)
 }
 
-func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (lifeverbs.Take, error) {
+func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (lv.Take, error) {
 	args, yes := *service.RecordArguments(c.Args), true
 	args.Background, args.Stop, args.Status = nil, nil, nil
 	args.Background, args.Stop = map[bool]*bool{true: &yes}[fresh], map[bool]*bool{false: &yes}[fresh]
 	scope, err := readRecordScope(ctx, t.b.owners, c.Device, 0, fresh)
 	if err != nil {
-		return nil, lifeverbs.ErrTakeSession
+		return nil, lv.ErrTakeSession
 	}
 	if _, checkErr := t.b.work().Check(); checkErr != nil {
 		return nil, errRecordDirectory
@@ -349,9 +350,9 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	}
 	switch {
 	case errors.Is(err, errArchiveSpace):
-		return nil, lifeverbs.ErrTakeSpace
+		return nil, lv.ErrTakeSpace
 	case errors.Is(err, errRecordDirectory):
-		return nil, map[bool]error{true: lifeverbs.ErrTakeExists, false: lifeverbs.ErrTakeNone}[fresh]
+		return nil, map[bool]error{true: lv.ErrTakeExists, false: lv.ErrTakeNone}[fresh]
 	case err != nil:
 		return nil, err
 	}
@@ -400,8 +401,8 @@ func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string
 }
 
 // archiveReservation is the reservation of archive space the verbs that stage or return files share.
-func archiveReservation(bridge *legacyBridge, state string) lifeverbs.Budget {
-	return lifeverbs.Budget{
+func archiveReservation(bridge *legacyBridge, state string) lv.Budget {
+	return lv.Budget{
 		Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) {
 			return bridge.archives.reserve(ctx, state, account, uid, size)
 		},
@@ -429,36 +430,37 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 			internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign)),
 			forward.Native()}}, //nolint:contextcheck // the scope stage answers a never-started device without a call context
 		observations(bridge, facts, home, state, uid),
-		(&lifeverbs.Deps{
-			Reads:  lifeverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid),
+		(&lv.Deps{
+			Reads:  lv.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid),
 			Store:  appstore.NewStore(ctx, state, store),
-			Warm:   lifeverbs.WarmThrough(runtime),
+			Warm:   lv.WarmThrough(runtime),
 			Budget: archiveReservation(bridge, state),
-			Down: &lifeverbs.Down{
+			Down: &lv.Down{
 				Stopper:  runtime,
-				Sessions: &lifeverbs.Session{Store: store, State: state},
+				Sessions: &lv.Session{Store: store, State: state},
 				Claim:    hostfacts.StandbyClaimer(state),
 				Exit:     hostfacts.WaitExit,
 			},
 			Runtime: runtime,
-			Tests:   lifeverbs.TestHost{Runner: pyruntime.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, Work: space},
+			Tests:   lv.TestHost{Runner: pyruntime.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, Work: space},
 			Files:   appstore.NewPusher(state, space),
-			Push: lifeverbs.PushBudget{
+			Saved:   saveddata.Data{State: state},
+			Push: lv.PushBudget{
 				Reserve: func(ctx context.Context, account string, uid uint32, size int64, depth int, tree bool) (uint64, error) {
 					return bridge.archives.reservePush(ctx, state, account, uid, size, depth, tree)
 				},
 				Release: bridge.archives.release,
 			},
 			Lent: &bridge.pages,
-			Host: &lifeverbs.RuntimeReads{
+			Host: &lv.RuntimeReads{
 				State:  runtime,
 				Files:  hostfacts.FileWatch{State: state},
 				Steps:  pyruntime.HostSteps{CLI: bridge.r},
 				Status: newStatusDeps(home, state, facts, store),
 				Kit:    hostfacts.KitFiles{Home: home},
 			},
-			Record: &lifeverbs.Record{Steps: pyruntime.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}},
-			Flow:   &lifeverbs.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state)},
+			Record: &lv.Record{Steps: pyruntime.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}},
+			Flow:   &lv.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state)},
 		}).Family(),
 	}
 	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)
