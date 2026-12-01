@@ -163,7 +163,6 @@ func TestDevicesMatchPythonOracle(t *testing.T) {
 		Now      float64                    `json:"now"`
 	}
 	loadLifecycleOracle(t, "devices_oracle.json", &o)
-	time.Local = time.UTC
 	for name, all := range map[string]bool{"default": false, "all": true, "all_launching": true} {
 		reads := fixtureReads(t, o.Sessions, o.Now, o.Alive)
 		reads.BgFrozen = func() *lifecycle.BgPause { return &lifecycle.BgPause{HoldUntil: 1700000000} }

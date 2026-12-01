@@ -406,6 +406,9 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
+	// The devices oracle compares clock times with Python's, which ran in UTC. Set once, before any test runs: a test that set it
+	// itself wrote the global while an earlier test's device actor (it keeps no test scope) read it in time.Now (-race, canary r15).
+	time.Local = time.UTC
 	os.Exit(m.Run())
 }
 
