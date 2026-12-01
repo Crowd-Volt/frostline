@@ -165,6 +165,22 @@ class DownStepTests(unittest.TestCase):
         self.assertNotIn("superseded_by", out)  # the device still runs this session
         host._pool_request_refill.assert_not_called()
 
+    def test_finish_releases_the_mounts_of_a_runner_that_was_killed_before_its_exit_trap(
+        self,
+    ) -> None:
+        # an orphaned session (its supervisor died): run.sh never ran its EXIT trap, so the prefix mounts stay; with no process left
+        # the down releases them, and one that still has a process leaves them to the next try
+        for left, released in (([], True), (["1 comm"], False)):
+            with tempfile.TemporaryDirectory() as d:
+                s = {"id": "s1", "state": "ready", "run": d}
+                host = _host(Path(d), s)
+                host.reap_leftovers.return_value = (left, [])
+                host.shutdown_resources.return_value = {"cleanup_verified": True}
+                host._comm.return_value = None
+                with mock.patch("os.listdir", return_value=[]):
+                    lifecycle.down_step(_args("finish"), host)
+            self.assertEqual(host.release_dead_mounts.called, released, left)
+
     def test_finish_of_a_superseded_session_acts_on_the_record_the_core_wrote(
         self,
     ) -> None:

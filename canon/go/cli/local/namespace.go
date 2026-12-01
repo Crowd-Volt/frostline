@@ -38,7 +38,20 @@ func InNamespace(kit, state string, argv []string) (path string, args, env []str
 	if exec.CommandContext(context.Background(), launcher, "up", "--state", state).Run() != nil { //nolint:gosec // the kit's own launcher
 		return "", nil, nil, false
 	}
-	env = append(os.Environ(), "FROSTLINE_HOME="+kit, "FROSTLINE_STATE="+namespaceState)
+	env = append(withoutSudo(os.Environ()), "FROSTLINE_HOME="+kit, "FROSTLINE_STATE="+namespaceState)
 	python, client := LegacyClient(kit, argv)
 	return launcher, append([]string{"enter", "--", python}, client...), env, true
+}
+
+// withoutSudo drops SUDO_* from an environment. The installer runs the account's `frostline setup` through `sudo -u`, so root's
+// SUDO_UID=0 reached the runtime's helpers inside the namespace, which read it as the caller (killrun.py refused its own state folder
+// and the installer's prewarm device could never be cleaned up). Nothing in the namespace runs through sudo.
+func withoutSudo(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "SUDO_") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }

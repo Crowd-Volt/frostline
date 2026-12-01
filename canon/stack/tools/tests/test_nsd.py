@@ -196,6 +196,95 @@ class Mounts(unittest.TestCase):
             self.assertIn(name, sys.modules)
 
 
+class StaleViews(unittest.TestCase):
+    """lab 5, 12-01: the installer's prewarm leaves a stable simulator root mounted from the view the account built; `publish` then
+    moves that view into the root-owned store folder, and the mount (not idmapped) shows root's 0700 files: every later launch died
+    on EACCES ("CoreEmoji framework bundle could not be found", `up` exit 8, `look` timeout)."""
+
+    OWN = "/var/lib/frostline-store.a/1000"
+    KEY = OWN + "/protected/views/" + "a" * 64
+
+    def line(self, mid: int, root: str, point: str, options: str) -> str:
+        return f"{mid} 590 8:1 {root} {point} {options} master:295 - ext4 /dev/root rw"
+
+    def text(self) -> str:
+        return "\n".join(
+            [
+                # the stable root a launch made before publish: same folder, no idmap; and its peer at the state's real path
+                self.line(
+                    550,
+                    self.KEY + "/runtime-resources",
+                    "/var/lib/frostline/sr-5386547c/p/runtime-resources",
+                    "ro,nosuid,nodev,relatime",
+                ),
+                self.line(
+                    551,
+                    self.KEY + "/runtime-resources",
+                    "/home/u/.local/state/frostline/sr-5386547c/p/runtime-resources",
+                    "ro,nosuid,nodev,relatime",
+                ),
+                # a device's own view, made from the account's idmapped view: fine
+                self.line(
+                    556,
+                    self.KEY + "/runtime-resources",
+                    "/var/lib/frostline/dn-22cde608/p/runtime-resources",
+                    "ro,nosuid,nodev,relatime,idmapped",
+                ),
+                # the idmapped store folders themselves, and another account's keys
+                self.line(
+                    627,
+                    self.KEY,
+                    "/var/lib/frostline/protected/views/" + "a" * 64,
+                    "ro,relatime,idmapped",
+                ),
+                self.line(
+                    628,
+                    "/var/lib/frostline-store.a/1001/protected/views/" + "b" * 64,
+                    "/var/lib/frostline/sr-11111111/p/runtime-resources",
+                    "ro",
+                ),
+                self.line(
+                    629, "/home/u/.local/state/frostline", "/var/lib/frostline", "rw"
+                ),
+                "garbage",
+            ]
+        )
+
+    def test_only_the_mounts_of_the_accounts_published_keys_without_the_idmap_are_stale(
+        self,
+    ) -> None:
+        got = N.stale_published_mounts(self.text(), self.OWN, "/var/lib/frostline")
+        self.assertEqual(got, [("sr-5386547c/p/runtime-resources", 550)])
+
+    def test_a_mount_outside_the_state_folder_is_left_alone(self) -> None:
+        text = self.line(7, self.KEY + "/runtime-resources", "/mnt/x", "ro")
+        self.assertEqual(
+            N.stale_published_mounts(text, self.OWN, "/var/lib/frostline"), []
+        )
+
+    def test_the_deepest_mount_goes_first_and_a_stack_lists_each_layer(self) -> None:
+        text = "\n".join(
+            [
+                self.line(1, self.KEY, "/var/lib/frostline/a", "ro"),
+                self.line(2, self.KEY + "/x", "/var/lib/frostline/a/b/c", "ro"),
+                self.line(3, self.KEY, "/var/lib/frostline/a", "ro"),
+            ]
+        )
+        got = N.stale_published_mounts(text, self.OWN, "/var/lib/frostline")
+        self.assertEqual([rel for rel, _ in got], ["a/b/c", "a", "a"])
+        self.assertEqual({mid for _, mid in got}, {1, 2, 3})
+
+    def test_a_descriptors_mount_id_is_read_from_its_fdinfo(self) -> None:
+        with scratch_dir() as d:
+            fd = os.open(d, os.O_PATH | os.O_DIRECTORY)
+            try:
+                mid = N.mount_id_of(fd)
+                rows = open("/proc/self/mountinfo").read().splitlines()
+                self.assertIn(str(mid), [r.split()[0] for r in rows])
+            finally:
+                os.close(fd)
+
+
 class Wire(unittest.TestCase):
     def test_a_message_and_its_descriptors_arrive(self) -> None:
         a, b = socket.socketpair()
@@ -354,6 +443,20 @@ class Programs(unittest.TestCase):
             {"A": "1"},
         )
         self.assertEqual(env, {"PATH": "/usr/bin", "A": "1"})
+
+    def test_a_sudo_callers_identity_is_dropped(self) -> None:
+        # `sudo -u rowan frostline setup` (the installer) made SUDO_UID=0 the "caller" of killrun.py inside the account's namespace
+        env = N.clean_env(
+            {
+                "SUDO_UID": "0",
+                "SUDO_USER": "root",
+                "SUDO_GID": "0",
+                "SUDO_COMMAND": "x",
+                "HOME": "/h",
+            },
+            {},
+        )
+        self.assertEqual(env, {"HOME": "/h"})
 
 
 class Cgroups(unittest.TestCase):

@@ -111,13 +111,19 @@ def scan():
         except (OSError, IndexError, ValueError):
             continue
         procs[int(p)] = ([a.decode(errors='replace') for a in argv], ppid)
-    own = {p for p, (argv, _) in procs.items()
-           if any(t == r or t.startswith(r + '/') for t in argv for r in roots) or device_env(p)}
+    # Another killrun (the launch's own cleanup, or a second `down`) names the same roots in its argv, and so does the launcher's
+    # stand-in that runs it for an account in its own namespace (`frostline_launch.py enter -- ... killrun.py ... ROOT`). Under sudo
+    # those belong to root, which a killrun for the service user never signals; as the account's own processes they matched and one
+    # cleanup killed the other (a LIST answered -9: "launch cleanup could not be verified", `down` of an orphaned device failed).
+    # They are the helper, not the launch: never listed, never signalled, never a parent whose children count as the launch's.
+    helpers = {p for p, (argv, _) in procs.items() if any(os.path.basename(a) == 'killrun.py' for a in argv)}
+    own = {p for p, (argv, _) in procs.items() if p not in helpers
+           and (any(t == r or t.startswith(r + '/') for t in argv for r in roots) or device_env(p))}
     grew = True
     while grew:
         grew = False
         for p, (_, ppid) in procs.items():
-            if ppid in own and p not in own:
+            if ppid in own and p not in own and p not in helpers:
                 own.add(p); grew = True
     return {p: procs[p][0] for p in own if p not in me and (p in PIDFD or pin(p))}
 

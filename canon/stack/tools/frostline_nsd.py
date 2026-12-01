@@ -100,6 +100,7 @@ LANDLOCK_SCOPES_ABI = (
     6  # the first Landlock ABI that scopes signals and abstract unix sockets
 )
 MOUNT_ATTR_RDONLY, AT_RECURSIVE, AT_FDCWD = 1, 1 << 15, -100
+MNT_DETACH = 2
 SYS_OPEN_TREE, SYS_MOVE_MOUNT, SYS_MOUNT_SETATTR = 428, 429, 442
 OPEN_TREE_CLONE, AT_EMPTY_PATH, MOVE_F_EMPTY, MOVE_T_EMPTY = 1, 0x1000, 4, 0x40
 MOUNT_ATTR_NOSUID, MOUNT_ATTR_NODEV = 2, 4
@@ -797,6 +798,101 @@ def build_namespace(
     ready(record)
 
 
+def stale_published_mounts(text: str, own: str, base: str) -> list[tuple[str, int]]:
+    """[(mount point relative to `base`, mount id)] of the mounts of a namespace (mountinfo `text`) that show a published key of the
+    account WITHOUT the idmap. A stable simulator root (`<state>/sr-XXXXXXXX/p/runtime-resources`) outlives its devices and is made
+    from the view the account built in its own state. `publish` then renames that view into the store folder (root's, 0700): the
+    mount follows the folder, shows it as root's and the account cannot enter it any more (EACCES for every file: "CoreEmoji
+    framework bundle could not be found", `up` exit 8). The idmapped view of the same folder, which the account can read, is a
+    different mount: such a mount is stale and a launch must make its own. `own` is the account's published folder
+    (`<store>.a/<uid>`). Only `base` (the state's in-namespace path) is listed: the same mount is also visible at the real path of the
+    state, as a peer, and goes with it."""
+    out = []
+    for line in text.splitlines():
+        fields = line.split()
+        try:
+            fields.index("-")  # a mountinfo row has the separator
+            mount_id = int(fields[0])
+        except ValueError:
+            continue
+        point, root, options = unescape(fields[4]), unescape(fields[3]), fields[5]
+        if "idmapped" in options.split(",") or not (
+            root == own or root.startswith(own + "/")
+        ):
+            continue
+        if point.startswith(base.rstrip("/") + "/"):
+            out.append((point[len(base.rstrip("/")) + 1 :], mount_id))
+    return sorted(out, key=lambda m: -m[0].count("/"))  # the deepest first
+
+
+def mount_id_of(fd: int) -> int | None:
+    """The id of the mount a descriptor lives on (`mnt_id` in its fdinfo, as mountinfo's first field)."""
+    try:
+        with open(f"/proc/self/fdinfo/{fd}") as f:
+            for line in f:
+                if line.startswith("mnt_id:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def drop_stale_published(uid: int, gid: int, name: str, rec: dict[str, Any]) -> int:
+    """Detach, in the account's live namespace, every mount that shows a key the account published without the idmap (see
+    stale_published_mounts). With the account's own file rights and CAP_SYS_ADMIN, through descriptors opened without following a
+    link, and only the mount the list named (its id is read again from the descriptor): all it can unmount is what is already mounted
+    on the account's own state folder. -> how many."""
+    root, holder = store_root(), holder_of(uid, rec)
+    if not root or holder is None:
+        return 0
+    try:
+        with open(f"/proc/{holder}/mountinfo") as f:
+            text = f.read()
+    except OSError:
+        return 0
+    stale = stale_published_mounts(text, f"{root}.a/{uid}", STATE_TARGET)
+    if not stale:
+        return 0
+    pid = os.fork()
+    if pid == 0:
+        status = 1
+        try:
+            join_ns(uid)
+            become(uid, gid, name, groups=True, caps=(CAP_SYS_ADMIN, CAP_SETPCAP))
+            for rel, want in stale:
+                try:
+                    tfd = pin_below(STATE_TARGET, rel, want_dir=True)
+                except (OSError, Refused):
+                    continue  # gone, or no longer a folder
+                try:
+                    if mount_id_of(tfd) != want:
+                        continue  # something else is mounted there now: not what was listed
+                    if _libc.umount2(f"/proc/self/fd/{tfd}".encode(), MNT_DETACH):
+                        print(
+                            f"frostline-nsd: stale view {rel} of uid {uid} not detached: {os.strerror(ctypes.get_errno())}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                finally:
+                    os.close(tfd)
+            status = 0
+        except BaseException as e:  # noqa: BLE001
+            print(
+                f"frostline-nsd: dropping stale views of uid {uid}: {e}",
+                file=sys.stderr,
+                flush=True,
+            )
+        finally:
+            os._exit(status)
+    _, st = os.waitpid(pid, 0)
+    if st != 0:
+        raise Refused(
+            "the service could not drop the account's stale views (journalctl -u frostline-nsd)",
+            "build",
+        )
+    return len(stale)
+
+
 def refresh_ns(uid: int, gid: int, name: str) -> int:
     """Mount into the account's live namespace what was published into its store folder since it was built (a view, a dyld cache): its
     running core and devices see the new keys at once (the namespace is a shared peer group) and nothing is replaced. -> how many."""
@@ -804,6 +900,7 @@ def refresh_ns(uid: int, gid: int, name: str) -> int:
     root = store_root()
     if rec is None or holder_of(uid, rec) is None or not root or rec.get("kit") != KIT:
         return 0
+    drop_stale_published(uid, gid, name, rec)
     rows = mountinfo_rows()
     parts = store_parts(
         store_view(root, uid, rows), store_view(root, uid, rows, own=True)
@@ -1333,8 +1430,11 @@ def apply_redirects(cwd: str | None, stdout: str | None, stderr: str | None) -> 
 
 
 def clean_env(env: dict[str, str], extra: dict[str, str]) -> dict[str, str]:
-    """The caller's environment minus what changes how the next program loads code (LD_*: the dynamic loader; PYTHON*), plus ours."""
-    out = {k: v for k, v in env.items() if not k.startswith(("LD_", "PYTHON"))}
+    """The caller's environment minus what changes how the next program loads code (LD_*: the dynamic loader; PYTHON*) and what names
+    a sudo caller (SUDO_*: the installer runs the account's `frostline setup` through `sudo -u`, so root's SUDO_UID=0 reached the
+    runtime's helpers, which read it as "the caller": killrun.py refused its own state folder and no prewarm device could be
+    cleaned up), plus ours. Nothing the service starts runs through sudo."""
+    out = {k: v for k, v in env.items() if not k.startswith(("LD_", "PYTHON", "SUDO_"))}
     out.update(extra)
     return out
 

@@ -4449,7 +4449,7 @@ def _warm_cli():
         app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
         device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone, killrun=killrun,
         launch_controller_done=launch_controller_done, live_sessions=live_sessions, own_app_run=own_app_run,
-        parser=parser, phases=phases, read_session=read_session, reap_leftovers=reap_leftovers, stage_app=stage_app,
+        parser=parser, phases=phases, read_session=read_session, reap_leftovers=reap_leftovers, release_dead_mounts=release_dead_mounts, stage_app=stage_app,
         stop_by_brief=stop_by_brief, stop_run=stop_run, supervisor_alive=supervisor_alive,
         warm_pool_config=warm_pool_config, warm_pool_file_read=warm_pool_file_read, write_session=write_session,
         read_session_raw=read_session_raw,
@@ -5994,6 +5994,8 @@ def reap_leftovers(s, *, extra_roots=()):
     """lab 3 v53 L3-0299: the launch's processes still alive after its teardown (killrun --list: argv roots, descendants, and
     the device's __mldr_vchroot environment entry) are killed by exact PID, then listed again; returns (left, reaped)."""
     kw = {"extra_roots": extra_roots} if extra_roots else {}
+    if in_namespace():   # the launch unit is the boundary of a device: what a dead supervisor left in it goes, whatever its argv says
+        cgroup_kill_launch_unit(s)
     left = killrun(s, None, **kw)
     if not left:
         return left, []
@@ -6177,7 +6179,12 @@ def release_dead_mounts(s: dict) -> None:
         return
     import frostline_shutdown as shutdown
     unmount = ([] if in_namespace() else ['sudo', '-n']) + ['/usr/bin/python3', '-B', str(CANON / 'tools/frostline_mount.py'), 'umount']
-    shutdown.release_dead_mounts(R, s, unmount)
+    end = time.monotonic() + 10   # measured (lab 5, an orphaned device): one pass freed the view and left the prefix; the next freed it
+    while True:
+        shutdown.release_dead_mounts(R, s, unmount)
+        if not shutdown.has_mounts(R, s) or time.monotonic() >= end:
+            return
+        time.sleep(0.25)
 
 
 def reap_dead_session(s):

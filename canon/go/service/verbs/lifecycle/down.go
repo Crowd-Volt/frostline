@@ -332,9 +332,11 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 	res := plain(answered.Report)
 	// the record is ended after the teardown, by the core: a session whose supervisor did not finish it is ended here, but only
 	// while the record is still this session's
-	if !terminal(before) && answered.State == "ended" {
+	if !terminal(before) && terminal(answered.State) {
+		// an orphaned session (its supervisor died) is answered "failed" by the step, as the CLI shows it; either way it is over and
+		// the record says so, or `devices` lists it as orphaned for ever
 		// the store applies a merge only to the record whose id the document carries (MergeSession), so the id is in it
-		doc, merr := json.Marshal(map[string]any{"id": cur.id, "state": "ended", "ended": unixSeconds(h.now())})
+		doc, merr := json.Marshal(map[string]any{"id": cur.id, "state": answered.State, "ended": unixSeconds(h.now())})
 		if merr == nil {
 			_, _ = h.Sessions.Merge(ctx, key, doc, []string{"state", "ended"}, map[string]json.RawMessage{"id": mustRaw(cur.id)})
 		}
@@ -456,7 +458,11 @@ func truthy(v any) bool {
 	return true
 }
 
-// rows are the live sessions as `down --all` lists them (frostline_sessions.live without the runtime's own devices).
+// rows are the sessions `down --all` stops: the live ones (frostline_sessions.live without the runtime's own devices) and the
+// orphaned ones, whose supervisor is gone before its record ended: nothing else tears down their launch unit (the device tree keeps
+// running up to its 24 minutes), releases their mounts or ends their record, and `devices` shows them for ever (lab 5, 12-01: a
+// supervisor that died, then `down --all` answered "nothing of yours was up" beside 20 live device processes). A record whose supervisor
+// is gone is taken (orphaned, or from a previous boot); one whose `up` has not started its supervisor yet is not.
 func (h *Down) rows(ctx context.Context) ([]lifecycle.DownRow, error) {
 	all, err := h.load(ctx)
 	if err != nil {
@@ -464,8 +470,11 @@ func (h *Down) rows(ctx context.Context) ([]lifecycle.DownRow, error) {
 	}
 	var rows []lifecycle.DownRow
 	for _, s := range all {
-		if terminal(str(s.doc, "state")) || !s.alive || s.device() == bgDevice {
+		if terminal(str(s.doc, "state")) || s.device() == bgDevice {
 			continue
+		}
+		if !s.alive && h.Judge().Judge(&s.rec) == service.Alive {
+			continue // an `up` that has no supervisor yet is starting, not orphaned: it is not this down's to stop
 		}
 		app := ""
 		if a, ok := s.doc["app"].(map[string]any); ok {

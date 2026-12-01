@@ -590,6 +590,8 @@ def _down_finish(
     left, reaped = host.reap_leftovers(
         s
     )  # lab 3 v53 L3-0299: down reaps what the teardown left (exact PIDs)
+    if not left:  # a runner killed before its EXIT trap (an orphaned session) left its prefix mounts
+        host.release_dead_mounts(s)
     waited = None
     if a.wait and s.get("prefix"):
         import frostline_sessions as S

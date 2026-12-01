@@ -467,6 +467,40 @@ func TestDownAllStopsEveryDeviceBySession(t *testing.T) {
 	}
 }
 
+// A device whose supervisor died before its record ended (an OOM kill, a crash) keeps its launch unit and its mounts: down --all stops
+// it too, by its session, and does not answer "nothing of yours was up" beside its live processes.
+func TestDownAllAlsoStopsAnOrphanedSession(t *testing.T) {
+	h := newDown(t, map[string]string{
+		"alice": `{"id":"s1","device":"alice","state":"ready","prefix":"/s/dn-a/p","t_up":1000,"supervisor_pid":4242,"supervisor_t":1099.5}`,
+		"gone":  `{"id":"s9","device":"gone","state":"ready","prefix":"/s/dn-g/p","t_up":900,"supervisor_pid":9999,"supervisor_t":900}`,
+	})
+	h.stopper.finish = ans(map[string]any{"ok": true, "session": "s1", "state": "failed", "down_s": 1.5, "leftover": []any{}, "reaped": []any{}}) // an orphan reads failed
+	h.stopper.allEnded = ports.AllEnded{Settled: true}
+	reply, obj := h.call(member, "", `{"all":true}`)
+	if reply.Err != nil || obj["ok"] != true || obj["count"] != float64(2) {
+		t.Fatalf("down --all: %+v %v", reply.Err, obj)
+	}
+	if got := h.state("gone"); got != "failed" {
+		t.Fatalf("the orphaned session was left %q", got)
+	}
+}
+
+// An `up` that has not started its supervisor yet (no pid, a few seconds old) is starting, not orphaned: down --all leaves it alone.
+func TestDownAllLeavesAnUpThatIsStillStarting(t *testing.T) {
+	h := newDown(t, map[string]string{
+		"alice": `{"id":"s1","device":"alice","state":"ready","prefix":"/s/dn-a/p","t_up":1000,"supervisor_pid":4242,"supervisor_t":1099.5}`,
+		"boot":  `{"id":"s8","device":"boot","state":"launching","prefix":"/s/dn-b/p","t_up":1099}`,
+	})
+	h.stopper.allEnded = ports.AllEnded{Settled: true}
+	reply, obj := h.call(member, "", `{"all":true}`)
+	if reply.Err != nil || obj["count"] != float64(1) {
+		t.Fatalf("down --all: %+v %v", reply.Err, obj)
+	}
+	if got := h.state("boot"); got != "launching" {
+		t.Fatalf("the starting session was %q", got)
+	}
+}
+
 func TestDownAllThatLeavesProcessesIsCleanupFailed(t *testing.T) {
 	h := newDown(t, map[string]string{"alice": `{"id":"s1","device":"alice","state":"ready","prefix":"/s/dn-a/p","t_up":1000,"supervisor_pid":4242,"supervisor_t":1099.5}`})
 	h.stopper.finish = ans(map[string]any{"ok": true, "session": "s1", "state": "ended", "leftover": []any{}})

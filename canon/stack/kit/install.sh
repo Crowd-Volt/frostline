@@ -1382,7 +1382,10 @@ move_old_layout() {
   systemctl daemon-reload
   [ -d "$OLD_STATE" ] || return 0
   if bad_parent=$(state_parents_ok "$OLD_STATE"); then :; else echo "the old state's folders are not root's alone: $bad_parent" >&2; return 1; fi
-  as_account mkdir -p -- "$STATE" || return 1
+  # STATE itself is 0700 from the start (the namespace service refuses a state folder anyone else can enter; mkdir -p would make it
+  # with the account's umask, 0775 on Ubuntu, and state_dirs below never chmods a folder that exists).
+  as_account mkdir -p -- "$(dirname -- "$STATE")" || return 1
+  [ -e "$STATE" ] || [ -L "$STATE" ] || as_account mkdir -m 0700 -- "$STATE" || return 1
   # The old service user READS its own tree (tar stores links as links and never follows them; a hard link to a file it cannot read
   # reads nothing) and the account WRITES its own folders: root never reads the old tree and never creates, chowns or chmods
   # anything inside a folder the account controls, so nothing in the old tree (an app ran as that user) or planted by the account

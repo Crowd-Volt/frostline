@@ -75,6 +75,13 @@ class MoveOldLayout(unittest.TestCase):
             sorted(p.name for p in self.new.iterdir()), ["appdata", "apps"]
         )
 
+    def test_the_state_folder_is_made_0700_whatever_the_umask(self) -> None:
+        # lab 5, 12-01: `mkdir -p` made STATE 0775 (umask 002); state_dirs never chmods an existing folder, and the namespace service
+        # refused it ("must be a directory of yours with mode 700"), so the core unit never started after the first migration
+        r = self.run_move("umask 002")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(os.stat(self.new).st_mode & 0o777, 0o700)
+
     def test_what_the_account_already_has_is_never_replaced(self) -> None:
         self.new.mkdir(parents=True)
         (self.new / "apps").mkdir()

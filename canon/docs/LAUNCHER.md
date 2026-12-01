@@ -47,7 +47,7 @@ mount the service recorded as trusted.
 | `hello` | the caller as the service sees it, the kit it serves, whether the account's namespace is up | anyone |
 | `ns.up {state}` | make (or find) the account's namespace; idempotent. A different kit or state folder replaces it | an account, not a device process |
 | `ns.down {uid?}` | forget the namespace (processes inside keep it until they exit); root names a uid (the installer, at a kit switch) | an account, root |
-| `ns.refresh {uid?}` | mount into the live namespace what was published for the account since it was built (a view, a dyld cache), so its running core sees it; `up` does the same when it finds the namespace for this kit. `frostline_store.py publish` and `attach` ask for it | an account, root |
+| `ns.refresh {uid?}` | mount into the live namespace what was published for the account since it was built (a view, a dyld cache), so its running core sees it, and detach the account's mounts of a published key that are not idmapped (a stable simulator root made from the view before `publish` moved it into the store shows root's 0700 files: EACCES on every launch); `up` does the same when it finds the namespace for this kit. `frostline_store.py publish` and `attach` ask for it | an account, root |
 | `ns.selftest` | make a throwaway namespace, mount in it, drop to the account, check no capability is left (the installer's check) | an account |
 | `mount {argv}` | one of `mount --bind -o ro VIEW TARGET`, `tmpfs PREFIX BYTES`, `umount PATH`, made inside the account's namespace by `frostline_mount.mount_verb` (the root helper's checks: paths below the state, a launch's own folders, the account as owner, no link components) | an account or a device unit's process |
 | `spawn {kind, argv, env, nfds}` | start a process in the account's namespace, as the account; the connection is its handle (below) | see the kinds |
@@ -148,7 +148,7 @@ service's own folder and the container sockets (`docker`, `podman`, `containerd`
   `st_dev` test no longer tells them apart: `connect_in` should then compare the resolved path with the device's own prefix (security note FROM-sec-flake.md).
 
 An upgrade needs the service restarted (the installer does it) and, for a changed store, `frostline_store.py attach` run again once; a launch
-before that is refused with the command to run. `publish` and `attach` ask the service to mount the new views into the account's live namespace (`ns.refresh`); nothing is replaced.
+before that is refused with the command to run. `publish` and `attach` ask the service to mount the new views into the account's live namespace (`ns.refresh`); nothing is replaced, except a mount of a key the account published that was made before it was published (not idmapped): that is detached, and the next launch mounts the idmapped view.
 
 ## What the host needs
 
