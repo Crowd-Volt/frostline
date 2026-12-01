@@ -11,7 +11,7 @@ import (
 	"image/png"
 	"net"
 	"os"
-	"runtime/metrics"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -72,9 +72,9 @@ func main() {
 				}
 			}
 			if os.Getenv("FROSTLINE_BUDGET_COLLECT") == "1" {
-				sample := []metrics.Sample{{Name: "/gc/heap/allocs:objects"}}
-				metrics.Read(sample)
-				_, _ = fmt.Fprintf(os.Stderr, "budget-client %d\n", sample[0].Value.Uint64())
+				var memory runtime.MemStats
+				runtime.ReadMemStats(&memory) // exact: see usage in test/budget
+				_, _ = fmt.Fprintf(os.Stderr, "budget-client %d\n", memory.Mallocs)
 			}
 			if requirePNG && v.Code == 0 && !gotPNG {
 				fmt.Fprintln(os.Stderr, "core call did not deliver a PNG file artifact")

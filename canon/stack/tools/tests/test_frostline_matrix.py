@@ -18,6 +18,10 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import frostline_matrix as matrix  # noqa: E402
 
+# How long one run of the matrix over the fake may take before it counts as hung. A guard, not a budget: eight cells are some fifty
+# Python processes, which took over 15 s on a loaded check box (11-30, 12-01).
+HANG_GUARD_S = 180
+
 
 FAKE = r'''
 import fcntl
@@ -68,9 +72,17 @@ elif verb == 'wait':
     assert args[:2] == ['--for', 'ready']
     assert active.exists()
     if mode == 'overlap':
-        deadline = time.monotonic() + 0.8
-        while time.monotonic() < deadline and len(list(root.glob('m[0-9a-f]*'))) < 2:
-            time.sleep(0.01)
+        # hold this device until a second one is up beside it. A parallel run meets here once and no wait is held after that; a serial
+        # run never does, and says so once (a short window per wait both missed a slow second worker and cost a serial run all eight).
+        met, alone = root / 'overlapped', root / 'ran-alone'
+        deadline = time.monotonic() + 15
+        while not met.exists() and not alone.exists():
+            if len(list(root.glob('m[0-9a-f]*'))) >= 2:
+                met.touch()
+            elif time.monotonic() >= deadline:
+                alone.touch()
+            else:
+                time.sleep(0.01)
 elif verb in ('flow', 'recipe'):
     assert active.exists()
     if mode == 'hang':
@@ -134,7 +146,7 @@ class Matrix(unittest.TestCase):
         return file
 
     def test_help_names_the_direct_kit_path_once(self) -> None:
-        result = subprocess.run([self.extension, '--help'], capture_output=True, text=True, timeout=5)
+        result = subprocess.run([self.extension, '--help'], capture_output=True, text=True, timeout=HANG_GUARD_S)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'usage: {shlex.quote(str(self.extension))}', result.stdout)
         self.assertEqual(result.stdout.count(str(self.extension)), 1)
@@ -154,7 +166,7 @@ class Matrix(unittest.TestCase):
 
     def run_matrix(self, *flags, mode=''):
         argv, env, fake_root, out = self.command(flags, mode=mode)
-        result = subprocess.run(argv, cwd=TOOLS, env=env, capture_output=True, text=True, timeout=15)
+        result = subprocess.run(argv, cwd=TOOLS, env=env, capture_output=True, text=True, timeout=HANG_GUARD_S)
         if result.returncode not in (0, 1):
             self.fail(f'matrix exited {result.returncode}: {result.stderr}')
         receipt = json.loads((out / 'matrix.json').read_text())
@@ -201,7 +213,7 @@ class Matrix(unittest.TestCase):
         for flags in (('--sizes', 'iPhone-17,iPhone-16'), ('--preset', 'full')):
             with self.subTest(flags=flags):
                 argv, env, fake_root, out = self.command(flags)
-                result = subprocess.run(argv, cwd=TOOLS, env=env, capture_output=True, text=True, timeout=15)
+                result = subprocess.run(argv, cwd=TOOLS, env=env, capture_output=True, text=True, timeout=HANG_GUARD_S)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn('does not support --device-type', result.stderr)
                 self.assertEqual((fake_root / 'help-calls').read_text(), 'up\n')
@@ -231,14 +243,14 @@ class Matrix(unittest.TestCase):
             self.assertNotIn('--device-type', args)
             result = subprocess.run(
                 [sys.executable, '-B', '-c', 'import sys, frostline_core; frostline_core.parser().parse_args(sys.argv[1:])',
-                 'up', *args], cwd=TOOLS, env=env, capture_output=True, text=True, timeout=15)
+                 'up', *args], cwd=TOOLS, env=env, capture_output=True, text=True, timeout=HANG_GUARD_S)
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_parallel_bounds(self):
         for parallel in ('0', '17'):
             with self.subTest(parallel=parallel):
                 argv, env, fake_root, out = self.command(['--parallel', parallel])
-                result = subprocess.run(argv, cwd=TOOLS, env=env, capture_output=True, text=True, timeout=15)
+                result = subprocess.run(argv, cwd=TOOLS, env=env, capture_output=True, text=True, timeout=HANG_GUARD_S)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn('--parallel must be between 1 and 16', result.stderr)
                 self.assertFalse((fake_root / 'events').exists())

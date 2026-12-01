@@ -9,7 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"runtime/metrics"
+	"runtime"
 	"strconv"
 	"syscall"
 
@@ -78,16 +78,16 @@ func reportResources() {
 	requests := make(chan os.Signal, 1)
 	signal.Notify(requests, syscall.SIGUSR1)
 	go func() {
-		sample := []metrics.Sample{{Name: "/gc/heap/allocs:objects"}}
+		var memory runtime.MemStats
 		for range requests {
-			metrics.Read(sample)
+			runtime.ReadMemStats(&memory) // exact: see usage in test/budget
 			var stats syscall.Rusage
 			if syscall.Getrusage(syscall.RUSAGE_SELF, &stats) != nil {
 				_, _ = os.Stdout.WriteString("budget-core unavailable\n")
 				continue
 			}
 			_, _ = fmt.Fprintf(os.Stdout, "budget-core %d %d\n",
-				sample[0].Value.Uint64(), stats.Utime.Nano()+stats.Stime.Nano())
+				memory.Mallocs, stats.Utime.Nano()+stats.Stime.Nano())
 		}
 	}()
 }

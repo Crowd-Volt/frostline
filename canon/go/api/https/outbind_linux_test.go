@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,15 +97,25 @@ func TestOutAnnouncementLastsTheCallThenExpires(t *testing.T) {
 	var h *harness
 	var d Digest
 	var during bool
-	h = newHarness(t, &harnessOpts{auth: twoTokens(), audit: log, limits: Limits{ParkTTL: 150 * time.Millisecond},
+	// The server's clock moves only when the test moves it: with the real one and a short TTL, the client's own fetch of the
+	// output (after the exit frame) came too late on a loaded box and was refused as expired.
+	const ttl = time.Minute
+	var passed atomic.Int64
+	pass := func(d time.Duration) { passed.Add(int64(d)) }
+	h = newHarness(t, &harnessOpts{auth: twoTokens(), audit: log, limits: Limits{ParkTTL: ttl},
 		script: func(t *testing.T, conn *wire.Conn, _ *wire.Call, _ []*os.File) {
 			d = h.parkOn(data)
 			mustSend(t, conn, parkedFrame("rec", d, int64(len(data))))
-			time.Sleep(500 * time.Millisecond) // more than three TTLs: the call is still running
+			for end := time.Now().Add(time.Minute); !h.srv.announced(Grant{Name: "admin", Key: 1}, d) && time.Now().Before(end); {
+				time.Sleep(5 * time.Millisecond) // the server relays the frame, and announces it, on its own goroutine
+			}
+			pass(100 * ttl) // the call is still running, however long
 			during = h.srv.announced(Grant{Name: "admin", Key: 1}, d)
 			_ = conn.Send(wire.Exit{Code: 0})
 			_, _, _ = conn.Recv()
 		}})
+	began := time.Now()
+	h.srv.now = func() time.Time { return began.Add(time.Duration(passed.Load())) } // before the first request
 	if _, err := h.client.Call(context.Background(), testCall("alice"), nil, Streams{}, nil,
 		func(context.Context, wire.Artifact, *os.File) error { return nil }); err != nil {
 		t.Fatal(err)
@@ -112,12 +123,17 @@ func TestOutAnnouncementLastsTheCallThenExpires(t *testing.T) {
 	if !during {
 		t.Fatal("the announcement expired while its call was still running")
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	if !h.srv.announced(Grant{Name: "admin", Key: 1}, d) {
+		t.Fatal("the announcement did not last for its TTL after the call ended")
+	}
+	// The call's hold ends a moment after the client has its exit: the clock is moved past one TTL until it has.
+	deadline := time.Now().Add(time.Minute) // a hang guard
 	for h.srv.announced(Grant{Name: "admin", Key: 1}, d) {
 		if time.Now().After(deadline) {
 			t.Fatal("the announcement outlived its TTL after the call ended")
 		}
-		time.Sleep(20 * time.Millisecond)
+		pass(ttl + time.Second)
+		time.Sleep(10 * time.Millisecond)
 	}
 	if code, kind, _ := outStatus(t, h.client, d, ""); code != http.StatusForbidden || kind != string(KindScope) {
 		t.Fatalf("an expired announcement: %d %q", code, kind)

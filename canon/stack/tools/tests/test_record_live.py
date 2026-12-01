@@ -111,6 +111,8 @@ class FakeDisplayHost(threading.Thread):
     native-rec.raw/.idx (the switch names the directory as the device sees it: /Volumes/SystemRoot + host path)"""
     S = 3   # native scale
     take: threading.Event | None = None
+    spacing_ns = None   # set: present times are this far apart from the first, whatever the host's own pace was
+    first_ns = None
 
     def __init__(self, fr, frames, delay, recorder=True):
         super().__init__(daemon=True)
@@ -144,7 +146,10 @@ class FakeDisplayHost(threading.Thread):
             return   # the take never started: the test fails on what the recorder says
         time.sleep(self.delay)
         for _ in range(self.frames):
-            self.present_one()
+            try:
+                self.present_one()
+            except FileNotFoundError:
+                break   # the test ended its take early and removed the folder
             time.sleep(0.01)
         self.close()
 
@@ -152,6 +157,9 @@ class FakeDisplayHost(threading.Thread):
         w, h = W * self.S, H * self.S
         self.count += 1
         ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        if self.spacing_ns:
+            self.first_ns = self.first_ns or ns
+            ns = self.first_ns + (self.count - 8) * self.spacing_ns
         self._header(ns)
         sw = self.fr / REC.NATIVE_SWITCH
         if self.recorder and sw.exists():

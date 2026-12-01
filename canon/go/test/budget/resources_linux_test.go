@@ -20,6 +20,11 @@ import (
 const resourceCalls = 15
 const workloadDirEnv = "FROSTLINE_BUDGET_WORKLOAD"
 
+// usage is one process's cost so far. Allocations is MemStats.Mallocs, read with runtime.ReadMemStats, which empties every P's
+// allocation cache first, so the count is exact. runtime/metrics' /gc/heap/allocs:objects moves only when a cached span is
+// refilled or flushed: a collection inside one measured call charged it with allocations of earlier ones (one call read 2690 to
+// 9376 for the same code, and a loaded box put the median past the budget). Read exactly, the medians differ by a few objects,
+// idle or at three times as many busy processes as CPUs.
 type usage struct {
 	Verb        string `json:"verb"`
 	Allocations uint64 `json:"allocations"`
@@ -101,8 +106,10 @@ func TestDispatchResources(t *testing.T) {
 		if over := syscallsOverBudget(systemCalls, want.Syscalls); over != "" {
 			t.Errorf("%s syscall median %d %s", verb, systemCalls, over)
 		}
-		if want.Allocations == 0 || allocs*5 > want.Allocations*6 {
-			t.Errorf("%s allocation median %d exceeds baseline %d by more than 20%%", verb, allocs, want.Allocations)
+		// 10%, some 670 objects: the room the 20% gave over the lower counts of the old, inexact counter. The exact medians move
+		// by a handful.
+		if want.Allocations == 0 || allocs*10 > want.Allocations*11 {
+			t.Errorf("%s allocation median %d exceeds baseline %d by more than 10%%", verb, allocs, want.Allocations)
 		}
 		if duration > 30*time.Millisecond {
 			t.Errorf("%s median CPU %v exceeds 30 ms", verb, duration)

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,10 +27,12 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/request"
 	"frostline/domain/settle"
+	"frostline/internal/sampler"
 	"frostline/ports"
 
-	// Registers the pure-Go "sqlite" database/sql driver.
-	_ "modernc.org/sqlite"
+	// Registers the pure-Go "sqlite" database/sql driver, whose errors carry SQLite's result code.
+	driver "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // Options configure a Store.
@@ -94,8 +97,8 @@ func openDB(ctx context.Context, path string, opts *Options, chain func() []migr
 		opts.Now = time.Now
 	}
 	// The path is escaped: a `?` or `#` in it must not become a URI parameter (mode=memory would open an empty, unshared store).
-	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?_txlock=immediate&_pragma=busy_timeout(2000)&_pragma=journal_mode(WAL)" +
-		"&_pragma=synchronous(NORMAL)"
+	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?_txlock=immediate&_pragma=busy_timeout(" +
+		strconv.FormatInt(busyWait.Milliseconds(), 10) + ")&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: open %s: %w", path, err)
@@ -105,6 +108,9 @@ func openDB(ctx context.Context, path string, opts *Options, chain func() []migr
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
 	s := &Store{db: db, opts: *opts, chain: chain}
+	if connectErr := connect(ctx, db); connectErr != nil {
+		return nil, errors.Join(fmt.Errorf("sqlite: open %s: %w", path, connectErr), db.Close())
+	}
 	if migrateErr := s.migrate(ctx); migrateErr != nil {
 		return nil, errors.Join(migrateErr, db.Close())
 	}
@@ -112,6 +118,46 @@ func openDB(ctx context.Context, path string, opts *Options, chain func() []migr
 		return nil, errors.Join(checkErr, db.Close())
 	}
 	return s, nil
+}
+
+// busyWait is how long a connection waits for a lock another one holds; busyRetry is how often connect tries again inside it.
+const (
+	busyWait  = 2 * time.Second
+	busyRetry = 5 * time.Millisecond
+)
+
+// connect makes the pool's first connection, which applies the DSN's pragmas. Switching a database that is not in WAL mode yet
+// (a new one) is the one lock busy_timeout does not cover: the connection holds a read lock while it asks for the exclusive one,
+// so SQLite answers SQLITE_BUSY at once instead of calling the busy handler (waiting there could deadlock). Processes that open
+// a new database together therefore try again here, for as long as busy_timeout waits for every other lock. The mode is in the
+// file after the first success, so a later open does not meet this.
+func connect(ctx context.Context, db *sql.DB) error {
+	deadline, cancel := context.WithTimeout(ctx, busyWait)
+	defer cancel()
+	var last error
+	err := sampler.Until(deadline, sampler.Retry, busyRetry, func(context.Context) (bool, error) {
+		last = db.PingContext(ctx) // the caller's context: a try that started is not cut short by the retry window
+		if busy(last) {
+			return false, nil
+		}
+		if last != nil {
+			return true, fmt.Errorf("connect: %w", last)
+		}
+		return true, nil
+	})
+	if err != nil && ctx.Err() == nil && busy(last) {
+		return fmt.Errorf("connect: %w", last) // the window ran out: the database stayed locked, say so, not "deadline"
+	}
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	return nil
+}
+
+// busy reports SQLITE_BUSY, with any extended code.
+func busy(err error) bool {
+	var coded *driver.Error
+	return errors.As(err, &coded) && coded.Code()&0xff == sqlite3.SQLITE_BUSY
 }
 
 // ErrNotDurable means the connection did not come up in WAL mode with synchronous=NORMAL.

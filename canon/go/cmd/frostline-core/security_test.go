@@ -223,9 +223,12 @@ func TestTenThousandSequentialCallsDoNotGrow(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	before := runtime.NumGoroutine()
 	warm(10000)
-	deadline := time.Now().Add(5 * time.Second)
-	for runtime.NumGoroutine() > before+5 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
+	// A call's reply is sent before its goroutine gives the device back (serveCall's deferred finish), and the device's loop
+	// retires its actor when it takes that message: both end a moment after the last reply, and how long a moment is the box's
+	// load. So both are waited for together, and the bound is only a guard against a hang (what grows stays grown).
+	deadline := time.Now().Add(time.Minute)
+	for (runtime.NumGoroutine() > before+5 || b.srv.DeviceActors() != 0) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
 	if after := runtime.NumGoroutine(); after > before+5 {
 		t.Fatalf("goroutines %d → %d", before, after)
