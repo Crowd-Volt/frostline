@@ -73,6 +73,7 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 	manifest := manifestJSON{V: 1, Entries: []manifestEntryJSON{}}
 	remaining := int64(maxTreeBytes)
 	count := 0
+	readers := readersFrom(ctx)
 	walkErr := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -86,6 +87,13 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 		count++
 		if count > maxTreeEntries || strings.Count(name, "/")+1 > maxTreeDepth {
 			return errInputLimit
+		}
+		if readers != nil && !readers.opens(name, entry.IsDir()) {
+			count--
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil // a capture folder goes by what its readers open
 		}
 		switch {
 		case entry.Type()&os.ModeSymlink != 0:
@@ -132,6 +140,9 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 	}
 	if len(manifest.Entries) == 0 {
 		b.Close()
+		if readers != nil && readers.none != nil {
+			return nil, readers.none(path)
+		}
 		return nil, ErrEmptyBundle
 	}
 	if b.Manifest, err = json.Marshal(manifest); err != nil {
@@ -158,7 +169,7 @@ func (b *Bundle) hashFile(ctx context.Context, name string, remaining *int64) (*
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode().Perm() == 0o600 {
+	if info.Mode().Perm() == 0o600 && readersFrom(ctx) == nil {
 		if refusal := privateRefusal(ctx, name); refusal != nil {
 			return nil, refusal
 		}

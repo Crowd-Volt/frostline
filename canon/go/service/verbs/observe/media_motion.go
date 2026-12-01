@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/capturefolder"
 	"frostline/domain/motion"
 	"frostline/domain/observe"
 	"frostline/ports"
@@ -29,20 +30,7 @@ const (
 	motionNext       = "frostline motion start, then the interaction, then frostline motion stop DIR"
 )
 
-func motionRoot() []string {
-	return []string{"motion.jsonl", "tree-start.json", "tree-stop.json", "motion-window.json", "frostline-motion.jsonl", "frostline-motion.1.jsonl"}
-}
-
-func isMotionName(name string) bool {
-	for _, root := range []string{"", "motion/"} {
-		for _, leaf := range motionRoot() {
-			if name == root+leaf {
-				return true
-			}
-		}
-	}
-	return false
-}
+func isMotionName(name string) bool { return capturefolder.MotionFile(name, false) }
 
 func (v *Verbs) serveMotion(ctx context.Context, c *service.Request) (service.Reply, error) {
 	m := v.mediaBegin(c, "motion")

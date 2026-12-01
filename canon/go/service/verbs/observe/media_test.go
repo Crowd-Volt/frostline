@@ -566,3 +566,18 @@ func TestFolderEntriesAreCountedInAllAndGivenBack(t *testing.T) {
 		t.Errorf("closed twice, %d files still counted", got-before)
 	}
 }
+
+// The core keeps of a handed-over folder what the front sends of it (domain/capturefolder): one rule, so a file the front sends is never
+// one the reader drops, and a folder the front leaves out is never one the reader waits for.
+func TestTheReadersKeepWhatTheFrontSends(t *testing.T) {
+	for _, name := range []string{"motion.jsonl", "tree-start.json", "tree-stop.json", "motion-window.json", "frostline-motion.jsonl", "frostline-motion.1.jsonl", "motion/motion.jsonl"} {
+		if !isMotionName(name) {
+			t.Errorf("%s is sent and not kept", name)
+		}
+	}
+	for _, name := range []string{"summary.json", "frames.raw", "motion/summary.json", "other/motion.jsonl", "../motion.jsonl"} {
+		if isMotionName(name) {
+			t.Errorf("%s is kept", name)
+		}
+	}
+}
