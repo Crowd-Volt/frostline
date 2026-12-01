@@ -7,6 +7,7 @@ refusals. The DisplayHost/host_scene halves are checked in source (they build on
 Run: python3 canon/ci/pr_check.py --suite canon/stack/runner --only test_frame_step"""
 import ctypes
 import hashlib
+import importlib.util
 import io
 import json
 import mmap
@@ -1107,6 +1108,55 @@ class InteractiveTests(Base):
         (self.frames / 'display.step').write_bytes(b'\0' * 72)
         self.assertIn('interactive freeze', FrameStep.refusal({'interactive': True, 'pause_at': 1}, self.frames, self.page))
         self.assertIn('true or false', FrameStep.refusal({'interactive': 1}, self.frames, self.page))
+
+
+class TakeReplyWakeTests(Base):
+    """12-01: poll() writes a take's reply, and the runner's loop sleeps up to 5 s on the control folder between polls. The take's
+    last status woke that loop before the take had set its reply, so the loop went back to sleep with the answer waiting: 7 of 40
+    `frame resume` took 1.4-5 s (MEASURED lab 5). The take now signals the page, and the loop waits on that beside the folder."""
+
+    def test_the_reply_is_written_as_soon_as_the_take_ends(self):
+        spec = importlib.util.spec_from_file_location('frostline_watch_test', REPO / 'canon/stack/tools/frostline_watch.py')
+        watching = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(watching)
+
+        class LosesTheCpu(QuietFrameStep):
+            def _answer_pending(self, why):
+                time.sleep(0.3)   # between the last status (which wakes the loop) and the reply: where the loop got in first
+                super()._answer_pending(why)
+
+        self.page.unmapped = lambda: []
+        dh = FakeDisplayHost(self.frames, self.path)
+        dh.start()
+        self.addCleanup(setattr, dh, 'stop', True)
+        saved = NS['FrameStep']
+        NS['FrameStep'] = LosesTheCpu   # poll builds the take from run.py's own name
+        self.addCleanup(NS.__setitem__, 'FrameStep', saved)
+        watch = watching.PathWatch([(self.ctl_dir, watching.IN_CREATE | watching.IN_MOVED_TO)])
+        self.addCleanup(watch.close)
+        (self.ctl_dir / 'frostline-time-scale-w.req').write_text(json.dumps({'id': 'w', 'frame_step': {'interactive': True, 'quiet_ms': 2}}))
+        reply, status = self.ctl_dir / 'frostline-time-scale-w.json', self.ctl_dir / 'frostline-frame-step-w.status'
+        asked, end = None, time.monotonic() + 60
+        while not reply.exists() and time.monotonic() < end:   # the runner's loop: drain, poll, sleep (its idle sleep, made long)
+            watch.drain()
+            self.page.poll(self.ctl_dir, {}, io.BytesIO(), lambda: None, frames=self.frames)
+            if asked is None and status.exists() and json.loads(status.read_text()).get('state') == 'frozen':
+                tmp = self.ctl_dir / '.cmd.tmp'
+                tmp.write_text(json.dumps({'op': 'resume', 'seq': 'r'}))
+                os.replace(tmp, self.ctl_dir / 'frostline-frame-step-w.cmd')
+                asked = time.monotonic()
+            if not reply.exists():
+                watch.wait(extra_fds=self.page.wake_fds(), armed_timeout=30.0 if asked else 0.05, unarmed_timeout=30.0 if asked else 0.05)
+        self.assertIsNotNone(asked, 'the device never froze')
+        self.assertTrue(reply.exists())
+        self.assertLess(time.monotonic() - asked, 20, 'the reply waited for the loop\'s idle timeout')
+        self.assertTrue(json.loads(reply.read_text())['ok'], reply.read_text())
+
+    def test_the_runner_loop_waits_on_the_page(self):
+        loop = RUN[RUN.index('while proc.poll() is None and time.monotonic() - start < args.seconds:'):]
+        loop = loop[:loop.index('finally:')]
+        self.assertIn("TIME_PAGE['page'].wake_fds()", loop)
+        self.assertIn('_ctl_watch.wait(extra_fds=_wake_fds,', loop)
 
 
 class GlassLiveTests(unittest.TestCase):
