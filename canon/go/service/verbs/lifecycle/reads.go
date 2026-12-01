@@ -39,6 +39,8 @@ type Reads struct {
 	LaunchAlias func() (internal, public string)
 	Forwards    func(device string) []lifecycle.Forward
 	Sessions    func(ctx context.Context) (map[string]json.RawMessage, error)
+	// Changed is closed at the next change to the session record at key: a wait on one reads it again then, not on a timer.
+	Changed func(key string) <-chan struct{}
 	// State is the device runtime's read-only records (status, stats and wait); StatusHost the host's status facts; Steps the runtime's
 	// own words for data, snapshot and doctor.
 	State      ports.Reader

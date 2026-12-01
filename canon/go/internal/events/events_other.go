@@ -30,6 +30,9 @@ const Timeout = -1
 // Pidfd is unsupported.
 func Pidfd(int) (int, bool, error) { return -1, false, ErrUnsupported }
 
+// ExitChan is a channel that never fires.
+func ExitChan(int) (<-chan struct{}, func()) { return make(chan struct{}), func() {} }
+
 // Exited is false.
 func Exited(int) bool { return false }
 

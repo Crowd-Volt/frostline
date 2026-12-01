@@ -127,6 +127,37 @@ func Pidfd(pid int) (fd int, gone bool, err error) {
 	return fd, false, nil
 }
 
+// ExitChan returns a channel that is closed when process pid has exited (at once when it is not there), for a caller that
+// selects on channels. stop releases the descriptor early; the channel is then never closed. The wait is on the runtime's own
+// poller, so it costs a goroutine and no thread.
+func ExitChan(pid int) (exited <-chan struct{}, stop func()) {
+	done := make(chan struct{})
+	fd, gone, err := Pidfd(pid)
+	if gone || err != nil { // a process that is not there has exited; one that cannot be watched is not waited for
+		if gone {
+			close(done)
+		}
+		return done, func() {}
+	}
+	if nbErr := unix.SetNonblock(fd, true); nbErr != nil {
+		_ = unix.Close(fd)
+		return done, func() {}
+	}
+	file := os.NewFile(uintptr(fd), "pidfd")
+	rc, err := file.SyscallConn()
+	if err != nil {
+		_ = file.Close()
+		return done, func() {}
+	}
+	go func() {
+		// A pidfd is readable when its process has exited: Read's callback is asked again each time the poller says so.
+		if rc.Read(func(fd uintptr) bool { return Exited(int(fd)) }) == nil {
+			close(done)
+		}
+	}()
+	return done, func() { _ = file.Close() }
+}
+
 // Exited reports whether the process a pidfd names has exited, without waiting.
 func Exited(pidfd int) bool {
 	set := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}} //nolint:gosec // a descriptor

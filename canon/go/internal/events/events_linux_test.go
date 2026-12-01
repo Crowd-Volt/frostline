@@ -131,3 +131,34 @@ func TestWatchOpenFollowsTheFolderNotThePath(t *testing.T) {
 		t.Fatalf("got %d err %v", got, err)
 	}
 }
+
+func TestExitChanClosesWhenTheProcessExits(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "sleep", "0.15")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited, stop := events.ExitChan(cmd.Process.Pid)
+	defer stop()
+	select {
+	case <-exited:
+		t.Fatal("closed before the process exited")
+	case <-time.After(30 * time.Millisecond):
+	}
+	began := time.Now()
+	select {
+	case <-exited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("not closed by the exit")
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Fatalf("closed %v after the check began", took)
+	}
+	_ = cmd.Wait()
+	gone, stopGone := events.ExitChan(cmd.Process.Pid)
+	defer stopGone()
+	select {
+	case <-gone:
+	case <-time.After(time.Second):
+		t.Fatal("a process that is not there has not exited")
+	}
+}

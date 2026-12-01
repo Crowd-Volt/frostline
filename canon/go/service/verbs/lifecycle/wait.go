@@ -14,6 +14,7 @@ import (
 	"frostline/domain/logs"
 	"frostline/domain/observe"
 	"frostline/domain/status"
+	"frostline/internal/events"
 	"frostline/internal/sampler"
 	"frostline/ports"
 	"frostline/schema"
@@ -279,13 +280,15 @@ type waitRun struct {
 	started time.Time
 	h       *Wait
 	c       *service.Request
-	progr   progress
-	arg     string
-	cond    string
-	quiet   quietHold
-	device  string
-	w       who
-	scale   int
+	// pids are the processes whose exit may change what the next look finds: the supervisor and, for device-gone, the app.
+	pids   []int
+	progr  progress
+	arg    string
+	cond   string
+	quiet  quietHold
+	device string
+	w      who
+	scale  int
 }
 
 // waitReport is what one poll saw.
@@ -333,6 +336,11 @@ func (h *Wait) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	var seen seenRow
 	for {
 		polls++
+		var changed <-chan struct{} // taken before the look: a write between the look and the wait is not missed
+		if h.Changed != nil && h.Sleep == nil {
+			changed = h.Changed(storeKey(run.device))
+		}
+		run.pids = run.pids[:0]
 		rep := run.probe(ctx, loopStart)
 		if rep.refusal != nil {
 			return h.refuseLaunch(c, "wait", started, rep.refusal), nil //nolint:nilerr // the refusal is the answer
@@ -359,13 +367,56 @@ func (h *Wait) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		if polls >= waitSlowPolls {
 			period *= 4
 		}
-		if cond == "run-done" || cond == "cache-ready" || cond == "background-idle" || cond == "quiet" {
-			period = max(period, waitStepPeriod)
+		sampled := cond == "run-done" || cond == "cache-ready" || cond == "background-idle" || cond == "quiet"
+		if sampled {
+			period = max(period, waitStepPeriod) // these ask the device runtime, one process a look: no event says they changed
 		}
-		if !h.sleep(ctx, min(period, time.Duration((timeout-waited)*float64(time.Second)))) {
+		left := time.Duration((timeout - waited) * float64(time.Second))
+		if changed != nil && !sampled {
+			// first-ui, ready and device-gone are what the session record and the supervisor say: the next look is when the
+			// record changes or a process exits; waitSafety is the net under a missed wake, not a cadence.
+			if !run.awaitEvents(ctx, min(waitSafety, left), changed) {
+				return service.Reply{}, failure(wire.CodeDeadline, "the wait was cut short by its call's deadline")
+			}
+			continue
+		}
+		if !h.sleep(ctx, min(period, left)) {
 			return service.Reply{}, failure(wire.CodeDeadline, "the wait was cut short by its call's deadline")
 		}
 	}
+}
+
+// storeKey is the session store's key for a device: the solo session has none of its own.
+func storeKey(device string) string {
+	if device == "" {
+		return soloKey
+	}
+	return device
+}
+
+// waitSafety is the longest a wait on the session record goes without looking again: a record change and a process exit wake it
+// sooner, so this only bounds the damage of a wake that never came.
+const waitSafety = 2 * time.Second
+
+// awaitEvents waits for the session record to change, one of the watched processes to exit, or d. It reports false when ctx ended.
+func (r *waitRun) awaitEvents(ctx context.Context, d time.Duration, changed <-chan struct{}) bool {
+	wakes := []<-chan struct{}{changed}
+	var stops []func()
+	defer func() {
+		for _, stop := range stops {
+			stop()
+		}
+	}()
+	for _, pid := range r.pids {
+		exited, stop := events.ExitChan(pid)
+		stops = append(stops, stop)
+		select {
+		case <-exited: // gone already: the look just made saw it, and a channel that is closed would end every wait at once
+		default:
+			wakes = append(wakes, exited)
+		}
+	}
+	return sampler.PauseOrWake(ctx, d, wakes...) == nil
 }
 
 // deviceOf is the device a wait reads: the one named, else the caller's own default on a team box, else the solo session.
@@ -428,6 +479,9 @@ func (r *waitRun) session(ctx context.Context) (*waitSession, *authz.Denial, err
 	now := float64(h.now().UnixNano()) / 1e9
 	l := h.StatusHost.Liveness(parsed.PID, parsed.ID)
 	alive := status.SupervisorAlive(parsed, l, now)
+	if parsed.PID > 0 && alive { // a supervisor that is already gone has nothing to wake the wait with
+		r.pids = append(r.pids, parsed.PID)
+	}
 	recorded, _ := status.EffectiveState(parsed, l, alive, now)
 	var doc map[string]any
 	_ = json.Unmarshal(sess.Raw, &doc)
@@ -466,6 +520,9 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 			}
 			if got != 0 {
 				pid = got
+				if got > 1 {
+					r.pids = append(r.pids, got)
+				}
 			}
 		}
 		gone := s == nil || terminal(s.state) || !s.alive

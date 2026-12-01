@@ -3,9 +3,12 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -150,7 +153,7 @@ func TestTheWaitEndsAtItsDeadlineWhenNothingChanges(t *testing.T) {
 	h.Now = time.Now
 	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc", Now: time.Now()} }
 	started := time.Now()
-	running, _ := h.wait(t.Context(), "d", &ports.Launch{Session: "s", WaitS: 0.3}, nil)
+	running, _ := h.follow(t.Context(), "d", &ports.Launch{Session: "s", WaitS: 0.3}, nil)
 	if running || time.Since(started) > 5*time.Second {
 		t.Fatalf("running %t after %s", running, time.Since(started))
 	}
@@ -159,6 +162,8 @@ func TestTheWaitEndsAtItsDeadlineWhenNothingChanges(t *testing.T) {
 type emptySessions struct{ DownSessions }
 
 func (emptySessions) Get(context.Context, string) ([]byte, bool, error) { return nil, false, nil }
+
+func (emptySessions) Changed(string) <-chan struct{} { return nil }
 
 func upArgs(t *testing.T) service.Args {
 	t.Helper()
@@ -263,5 +268,62 @@ func TestTheRuntimesSpecsCarryEveryArgumentOfTheCatalog(t *testing.T) {
 		if !reflect.DeepEqual(want, got) {
 			t.Errorf("%T and %T differ: catalog %v, spec %v", tc.catalog, tc.spec, want, got)
 		}
+	}
+}
+
+// changingSessions is a record that is written while the wait runs, and says so, as the core's store does.
+type changingSessions struct {
+	DownSessions
+	changed chan struct{}
+	doc     string
+	mu      sync.Mutex
+	reads   int
+}
+
+func (c *changingSessions) Get(context.Context, string) ([]byte, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reads++
+	return []byte(c.doc), c.doc != "", nil
+}
+
+func (c *changingSessions) Changed(string) <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.changed
+}
+
+func (c *changingSessions) write(doc string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.doc = doc
+	close(c.changed)
+	c.changed = make(chan struct{})
+}
+
+// The wait ends when the record says ready, not at the next look: the safety bound is two seconds and the record changes at 40 ms,
+// so only the record's own change can end it in time; and it looks again only for that change, not every quarter second.
+func TestTheWaitEndsWhenTheRecordSaysReadyAndNotLater(t *testing.T) {
+	t.Parallel()
+	tUp := float64(time.Now().UnixNano()) / 1e9 // a launch with no supervisor yet is alive for a while: the wait follows it
+	sessions := &changingSessions{doc: fmt.Sprintf(`{"id":"s","state":"launching","t_up":%f,"supervisor_pid":%d,"supervisor_t":%f}`, tUp, os.Getpid(), tUp), changed: make(chan struct{})}
+	h := &Up{Sessions: sessions}
+	h.Now = time.Now
+	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc", Now: time.Now()} }
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		sessions.write(fmt.Sprintf(`{"id":"s","state":"ready","t_up":%f,"supervisor_pid":%d,"supervisor_t":%f}`, tUp, os.Getpid(), tUp))
+	}()
+	began := time.Now()
+	h.follow(t.Context(), "d", &ports.Launch{Session: "s", WaitS: 30}, nil)
+	took := time.Since(began)
+	sessions.mu.Lock()
+	reads := sessions.reads
+	sessions.mu.Unlock()
+	if took < 40*time.Millisecond || took > 800*time.Millisecond {
+		t.Fatalf("the wait took %v: the record said ready at 40 ms", took)
+	}
+	if reads > 4 {
+		t.Fatalf("the record was read %d times: a wait on events reads when something changed", reads)
 	}
 }

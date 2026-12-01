@@ -21,9 +21,7 @@ const samplerPackage = "internal/sampler"
 // that says what it waits for and what replaces it. A poll that is not here fails the build; an entry whose poll is gone fails it
 // too, so the list can only shrink. It is the list of what the core still looks at again and again.
 var pollLedger = map[string]string{ //nolint:gochecknoglobals // a ledger that only shrinks
-	"service/verbs/lifecycle/up.go:wait":    "R8: up waits on the session record by a look every quarter second",
-	"service/verbs/lifecycle/wait.go:sleep": "R5, R7: wait --for polls the session record, and a Python step each second for file, run, cache and background",
-	"service/verbs/input/input.go:sleep":    "D2-D7: the type, tap-label and scroll verbs pause between looks at the screen",
+	"service/verbs/lifecycle/wait.go:sleep": "R7: wait --for file, run, cache, background and quiet ask a Python step each second (first-ui, ready, device-gone wake on the record)",
 }
 
 // TestNoPollingOutsideTheSampler fails on a sleep, a ticker or a timer re-armed in a loop anywhere in the product code.

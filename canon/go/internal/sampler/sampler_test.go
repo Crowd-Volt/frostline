@@ -133,3 +133,24 @@ func TestHeartbeatBeatsUntilItsContextEnds(t *testing.T) {
 		t.Fatalf("beats %d", beats)
 	}
 }
+
+func TestPauseOrWakeEndsOnAnyOfItsWakes(t *testing.T) {
+	a, b := make(chan struct{}), make(chan struct{})
+	for name, wake := range map[string]chan struct{}{"first": a, "second": b} {
+		done := make(chan error, 1)
+		go func() { done <- sampler.PauseOrWake(t.Context(), time.Hour, a, nil, b) }()
+		time.Sleep(10 * time.Millisecond)
+		wake <- struct{}{}
+		if err := <-done; err != nil {
+			t.Fatalf("%s wake: %v", name, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := sampler.PauseOrWake(ctx, time.Hour, a, b); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+	if err := sampler.PauseOrWake(t.Context(), time.Millisecond, a, b); err != nil {
+		t.Fatal(err)
+	}
+}

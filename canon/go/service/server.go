@@ -185,7 +185,6 @@ type Server struct {
 	conns      atomic.Int64
 	mu         sync.Mutex
 	serving    bool
-	swept      bool
 }
 
 type running struct {
@@ -327,7 +326,10 @@ func (s *Server) Stop() {
 	case <-done:
 	case <-time.After(s.cfg.DrainCap):
 		s.mu.Lock()
-		s.swept = true
+		if next, err := Lifecycle().Next(s.state, EvDrainCap); err == nil { // Cancelling: what registers from here on is cancelled too
+			s.cfg.Log.Info("lifecycle", "from", s.state, "event", EvDrainCap, "to", next)
+			s.state = next
+		}
 		for _, r := range s.inflight {
 			r.cancel(errRestarting)
 		}
@@ -953,7 +955,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	mut := !isRead(verb.Name)
 	s.mu.Lock()
 	s.inflight[id] = &running{cancel: cancel, call: call, mut: mut}
-	if s.swept { // registered after the drain's cancellation sweep: it is cancelled here, under the same lock
+	if s.state.cancelsLate() { // registered after the drain's cancellation sweep: it is cancelled here, under the same lock
 		cancel(errRestarting)
 	}
 	s.mu.Unlock()

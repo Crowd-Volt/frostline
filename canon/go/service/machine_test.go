@@ -65,12 +65,12 @@ func TestLifecycleIllegalTransitions(t *testing.T) {
 		s State
 		e Event
 	}{{Starting, EvProbed}, {Ready, EvOpened}, {Draining, EvProbed}, {Stopped, EvOpened}, {Failed, EvOpened},
-		{Ready, EvDrained}} {
+		{Ready, EvDrained}, {Ready, EvDrainCap}, {Cancelling, EvProbed}, {Cancelling, EvDrainCap}} {
 		if _, err := Lifecycle().Next(c.s, c.e); err == nil {
 			t.Fatalf("%s on %s accepted", c.s, c.e)
 		}
 	}
-	for _, st := range []State{Starting, Reconciling, Draining, Stopped, Failed} {
+	for _, st := range []State{Starting, Reconciling, Draining, Cancelling, Stopped, Failed} {
 		if st.Admits() {
 			t.Fatalf("%s admits calls", st)
 		}
@@ -78,7 +78,7 @@ func TestLifecycleIllegalTransitions(t *testing.T) {
 }
 
 func TestStopIsLegalInEveryLiveState(t *testing.T) {
-	for _, st := range []State{Starting, Reconciling, Ready, Degraded, Draining} {
+	for _, st := range []State{Starting, Reconciling, Ready, Degraded, Draining, Cancelling} {
 		if _, err := Lifecycle().Next(st, EvStop); err != nil {
 			t.Fatalf("SIGTERM in %s is illegal", st)
 		}
@@ -86,5 +86,27 @@ func TestStopIsLegalInEveryLiveState(t *testing.T) {
 	// degraded recovers when a later reconcile pass sees every device
 	if to, _ := Lifecycle().Next(Degraded, EvProbed); to != Ready {
 		t.Fatal(to)
+	}
+}
+
+// The drain's cap passing is an event of the machine, not a flag beside it: from Cancelling, what registers is cancelled.
+func TestTheDrainCapMovesDrainingToCancelling(t *testing.T) {
+	path := []Event{EvOpened, EvProbed, EvStop, EvDrainCap, EvStop, EvDrained}
+	want := []State{Reconciling, Ready, Draining, Cancelling, Cancelling, Stopped}
+	s := Starting
+	for i, e := range path {
+		var err error
+		if s, err = Lifecycle().Next(s, e); err != nil || s != want[i] {
+			t.Fatalf("%s: %v %v", e, s, err)
+		}
+	}
+}
+
+// A call that registers after the drain's cap, or after the service is over, is cancelled where it registers.
+func TestLateCallsAreCancelledFromTheCapOn(t *testing.T) {
+	for st, want := range map[State]bool{Starting: false, Reconciling: false, Ready: false, Degraded: false, Draining: false, Cancelling: true, Stopped: true, Failed: true} {
+		if st.cancelsLate() != want {
+			t.Errorf("%s: cancelsLate %t", st, st.cancelsLate())
+		}
 	}
 }

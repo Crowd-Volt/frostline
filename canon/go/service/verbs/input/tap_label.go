@@ -223,7 +223,7 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 		// every match is covered by another view: the screen may be about to change
 		end := r.verbs.now().Add(time.Duration(max(wait, coveredWait) * float64(r.o.scale()) * float64(time.Second)))
 		for r.verbs.now().Before(end) && view.unreached(pool) && ctx.Err() == nil {
-			r.verbs.pause(ctx, coveredPoll)
+			r.verbs.poll(ctx, r.obs, coveredPoll)
 			again, next, lookErr := r.look(ctx, 0, 0, false)
 			if lookErr != nil {
 				return Reply{}, lookErr

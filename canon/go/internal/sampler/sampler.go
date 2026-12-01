@@ -13,6 +13,7 @@ package sampler
 import (
 	"context"
 	"errors"
+	"reflect"
 	"time"
 )
 
@@ -77,6 +78,44 @@ func Pause(ctx context.Context, d time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// PauseOrWake waits d, or until one of wakes yields (an event that says "look now"; a nil channel never does), or until ctx ends
+// (then ctx's error). It is the one-shot form of Wake, for a wait that is part of a larger state machine.
+func PauseOrWake(ctx context.Context, d time.Duration, wakes ...<-chan struct{}) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	switch len(wakes) {
+	case 0:
+		select {
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	case 1:
+		select {
+		case <-timer.C:
+		case <-wakes[0]:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return nil
+	}
+	cases := []reflect.SelectCase{
+		{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(timer.C)},
+		{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())},
+	}
+	for _, w := range wakes {
+		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(w)})
+	}
+	if chosen, _, _ := reflect.Select(cases); chosen == 1 {
+		return ctx.Err()
+	}
+	return nil
 }
 
 // Until calls probe at once, then every period, until it reports done, fails, or ctx ends (then ctx's error). Bound the wait

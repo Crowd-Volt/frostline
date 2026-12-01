@@ -121,15 +121,51 @@ type Verbs struct { //nolint:govet // read order
 	// now and pause are `type`'s clock; tests run it in virtual time.
 	now   func() time.Time
 	pause func(context.Context, time.Duration)
+	// presents says the display's own presents end a poll (set by New: a test's virtual time has no display to ask).
+	presents bool
 }
 
 // New returns the input verbs over the journaled runner. judge judges --expect-*.
 func New(runner *tapservice.Runner, target Target, screens ports.ObserverOpener, judge service.Expecter) *Verbs {
 	return &Verbs{runner: runner, target: target, screens: screens, judge: judge, millisecond: time.Millisecond,
-		now: time.Now, pause: sleep}
+		now: time.Now, pause: hold, presents: true}
 }
 
-func sleep(ctx context.Context, d time.Duration) { _ = sampler.Pause(ctx, d) }
+// hold is a fixed delay: the app is given time and nothing says when it is done.
+func hold(ctx context.Context, d time.Duration) { _ = sampler.Pause(ctx, d) }
+
+// pollFloor is the soonest a poll returns after it began: a display that presents every frame does not turn a look at the app
+// into one per frame. A poll no longer than the floor is a pause: asking the display costs more than the wait it would save.
+const pollFloor = 30 * time.Millisecond
+
+// pollSlack is how long past its period a poll lets the display host answer a wait for a present.
+const pollSlack = 500 * time.Millisecond
+
+// poll waits before the next look at what the app is doing: until the display presents, or d at most, so that a field that
+// updates is read when it was drawn and not up to d later. Without a display record (or in a test's virtual time) it is a pause of
+// d; so it is when the display host cannot be asked, so that a broken wait is never a faster loop.
+func (v *Verbs) poll(ctx context.Context, obs ports.Observer, d time.Duration) {
+	if !v.presents || obs == nil || d <= pollFloor {
+		v.pause(ctx, d)
+		return
+	}
+	began := time.Now()
+	count, known := obs.Activity(ctx)
+	if !known {
+		v.pause(ctx, d)
+		return
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, d+pollSlack)
+	err := obs.AwaitPresent(waitCtx, count, d)
+	cancel()
+	if err != nil && ctx.Err() == nil { // the display could not be waited on: the old period, not a tight loop
+		hold(ctx, d-time.Since(began))
+		return
+	}
+	if rest := pollFloor - time.Since(began); rest > 0 {
+		hold(ctx, rest)
+	}
+}
 
 // delivery is a plan that may have reached the device: its failure is not "nothing was sent".
 type delivery struct {

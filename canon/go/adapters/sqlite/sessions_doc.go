@@ -108,6 +108,30 @@ func (s *Store) Session(ctx context.Context, key string) (doc []byte, rev int64,
 	return []byte(text), rev, true, nil
 }
 
+// SessionsChanged returns a channel that is closed at the next change to the session record at key (a put, or a merge that
+// wrote), so a wait on a record reads it again when it may have changed and not on a timer. Every writer is in this process: the
+// Python runtime writes through the core's _session verb.
+func (s *Store) SessionsChanged(key string) <-chan struct{} {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	if s.changed == nil {
+		s.changed = map[string]chan struct{}{}
+	}
+	if s.changed[key] == nil {
+		s.changed[key] = make(chan struct{})
+	}
+	return s.changed[key]
+}
+
+func (s *Store) sessionsChanged(key string) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	if ch := s.changed[key]; ch != nil {
+		close(ch)
+		delete(s.changed, key) // the next SessionsChanged makes a new one
+	}
+}
+
 // SessionDoc is Session without the revision (hostfacts.SessionBook).
 func (s *Store) SessionDoc(ctx context.Context, key string) ([]byte, bool, error) {
 	doc, _, found, err := s.Session(ctx, key)
@@ -205,6 +229,9 @@ func (s *Store) PutSession(ctx context.Context, key string, doc []byte, gone fun
 		}
 		return s.recordLaunch(ctx, tx, key, cur, m, box)
 	})
+	if err == nil {
+		s.sessionsChanged(key)
+	}
 	return rev, err
 }
 
@@ -267,6 +294,9 @@ func (s *Store) MergeSession(ctx context.Context, key string, doc []byte, fields
 		wrote = true
 		return nil
 	})
+	if err == nil && wrote {
+		s.sessionsChanged(key)
+	}
 	return wrote, rev, err
 }
 

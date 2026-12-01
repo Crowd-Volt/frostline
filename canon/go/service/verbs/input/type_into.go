@@ -141,7 +141,7 @@ func (t *typed) focusField(ctx context.Context, before *seen) (target, error) {
 		if !t.now().Before(end) {
 			return out, notTyped("no-effect", service.ClassNoEffect, nextLook, "tapped %s but no text input has focus", quoted(t.call.into))
 		}
-		t.pause(ctx, intoFocusPoll)
+		t.poll(ctx, intoFocusPoll)
 	}
 }
 
@@ -256,7 +256,7 @@ func (t *typed) labelled(ctx context.Context, before *seen) (*seen, []int, error
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		t.pause(ctx, intoPoll)
+		t.poll(ctx, intoPoll)
 		next, err := t.screen(ctx)
 		if err != nil {
 			return nil, nil, err
@@ -363,7 +363,7 @@ func (t *typed) quietScreen(ctx context.Context, obs ports.Observer) bool {
 	end, since := t.now().Add(intoQuietMax*time.Duration(t.scale)), t.now()
 	count, known := obs.Activity(ctx)
 	for ctx.Err() == nil && t.now().Before(end) && t.now().Sub(since) < intoQuiet*time.Duration(t.scale) {
-		t.pause(ctx, 50*time.Millisecond)
+		t.v.poll(ctx, obs, 50*time.Millisecond)
 		if now, ok := obs.Activity(ctx); known && ok && now != count {
 			count, since = now, t.now()
 		}

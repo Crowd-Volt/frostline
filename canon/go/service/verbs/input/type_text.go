@@ -336,7 +336,7 @@ func (t *typed) insert(ctx context.Context) (*fields, error) {
 		if held.Status != "no-first-responder" || t.now().Sub(began) >= focusWait {
 			break
 		}
-		t.pause(ctx, focusPoll)
+		t.poll(ctx, focusPoll)
 		body.set("focus_wait_s", number(round2(t.now().Sub(began).Seconds())))
 	}
 	if held.Status == "no-first-responder" || held.Status == "responder-not-key-input" {
@@ -522,7 +522,7 @@ func (f *ackField) Starved() bool {
 
 func (f *ackField) Now() time.Time { return f.t.now() }
 
-func (f *ackField) Sleep(ctx context.Context, d time.Duration) { f.t.pause(ctx, d) }
+func (f *ackField) Sleep(ctx context.Context, d time.Duration) { f.t.poll(ctx, d) }
 
 // readValue is one read of a field that may be unreadable.
 type readValue struct {
@@ -535,7 +535,7 @@ func settled[T comparable](ctx context.Context, t *typed, still, limit time.Dura
 	end := t.now().Add(limit)
 	last, since := read(), t.now()
 	for ctx.Err() == nil && t.now().Before(end) {
-		t.pause(ctx, 100*time.Millisecond)
+		t.poll(ctx, 100*time.Millisecond)
 		if current := read(); current != last {
 			last, since = current, t.now()
 		} else if t.now().Sub(since) >= still {

@@ -35,6 +35,8 @@ type Store interface {
 		box ...lifecycle.BoxState) (bool, int64, error)
 	// Sessions is every record, read at one moment.
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
+	// SessionsChanged is closed at the next change to the session record at key.
+	SessionsChanged(key string) <-chan struct{}
 	// DeviceOwner and RunOwner are the ownership store's two questions.
 	DeviceOwner(ctx context.Context, device string) (string, bool, error)
 	RunOwner(ctx context.Context, run string) (string, bool, error)
@@ -231,6 +233,9 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 	}
 	return nil, errSessionUsage
 }
+
+// Changed is closed at the next change to the session record at key: what a wait on a record reads it again on.
+func (h *Session) Changed(key string) <-chan struct{} { return h.Store.SessionsChanged(key) }
 
 // merge is a compare-and-set merge of the record at key, projected to its run folder when it wrote.
 func (h *Session) merge(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage, own []lifecycle.BoxState) (bool, int64, error) {

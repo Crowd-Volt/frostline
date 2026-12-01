@@ -144,9 +144,9 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 		haveLast := false
 		for { // the field updates on the app's (or the hosted process's) main thread: allow it a moment
 			if pid != 0 {
-				t.pause(ctx, checkHosted)
+				t.poll(ctx, checkHosted)
 			} else {
-				t.pause(ctx, checkEvery)
+				t.poll(ctx, checkEvery)
 			}
 			read, ok := t.values(ctx, key, pid)
 			if err := ctx.Err(); err != nil {
@@ -281,7 +281,7 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 		wait := func(chars int) {
 			end := t.now().Add(settleDeadline(field, value, chars))
 			for ctx.Err() == nil && read && !emptied(cleared, before, field) && t.now().Before(end) {
-				t.pause(ctx, checkEvery)
+				t.poll(ctx, checkEvery)
 				cleared, read = t.values(ctx, "", pid)
 			}
 		}
@@ -452,7 +452,7 @@ func (t *typed) echo(ctx context.Context, body *fields, keys []gesture.TextKey, 
 				body.set("echo_lengths", lengths)
 				return nil
 			}
-			t.pause(ctx, echoPoll)
+			t.poll(ctx, echoPoll)
 		}
 		if expanded && (previous.Text == t.call.text || previous.Text == before.Text(*field)+t.call.text) {
 			break
@@ -508,7 +508,7 @@ func (t *typed) unobserved(ctx context.Context, body *fields, keys []gesture.Tex
 			body.set("confirmed_chars", 0)
 			return nil
 		}
-		t.pause(ctx, checkEvery)
+		t.poll(ctx, checkEvery)
 	}
 }
 

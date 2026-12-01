@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -49,9 +50,11 @@ type Options struct {
 type Store struct {
 	db       *sql.DB
 	load     *sql.Stmt
-	chain    func() []migration // the schema this database is migrated to: the core's, or a member's token database's
+	chain    func() []migration       // the schema this database is migrated to: the core's, or a member's token database's
+	changed  map[string]chan struct{} // by session key: closed and replaced when that record changes (SessionsChanged)
 	opts     Options
 	appended atomic.Int64
+	changeMu sync.Mutex
 }
 
 const selectSnapshot = `SELECT revision, generation, owner, phase, app_epoch, time_scale FROM sessions WHERE device = ?`

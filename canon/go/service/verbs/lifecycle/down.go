@@ -24,6 +24,8 @@ import (
 type DownSessions interface {
 	Get(ctx context.Context, key string) ([]byte, bool, error)
 	Merge(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage) (bool, error)
+	// Changed is closed at the next change to the session record at key (a write by the runtime through the core, or the core's own).
+	Changed(key string) <-chan struct{}
 }
 
 // Down serves `frostline down` (frostline_commands.lifecycle.down): it decides which session is meant, orders the stop, waits

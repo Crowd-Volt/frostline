@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/domain/model"
+	"frostline/internal/events"
 	"frostline/ports"
 )
 
@@ -69,6 +70,9 @@ type Folder interface {
 	Hold() (json.RawMessage, bool)
 	// PNG is the PNG of frame k in the freeze's frame folder: nil unless a regular file of bounded size with the PNG magic.
 	PNG(id string, k int) []byte
+	// Changes says when something may have changed in the folder: a file made, moved in or finished, or the runner gone. A wake
+	// is a hint to look again; a nil channel never fires (a folder with nothing to watch). stop ends the watch.
+	Changes() (wake <-chan struct{}, stop func())
 	// Close ends the hold on the device's folders.
 	Close()
 }
@@ -93,6 +97,20 @@ func NewFolder(ref ports.ControlRef, owner model.Owner, displayStep func(context
 }
 
 func (f *controlFolder) Owner() model.Owner { return f.owner }
+
+// Changes is the folder's inotify watch: the runner and the host both publish by rename, link or write-and-close. The runner's
+// end is not told this way (no event without its pid; its lock on the time page cannot be waited on and then abandoned), so a
+// wait that depends on the runner also looks at it every frameLook.
+func (f *controlFolder) Changes() (<-chan struct{}, func()) {
+	if f.run == nil {
+		return nil, func() {}
+	}
+	watch, err := events.WatchOpen(f.run, events.FilesMade)
+	if err != nil {
+		return nil, func() {}
+	}
+	return watch.Changes(), watch.Close
+}
 
 func (f *controlFolder) HasLaunch() bool { return f.ref.Launch != "" }
 

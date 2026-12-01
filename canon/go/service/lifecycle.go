@@ -10,6 +10,7 @@ const (
 	Ready       State = "ready"
 	Degraded    State = "ready-degraded"
 	Draining    State = "draining"
+	Cancelling  State = "cancelling" // the drain cap passed: calls in flight are cancelled, and a call that registers now is too
 	Stopped     State = "stopped"
 	Failed      State = "failed"
 )
@@ -23,7 +24,8 @@ const (
 	EvProbed        Event = "probed"         // every device unit answered its probe
 	EvProbeDeadline Event = "probe-deadline" // some device did not answer in 10 s
 	EvStop          Event = "stop"           // SIGTERM or stop
-	EvDrained       Event = "drained"        // in-flight empty, or the drain deadline passed
+	EvDrainCap      Event = "drain-cap"      // the drain's time ran out with calls in flight
+	EvDrained       Event = "drained"        // in-flight empty, or the exit grace passed
 	EvFatal         Event = "fatal"          // state store corrupt, invariant broken
 )
 
@@ -39,9 +41,13 @@ func Lifecycle() Table[State, Event] {
 		lt{Ready, EvProbed, Ready}, lt{Ready, EvProbeDeadline, Degraded}, lt{Ready, EvStop, Draining}, lt{Ready, EvFatal, Failed},
 		lt{Degraded, EvProbed, Ready}, lt{Degraded, EvProbeDeadline, Degraded}, lt{Degraded, EvStop, Draining},
 		lt{Degraded, EvFatal, Failed},
-		lt{Draining, EvStop, Draining}, lt{Draining, EvDrained, Stopped}, lt{Draining, EvFatal, Failed},
+		lt{Draining, EvStop, Draining}, lt{Draining, EvDrainCap, Cancelling}, lt{Draining, EvDrained, Stopped}, lt{Draining, EvFatal, Failed},
+		lt{Cancelling, EvStop, Cancelling}, lt{Cancelling, EvDrained, Stopped}, lt{Cancelling, EvFatal, Failed},
 	)
 }
+
+// cancelsLate says a call that registers in this state is cancelled at once: the drain's cap has passed, or the service is over.
+func (s State) cancelsLate() bool { return s == Cancelling || s == Stopped || s == Failed }
 
 // Admits reports whether a service in state s accepts new calls.
 func (s State) Admits() bool { return s == Ready || s == Degraded }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"frostline/domain/model"
+	"frostline/internal/sampler"
 	"frostline/ports"
 )
 
@@ -28,10 +29,13 @@ const (
 	frameOnName          = "frostline-frame-step.on.json"
 	frameFreezeWait      = 120 * time.Second // warm-up, the pre-roll and an idle device (up to 30 s) before the freeze
 	frameAliveEvery      = 500 * time.Millisecond
-	frameStallAfter      = 90 * time.Second // one frame's own bounds: five quiet budgets (2 s) and the 30 s ack timeout, with room
-	frameDocLimit        = 4096
-	frameReplyLimit      = 1 << 20
-	frameLogLimit        = 64 << 20
+	// frameLook is the longest a wait goes without looking again: the folder's changes and the runner's end wake it sooner. It is
+	// the bound of a lost wake and the grain of the wait's own deadlines, not a polling period.
+	frameLook       = 250 * time.Millisecond
+	frameStallAfter = 90 * time.Second // one frame's own bounds: five quiet budgets (2 s) and the 30 s ack timeout, with room
+	frameDocLimit   = 4096
+	frameReplyLimit = 1 << 20
+	frameLogLimit   = 64 << 20
 )
 
 // frameOffNext is what to do about a reason the runner gives for starting a device without frame stepping.
@@ -68,14 +72,29 @@ func frameKind(code string) string {
 }
 
 type clockControl struct {
-	dev Folder
-	w   ports.Waiter
+	dev   Folder
+	w     ports.Waiter
+	wake  <-chan struct{} // the folder says it changed (nil: waits are by time alone); set by arm
+	stop  func()
+	armed bool
+	look  time.Duration // the longest a wait goes without looking (frameLook; a test sets it long to see the wakes alone)
 }
 
 var _ ports.ClockControl = (*clockControl)(nil)
 
 // NewClock is ports.ClockControl over a launch's control folder, its waits on w.
-func NewClock(dev Folder, w ports.Waiter) ports.ClockControl { return &clockControl{dev: dev, w: w} }
+func NewClock(dev Folder, w ports.Waiter) ports.ClockControl {
+	return &clockControl{dev: dev, w: w, stop: func() {}, look: frameLook}
+}
+
+// arm starts watching the folder, before a request that is waited for is published: whatever the runner then writes is not
+// missed. A clock that only reads (status) never arms.
+func (c *clockControl) arm() {
+	if !c.armed {
+		c.armed = true
+		c.wake, c.stop = c.dev.Changes()
+	}
+}
 
 func raw(v any) json.RawMessage {
 	b, err := json.Marshal(v)
@@ -120,10 +139,32 @@ func truthy(r json.RawMessage) bool {
 
 func (c *clockControl) Owner() model.Owner     { return c.dev.Owner() }
 func (c *clockControl) Alive() ports.Aliveness { return c.dev.Alive() }
-func (c *clockControl) Close()                 { c.dev.Close() }
+func (c *clockControl) Close() {
+	c.stop()
+	c.dev.Close()
+}
 
-func (c *clockControl) pause(ctx context.Context, d time.Duration) *ports.ClockFault {
-	if err := c.w.Wait(ctx, d); err != nil {
+// await waits for d at most: a change in the control folder, or the runner's end, ends it at once. With no folder to watch (a
+// test's), it is the waiter's time alone.
+func (c *clockControl) await(ctx context.Context, d time.Duration) *ports.ClockFault {
+	if c.wake != nil {
+		select {
+		case _, open := <-c.wake:
+			if !open { // the watch has ended: waits are by time from here on, never a loop on a closed channel
+				c.wake = nil
+			} else {
+				return nil
+			}
+		default:
+		}
+	}
+	var err error
+	if c.wake != nil {
+		err = sampler.PauseOrWake(ctx, d, c.wake)
+	} else {
+		err = c.w.Wait(ctx, d)
+	}
+	if err != nil {
 		return fault("timeout", "the call ended while the frame command was waiting", with("next", "frostline frame status"))
 	}
 	return nil
@@ -266,6 +307,7 @@ func frameID(kind string) string {
 }
 
 func (c *clockControl) Freeze(ctx context.Context, hz, idle int) (string, *ports.ClockDoc, *ports.ClockFault) {
+	c.arm()
 	rid := frameID("frz")
 	body, _ := json.Marshal(map[string]any{"id": rid, "frame_step": map[string]any{"interactive": true, "hz": hz, "idle_timeout_s": idle, "save": "none"}})
 	tmp, req := ".frostline-time-scale-"+rid+".tmp", "frostline-time-scale-"+rid+".req"
@@ -303,7 +345,7 @@ func (c *clockControl) awaitFrozen(ctx context.Context, rid string) (*ports.Cloc
 		if f := watch.check(); f != nil {
 			return nil, f
 		}
-		if f := c.pause(ctx, 20*time.Millisecond); f != nil {
+		if f := c.await(ctx, c.look); f != nil {
 			return nil, f
 		}
 	}
@@ -315,6 +357,7 @@ func (c *clockControl) awaitFrozen(ctx context.Context, rid string) (*ports.Cloc
 // lock), published exclusively, withdrawn only if it is still the caller's own; the wait ends at once when the runner is gone, and
 // when no frame has been made for frameStallAfter.
 func (c *clockControl) command(ctx context.Context, held *ports.ClockDoc, body map[string]json.RawMessage, wait time.Duration) (got, final *ports.ClockDoc, f *ports.ClockFault) {
+	c.arm()
 	rid := held.Str("id")
 	var salt [3]byte
 	_, _ = rand.Read(salt[:])
@@ -379,7 +422,7 @@ func (c *clockControl) command(ctx context.Context, held *ports.ClockDoc, body m
 			c.withdraw(path, seq)
 			return nil, nil, f
 		}
-		if f := c.pause(ctx, 5*time.Millisecond); f != nil {
+		if f := c.await(ctx, c.look); f != nil {
 			return nil, nil, f
 		}
 	}
@@ -427,6 +470,7 @@ func (c *clockControl) FramePath(id string, k int) string {
 }
 
 func (c *clockControl) Ended(ctx context.Context, rid string, wait time.Duration) (*ports.ClockDoc, *ports.ClockFault) {
+	c.arm()
 	end := c.w.Now().Add(wait)
 	watch := &aliveWatch{c: c, what: "the freeze did not confirm its end"}
 	for c.w.Now().Before(end) { // the take's own end: the parked link handed back, the clock flowing
@@ -436,7 +480,7 @@ func (c *clockControl) Ended(ctx context.Context, rid string, wait time.Duration
 		if f := watch.check(); f != nil {
 			return nil, f
 		}
-		if f := c.pause(ctx, 20*time.Millisecond); f != nil {
+		if f := c.await(ctx, c.look); f != nil {
 			return nil, f
 		}
 	}

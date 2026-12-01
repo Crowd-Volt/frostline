@@ -14,6 +14,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
 	"frostline/domain/status"
+	"frostline/internal/events"
 	"frostline/internal/sampler"
 	"frostline/ports"
 	"frostline/schema"
@@ -239,7 +240,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if begun.Device != "" {
 		key = begun.Device
 	}
-	running, transient := h.wait(ctx, key, &begun, h.progress(c, args))
+	running, transient := h.follow(ctx, key, &begun, h.progress(c, args))
 	spec.Secrets = nil                          // the launch has read them
 	if tgt.Device == "auto" && key != soloKey { // `auto` was the launch's to resolve: the answer is read on the device it took (REVIEW-1799 N1)
 		tgt.Device = key
@@ -302,14 +303,20 @@ func pollVerdict(doc map[string]any, sid string, running bool) string {
 	return "wait"
 }
 
-// wait follows the launch's record until it is ready, over, or the host's time for it has run out (a ready that is being
+// follow follows the launch's record until it is ready, over, or the host's time for it has run out (a ready that is being
 // confirmed is given its short grace). It reports whether the supervisor still ran at the end and the reads it ignored.
-func (h *Up) wait(ctx context.Context, key string, st *ports.Launch, prog *launchProgress) (running bool, transient map[string]int) {
+func (h *Up) follow(ctx context.Context, key string, st *ports.Launch, prog *launchProgress) (running bool, transient map[string]int) {
 	defer prog.done()
 	transient = map[string]int{"orphan_reads": 0, "foreign_reads": 0}
 	deadline := h.now().Add(time.Duration(st.WaitS * float64(time.Second)))
-	pause := func(d time.Duration) bool { return sampler.Pause(ctx, d) == nil }
+	// What ends a wait: the record changing (every write goes through the core's _session, which signals it) or the supervisor
+	// exiting; waitSafety bounds a wake that never came. Where no signal is wired, the old look every quarter second stands.
 	for {
+		var changed <-chan struct{} // taken before the read: a write between the read and the wait is not missed
+		if h.Sessions != nil {
+			changed = h.Sessions.Changed(key)
+		}
+		look := waitSafety
 		cur := h.read(ctx, key)
 		running = cur != nil && cur.rec.SupervisorPID > 0 && h.Judge().Judge(&cur.rec) == service.Alive
 		doc := map[string]any{}
@@ -328,21 +335,41 @@ func (h *Up) wait(ctx context.Context, key string, st *ports.Launch, prog *launc
 		switch verdict {
 		case "foreign_reads":
 			transient[verdict]++
-			if !pause(50 * time.Millisecond) {
+			if !awaitRecord(ctx, 50*time.Millisecond, nil, changed) { // another session's record: a short wait, or its change
 				return running, transient
 			}
 			continue
 		case "stop":
 			return running, transient
 		}
-		next := 250 * time.Millisecond
-		if str(doc, "state") == "first-ui" {
-			next = 50 * time.Millisecond // canon4.23: return within 50 ms of ready
+		next := look
+		if confirming {
+			until, _ := doc["ready_confirm_until"].(float64)
+			next = min(next, time.Duration(max(0, until+0.5-unixSeconds(h.now()))*float64(time.Second)))
 		}
-		if !pause(next) {
+		if left := deadline.Sub(h.now()); left > 0 {
+			next = min(next, left)
+		}
+		if !awaitRecord(ctx, next, cur, changed) {
 			return running, transient
 		}
 	}
+}
+
+// awaitRecord waits for the session record to change, the launch's supervisor (when cur names one that still runs) to exit, or d.
+// It reports false when ctx ended. A nil changed (a store with no signal) leaves d as the only thing that ends it.
+func awaitRecord(ctx context.Context, d time.Duration, cur *record, changed <-chan struct{}) bool {
+	wakes := []<-chan struct{}{changed}
+	if cur != nil && cur.rec.SupervisorPID > 0 {
+		exited, stop := events.ExitChan(cur.rec.SupervisorPID)
+		defer stop()
+		select {
+		case <-exited: // gone already: the read just made saw it
+		default:
+			wakes = append(wakes, exited)
+		}
+	}
+	return sampler.PauseOrWake(ctx, max(d, time.Millisecond), wakes...) == nil
 }
 
 // upLines is frostline_human.r_up (no colour).

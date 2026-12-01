@@ -94,6 +94,9 @@ func (d *Deps) Family() service.Family {
 	store, warm, budget, down, rt, tests, files, push, lend, host, record := d.Store, d.Warm, d.Budget, d.Down, d.Runtime, d.Tests, d.Files, d.Push, d.Lent, d.Host, d.Record
 	reads := *d.Reads // the verbs share one copy that knows the device runtime's steps
 	reads.State, reads.Steps, reads.StatusHost = host.State, host.Steps, host.Status
+	if down.Sessions != nil {
+		reads.Changed = down.Sessions.Changed
+	}
 	add := &Add{Reads: reads, Store: store, Warm: warm, Budget: budget}
 	remove := &Remove{Reads: reads, Store: store}
 	pushFile := &Push{Reads: reads, Files: files, Budget: push}

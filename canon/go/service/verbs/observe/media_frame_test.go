@@ -59,6 +59,7 @@ func (f *fakeFrame) Exists(name string) bool                   { _, ok := f.file
 func (f *fakeFrame) ModTime(name string) (int64, bool)         { at, ok := f.mtimes[name]; return at, ok }
 func (f *fakeFrame) Alive() ports.Aliveness                    { return f.alive }
 func (f *fakeFrame) Close()                                    {}
+func (f *fakeFrame) Changes() (<-chan struct{}, func())        { return nil, func() {} }
 func (f *fakeFrame) Rename(from, to string) error {
 	f.files[to] = slices.Clone(f.files[from])
 	f.tick++

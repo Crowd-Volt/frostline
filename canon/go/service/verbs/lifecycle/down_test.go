@@ -63,6 +63,8 @@ func newDown(t *testing.T, docs map[string]string) *downHarness {
 	return h
 }
 
+func (h *downHarness) Changed(string) <-chan struct{} { return nil }
+
 func (h *downHarness) Get(_ context.Context, key string) ([]byte, bool, error) {
 	doc, ok := h.docs[key]
 	return []byte(doc), ok, nil

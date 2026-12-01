@@ -204,6 +204,9 @@ type typed struct { //nolint:govet // read order
 	// caretVerb says a tree read named the observer's caret verb, and selected is what it said before the text was typed.
 	caretVerb bool
 	selected  *caretAnswer
+	// display is the call's reader of the screen, opened by the first poll.
+	display       ports.Observer
+	displayFailed bool
 }
 
 // typeFailure is a type call that failed: before any input, or with the field not holding the text. body is the whole reply
@@ -338,6 +341,17 @@ func (t *typed) unread(ctx context.Context, err error) (Reply, error) {
 }
 
 func (t *typed) pause(ctx context.Context, d time.Duration) { t.v.pause(ctx, d) }
+
+// poll is pause that ends when the display presents (Verbs.poll).
+func (t *typed) poll(ctx context.Context, d time.Duration) {
+	if t.display == nil && !t.displayFailed && t.v.presents && t.v.screens != nil {
+		var err error
+		if t.display, err = t.v.screens(ctx, model.DeviceID(t.o.request.Call.Device)); err != nil {
+			t.displayFailed = true // not opened again for the rest of the call
+		}
+	}
+	t.v.poll(ctx, t.display, d)
+}
 
 func (t *typed) now() time.Time { return t.v.now() }
 
