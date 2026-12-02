@@ -992,7 +992,7 @@ class ResourceViewTests(unittest.TestCase):
                 entries[relative] = ('d' if name in dirs else 'f', None)
         return layer, {'root': str(layer), 'entries': entries}, (shared, cryptex, kept)
 
-    def split_mount_view(self, base_layer):
+    def split_mount_view(self, base_layer, **kwargs_install):
         real_link = os.link
 
         def across_mounts(source, destination, **kwargs):
@@ -1001,7 +1001,7 @@ class ResourceViewTests(unittest.TestCase):
             return real_link(source, destination, **kwargs)
 
         with patch.object(resource_view.os, 'link', across_mounts):
-            return resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=base_layer)
+            return resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=base_layer, **kwargs_install)
 
     def test_split_mount_image_resolves_into_the_layers_complete_bundle(self):
         """One-person box: the store is another mount than the view, so nothing of it can be hard linked into the view. An
@@ -1030,6 +1030,30 @@ class ResourceViewTests(unittest.TestCase):
         self.assertTrue(image.is_symlink())
         self.assertEqual(image.resolve(strict=True), self.base / kept / 'Kept')
         self.assertIn(kept + '/Kept', {x['relative'] for x in record['bundle_executable_degraded']})
+        resource_view.after(record)
+
+    def test_split_mount_program_is_a_copy_at_its_view_path_and_other_payload_a_link(self):
+        """A bundle's program is started from its view path (the process's bundle), so it is a real file there; the rest of
+        the large payload stays the host escape of the layer file."""
+        layer, _, _ = self.split_mount_store()
+        execute = b'\xcf\xfa\xed\xfe' + bytes(8) + (2).to_bytes(4, 'little') + bytes(resource_view.VIEW_COPY_MAX)
+        dylib = b'\xcf\xfa\xed\xfe' + bytes(8) + (6).to_bytes(4, 'little') + bytes(resource_view.VIEW_COPY_MAX)
+        app = 'Applications/Service.app'
+        write(layer / app / 'Service', execute, 0o555)
+        write(layer / app / 'Plugin.dylib', dylib, 0o555)
+        write(layer / app / 'Info.plist', b'SYNTHETIC SERVICE PLIST')
+        entries = {}
+        for parent, dirs, files in os.walk(layer):
+            for name in dirs + files:
+                relative = os.path.relpath(os.path.join(parent, name), layer)
+                entries[relative] = ('d' if name in dirs else 'f', None)
+        record = self.split_mount_view({'root': str(layer), 'entries': entries}, ls_bundles=True)
+        view = Path(record['view_root'])
+        program = view / app / 'Service'
+        self.assertFalse(program.is_symlink())
+        self.assertEqual(program.read_bytes(), execute)
+        self.assertEqual(stat.S_IMODE(program.stat().st_mode), 0o555)
+        self.assertTrue((view / app / 'Plugin.dylib').is_symlink())
         resource_view.after(record)
 
 

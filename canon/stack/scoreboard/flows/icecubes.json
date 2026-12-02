@@ -90,6 +90,19 @@
    {
     "tap_hosted": [
      201,
+     573
+    ],
+    "process": "safariviewservice",
+    "ready_text": "Save Password",
+    "wait": 6,
+    "tries": 2,
+    "optional": true,
+    "until_gone_text": "Save Password",
+    "note": "iOS's \"Save Password?\" sheet after a password sign-in (SafariViewService) comes a few seconds later, here over GoToSocial's consent page, and takes the Allow tap; answered Not Now, the lowest of its three buttons at y 573 here (MEASURED remote-views 12-02)"
+   },
+   {
+    "tap_hosted": [
+     201,
      561
     ],
     "process": "safariviewservice",

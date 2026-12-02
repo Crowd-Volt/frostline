@@ -529,7 +529,7 @@ def _nofollow_file(rel):
 
 
 LS_DEFINITION_DIRS = ('System/Library/ExtensionKit/ExtensionPoints',)
-LS_VIEW_RULES = 'bundles+definition-dirs+framework-plugins/3'   # lab 2 C19: enters the LaunchServices content key (a rule change reseeds)
+LS_VIEW_RULES = 'bundles+definition-dirs+framework-plugins/4'   # lab 2 C19: enters the LaunchServices content key (a rule change reseeds)
 
 
 def _is_framework_plugins(rel):
@@ -588,6 +588,16 @@ def _macho_identity(path):
             return None
         off += size
     return None
+
+
+def _process_executable(path):
+    """A thin arm64 MH_EXECUTE, a program: the dyld cache holds none (it knows its images by inode, so those are never copied)"""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(16)
+    except OSError:
+        return False
+    return head[:4] == b'\xcf\xfa\xed\xfe' and head[12:] == b'\x02\x00\x00\x00'
 
 
 VIEW_COPY_MAX = 1 << 16   # canon4.26 P193
@@ -876,7 +886,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 # answers EPERM, and the shared-store views the installer prebuilt are used instead; a key it did not build copies.
                 if error.errno not in (errno.EXDEV, errno.EPERM):
                     raise
-                if not _copy_layer_file(rel, m.st_size):
+                # A program runs from its view path, its process's bundle: behind an escape link it ran from the layer, which
+                # LaunchServices has no bundle for (SafariViewService got no Safari container and crashed; no app extensions).
+                if not (_copy_layer_file(rel, m.st_size) or _process_executable(source)):
                     # canon4.26 P193: the layer as a read-only image would make every bundle file a copy (MEASURED: 7,296 files,
                     # 2.43 GB per view, more than a 14 GB CI disk has left). Only the files a scanner lstat()s or CoreFoundation
                     # reads as bundle metadata (plists, strings, anything <= 64 KiB: 5,338 files, 37 MB) and asset catalogs are
