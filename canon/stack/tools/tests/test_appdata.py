@@ -2,9 +2,11 @@
 (the runner's app_data_restore, loaded from the provider's run.py source or the generated stack/runner/run.py)."""
 from _scratch import scratch_dir
 import ast
+import contextlib
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -28,59 +30,133 @@ def _runner_restore():
     return ns['app_data_restore']
 
 
-def _runner_geo_cache():
-    """lab 2 t147: the runner's geo_device_cache (and its GEO_CACHE_REL), from the same run.py source."""
+def _runner_geo_caches():
+    """The runner's geo_caches (with DEVICE_CACHES and device_cache_merge), from the same run.py source."""
     cands = [HERE.parents[1] / 'runner/run.py', HERE.parents[3] / RUNNER_PY,
              HERE.parents[2] / 'frostline' / RUNNER_PY]
-    src = next((p for p in cands if p.is_file() and 'def geo_device_cache' in p.read_text()), None)
+    src = next((p for p in cands if p.is_file() and 'def geo_caches' in p.read_text()), None)
     if src is None:
         return None
     tree = ast.parse(src.read_text())
-    body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name == 'geo_device_cache')
-            or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'GEO_CACHE_REL' for t in n.targets))]
-    ns = {'os': os, 'shutil': shutil, 'time': time, 'Path': Path}
+    names = {'geo_caches', 'device_cache_merge'}
+    body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in names)
+            or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'DEVICE_CACHES' for t in n.targets))]
+    ns = {'os': os, 'shutil': shutil, 'time': time, 'Path': Path, 'contextlib': contextlib, 'sqlite3': sqlite3}
     exec(compile(ast.Module(body=body, type_ignores=[]), str(src), 'exec'), ns)
-    return ns['geo_device_cache']
+    return ns['geo_caches']
 
 
 class GeoDeviceCacheTest(unittest.TestCase):
-    """lab 2 t147: geod's GeoServices cache is kept per device, so a cleared app's first map launch has the tile group."""
-    def setUp(self):
+    """geod's caches and trustd's database are kept per device: a cleared app's, or a test's, first map launch is warm."""
+    def setUp(self) -> None:
         self.d = Path(tempfile.mkdtemp())
-        self.geo = _runner_geo_cache()
+        self.geo = _runner_geo_caches()
         if self.geo is None:
-            self.skipTest('run.py without geo_device_cache (older runner source)')
+            self.skipTest('run.py without geo_caches (older runner source)')
 
-    def tearDown(self):
+    def tearDown(self) -> None:
         shutil.rmtree(self.d)
 
-    def test_refresh_seed_current_none(self):
-        dev = self.d / 'appdata/default'
-        a, b = dev / 'org.example.maps', dev / 'org.example.other'
+    @staticmethod
+    def put(path: Path, data: bytes, age: float = 100) -> Path:
+        """a file written `age` seconds ago (a file written in the last 2 s is left for the next call)"""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        t = time.time() - age
+        os.utime(path, (t, t))
+        return path
+
+    def wal_db(self, path: Path, value: int, age: float = 100) -> sqlite3.Connection:
+        """a WAL-mode database whose newest row is still in its log, with a connection open as geod keeps one"""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(path)
+        db.execute('pragma journal_mode=wal')
+        db.execute('create table if not exists t (k integer)')
+        db.execute('insert into t values (?)', (value,))
+        db.commit()
+        for p in (path, Path(str(path) + '-wal')):
+            t = time.time() - age
+            os.utime(p, (t, t))
+        return db
+
+    def test_refresh_seed_and_newer(self) -> None:
+        dev = self.d / 'appdata/default/.frostline-geo'
         ua, ub = self.d / 'pa/Users/runner', self.d / 'pb/Users/runner'
         ua.mkdir(parents=True)
         ub.mkdir(parents=True)
-        geo = self.geo
-        self.geo = lambda users, store, **kw: geo(users, store.parent / '.frostline-geo', **kw)   # the device's cache directory
-        self.assertEqual(self.geo(ub, b)['action'], 'none')   # nothing anywhere yet
+        self.assertEqual(set(self.geo(ub, dev).values()), {'none'})   # nothing anywhere yet
         g = ua / 'Library/Caches/GeoServices'
-        (g / 'Resources').mkdir(parents=True)
-        (g / 'ActiveTileGroup.pbd').write_bytes(b'tg1')
-        (g / 'Resources/style.styl').write_bytes(b'st')
-        self.assertEqual(self.geo(ua, a)['action'], 'refreshed')
-        self.assertEqual((dev / '.frostline-geo/GeoServices/ActiveTileGroup.pbd').read_bytes(), b'tg1')
-        self.assertEqual(self.geo(ua, a)['action'], 'current')
-        self.assertEqual(self.geo(ub, b, seed=False)['action'], 'none')   # end of a launch: refresh only, never a copy in
-        self.assertFalse((ub / 'Library/Caches/GeoServices').exists())
-        r = self.geo(ub, b)   # a home without a tile group (a cleared or new app) gets the device's copy
-        self.assertEqual(r['action'], 'seeded')
+        self.put(g / 'ActiveTileGroup.pbd', b'tg1')
+        self.put(g / 'Resources/style.styl', b'st')
+        self.put(g / 'Resources/.timezones.tbz.new-12', b'half')   # an in-flight download of geod's: not kept
+        self.put(ua / 'private/var/protected/trustd/valid.txt', b'v')
+        self.put(ua / 'private/var/protected/trustd/private/TrustStore.sqlite3', b'roots')   # the user trust store is not a cache
+        r = self.geo(ua, dev, seed=False)   # the end of a launch (or its 15 s tick): the home's files go to the device
+        self.assertEqual((r['GeoServices'], r['geod'], r['trustd']), (2, 'none', 1))
+        self.assertFalse((dev / 'trustd/private').exists())
+        self.assertEqual((dev / 'GeoServices/ActiveTileGroup.pbd').read_bytes(), b'tg1')
+        self.assertEqual(self.geo(ua, dev, seed=False)['GeoServices'], 0)   # nothing newer: nothing copied
+        self.assertFalse((ub / 'Library/Caches/GeoServices').exists())      # a refresh never copies into a home
+        r = self.geo(ub, dev)   # a home without them (a cleared or new app, a test) gets the device's copy
+        self.assertEqual((r['GeoServices'], r['trustd']), (2, 1))
         self.assertEqual((ub / 'Library/Caches/GeoServices/Resources/style.styl').read_bytes(), b'st')
-        t = time.time() + 60   # geod wrote a newer tile group in b's home: the device copy follows it
-        (ub / 'Library/Caches/GeoServices/ActiveTileGroup.pbd').write_bytes(b'tg2')
-        os.utime(ub / 'Library/Caches/GeoServices/ActiveTileGroup.pbd', (t, t))
-        self.assertEqual(self.geo(ub, b)['action'], 'refreshed')
-        self.assertEqual((dev / '.frostline-geo/GeoServices/ActiveTileGroup.pbd').read_bytes(), b'tg2')
-        self.assertEqual(sorted(p.name for p in (dev / '.frostline-geo').iterdir()), ['GeoServices'])   # no .new/.old left
+        self.assertEqual(self.geo(ub, dev, seed=False)['GeoServices'], 0)   # a seeded copy is not copied back
+        self.put(ub / 'Library/Caches/GeoServices/ActiveTileGroup.pbd', b'tg2', age=10)   # geod wrote a newer tile group
+        self.assertEqual(self.geo(ub, dev, seed=False)['GeoServices'], 1)
+        self.assertEqual((dev / 'GeoServices/ActiveTileGroup.pbd').read_bytes(), b'tg2')
+        self.put(ub / 'Library/Caches/GeoServices/ActiveTileGroup.pbd', b'torn', age=0)   # still being written: next time
+        self.assertEqual(self.geo(ub, dev, seed=False)['GeoServices'], 0)
+        self.assertEqual((dev / 'GeoServices/ActiveTileGroup.pbd').read_bytes(), b'tg2')
+        self.assertEqual(sorted(p.name for p in (dev / 'GeoServices').iterdir()), ['ActiveTileGroup.pbd', 'Resources'])  # no temp left
+
+    def test_sqlite_goes_through_the_backup_api(self) -> None:
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        vault = u / 'Library/Caches/com.apple.geod/Vault/MapTiles'
+        db = self.wal_db(vault / 'MapTiles.sqlitedb', 7)
+        self.put(vault / 'orphan.db-journal', b'a journal is never kept')
+        self.put(vault / 'x.sqlite', b'not a database at all')   # SQLite by its header, not its name: this one is a plain file
+        self.assertTrue((vault / 'MapTiles.sqlitedb-wal').exists())
+        self.assertEqual(self.geo(u, dev, seed=False)['geod'], 2)
+        db.close()
+        kept = dev / 'geod/Vault/MapTiles'
+        self.assertEqual(sorted(p.name for p in kept.iterdir()), ['MapTiles.sqlitedb', 'x.sqlite'])   # no -wal, -shm or -journal
+        with sqlite3.connect(kept / 'MapTiles.sqlitedb') as copy:
+            self.assertEqual(copy.execute('select k from t').fetchall(), [(7,)])
+
+    def test_seeding_replaces_an_older_database_and_its_log_but_not_a_newer_one(self) -> None:
+        dev = self.d / 'dev'
+        u1 = self.d / 'p1/Users/runner'
+        first = u1 / 'Library/Caches/com.apple.geod/Vault/MapTiles/MapTiles.sqlitedb'
+        self.wal_db(first, 7).close()   # closing checkpoints the log into the file: it is as new as that
+        os.utime(first, (time.time() - 50, time.time() - 50))
+        self.assertEqual(self.geo(u1, dev, seed=False)['geod'], 1)
+        u2 = self.d / 'p2/Users/runner'   # a home holding an older database with a log of its own
+        old = u2 / 'Library/Caches/com.apple.geod/Vault/MapTiles'
+        self.put(old / 'MapTiles.sqlitedb', b'old', age=500)
+        self.put(old / 'MapTiles.sqlitedb-wal', b'stale log', age=500)
+        self.assertEqual(self.geo(u2, dev)['geod'], 1)
+        self.assertEqual(sorted(p.name for p in old.iterdir()), ['MapTiles.sqlitedb'])   # the stale log would corrupt the new file
+        with sqlite3.connect(old / 'MapTiles.sqlitedb') as seeded:
+            self.assertEqual(seeded.execute('select k from t').fetchall(), [(7,)])
+        self.assertEqual(self.geo(u2, dev, seed=False)['geod'], 0)   # the seeded copy is not copied back
+        u3 = self.d / 'p3/Users/runner'   # newer commits sit only in this home's log: the home wins
+        live = self.wal_db(u3 / 'Library/Caches/com.apple.geod/Vault/MapTiles/MapTiles.sqlitedb', 9, age=5)
+        self.assertEqual(self.geo(u3, dev)['geod'], 0)
+        live.close()
+
+    def test_one_bad_file_does_not_stop_the_rest(self) -> None:
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        g = u / 'Library/Caches/GeoServices'
+        self.put(g / 'a.pbd', b'a')
+        bad = self.put(g / 'b.pbd', b'b')
+        self.put(g / 'c.pbd', b'c')
+        os.chmod(bad, 0)   # unreadable (the test runs as a user; root reads anything: then all three copy)
+        r = self.geo(u, dev, seed=False)
+        self.assertIn(r['GeoServices'], (2, 3))
+        self.assertTrue((dev / 'GeoServices/a.pbd').exists() and (dev / 'GeoServices/c.pbd').exists())
+        self.assertEqual([p.name for p in (dev / 'GeoServices').iterdir() if p.name.startswith('.')], [])   # no temp left
 
 
 class AppDataTest(unittest.TestCase):
