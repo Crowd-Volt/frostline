@@ -89,7 +89,7 @@ func TestDoctorIsNotRefusedWhileTheAccountHoldsItsCallShare(t *testing.T) {
 		}
 		return service.Reply{}, nil
 	}
-	b := newBoxWith(t, time.Second, map[string]service.Handler{"look": hold}) // doctor stays the legacy verb it is: the fake CLI holds it
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"look": hold}) // doctor and ps stay legacy verbs here: the fake CLI answers
 	for i := range service.MaxPerUID {
 		w := dial(t, b.sock)
 		must(t, w.Send(call("look", "d"+strconv.Itoa(i), `{}`, nil)))
@@ -106,10 +106,14 @@ func TestDoctorIsNotRefusedWhileTheAccountHoldsItsCallShare(t *testing.T) {
 	if r := roundTrip(t, b.sock, call("look", "dx", `{}`, nil)); r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeBusy {
 		t.Fatalf("the account's %dth call was not refused: %+v", service.MaxPerUID+1, r)
 	}
+	// the process query, which the tools of those calls make, is answered (12-02: the 8-device typing proof)
+	if r := roundTrip(t, b.sock, call("ps", "dp", `{}`, nil)); r.exit == nil || r.exit.Error != nil {
+		t.Fatalf("ps was refused while the account held %d calls: %+v", service.MaxPerUID, r)
+	}
 	// doctor is admitted, up to its own share, and no further
 	for i := range service.MaxDiagCalls {
 		w := dial(t, b.sock)
-		must(t, w.Send(call("doctor", "sleep", `{}`, nil)))
+		must(t, w.Send(call("doctor", "sleep"+strconv.Itoa(i), `{}`, nil))) // one device queue takes fewer than the share
 		frame, fds, err := w.Recv()
 		must(t, err)
 		for _, fd := range fds {
@@ -119,7 +123,7 @@ func TestDoctorIsNotRefusedWhileTheAccountHoldsItsCallShare(t *testing.T) {
 			t.Fatalf("doctor %d was refused while the account held %d calls: %+v", i, service.MaxPerUID, frame)
 		}
 	}
-	if r := roundTrip(t, b.sock, call("doctor", "sleep", `{}`, nil)); r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeBusy {
+	if r := roundTrip(t, b.sock, call("doctor", "sleep-more", `{}`, nil)); r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeBusy {
 		t.Fatalf("doctor %d was not refused: %+v", service.MaxDiagCalls+1, r)
 	}
 }
