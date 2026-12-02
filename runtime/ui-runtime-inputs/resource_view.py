@@ -1038,13 +1038,12 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                         bundle_links.append({'relative': rel, 'source': str(layer_file), 'composed': str(p), 'layer': True,
                                              'uuid': ident[1], 'device': lm.st_dev, 'inode': lm.st_ino, 'size': lm.st_size})
                         return True
-            # canary 12-01 r16: on a one-person box (any shared-store account) the layer and the composed runtime are read-only mounts of the
-            # store, not the view's mount, so no link can be made (EXDEV: 1923 executables in a view). The old symlink realpaths back into
-            # the composed bundle, which holds the image and its Info.plist only: a bundle lookup from the image (UIImage named in
-            # MobileSafari.framework, ManagedConfiguration's defaults: layer files) finds nothing, and a fresh Safari died at its start page
-            # (check 5 open-url, rc 8). The image becomes a checked copy at the view path, as P193 does for sibling images: its real path
-            # is the view's bundle, as a hard link's is. (An escape link to the layer file gave the dyld cache builder no Foundation.)
-            if error.errno in (errno.EXDEV, errno.EPERM, errno.EACCES) and p.name not in keep_composed_images:
+            # canary 12-01 r16: on a one-person box (any shared-store account) the layer and the composed runtime are read-only store
+            # mounts, not the view's, so no link can be made (EXDEV: 1923 executables). The symlink realpaths into the composed bundle (image
+            # and Info.plist only): MobileSafari.framework's Assets.car is not there, and a fresh Safari died at its start page (open-url,
+            # rc 8). The cryptex images (Safari, WebKit: 18, 219 MB) become copies at the view path. The dyld cache holds none of them and
+            # validates the ones it holds by inode and mtime: a copy of a cached image is a root override loaded beside it (Bluesky down).
+            if error.errno in (errno.EXDEV, errno.EPERM, errno.EACCES) and '/System/Cryptexes/' in str(q) and p.name not in keep_composed_images:
                 shutil.copyfile(p, q)
                 os.chmod(q, stat.S_IMODE(m.st_mode) & 0o555)
                 bundle_links.append({'relative': rel, 'source': str(p), 'copied': True, 'size': m.st_size, 'sha256': _file_sha(q), 'source_inode': m.st_ino})
