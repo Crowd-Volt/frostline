@@ -190,6 +190,9 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 		}
 		defer device.Close()
 	}
+	if device.AppExited(ctx) { // no observer left to hand the link to: asking would only time out
+		return r.failed(urlAppGone(session)), nil
+	}
 	before, haveBefore := device.Presented(ctx)
 	scheme := observe.LinkScheme(url)
 	if scheme == "" {

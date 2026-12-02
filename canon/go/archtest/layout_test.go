@@ -83,7 +83,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/blob_store.go":          35723,
 	"cmd/frostline-core/device_broker_linux.go": 8230,
 	"cmd/frostline-core/enroll_handler.go":      7420,
-	"cmd/frostline-core/main.go":                16947,
+	"cmd/frostline-core/main.go":                16771,
 	"cmd/frostline-core/observe_history.go":     1753,
 	"cmd/frostline-core/observe_look.go":        13235,
 	"cmd/frostline-core/observe_look_early.go":  2036,
@@ -192,7 +192,7 @@ var handlersOutsideVerbs = map[string]int{
 	"cmd/frostline-budget-fakecore/main.go":    2,
 	"cmd/frostline-core/blob_handler.go":       1, // the _blob verb
 	"cmd/frostline-core/enroll_handler.go":     1, // the _enroll verb
-	"cmd/frostline-core/main.go":               5, // the legacy route, the read wrappers and the observation closures
+	"cmd/frostline-core/main.go":               4, // the legacy route, the read wrappers and the observation closures
 	"cmd/frostline-core/observe_look.go":       1, // the look verb (E1 cmd emptying)
 	"cmd/frostline-core/observe_screenshot.go": 2, // the screenshot verb (E1 cmd emptying)
 	"cmd/frostline-core/observe_uitree.go":     2, // the ui-tree verb (E1 cmd emptying)

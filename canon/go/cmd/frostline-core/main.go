@@ -353,12 +353,6 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 // observations is the observe family and the screen reads.
 func observations(bridge *legacyBridge, home, state string, uid uint32) service.Family {
 	history, trees := &lookHistory{}, &treeHistory{}
-	read := func(name string, run func(context.Context, *service.Request) service.Reply) service.Native {
-		return service.Native{Name: name, Repeat: service.ReadOnly,
-			Handle: func(ctx context.Context, call *service.Request) (service.Reply, error) {
-				return renderObservationFailure(call, run(ctx, call)), nil
-			}}
-	}
 	verbs := &observeverbs.Verbs{
 		Open: hostfacts.OpenObserver(state, uid, bridge.owners), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(),
 		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid},
@@ -369,14 +363,17 @@ func observations(bridge *legacyBridge, home, state string, uid uint32) service.
 		Browser: &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},
 	}
 	family := verbs.Family()
+	screen := func(name string, run observeverbs.ScreenRun) service.Native {
+		return verbs.ScreenRead(name, run, renderObservationFailure)
+	}
 	family.Verbs = append(family.Verbs,
-		read("look", func(ctx context.Context, c *service.Request) service.Reply {
+		screen("look", func(ctx context.Context, c *service.Request) service.Reply {
 			return lookLabels(ctx, c, state, uid, bridge.owners, history)
 		}),
-		read("screenshot", func(ctx context.Context, c *service.Request) service.Reply {
+		screen("screenshot", func(ctx context.Context, c *service.Request) service.Reply {
 			return bridge.screenshotToCaller(ctx, c, uid)
 		}),
-		read("ui-tree", func(ctx context.Context, c *service.Request) service.Reply {
+		screen("ui-tree", func(ctx context.Context, c *service.Request) service.Reply {
 			return uiTreeRead(ctx, c, state, uid, bridge.owners, trees)
 		}))
 	observeverbs.GiveUsage(family.Verbs)

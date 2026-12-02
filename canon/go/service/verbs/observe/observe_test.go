@@ -51,12 +51,13 @@ type fakeObserver struct {
 	frame     int
 	count     uint64
 	scale     int64
+	exited    bool
 }
 
 func (o *fakeObserver) Geometry() model.Geometry       { return model.Geometry{Width: 402, Height: 874} }
 func (o *fakeObserver) TimeScale() int64               { return max(o.scale, 1) }
 func (o *fakeObserver) Check(context.Context) error    { return nil }
-func (o *fakeObserver) AppExited(context.Context) bool { return false }
+func (o *fakeObserver) AppExited(context.Context) bool { return o.exited }
 func (o *fakeObserver) Read(ctx context.Context, _ bool) (ports.Screen, error) {
 	if deadline, bounded := ctx.Deadline(); bounded && o.readTakes != 0 && o.clock != nil && o.clock.now.Add(o.readTakes).After(deadline) {
 		o.clock.now = deadline                                            // the read is cut when the deadline comes
