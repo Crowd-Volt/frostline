@@ -210,7 +210,7 @@ def inspect(state, session, app_run, runtime_stopped, custody=True):
             generation = mapping(view['view_generation'])
             key = generation['key']
             cache = mapping(receipt['view_cache'])
-            if (not re.fullmatch('[0-9a-f]{64}', key) or cache['key'] != key or cache['state'] not in ('reused', 'mounted')
+            if (not re.fullmatch('[0-9a-f]{64}', key) or cache['key'] != key or cache['state'] not in ('reused', 'mounted', 'built', 'built-concurrently')
                     or view['view_root'] != str(prefix / 'runtime-resources')
                     or generation['home'] != str(state / 'protected/views' / key)):
                 raise ValueError('private view receipt mismatch')

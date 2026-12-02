@@ -108,9 +108,14 @@ class Resources(unittest.TestCase):
                 self.assertEqual(out["errors"], [])
                 self.assertEqual(out["retained_shared_caches"], [])
                 self.assertIn("no stable simulator root", out["shared_cache_identity"])
-        self.receipt["view_cache"]["state"] = "mounted"
-        self.write()
-        self.assertTrue(self.inspect(rows=[])["cleanup_verified"])
+        # "built": the launch made the view itself (canary 12-02: the first XCTest launch after an install answered
+        # cleanup-failed, and passed on the retry that reused the view)
+        for state in ("mounted", "built", "built-concurrently"):
+            with self.subTest(state=state):
+                self.receipt["view_cache"]["state"] = state
+                self.write()
+                out = self.inspect(rows=[])
+                self.assertTrue(out["cleanup_verified"], out)
 
     def test_a_launch_without_a_stable_root_still_needs_a_matching_private_view_and_clean_mounts(
         self,
