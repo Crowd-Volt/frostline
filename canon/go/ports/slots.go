@@ -1,0 +1,26 @@
+package ports
+
+import "context"
+
+// SlotRefusal is a team box saying a launch would get no device slot: which limit it is, the counts the box holds, and the devices the
+// caller already runs. Message is the arbiter's own sentence for people (it names the limit).
+type SlotRefusal struct {
+	Message string
+	// Scope is "member" (the caller's own cap), "box" (the cap of every member together) or "not-member" (the account is not on the team).
+	Scope string
+	// Devices are the names of the devices the caller runs now (internal chores left out).
+	Devices  []string
+	Held     int
+	Slots    int
+	BoxHeld  int
+	BoxSlots int
+}
+
+// SlotGate is the question `up` asks before it does any work: could this account start one more device now? The enforcement stays
+// where the supervisor is forked (the arbiter takes the slot under one lock); this is what lets a refusal come back at once instead
+// of after the launch waited for a supervisor that never started. A box with no team, or one that cannot be asked, has room: the
+// enforcement answers there.
+type SlotGate interface {
+	// Room is nil when a launch would get a slot, else why not.
+	Room(ctx context.Context) (*SlotRefusal, error)
+}

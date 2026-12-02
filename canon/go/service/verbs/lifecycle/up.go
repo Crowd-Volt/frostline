@@ -28,6 +28,8 @@ type Up struct {
 	Runtime  ports.Booter
 	Sessions DownSessions
 	Add      *Add
+	// Slots is the team box's device-slot precheck (nil on a box with none): a refused slot answers here at once.
+	Slots ports.SlotGate
 	Reads
 }
 
@@ -216,6 +218,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return service.Reply{}, failure(wire.CodeUsage, "up takes no arguments of that kind")
 	}
 	tgt := launchTarget(c, c.Args)
+	if f := h.slotRoom(ctx, tgt); f != nil {
+		return h.refuseLaunch(c, "up", started, f), nil
+	}
 	secrets, err := launchSecrets(c.LaunchSecrets)
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, cliFail("usage", err.Error(), nil)), nil

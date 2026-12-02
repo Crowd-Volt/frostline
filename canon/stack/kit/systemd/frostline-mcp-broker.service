@@ -1,0 +1,38 @@
+# The MCP broker (a systemd USER unit, started by frostline-mcp-broker.socket): the one place a served `frostline mcp` session is
+# started from. Serve (frostline-serve.service) execs nothing and is the process that parses the network; a session's tool calls run
+# the kit's Python (Code Mode), its worker scope (systemd --user, this very manager) and the contained worker, so they start here: a
+# unit of the account, which accepts only the account's own serve unit (api/local.ReadPeer: uid, still alive, not NoNewPrivs, cgroup
+# user@UID.service/app.slice/frostline-serve.service) and starts exactly one program, the kit's front as `frostline mcp`, with an
+# argv it rebuilds from checked words (cli/serve ParseMCPWords). A scoped token's limits reach the session's tool calls through their
+# environment (cli/serve MCPAuthority, read by Code Mode's run policy): a drive token gets the drive verbs, a pinned token only its
+# devices; the broker never raises them.
+#
+# WHAT THIS UNIT DOES NOT CONTAIN. Nothing: a session runs as the account, with the account's rights, and could ask the same user
+# manager for any process (`systemd-run --user`, which Code Mode needs). The restrictions of the old system unit (a seccomp filter,
+# an address-family list, a capability bound) are gone for two reasons. A user manager without CAP_SYS_ADMIN turns every seccomp-based
+# directive into NoNewPrivileges, and the core refuses a NoNewPrivs peer: a session's front and tool calls could not reach it. And
+# the directives that give a unit a mount namespace need a user namespace, which Ubuntu's AppArmor restriction denies a user manager.
+# What stands between a session and the account: the peer check (only the account's own serve unit connects), the broker's re-check
+# of the words and the authority, the front's origin rules, Code Mode's run policy and contained worker (REVIEW-1685b), and the
+# core's per-account checks. The account is the boundary against other accounts, not the session against its own account.
+#
+# KillMode=control-group: stopping, restarting or losing the broker ends every process of its sessions here. A session's keeper,
+# which outlives the broker for a kept device or one in its reconnect grace, runs in a scope of the account's manager.
+[Unit]
+Description=Frostline MCP broker
+Requires=frostline-mcp-broker.socket
+Wants=frostline-core.socket
+After=frostline-mcp-broker.socket frostline-core.socket
+ConditionPathExists=!/etc/frostline/core-switch.lock
+
+[Service]
+Type=simple
+ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 _mcp-broker
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=20
+KillMode=control-group
+UMask=0077
+MemoryMax=2G
+TasksMax=512
+LimitNOFILE=8192

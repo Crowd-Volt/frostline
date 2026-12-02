@@ -1,0 +1,185 @@
+"""frostline_bgbuild.py: the runtime's side of a shared-cache build (the `_cache-build` worker, tenancy P3 round 4): the box's build lease, the
+kernel's memory kill of the build's launch unit, and a launch that can be ended. The service's side is frostline_buildlease.py."""
+
+import contextlib
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import frostline_nsproto as proto
+
+WAIT_S = (
+    2400  # a build waits this long for its turn on the box and for the memory it needs
+)
+GIB = 1 << 30
+
+
+class LeaseError(Exception):
+    """The service answered no: the build does not run (the message says why)."""
+
+
+class Lease:
+    """A held build lease: `acquire()` returns when the box gives the build its turn and its memory; `release()` (or the end of the process)
+    gives it back. `acquire` returns None when there is no service or it does not know the operation: the build runs as it always did."""
+
+    def __init__(self, path: str | None = None) -> None:
+        self.path, self.sock = path, None
+
+    def acquire(
+        self,
+        timeout: float,
+        on_wait: Callable[[str], None] | None = None,
+    ) -> dict[str, Any] | None:
+        try:
+            self.sock = proto.connect(self.path, 10)
+            proto.send_frame(self.sock, {"v": proto.PROTOCOL, "op": "build.lease"})
+        except (proto.ProtocolError, OSError):
+            self.release()
+            return None
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self.release()
+                raise LeaseError(
+                    f"the shared-cache build did not get its turn and its memory within {timeout / 60:.0f} minutes"
+                )
+            self.sock.settimeout(min(left, 5.0))
+            try:
+                reply, _ = proto.recv_frame(self.sock)
+            except TimeoutError:
+                continue
+            except (EOFError, OSError, proto.ProtocolError) as e:
+                self.release()
+                raise LeaseError(
+                    f"the namespace service dropped the build lease: {e}"
+                ) from e
+            if not reply.get("ok"):
+                self.release()
+                if (
+                    reply.get("code") == "protocol"
+                ):  # an older service: no lease, as before
+                    return None
+                raise LeaseError(str(reply.get("err") or "refused"))
+            if reply.get("state") == "granted":
+                self.sock.settimeout(None)
+                return reply
+            if on_wait is not None:
+                on_wait(str(reply.get("why") or reply.get("state")))
+
+    def release(self) -> None:
+        if self.sock is not None:
+            with contextlib.suppress(OSError):
+                self.sock.close()
+            self.sock = None
+
+
+def take(on_wait: Callable[[str], None]) -> tuple[Lease | None, str | None]:
+    """The box's one build at a time and the memory it needs. Returns (lease, None), or (None, why) when the box did not give the build its
+    turn. A box without the service, or a personal one, gives nothing and takes nothing: the build runs as it always did."""
+    lease = Lease()
+    try:
+        lease.acquire(WAIT_S, on_wait)
+    except LeaseError as e:
+        return None, f"the shared-cache build did not start: {e}"
+    return lease, None
+
+
+def oom_kill(s: dict[str, Any], cgroup_dir: Path | None) -> dict[str, Any] | None:
+    """The kernel ended the build's launch unit for its memory limit: {'unit', 'kills', 'limit', 'peak'} (bytes), else None. Read from the live
+    unit's cgroup (CGROUP_DIR: where the user manager puts its units), or from the record the unit's stop hook wrote (a unit that is gone
+    has no cgroup)."""
+    import frostline_runs as FRU
+
+    run = s.get("run")
+    unit = FRU.launch_unit(s) if run else None
+    if not unit:
+        return None
+
+    def num(path: Path) -> int | None:
+        try:
+            return int(path.read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            return None
+
+    d = cgroup_dir / (unit + ".service") if cgroup_dir is not None else None
+    if d is not None and d.is_dir():
+        try:
+            kills = int(
+                dict(
+                    line.split()
+                    for line in (d / "memory.events").read_text().splitlines()
+                ).get("oom_kill", 0)
+            )
+        except (OSError, ValueError):
+            kills = 0
+        if kills:
+            return {
+                "unit": unit,
+                "kills": kills,
+                "limit": num(d / "memory.max"),
+                "peak": num(d / "memory.peak"),
+            }
+    rec = FRU.controller_cgroup_path(run)
+    mem = ((FRU.recorded_cgroup(rec) if rec else None) or {}).get("memory") or {}
+    if mem.get("oom_kill"):
+        return {
+            "unit": unit,
+            "kills": mem["oom_kill"],
+            "limit": mem.get("max"),
+            "peak": mem.get("peak"),
+        }
+    return None
+
+
+def oom_text(kill: dict[str, Any]) -> str:
+    def gib(v: object) -> str:
+        return f"{v / GIB:.1f} GiB" if isinstance(v, (int, float)) else "unknown"
+
+    return (
+        f"the shared-cache build was killed by the kernel: it ran out of memory (its launch unit was limited to {gib(kill.get('limit'))}, it reached "
+        f"{gib(kill.get('peak'))}). Fix: frostline setup   (another try), or stop other devices first and free memory"
+    )
+
+
+def run(
+    argv: list[str],
+    env: dict[str, str],
+    timeout: float,
+    stdin: str | None = None,
+    cancel: threading.Event | None = None,
+) -> tuple[str, str, int | None, str | None]:
+    """One command of the build's. CANCEL: a threading.Event; set, the command is ended (a killed build must not wait for its own timeout)."""
+    try:
+        p = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE if stdin is not None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            env=env,
+        )
+    except OSError as e:
+        return "", "", None, str(e)
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            out, err = p.communicate(
+                input=stdin, timeout=max(0.1, min(2.0, end - time.monotonic()))
+            )
+            return out, err, p.returncode, None
+        except subprocess.TimeoutExpired:
+            stdin = None  # the first call delivered it
+            if cancel is not None and cancel.is_set():
+                error = "the launch was ended: its build was killed"
+            elif time.monotonic() >= end:
+                error = f"launch command timed out after {timeout:.0f} s"
+            else:
+                continue
+            p.kill()
+            out, err = p.communicate()
+            return out or "", err or "", 124, error

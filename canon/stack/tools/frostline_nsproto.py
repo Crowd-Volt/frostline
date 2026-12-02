@@ -33,6 +33,9 @@ from typing import Any
 PROTOCOL = 1
 RUN_DIR = "/run/frostline-nsd"
 SOCKET: str = RUN_DIR + "/nsd.sock"
+ROOT_SOCKET: str = (
+    RUN_DIR + "/root.sock"
+)  # 0600, root only: the operations that change who is on the team and what the box gives each member
 MAX_FRAME = 1 << 20
 MAX_FDS = 16
 HEADER = struct.Struct(">I")

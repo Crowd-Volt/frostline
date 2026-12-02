@@ -51,7 +51,7 @@ class CacheFailure(unittest.TestCase):
         runtime_run.mkdir()
         (runtime_run / 'dyld-cache-builder.log').write_text('builder started\n' + 'could not open kit inputs\n')
 
-        def launch(argv: list[str], env: dict[str, str], timeout: float, stdin: str | None = None) -> tuple:
+        def launch(argv: list[str], env: dict[str, str], timeout: float, stdin: str | None = None, cancel: object = None) -> tuple:
             if 'down' in argv:
                 if final_cache is not None:
                     (runtime_run / 'result.json').write_text(json.dumps({'dyld_cache': final_cache}))
@@ -67,6 +67,83 @@ class CacheFailure(unittest.TestCase):
                 mock.patch.object(F, '_ls_pending', return_value=False), mock.patch.object(F, '_bg_restale_drain', return_value=None), \
                 mock.patch.dict(F.os.environ, {'FROSTLINE_BG_REORDER': 'off'}):
             return F.cmd_cache_build(argparse.Namespace(app=str(self.root / 'Settings.app'), variant='', why='test'))
+
+    def test_a_build_killed_for_memory_ends_failed_at_once_saying_so(self) -> None:
+        """Round 3 (lab 9): the kernel killed the build's unit; the record said `building` until the 1700 s bound of its launch. Now the
+        watch sees the kill, the launch is ended, and the record is failed with the limit and the peak."""
+        gib = 1 << 30
+        runtime_run = self.root / 'native-run'
+        runtime_run.mkdir()
+        started = time.monotonic()
+
+        def launch(argv: list[str], env: dict[str, str], timeout: float, stdin: str | None = None, cancel: threading.Event | None = None) -> tuple:
+            if 'down' in argv:
+                return '', '', 0, None
+            build_session = self.root / 'devices' / F.BG_DEVICE / 'session.json'
+            build_session.parent.mkdir(parents=True)
+            SSF.put(build_session, {'id': words(argv, stdin)[words(argv, stdin).index('--name') + 1]})
+            assert cancel is not None and cancel.wait(20), 'nothing ended the launch of a killed build'
+            return '', '', 124, 'the launch was ended: its build was killed'
+
+        killed = {'unit': 'ios-linux-app-x', 'kills': 1, 'limit': int(5.4 * gib), 'peak': int(5.4 * gib)}
+        with (mock.patch.object(F, '_bg_launch', side_effect=launch), mock.patch.object(F, 'own_app_run', return_value=runtime_run),
+              mock.patch.object(F, '_ls_pending', return_value=False), mock.patch.object(F, '_bg_restale_drain', return_value=None),
+              mock.patch.object(F._bb(), 'take', return_value=(None, None)), mock.patch.object(F, 'BG_OOM_POLL_S', 0.05),
+              mock.patch.object(F._bb(), 'oom_kill', return_value=killed),
+              mock.patch.dict(F.os.environ, {'FROSTLINE_BG_REORDER': 'off'})):
+            out = F.cmd_cache_build(argparse.Namespace(app=str(self.root / 'Settings.app'), variant='', why='test'))
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertFalse(out['ok'])
+        rec = json.loads((self.root / 'bgcache.json').read_text())
+        self.assertEqual(rec['state'], 'failed')
+        self.assertIn('ran out of memory', rec['result']['message'])
+        self.assertIn('limited to 5.4 GiB', rec['result']['message'])
+        self.assertFalse(F._bg_busy())   # and the lock is gone: the next build can start
+
+    def test_a_build_that_did_not_get_its_turn_ends_failed_without_a_launch(self) -> None:
+        launched = []
+        with (mock.patch.object(F, '_bg_launch', side_effect=lambda *a, **k: launched.append(a) or ('', '', 0, None)),
+              mock.patch.object(F._bb(), 'take', return_value=(None, 'the shared-cache build did not start: no memory in 40 minutes')),
+              mock.patch.object(F, '_ls_pending', return_value=False), mock.patch.object(F, '_bg_restale_drain', return_value=None),
+              mock.patch.dict(F.os.environ, {'FROSTLINE_BG_REORDER': 'off'})):
+            out = F.cmd_cache_build(argparse.Namespace(app=str(self.root / 'Settings.app'), variant='', why='test'))
+        self.assertFalse(out['ok'])
+        self.assertEqual(launched, [])
+        rec = json.loads((self.root / 'bgcache.json').read_text())
+        self.assertEqual(rec['state'], 'failed')
+        self.assertIn('no memory in 40 minutes', rec['result']['message'])
+
+    def test_bg_launch_can_be_ended_and_still_delivers_input_and_output(self) -> None:
+        self.assertEqual(F._bg_launch(['cat'], {}, 10, stdin='hello'), ('hello', '', 0, None))
+        cancel = threading.Event()
+        threading.Timer(0.3, cancel.set).start()
+        started = time.monotonic()
+        _out, _err, code, error = F._bg_launch(['sleep', '30'], {}, 60, cancel=cancel)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual((code, bool(error)), (124, True))
+        _out, _err, code, error = F._bg_launch(['sleep', '30'], {}, 1)
+        self.assertEqual((code, error), (124, 'launch command timed out after 1 s'))
+
+    def test_the_kernels_memory_kill_is_read_from_the_unit_or_its_stop_record(self) -> None:
+        unit = 'ios-linux-app-h85-I-x'
+        cg = self.root / 'app.slice'
+        (cg / f'{unit}.service').mkdir(parents=True)
+        session = {'run': str(self.root / 'run-x'), 'id': 'bgcache-1'}
+        (self.root / 'run-x' / 'run').mkdir(parents=True)
+        (self.root / 'run-x' / 'run' / 'launch.stdout').write_text(f'{{"unit": "{unit}"}}\n')
+        self.assertIsNone(F._bb().oom_kill(session, cg))
+        (cg / f'{unit}.service' / 'memory.events').write_text('low 0\nhigh 0\nmax 9\noom 1\noom_kill 1\n')
+        (cg / f'{unit}.service' / 'memory.max').write_text('5800000000\n')
+        (cg / f'{unit}.service' / 'memory.peak').write_text('5799000000\n')
+        self.assertEqual(F._bb().oom_kill(session, cg), {'unit': unit, 'kills': 1, 'limit': 5800000000, 'peak': 5799000000})
+        # the unit is gone (--collect): the stop hook's record is what is left
+        ctl = self.root / 'ctl'
+        ctl.mkdir()
+        (ctl / 'unit-cgroup.json').write_text(json.dumps({'cgroup': {'memory': {'oom_kill': 1, 'max': 5, 'peak': 6}}}))
+        (self.root / 'run-x' / 'run' / 'launch.stdout').write_text(f'{{"unit": "{unit}"}}\n{{"controller": "{ctl}"}}\n')
+        gone = F._bb().oom_kill(session, self.root / 'none')
+        self.assertIsNotNone(gone)
+        self.assertEqual((gone or {}).get('kills'), 1)
 
     def test_cache_worker_does_not_inherit_member_attribution(self) -> None:
         with (mock.patch.dict(F.os.environ, ATTRIBUTION),
@@ -135,7 +212,7 @@ class CacheFailure(unittest.TestCase):
                 check()
             return live
 
-        def launch(argv: list[str], _env: dict[str, str], _timeout: float, stdin: str | None = None) -> tuple[str, str, int, None]:
+        def launch(argv: list[str], _env: dict[str, str], _timeout: float, stdin: str | None = None, cancel: object = None) -> tuple[str, str, int, None]:
             if '_runtime' in argv:
                 SSF.put(session, prior)
                 return json.dumps(busy), '', 4, None
@@ -194,7 +271,7 @@ class CacheFailure(unittest.TestCase):
         unanswered = [0]
         read = F.SS.read
 
-        def launch(argv: list[str], _env: dict[str, str], _timeout: float, stdin: str | None = None) -> tuple:
+        def launch(argv: list[str], _env: dict[str, str], _timeout: float, stdin: str | None = None, cancel: object = None) -> tuple:
             if 'down' in argv:
                 ran.append('down')
                 (runtime_run / 'result.json').write_text(json.dumps({'dyld_cache': {'state': 'admitted', 'key': 'k1'}}))

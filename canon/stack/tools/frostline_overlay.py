@@ -1,7 +1,6 @@
 """Host admission and private snapshots for local developer launch artifacts."""
 
 import fcntl
-import grp
 import hashlib
 import json
 import os
@@ -76,11 +75,10 @@ class Refused(ValueError):
 
 
 def _team_host() -> bool:
-    try:
-        grp.getgrnam("frostline-users")
-    except KeyError:
-        return False
-    return True
+    """a box whose devices several accounts share (the arbiter's registry exists)"""
+    import frostline_config
+
+    return frostline_config.team_box()
 
 
 def _checked_dir(info: os.stat_result, owners: Collection[int]) -> None:

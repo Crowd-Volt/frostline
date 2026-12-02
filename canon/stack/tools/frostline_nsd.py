@@ -74,6 +74,7 @@ sys.path.insert(0, HERE)
 import contextlib  # noqa: E402
 import io  # noqa: E402
 
+import frostline_arbiter as ARB  # noqa: E402
 import frostline_mount  # noqa: E402
 import frostline_nsguard as ng  # noqa: E402
 import frostline_nsproto as proto  # noqa: E402
@@ -119,6 +120,7 @@ ADMIN_FILES = (
     "run",
     "frame-step",
     "ksm",
+    "ksm-team",
 )  # root's settings, copied (when root-owned and 0644-or-tighter) into the namespace
 HEX64 = re.compile(r"[0-9a-f]{64}")
 STORE_FIXED = ("cache/runtimes", "derived")
@@ -747,6 +749,10 @@ def build_namespace(
         "trusted": trusted,
         "parts": [rel for rel, _ in parts],
         "store": root,
+        "net": ARB.net_of(
+            uid
+        ),  # the account's forward address range (team.json; 0 on a box of one account)
+        "team": ARB.is_team_box(),  # the namespace hides /etc/frostline/team.json: this is how the runtime inside it tells a team box
         "pid": 0,
     }
     # /etc/frostline: root's files in a tmpfs made read-only for good (nothing that runs in the namespace holds CAP_SYS_ADMIN)
@@ -869,6 +875,13 @@ def ensure_ns(
             and rec.get("name") == name
             and same_state
             and ns_alive(uid)
+            and (
+                (
+                    rec.get("net") == ARB.net_of(uid)
+                    and rec.get("team") == ARB.is_team_box()
+                )
+                or ARB.holds_any(uid)
+            )  # a range or a team changed by `team` is taken at the next build: not under devices that run
         ):
             refresh_ns(uid, gid, name)  # views published since it was built
             return read_record(uid) or rec
@@ -1779,6 +1792,13 @@ def op_spawn(
         )
     spawn = Spawn(kind, req, fds, peer)
     spawn.grouplist = os.getgrouplist(name, gid)
+    device = req.get("device")
+    # a team box: the supervisor of a device is a slot, counted for the member and the box under one lock before the fork (ARBITER.md)
+    slot = (
+        ARB.take_slot(peer, device if isinstance(device, str) else None)
+        if kind == "supervise"
+        else None
+    )
     # the core may be told this stand-in is ours, so it does not look for masks in it: a unit's first process (supervise), an
     # ExecStopPost (enter), and the child of a supervisor this service started (tree). Not an app that asks for a sandbox.
     ppid = parent_pid(peer.pid)
@@ -1809,6 +1829,7 @@ def op_spawn(
         finally:
             os._exit(status)
     os.close(errw)
+    ARB.slot_child(slot, pid)
     for fd in fds:
         os.close(fd)
     fds.clear()
@@ -1831,6 +1852,7 @@ def op_spawn(
         status = relay(conn, pid, watch)
         proto.send_frame(conn, status)
     finally:
+        ARB.release_slot(slot)
         for gone in (vouched, sup):
             if gone:
                 try:
@@ -1889,13 +1911,18 @@ OPS: dict[str, Op] = {
     "mount": Op(op_mount, _not_root),
     "spawn": Op(op_spawn, _not_root, fds=True),  # the kind-specific rule is in op_spawn
 }
+OPS.update(
+    ARB.rows(Op, lambda p: not p.device, lambda p: p.uid == 0)
+)  # the arbiter's operations (team mode, slots, forward leases)
+ARB.bind(sys.modules[__name__])
 
 
 # ---- the server -----------------------------------------------------------------------------------------------------------------
 
 
-def handle(conn: socket.socket) -> None:
-    """One connection, in its own worker process."""
+def handle(conn: socket.socket, root_socket: bool = False) -> None:
+    """One connection, in its own worker process. ROOT_SOCKET: it came in on the root socket (0600): root's operations are asked here
+    and nowhere else, and nothing but root may use it."""
     fds: list[int] = []
     try:
         try:
@@ -1915,17 +1942,31 @@ def handle(conn: socket.socket) -> None:
             op = OPS.get(str(req.get("op")))
             if op is None:
                 raise Refused(f"unknown operation {req.get('op')!r}", "protocol")
+            if root_socket and peer.uid != 0:
+                raise Refused("the root socket is for root", "permission")
+            if req["op"] in ARB.ROOT_OPS and not root_socket:
+                raise Refused(
+                    f"{req['op']} is asked of the root socket ({proto.ROOT_SOCKET}), by root: sudo frostline team ...",
+                    "permission",
+                )
             if not op.who(peer):
                 raise Refused(
                     f"a {peer.klass} process may not ask for {req['op']}", "permission"
                 )
+            ARB.admit(
+                peer, str(req["op"])
+            )  # a team box: only its members (hello and team.show excepted); root always
             if fds and not op.fds:
                 raise Refused("this operation takes no descriptors")
             reply = op.handler(conn, peer, req, fds)
             if reply is not None:
                 proto.send_frame(conn, reply)
         except Refused as e:
-            proto.send_frame(conn, {"ok": False, "err": str(e), "code": e.code})
+            proto.send_frame(
+                conn,
+                {"ok": False, "err": str(e), "code": e.code}
+                | ({"kind": e.kind} if hasattr(e, "kind") else {}),
+            )
         except (EOFError, proto.ProtocolError, OSError, BrokenPipeError):
             pass
         except Exception as e:  # noqa: BLE001  (a bug in a worker never reaches the service or another caller)
@@ -1953,36 +1994,91 @@ def handle(conn: socket.socket) -> None:
                 pass
 
 
-def listening_socket(path: str | None) -> socket.socket:
+def listening_sockets(
+    path: str | None, root_path: str | None
+) -> list[tuple[socket.socket, bool]]:
+    """(socket, is the root socket): the two sockets the unit hands over (LISTEN_FDNAMES says which is which), else two made at PATH and
+    ROOT_PATH for a service started by hand."""
     if (
         os.environ.get("LISTEN_PID") == str(os.getpid())
         and os.environ.get("LISTEN_FDS", "0") != "0"
     ):
-        sock = socket.socket(fileno=3)
+        count = int(os.environ["LISTEN_FDS"])
+        names = os.environ.get("LISTEN_FDNAMES", "").split(":")
+        out = [
+            (
+                socket.socket(fileno=3 + i),
+                names[i] == "root" if i < len(names) else False,
+            )
+            for i in range(count)
+        ]
         for var in ("LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"):
             os.environ.pop(var, None)
-        return sock
+        return out
     if path is None:
         raise Refused("not started by its socket unit and no --socket given")
-    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    out = []
+    for where, mode, is_root_socket in (
+        (path, 0o666, False),
+        (root_path or os.path.join(os.path.dirname(path), "root.sock"), 0o600, True),
+    ):
+        os.makedirs(os.path.dirname(where), mode=0o755, exist_ok=True)
+        try:
+            os.unlink(where)
+        except OSError:
+            pass
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.bind(where)
+        os.chmod(where, mode)
+        sock.listen(64)
+        out.append((sock, is_root_socket))
+    return out
+
+
+TICK_S = 30  # how often the service looks after what waits on time: ceilings held back by a member's running work (ARB.reconcile)
+
+
+def tick(workers: dict[int, int], force: bool = False) -> None:
+    """The arbiter's periodic work, in a worker of its own like every request (root's subprocess calls must not meet reap()). FORCE: the
+    service has just started, so every ceiling is made again (a build lease's raised one survives a reboot, its record does not)."""
+    if (
+        not force
+        and not os.path.exists(ARB.DEFERRED)
+        and not os.path.exists(ARB.BUILD_LEASE)
+    ):
+        return
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
     try:
-        os.unlink(path)
-    except OSError:
-        pass
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.bind(path)
-    os.chmod(path, 0o666)
-    sock.listen(64)
-    return sock
+        try:
+            pid = os.fork()
+        except OSError:  # no process to spare: the next tick tries again
+            return
+        if pid == 0:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
+            signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            try:
+                ARB.reconcile(force)
+            except Exception as e:  # noqa: BLE001  (a failed tick is tried again at the next)
+                print(
+                    f"frostline-nsd: tick: {type(e).__name__}: {e}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            finally:
+                os._exit(0)
+        workers[pid] = 0
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
 
 
-def serve(path: str | None = None) -> int:
+def serve(path: str | None = None, root_path: str | None = None) -> int:
     check_root_path(
         KIT
     )  # the kit this service runs from is root's, and so is every folder above it (the imports above were its)
     if os.geteuid() != 0:
         raise Refused("the namespace service runs as root")
-    listener = listening_socket(path)
+    listeners = listening_sockets(path, root_path)
     workers: dict[int, int] = {}  # worker pid -> uid
 
     def reap(*_signal_args: object) -> None:
@@ -1998,7 +2094,35 @@ def serve(path: str | None = None) -> int:
     signal.signal(signal.SIGCHLD, reap)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(f"frostline-nsd: serving kit {KIT}", flush=True)
+    next_tick = time.monotonic()  # the first tick is at once
+    first = True
     while True:
+        try:
+            ready = select.select(
+                [s for s, _ in listeners],
+                [],
+                [],
+                max(0.0, next_tick - time.monotonic()),
+            )[0]
+        except InterruptedError:
+            continue
+        except OSError:
+            time.sleep(0.1)  # a listener that is no longer one: not a busy loop
+            continue
+        if (
+            time.monotonic() >= next_tick
+        ):  # a busy service keeps its tick: it is by the clock, not by silence
+            next_tick = time.monotonic() + TICK_S
+            tick(workers, first)
+            first = False
+        if not ready:
+            continue
+        # root's socket first: a member who keeps the shared one busy cannot keep root's operations from being served
+        listener, on_root_socket = next(
+            item
+            for item in sorted(listeners, key=lambda it: not it[1])
+            if item[0] in ready
+        )
         try:
             conn, _ = listener.accept()
         except InterruptedError:
@@ -2016,10 +2140,9 @@ def serve(path: str | None = None) -> int:
             signal.SIG_BLOCK, {signal.SIGCHLD}
         )  # reap() changes `workers`: not while it is counted
         try:
-            busy = (
-                len(workers) >= MAX_WORKERS
-                or sum(1 for u in workers.values() if u == uid) >= MAX_WORKERS_PER_UID
-            )
+            busy = (len(workers) >= MAX_WORKERS and not on_root_socket) or sum(
+                1 for u in workers.values() if u == uid
+            ) >= MAX_WORKERS_PER_UID
         finally:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
         if busy:
@@ -2040,9 +2163,10 @@ def serve(path: str | None = None) -> int:
                 signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
                 signal.signal(signal.SIGCHLD, signal.SIG_DFL)
                 signal.signal(signal.SIGTERM, signal.SIG_DFL)
-                listener.close()
+                for held, _ in listeners:
+                    held.close()
                 try:
-                    handle(conn)
+                    handle(conn, on_root_socket)
                 finally:
                     os._exit(0)
             workers[pid] = uid
@@ -2055,8 +2179,14 @@ def main(argv: list[str]) -> int:
     try:
         if argv[:1] == ["serve"]:
             path = argv[2] if argv[1:2] == ["--socket"] and len(argv) > 2 else None
-            return serve(path)
-        print("usage: frostline_nsd.py serve [--socket PATH]", file=sys.stderr)
+            root_path = (
+                argv[4] if argv[3:4] == ["--root-socket"] and len(argv) > 4 else None
+            )
+            return serve(path, root_path)
+        print(
+            "usage: frostline_nsd.py serve [--socket PATH [--root-socket PATH]]",
+            file=sys.stderr,
+        )
         return 2
     except Refused as e:
         print(f"frostline-nsd: refused: {e}", file=sys.stderr)

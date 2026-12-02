@@ -1,0 +1,486 @@
+// Package team is `frostline team`: the root and administrator front of a team box. Every change is an operation of the arbiter, the
+// root service behind /run/frostline-nsd/nsd.sock (cli/arbiter), which learns who is asking from the kernel; the front only says plainly
+// that changes need root, and prints the invite the member's own front minted.
+package team
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"frostline/api/https"
+	"frostline/cli/arbiter"
+	"frostline/cli/remote"
+	"frostline/cli/serve"
+	"frostline/render"
+)
+
+// Usage is the one line of the verb's forms.
+const Usage = "frostline team add NAME [--host HOST] | invite NAME [--host HOST] | invite --revoke ID NAME | remove NAME [--force] | " +
+	"ls [--devices] | set NAME [--slots N] [--admin|--no-admin] | box --slots N [--admin NAME]"
+
+// maxTeamSlots bounds a slot cap the front accepts; the arbiter holds the real limits.
+const maxTeamSlots = 1000
+
+// Asker is what the team verbs ask of the arbiter (cli/arbiter.Client in production).
+type Asker interface {
+	TeamLs(ctx context.Context) (arbiter.Listing, error)
+	TeamAdd(ctx context.Context, name string) (arbiter.Member, error)
+	TeamRemove(ctx context.Context, name string, force bool) (arbiter.Removed, error)
+	TeamSetMember(ctx context.Context, name string, slots *int, admin *bool) (arbiter.Member, error)
+	TeamSetBox(ctx context.Context, boxSlots int, first string) (int, error)
+	TeamEnroll(ctx context.Context, name, action, value string) (json.RawMessage, error)
+	Devices(ctx context.Context, all bool) ([]arbiter.Device, error)
+}
+
+// teamOutcome is what `team add` and `team invite` print: the invite is shown here and nowhere else.
+type teamOutcome struct {
+	Name    string `json:"name"`
+	Serve   string `json:"serve"`
+	Invite  string `json:"invite,omitempty"`
+	Install string `json:"install,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Port    int    `json:"port"`
+	Expires int64  `json:"expires,omitempty"`
+}
+
+// teamCall is one parsed `frostline team ...`.
+type teamCall struct {
+	slots    *int
+	admin    *bool
+	boxSlots *int
+	verb     string // add, invite, revoke, remove, ls, set, box
+	name     string
+	host     string
+	id       string
+	first    string // box --admin NAME
+	force    bool
+	devices  bool
+}
+
+// mutates reports a call that changes the team: root's alone.
+func (c *teamCall) mutates() bool { return c.verb != "ls" }
+
+// Env is what the verbs take from the front.
+type Env struct {
+	Out, Err io.Writer
+	Asker    Asker // nil asks the arbiter at its socket
+	// Fail writes a command error the way the front does and returns the exit code.
+	Fail func(kind render.ClientErrorKind, message, next string, code int) int
+	// Interfaces lists the box's interface addresses (serve.SystemInterfaces).
+	Interfaces func() (map[string][]netip.Addr, error)
+	Admin      *serve.Admin
+	Euid       int  // the effective uid: changes are root's
+	Gated      bool // the call comes from a restricted origin (an MCP or Code Mode child, a forced ssh command, serve)
+}
+
+// run is one call of the verb.
+type run struct {
+	*Env
+	asker Asker
+	json  bool
+}
+
+// Run is `frostline team ...` for args (the words after `team`): root (and, for `ls`, an administrator member) from a direct shell
+// makes members and prints their invites. Its result is the exit code. A gated origin may neither change nor list a team.
+func Run(ctx context.Context, env *Env, args []string, jsonMode bool) int {
+	r := &run{Env: env, asker: env.Asker, json: jsonMode}
+	if r.asker == nil {
+		r.asker = &arbiter.Client{}
+	}
+	if r.Gated {
+		return r.Fail(render.ClientPermission, "team changes and invites require a direct shell as your Unix account", Usage, 2)
+	}
+	call, problem := parseTeam(args)
+	if problem != "" {
+		return r.Fail(render.ClientUsage, problem, Usage, 2)
+	}
+	if call.mutates() && r.Euid != 0 {
+		return r.Fail(render.ClientPermission, "team changes need root: "+rootCommand(&call), "sudo "+rootCommand(&call), 2)
+	}
+	switch call.verb {
+	case "ls":
+		return r.list(ctx, &call)
+	case "remove":
+		return r.remove(ctx, &call)
+	case "revoke":
+		return r.revoke(ctx, &call)
+	case "set":
+		return r.set(ctx, &call)
+	case "box":
+		return r.box(ctx, &call)
+	default:
+		return r.invite(ctx, &call)
+	}
+}
+
+// rootCommand is the call as root would type it.
+func rootCommand(c *teamCall) string {
+	switch c.verb {
+	case "revoke":
+		return "frostline team invite --revoke " + c.id + " " + c.name
+	case "box":
+		return "frostline team box --slots N"
+	case "set":
+		return "frostline team set " + c.name
+	default:
+		return "frostline team " + c.verb + " " + c.name
+	}
+}
+
+// parseTeam reads the words after `team`; a non-empty problem is a usage message.
+func parseTeam(args []string) (teamCall, string) {
+	if len(args) == 0 {
+		return teamCall{}, "usage: " + Usage
+	}
+	call := teamCall{verb: args[0]}
+	rest := args[1:]
+	switch call.verb {
+	case "add", "invite", "remove", "ls", "set", "box":
+	default:
+		return teamCall{}, fmt.Sprintf("team has no %q: %s", clipWord(call.verb), Usage)
+	}
+	for i := 0; i < len(rest); i++ {
+		word := rest[i]
+		key, inline, hasInline := strings.Cut(word, "=")
+		value := func() (string, bool) {
+			if hasInline {
+				return inline, true
+			}
+			if i+1 < len(rest) {
+				i++
+				return rest[i], true
+			}
+			return "", false
+		}
+		switch {
+		case key == "--host" && (call.verb == "add" || call.verb == "invite"):
+			v, ok := value()
+			if !ok || v == "" || call.host != "" {
+				return teamCall{}, "--host takes one host name or address"
+			}
+			call.host = v
+		case key == "--revoke" && call.verb == "invite":
+			v, ok := value()
+			if !ok || v == "" || call.id != "" {
+				return teamCall{}, "--revoke takes one invite id"
+			}
+			call.id, call.verb = v, "revoke"
+		case key == "--force" && !hasInline && call.verb == "remove":
+			call.force = true
+		case key == "--devices" && !hasInline && call.verb == "ls":
+			call.devices = true
+		case key == "--slots" && (call.verb == "set" || call.verb == "box"):
+			v, ok := value()
+			n, err := strconv.Atoi(v)
+			if !ok || err != nil || n < 0 || n > maxTeamSlots || call.slots != nil || call.boxSlots != nil {
+				return teamCall{}, fmt.Sprintf("--slots takes a number from 0 to %d", maxTeamSlots)
+			}
+			if call.verb == "box" {
+				call.boxSlots = &n
+			} else {
+				call.slots = &n
+			}
+		case key == "--admin" && !hasInline && call.verb == "set" && call.admin == nil:
+			yes := true
+			call.admin = &yes
+		case key == "--no-admin" && !hasInline && call.verb == "set" && call.admin == nil:
+			no := false
+			call.admin = &no
+		case key == "--admin" && call.verb == "box" && call.first == "":
+			v, ok := value()
+			if !ok || !serve.AccountRE.MatchString(v) {
+				return teamCall{}, "--admin takes the account that becomes the team's first administrator"
+			}
+			call.first = v
+		case strings.HasPrefix(word, "-") || call.name != "" || call.verb == "ls" || call.verb == "box":
+			return teamCall{}, fmt.Sprintf("unexpected %q: %s", clipWord(word), Usage)
+		default:
+			call.name = word
+		}
+	}
+	problem := teamProblem(&call)
+	return call, problem
+}
+
+func clipWord(s string) string { return s[:min(len(s), 40)] }
+
+// teamProblem says what a parsed call lacks.
+func teamProblem(c *teamCall) string {
+	needsName := c.verb != "ls" && c.verb != "box"
+	switch {
+	case needsName && c.name == "":
+		return "usage: " + Usage
+	case needsName && !serve.AccountRE.MatchString(c.name):
+		return fmt.Sprintf("%q is not an account name", clipWord(c.name))
+	case c.verb == "revoke" && c.id == "":
+		return "usage: " + Usage
+	case c.verb == "set" && c.slots == nil && c.admin == nil:
+		return "team set needs --slots N, --admin or --no-admin"
+	case c.verb == "box" && c.boxSlots == nil:
+		return "team box needs --slots N"
+	}
+	return ""
+}
+
+// teamNext is the command to try after the arbiter refused with code.
+func teamNext(code, verb, name string) string {
+	switch code {
+	case arbiter.CodeNoTeam:
+		return "sudo frostline team box --slots N --admin NAME   (makes this a team box)"
+	case arbiter.CodeMemberBusy:
+		return "sudo frostline team remove " + name + " --force"
+	case arbiter.CodeNotMember:
+		return "sudo frostline team add NAME"
+	}
+	if name != "" {
+		return "frostline team " + verb + " " + name
+	}
+	return "frostline team " + verb
+}
+
+// failed reports an arbiter error as a command error: the service's own line, and what to try.
+func (r *run) failed(err error, verb, name string) int {
+	var refusal *arbiter.Refusal
+	switch {
+	case errors.As(err, &refusal):
+		return r.Fail(render.ClientPermission, refusal.Message, teamNext(refusal.Code, verb, name), 1)
+	case errors.Is(err, arbiter.ErrUnreachable):
+		return r.Fail(render.ClientPermission, err.Error(), "systemctl status frostline-nsd.socket", 1)
+	default:
+		return r.Fail(render.ClientPermission, err.Error(), "", 1)
+	}
+}
+
+// teamList prints one line for each member and, with --devices, the live devices of each.
+func (r *run) list(ctx context.Context, call *teamCall) int {
+	asker := r.asker
+	listing, err := asker.TeamLs(ctx)
+	if err != nil {
+		return r.failed(err, "ls", "")
+	}
+	var devices []arbiter.Device
+	if call.devices {
+		if devices, err = asker.Devices(ctx, true); err != nil {
+			return r.failed(err, "ls --devices", "")
+		}
+	}
+	if r.json {
+		reply := struct {
+			Members  []arbiter.Member `json:"members"`
+			Devices  []arbiter.Device `json:"devices,omitempty"`
+			BoxSlots int              `json:"box_slots"`
+			BoxHeld  int              `json:"box_held"`
+		}{listing.Members, devices, listing.BoxSlots, listing.BoxHeld}
+		if reply.Members == nil {
+			reply.Members = []arbiter.Member{}
+		}
+		_ = json.NewEncoder(r.Out).Encode(reply)
+		return 0
+	}
+	width := 0
+	for i := range listing.Members {
+		width = max(width, len(listing.Members[i].Name))
+	}
+	_, _ = fmt.Fprintf(r.Out, "box  slots %d/%d  members %d\n", listing.BoxHeld, listing.BoxSlots, len(listing.Members))
+	for i := range listing.Members {
+		m := &listing.Members[i]
+		role := "member"
+		if m.Admin {
+			role = "admin"
+		}
+		_, _ = fmt.Fprintf(r.Out, "%-*s  port %d  slots %d/%d  %-6s  serve %s\n", width, m.Name, m.Port, m.Held, m.Slots, role, orWord(m.Serve, "unknown"))
+		for _, d := range devices {
+			if d.Member == m.Name {
+				_, _ = fmt.Fprintf(r.Out, "  %s  pid %d  %s  %s\n", d.Device, d.PID, sinceText(d.Since), d.Kind)
+			}
+		}
+	}
+	return 0
+}
+
+func orWord(s, fallback string) string {
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+func sinceText(t arbiter.Instant) string {
+	if t.IsZero() {
+		return "since unknown"
+	}
+	return "since " + t.UTC().Format("2006-01-02 15:04 MST")
+}
+
+func (r *run) remove(ctx context.Context, call *teamCall) int {
+	removed, err := r.asker.TeamRemove(ctx, call.name, call.force)
+	if err != nil {
+		return r.failed(err, "remove", call.name)
+	}
+	if r.json {
+		_ = json.NewEncoder(r.Out).Encode(removed)
+		return 0
+	}
+	_, _ = fmt.Fprintf(r.Out, "%s: serve stopped, %d devices ended, off the team (its home and state stay; tokens stay unusable until it is added again)\n", call.name, removed.Ended.Devices)
+	return 0
+}
+
+func (r *run) set(ctx context.Context, call *teamCall) int {
+	member, err := r.asker.TeamSetMember(ctx, call.name, call.slots, call.admin)
+	if err != nil {
+		return r.failed(err, "set", call.name)
+	}
+	if r.json {
+		_ = json.NewEncoder(r.Out).Encode(member)
+		return 0
+	}
+	_, _ = fmt.Fprintf(r.Out, "%s: slots %d, %s\n", call.name, member.Slots, map[bool]string{true: "admin", false: "member"}[member.Admin])
+	return 0
+}
+
+func (r *run) box(ctx context.Context, call *teamCall) int {
+	slots, err := r.asker.TeamSetBox(ctx, *call.boxSlots, call.first)
+	if err != nil {
+		return r.failed(err, "box", "")
+	}
+	if r.json {
+		reply := map[string]any{"box_slots": slots}
+		if call.first != "" {
+			reply["admin"] = call.first
+		}
+		_ = json.NewEncoder(r.Out).Encode(reply)
+		return 0
+	}
+	if call.first != "" {
+		_, _ = fmt.Fprintf(r.Out, "team box: %d slots, %s is its first administrator; add members with: sudo frostline team add NAME\n", slots, call.first)
+		return 0
+	}
+	_, _ = fmt.Fprintf(r.Out, "team box: %d slots\n", slots)
+	return 0
+}
+
+// teamInvite is `team add` and `team invite`. Both run the arbiter's idempotent add (REVIEW-1712 S1): a member's serve is switched
+// on when its first invite is made, and only then, so an invite for a member whose serve an admin switched off switches it on
+// again. Both end the same way: the member's own front mints a one-time code for NAME and this front prints it as an invite once.
+func (r *run) invite(ctx context.Context, call *teamCall) int {
+	name, host := call.name, call.host
+	if host == "" { // before anything changes: a box that cannot name itself makes no member
+		var err error
+		if host, err = r.inviteHost(r.Interfaces); err != nil {
+			return r.Fail(render.ClientUsage, err.Error(), "frostline team "+call.verb+" "+name+" --host HOST", 2)
+		}
+	}
+	asker := r.asker
+	member, err := asker.TeamAdd(ctx, name)
+	if err != nil {
+		return r.failed(err, call.verb, name)
+	}
+	if member.Port == 0 {
+		return r.Fail(render.ClientPermission, "the arbiter answered something unreadable", "", 1)
+	}
+	raw, err := hex.DecodeString(member.Pin)
+	if err != nil || len(raw) != len(https.Pin{}) {
+		return r.Fail(render.ClientPermission, "the arbiter reported a damaged pin", "", 1)
+	}
+	minted, err := mintedInvite(ctx, asker, name)
+	if err != nil {
+		return r.Fail(render.ClientPermission, err.Error(), "frostline team "+call.verb+" "+name, 1)
+	}
+	inv := remote.Invite{Host: host, Port: member.Port, Code: minted.Code, Core: minted.Core, PinSet: minted.PinSet, Seq: minted.Seq}
+	copy(inv.Pin[:], raw)
+	if _, err = remote.ParseInvite(inv.String()); err != nil {
+		return r.Fail(render.ClientUsage, fmt.Sprintf("--host %q cannot be used in an invite: a name or address only", host), "frostline team "+call.verb+" "+name+" --host HOST", 2)
+	}
+	result := teamOutcome{Name: name, Port: member.Port, Serve: member.Serve, Invite: inv.String(), ID: minted.ID, Expires: minted.Expires, Install: installCommand(&inv)}
+	return r.print(&result, member.UID)
+}
+
+func (r *run) print(o *teamOutcome, uid int) int {
+	if r.json {
+		_ = json.NewEncoder(r.Out).Encode(o)
+		return 0
+	}
+	_, _ = fmt.Fprintf(r.Out, "%s: serve on port %d (%s)\n", o.Name, o.Port, o.Serve)
+	if o.Serve != arbiter.ServeActive {
+		_, _ = fmt.Fprintf(r.Out, "  the serve is not running; see: journalctl _SYSTEMD_USER_UNIT=frostline-serve.service _UID=%d\n", uid)
+	}
+	_, _ = fmt.Fprintf(r.Out, "invite (one use, valid 24 h, shown only now; withdraw with: frostline team invite --revoke %s %s):\n  %s\n", o.ID, o.Name, o.Invite)
+	_, _ = fmt.Fprintf(r.Out, "on %s's laptop:\n  %s\n", o.Name, o.Install)
+	return 0
+}
+
+// minted is what the member's `_enroll mint` answers.
+type minted struct {
+	Code    string `json:"code"`
+	ID      string `json:"id"`
+	Core    string `json:"core"`
+	PinSet  string `json:"pinset"`
+	Expires int64  `json:"expires"`
+	Seq     uint64 `json:"seq"`
+}
+
+// The code and the id are printed on the administrator's terminal and put into the laptop's install line: whatever the member's core
+// answers, only plain tokens of the shapes the minting makes may reach either.
+var (
+	codeShape = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
+	idShape   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+func mintedInvite(ctx context.Context, asker Asker, name string) (minted, error) {
+	raw, err := asker.TeamEnroll(ctx, name, arbiter.EnrollMint, name)
+	if err != nil {
+		return minted{}, fmt.Errorf("ask the member's core for the invite: %w", err)
+	}
+	var m minted
+	if err = json.Unmarshal(raw, &m); err != nil || !codeShape.MatchString(m.Code) || !idShape.MatchString(m.ID) || !remote.ValidCoreKey(m.Core) || !remote.ValidCoreKey(m.PinSet) || m.Seq == 0 {
+		return minted{}, errors.New("the member's core answered the invite request with something unreadable")
+	}
+	return m, nil
+}
+
+func (r *run) revoke(ctx context.Context, call *teamCall) int {
+	raw, err := r.asker.TeamEnroll(ctx, call.name, arbiter.EnrollRevoke, call.id)
+	if err != nil {
+		return r.failed(err, "invite --revoke "+call.id, call.name)
+	}
+	if r.json {
+		_, _ = r.Out.Write(raw)
+		_, _ = io.WriteString(r.Out, "\n")
+	} else {
+		_, _ = fmt.Fprintf(r.Out, "invite %s withdrawn if it was still unused\n", call.id)
+	}
+	return 0
+}
+
+// inviteHost is the address the box's serves listen on, which an invite names when --host does not: the admin's serve-listen
+// address, else the tailnet address. Loopback reaches no laptop as it stands, so it needs --host.
+func (r *run) inviteHost(interfaces func() (map[string][]netip.Addr, error)) (string, error) {
+	spec, err := r.Admin.ListenSpec()
+	if err != nil {
+		return "", err
+	}
+	listen, err := serve.ResolveListen(serve.ListenInput{Interfaces: interfaces, Port: serve.FirstMemberPort, Spec: spec})
+	if err != nil {
+		return "", fmt.Errorf("find the address this box's serves listen on: %w", err)
+	}
+	if a := listen.Addr.Addr(); a.IsLoopback() || a == (netip.Addr{}) {
+		return "", errors.New("this box's serves listen on loopback only (no tailnet address, and no LAN address in " + serve.ListenPath + "); pass --host: the address the laptop will use (127.0.0.1 through an ssh tunnel)")
+	}
+	return listen.Addr.Addr().String(), nil
+}
+
+// installCommand is the one line an admin hands a teammate. The pin, the "insecure" switch (the box's certificate is self-made)
+// and the address are one curl config on stdin, so a hand-edited or truncated copy cannot keep -k and lose the pin: without
+// the config curl has no URL and fetches nothing. The script is wrapped in a function, so a cut paste runs nothing either.
+func installCommand(inv *remote.Invite) string {
+	q := string(rune(34))
+	return "printf 'insecure\\npinnedpubkey = " + q + inv.PinString() + q + "\\nurl = " + q + inv.URL() + "/v1/install" + q + "\\n' | curl -q -fsS --http2 -K - | sh -s -- '" + inv.String() + "'"
+}

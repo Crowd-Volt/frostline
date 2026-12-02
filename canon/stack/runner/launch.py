@@ -1964,8 +1964,15 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
         cgroup_post = [_ns_stop_post(LAUNCHER, value) for value in cgroup_post]
         # no_new_privs for the whole unit: the core's admission tells a device process from the account's own by it
         unit_paths = ['--property=NoNewPrivileges=yes']
+        # a team box counts a device against its member's and the box's slots: ask now so `up` says no before it prepares anything;
+        # the supervise below is where the service enforces it (two ups can pass this together, only one gets the last slot)
+        room = subprocess.run([LAUNCHER, 'slots'], capture_output=True, text=True, timeout=30)
+        if room.returncode == 3:
+            raise SystemExit('frostline: ' + (room.stderr.strip() or 'no free device slot'))
+        label = os.environ.get('FROSTLINE_DEVICE', '')   # a plain name, as the service wants it, or none
+        label = ['--device', label] if label[:1].isalnum() and len(label) <= 64 and all(c.isalnum() or c in '._-' for c in label) else []
         unit_start = [LAUNCHER, 'supervise', '--cwd', str(ctl), '--stdout', str(ctl / 'worker.stdout'),
-                      '--stderr', str(ctl / 'worker.stderr'), '--']
+                      '--stderr', str(ctl / 'worker.stderr'), *label, '--']
         # the tree is the service's own program (frostline_tree.py tree): the launcher passes it only the worker script, its arguments
         # and its environment
         unit_cmd = unit_start + host_args + NSGUARD + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)] + ['--', worker_script, *worker_args]
@@ -2058,8 +2065,7 @@ def ksm_plan(tokens, environ=None, ksm_root=None, owner_path=None, team=None, op
     optin_ok, optin_why = False, ''
     try:
         if team is None:
-            import frostline_users
-            team = bool(frostline_users.multi_user())
+            team = FC.team_box()   # the arbiter's registry (the namespace service's record inside the account's namespace)
         if team:
             import frostline_ksm
             optin_ok, optin_why = frostline_ksm.team_optin(optin)

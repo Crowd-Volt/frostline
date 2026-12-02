@@ -1,0 +1,16 @@
+# Frostline: the namespace service's root socket (a system unit; userns-setup.sh installs it). Only root may connect (mode 0600): the operations
+# that change who is on the team and what the box gives each member (team.add, team.remove, team.set, team.enroll, team.sync) are asked here
+# by `sudo frostline team ...` and by the installer, and are refused on the shared socket that every account may open.
+[Unit]
+Description=Frostline namespace service root socket
+
+[Socket]
+ListenStream=/run/frostline-nsd/root.sock
+SocketMode=0600
+DirectoryMode=0755
+FileDescriptorName=root
+Accept=no
+Service=frostline-nsd.service
+
+[Install]
+WantedBy=sockets.target

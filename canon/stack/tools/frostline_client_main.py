@@ -2147,10 +2147,9 @@ def main():
     if (tuple(argv[:2]) in RESTRICTED_FORWARD_COMMANDS or argv[:1] and argv[0] in RESTRICTED_FORWARD_STEPS) and origin:
         sys.exit(_out_fail(cmd, json_out, 'forward changes require a direct shell as your Unix account',
                            'frostline forward ls', error='permission'))
-    if argv[:2] == ['forward', 'agent']:
-        helper = str(Path(__file__).resolve().with_name('frostline_mount.py'))
+    if argv[:2] == ['forward', 'agent']:   # the box end of a laptop's forward: this account's own agent, which asks the namespace service for its lease
         device = ['--device', DEVICE_ARG] if DEVICE_ARG else []
-        os.execv(SUDO, [SUDO, '-n', '/usr/bin/python3', '-I', '-B', helper, 'forward-run', *device, *argv[2:]])
+        os.execv('/usr/bin/python3', ['/usr/bin/python3', '-B', str(Path(__file__).resolve().with_name('frostline.py')), *device, '_forward-agent', *argv[2:]])
     if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):
         sys.exit(run_as_caller(argv, json_out, interactive))
     if argv and argv[0] == 'skill':   # the agent cheat sheet: read from the kit and installed as you, not the service user

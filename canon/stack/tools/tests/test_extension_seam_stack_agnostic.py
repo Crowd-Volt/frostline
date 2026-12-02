@@ -62,11 +62,11 @@ class StackAgnosticHelpSurface(unittest.TestCase):
         self.assertIsNone(self.JARGON_RE.search(out))
 
     def test_forward_usage_error_is_framework_agnostic(self) -> None:
-        rc, out, err = self._run_cli('_forward-agent', '--id', 'x', '--port', '8081', '--json')
+        rc, out, err = self._run_cli('_forward-agent', '--id', 'X!', '--port', '8081', '--json')
         self.assertEqual(rc, 2, err)
         error = json.loads(out)
-        self.assertEqual(error['error'], 'permission')
-        self.assertIn('frostline --device NAME forward 8081', error['next'])
+        self.assertEqual(error['error'], 'usage')
+        self.assertIn('frostline forward ls', error['next'])
         self.assertIsNone(self.JARGON_RE.search(out))
 
     def test_first_hour_is_framework_agnostic(self) -> None:

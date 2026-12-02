@@ -429,7 +429,7 @@ func mcpBrokerPipe(t *testing.T, front, dir string, audit https.Auditor, env []s
 	ctx, stop := context.WithCancel(context.Background())
 	served := make(chan struct{})
 	go func() { _ = broker.Serve(ctx, listener); close(served) }()
-	pipe := &serve.MCPPipe{Dir: sockDir, Member: "t", Audit: audit}
+	pipe := &serve.MCPPipe{Socket: filepath.Join(sockDir, "t.sock"), Audit: audit}
 	t.Cleanup(func() { pipe.Wait(); stop(); <-served })
 	return pipe
 }

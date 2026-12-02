@@ -72,6 +72,11 @@ class MoveOldLayout(unittest.TestCase):
         )
         self.assertEqual(os.stat(self.new / "apps").st_mode & 0o777, 0o700)
         self.assertEqual(
+            os.stat(self.new).st_mode & 0o777,
+            0o700,
+            "the state folder is made 0700 (the core refuses another mode), whatever the umask",
+        )
+        self.assertEqual(
             sorted(p.name for p in self.new.iterdir()), ["appdata", "apps"]
         )
 

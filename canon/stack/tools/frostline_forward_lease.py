@@ -1,64 +1,36 @@
-"""lab 5 r22/r23 (review 10 R2/R3/R5/P1/N5; review 13 T1/T2, I3-I6): the root supervisor of one installed forward.
+"""frostline_forward_lease.py: the box's forward guard and the nft rules of a forward lease (lab 5 r22-r25, reviews 10-20). The supervisor
+that used to live here (started through sudo by the member) is gone: the namespace service holds the lease (frostline_fwlease.py,
+ARBITER.md) and uses this module's Firewall.
 
-A member starts it through sudo from their own account (`frostline_mount.py forward-run`), so it knows the real caller's
-uid, which the service user does not. It owns everything that must not outlive the forward agent:
-
-- The listening socket. It binds DEVICE_ADDR:0 (a port the kernel picks), sets the box's forward mark on it (SO_MARK
-  needs CAP_NET_ADMIN, so only root can), and hands a copy to the agent, which runs as the service user. Nothing is ever
-  bound on the port the device dials.
-- One nft rule in Frostline's own table, tagged with the caller's uid, the device address, the port, the listener's port
-  and the supervisor's pid and start time:
-      dnat  : DEVICE_ADDR:PORT -> DEVICE_ADDR:HIGH        (every port, not only below 1024)
-  plus the static guard for the whole device range (127.100.0.0-127.199.255.255): input-hook rules reject every new
-  connection to a device address whose receiving socket does not carry the mark (one rule for TCP, one for the rest that
-  have a socket: a tcp-reset reject alone does not cover UDP, MEASURED) and drop every other protocol outright (review 15
-  N2: the kernel's socket lookup only resolves TCP and UDP, so an unmarked raw socket could otherwise be reached). A
-  process that binds DEVICE_ADDR:PORT or a freed HIGH therefore never receives a device's connection, live, dead or
-  before any forward: the device dials PORT and is NATed to a live marked listener, or refused. The guard is set up at
-  boot by the `frostline-forward-guard` unit install.sh installs (ordered after nftables.service and followed by it on
-  restart), re-asserted every two minutes by its timer, re-checked on every supervisor tick and re-created by the next
-  forward (T2: an nftables reload drops it, and live forwards end visibly). It replaced review 10's per-address
-  `reserved` set and per-forward accept rule.
-
-When the agent exits for any reason (including SIGKILL or the OOM killer), the supervisor's wait returns: it deletes its
-own rule, then closes the listener, then (as the service user) records why the forward ended and repairs the device's DNS
-socket. Rules are only ever added or removed by this file, by exact tag, under one lock: one forward cannot repoint or
-remove another's rule (R3); a rule whose supervisor is dead is swept by the next forward. Each member may hold MEMBER_CAP
-forwards and the box BOX_CAP (R5/I6).
-
-The supervisor is not root-only to stop (review 13 T1a): a member can signal their own sudo, and loginctl kills their own
-session. So it handles every signal sudo relays (TERM, HUP, INT, USR1, USR2, QUIT, ALRM) by stopping the agent and cleaning
-up, and ignores TSTP, TTIN and TTOU. When it dies regardless (SIGKILL, the OOM killer, a panic), the guard leaves the
-address closed: the stale DNAT rule sends the device to a socket that does not carry the root mark, and it is refused.
-Device addresses are forward-only (review 13 I5): nothing else may listen on the range without setting this mark.
-
-Review 16 (lab 5 r24) closes the window a full ruleset replacement opens, and makes the guard observable:
-- `frostline-forward-guard-monitor.service` runs `monitor()`: it subscribes to nftables netlink events (`nft monitor`) and
-  re-asserts the guard within milliseconds of a delete touching this table (an admin's `nft -f`/flush, a docker, ufw or
-  firewalld reload). It also re-asserts at start; `frostline-forward-guard.timer` is the 15 s backstop.
-- `guard_check()` is the read-only summary `frostline doctor` reports (table present, exactly the guard rules).
+  * The listening socket is bound by the service (root) on DEVICE_ADDR:0 with the box's forward mark (SO_MARK needs CAP_NET_ADMIN) and
+    handed to the member's agent. Nothing is ever bound on the port the device dials.
+  * One nft rule per forward in Frostline's own table, tagged with the member's uid, the device address, the port, the listener's
+    port and the lease holder's pid and start time:
+        dnat  : DEVICE_ADDR:PORT -> DEVICE_ADDR:HIGH        (every port, not only below 1024)
+    plus the static guard for the whole device range (127.100.0.0-127.199.255.255): input-hook rules reject every new connection to a
+    device address whose receiving socket does not carry the mark (one rule for TCP, one for the rest that have a socket: a tcp-reset
+    reject alone does not cover UDP, MEASURED) and drop every other protocol outright (review 15 N2: the kernel's socket lookup only
+    resolves TCP and UDP, so an unmarked raw socket could otherwise be reached). A process that binds DEVICE_ADDR:PORT or a freed HIGH
+    therefore never receives a device's connection: the device dials PORT and is NATed to a live marked listener, or refused. The guard
+    is asserted on every lease and on every tick of a live one (T2: an nftables reload drops it, and live forwards end visibly).
+  * Rules are only ever added or removed by this file, by exact tag, under one lock: one forward cannot repoint or remove another's
+    rule (R3); a rule whose holder is dead is swept by the next forward. Each member may hold MEMBER_CAP forwards and the box BOX_CAP.
+    A rule on an address that another account's rule holds is refused (address ranges never overlap; this is the second line).
+  * `monitor()` (nft netlink events) and `guard_check()` stay for an administrator or a unit that wants the guard asserted within
+    milliseconds of a flush; `guard_uninstall_units` and `guard_inspect` are what the installer's removal of the old units uses.
 """
 
-import argparse
-import ctypes
 import fcntl
 import json
 import os
-import pwd
 import re
-import signal
-import select
-import socket
 import stat
 import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 
 import frostline_forward as FWD
-import frostline_sessions as SS
-import frostline_users as USERS
 
 NFT = '/usr/sbin/nft'
 TABLE = 'frostline_forward'
@@ -104,61 +76,6 @@ def check_cgroup(cgroup: str, uid: int, root: str = CG_ROOT) -> tuple[str, int]:
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
         raise Refused('forward-firewall', f'cgroup {cgroup} is not yours')
     return '/'.join(parts), len(parts)
-
-
-def request(uid, argv, svc, team, *, state: Path | None = None):
-    parser = argparse.ArgumentParser(prog='frostline forward agent')
-    parser.add_argument('--device')
-    parser.add_argument('--id', required=True)
-    parser.add_argument('--port', type=int, required=True)
-    parser.add_argument('--name')
-    parser.add_argument('--localhost', action='store_true')
-    args = parser.parse_args(argv)
-    bad = FWD.check_spec(vars(args))
-    if bad:
-        raise Refused(*bad[:2])
-    caller = pwd.getpwuid(uid).pw_name
-    if team:
-        if uid == svc.pw_uid or not USERS.in_group(caller, USERS.USERS_GROUP):
-            raise Refused('permission', 'a team forward must be started from your member account')
-        args.device = args.device or USERS.default_device(caller)
-    if args.device is not None and (not re.fullmatch(USERS.DEVICE_RE, args.device) or args.device.lower() in USERS.RESERVED):
-        raise Refused('usage', 'invalid device name for a forward')
-    if team:   # only a valid name reaches an owner record's path
-        args.device = _member_forward_device(uid, caller, args.device, state)
-    return caller, args
-
-
-def _member_forward_device(uid: int, caller: str, device: str, state: Path | None) -> str:
-    """the device a member's forward is for. A member types the name they gave `up` (`lap1`); the box keeps it as
-    u<uid>-lap1 (frostline_users.member_device, which every other verb applies). The alias resolves only into THIS caller's
-    own namespace: to their device, or to one `up` has not made yet (a client may arm its forwards first; the agent asks for the
-    owner record again when the session appears). A name another member owns or reserves is refused as theirs, and so is an
-    alias recorded to someone else. An admin, or a name that is already the caller's, is unchanged."""
-    devices = state / 'frostline-agent' / 'devices' if state is not None else Path('/nonexistent')
-    try:
-        mapped = USERS.member_device(caller, device, devices) or device
-    except ValueError:   # too long once prefixed: no alias, so the name is judged as it was given
-        mapped = device
-    if mapped != device:   # an alias: always u<uid>-NAME, the caller's own namespace
-        if state is None or USERS.read_owner(devices / mapped) not in (None, caller):
-            raise Refused('permission', 'start forwards on a device assigned to your member account')
-        device = mapped
-    if not _team_may_forward(uid, caller, device, state):
-        raise Refused('permission', 'start forwards on a device assigned to your member account')
-    return device
-
-
-def _team_may_forward(uid: int, caller: str, device: str, state: Path | None) -> bool:
-    """an admin: any device. A member: the device's owner record decides when there is one; an unowned device must be in
-    their own namespace (u<uid>-NAME) or be one of their account's names. An agent session's a-* needs the record.
-    The forward agent's own owner check still runs before any rule is added."""
-    if USERS.is_admin(caller):
-        return True
-    owner = USERS.read_owner(state / 'frostline-agent' / 'devices' / device) if state is not None else None
-    if owner is not None:
-        return owner == caller
-    return USERS.in_member_space(uid, device) or device in USERS.own_devices(caller) or device == USERS.tool_device(caller)
 
 
 # ------------------------------------------------------------------------------------------------------------ firewall
@@ -271,7 +188,7 @@ class Firewall:
         directory' from rules() is never taken at face value - only the listing decides."""
         try:
             return self.rules(), True
-        except (Refused, OSError) as exc:
+        except (Refused, OSError):
             try:
                 listed = TABLE in self.table_names()
             except (Refused, OSError):
@@ -313,6 +230,8 @@ class Firewall:
                 else:
                     stale.append((chain, handle))
             script = ''.join('delete rule ip %s %s handle %d\n' % (TABLE, c, h) for c, h in stale)
+            if any(t[1] == addr and t[0] != uid for t in live.values()):
+                raise Refused('exists', 'that address belongs to another account')   # ranges never overlap: this is a bug or an attack
             if any(t[1] == addr and t[2] == port for t in live.values()):
                 raise Refused('exists', 'this device already forwards port %d' % port)
             if any(t[1] == addr and t[3] == high for t in live.values()):
@@ -669,267 +588,3 @@ def monitor(stop=None, fw=None):
             stop.wait(1)
         else:
             time.sleep(1)   # nft exited on its own: watch again
-
-
-
-# ---------------------------------------------------------------------------------------------------------- supervisor
-def ended_why(rc, why=None, stopped=False):
-    if why:
-        return why
-    if stopped:   # N5 (review 15): the member's own stop (or their session ending), not a death
-        return 'the forward was stopped'
-    if rc < 0:
-        try:
-            name = signal.Signals(-rc).name
-        except ValueError:
-            name = 'signal %d' % -rc
-        return 'the forward agent was killed (%s)' % name
-    return 'the forward agent exited with status %d' % rc
-
-
-def _pdeathsig():
-    try:   # the agent never outlives its supervisor
-        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0)   # PR_SET_PDEATHSIG
-    except (OSError, AttributeError):
-        pass
-
-
-def read_state_receipt(state: Path, path: Path) -> str:
-    parts = path.relative_to(state).parts
-    if not parts or '..' in parts:
-        raise ValueError('receipt must stay under the state directory')
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
-    parent = os.open(state, flags | os.O_DIRECTORY)
-    try:
-        for part in parts[:-1]:
-            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
-            os.close(parent)
-            parent = child
-        fd = os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=parent)
-        with os.fdopen(fd, 'r', encoding='utf-8', errors='replace') as source:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                raise ValueError('receipt must be a regular file')
-            return source.read(1 << 20)
-    finally:
-        os.close(parent)
-
-
-def check_localhost_unit(state: Path, device: str | None, caller: str, unit: str, svc_uid: int) -> None:
-    """Match the unit to the device launch receipt and a live controller for this boot."""
-    if not re.fullmatch(r'ios-linux-app-[A-Za-z0-9_.@\-]+\.service', unit):
-        raise Refused('usage', 'localhost requires the device app unit')
-    try:
-        session = SS.read(device or SS.SOLO) or {}
-        run = Path(session['run'])
-        if session.get('device') != device or session.get('state') in ('failed', 'ended') or run.parent != state / 'runs':
-            raise Refused('permission', 'localhost requires the active run for the selected device')
-        if USERS.multi_user() and USERS.read_owner(run) != caller:   # the ownership store (REVIEW-1660 finding 4)
-            raise Refused('permission', 'localhost requires a device run owned by this account')
-        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-        pid, sid = session.get('supervisor_pid'), session.get('id')
-        if session.get('boot_id') != boot or not isinstance(sid, str) or type(pid) is not int or pid <= 0:
-            raise Refused('forward-cgroup-pending', 'the device supervisor is not ready on this boot')
-        process = Path(f'/proc/{pid}')
-        birth = FWD._pid_start(pid)
-        with os.fdopen(os.pidfd_open(pid), 'rb') as supervisor:
-            argv = (process / 'cmdline').read_bytes().split(b'\x00')
-            if (not birth or process.stat().st_uid != svc_uid or not any(arg.endswith(b'/frostline.py') for arg in argv)
-                    or b'_supervise' not in argv or sid.encode() not in argv):
-                raise Refused('forward-cgroup-pending', 'the device supervisor is not ready')
-            recorded = None
-            for line in read_state_receipt(state, run / 'run' / 'launch.stdout').splitlines():
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict) and row.get('installed') is True and isinstance(row.get('controller'), str):
-                    recorded = row.get('unit')
-                    break
-            if select.select([supervisor], [], [], 0)[0] or FWD._pid_start(pid) != birth:
-                raise Refused('forward-cgroup-pending', 'the device supervisor ended during verification')
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise Refused('forward-cgroup-pending', 'the device launch receipt is not ready') from exc
-    if not isinstance(recorded, str):
-        raise Refused('forward-cgroup-pending', 'the device app unit is not ready')
-    expected = recorded if recorded.endswith('.service') else recorded + '.service'
-    if unit != expected:
-        raise Refused('permission', 'localhost requires the selected device app unit')
-
-
-def supervise(state, svc, caller, args, uid, fw=None, launch=None, note=None):
-    """run one forward's agent as the service user and outlive it. `launch(fds_env, pass_fds)` and `note(why)` are
-    replaced by tests (a stand-in agent; a recorder)."""
-    fw = fw or Firewall()
-    addr = FWD.device_address(str(state / 'frostline-agent'), args.device)
-    try:
-        with open('/proc/self/oom_score_adj', 'w') as f:   # the OOM killer takes the agent, not the rules' owner
-            f.write('-900')
-    except OSError:
-        pass
-    me, start = os.getpid(), FWD._pid_start(os.getpid())
-    parent, child = socket.socketpair()
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
-    try:
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, SOCKET_MARK)   # T1b: only root can set it; the guard admits it
-        listener.bind((addr, 0))
-        listener.listen(64)
-    except OSError as exc:
-        listener.close()
-        raise Refused('listen', 'could not listen for the device: %s' % exc) from exc
-    high = listener.getsockname()[1]
-    device = ['--device', args.device] if args.device else []
-    cli = Path(__file__).resolve().with_name('frostline.py')
-    env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': svc.pw_dir, 'USER': svc.pw_name, 'LOGNAME': svc.pw_name,
-           'SUDO_USER': caller, 'FROSTLINE_HOME': str(cli.parents[2]), 'FROSTLINE_STATE': str(state),
-           'XDG_RUNTIME_DIR': '/run/user/%d' % svc.pw_uid, 'OS_ACTIVITY_MODE': 'disable'}
-    as_svc = dict(cwd='/', user=svc.pw_uid, group=svc.pw_gid, extra_groups=os.getgrouplist(svc.pw_name, svc.pw_gid))
-    name = ['--name', args.name] if args.name else []
-    localhost = bool(getattr(args, 'localhost', False))
-
-    def default_launch(fds_env, pass_fds):
-        # THE BOUNDARY (REVIEW-1708 S2): stdin is inherited, never read here. It is the member's remote stream (the laptop's frames,
-        # relayed by serve and the forward broker), and the unit the broker runs in does not contain uid 0 (PID 1 and root-owned
-        # files are reachable). Only the svc agent below parses those bytes; root must never read, peek at or wait on fd 0.
-        return subprocess.Popen([sys.executable, '-B', str(cli), *device, '_forward-agent', '--id', args.id, '--port', str(args.port), *name, *(['--localhost'] if localhost else [])],
-                                env=dict(env, **fds_env), pass_fds=pass_fds, start_new_session=True, preexec_fn=_pdeathsig, **as_svc)
-
-    def default_note(text):
-        try:   # status says the forward ended and why; the device's DNS socket is put back (review 10 N5)
-            subprocess.run([sys.executable, '-B', str(cli), *device, '_forward-ended', '--id', args.id, '--why', text],
-                           env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, **as_svc)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    agent = (launch or default_launch)({'FROSTLINE_FORWARD_FDS': '%d %d' % (listener.fileno(), child.fileno())},
-                                       (listener.fileno(), child.fileno()))
-    child.close()
-    tag, why, stopped = None, None, False
-
-    def stop_agent(*_):
-        nonlocal stopped
-        stopped = True     # N5 (review 15): a relayed signal is the member's stop, not a crash
-        try:
-            agent.terminate()
-        except ProcessLookupError:
-            pass
-    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGUSR1, signal.SIGUSR2, signal.SIGQUIT, signal.SIGALRM):
-        signal.signal(sig, stop_agent)          # T1a: every signal sudo can relay from the member is a clean shutdown
-    for sig in (signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU):
-        signal.signal(sig, signal.SIG_IGN)      # T1a: a stopped supervisor cannot clean up or end; refuse to stop
-    try:
-        parent.settimeout(30)
-        try:
-            asked = parent.recv(1) == b'R'
-        except OSError:
-            asked = False
-        if asked and agent.poll() is None:
-            try:   # only after the agent's own owner check (review 10 R1)
-                tag = fw.activate(uid, addr, args.port, high, me, start)
-                answer = {}
-            except Refused as exc:
-                answer = {'kind': exc.kind, 'message': str(exc)}
-            try:
-                parent.sendall(json.dumps(answer).encode() + b'\n')
-            except OSError:
-                pass
-        local_attached = None
-        local_input = parent.makefile('rb') if localhost and tag else None
-        if local_input is None:
-            parent.close()
-        try:
-            while local_input is not None and agent.poll() is None and not local_attached:
-                ready, _, _ = select.select([parent], [], [], CHECK_S)
-                if not ready:
-                    try:
-                        fw.guard_up()
-                    except (Refused, OSError) as exc:
-                        print(f'frostline forward: could not re-assert the device guard: {exc}', file=sys.stderr)
-                    if not fw.present(tag):
-                        why = "the box firewall dropped the forward's rules"
-                        stop_agent()
-                        break
-                    continue
-                raw = local_input.readline(256)
-                if not raw:
-                    break
-                unit = raw.decode(errors='replace').strip()
-                if not unit.endswith('.service'):
-                    unit += '.service'
-                try:
-                    check_localhost_unit(state, args.device, caller, unit, svc.pw_uid)
-                    cgroup = FWD.unit_cgroup(unit, svc.pw_uid)
-                    if cgroup is None:
-                        raise Refused('forward-cgroup-pending', 'the device cgroup is not ready')
-                    rel, _level = check_cgroup(cgroup.removeprefix('/sys/fs/cgroup'), svc.pw_uid)
-                    group_id = FWD.cgroup_id(cgroup)
-                    if group_id is None:
-                        raise Refused('forward-cgroup-pending', 'the device cgroup has exited')
-                    if tag is None:
-                        raise Refused('forward-firewall', 'the forwarding lease is no longer active')
-                    local_attached = fw.attach_localhost(tag, rel, group_id, addr, args.port, high)
-                    answer = {}
-                except (Refused, OSError) as exc:
-                    answer = {'kind': getattr(exc, 'kind', 'forward-firewall'), 'message': str(exc)}
-                parent.sendall(json.dumps(answer).encode() + b'\n')
-        finally:
-            if local_input is not None:
-                local_input.close()
-                parent.close()
-        while True:
-            try:
-                rc = agent.wait(timeout=CHECK_S)
-                break
-            except subprocess.TimeoutExpired:
-                if tag:
-                    try:   # T2: every tick re-asserts the range guard (an nftables reload drops it)
-                        fw.guard_up()
-                    except (Refused, OSError) as exc:
-                        print('frostline forward: could not re-assert the device guard: %s' % exc, file=sys.stderr)
-                    if not (fw.present(tag, localhost=local_attached) if local_attached else fw.present(tag)):     # review 10 R8: somebody flushed the rules; the forward ends visibly
-                        why = 'the box firewall dropped the forward\'s rules (an nftables reload?)'
-                        stop_agent()
-        return rc
-    finally:
-        rc = None
-        try:    # T1a: the cleanup runs even when the agent already went away or something here throws
-            if agent.poll() is None:
-                agent.kill()
-                agent.wait()
-            rc = agent.returncode
-            if tag:
-                delay = 0.1
-                while True:     # the listener is held until the rules are gone, however long the firewall takes
-                    try:
-                        fw.deactivate(tag)
-                        break
-                    except (Refused, OSError, ValueError) as exc:
-                        if delay == 0.1:
-                            print('frostline forward: holding the listener while the rule cleanup retries: %s' % exc, file=sys.stderr)
-                        select.select([], [], [], delay)
-                        delay = min(10, delay * 2)
-        except Exception as exc:   # noqa: BLE001  (review 13 T1a: cleanup itself must not lose the rule or the why)
-            print('frostline forward: cleanup failed: %s' % exc, file=sys.stderr)
-            rc = rc if rc is not None else agent.returncode
-        finally:
-            listener.close()
-        if tag and rc is not None and (rc not in (0, 1, 2) or why):
-            try:
-                (note or default_note)(ended_why(rc, why, stopped))
-            except Exception as exc:   # noqa: BLE001  (the forward already ended; recording why is best effort)
-                print('frostline forward: could not record why the forward ended: %s' % exc, file=sys.stderr)
-
-
-def run(state, uid, argv):
-    try:
-        svc = pwd.getpwnam(Path('/etc/frostline/user').read_text().strip())
-        if svc.pw_uid == 0:
-            raise Refused('permission', 'the forward agent requires an unprivileged service account')
-        if not os.access(NFT, os.X_OK):
-            raise Refused('unsupported', 'this box has no nftables (%s): an installed forward needs it' % NFT)
-        caller, args = request(uid, argv, svc, USERS.multi_user(), state=state)
-        return supervise(state, svc, caller, args, uid)
-    except (Refused, OSError, KeyError) as exc:
-        kind = getattr(exc, 'kind', 'forward')
-        nxt = ('ask the box admin: sudo apt install nftables' if kind == 'unsupported'
-               else 'frostline forward ls; ask the box admin to check the installed forward helper')
-        print(json.dumps({'ok': False, 'error': kind, 'message': str(exc), 'next': nxt}), file=sys.stderr)
-        return 1

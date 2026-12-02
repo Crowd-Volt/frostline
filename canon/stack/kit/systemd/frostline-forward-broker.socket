@@ -1,0 +1,16 @@
+# The forward broker's socket (a systemd USER unit): the only door to the account's forward agent for a served `forward agent`.
+# %t/frostline/forward.sock in the account's own runtime directory (/run/user/UID, 0700), mode 0600: only the account's own processes
+# can connect, and the broker then checks that the peer is the account's serve unit (cgroup, uid, not NoNewPrivs). systemd holds it, so
+# the broker starts on the first forward and serve never waits on a restart.
+[Unit]
+Description=Frostline forward broker socket
+ConditionPathExists=!/etc/frostline/core-switch.lock
+
+[Socket]
+ListenStream=%t/frostline/forward.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

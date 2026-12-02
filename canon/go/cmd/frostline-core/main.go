@@ -22,6 +22,7 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/pyruntime"
 	"frostline/adapters/saveddata"
+	"frostline/adapters/slots"
 	"frostline/adapters/sqlite"
 	"frostline/api/local"
 	"frostline/api/signedmanifest"
@@ -133,7 +134,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 		IODir: iodir, Output: string(c.Output), Cols: cols, Commit: c.Commit})
 	switch {
 	case errors.Is(err, pyruntime.ErrNotCommitted):
-		// The sender or its authorization changed between admission and the CLI's start: nothing started.
+		// The sender or its authorization changed since admission: nothing started.
 		return service.RefusedFailure().Outcome()
 	case err != nil && !res.Started:
 		if ctx.Err() != nil {
@@ -177,8 +178,8 @@ func serve(args []string) error {
 		return errors.New("serve: the kit and the state folder are named by --home and --state (or FROSTLINE_HOME and FROSTLINE_STATE)")
 	}
 	*state = filepath.Clean(*state) // a configured state folder may end in a slash (REVIEW-1605 N11)
-	// The installer holds the core for the whole kit switch with this root-owned lock (install.sh CORE_HOLD_SH); the units
-	// carry the same condition. A start during the switch, by any route, ends here before the socket or the kit is used.
+	// The installer holds the core for a kit switch with this root-owned lock (install.sh CORE_HOLD_SH), as do the units:
+	// a start by any route ends here, before the socket or the kit is used.
 	if err := switching(SwitchLock); err != nil {
 		return err
 	}
@@ -425,6 +426,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 				Exit:     hostfacts.WaitExit,
 			},
 			Runtime: runtime,
+			Slots:   slots.New(""),
 			Tests:   lv.TestHost{Runner: pyruntime.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, Work: space},
 			Files:   appstore.NewPusher(state, space),
 			Saved:   saveddata.Data{State: state},

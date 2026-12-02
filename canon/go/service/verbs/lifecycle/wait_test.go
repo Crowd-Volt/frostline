@@ -228,6 +228,31 @@ func TestWaitStopsAtOnceOnAJobThatWillNotFinish(t *testing.T) {
 	}
 }
 
+// A build that waits for its turn on the box (a team box runs one at a time) uses no CPU: that is not a stall, and a holder that is gone still is.
+func TestWaitDoesNotCallABuildInTheQueueStalled(t *testing.T) {
+	t.Parallel()
+	bg := func(waiting string, alive bool) map[string]any {
+		out := map[string]any{"job": "shared-cache build", "running": true, "holder_pid": json.Number("77"), "holder_alive": alive,
+			"holder_cpu_s": json.Number("1"), "overdue_s": json.Number("99999"), "typical_s": json.Number("10")}
+		if waiting != "" {
+			out["waiting"] = waiting
+		}
+		return out
+	}
+	now := time.Unix(1000, 0)
+	for _, c := range []struct {
+		waiting string
+		alive   bool
+		stalled bool
+	}{{"alice's build runs first", true, false}, {"", true, true}, {"alice's build runs first", false, true}} {
+		var p progress
+		p.stalled(bg(c.waiting, c.alive), now)
+		if got := p.stalled(bg(c.waiting, c.alive), now.Add(24*time.Hour)) != ""; got != c.stalled {
+			t.Fatalf("waiting %q alive %v: stalled %v, want %v", c.waiting, c.alive, got, c.stalled)
+		}
+	}
+}
+
 // A run is the device runtime's to look at, as the caller; what it refuses is the wait's refusal.
 func TestWaitForARunAsksTheRuntime(t *testing.T) {
 	t.Parallel()

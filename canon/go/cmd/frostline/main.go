@@ -27,6 +27,7 @@ import (
 	"frostline/cli/remote"
 	"frostline/cli/rn"
 	"frostline/cli/serve"
+	"frostline/cli/team"
 	"frostline/codemode"
 	"frostline/render"
 	"frostline/schema"
@@ -56,7 +57,9 @@ type frontend struct {
 	client        local.Client
 	executable    string
 	updater       string
-	rawArgv       []string // the argv the call was asked with; a self-update re-runs it
+	admin         serve.Admin // where the administrator's files are (tests name others)
+	arbiter       team.Asker  // the team arbiter (tests replace it)
+	rawArgv       []string    // the argv the call was asked with; a self-update re-runs it
 	tty           wire.TTY
 }
 
@@ -76,8 +79,8 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if len(argv) == 2 && argv[0] == forwardDaemonCommand {
 		return app.forwardDaemon(ctx, argv[1])
 	}
-	if len(argv) == 1 && argv[0] == mcpBrokerCommand {
-		return app.mcpBroker(ctx)
+	if code, handled := app.unitCommand(ctx, argv); handled {
+		return code
 	}
 	if len(argv) == 2 && argv[0] == codemode.SearchCommand {
 		return app.answered("search", false, codemode.AnswerSearch(app.stdout, configuredKit(), argv[1]))

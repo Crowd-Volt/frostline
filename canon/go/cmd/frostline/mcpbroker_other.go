@@ -4,6 +4,4 @@ package main
 
 import "context"
 
-const mcpBrokerCommand = "_mcp-broker"
-
-func (app *frontend) mcpBroker(context.Context) int { return 2 }
+func (app *frontend) unitCommand(context.Context, []string) (int, bool) { return 0, false }

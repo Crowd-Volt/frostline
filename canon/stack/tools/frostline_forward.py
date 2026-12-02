@@ -20,14 +20,13 @@ What the agent does:
 Frames (both directions): 9-byte header `>BII` = type, connection id, payload length; then the payload.
 The https transport later carries the same frames over one streaming request (`frostline serve` needs that one endpoint).
 """
-import errno
 import hashlib
 import json
 import os
+import re
 import select
 import socket
 import struct
-import re
 import sys
 import threading
 import time
@@ -327,14 +326,26 @@ def _user_name(uid):
         return None
 
 
-def device_address(state_root, device, salt=0):
-    """the device's own loopback address: 127.(100-199).x.(1-254) from the state root and the device's name. The same for
-    every session of that device. Device addresses are forward-only (review 13 I5): the whole range carries the forward
-    guard (frostline_forward_lease), so only a listener carrying the supervisor's root-only mark may receive connections
-    there. Nothing else may bind in 127.(100-199).0.0/16: a later feature that needs a listener there must take the
-    supervisor's mark, not this address alone."""
-    h = hashlib.sha256(('%s\0%s\0%d' % (state_root, device or '', salt)).encode()).digest()
-    return '127.%d.%d.%d' % (100 + h[0] % 100, h[1], 1 + h[2] % 254)
+def device_address(net: int, uid: int, device: str | None, salt: int = 0) -> str:
+    """the device's own loopback address: 127.(100+net).x.(1-254), net being the account's own range (team.json; 0 on a box of one
+    account), x and the last octet a hash of the account's uid and the device's name. The same for every session of that device.
+    Device addresses are forward-only (review 13 I5): the whole range carries the forward guard (frostline_forward_lease), so only a
+    listener carrying the namespace service's root-only mark may receive connections there. Nothing else may bind in
+    127.(100-199).0.0/16: a later feature that needs a listener there must take the mark, not this address alone. Two members'
+    ranges never overlap, so no name a member picks lands on another member's address; the Go core computes the same
+    (adapters/hostfacts.Forwards.Address) and the namespace service computes it itself for a lease."""
+    h = hashlib.sha256(('%d\0%s\0%d' % (uid, device or '', salt)).encode()).digest()
+    return '127.%d.%d.%d' % (100 + net, h[1], 1 + h[2] % 254)
+
+
+def account_net(record: str = '/etc/frostline/userns.json') -> int:
+    """this account's forward range, from the record the namespace service wrote for it (0 when there is none: a box of one account)"""
+    try:
+        with open(record) as f:
+            net = json.load(f).get('net', 0)
+        return net if isinstance(net, int) and 0 <= net < 99 else 0
+    except (OSError, ValueError, AttributeError):
+        return 0
 
 
 def listing(fdir, *, sweep=True, stopped=None, report_dead: bool = False, session: str | None = None):
@@ -458,11 +469,41 @@ def repair_names(prefix, fdir):
     return FN.repair(prefix, os.path.join(str(fdir), 'names.lock'), named_alive=named)
 
 
+class LeaseRefused(Exception):
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def lease(spec: dict, device: str | None) -> tuple[socket.socket, socket.socket]:
+    """(listener socket, control socket) from the namespace service: the address is the service's own computation from this account's
+    uid and the device, the listener carries the root-only mark, and its rules exist only after the agent asks for them (`R`)."""
+    import frostline_nsproto as proto
+    try:
+        sock = proto.connect(timeout=30)
+    except proto.ProtocolError as exc:
+        raise LeaseRefused('forward-firewall', str(exc)) from exc
+    try:
+        proto.send_frame(sock, {'v': proto.PROTOCOL, 'op': 'forward.lease', 'device': device, 'id': spec['id'], 'port': int(spec['port']),
+                                'name': spec.get('name'), 'localhost': bool(spec.get('localhost'))})
+        reply, fds = proto.recv_frame(sock, want_fds=True)
+    except (OSError, EOFError, proto.ProtocolError) as exc:
+        sock.close()
+        raise LeaseRefused('forward-firewall', 'the namespace service did not answer: %s' % exc) from exc
+    if not reply.get('ok') or len(fds) != 1:
+        for fd in fds:
+            os.close(fd)
+        sock.close()
+        raise LeaseRefused(str(reply.get('kind') or reply.get('code') or 'forward-firewall'), str(reply.get('err', 'refused')))
+    sock.settimeout(None)
+    return socket.socket(fileno=fds[0]), sock
+
+
 # -------------------------------------------------------------------------------------------------------------- agent
 class Agent:
-    def __init__(self, spec, session_fn, fdir, state_root, device, rfile, wfile, owner_ok=None, lease=None):
+    def __init__(self, spec, session_fn, fdir, state_root, device, rfile, wfile, owner_ok=None):
         self.spec, self.session_fn, self.fdir, self.device = spec, session_fn, Path(fdir), device
-        self.lease = lease
+        self.control = None        # the lease's control channel to the namespace service
         self.owner_ok = owner_ok   # team boxes: is the device (still) the caller's? asked for every new session (review 8 H1)
         self.budget = Budget()
         self.limited = {}          # why -> count of connections refused by a limit (review 8 M2)
@@ -496,53 +537,46 @@ class Agent:
     # ---- setup
     def bind(self):
         port = int(self.spec['port'])
-        addr = device_address(self.state_root, self.device)   # one address per device: a taken port is refused, never moved (review 8 M1)
-        mine = any(f.get('port') == port and f.get('address') == addr for f in listing(self.fdir))
+        mine = any(f.get('port') == port and f.get('address') == device_address(account_net(), os.getuid(), self.device) for f in listing(self.fdir))
         if mine:
             return ('exists', 'this device already forwards port %d' % port, 'frostline forward ls   (remove it first: frostline forward rm ID)')
-        if self.lease is not None:
-            listener_fd, control_fd = self.lease
-            self.listener = socket.socket(fileno=listener_fd)
-            self.address, target = self.listener.getsockname()
-            self.redirected = port != target
-            control = socket.socket(fileno=control_fd)
-            try:
-                control.settimeout(25)
-                control.sendall(b'R')
-                with control.makefile('r') as reply:
-                    answer = json.loads(reply.readline(2048))
-                if answer:
-                    return (answer['kind'], answer['message'], 'frostline forward ls')
-                if self.spec.get('localhost'):
-                    self.local_control = control
-            except (OSError, ValueError):
-                return ('forward-firewall', 'the forward supervisor did not confirm the lease', 'frostline forward ls')
-            finally:
-                if self.local_control is None:
-                    control.close()
-            uid = listener_holder(self.address, port)   # review 9 I3: nothing of theirs gets the device's connections
-            if uid is not None:
-                self.note = ('port %d at %s is also bound by a process of %s (uid %d): your device\'s connections to it go to '
-                             'your laptop, not to that process' % (port, self.address, _user_name(uid) or 'an unknown user', uid))
-            return None
-        if port < 1024:
-            return ('permission', 'a low port needs the installed forward supervisor', 'frostline update on the box')
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:   # the namespace service (root) computes the address, binds the marked listener and keeps the rules; see frostline_fwlease
+            self.listener, control = lease(self.spec, self.device)
+        except LeaseRefused as exc:
+            return (exc.kind, str(exc), 'frostline forward ls')
+        self.address, target = self.listener.getsockname()
+        self.redirected = port != target
+        self.control = control
         try:
-            s.bind((addr, port))
-            s.listen(64)
-            self.listener, self.address = s, addr
-            return None
-        except OSError as e:
-            s.close()
-            if e.errno != errno.EADDRINUSE:
-                return ('listen', 'could not listen for the device on port %d: %s' % (port, e), None)
-            uid = listener_holder(addr, port)
-            who = 'another process' if uid is None else 'a process of %s (uid %d)' % (_user_name(uid) or 'an unknown user', uid)
-            return ('taken', 'port %d on your device\'s address %s is already held by %s, so the forward was not started '
-                    '(an app sent there would reach that process, not your laptop)' % (port, addr, who),
-                    'forward another port, or ask the box admin who listens there: sudo ss -ltnp \'sport = :%d\'' % port)
+            control.settimeout(25)
+            control.sendall(b'R')
+            with control.makefile('r') as reply:
+                answer = json.loads(reply.readline(2048))
+            if answer:
+                return (answer['kind'], answer['message'], 'frostline forward ls')
+            control.settimeout(None)
+            if self.spec.get('localhost'):
+                self.local_control = control
+        except (OSError, ValueError):
+            return ('forward-firewall', 'the namespace service did not confirm the lease', 'frostline forward ls')
+        uid = listener_holder(self.address, port)   # review 9 I3: nothing of theirs gets the device's connections
+        if uid is not None:
+            self.note = ('port %d at %s is also bound by a process of %s (uid %d): your device\'s connections to it go to '
+                         'your laptop, not to that process' % (port, self.address, _user_name(uid) or 'an unknown user', uid))
+        return None
+
+    def lease_tick(self) -> None:
+        """the lease ends with the service's side of the control channel: a service that stopped, or rules it took away"""
+        control = self.control
+        if control is None or self.stop.is_set():
+            return
+        try:
+            if select.select([control], [], [], 0)[0] and control.recv(1, socket.MSG_PEEK) == b'':
+                self.why = 'lease-ended'
+                self.stop.set()
+        except OSError:
+            self.why = 'lease-ended'
+            self.stop.set()
 
     def refresh_session(self):
         if self.granted_session is None and time.monotonic() >= self.arm_deadline:
@@ -822,6 +856,7 @@ class Agent:
                         continue
                     self.refresh_session()   # the device may have come up since the last look
                     self.localhost_tick()
+                    self.lease_tick()
                     if self.stop.is_set():
                         conn.close()
                         break
@@ -832,6 +867,7 @@ class Agent:
                 else:
                     self.refresh_session()
                 self.localhost_tick()
+                self.lease_tick()
                 self.names_tick()
                 now = time.time()
                 if now - self.mux.last_rx > IDLE_S:
@@ -841,8 +877,8 @@ class Agent:
                     self.write_state()
                     last_state = now
         finally:
-            if self.local_control is not None:
-                self.local_control.close()
+            if self.control is not None:
+                self.control.close()
             if self.hook is not None:
                 # review 9 N6: while another named forward of this device lives, the hook is left for it to take over
                 # (lookups fail for at most one tick); the daemon never answers a mapped name in between
@@ -891,7 +927,7 @@ def check_spec(spec):
     return None
 
 
-def agent(spec, session_fn, fdir, state_root, device, rfile=None, wfile=None, owner_ok=None, lease=None):
+def agent(spec, session_fn, fdir, state_root, device, rfile=None, wfile=None, owner_ok=None):
     """run one forward until the laptop end or the device goes away; returns the exit code"""
     rfile = rfile or sys.stdin.buffer
     wfile = wfile or sys.stdout.buffer
@@ -899,4 +935,4 @@ def agent(spec, session_fn, fdir, state_root, device, rfile=None, wfile=None, ow
     if bad:
         Mux(rfile, wfile).send(BYE, 0, {'ok': False, 'error': bad[0], 'message': bad[1]})
         return 2
-    return Agent(spec, session_fn, fdir, state_root, device, rfile, wfile, owner_ok=owner_ok, lease=lease).run()
+    return Agent(spec, session_fn, fdir, state_root, device, rfile, wfile, owner_ok=owner_ok).run()

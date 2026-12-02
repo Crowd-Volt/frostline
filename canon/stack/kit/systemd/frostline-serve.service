@@ -1,0 +1,46 @@
+# Frostline serve: the account's own HTTPS front, the address a laptop's frostline reaches (a systemd USER unit; install.sh fills @PREFIX@).
+# One per account, run by that account's own user manager, never by root. On a personal box it listens on 7400; on a team box it
+# listens on the port the arbiter gave the account in /etc/frostline/team.json (canon/docs/ARBITER.md), and refuses to start when the
+# account is not in it. `sudo frostline team add NAME` is what enables and starts it on a team box.
+# It reaches the core over %t/frostline/core.sock like any caller of the account, so the core's admission (uid, not NoNewPrivs, not a
+# device) is the boundary. It execs nothing: a laptop's `frostline mcp` runs in the account's MCP broker and a forward agent in its
+# forward broker, user units of their own (frostline-mcp-broker.socket, frostline-forward-broker.socket). Both brokers accept only
+# this unit's cgroup.
+# Not PartOf the core: a core stop (the kit switch holds it) would stop it, and the restart that follows would not bring it back.
+# The core's socket is held by systemd, so a serve waits for a restarting core like any caller.
+#
+# WHAT THIS UNIT DOES NOT CONTAIN. It sets no sandbox directive that needs a mount or user namespace (ProtectSystem, ProtectHome,
+# PrivateTmp, PrivateDevices, ReadWritePaths, NoExecPaths, ...): a user manager makes those through a user namespace, and Ubuntu's
+# AppArmor restriction (kernel.apparmor_restrict_unprivileged_userns) refuses it one. So serve can read what its account can read, and
+# a compromised serve is its account. The account is the boundary here, as for the core: one account's serve cannot touch another
+# account (uids, 0700 homes, the 0600 sockets in each runtime directory, the core's admission).
+# It also sets NO seccomp-based directive (SystemCallFilter, RestrictAddressFamilies, LockPersonality, RestrictRealtime,
+# MemoryDenyWriteExecute, RestrictSUIDSGID, RestrictNamespaces, SystemCallArchitectures): a user manager that has no CAP_SYS_ADMIN
+# turns each of them into NoNewPrivileges (measured on systemd 255: the process shows NoNewPrivs 1), and the core and the brokers
+# refuse any peer with NoNewPrivs (api/local/peer.go; it is how they tell contained workers from people). NoNewPrivileges itself is
+# not set for the same reason. What a user unit CAN hold without a namespace or NoNewPrivs is below: a memory, task and descriptor
+# cap, and a private umask. Serve execs nothing and its code has no setuid helper to run; the cap is the whole of the containment.
+# Later: a core admission row for serve's own cgroup, then the seccomp set (SystemCallFilter=@system-service, RestrictAddressFamilies=
+# AF_UNIX AF_INET AF_INET6 AF_NETLINK, LockPersonality, RestrictRealtime) on top.
+[Unit]
+Description=Frostline serve
+Wants=frostline-core.socket
+After=frostline-core.socket
+# Held while install.sh replaces the kit (its CORE_HOLD_SH); frostline-core checks the same lock itself.
+ConditionPathExists=!/etc/frostline/core-switch.lock
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 serve
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+UMask=0077
+MemoryMax=2G
+TasksMax=512
+LimitNOFILE=4096
+
+[Install]
+WantedBy=default.target

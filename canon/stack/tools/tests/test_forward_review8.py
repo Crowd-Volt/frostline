@@ -10,6 +10,8 @@ def _tmpdir(prefix='tmp'):
     _TEMP_DIRS.append(d)
     return d
 import atexit as _atexit
+
+
 @_atexit.register
 def _clean_tmp_dirs():
     import shutil as _sh
@@ -20,10 +22,13 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import frostline_forward as F     # noqa: E402
-import frostline_users as U       # noqa: E402
-from owner_store_fake import owner_store   # noqa: E402
-from test_forward_r16 import Harness, own_cgroup   # noqa: E402
+import frostline_forward as F  # noqa: E402
+import fwd_lease_fake  # noqa: E402
+
+fwd_lease_fake.install(F)
+import frostline_users as U  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
+from test_forward_r16 import Harness, own_cgroup  # noqa: E402
 
 
 class OwnerGate(unittest.TestCase):
@@ -60,7 +65,6 @@ class OwnerGate(unittest.TestCase):
         self.assertIsNone(self.check('rowan', 'd3'))
 
 
-@unittest.skipUnless(sys.platform.startswith('linux') and own_cgroup(), 'needs Linux with cgroup v2')
 class OwnerPerSession(unittest.TestCase):
     """H1: the agent asks again who owns the device for every new session"""
     def harness(self, session, owner_ok):
@@ -96,30 +100,6 @@ class OwnerPerSession(unittest.TestCase):
         fr = F.Mux(os.fdopen(r2, 'rb', 0), os.fdopen(w1, 'wb', 0)).recv()
         self.assertEqual(fr[0], F.BYE)
         self.assertIn(b'"permission"', fr[2])
-
-
-@unittest.skipUnless(sys.platform.startswith('linux'), 'needs Linux')
-class TakenAddress(unittest.TestCase):
-    """M1: a port somebody else holds on the device's address is refused with the holder, never moved"""
-    def test_refused_and_names_the_holder(self):
-        d = _tmpdir()
-        addr = F.device_address(d, 'dev-a')
-        squat = socket.socket()
-        squat.bind((addr, 0))
-        squat.listen(1)
-        port = squat.getsockname()[1]
-        self.addCleanup(squat.close)
-        self.assertEqual(F.listener_holder(addr, port), os.getuid())
-        r1, w1 = os.pipe()
-        a = F.Agent({'id': 't1', 'port': port, 'name': None}, lambda: None, d, d, 'dev-a', os.fdopen(r1, 'rb', 0), open(os.devnull, 'wb'))
-        bad = a.bind()
-        os.close(w1)
-        self.assertEqual(bad[0], 'taken')
-        self.assertIn('uid %d' % os.getuid(), bad[1])
-        self.assertIsNone(a.listener)
-
-    def test_no_listener_no_holder(self):
-        self.assertIsNone(F.listener_holder('127.150.9.9', 1))
 
 
 class Limits(unittest.TestCase):

@@ -1,0 +1,406 @@
+package team
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"frostline/cli/serve"
+	"frostline/render"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/cli/arbiter"
+)
+
+const (
+	teamPin    = "0102030000000000000000000000000000000000000000000000000000000000"
+	pinSet     = "1111111111111111111111111111111111111111111111111111111111111111"
+	coreFP     = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	mintResult = `{"name":"alice","code":"AAAAAAAAAAAAAAAAAAAAAA","id":"0123456789ab","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":4,"expires":1900000000}`
+)
+
+// fakeArbiter answers the team verbs from canned data and records each call as one line.
+type fakeArbiter struct {
+	err     error // returned by every call when set
+	minted  string
+	calls   []string
+	devices []arbiter.Device
+	listing arbiter.Listing
+	member  arbiter.Member
+}
+
+func newFakeArbiter() *fakeArbiter {
+	return &fakeArbiter{
+		member: arbiter.Member{Name: "alice", UID: 1001, Port: 7401, Slots: 6, Pin: teamPin, Serve: arbiter.ServeActive},
+		minted: mintResult,
+		listing: arbiter.Listing{BoxSlots: 24, BoxHeld: 3, Members: []arbiter.Member{
+			{Name: "alice", UID: 1001, Port: 7401, Slots: 6, Admin: true, Held: 2, Serve: "active"},
+			{Name: "bob", UID: 1002, Port: 7402, Slots: 4, Held: 1, Serve: "off"},
+		}},
+		devices: []arbiter.Device{{Member: "alice", UID: 1001, Device: "d1", PID: 42, Kind: "supervise", Since: arbiter.Instant{Time: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}}},
+	}
+}
+
+func (f *fakeArbiter) note(format string, args ...any) error {
+	f.calls = append(f.calls, fmt.Sprintf(format, args...))
+	return f.err
+}
+
+func (f *fakeArbiter) TeamLs(context.Context) (arbiter.Listing, error) {
+	return f.listing, f.note("ls")
+}
+
+func (f *fakeArbiter) TeamAdd(_ context.Context, name string) (arbiter.Member, error) {
+	m := f.member
+	m.Name = name
+	return m, f.note("add %s", name)
+}
+
+func (f *fakeArbiter) TeamRemove(_ context.Context, name string, force bool) (arbiter.Removed, error) {
+	var r arbiter.Removed
+	r.Removed, r.Ended.Devices = name, 2
+	return r, f.note("remove %s force=%t", name, force)
+}
+
+func (f *fakeArbiter) TeamSetMember(_ context.Context, name string, slots *int, admin *bool) (arbiter.Member, error) {
+	m := arbiter.Member{Name: name, Slots: 6}
+	line := "set " + name
+	if slots != nil {
+		m.Slots, line = *slots, fmt.Sprintf("%s slots=%d", line, *slots)
+	}
+	if admin != nil {
+		m.Admin, line = *admin, fmt.Sprintf("%s admin=%t", line, *admin)
+	}
+	return m, f.note("%s", line)
+}
+
+func (f *fakeArbiter) TeamSetBox(_ context.Context, boxSlots int, first string) (int, error) {
+	return boxSlots, f.note("box %d init=%s", boxSlots, first)
+}
+
+func (f *fakeArbiter) TeamEnroll(_ context.Context, name, action, value string) (json.RawMessage, error) {
+	return json.RawMessage(f.minted), f.note("enroll %s %s %s", name, action, value)
+}
+
+func (f *fakeArbiter) Devices(_ context.Context, all bool) ([]arbiter.Device, error) {
+	return f.devices, f.note("devices all=%t", all)
+}
+
+// newEnv is the front's end of the verb with a fake arbiter: it records what it was asked and answers with canned data. Fail writes
+// what the front's writeCommandError would to the error stream.
+func newEnv(t *testing.T, euid int) (*Env, *fakeArbiter, *bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
+	var out, errs bytes.Buffer
+	fake := newFakeArbiter()
+	env := &Env{Out: &out, Err: &errs, Asker: fake, Euid: euid,
+		Interfaces: func() (map[string][]netip.Addr, error) { return map[string][]netip.Addr{}, nil },
+		Admin:      &serve.Admin{ListenFile: filepath.Join(t.TempDir(), "absent")},
+		Fail: func(_ render.ClientErrorKind, message, next string, code int) int {
+			_, _ = fmt.Fprintf(&errs, "x %s\n  Next:  %s\n", strings.ToUpper(message[:1])+message[1:], next)
+			return code
+		}}
+	return env, fake, &out, &errs
+}
+
+func runTeam(env *Env, jsonMode bool, argv ...string) int {
+	return Run(context.Background(), env, argv, jsonMode)
+}
+
+func TestTeamAddMintsAndPrintsTheInvite(t *testing.T) {
+	env, fake, out, _ := newEnv(t, 0)
+	if code := runTeam(env, true, "add", "alice", "--host", "box.tail.ts.net"); code != 0 {
+		t.Fatalf("code %d: %s", code, out)
+	}
+	var got teamOutcome
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	wantInvite := "flinv3:box.tail.ts.net:7401:" + teamPin + ":" + coreFP + ":" + pinSet + ":4:AAAAAAAAAAAAAAAAAAAAAA"
+	if got.Invite != wantInvite || got.ID != "0123456789ab" || got.Port != 7401 || got.Serve != arbiter.ServeActive || got.Expires != 1900000000 ||
+		!strings.Contains(got.Install, "| sh -s -- '"+wantInvite+"'") || !strings.Contains(got.Install, `url = "https://box.tail.ts.net:7401/v1/install"`) ||
+		!strings.Contains(got.Install, `pinnedpubkey = "sha256//`) || strings.Contains(got.Install, " -k ") || !strings.Contains(got.Install, "curl -q -fsS --http2 -K -") {
+		t.Fatalf("outcome %+v", got)
+	}
+	if want := []string{"add alice", "enroll alice mint alice"}; strings.Join(fake.calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls %v, want %v", fake.calls, want)
+	}
+}
+
+// REVIEW-1712 S1: an invite runs the arbiter's idempotent add, so it switches the member's serve on (the one place that happens).
+func TestTeamInviteRunsTheIdempotentAdd(t *testing.T) {
+	env, fake, out, _ := newEnv(t, 0)
+	if code := runTeam(env, false, "invite", "alice", "--host=10.1.2.3"); code != 0 {
+		t.Fatalf("code %d: %s", code, out)
+	}
+	if fake.calls[0] != "add alice" {
+		t.Fatalf("invite did not run the idempotent add: %v", fake.calls)
+	}
+	if !strings.Contains(out.String(), "flinv3:10.1.2.3:7401:") || !strings.Contains(out.String(), "--revoke 0123456789ab alice") ||
+		!strings.Contains(out.String(), "alice: serve on port 7401 (active)") || strings.Contains(out.String(), "journalctl") {
+		t.Fatalf("human output %q", out)
+	}
+}
+
+func TestTeamInviteSaysWhereToLookWhenTheServeIsNotRunning(t *testing.T) {
+	env, fake, out, _ := newEnv(t, 0)
+	fake.member.Serve = "enabled"
+	if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 0 || !strings.Contains(out.String(), "_SYSTEMD_USER_UNIT=frostline-serve.service _UID=1001") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+// An invite without --host names the address the serves listen on; loopback alone reaches no laptop, so it asks, and nothing was changed.
+func TestTeamInviteWithoutAHostAsksBeforeChangingAnything(t *testing.T) {
+	env, fake, out, errs := newEnv(t, 0)
+	env.Admin.Owner = myUID()
+	env.Admin.ListenFile = adminTempFile(t, "127.0.0.1")
+	if code := runTeam(env, false, "add", "alice"); code != 2 || len(fake.calls) != 0 || !strings.Contains(errs.String(), "--host") {
+		t.Fatalf("code %d calls %v err %q", code, fake.calls, errs)
+	}
+	env.Admin.ListenFile = adminTempFile(t, "10.1.2.3")
+	if code := runTeam(env, false, "add", "alice"); code != 0 || !strings.Contains(out.String(), "flinv3:10.1.2.3:7401:") {
+		t.Fatalf("serve-listen address: code %d: %s", code, out.String())
+	}
+}
+
+func TestInviteHostIsWhereTheServesListen(t *testing.T) {
+	none := func() (map[string][]netip.Addr, error) { return map[string][]netip.Addr{}, nil }
+	tailnet := func() (map[string][]netip.Addr, error) {
+		return map[string][]netip.Addr{"tailscale0": {netip.MustParseAddr("100.101.102.103")}}, nil
+	}
+	env, _, _, _ := newEnv(t, 0)
+	env.Admin.Owner = myUID()
+	r := &run{Env: env}
+	if host, err := r.inviteHost(tailnet); err != nil || host != "100.101.102.103" {
+		t.Fatalf("tailnet: %q %v", host, err)
+	}
+	if host, err := r.inviteHost(none); err == nil || !strings.Contains(err.Error(), "ssh tunnel") {
+		t.Fatalf("loopback: %q %v", host, err)
+	}
+	env.Admin.ListenFile = adminTempFile(t, "10.1.2.3")
+	if host, err := r.inviteHost(tailnet); err != nil || host != "10.1.2.3" {
+		t.Fatalf("the admin's address: %q %v", host, err)
+	}
+	env.Admin.ListenFile = adminTempFile(t, "127.0.0.1")
+	if host, err := r.inviteHost(tailnet); err == nil {
+		t.Fatalf("an explicit loopback: %q", host)
+	}
+}
+
+// Changes need root and say so plainly; nothing is asked of the arbiter. Listing is the arbiter's to authorize (an administrator
+// member may), so the front lets it through.
+func TestTeamChangesNeedRoot(t *testing.T) {
+	for _, argv := range [][]string{
+		{"add", "alice", "--host", "h"}, {"invite", "alice", "--host", "h"}, {"invite", "--revoke", "0123456789ab", "alice"},
+		{"remove", "alice"}, {"set", "alice", "--slots", "2"}, {"box", "--slots", "8"},
+	} {
+		env, fake, _, errs := newEnv(t, 1000)
+		if code := runTeam(env, false, argv...); code != 2 || len(fake.calls) != 0 || !strings.Contains(errs.String(), "need root") || !strings.Contains(errs.String(), "sudo frostline team") {
+			t.Errorf("%v: code %d calls %v err %q", argv, code, fake.calls, errs)
+		}
+	}
+	env, fake, out, _ := newEnv(t, 1000)
+	if code := runTeam(env, false, "ls"); code != 0 || len(fake.calls) != 1 || !strings.Contains(out.String(), "alice") {
+		t.Fatalf("an administrator member lists: code %d calls %v out %q", code, fake.calls, out)
+	}
+}
+
+// A gated origin (an MCP or Code Mode child, a forced ssh command, serve) neither changes nor lists a team, root or not.
+func TestTeamRefusesAGatedOrigin(t *testing.T) {
+	for _, argv := range [][]string{{"add", "alice", "--host", "h"}, {"ls"}, {"remove", "alice"}} {
+		env, fake, out, errs := newEnv(t, 0)
+		env.Gated = true
+		if code := runTeam(env, false, argv...); code != 2 || len(fake.calls) != 0 || out.Len() != 0 || !strings.Contains(errs.String(), "direct shell") {
+			t.Errorf("%v: code %d calls %v out %q err %q", argv, code, fake.calls, out, errs)
+		}
+	}
+}
+
+func TestTeamUsage(t *testing.T) {
+	for _, bad := range [][]string{
+		{}, {"add"}, {"add", "a", "b"}, {"add", "--bogus"}, {"frobnicate", "x"}, {"ls", "x"}, {"ls", "--force"}, {"add", "Alice"}, {"add", "../x"},
+		{"remove", "alice", "--devices"}, {"invite", "--revoke"}, {"invite", "--revoke", "id"}, {"set", "alice"}, {"set", "alice", "--slots"},
+		{"set", "alice", "--slots", "-1"}, {"set", "alice", "--slots", "x"}, {"set", "alice", "--admin", "--no-admin"}, {"box"}, {"box", "--slots", "x"},
+		{"box", "--slots", "4", "--admin"}, {"box", "--slots", "4", "--admin", "Bad Name"}, {"box", "alice", "--slots", "4"}, {"add", "alice", "--host"},
+		{"add", "alice", "--host", "a", "--host", "b"},
+	} {
+		env, fake, _, _ := newEnv(t, 0)
+		if code := runTeam(env, false, bad...); code != 2 || len(fake.calls) != 0 {
+			t.Errorf("%v: code %d calls %v", bad, code, fake.calls)
+		}
+	}
+}
+
+func TestTeamTurnsAnArbiterRefusalIntoAnAnswer(t *testing.T) {
+	for _, c := range []struct {
+		err        error
+		want, next string
+		argv       []string
+	}{
+		{&arbiter.Refusal{Code: arbiter.CodeNoTeam, Message: "this is a personal box: `sudo frostline team box --slots N --admin NAME` makes it a team box"},
+			"this is a personal box", "team box --slots N --admin NAME", []string{"add", "alice", "--host", "h"}},
+		{&arbiter.Refusal{Code: arbiter.CodeMemberBusy, Message: "alice has 2 devices up"}, "alice has 2 devices up", "team remove alice --force", []string{"remove", "alice"}},
+		{&arbiter.Refusal{Code: arbiter.CodeNotMember, Message: "you are not on the team"}, "you are not on the team", "team add NAME", []string{"ls"}},
+		{fmt.Errorf("wrapped: %w", arbiter.ErrUnreachable), "not reachable", "systemctl status frostline-nsd.socket", []string{"remove", "alice"}},
+	} {
+		env, fake, _, errs := newEnv(t, 0)
+		fake.err = c.err
+		if code := runTeam(env, false, c.argv...); code != 1 || !strings.Contains(strings.ToLower(errs.String()), strings.ToLower(c.want)) || !strings.Contains(errs.String(), c.next) {
+			t.Errorf("%v: code %d err %q", c.argv, code, errs)
+		}
+	}
+}
+
+func TestTeamMintFailuresLeaveNoInvite(t *testing.T) {
+	for name, minted := range map[string]string{
+		"not json": `nope`, "no code": `{"id":"x","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":1}`,
+		"bad core key":            `{"code":"AAAAAAAAAAAAAAAAAAAAAA","core":"zz","pinset":"` + pinSet + `","seq":1}`,
+		"code with a shell in it": `{"code":"AAAAAAAAAAAAAAAAAAAAAA;rm -rf ~","id":"0123456789ab","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":1}`,
+		"id with a newline":       `{"code":"AAAAAAAAAAAAAAAAAAAAAA","id":"ab\ncd","core":"` + coreFP + `","pinset":"` + pinSet + `","seq":1}`,
+		"no sequence":             `{"code":"AAAAAAAAAAAAAAAAAAAAAA","core":"` + coreFP + `","pinset":"` + pinSet + `"}`,
+	} {
+		env, fake, out, errs := newEnv(t, 0)
+		fake.minted = minted
+		if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 1 || strings.Contains(out.String(), "flinv3") || !strings.Contains(errs.String(), "unreadable") {
+			t.Errorf("%s: code %d out %q err %q", name, code, out, errs)
+		}
+	}
+	for name, pin := range map[string]string{"short": "abcd", "not hex": strings.Repeat("zz", 32), "empty": ""} {
+		env, fake, out, errs := newEnv(t, 0)
+		fake.member.Pin = pin
+		if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 1 || strings.Contains(out.String(), "flinv3") || !strings.Contains(errs.String(), "pin") {
+			t.Errorf("%s pin: code %d out %q err %q", name, code, out, errs)
+		}
+	}
+	env, fake, _, errs := newEnv(t, 0)
+	if code := runTeam(env, false, "add", "alice", "--host", "bad host:1"); code != 2 || !strings.Contains(errs.String(), "cannot be used in an invite") || len(fake.calls) == 0 {
+		t.Fatalf("a host that cannot be in an invite: code %d err %q calls %v", code, errs, fake.calls)
+	}
+}
+
+func TestTeamRevokeRemoveSetAndBox(t *testing.T) {
+	env, fake, out, _ := newEnv(t, 0)
+	steps := []struct {
+		call string
+		say  string
+		argv []string
+	}{
+		{"enroll alice revoke 0123456789ab", "invite 0123456789ab withdrawn", []string{"invite", "--revoke", "0123456789ab", "alice"}},
+		{"remove alice force=false", "alice: serve stopped, 2 devices ended", []string{"remove", "alice"}},
+		{"remove bob force=true", "bob: serve stopped", []string{"remove", "bob", "--force"}},
+		{"set alice slots=3", "alice: slots 3, member", []string{"set", "alice", "--slots", "3"}},
+		{"set alice admin=true", "alice: slots 6, admin", []string{"set", "alice", "--admin"}},
+		{"set alice slots=0 admin=false", "alice: slots 0, member", []string{"set", "alice", "--no-admin", "--slots=0"}},
+		{"box 12 init=", "team box: 12 slots", []string{"box", "--slots", "12"}},
+		{"box 8 init=alice", "alice is its first administrator", []string{"box", "--slots", "8", "--admin", "alice"}},
+	}
+	for _, s := range steps {
+		fake.calls = nil
+		out.Reset()
+		if code := runTeam(env, false, s.argv...); code != 0 || len(fake.calls) != 1 || fake.calls[0] != s.call || !strings.Contains(out.String(), s.say) {
+			t.Errorf("%v: code %d calls %v out %q", s.argv, code, fake.calls, out)
+		}
+	}
+	fake.minted = `{"revoked":1}`
+	out.Reset()
+	if code := runTeam(env, true, "invite", "--revoke", "0123456789ab", "alice"); code != 0 || !strings.Contains(out.String(), `{"revoked":1}`) {
+		t.Fatalf("json revoke: code %d out %q", code, out)
+	}
+	out.Reset()
+	if code := runTeam(env, true, "box", "--slots", "8", "--admin", "alice"); code != 0 || !strings.Contains(out.String(), `"box_slots":8`) || !strings.Contains(out.String(), `"admin":"alice"`) {
+		t.Fatalf("json box: code %d out %q", code, out)
+	}
+}
+
+func TestTeamLs(t *testing.T) {
+	env, fake, out, _ := newEnv(t, 0)
+	if code := runTeam(env, false, "ls"); code != 0 || strings.Join(fake.calls, "|") != "ls" {
+		t.Fatalf("code %d calls %v", code, fake.calls)
+	}
+	want := "box  slots 3/24  members 2\n" +
+		"alice  port 7401  slots 2/6  admin   serve active\n" +
+		"bob    port 7402  slots 1/4  member  serve off\n"
+	if out.String() != want {
+		t.Fatalf("ls:\n%s\nwant:\n%s", out, want)
+	}
+	out.Reset()
+	fake.calls = nil
+	if code := runTeam(env, false, "ls", "--devices"); code != 0 || strings.Join(fake.calls, "|") != "ls|devices all=true" {
+		t.Fatalf("code %d calls %v", code, fake.calls)
+	}
+	if !strings.Contains(out.String(), "alice  port 7401  slots 2/6  admin   serve active\n  d1  pid 42  since 2026-12-01 10:00 UTC  supervise\nbob") {
+		t.Fatalf("ls --devices:\n%s", out)
+	}
+	out.Reset()
+	if code := runTeam(env, true, "ls", "--devices"); code != 0 {
+		t.Fatalf("json code %d", code)
+	}
+	var reply struct {
+		Members []struct {
+			Name string `json:"name"`
+			Port int    `json:"port"`
+			Held int    `json:"held"`
+		} `json:"members"`
+		Devices []struct {
+			Member string `json:"member"`
+			Device string `json:"device"`
+			Since  string `json:"since"`
+		} `json:"devices"`
+		BoxSlots int `json:"box_slots"`
+		BoxHeld  int `json:"box_held"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &reply); err != nil || reply.BoxSlots != 24 || reply.BoxHeld != 3 || len(reply.Members) != 2 || reply.Members[1].Name != "bob" ||
+		len(reply.Devices) != 1 || reply.Devices[0].Device != "d1" || reply.Devices[0].Since != "2026-12-01T10:00:00Z" {
+		t.Fatalf("json ls %s: %v %+v", out, err, reply)
+	}
+	env, fake, out, _ = newEnv(t, 0)
+	fake.listing = arbiter.Listing{BoxSlots: 4}
+	if code := runTeam(env, true, "ls"); code != 0 || !strings.Contains(out.String(), `"members":[]`) {
+		t.Fatalf("an empty team: code %d %s", code, out)
+	}
+	env, fake, _, errs := newEnv(t, 1000)
+	fake.err = &arbiter.Refusal{Code: "permission", Message: "only an administrator may list the team"}
+	if code := runTeam(env, false, "ls"); code != 1 || !strings.Contains(strings.ToLower(errs.String()), "only an administrator may list the team") {
+		t.Fatalf("a member's refusal: code %d err %q", code, errs)
+	}
+}
+
+func TestParseTeamReadsEveryFlagForm(t *testing.T) {
+	call, problem := parseTeam([]string{"add", "alice", "--host=box"})
+	if problem != "" || call.verb != "add" || call.name != "alice" || call.host != "box" {
+		t.Fatalf("%+v %q", call, problem)
+	}
+	if call, problem = parseTeam([]string{"invite", "--revoke=abc", "alice"}); problem != "" || call.verb != "revoke" || call.id != "abc" || call.name != "alice" {
+		t.Fatalf("%+v %q", call, problem)
+	}
+	if call, problem = parseTeam([]string{"set", "--slots", "2", "alice", "--admin"}); problem != "" || *call.slots != 2 || !*call.admin || call.name != "alice" {
+		t.Fatalf("%+v %q", call, problem)
+	}
+	if call, problem = parseTeam([]string{"box", "--admin=alice", "--slots=9"}); problem != "" || *call.boxSlots != 9 || call.first != "alice" {
+		t.Fatalf("%+v %q", call, problem)
+	}
+	if _, problem = parseTeam([]string{"set", "alice", "--slots", "1001"}); problem == "" {
+		t.Fatal("a slot cap past the limit was accepted")
+	}
+	if !errors.Is(arbiter.ErrUnreachable, arbiter.ErrUnreachable) {
+		t.Fatal("unreachable")
+	}
+}
+
+func myUID() uint32 { return uint32(os.Getuid()) } //nolint:gosec // a uid
+
+// adminTempFile writes content as a file the test's own uid owns, mode 0644 (what the admin's files must be, with owner set to this uid).
+func adminTempFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "admin-file")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil { //nolint:gosec // the mode an administrator's file has
+		t.Fatal(err)
+	}
+	return path
+}

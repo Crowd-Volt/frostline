@@ -19,6 +19,8 @@ def background(holder, busy, record, want, now=None):
         if at:
             out['since_s'] = round(now - float(at), 1)
         out.update(holder_info(holder))
+        if (holder or {}).get('waiting'):   # a team box: its turn on the box's one build at a time, or the memory it needs
+            out['waiting'] = str(holder['waiting'])
         typical = _typical(kind, record)
         if typical:
             out['typical_s'] = round(typical, 1)

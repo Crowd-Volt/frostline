@@ -66,8 +66,10 @@ type Deps struct {
 	Down   *Down
 	// Runtime boots and relaunches (up, relaunch).
 	Runtime ports.Booter
-	Tests   TestHost
-	Files   ports.AppFiles
+	// Slots is the team box's slot precheck for `up` (nil: none).
+	Slots ports.SlotGate
+	Tests TestHost
+	Files ports.AppFiles
 	// Saved is the saved app data and the snapshots of it (data, snapshot).
 	Saved ports.SavedData
 	Push  PushBudget
@@ -100,7 +102,7 @@ func (d *Deps) Family() service.Family {
 		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadOwn}
 	}
 	down.Reads = reads
-	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Reads: reads}
+	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Reads: reads}
 	relaunch := &Relaunch{Runtime: rt, Add: add, Reads: reads}
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)

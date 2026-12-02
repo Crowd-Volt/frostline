@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Frostline: what the host needs so an ordinary account can have its own device namespace (tenancy P2). Run by install.sh as root,
 # once per install or upgrade; safe to run again. Nothing here gives any account a privilege on the host:
-#   1. the namespace service: two system units (frostline-nsd.socket, frostline-nsd.service) for stack/tools/frostline_nsd.py. It is
+#   1. the namespace service: three system units (frostline-nsd.socket, frostline-nsd-root.socket, frostline-nsd.service) for stack/tools/frostline_nsd.py. It is
 #      root's, socket-activated on /run/frostline-nsd/nsd.sock (every account may connect: it takes the caller's identity from the
 #      kernel) and does a fixed list of operations: make the caller's mount namespace, start the core, a device's supervisor and
 #      tree, and a kit tool inside it as the caller, make a launch's own mounts. No AppArmor profile, no user namespace and no
@@ -51,12 +51,12 @@ while [ "$p" != / ] && [ -n "$p" ]; do
     echo "userns-setup.sh: $p is not root's or can be written by others: the namespace service runs the kit's files as root" >&2; exit 2; }
   p=$(dirname "$p")
 done
-for u in frostline-nsd.socket frostline-nsd.service; do
+for u in frostline-nsd.socket frostline-nsd-root.socket frostline-nsd.service; do
   sed "s|@PREFIX@|$KIT|g" "$KIT/install/systemd/$u" > "/etc/systemd/system/$u.new"
   mv -f "/etc/systemd/system/$u.new" "/etc/systemd/system/$u"
 done
 systemctl daemon-reload
-systemctl enable --now frostline-nsd.socket >/dev/null 2>&1
+systemctl enable --now frostline-nsd.socket frostline-nsd-root.socket >/dev/null 2>&1
 if systemctl is-active --quiet frostline-nsd.service; then
   # a running service of another kit (or of this one before a change to its files) is replaced: the namespaces it made stay for the
   # processes in them, new ones are made by the new service

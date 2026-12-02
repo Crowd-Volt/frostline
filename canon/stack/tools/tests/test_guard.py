@@ -28,8 +28,8 @@ class Stdin(unittest.TestCase):
     def test_which_commands_read_stdin(self):
         yes = (['type', '--secret'], ['up', 'X', '--secrets', '-'], ['up', 'X', '--secrets=-'], ['flow', 'f.yaml', '--env-file', '-'],
                ['add', '-', '--from-name', 'A.app'], ['push-file', 'X', '-'], ['photos', 'add', '-'], ['mcp'], ['exec', 'ls'],
-               ['setup'], ['update', '--list'], ['_scrub'])
-        no = (['status'], ['up', 'X'], ['tap', '1', '2'], ['type', 'hello'], ['type', '--', '-'], ['type', '--', '--secret'],
+               ['setup'], ['update', '--list'], ['_scrub'], ['forward', 'agent', '--id', 'x', '--port', '8081'])   # the agent reads the laptop's frames
+        no = (['status'], ['forward', 'ls'], ['forward', 'address'], ['up', 'X'], ['tap', '1', '2'], ['type', 'hello'], ['type', '--', '-'], ['type', '--', '--secret'],
               ['tap-label', '--', '-'], ['down'], ['logs', '--tail', '5'], ['up', 'X', '--secrets', 'f.json'], [])
         for argv in yes:
             self.assertTrue(G.needs_stdin(argv), argv)

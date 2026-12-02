@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/cli/serve"
 )
@@ -19,6 +22,7 @@ func serveApp(t *testing.T, env map[string]string, uid int) (*frontend, *bytes.B
 	app := &frontend{stdout: &out, stderr: &errs, uid: func() int { return uid }, getenv: func(k string) string { return env[k] }, home: func() (string, error) { return home, nil },
 		exec: func(path string, argv, _ []string) int { pythonArgs = append([]string{path}, argv...); return 7 }}
 	app.client.Socket = "/run/test/core.sock"
+	app.admin = serve.Admin{TeamFile: filepath.Join(home, "no-team.json"), ListenFile: filepath.Join(home, "no-serve-listen")} // a personal box, unless a test writes a team.json
 	return app, &out, &errs, &pythonArgs
 }
 
@@ -113,4 +117,124 @@ func TestTokenCreateKeepsItsDevicePin(t *testing.T) {
 	if store := storedTokens(t, home); !strings.Contains(store, `"d1"`) {
 		t.Fatalf("the token is not pinned: %s", store)
 	}
+}
+
+// A team box gives each account a port in team.json; a member never picks one, and no entry means no serve. The unit passes no
+// --listen: the admin's serve-listen file is how a team box serves a LAN or VPN address, on the member's own port.
+func TestServeTeamPortAndListenAddressComeFromTheAdminFiles(t *testing.T) {
+	team := adminTempFile(t, `{"v":1,"box_slots":24,"members":{"alice":{"uid":1000,"port":7403,"slots":6,"admin":false}}}`)
+	for _, test := range []struct {
+		name, file, want, refusal string
+		argv                      []string
+	}{
+		{name: "a LAN address", file: "10.1.2.3\n", argv: []string{"serve"}, want: "10.1.2.3:7403"},
+		{name: "a VPN's address in its range", file: "fd00::7", argv: []string{"serve"}, want: "[fd00::7]:7403"},
+		{name: "the command line wins", file: "10.1.2.3", argv: []string{"serve", "--listen", "127.0.0.1"}, want: "127.0.0.1:7403"},
+		{name: "another member's port", file: "", argv: []string{"serve", "--listen", "127.0.0.1:7404"}, refusal: "this account's port is 7403"},
+		{name: "public", file: "203.0.113.9", argv: []string{"serve"}, refusal: "--i-understand-public"},
+		{name: "all interfaces", file: "0.0.0.0", argv: []string{"serve"}, refusal: "one IP address"},
+		{name: "with a port", file: "10.1.2.3:7403", argv: []string{"serve"}, refusal: "without a port"},
+		{name: "a name", file: "box.lan", argv: []string{"serve"}, refusal: "one IP address"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app, out, errs, _ := serveApp(t, nil, 1000)
+			app.admin = serve.Admin{Owner: myUID(), TeamFile: team, ListenFile: app.admin.ListenFile, Account: func(int) (string, error) { return "alice", nil }}
+			if test.file != "" {
+				app.admin.ListenFile = adminTempFile(t, test.file)
+			}
+			var got *serve.Options
+			app.serveRun = func(_ context.Context, o *serve.Options) error { got = o; return nil }
+			code, _ := app.routeCaller(context.Background(), "/kit", test.argv, test.argv, "", false)
+			switch {
+			case test.refusal != "":
+				if code == 0 || got != nil || !strings.Contains(errs.String()+out.String(), test.refusal) {
+					t.Fatalf("code %d, ran %t: %s%s", code, got != nil, out, errs)
+				}
+			case code != 0 || got == nil || got.Listen.Addr.String() != test.want || got.Listen.Exposed:
+				t.Fatalf("code %d %+v: %s", code, got, errs)
+			}
+		})
+	}
+}
+
+// On a box with a team.json the account must be in it, by name and by uid; the refusal says what to ask for. A personal box needs none.
+func TestServeOnATeamBoxRefusesAnAccountThatIsNotOnIt(t *testing.T) {
+	team := adminTempFile(t, `{"v":1,"box_slots":24,"members":{"alice":{"uid":1000,"port":7403,"slots":6,"admin":false}}}`)
+	for name, c := range map[string]struct {
+		account string
+		file    string
+		want    string
+		uid     int
+	}{
+		"not listed":     {"mallory", team, "sudo frostline team add mallory", 1003},
+		"another uid":    {"alice", team, "sudo frostline team add alice", 1999},
+		"a damaged file": {"alice", adminTempFile(t, `{"v":1,"box_slots":24,"members":{"alice":{"uid":1000,"port":80,"slots":6}}}`), "outside 7401-7499", 1000},
+	} {
+		app, _, errs, _ := serveApp(t, nil, c.uid)
+		app.admin = serve.Admin{Owner: myUID(), TeamFile: c.file, Account: func(int) (string, error) { return c.account, nil }}
+		app.serveRun = func(context.Context, *serve.Options) error { t.Fatalf("%s: serve started", name); return nil }
+		if code, _ := app.routeCaller(context.Background(), "/kit", []string{"serve"}, []string{"serve"}, "", false); code != 2 ||
+			!strings.Contains(errs.String(), c.want) {
+			t.Errorf("%s: code %d stderr %q", name, code, errs.String())
+		}
+	}
+	app, _, _, _ := serveApp(t, nil, 1000)
+	app.admin.Account = func(int) (string, error) { return "mallory", nil }
+	var got *serve.Options
+	app.serveRun = func(_ context.Context, o *serve.Options) error { got = o; return nil }
+	if code, _ := app.routeCaller(context.Background(), "/kit", []string{"serve"}, []string{"serve"}, "", false); code != 0 || got == nil || got.Listen.Addr.Port() != serve.DefaultPort {
+		t.Fatalf("a personal box: code %d %+v", code, got)
+	}
+}
+
+// `_serve-identity` is what `team.add` runs as the member: it makes the serve directories and the TLS identity and prints the pin,
+// the same one the serve's first start finds.
+func TestServeIdentityMakesTheIdentityAndPrintsItsPin(t *testing.T) {
+	app, out, _, _ := serveApp(t, nil, 1000)
+	if code := app.run(context.Background(), []string{"_serve-identity"}); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	var first struct {
+		Pin string `json:"pin"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &first); err != nil || len(first.Pin) != 64 || strings.Trim(first.Pin, "0123456789abcdef") != "" {
+		t.Fatalf("output %q: %v", out, err)
+	}
+	home, _ := app.home()
+	dirs := serve.DefaultDirs(home)
+	for _, dir := range []string{dirs.Config, dirs.State} {
+		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: %v %v", dir, info, err)
+		}
+	}
+	out.Reset()
+	if code := app.run(context.Background(), []string{"_serve-identity"}); code != 0 || !strings.Contains(out.String(), first.Pin) {
+		t.Fatalf("a second run is the same identity: code %d %q, want pin %s", code, out, first.Pin)
+	}
+	if pin, err := dirs.Identity(context.Background(), time.Now()); err != nil || hex.EncodeToString(pin[:]) != first.Pin {
+		t.Fatalf("serve's own identity: %x %v", pin, err)
+	}
+}
+
+func TestServeIdentityRefusesRoot(t *testing.T) {
+	app, out, errs, _ := serveApp(t, nil, 0)
+	if code := app.run(context.Background(), []string{"_serve-identity"}); code != 2 || out.Len() != 0 || !strings.Contains(errs.String(), "not root") {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	home, _ := app.home()
+	if _, err := os.Stat(serve.DefaultDirs(home).Config); err == nil {
+		t.Fatal("root's call made directories")
+	}
+}
+
+func myUID() uint32 { return uint32(os.Getuid()) } //nolint:gosec // a uid
+
+// adminTempFile writes content as a file this uid owns, mode 0644: what an administrator's file is, with the owner the test names.
+func adminTempFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "admin-file")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil { //nolint:gosec // the mode an administrator's file has
+		t.Fatal(err)
+	}
+	return path
 }

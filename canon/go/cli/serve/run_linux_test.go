@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -314,12 +313,11 @@ func TestRunServesTheMCPPipe(t *testing.T) {
 	if err = os.WriteFile(front, []byte("#!/bin/sh\ntouch "+mark+"\nexit 0\n"), 0o700); err != nil { //nolint:gosec // a test's own program
 		t.Fatal(err)
 	}
-	account, err := user.Current()
-	if err != nil {
+	if err = os.Mkdir(filepath.Join(dir, "frostline"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	broker := &MCPBroker{Front: front, Dir: dir, Cgroup: peerCgroup(os.Getpid()), Env: []string{"PATH=/usr/bin:/bin"}}
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, account.Username+".sock"), Net: "unix"})
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: MCPSocket(dir), Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +326,7 @@ func TestRunServesTheMCPPipe(t *testing.T) {
 	go func() { _ = broker.Serve(ctx, listener); close(served) }()
 	t.Cleanup(func() { stop(); <-served })
 	kit, digest := kitWith(t, []byte("#!/bin/sh\n"), []byte("#!/bin/sh\n"), []byte("#!/bin/sh\n"))
-	r := startRunKit(t, kit, digest, func(o *Options) { o.MCPDir = dir })
+	r := startRunKit(t, kit, digest, func(o *Options) { o.Runtime = dir })
 	admin := r.client(t, r.build, ScopeAdmin)
 	call := e2eCall("mcp", "")
 	_, _ = run(admin, call)

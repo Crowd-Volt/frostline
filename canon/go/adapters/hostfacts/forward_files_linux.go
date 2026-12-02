@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"frostline/domain/status"
-	"frostline/internal/statelayout"
 	"frostline/ports"
 )
 
@@ -37,11 +36,31 @@ func NewForwards(state string, book SessionBook) *Forwards {
 	return &Forwards{State: state, Book: book, Now: time.Now}
 }
 
-// Address is frostline_forward.device_address: 127.(100-199).x.(1-254) from the agent root and the device's name, the same for every
-// session of the device. The whole range carries the forward guard, so nothing but the supervisor's marked listener answers there.
+// namespaceRecord is where the namespace service tells an account its forward address range (`net`); a test points it elsewhere.
+var namespaceRecord = "/etc/frostline/userns.json" //nolint:gochecknoglobals // a test points it elsewhere
+
+// accountNet is this account's forward range: the `net` the namespace service wrote into the account's record, 0 when there is none
+// (a box of one account) or the record cannot be read.
+func accountNet() int {
+	data, err := os.ReadFile(namespaceRecord)
+	if err != nil {
+		return 0
+	}
+	var rec struct {
+		Net int `json:"net"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Net < 0 || rec.Net > 98 {
+		return 0
+	}
+	return rec.Net
+}
+
+// Address is frostline_forward.device_address: 127.(100+net).x.(1-254) with net the account's own range and x and the last octet from
+// the account's uid and the device's name, the same for every session of the device. The whole range carries the forward guard, so
+// nothing but the namespace service's marked listener answers there, and two members' ranges never overlap.
 func (f *Forwards) Address(device string) string {
-	h := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", statelayout.AgentRoot(f.State), device, 0)))
-	return fmt.Sprintf("127.%d.%d.%d", 100+int(h[0])%100, h[1], 1+int(h[2])%254)
+	h := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%d", os.Getuid(), device, 0)))
+	return fmt.Sprintf("127.%d.%d.%d", 100+accountNet(), h[1], 1+int(h[2])%254)
 }
 
 // liveSession is the id of the device's session when it is up (frostline_core._forward_session): its record is not over and its

@@ -25,6 +25,9 @@
 #                     boot and let devices join it (about twice as many idle devices fit in the same memory).
 #                     --no-single-owner turns it off again. The choice is kept on upgrade.
 #   --no-low-ports    with the kit's device-namespace launcher: do not let accounts bind ports 80 and up (net.ipv4.ip_unprivileged_port_start)
+#   --team            this box is a team box: several accounts, each with its own core, share it. Makes /etc/frostline/team.json with the
+#                     installing account as its first administrator (more members: `sudo frostline team add NAME`). --box-slots N sets the
+#                     number of devices the whole box may run at once (default 24). On a box that is already a team box this changes nothing.
 #   --no-code-mode    turn Code Mode (`frostline run`, MCP execute) off: writes `off` to /etc/frostline/run (root's, 0644). It is
 #                     on by default. The choice is kept on upgrade; `echo off | sudo tee /etc/frostline/run` does the same later.
 #   -v, --verbose     every check and every command's output (the log always has them)
@@ -50,7 +53,7 @@ set -euo pipefail
 
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
-LOWPORTS=1; VERBOSE=0; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""
+TEAM=0; BOX_SLOTS=24; LOWPORTS=1; VERBOSE=0; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -68,11 +71,13 @@ while [ $# -gt 0 ]; do
     --no-single-owner) SINGLE_OWNER=0 ;;
     --no-warm) ;;   # accepted for the canary's bootstrap install: there is no team update that waits for a shared cache
     --no-low-ports) LOWPORTS=0 ;;   # the account's device namespace: do not let accounts bind ports 80 and up (userns-setup.sh)
+    --team) TEAM=1 ;;
+    --box-slots) BOX_SLOTS="$2"; shift ;;
     --no-code-mode) CODE_MODE=0 ;;   # Code Mode is on by default; this writes the admin's `off`
     --force) FORCE=1 ;;
     -v|--verbose) VERBOSE=1 ;;
     --lab-validation) LABVAL=1 ;;
-    -h|--help) sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "install.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -1494,7 +1499,8 @@ install_user_units() {
   local kit f
   kit=$(readlink -f -- "$PREFIX") || return 1
   install -d -o root -g root -m 0755 /etc/systemd/user || return 1
-  for f in frostline-core.socket frostline-core.service frostline-gc.service frostline-gc.timer; do
+  for f in frostline-core.socket frostline-core.service frostline-gc.service frostline-gc.timer \
+           frostline-serve.service frostline-mcp-broker.socket frostline-mcp-broker.service frostline-forward-broker.socket frostline-forward-broker.service; do
     [ -f "$kit/install/systemd/$f" ] || { echo "the kit has no unit $f" >&2; return 1; }
     sed -e "s|@PREFIX@|$kit|g" "$kit/install/systemd/$f" > "/etc/systemd/user/$f.new" || return 1
     # in the account's device namespace the core is started by the launcher, which execs it in place (socket fd and pid kept)
@@ -1627,6 +1633,17 @@ else
   if [ "$PHASE" = apply ] && [ -f "$STATE/machine.json" ] && [ -f "$PREFIX/stack/tools/frostline_setup.py" ]; then
     doit "Base-layer custody" sudo -n -u "$ACCOUNT" -H env FROSTLINE_HOME="$(readlink -f "$PREFIX")" FROSTLINE_STATE="$STATE" /usr/bin/nice -n 19 /usr/bin/python3 -B "$(readlink -f "$PREFIX")/stack/tools/frostline_setup.py" --refresh-custody --json
   fi
+fi
+
+# A team box that is one already: every member's own core, serve and brokers pick up the new kit, and each member's account builds the
+# new kit's views and shared cache in the background. After setup: the installing account's own `frostline setup` holds the cache lock.
+if [ "$PHASE" = apply ] && [ -f /etc/frostline/team.json ]; then
+  doit "The members' cores and serves" python3 -B "$(readlink -f -- "$PREFIX")/stack/tools/frostline_launch.py" sync
+fi
+# A team box: the installing account is its first member and administrator (the arbiter writes /etc/frostline/team.json); the others
+# are added with `sudo frostline team add NAME`. A box that already is a team box is left as it is.
+if [ "$TEAM" = 1 ] && [ "$PHASE" = apply ] && [ ! -f /etc/frostline/team.json ]; then
+  doit "Team box: $ACCOUNT is the first administrator ($BOX_SLOTS device slots)" "$WRAP" team box --slots "$BOX_SLOTS" --admin "$ACCOUNT"
 fi
 
 # lab 5 r34 (root's ruling on #1183): device page merging (KSM). MEASURED lab 5 r33: 12-15 -> 23-24 idle devices in 14 GiB.

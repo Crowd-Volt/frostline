@@ -67,7 +67,7 @@ func mcpRig(t *testing.T, script string, tweak ...func(*MCPBroker)) *MCPPipe {
 	for _, change := range tweak {
 		change(broker)
 	}
-	pipe := &MCPPipe{Dir: dir, Member: "t", Grace: 500 * time.Millisecond}
+	pipe := &MCPPipe{Socket: filepath.Join(dir, "t.sock"), Grace: 500 * time.Millisecond}
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, "t.sock"), Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ exit 3
 	if !audited {
 		t.Fatal("the session is not in the audit log")
 	}
-	if left, err := filepath.Glob(filepath.Join(pipe.Dir, "mcp-session-*")); err != nil || len(left) != 0 {
+	if left, err := filepath.Glob(filepath.Join(filepath.Dir(pipe.Socket), "mcp-session-*")); err != nil || len(left) != 0 {
 		t.Fatalf("session folders left: %v %v", left, err)
 	}
 }
@@ -773,7 +773,7 @@ func TestSessionsAreBoundToTheirToken(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	served := make(chan struct{})
 	go func() { _ = broker.Serve(ctx, listener); close(served) }()
-	pipe := &MCPPipe{Dir: dir, Member: "t", Audit: noAudit{}}
+	pipe := &MCPPipe{Socket: filepath.Join(dir, "t.sock"), Audit: noAudit{}}
 	t.Cleanup(func() { pipe.Wait(); stop(); <-served })
 	homes := map[string]string{}
 	for _, name := range []string{"a", "b", "a"} {

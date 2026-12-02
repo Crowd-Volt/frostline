@@ -6,11 +6,12 @@
 # started (they are in their callers' cgroups and belong to their units).
 [Unit]
 Description=Frostline namespace service
-Requires=frostline-nsd.socket
-After=frostline-nsd.socket
+Requires=frostline-nsd.socket frostline-nsd-root.socket
+After=frostline-nsd.socket frostline-nsd-root.socket
 
 [Service]
 Type=simple
+Sockets=frostline-nsd.socket frostline-nsd-root.socket
 ExecStart=/usr/bin/python3 -IB @PREFIX@/stack/tools/frostline_nsd.py serve
 KillMode=process
 Restart=on-failure

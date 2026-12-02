@@ -8,171 +8,150 @@ import (
 	"testing"
 )
 
-// The unit runs serve as the member (User=%i), sets no environment switch (there is one serve),
-// names neither the service user nor root, and carries the sandbox the Go serve can live in: it execs nothing (a token's MCP session runs in the MCP broker) and
-// nothing else is executable, so it takes no privilege (REVIEW-1684 finding 5).
-func TestServeUnitRunsAsTheMember(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "kit", "systemd", "frostline-serve@.service")) // #nosec G304 -- the repo's own unit
-	if err != nil {
-		t.Skipf("the kit's unit is not beside this tree: %v", err)
+// unitDir is the kit's user units.
+var unitDir = filepath.Join("..", "..", "..", "stack", "kit", "systemd") //nolint:gochecknoglobals // a constant path
+
+// readUnit reads one of the kit's units. A tree without the kit beside it (the Go module tested alone) skips; a kit that lacks the
+// unit fails: a skip here once hid units that had been renamed.
+func readUnit(t *testing.T, name string) string {
+	t.Helper()
+	if _, err := os.Stat(unitDir); err != nil {
+		t.Skipf("the kit's units are not beside this tree: %v", err)
 	}
-	unit := string(data)
-	var lines []string
+	data, err := os.ReadFile(filepath.Join(unitDir, name)) // #nosec G304 -- the repo's own unit
+	if err != nil {
+		t.Fatalf("the kit has no unit %s: %v", name, err)
+	}
+	return string(data)
+}
+
+// directives are the unit's lines that are not comments or blank, in order, and the section each is in.
+func directives(unit string) (all []string, bySection map[string][]string) {
+	bySection = map[string][]string{}
+	section := ""
 	for _, l := range strings.Split(unit, "\n") {
-		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
-			lines = append(lines, l)
+		l = strings.TrimSpace(l)
+		switch {
+		case l == "" || strings.HasPrefix(l, "#"):
+		case strings.HasPrefix(l, "["):
+			section = l
+		default:
+			all = append(all, l)
+			bySection[section] = append(bySection[section], l)
 		}
 	}
-	has := func(want string) bool {
-		for _, l := range lines {
-			if l == want {
-				return true
+	return all, bySection
+}
+
+// What a USER unit cannot hold. A user manager without CAP_SYS_ADMIN (every one of an ordinary account) turns each seccomp-based
+// directive into NoNewPrivileges for the unit (measured on systemd 255: the process shows NoNewPrivs 1), and the core and the brokers
+// refuse a NoNewPrivs peer: it is how they tell a contained worker from a person. A directive that gives the unit a mount namespace
+// needs a user namespace, which Ubuntu's AppArmor restriction denies a user manager. So no unit of the kit carries one of these;
+// a unit that must is a change to the core's admission first.
+var forbidden = []string{ //nolint:gochecknoglobals // a constant list
+	"NoNewPrivileges=", "SystemCallFilter=", "SystemCallArchitectures=", "SystemCallLog=", "RestrictAddressFamilies=", "RestrictRealtime=",
+	"RestrictSUIDSGID=", "RestrictNamespaces=", "RestrictFileSystems=", "LockPersonality=", "MemoryDenyWriteExecute=", "ProtectKernelModules=",
+	"ProtectKernelLogs=", "ProtectClock=", "ProtectHostname=", "CapabilityBoundingSet=", "AmbientCapabilities=",
+	"ProtectSystem=", "ProtectHome=", "ProtectProc=", "ProcSubset=", "PrivateTmp=", "PrivateDevices=", "PrivateUsers=", "PrivateNetwork=",
+	"ProtectKernelTunables=", "ProtectControlGroups=", "ReadWritePaths=", "ReadOnlyPaths=", "InaccessiblePaths=", "NoExecPaths=",
+	"ExecPaths=", "TemporaryFileSystem=", "BindPaths=", "BindReadOnlyPaths=", "User=", "Group=", "DynamicUser=",
+}
+
+func TestKitUnitsHoldNothingAUserManagerTurnsIntoNoNewPrivs(t *testing.T) {
+	for _, name := range []string{"frostline-serve.service", "frostline-mcp-broker.service", "frostline-forward-broker.service",
+		"frostline-mcp-broker.socket", "frostline-forward-broker.socket"} {
+		unit := readUnit(t, name)
+		all, _ := directives(unit)
+		for _, l := range all {
+			for _, banned := range forbidden {
+				if strings.HasPrefix(l, banned) {
+					t.Errorf("%s has %q: a user unit cannot hold it (see the note in this test)", name, l)
+				}
 			}
 		}
-		return false
-	}
-	for _, want := range []string{"User=%i", "ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 serve",
-		"Restart=on-failure", "Wants=frostline-core.service", "ConditionPathExists=!/etc/frostline/core-switch.lock",
-		"NoExecPaths=/", "ExecPaths=@PREFIX@/libexec/frostline-client/", "ProtectProc=invisible", "CapabilityBoundingSet=", "AmbientCapabilities=", "ProtectSystem=strict", "ProtectHome=tmpfs", "PrivateTmp=yes",
-		"PrivateDevices=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes",
-		"ProtectClock=yes", "ProtectHostname=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes", "LockPersonality=yes",
-		"MemoryDenyWriteExecute=yes", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK", "SystemCallArchitectures=native",
-		"SystemCallFilter=@system-service", "UMask=0077"} {
-		if !has(want) {
-			t.Errorf("the unit lacks %q", want)
-		}
-	}
-	for _, l := range lines {
-		if strings.Contains(l, "@SVC_USER@") || strings.HasPrefix(l, "User=") && l != "User=%i" || strings.HasPrefix(l, "Environment=FROSTLINE_SERVE_IMPL") || strings.HasPrefix(l, "PartOf=") ||
-			strings.HasPrefix(l, "NoNewPrivileges=") { // the broker refuses NNP peers (peerOK): see the note there before serve gets NNP
-			t.Errorf("the unit has %q", l)
+		if strings.Contains(unit, "@SVC_USER@") || strings.Contains(unit, "%i") || strings.Contains(unit, "sudo -n") {
+			t.Errorf("%s still names the old per-member system units", name)
 		}
 	}
 }
 
-// Serve execs nothing: a token's MCP session runs in the member's MCP broker (frostline-mcp@NAME). No text invites a drop-in that would let it (REVIEW-1704 B1); the forward broker is its own unit, run as
-// the member, started by its socket, and the socket is the member's alone.
-func TestForwardBrokerUnitsAndNoExecDropIn(t *testing.T) {
-	read := func(name string) string {
-		data, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "kit", "systemd", name)) // #nosec G304 -- the repo's own unit
-		if err != nil {
-			t.Skipf("the kit's unit is not beside this tree: %v", err)
-		}
-		return string(data)
+// Serve runs as the account (a user unit has no User=), execs nothing and sets no environment switch (there is one serve), and says
+// plainly what it does not contain.
+func TestServeUnitRunsAsTheAccount(t *testing.T) {
+	unit := readUnit(t, "frostline-serve.service")
+	all, sections := directives(unit)
+	want := []string{"Type=simple", "ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 serve", "Restart=on-failure", "RestartSec=2",
+		"TimeoutStopSec=15", "UMask=0077", "MemoryMax=2G", "TasksMax=512", "LimitNOFILE=4096"}
+	if !slices.Equal(sections["[Service]"], want) {
+		t.Errorf("serve's [Service] is %q, want exactly %q", sections["[Service]"], want)
 	}
-	serve, service, socket := read("frostline-serve@.service"), read("frostline-forward@.service"), read("frostline-forward@.socket")
-	for _, banned := range []string{"allows it with a drop-in", "serve never execs", "execs only the kit front", "ExecPaths=/usr"} {
-		if strings.Contains(serve, banned) {
-			t.Errorf("the serve unit says %q", banned)
-		}
-	}
-	if !strings.Contains(serve, "execs nothing") || !strings.Contains(serve, "MCP broker") {
-		t.Error("the serve unit says what serve execs (nothing) and where an MCP session runs (the MCP broker)")
-	}
-	if !strings.Contains(serve, "NoExecPaths=/\n") || strings.Contains(serve, "CapabilityBoundingSet=CAP") {
-		t.Error("the serve unit must keep NoExecPaths=/ and its empty capability bounding set")
-	}
-	for _, want := range []string{"User=%i", "_forward-broker", "Requires=frostline-forward@%i.socket"} {
-		if !strings.Contains(service, want) {
-			t.Errorf("the broker unit lacks %s", want)
+	for _, line := range []string{"Wants=frostline-core.socket", "After=frostline-core.socket", "ConditionPathExists=!/etc/frostline/core-switch.lock"} {
+		if !slices.Contains(sections["[Unit]"], line) {
+			t.Errorf("serve lacks %q", line)
 		}
 	}
-	for _, want := range []string{"ListenStream=/run/frostline/forward/%i.sock", "SocketUser=%i", "SocketMode=0600"} {
-		if !strings.Contains(socket, want) {
-			t.Errorf("the broker socket lacks %s", want)
+	if !slices.Equal(sections["[Install]"], []string{"WantedBy=default.target"}) {
+		t.Errorf("serve's [Install] is %q", sections["[Install]"])
+	}
+	for _, l := range all {
+		if strings.HasPrefix(l, "PartOf=") || strings.HasPrefix(l, "Environment=FROSTLINE_SERVE_IMPL") || strings.HasPrefix(l, "Requires=frostline-core") {
+			t.Errorf("serve has %q: a core stop must not take it down", l)
 		}
 	}
-	if strings.Contains(service, "NoNewPrivileges=yes") {
-		t.Error("the broker runs sudo: it cannot set NoNewPrivileges")
+	for _, say := range []string{"WHAT THIS UNIT DOES NOT CONTAIN", "execs nothing", "MCP broker", "NoNewPrivs", "team.json"} {
+		if !strings.Contains(unit, say) {
+			t.Errorf("the serve unit does not say %q", say)
+		}
 	}
 }
 
-// The broker unit's settings are the ones measured against the real lease on lab 5: the capability bound, the seccomp filter and
-// the loopback-only address list, and none of the settings that give the unit a mount namespace, which break it (the helper starts
-// the svc agent in the unit's namespace and the core refuses a service-uid peer that is not in its own). They do NOT contain uid 0
-// (REVIEW-1708: PID 1 and root-owned files stay reachable from inside); the boundary is the peer check, the broker's own re-check
-// of the words, and root never reading the stream (stack/tools/tests/test_forward_root_never_reads_the_stream.py). The test
-// below pins that the unit says so.
-func TestForwardBrokerUnitIsTheMeasuredSandbox(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "kit", "systemd", "frostline-forward@.service")) // #nosec G304 -- the repo's own unit
-	if err != nil {
-		t.Skipf("the kit's unit is not beside this tree: %v", err)
-	}
-	lines := strings.Split(string(data), "\n")
-	has := func(line string) bool { return slices.Contains(lines, line) }
-	for _, want := range []string{
-		"CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE CAP_NET_ADMIN CAP_KILL CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH",
-		"AmbientCapabilities=", "RestrictSUIDSGID=yes", "MemoryDenyWriteExecute=yes",
-		"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK", "SystemCallFilter=@system-service", "UMask=0022",
-		"IPAddressAllow=localhost", "IPAddressDeny=any",
+// The brokers are units of their own, started by their sockets, which sit in the account's own runtime directory, mode 0600. Each
+// [Service] section is an allowlist: a line is added only after it was measured to keep the core reachable from the session.
+func TestBrokerUnitsAndTheirSockets(t *testing.T) {
+	for _, c := range []struct {
+		name, socket, front, listen string
+		service                     []string
+	}{
+		{"mcp", "frostline-mcp-broker.socket", "_mcp-broker", "ListenStream=%t/frostline/mcp.sock",
+			[]string{"Type=simple", "ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 _mcp-broker", "Restart=on-failure", "RestartSec=2",
+				"TimeoutStopSec=20", "KillMode=control-group", "UMask=0077", "MemoryMax=2G", "TasksMax=512", "LimitNOFILE=8192"}},
+		{"forward", "frostline-forward-broker.socket", "_forward-broker", "ListenStream=%t/frostline/forward.sock",
+			[]string{"Type=simple", "ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 _forward-broker", "Restart=on-failure", "RestartSec=2",
+				"TimeoutStopSec=15", "KillMode=control-group", "UMask=0077", "MemoryMax=1G", "TasksMax=256", "LimitNOFILE=4096"}},
 	} {
-		if !has(want) {
-			t.Errorf("the broker unit lacks %q", want)
+		service := readUnit(t, "frostline-"+c.name+"-broker.service")
+		_, sections := directives(service)
+		if !slices.Equal(sections["[Service]"], c.service) {
+			t.Errorf("the %s broker's [Service] is %q, want exactly %q", c.name, sections["[Service]"], c.service)
 		}
-	}
-	if !strings.Contains(string(data), "THIS UNIT DOES NOT CONTAIN ROOT") || !strings.Contains(string(data), "NEVER reads the remote stream") {
-		t.Error("the unit must state the real boundary (it does not contain uid 0; root never reads the stream)")
-	}
-	if strings.Contains(string(data), "root in here cannot") {
-		t.Error("the unit claims it contains root")
-	}
-	for _, l := range lines {
-		if strings.HasPrefix(l, "#") {
-			continue
-		}
-		for _, banned := range []string{"ProtectSystem=", "ProtectHome=", "ProtectProc=", "ProcSubset=", "ProtectKernelTunables=", "ProtectKernelModules=",
-			"ProtectKernelLogs=", "ProtectControlGroups=", "PrivateTmp=", "PrivateDevices=", "ReadWritePaths=", "ReadOnlyPaths=", "InaccessiblePaths=",
-			"TemporaryFileSystem=", "BindPaths=", "NoExecPaths=", "NoNewPrivileges=", "UMask=0077", "CAP_DAC_OVERRIDE", "CAP_SYS_ADMIN", "CAP_SYS_PTRACE"} {
-			if strings.Contains(l, banned) {
-				t.Errorf("the broker unit has %q, which was measured to break the lease (a mount namespace) or is not needed", l)
+		for _, line := range []string{"Requires=frostline-" + c.name + "-broker.socket", "After=frostline-" + c.name + "-broker.socket frostline-core.socket"} {
+			if !slices.Contains(sections["[Unit]"], line) {
+				t.Errorf("the %s broker lacks %q", c.name, line)
 			}
 		}
+		if len(sections["[Install]"]) != 0 {
+			t.Errorf("the %s broker is started by its socket, not enabled: %q", c.name, sections["[Install]"])
+		}
+		if !strings.Contains(service, "WHAT THIS UNIT DOES NOT CONTAIN") || !strings.Contains(service, "NoNewPrivileges") {
+			t.Errorf("the %s broker unit must state what it does not hold, and why", c.name)
+		}
+		_, socket := directives(readUnit(t, c.socket))
+		want := []string{c.listen, "SocketMode=0600", "DirectoryMode=0700", "RemoveOnStop=yes"}
+		if !slices.Equal(socket["[Socket]"], want) {
+			t.Errorf("the %s broker socket is %q, want %q", c.name, socket["[Socket]"], want)
+		}
+		if !slices.Equal(socket["[Install]"], []string{"WantedBy=sockets.target"}) {
+			t.Errorf("the %s broker socket's [Install] is %q", c.name, socket["[Install]"])
+		}
+	}
+	if forward := readUnit(t, "frostline-forward-broker.service"); strings.Contains(forward, "ExecStart=sudo") || strings.Contains(forward, "frostline_mount.py") {
+		t.Error("the forward broker runs the member's own agent: no sudo and no root helper")
 	}
 }
 
-// The MCP broker is its own unit, run as the member and started by the member's own socket. The [Service] section is an
-// allowlist: each restricting line was measured on lab 5 through the served route (up, look, checked tap, screenshot,
-// down, session end, --keep across a restart), alone on top of SystemCallFilter and then all together. The filter is also
-// what sends a session's calls to the service user into that user's own manager (stack/tools/frostline_served.py), so the
-// devices are not in this cgroup and control-group is safe. A mount namespace would make the core refuse the service-user
-// peer. Adding or changing a line needs the same run. The unit says that it does not contain the member.
-func TestMCPBrokerUnitHoldsExactlyItsMeasuredLines(t *testing.T) {
-	read := func(name string) string {
-		data, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "kit", "systemd", name)) // #nosec G304 -- the repo's own unit
-		if err != nil {
-			t.Skipf("the kit's unit is not beside this tree: %v", err)
-		}
-		return string(data)
-	}
-	service, socket := read("frostline-mcp@.service"), read("frostline-mcp@.socket")
-	var lines []string
-	_, section, ok := strings.Cut(service, "\n[Service]\n")
-	if !ok {
-		t.Fatal("no [Service] section")
-	}
-	for _, l := range strings.Split(section, "\n") {
-		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
-			lines = append(lines, l)
-		}
-	}
-	want := []string{"Type=simple", "User=%i", "ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 _mcp-broker",
-		"Restart=on-failure", "RestartSec=2", "TimeoutStopSec=20", "KillMode=control-group",
-		"CapabilityBoundingSet=CAP_SETUID CAP_SETGID", "AmbientCapabilities=", "RestrictSUIDSGID=yes", "RestrictAddressFamilies=AF_UNIX",
-		"IPAddressDeny=any", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes", "ProtectClock=yes",
-		"ProtectHostname=yes", "SystemCallArchitectures=native", "SystemCallFilter=@system-service @sandbox", "UMask=0077",
-		"MemoryMax=2G", "TasksMax=512", "LimitNOFILE=8192"}
-	if !slices.Equal(lines, want) {
-		t.Errorf("the MCP broker unit's [Service] is %q, want exactly %q", lines, want)
-	}
-	if !strings.Contains(service, "THEY DO NOT CONTAIN THE MEMBER") || !strings.Contains(service, "NoNewPrivileges is NOT") {
-		t.Error("the unit must state what it does not hold")
-	}
-	for _, want := range []string{"ListenStream=/run/frostline/mcp/%i.sock", "SocketUser=%i", "SocketMode=0600"} {
-		if !strings.Contains(socket, want) {
-			t.Errorf("the MCP broker socket lacks %s", want)
-		}
-	}
-	if serve := read("frostline-serve@.service"); !strings.Contains(serve, "NoExecPaths=/\n") {
-		t.Error("serve keeps NoExecPaths=/")
+// The cgroup the brokers require of their peer is where the member's own user manager puts frostline-serve.service.
+func TestMemberCgroupIsTheMembersUserUnit(t *testing.T) {
+	if got, want := MemberCgroup(1001), "0::/user.slice/user-1001.slice/user@1001.service/app.slice/frostline-serve.service"; got != want {
+		t.Fatalf("MemberCgroup(1001) = %q, want %q", got, want)
 	}
 }

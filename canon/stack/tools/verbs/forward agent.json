@@ -11,7 +11,7 @@
       "device_gate": "owner",
       "screen": false,
       "shared_box": "member",
-      "stdin": false,
+      "stdin": true,
       "default_deadline_s": null,
       "serve_scope": [
         "forward"

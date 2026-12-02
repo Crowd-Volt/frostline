@@ -67,9 +67,18 @@ def inside_namespace(record: str = RECORD) -> bool:
         return False
 
 
+ARB_ROOT_OPS = frozenset(
+    ("team.add", "team.remove", "team.set", "team.enroll", "team.sync")
+)  # frostline_arbiter.ROOT_OPS: root asks them of the root socket
+
+
 def ask(op: str, **fields: object) -> dict[str, object]:
     try:
-        reply = proto.call(op, {"kit": KIT, **fields})
+        reply = proto.call(
+            op,
+            {"kit": KIT, **fields},
+            path=proto.ROOT_SOCKET if op in ARB_ROOT_OPS else None,
+        )
     except (proto.ProtocolError, OSError, EOFError) as e:
         raise Refused(str(e)) from e
     if not reply.get("ok"):
@@ -266,13 +275,16 @@ def op_core(args: list[str]) -> int:
 
 
 def op_supervise(args: list[str]) -> int:
-    opts, rest = parse_opts(args, ("cwd", "stdout", "stderr"))
+    opts, rest = parse_opts(args, ("cwd", "stdout", "stderr", "device"))
     return run_through_service(
         "supervise",
         rest,
         cwd=abs_opt(opts, "cwd"),
         stdout=abs_opt(opts, "stdout"),
         stderr=abs_opt(opts, "stderr"),
+        device=opts.get(
+            "device"
+        ),  # a label for the team box's slot listing (the service checks it is a plain name)
     )
 
 
@@ -303,6 +315,17 @@ def op_tree(args: list[str]) -> int:
     if args[i : i + 1] != ["--"] or len(args) < i + 2:
         raise Refused("usage: tree [--env NAME=VALUE]... -- WORKER.py ARGS")
     return run_through_service("tree", args[i + 1 :], tree_env=env)
+
+
+def op_sync() -> int:
+    """The installer's (root): a team box's members pick up the kit that is now active."""
+    reply = ask("team.sync")
+    print(
+        json.dumps(
+            {"restarted": reply.get("restarted"), "skipped": reply.get("skipped")}
+        )
+    )
+    return 0
 
 
 def op_selftest() -> int:
@@ -349,6 +372,8 @@ def main(argv: list[str]) -> int:
             return op_core(args)
         if op == "supervise":
             return op_supervise(args)
+        if op == "sync":
+            return op_sync()
         if op == "enter":
             return op_enter(args)
         if op == "tree":

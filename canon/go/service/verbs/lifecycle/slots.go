@@ -1,0 +1,77 @@
+package lifecycleverbs
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"frostline/ports"
+	"frostline/service"
+)
+
+// slotRefusal is the team box saying a launch would get no slot: at once, before the app is installed or the supervisor is started,
+// in the words the arbiter uses and with what the caller runs now. `busy` is the caller's own cap (it frees one of its devices),
+// `full` the box's (others hold the rest); both exit 4 and carry `reason: slots` and the counts.
+func slotRefusal(r *ports.SlotRefusal) *service.Failure {
+	switch r.Scope {
+	case "not-member":
+		f := service.Fail(service.ClassPermission, r.Message)
+		f.Next = "ask an administrator to run: sudo frostline team add NAME"
+		return f
+	case "box":
+		f := service.Fail(service.ClassFull, r.Message)
+		f.Next = "frostline team ls --devices   (who holds the box's slots), then retry when a device is down"
+		slotFields(f, r)
+		return f
+	}
+	f := service.Fail(service.ClassBusy, r.Message)
+	f.Next = "frostline down --device NAME   (or ask an administrator to raise the limit: sudo frostline team set NAME --slots N)"
+	if len(r.Devices) > 0 {
+		f.Next = fmt.Sprintf("frostline down --device %s   (your devices: %s; or ask an administrator to raise the limit: sudo frostline team set NAME --slots N)",
+			r.Devices[0], strings.Join(r.Devices, ", "))
+	}
+	slotFields(f, r)
+	return f
+}
+
+func slotFields(f *service.Failure, r *ports.SlotRefusal) {
+	f.SetText("reason", "slots")
+	f.SetInt("held", int64(r.Held))
+	f.SetInt("slots", int64(r.Slots))
+	f.SetInt("box_held", int64(r.BoxHeld))
+	f.SetInt("box_slots", int64(r.BoxSlots))
+	devices := r.Devices
+	if devices == nil {
+		devices = []string{}
+	}
+	f.Set("devices", mustRaw(devices))
+}
+
+// slotRoom is the precheck of a launch on a team box: nil when there is room (or no team, or the arbiter cannot be asked: its
+// spawn enforces the limit), else the refusal. A device that is up already takes no new slot, so a repeat `up` of it is the launch's
+// own answer (busy or already), not this one.
+func (h *Up) slotRoom(ctx context.Context, tgt ports.RunAs) *service.Failure {
+	if h.Slots == nil {
+		return nil
+	}
+	if tgt.Device != "auto" { // `auto` is a device to be made: it is always a new slot
+		if cur := h.read(ctx, deviceKey(tgt.Device)); cur != nil && cur.rec.SupervisorPID > 0 && h.Judge().Judge(&cur.rec) == service.Alive {
+			return nil
+		}
+	}
+	refusal, err := h.Slots.Room(ctx)
+	if err != nil {
+		return nil //nolint:nilerr // a gate that cannot answer is no refusal: the supervisor's spawn enforces the limit
+	}
+	if refusal == nil {
+		return nil
+	}
+	return slotRefusal(refusal)
+}
+
+func deviceKey(device string) string {
+	if device == "" {
+		return soloKey
+	}
+	return device
+}

@@ -153,17 +153,15 @@ class KsmPlan(Team):
         self.assertIs(before['merge'], True)
         self.assertIs(after['merge'], False)
 
-    def test_team_is_read_from_the_boxes_group_when_not_passed(self):
-        import frostline_users
+    def test_team_is_read_from_the_boxes_team_marker_when_not_passed(self):
         root = fake_ksm(self.d, 1)
-        with mock.patch.object(frostline_users, 'multi_user', return_value=True):
+        with mock.patch.object(launch.FC, 'team_box', return_value=True):
             self.assertIs(launch.ksm_plan(set(), {}, root, self.owner_file('single-owner'), optin=self.optin)['merge'], False)
-        with mock.patch.object(frostline_users, 'multi_user', return_value=False):
+        with mock.patch.object(launch.FC, 'team_box', return_value=False):
             self.assertIs(launch.ksm_plan(set(), {}, root, self.owner_file('single-owner'), optin=self.optin)['merge'], True)
 
     def test_a_team_check_that_cannot_run_fails_closed(self):
-        import frostline_users
-        with mock.patch.object(frostline_users, 'multi_user', side_effect=RuntimeError('boom')):
+        with mock.patch.object(launch.FC, 'team_box', side_effect=RuntimeError('boom')):
             p = launch.ksm_plan({'ksm'}, {}, fake_ksm(self.d, 1), self.owner_file('single-owner'), optin=self.optin)
         self.assertIs(p['merge'], False)
         self.assertIn('unavailable', p['why'])

@@ -25,6 +25,7 @@ memory limit, MemTotal, the state file system):
   min_free_gb()         the free-space gate for a launch on the state file system: FROSTLINE_MIN_FREE_GB, else 50 on
                         the lab (lab rule), 10 in installed mode (a launch writes about 2-5 GB of prefix and runs).
 """
+import json
 import os
 import shutil
 from pathlib import Path
@@ -299,6 +300,19 @@ def store_trust() -> ModuleType:
         else:
             raise ImportError('store_trust.py is not in this kit')
     return _STORE_TRUST[0]
+
+
+def team_box() -> bool:
+    """Whether this box has a team (several accounts share its devices): the namespace service's record inside an account's namespace
+    (`team`, written by root: /etc/frostline/team.json itself is not visible there), else the registry on the host. A record that is
+    there and cannot be read says "team": a check that cannot run fails closed."""
+    try:
+        record = Path('/etc/frostline/userns.json')
+        if record.exists():
+            return bool(json.loads(record.read_text()).get('team', False))
+        return Path('/etc/frostline/team.json').exists()
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 # ------------------------------------------------------------------------------------------------ app fixtures

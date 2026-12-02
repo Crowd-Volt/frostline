@@ -19,6 +19,8 @@ def needs_stdin(argv):
     """whether this command line reads stdin: `type --secret`, `--secrets -`, `--env-file -`, a `-` source (add, push-file,
     photos add), or a verb in STDIN_VERBS. Tokens after `--` are text, never options."""
     words = [x for x in argv if not x.startswith('-')]
+    if words[:2] == ['forward', 'agent']:   # the box end of a laptop's forward: the laptop's frames are its stdin
+        return True
     if not words or words[0] in STDIN_VERBS:
         return bool(words)
     for x in argv:

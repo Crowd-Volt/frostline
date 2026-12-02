@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"sync"
@@ -27,15 +26,13 @@ const (
 	// fwdStdinCap bounds the laptop's frames waiting for the broker: a push past it waits (serve stops reading the call, so the
 	// transport holds the laptop back); it never grows.
 	fwdStdinCap = 1 << 20
-	// BrokerDir is where a member's forward broker listens: BrokerDir/<member>.sock.
-	BrokerDir = "/run/frostline/forward"
 	// brokerLine bounds the one request line serve sends the broker.
 	brokerLine = 4096
 )
 
 // A forward id is lower-case letters, digits and - (frostline_forward.ID_RE); a name is a host name (NAME_RE); a device is a device
 // name. Checked by serve before the broker is asked, and again by the broker (the same function), so that nothing a caller chose
-// reaches the root helper's command line unchecked.
+// reaches the agent's command line unchecked.
 var (
 	fwdID     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)                                                   //nolint:gochecknoglobals // a compiled constant
 	fwdName   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}))*$`) //nolint:gochecknoglobals // a compiled constant
@@ -43,21 +40,20 @@ var (
 )
 
 // ForwardPipe is the box end of a laptop's forward: the https.Pipe for `forward agent`. Serve execs nothing, so it asks the member's
-// own forward broker (frostline-forward@MEMBER, a separate unit with the sandbox the root lease needs; REVIEW-1704) to run the
-// helper the member's own shell runs (`sudo -n frostline_mount.py forward-run ...`: the root lease, the nft guard, the per-device
-// loopback address and the cgroup admission are that helper's, unchanged), and carries the helper's standard streams over the
-// call, so the transport's token, scope, device pin, revocation and audit apply to the forward as to any call. The helper speaks
-// the Mux on stdin and stdout; serve reads none of it.
+// own forward broker (frostline-forward-broker.service, a separate user unit of the member; REVIEW-1704) to run the member's own
+// forward agent (`frostline --device D forward agent ...`: on a team box the agent asks the arbiter for the lease, the nft guard
+// and the per-device loopback address; on a personal box it binds its own listener), and carries the agent's standard streams over
+// the call, so the transport's token, scope, device pin, revocation and audit apply to the forward as to any call. The agent
+// speaks the Mux on stdin and stdout; serve reads none of it.
 //
 // What ends a forward is the broker's to do: when serve closes the broker's connection (a client that ends its input, a dropped
-// client, a revoke, serve stopping or dying) the broker closes the helper's input, then sends SIGTERM and SIGKILL to sudo (the
-// root helper itself ends when its input does, or on sudo's relayed TERM). Serve only closes the socket.
+// client, a revoke, serve stopping or dying) the broker closes the agent's input, then sends SIGTERM and SIGKILL to its group
+// (the agent itself ends when its input does). Serve only closes the socket.
 type ForwardPipe struct {
 	Log      *slog.Logger  // nil discards
 	Audit    https.Auditor // required: Open refuses without it, so that no forward holds a lease unrecorded
 	open     map[https.TokenName]int
-	Dir      string // the broker sockets' folder (BrokerDir)
-	Member   string // the account this serve runs as: its broker is Dir/Member.sock
+	Socket   string // the member's forward broker socket (ForwardSocket(RuntimeDir()) when empty)
 	Limit    int    // open forwards of all tokens (default 8)
 	PerToken int    // open forwards of one token (default 4)
 	total    int
@@ -118,7 +114,7 @@ func (p *ForwardPipe) release(name https.TokenName) {
 	p.total--
 }
 
-// ForwardWords are the helper's arguments after forward-run, once checked.
+// ForwardWords are the agent's arguments, once checked.
 type ForwardWords struct {
 	Device    string
 	ID        string
@@ -127,13 +123,27 @@ type ForwardWords struct {
 	Localhost bool
 }
 
-// Argv is the helper's argument list.
+// AgentArgv is the front's argument list for the agent: the device as the front's own option, then `forward agent` and its flags.
+func (w ForwardWords) AgentArgv() []string {
+	var argv []string
+	if w.Device != "" {
+		argv = append(argv, "--device", w.Device)
+	}
+	return append(append(argv, "forward", "agent"), w.flags()...)
+}
+
+// Argv is the argument list serve sends its broker: the device, then the agent's own options (what ParseForwardWords reads).
 func (w ForwardWords) Argv() []string {
 	var argv []string
 	if w.Device != "" {
 		argv = append(argv, "--device", w.Device)
 	}
-	argv = append(argv, "--id", w.ID, "--port", strconv.Itoa(w.Port))
+	return append(argv, w.flags()...)
+}
+
+// flags are the agent's own options.
+func (w ForwardWords) flags() []string {
+	argv := []string{"--id", w.ID, "--port", strconv.Itoa(w.Port)}
 	if w.Name != "" {
 		argv = append(argv, "--name", w.Name)
 	}
@@ -143,7 +153,7 @@ func (w ForwardWords) Argv() []string {
 	return argv
 }
 
-// ParseForwardWords checks a helper argument list and returns it as words. Serve checks what a caller sent with it, and the
+// ParseForwardWords checks an agent argument list and returns it as words. Serve checks what a caller sent with it, and the
 // broker checks what serve sent with it again: the same function, so one rule decides both.
 func ParseForwardWords(argv []string) (ForwardWords, error) {
 	var w ForwardWords
@@ -194,9 +204,9 @@ func ParseForwardWords(argv []string) (ForwardWords, error) {
 
 func clipText(s string) string { return s[:min(len(s), 40)] }
 
-// forwardArgv is the helper's argument list after forward-run: the call's device, then the agent's own options, each checked.
-// The transport forces the device to the pinned one for a pinned token only; an unpinned forward token names its own device, and
-// the helper limits it to the member's own devices (and the svc agent's owner check stops an admin from another member's).
+// forwardArgv is the broker's argument list: the call's device, then the agent's own options, each checked. The transport forces
+// the device to the pinned one for a pinned token only; an unpinned forward token names its own device, which is always one of
+// the member's own (the broker runs as the member, and the arbiter derives the lease's address from the member's uid).
 func forwardArgv(call *wire.Call) ([]string, error) {
 	var given map[string]json.RawMessage
 	if err := json.Unmarshal(call.Args, &given); err != nil {
@@ -270,7 +280,7 @@ func (p *ForwardPipe) serve(ctx context.Context, conn *wire.Conn, grant https.Gr
 		p.Audit.Record(&https.Event{At: time.Now(), Token: grant.Name, Route: "forward", Verb: verb, Device: call.Device, Outcome: "ended", Exit: code, Elapsed: time.Since(started)})
 	}
 	dialer := net.Dialer{Timeout: 10 * time.Second}
-	broker, err := dialer.DialContext(ctx, "unix", filepath.Join(orDefaultString(p.Dir, BrokerDir), p.Member+".sock"))
+	broker, err := dialer.DialContext(ctx, "unix", orDefaultString(p.Socket, ForwardSocket(RuntimeDir())))
 	if err != nil {
 		p.warn(ctx, "forward pipe: broker", err)
 		refuse("the box could not start the forward (its forward broker is not answering)", 1)
@@ -291,7 +301,7 @@ func (p *ForwardPipe) serve(ctx context.Context, conn *wire.Conn, grant https.Gr
 // forwardNoAnswer is what a call is told when its broker hangs up without the command's exit: it refused this peer, or went away.
 const forwardNoAnswer = "the forward ended without an answer from its broker"
 
-// argvValue is the value after a flag of a checked helper argument list ("" when absent).
+// argvValue is the value after a flag of a checked broker argument list ("" when absent).
 func argvValue(argv []string, flag string) string {
 	for i := 0; i+1 < len(argv); i++ {
 		if argv[i] == flag {
@@ -315,7 +325,7 @@ type fwdRun struct {
 	reading *sync.WaitGroup
 }
 
-// relay carries the broker's output frames to the call and the call's stdin frames to the broker, and returns the helper's exit.
+// relay carries the broker's output frames to the call and the call's stdin frames to the broker, and returns the agent's exit.
 func (p *ForwardPipe) relay(ctx context.Context, r *fwdRun) int {
 	queue := newPipeIn(fwdStdinCap)
 	var cut sync.Once
@@ -326,7 +336,7 @@ func (p *ForwardPipe) relay(ctx context.Context, r *fwdRun) int {
 		})
 	}
 	r.reading.Go(func() {
-		queue.drainTo(r.broker, func() { // the client ended its input: say so, and keep reading what the helper still says
+		queue.drainTo(r.broker, func() { // the client ended its input: say so, and keep reading what the agent still says
 			if half, ok := r.broker.(interface{ CloseWrite() error }); ok {
 				_ = half.CloseWrite()
 			}

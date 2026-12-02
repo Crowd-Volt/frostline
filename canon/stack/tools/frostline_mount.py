@@ -18,7 +18,6 @@ canon4.26 (SLIM-PROFILE §1): the sealed runtime layer as a read-only squashfs i
   image-umount KEY                 umount that target if it is a mount point
   image-remove KEY                 delete STATE/images/KEY.sqsh (refused while it is mounted)
 
-The forward-run verb starts a supervised forward as the service user, using the original sudo caller's uid.
 There is no standalone verb for changing a forward's firewall rules.
 
 Root only ever mounts an image whose bytes it hashed itself on the way in, so the service user cannot hand the kernel a
@@ -597,11 +596,7 @@ def main(argv):
                           'message': 'the guard unit uninstall moved to the installer-only frostline_guard_uninstall.py; '
                                      'run: sudo bash install.sh --uninstall'}))
         return 1
-    if argv[:1] != ['forward-run']:
-        # A forward touches no mount. It runs from the forward broker's unit, whose bounding set has no CAP_SYS_PTRACE, and without it
-        # root cannot even stat /proc/1/ns/mnt (PID 1 holds capabilities the unit does not): the namespace check would refuse every
-        # served forward (measured on lab 5, REVIEW-1704b). A forward started from a direct shell is in the host's namespace anyway.
-        host_namespace()
+    host_namespace()
     if argv == ['image-boot'] and 'SUDO_UID' not in os.environ:   # canon4.26: systemd at boot, as root
         state = state_root()
         uid, rc = os.lstat(state).st_uid, 0
@@ -644,11 +639,6 @@ def main(argv):
     uid, gid = int(os.environ.get('SUDO_UID', '-1')), int(os.environ.get('SUDO_GID', '-1'))
     if uid <= 0:
         refuse('no unprivileged SUDO_UID')
-    if argv[:1] == ['forward-run']:
-        # -I omits the script directory. Only import the sibling from this installed kit.
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from frostline_forward_lease import run
-        return run(state_root(), uid, argv[1:])
     state = state_root()
     if len(argv) == 2 and argv[0] in ('image-install', 'image-mount', 'image-umount', 'image-remove'):   # canon4.26
         key = argv[1]

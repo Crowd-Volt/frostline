@@ -531,6 +531,8 @@ class LaunchExecStopPost(unittest.TestCase):
 
         def fake_run(cmd, **kw):
             captured.append(list(cmd))
+            if cmd[1:2] == ['slots'] and self.slots_refusal:   # the launcher client asked the arbiter for a device slot
+                return subprocess.CompletedProcess(cmd, 3, '', self.slots_refusal)
             return subprocess.CompletedProcess(cmd, 0, '', '')
 
         ns = self._launch_ns(fl_home, fl_state, fake_run, personal)
@@ -596,6 +598,17 @@ class LaunchExecStopPost(unittest.TestCase):
             self.assertTrue(rest[sep + 1].endswith('/worker.py') and not rest[sep + 1].startswith('-'), rest[sep:])
             for prop in (a for a in cmd if a.startswith('--property=ExecStopPost=')):
                 self.assertIn(launcher + ' enter --', prop)   # systemd runs these outside the namespace: each one joins it first
+
+    slots_refusal = ''
+
+    def test_a_team_boxs_full_slots_stop_the_launch_before_systemd_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fl_home, fl_state = Path(tmp) / 'home', Path(tmp) / 'state'
+            self.slots_refusal = 'alice already runs 2 devices, the limit for this account'
+            self.addCleanup(setattr, self, 'slots_refusal', '')
+            with self.assertRaises(SystemExit) as caught:
+                self._run_installed_launch(fl_home, fl_state, personal=True)
+            self.assertIn('the limit for this account', str(caught.exception))
 
     def test_installed_launch_systemd_run_argv_carries_literal_exec_stop_post(self):
         with tempfile.TemporaryDirectory() as tmp:

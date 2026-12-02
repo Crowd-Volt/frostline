@@ -238,7 +238,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/lforward/files.go:OpenLog",                                  // host: the client's own private forward file
 		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
 		"cli/serve/forwardbroker.go:peerCgroup",                          // host: /proc cgroup of the connected peer (the member's serve unit)
-		"cli/serve/ports.go:adminFile",                                   // host: a root-written setting (serve-ports, serve-listen), checked root-owned after opening
+		"cli/serve/team.go:adminFile",                                    // host: a root-written setting (team.json, serve-listen), checked root-owned after opening
 		"api/signedmanifest/signed.go:LoadPins",                          // host: the kit's own client-build pin files
 		"api/signedmanifest/signed.go:createKey",                         // host: the core's own manifest-signing key, O_NOFOLLOW, 0600
 		"api/signedmanifest/signed.go:readSmall",                         // host: the core's own state files, O_NOFOLLOW, small, regular
@@ -262,6 +262,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/forward_down_linux.go:ForwardsDown",          // host: the device's forward folder, written by the host's forward agent
 		"adapters/hostfacts/forward_down_linux.go:readForwardRecord",     // host: one record of that folder, a small regular file
 		"adapters/hostfacts/forward_down_linux.go:processStart",          // host: /proc/PID/stat of a forward agent
+		"adapters/hostfacts/forward_files_linux.go:accountNet",           // host: the namespace service's record of this account's forward address range
 		"adapters/hostfacts/forward_files_linux.go:List",                 // host: `forward ls` reads and sweeps the device's forward folder
 		"adapters/hostfacts/forward_files_linux.go:readForwardFields",    // host: one record of that folder, a small regular file
 		"adapters/hostfacts/logs_linux.go:Secrets",                       // host: the kit's own lab fixtures (root-owned), small regular files

@@ -58,6 +58,10 @@ func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, 
 		}
 	}
 	in.Interfaces = serve.SystemInterfaces
+	// A box with a team.json is a team box: this account must be on it and serves the port it lists; none is a personal box.
+	if in.Port, in.Spec, err = app.admin.ForAccount(app.euid(), in.Spec); err != nil {
+		return app.serveError(jsonMode, render.ClientPermission, err.Error(), "ask an administrator to run: sudo frostline team add YOURNAME", 2)
+	}
 	listen, err := serve.ResolveListen(in)
 	if err != nil {
 		return app.serveError(jsonMode, render.ClientUsage, err.Error(), "frostline serve --listen 127.0.0.1:7400", 2)

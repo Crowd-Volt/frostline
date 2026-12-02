@@ -24,6 +24,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import frostline_forward as F  # noqa: E402
+import fwd_lease_fake  # noqa: E402
+
+fwd_lease_fake.install(F)
 
 
 def own_cgroup():
@@ -167,10 +170,10 @@ class Pure(unittest.TestCase):
             self.assertIsNotNone(F.check_spec(bad), bad)
 
     def test_device_address_is_stable_and_per_device(self):
-        a = F.device_address('/var/lib/frostline', 'alice')
-        self.assertEqual(a, F.device_address('/var/lib/frostline', 'alice'))
-        self.assertNotEqual(a, F.device_address('/var/lib/frostline', 'bob'))
-        self.assertNotEqual(a, F.device_address('/var/lib/frostline', 'alice', 1))
+        a = F.device_address(0, 1001, 'alice')
+        self.assertEqual(a, F.device_address(0, 1001, 'alice'))
+        self.assertNotEqual(a, F.device_address(0, 1001, 'bob'))
+        self.assertNotEqual(a, F.device_address(0, 1001, 'alice', 1))
         first, _, _, last = (int(x) for x in a.split('.'))
         self.assertEqual(first, 127)
         self.assertTrue(1 <= last <= 254)

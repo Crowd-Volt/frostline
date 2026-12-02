@@ -23,27 +23,18 @@ INSTALL = "frostline login INVITE"
 
 
 class ForwardClientHint(unittest.TestCase):
-    def test_agent_without_the_supervisor_names_the_client(self) -> None:
+    def test_a_malformed_forward_is_refused_before_the_agent_starts(self) -> None:
         with self.assertRaises(frostline.Fail) as caught:
-            frostline.cmd_forward_agent(SimpleNamespace(port=1, id="x", name=None))
-        self.assertIn(INSTALL, caught.exception.extra["next"])
+            frostline.cmd_forward_agent(SimpleNamespace(port=0, id="x", name=None))
+        self.assertIn("port", str(caught.exception))
 
-    def test_the_supervisors_steps_are_never_a_restricted_origins(self) -> None:
-        """the front, the kit client and the member tables all name the two steps the supervisor starts"""
+    def test_the_agents_steps_are_never_a_restricted_origins(self) -> None:
+        """the front and the kit client name the two steps the forward broker starts"""
         import frostline_client_main as client
-        import frostline_users as users
 
-        lease = (HERE / "frostline_forward_lease.py").read_text()
-        steps = {
-            step
-            for step in ("_forward-agent", "_forward-ended")
-            if f"'{step}'" in lease
-        }
-        self.assertEqual(steps, {"_forward-agent", "_forward-ended"})
-        self.assertEqual(client.RESTRICTED_FORWARD_STEPS, steps)
-        self.assertLessEqual(
-            steps, users.MEMBER_HIDDEN
-        )  # the member's child may run them: the owner gates still apply
+        self.assertEqual(
+            client.RESTRICTED_FORWARD_STEPS, {"_forward-agent", "_forward-ended"}
+        )
         routes = (HERE.parents[1] / "go/cmd/frostline/routes.go").read_text()
         self.assertIn('strings.HasPrefix(argv[0], "_forward-")', routes)
 

@@ -145,7 +145,8 @@ class GoReproducibility(unittest.TestCase):
         builder.update(S=self.canon / 'stack', GO_PINS=self.pins)
         unit = self.canon / 'stack/kit/systemd'
         unit.mkdir(parents=True)
-        for name in ('frostline-core.socket', 'frostline-core.service'):
+        for name in ('frostline-core.socket', 'frostline-core.service', 'frostline-serve.service', 'frostline-mcp-broker.socket', 'frostline-mcp-broker.service',
+                     'frostline-forward-broker.socket', 'frostline-forward-broker.service'):
             (unit / name).write_text(name)
         (self.canon / 'stack/kit/client-install.sh').write_text('#!/bin/sh\n')   # packed beside the front for /v1/install
         write_go_builders(self.canon, 'printf "mock worker" > "$out"\n[ -z "${2:-}" ] || echo notice > "$2"')

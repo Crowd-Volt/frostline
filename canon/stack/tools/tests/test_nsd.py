@@ -638,9 +638,9 @@ class Cgroups(unittest.TestCase):
 class Server(unittest.TestCase):
     """handle(): one connection, in a thread here (the real service forks a worker)."""
 
-    def talk(self, req: dict[str, Any]) -> dict[str, Any]:
+    def talk(self, req: dict[str, Any], root_socket: bool = False) -> dict[str, Any]:
         a, b = socket.socketpair()
-        t = threading.Thread(target=N.handle, args=(b,), daemon=True)
+        t = threading.Thread(target=N.handle, args=(b, root_socket), daemon=True)
         t.start()
         proto.send_frame(a, req)
         reply, _ = proto.recv_frame(a)
@@ -669,6 +669,31 @@ class Server(unittest.TestCase):
         os.close(r)
         os.close(w)
         self.assertFalse(reply["ok"])
+
+    @unittest.skipIf(os.getuid() == 0, "the caller here must not be root")
+    def test_root_operations_are_refused_on_the_shared_socket_and_to_non_root(
+        self,
+    ) -> None:
+        for op in sorted(N.ARB.ROOT_OPS):
+            shared = self.talk({"v": 1, "op": op})
+            self.assertFalse(shared["ok"], op)
+            self.assertEqual(shared["code"], "permission", op)
+            root_socket = self.talk({"v": 1, "op": op}, root_socket=True)
+            self.assertFalse(root_socket["ok"], op)
+            self.assertEqual(root_socket["code"], "permission", op)
+
+    @unittest.skipIf(os.getuid() == 0, "the caller here must not be root")
+    def test_an_account_may_not_use_the_root_socket_at_all(self) -> None:
+        reply = self.talk({"v": 1, "op": "hello"}, root_socket=True)
+        self.assertEqual(reply["code"], "permission")
+
+    def test_the_root_operations_are_known_to_the_service_and_the_launcher(
+        self,
+    ) -> None:
+        import frostline_launch as L
+
+        self.assertTrue(N.ARB.ROOT_OPS <= set(N.OPS))
+        self.assertEqual(set(L.ARB_ROOT_OPS), set(N.ARB.ROOT_OPS))
 
 
 if __name__ == "__main__":

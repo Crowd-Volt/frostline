@@ -6,8 +6,10 @@ Description=Frostline namespace service socket
 [Socket]
 ListenStream=/run/frostline-nsd/nsd.sock
 SocketMode=0666
+FileDescriptorName=shared
 DirectoryMode=0755
 Accept=no
+Service=frostline-nsd.service
 
 [Install]
 WantedBy=sockets.target

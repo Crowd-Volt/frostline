@@ -98,6 +98,13 @@ def via_front(me, args):
         return [KIT_FRONT, *me[3:], *args]
     return [*me, *args]
 import frostline_config as FC   # noqa: E402
+
+
+def _bb():   # frostline_bgbuild: a shared-cache build's box lease, memory kill and cancellable launch (imported at first use: the CLI's import budget is for the rest)
+    import frostline_bgbuild
+    return frostline_bgbuild
+
+
 CFG = FC.resolve()
 INSTALLED, R, CANON, RUNS = CFG.installed, CFG.state, CFG.stack, CFG.runs
 RECIPE = CANON / 'core.json'
@@ -6789,36 +6796,16 @@ def cmd_forward_ended(a):
 
 
 def cmd_forward_agent(a):
-    """`_forward-agent`: the box end of `frostline forward` (frostline_forward.py), the runtime step the forward supervisor starts as the
-    service user with the listener and the lease it holds. It speaks frames on stdin/stdout until the laptop or the device goes.
-    `forward ls` and `forward address` are the Go core's; the client's `forward agent` call reaches the supervisor through the front"""
+    """`_forward-agent`: the box end of `frostline forward` (frostline_forward.py), started as the account by its forward broker
+    (`forward agent`). It asks the namespace service for the lease (the address, the marked listener, the rules) and speaks frames on
+    stdin/stdout until the laptop or the device goes. `forward ls` and `forward address` are the Go core's."""
     import frostline_forward as FWD
-    lease = os.environ.pop('FROSTLINE_FORWARD_FDS', '').split()
-    if len(lease) != 2:
-        raise Fail('permission', '_forward-agent is started by the privileged listener supervisor',
-                   next=FWD.client_hint('start the forward from your laptop via the installed frostline command', DEVICE))
-    owner_ok = None
-    if MULTI:
-        # review 8 H2: on a team box every device runs as one service user, and an unguarded process of that user can move
-        # itself into another device's cgroup and would be admitted there. Guarded app and exec code reaches such a process
-        # only where the guard helper (frostline_nsguard.py, 4.37.7.1) is missing: so no forward on a team box without it.
-        # No switch turns this off: a process that got out as the service user is exactly who would set one.
-        guard = Path(CLI_FILE).resolve().parent / 'frostline_nsguard.py'
-        try:   # the helper is in this kit AND the box's sudo rule for it is installed
-            guarded = guard.exists() and subprocess.run(['sudo', '-n', '-l', '/usr/bin/python3', '-B', str(guard), 'check'], stdin=subprocess.DEVNULL,   # never the frame stream
-                                                        capture_output=True, timeout=20).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            guarded = False
-        if not guarded:
-            raise Fail('unsupported', 'forward is switched off on a shared box until its kit has the guard helper (4.37.7.1 or later): '
-                       'without it another member\'s app could reach your forward',
-                       next='ask the box admin: frostline update   (then repeat; on a single-user box forward works today)')
-        me, devdir = CALLER, STATE
-        owner_ok = lambda: USERS.read_owner(devdir) == me   # noqa: E731  (review 8 H1: asked again for every new session)
+    bad = FWD.check_spec({'id': a.id, 'port': a.port, 'name': a.name})
+    if bad:
+        raise Fail(bad[0], bad[1], next='frostline forward ls')
     localhost = getattr(a, 'localhost', False)
     sys.stdout.flush()
-    rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name, 'localhost': localhost}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE,
-                   owner_ok=owner_ok, lease=tuple(map(int, lease)) if lease else None)
+    rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name, 'localhost': localhost}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE)
     sys.stdout.flush()
     os._exit(rc)
 
@@ -13679,10 +13666,11 @@ BG_WANT = AGENT_ROOT / 'bgcache.want'   # canon4.24 (lab 3 v52 item 5): a shared
 BG_HOLDER = AGENT_ROOT / 'bgcache.holder'   # canon4.25: who holds BG_LOCK: {"pid", "kind": build | reorder | ls, "at"}
 
 
-def _bg_holder_write(kind):
+def _bg_holder_write(kind, waiting=None):
+    """waiting: why the build has not started (a team box: its turn on the box's one build at a time, or the memory it needs)"""
     with contextlib.suppress(OSError):
         tmp = BG_HOLDER.with_name('bgcache.holder.%d' % os.getpid())
-        tmp.write_text(json.dumps({'pid': os.getpid(), 'kind': kind, 'at': time.time()}) + '\n')
+        tmp.write_text(json.dumps({'pid': os.getpid(), 'kind': kind, 'at': time.time(), **({'waiting': waiting} if waiting else {})}) + '\n')
         os.replace(tmp, BG_HOLDER)
 
 
@@ -13907,15 +13895,8 @@ def cmd_cache_kick(a):
     return {'ok': True, 'shared_cache': _cache_spawn(a.app, _bg_record().get('variant') or '', why='setup (already set up)')}
 
 
-def _bg_launch(argv, env, timeout, stdin=None):
-    try:
-        p = subprocess.run(argv, input=stdin, capture_output=True, text=True, errors='replace', env=env, timeout=timeout)
-        return p.stdout, p.stderr, p.returncode, None
-    except subprocess.TimeoutExpired as e:
-        return ((e.stdout or b'').decode('utf-8', 'replace'), (e.stderr or b'').decode('utf-8', 'replace'),
-                124, 'launch command timed out after %d s' % timeout)
-    except OSError as e:
-        return '', '', None, str(e)
+def _bg_launch(argv, env, timeout, stdin=None, cancel=None):
+    return _bb().run(argv, env, timeout, stdin, cancel)   # cancel: a threading.Event that ends the command (a killed build)
 
 
 def _bg_cache_diagnostics(up, dc, exit_status, error, stdout, stderr, app_run):
@@ -13951,6 +13932,14 @@ def _same_cache_build(session: dict[str, Any], cli: str, app: str, variant: str)
     if os.fsencode(cli) in argv:
         return sid
     return None
+
+
+BG_OOM_POLL_S = 3   # how often a running build's launch unit is looked at for the kernel's memory kill
+
+
+def _bg_waiting(why):
+    print('%s shared-cache build: %s' % (time.strftime('%H:%M:%S'), why), flush=True)
+    _bg_holder_write('build', waiting=why)
 
 
 def cmd_cache_build(a):
@@ -14047,6 +14036,9 @@ def cmd_cache_build(a):
 
     import threading
 
+    cancel = threading.Event()   # the build's launch is ended (its unit was killed for memory)
+    oom: dict[str, Any] = {}
+    lease = None
     watchdog_stop = threading.Event()   # set when this build ends: the thread must not outlive the worker's lock (REVIEW-1559 r2)
 
     def watchdog():   # a foreground launch that died while it held the freeze must not stall the build
@@ -14067,15 +14059,35 @@ def cmd_cache_build(a):
             name = adopted
             stdout, stderr, up_exit, error, up, still_live = adopt(adopted)
         else:
-            stdout, stderr, up_exit, error = _bg_launch([*me, *_UP_STEP], env, 1700, stdin=_up_request(
-                '--ephemeral', '--name', name, '--app', a.app, '--minutes', '23', '--ui-timeout', '1500',
-                '--timeout', '1500', '--cpus', cpu_text(_bg_build_cpus()), *(['--variant', a.variant] if a.variant else [])))
-            try:
-                up = json.loads(stdout.strip().splitlines()[-1])
-                if not isinstance(up, dict):
-                    up = {}
-            except (ValueError, IndexError):
-                up = {'ok': False}
+            lease, why = _bb().take(_bg_waiting)   # this box's one build at a time, with the memory it needs (team box)
+            _bg_holder_write('build')   # no longer waiting
+            if why:
+                stdout, stderr, up_exit, error, up, still_live = '', '', EXIT['error'], why, {'ok': False, 'message': why}, False
+            else:
+                def oom_watch():   # the kernel killed the unit: the build ends as failed at once, it does not wait out its timeout
+                    while not watchdog_stop.wait(BG_OOM_POLL_S):
+                        try:
+                            s = SS.read(BG_DEVICE) or {}
+                            kill = _bb().oom_kill(s, FC._unit_cgroup_dir()) if s.get('id') == name else None
+                        except Exception:   # noqa: BLE001 - a read that fails is looked at again
+                            continue
+                        if kill:
+                            oom.update(kill)
+                            cancel.set()
+                            return
+                threading.Thread(target=oom_watch, daemon=True).start()
+                stdout, stderr, up_exit, error = _bg_launch([*me, *_UP_STEP], env, 1700, stdin=_up_request(
+                    '--ephemeral', '--name', name, '--app', a.app, '--minutes', '23', '--ui-timeout', '1500',
+                    '--timeout', '1500', '--cpus', cpu_text(_bg_build_cpus()), *(['--variant', a.variant] if a.variant else [])), cancel=cancel)
+                try:
+                    up = json.loads(stdout.strip().splitlines()[-1])
+                    if not isinstance(up, dict):
+                        up = {}
+                except (ValueError, IndexError):
+                    up = {'ok': False}
+                if not oom:   # the unit may have been killed just before the watch looked: the stop hook's record says so
+                    with contextlib.suppress(Exception):
+                        oom.update(_bb().oom_kill(read_background_session(), FC._unit_cgroup_dir()) or {})
         bs = read_background_session()
         if not adopted and up_exit == EXIT['busy'] and up.get('error') == 'busy':
             sid = _same_cache_build(bs, me[2], app, a.variant)
@@ -14098,6 +14110,8 @@ def cmd_cache_build(a):
         caches = _launch_caches(app_run) or before
         dc = caches.get('dyld_cache') or {}
         reason, tail = _bg_cache_diagnostics(up, dc, up_exit, error, stdout, stderr, app_run)
+        if oom and dc.get('state') != 'admitted':
+            reason = _bb().oom_text(oom)   # an explicit end: the kernel's memory limit, said with the numbers
         missing = _cache_tools_problem() if up.get('ok') and not dc and 'nodyldcache' not in (a.variant or '').split('+') else None
         rec = _bg_record()
         if dc.get('key') and (up.get('message') or up.get('error')) != 'stop requested':   # lab 4 t95: a stopped build is no try
@@ -14114,6 +14128,9 @@ def cmd_cache_build(a):
                            'down_exit_status': down_exit,
                            **({'down_error': down_error or down_stderr.strip()[-400:]} if down_exit != 0 else {})})
         _bg_write(rec)
+        if lease is not None:   # the box's build is over: the next member's goes now, not after this account's order passes
+            lease.release()
+            lease = None
         if ok and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off':
             _bg_holder_write('reorder')
             t1 = time.time()
@@ -14140,6 +14157,8 @@ def cmd_cache_build(a):
         # the pass's 30 min quiet-host wait (the pass stops waiting as soon as one is queued: _wait_fg_quiet)
     finally:
         watchdog_stop.set()
+        if lease is not None:
+            lease.release()
         os.close(fd)
     nxt = _bg_yield_to_build()
     return {'ok': ok, 'shared_cache': rec, 'yielded_to_build': nxt}

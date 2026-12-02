@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// DefaultPort is the port of a single-user box's serve (design §4: 7401–7499 are the per-member ports the team helper
+// DefaultPort is the port of a single-user box's serve (design §4: 7401–7499 are the per-member ports the arbiter
 // assigns).
 const DefaultPort = 7400
 

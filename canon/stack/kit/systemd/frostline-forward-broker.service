@@ -1,0 +1,32 @@
+# The forward broker (a systemd USER unit, started by frostline-forward-broker.socket): the one place a served `forward agent` is
+# started from. Serve (frostline-serve.service) execs nothing. This unit runs as the account and runs exactly one program for each
+# forward: the account's own forward agent (`frostline --device D forward agent --id ID --port P [--name N] [--localhost]`, started
+# through the launcher's `enter` route into the account's device namespace, else the kit's Python client), with the words checked
+# again here (cli/serve ParseForwardWords). No sudo and no root helper: on a team box the agent asks the root arbiter for its lease
+# over /run/frostline-nsd/nsd.sock (canon/docs/ARBITER.md), which learns the account from the kernel; on a personal box it binds its
+# own listener. The unit accepts only the account's own serve unit (api/local.ReadPeer: uid, still alive, not NoNewPrivs, cgroup
+# user@UID.service/app.slice/frostline-serve.service).
+#
+# WHAT THIS UNIT DOES NOT CONTAIN. Nothing: the agent runs as the account. It sets no seccomp-based directive because a user manager
+# without CAP_SYS_ADMIN turns each into NoNewPrivileges, which the core refuses in a peer (the agent calls the core), and no
+# directive that needs a mount namespace, which a user manager cannot make under Ubuntu's AppArmor user-namespace restriction. The
+# boundary is the peer check, the broker's own re-validation of the argument words (it rebuilds the argv itself), the arbiter's
+# per-member limits and forward guard, and the account itself.
+[Unit]
+Description=Frostline forward broker
+Requires=frostline-forward-broker.socket
+Wants=frostline-core.socket
+After=frostline-forward-broker.socket frostline-core.socket
+ConditionPathExists=!/etc/frostline/core-switch.lock
+
+[Service]
+Type=simple
+ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 _forward-broker
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+KillMode=control-group
+UMask=0077
+MemoryMax=1G
+TasksMax=256
+LimitNOFILE=4096

@@ -102,6 +102,30 @@ func TestForwardsListWithNoSessionDropsOldNotesOfAnySession(t *testing.T) {
 	}
 }
 
+// The account's range comes from the namespace service's record: its `net` is the second octet minus 100, absent or unreadable is 0.
+func TestForwardsAddressIsInTheAccountsOwnRange(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "userns.json")
+	old := namespaceRecord
+	namespaceRecord = record
+	t.Cleanup(func() { namespaceRecord = old })
+	f := &Forwards{State: "/var/lib/frostline"}
+	if got := f.Address("lap1"); !strings.HasPrefix(got, "127.100.") {
+		t.Errorf("no record: %s", got)
+	}
+	if err := os.WriteFile(record, []byte(`{"uid":1,"net":7}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Address("lap1"); !strings.HasPrefix(got, "127.107.") {
+		t.Errorf("net 7: %s", got)
+	}
+	if err := os.WriteFile(record, []byte(`{"net":99}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Address("lap1"); !strings.HasPrefix(got, "127.100.") {
+		t.Errorf("net out of range: %s", got)
+	}
+}
+
 // Address is the same for every session of a device, in the guard's range, and differs between devices.
 func TestForwardsAddressIsStablePerDeviceInTheGuardedRange(t *testing.T) {
 	f := &Forwards{State: "/var/lib/frostline"}

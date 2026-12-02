@@ -7,7 +7,9 @@ How a device runs for an ordinary account that has no sudo rules, and what the h
 ## What it is
 
 **One root service, started by systemd on the first connection** (`frostline-nsd.socket` listens on `/run/frostline-nsd/nsd.sock`, mode
-0666; `frostline-nsd.service` is `python3 -IB <kit>/stack/tools/frostline_nsd.py serve`). Every account connects; the service learns who it
+0666; `frostline-nsd.service` is `python3 -IB <kit>/stack/tools/frostline_nsd.py serve`). A second socket, `frostline-nsd-root.socket` on
+`/run/frostline-nsd/root.sock` (mode 0600, root only), carries the operations that change the team (`team.add`, `team.remove`, `team.set`, `team.enroll`,
+`team.sync`): the shared socket refuses them whoever asks. Every account connects to the shared socket; the service learns who it
 is from the kernel (`SO_PEERCRED`, `SO_PEERPIDFD`, `/proc` of that pidfd's process), never from the message. It does a fixed list of
 operations. Nothing a client sends is a path to mount or a program to run (a `tree` is told a worker script for the fixed interpreter, its arguments and its
 environment; the program the service executes is its own, from the table below):
@@ -182,7 +184,7 @@ before that is refused with the command to run. `publish` and `attach` ask the s
 
 | Need | How | Reverse |
 |---|---|---|
-| the namespace service | `userns-setup.sh` writes `frostline-nsd.socket` and `.service` (system units) and enables the socket | `systemctl disable --now frostline-nsd.socket frostline-nsd.service`, delete the units |
+| the namespace service | `userns-setup.sh` writes `frostline-nsd.socket`, `frostline-nsd-root.socket` and `.service` (system units) and enables the sockets | `systemctl disable --now frostline-nsd.socket frostline-nsd-root.socket frostline-nsd.service`, delete the units |
 | mount points `/var/lib/frostline`, `/etc/frostline` | made by `userns-setup.sh` (empty, root's) | remove |
 | privileged ports | `net.ipv4.ip_unprivileged_port_start=80` in `/etc/sysctl.d/62-frostline-ports.conf` (box-wide; 1-79 stay root's; `--no-low-ports` skips it) | delete, `sysctl -w net.ipv4.ip_unprivileged_port_start=1024` |
 | many devices | the installer's existing floors: `fs.inotify.max_user_instances=8192`, `max_user_watches=262144` | |

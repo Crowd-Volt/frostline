@@ -256,6 +256,10 @@ func (p *progress) stalled(bg map[string]any, now time.Time) string {
 		return ""
 	}
 	p.tGone = nil
+	if waiting, _ := bg["waiting"].(string); waiting != "" { // its turn on the box's one build, or the memory it needs: it uses no CPU by design
+		p.cpu, p.tCPU = nil, nil
+		return ""
+	}
 	cpu, has := fnum(bg, "holder_cpu_s")
 	same := (p.cpu == nil && !has) || (p.cpu != nil && has && *p.cpu == cpu)
 	if !same || p.tCPU == nil {
@@ -644,7 +648,7 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 	rep.seen.set("eta_s", bg["eta_s"])
 	rep.seen.set("shared_cache", sc["background"])
 	rep.seen.set("last_launch", sc["last_launch"])
-	for _, k := range []string{"since_s", "overdue_s", "holder_pid", "holder_alive", "holder_cpu_s"} {
+	for _, k := range []string{"since_s", "overdue_s", "holder_pid", "holder_alive", "holder_cpu_s", "waiting"} {
 		if v, ok := bg[k]; ok {
 			rep.seen.set(k, v)
 		}
