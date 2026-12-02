@@ -1038,6 +1038,23 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                         bundle_links.append({'relative': rel, 'source': str(layer_file), 'composed': str(p), 'layer': True,
                                              'uuid': ident[1], 'device': lm.st_dev, 'inode': lm.st_ino, 'size': lm.st_size})
                         return True
+            # canary 12-01 r16: on a one-person box (and on any shared-store account) the layer and the composed runtime are read-only
+            # mounts of the store, never the mount the view is built on, so neither link can be made (EXDEV, 1923 executables in a
+            # view). The old symlink realpaths back into the composed bundle, which holds the image and its Info.plist only: a bundle
+            # lookup from the image (UIImage named in MobileSafari.framework: Assets.car is a layer file) found nothing, and a fresh
+            # Safari died at its start page (UIImage ((null)) returned NULL from -CGImage, check 5 open-url, rc 8). The layer holds
+            # the same Apple build (size and LC_UUID were just compared): its exact Darling host escape has the complete layer
+            # bundle as its real path, as P193 does for every other Mach-O payload of the layer. Images the provider maps by their
+            # composed path (keep_composed_images) keep the symlink.
+            if (error.errno in (errno.EXDEV, errno.EPERM, errno.EACCES) and layer_file is not None and p.name not in keep_composed_images
+                    and plan['entries'].get(rel, ('',))[0] == 'f'):
+                ident = _macho_identity(p)
+                if ident is not None and _macho_identity(layer_file) == ident:
+                    link = DARLING_HOST_ROOT + _resolved(layer_file)
+                    _symlink(q, link)
+                    layer_links.append({'relative': rel, 'target': link, 'source': str(layer_file), 'resolved': _resolved(layer_file),
+                                        'escape': True, 'image_payload': True, 'composed': str(p), 'uuid': ident[1]})
+                    return True
             bundle_degraded.append({'relative': rel, 'errno': error.errno})
             return False
         bundle_links.append({'relative': str(q)[root_cut:], 'source': str(p), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
