@@ -909,7 +909,11 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     # composed runtime, whose bundle lacks the layer's resources (MEASURED: UIKitCore Artwork.bundle, P83; CoreUI
     # DesignLibrary, P76; ManagedConfiguration defaultRestrictions.plist, lab 3 0190 strace ENOENT). So the executable is a
     # hard link of the composed file: the same inode and bytes (dyld matches an already-loaded image by file identity),
-    # with its path in the view. Different file system or no link permission: the old symlink, recorded as degraded.
+    # with its path in the view. Different mount or no link permission: a symlink, recorded as degraded.
+    # An installed runtime composes its images as links into the layer (frostline_derive.py): they are not regular files here,
+    # none of the hard links below applies to them, and their view link ends in the layer's complete bundle. What follows is
+    # for the images derive keeps as real files (its LINK_KEEP, usr/lib). Never a copy of an image in framework_executable:
+    # the dyld cache validates its images by inode and mtime.
     bundle_links, bundle_degraded = [], []
     ls_copies = []   # lab 2 L2-LS-0019
     inroot_links = []   # lab 2 C181
@@ -1038,16 +1042,6 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                         bundle_links.append({'relative': rel, 'source': str(layer_file), 'composed': str(p), 'layer': True,
                                              'uuid': ident[1], 'device': lm.st_dev, 'inode': lm.st_ino, 'size': lm.st_size})
                         return True
-            # canary 12-01 r16: on a one-person box (any shared-store account) the layer and the composed runtime are read-only store
-            # mounts, not the view's, so no link can be made (EXDEV: 1923 executables). The symlink realpaths into the composed bundle (image
-            # and Info.plist only): MobileSafari.framework's Assets.car is not there, and a fresh Safari died at its start page (open-url,
-            # rc 8). The cryptex images (Safari, WebKit: 18, 219 MB) become copies at the view path. The dyld cache holds none of them and
-            # validates the ones it holds by inode and mtime: a copy of a cached image is a root override loaded beside it (Bluesky down).
-            if error.errno in (errno.EXDEV, errno.EPERM, errno.EACCES) and '/System/Cryptexes/' in str(q) and p.name not in keep_composed_images:
-                shutil.copyfile(p, q)
-                os.chmod(q, stat.S_IMODE(m.st_mode) & 0o555)
-                bundle_links.append({'relative': rel, 'source': str(p), 'copied': True, 'size': m.st_size, 'sha256': _file_sha(q), 'source_inode': m.st_ino})
-                return True
             bundle_degraded.append({'relative': rel, 'errno': error.errno})
             return False
         bundle_links.append({'relative': str(q)[root_cut:], 'source': str(p), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
@@ -1450,10 +1444,6 @@ def after(r):
             assert stat.S_ISDIR((root / d).lstat().st_mode), 'base layer view directory changed'
     for link in r.get('bundle_executable_links', []):   # canon4.11 P116: same inode, size and composed source
         q, m = root / link['relative'], (root / link['relative']).lstat()
-        if link.get('copied') and not link.get('layer'):   # a checked copy of the composed image (no link possible): the bytes are the view's tree identity's, not hashed again here
-            assert _within(link['source'], str(base)) and Path(link['source']).lstat().st_ino == link['source_inode'], 'framework executable copy source moved'
-            assert stat.S_ISREG(m.st_mode) and m.st_size == link['size'], 'framework executable copy changed'
-            continue
         if link.get('copied'):   # canon4.26 P193: checked copy of a base-layer image on another file system
             assert link.get('layer') and r.get('base_layer') and _within(link['source'], r['base_layer']['root']), 'framework executable copy source outside the layer'
             assert stat.S_ISREG(m.st_mode) and m.st_size == link['size'] and _file_sha(q) == link['sha256'], 'framework executable copy changed'

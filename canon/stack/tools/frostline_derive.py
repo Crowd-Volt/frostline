@@ -59,15 +59,16 @@ def copy_checked(src, dst, digest):
         raise SystemExit('derive: %s does not hash as pinned (%s)' % (src, digest))
 
 
-# canon4.26 (SLIM-PROFILE §1): on a runtime image host (the layer's RuntimeRoot is a mounted read-only squashfs) the composed
-# runtime's Mach-O files are relative symlinks into the image instead of 2.76 GB of byte copies (MEASURED: 2,146 files, every
-# one a copy of a layer file). The image bytes are kit-pinned (setup --import-image), so the link carries the same bytes; its
-# size is checked against the layout here. What must stay a real file stays a copy: every non-Mach-O file (plists and other
-# files a reader opens with O_NOFOLLOW, e.g. FeatureFlags), usr/lib (dyld_sim, libdyld, libSystem: the loader and the
-# resource view's pinned image copies), the images the resource view copies or authenticates as regular files (SFSymbols,
-# CoreUI, UIKitCore), the frameworks DisplayHost maps by their composed path (PROVIDER_PINNED_FRAMEWORKS in
-# demoapp-launch/run.py), UIKit (ui-frame-probe hashes it) and P192's sibling-resource images. An unpacked (ext4) layer is never linked: derive output there
-# is unchanged. Kill-switch: FROSTLINE_DERIVE_LAYER_LINKS=0 (copies everywhere).
+# The composed runtime's Mach-O files are relative symlinks into the runtime layer (canon4.26 for image hosts; every host since
+# 12-02), so an image's real path is Apple's complete bundle, resources beside it. The composed folders hold the images and
+# Info.plist only, and a resource view cannot hard link a store file into itself (another mount, EXDEV, and not the account's
+# file, EPERM): its link to a composed image has to end somewhere that has the resources. One inode per image for every view,
+# which is what the dyld shared cache validates; and 2.76 GB less on disk (MEASURED: every one a layer file at the same path).
+# What stays a real file stays a copy: every non-Mach-O file (plists and other files a reader opens with O_NOFOLLOW, e.g.
+# FeatureFlags), usr/lib (dyld_sim, libdyld, libSystem: the loader and the resource view's pinned image copies), the images the
+# resource view copies or authenticates as regular files (SFSymbols, CoreUI, UIKitCore), the frameworks DisplayHost maps by
+# their composed path (PROVIDER_PINNED_FRAMEWORKS in demoapp-launch/run.py), UIKit (ui-frame-probe hashes it) and P192's
+# sibling-resource images.
 LINK_KEEP = frozenset({
     'System/Library/PrivateFrameworks/SFSymbols.framework/SFSymbols',
     'System/Library/PrivateFrameworks/CoreUI.framework/CoreUI',
@@ -85,21 +86,8 @@ LINK_KEEP = frozenset({
 MACHO_MAGIC = (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
 
 
-def layer_is_image(layer_root):
-    """the layer's RuntimeRoot is a squashfs mount point (setup --import-image)"""
-    try:
-        with open('/proc/self/mountinfo') as f:
-            for line in f:
-                left, _, right = line.partition(' - ')
-                if left.split()[4] == str(layer_root) and right.split()[0] == 'squashfs':
-                    return True
-    except (OSError, IndexError):
-        pass
-    return False
-
-
 def layer_linkable(rel, src):
-    """canon4.26: a composed-runtime file (rel below RuntimeRoot) that may be a link into the layer image"""
+    """canon4.26: a composed-runtime file (rel below RuntimeRoot) that is a link into the layer"""
     if rel in LINK_KEEP or rel.startswith('usr/lib/'):
         return False
     try:
@@ -134,11 +122,12 @@ def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, lin
         src = e['src']
         if src.startswith('layer:') and link_layer and layer_linkable(src[6:], layer_root / src[6:]):   # canon4.26
             source = layer_root / src[6:]
-            size = e.get('s') if 's' in e else e['size']
-            if source.stat().st_size != size or not stat.S_ISREG(source.lstat().st_mode):
-                raise SystemExit('derive: %s is not the pinned layer file (size)' % source)
-            target = os.path.relpath(source, p.parent)
+            if not stat.S_ISREG(source.lstat().st_mode) or sha(source) != digest:   # the pin a copy was checked against
+                raise SystemExit(f'derive: {source} does not hash as pinned ({digest})')
+            target = os.path.relpath(os.path.realpath(source), os.path.realpath(p.parent))   # the state may be behind a link
             os.symlink(target, p)
+            if not os.path.samefile(p, source):
+                raise SystemExit(f'derive: the link {rel} -> {target} does not reach {source}')
             os.utime(p, ns=(mtime, mtime), follow_symlinks=False)
             if linked is not None:
                 linked[rel] = target
@@ -328,8 +317,8 @@ def xctest_platform_files(arg, layout):
 
 
 def linked_layout(layout, linked):
-    """canon4.26: the composed-runtime layout as derived on an image host: each linked file is a symlink entry (the tree
-    verifier then checks its link text and mtime; the bytes are the pinned image's)"""
+    """canon4.26: the composed-runtime layout as derived: each linked file is a symlink entry (the tree verifier then checks
+    its link text and mtime; the bytes are the sealed layer's)"""
     if not linked:
         return layout
     entries, counts = [], dict(layout['trailer'].get('counts', {}))
@@ -343,6 +332,25 @@ def linked_layout(layout, linked):
         entries.append(e)
     trailer = dict(layout['trailer'], counts=counts)
     return dict(layout, entries=entries, trailer=trailer, layer_links=len(linked))
+
+
+def derive_runtime(layout: dict, dest: Path, layer_root: Path, force: bool = False) -> dict:
+    """The composed runtime at dest/simruntime, its images linked into the layer; -> {entry path: link text}. Made again when
+    forced, never receipted, or not recorded as links into this layer (a tree of copies from an older kit has no record)."""
+    links_rec = dest / 'layer-links.json'
+    made = {}
+    with contextlib.suppress(OSError, ValueError):
+        made = json.loads(links_rec.read_text())
+    if not force and (dest / 'receipt.json').is_file() and made.get('layer') == str(layer_root) and 'links' in made:
+        return made['links']
+    dest.mkdir(exist_ok=True)
+    with contextlib.suppress(OSError):
+        links_rec.unlink()
+    linked: dict = {}
+    build_tree('runtime', {'entries': layout['entries']}, dest / 'simruntime', layer_root, link_layer=True, linked=linked)
+    links_rec.write_text(json.dumps({'kind': 'frostline-derive-layer-links', 'layer': str(layer_root), 'links': linked},
+                                    indent=0, sort_keys=True) + '\n')
+    return linked
 
 
 def runtime_receipt(dest, layout):
@@ -453,21 +461,9 @@ def main():
             say(stage='derive', tree=name, skipped='needs --xctest-platform (only for frostline test)')
     layout = json.loads((HOME / 'derive/runtime/layout.json').read_text())
     dest = out / 'runtime'
-    link_layer = layer_is_image(root) and os.environ.get('FROSTLINE_DERIVE_LAYER_LINKS', '1') != '0'   # canon4.26
-    links_rec = dest / 'layer-links.json'
-    if a.force or not (dest / 'receipt.json').is_file() or link_layer != links_rec.is_file():
-        dest.mkdir(exist_ok=True)
-        with contextlib.suppress(OSError):
-            links_rec.unlink()
-        linked = {}
-        build_tree('runtime', {'entries': layout['entries']}, dest / 'simruntime', root, link_layer=link_layer, linked=linked)
-        if linked:
-            links_rec.write_text(json.dumps({'kind': 'frostline-derive-layer-links', 'layer': str(root), 'links': linked},
-                                            indent=0, sort_keys=True) + '\n')
-    linked = json.loads(links_rec.read_text())['links'] if links_rec.is_file() else {}
-    derived['runtime'] = {'path': str(dest), 'receipt_sha256': runtime_receipt(dest, linked_layout(layout, linked))}
-    if linked:
-        derived['runtime']['layer_links'] = len(linked)
+    linked = derive_runtime(layout, dest, root, a.force)
+    derived['runtime'] = {'path': str(dest), 'receipt_sha256': runtime_receipt(dest, linked_layout(layout, linked)),
+                          'layer_links': len(linked)}
     # the pinned DNS-SD upstream source
     up = recipe['dns_upstream']
     arch = CACHE / 'upstream' / ('mDNSResponder-%s.tar.gz' % up['commit'])

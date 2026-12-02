@@ -1,9 +1,10 @@
-"""canon4.26: frostline derive on a runtime image host links the composed runtime's Mach-O files into the layer image; on an
-unpacked layer (and with FROSTLINE_DERIVE_LAYER_LINKS=0) its output is the copy tree, unchanged. The linked tree passes the
-provider's own tree verifier (arm-inputs/verify_extract.verify_tree) against the manifest derive writes for it.
+"""frostline derive makes the composed runtime's Mach-O files relative links into the runtime layer (an image or an unpacked
+folder alike), so an image's real path is the layer's complete bundle. The linked tree passes the provider's own tree
+verifier (arm-inputs/verify_extract.verify_tree) against the manifest derive writes for it.
 Run: python3 -m unittest canon/stack/tools/tests/test_derive_layer_links.py"""
 import hashlib
 import importlib.util
+import json
 import os
 import stat
 import sys
@@ -83,16 +84,13 @@ class DeriveLayerLinks(unittest.TestCase):
         D.build_tree('runtime', {'entries': self.layout['entries']}, dest, self.layer, link_layer=link, linked=linked)
         return linked
 
-    def test_unpacked_layer_output_is_unchanged(self):
-        """link_layer=False (an ext4 layer, or the kill-switch) builds exactly the copy tree, and the layout is not rewritten"""
-        a, b = self.out / 'a', self.out / 'b'
+    def test_other_trees_are_copies(self) -> None:
+        a = self.out / 'a'
         self.assertEqual(self.build(a, False), {})
-        self.build(b, False)
-        self.assertEqual(snapshot(a), snapshot(b))
         self.assertTrue(all(stat.S_ISREG(m) or stat.S_ISDIR(m) for m, _, _ in snapshot(a).values()))
         self.assertIs(D.linked_layout(self.layout, {}), self.layout)
 
-    def test_image_layer_links_only_linkable_macho(self):
+    def test_runtime_links_only_linkable_macho(self):
         dest = self.out / 'simruntime'
         linked = self.build(dest, True)
         self.assertEqual(set(linked), {PRE + 'System/Library/Frameworks/Foo.framework/Foo'})   # keep set, usr/lib, plist copied
@@ -116,14 +114,37 @@ class DeriveLayerLinks(unittest.TestCase):
         os.utime(foo, ns=(MT, MT), follow_symlinks=False)
         self.assertFalse(VE.verify_tree(str(dest), entries, lay['trailer'])['pass'])
 
-    def test_size_mismatch_refused(self):
-        (self.layer / 'System/Library/Frameworks/Foo.framework/Foo').write_bytes(MACHO + b'x')
+    def test_a_layer_file_that_is_not_the_pin_is_refused(self) -> None:
+        foo = self.layer / 'System/Library/Frameworks/Foo.framework/Foo'
+        foo.write_bytes(MACHO[:-1] + bytes([MACHO[-1] ^ 1]))   # same size, other bytes
         with self.assertRaises(SystemExit):
             self.build(self.out / 'simruntime', True)
 
-    def test_layer_is_image_needs_squashfs_mount(self):
-        self.assertFalse(D.layer_is_image(self.layer))
-        self.assertFalse(D.layer_is_image(Path('/')))
+    def test_a_tree_of_copies_is_made_again_as_links(self) -> None:
+        """an update over a kit that derived copies (no layer-links.json), then an unchanged re-derive"""
+        dest = self.out
+        self.build(dest / 'simruntime', False)
+        (dest / 'receipt.json').write_text('{}')
+        foo = dest / 'simruntime' / PRE / 'System/Library/Frameworks/Foo.framework/Foo'
+        self.assertFalse(foo.is_symlink())
+        linked = D.derive_runtime(self.layout, dest, self.layer)
+        self.assertEqual(set(linked), {PRE + 'System/Library/Frameworks/Foo.framework/Foo'})
+        self.assertTrue(foo.is_symlink())
+        before = foo.lstat().st_ino
+        self.assertEqual(D.derive_runtime(self.layout, dest, self.layer), linked)
+        self.assertEqual(foo.lstat().st_ino, before)
+        # a damaged record is made again, not read
+        (dest / 'layer-links.json').write_text(json.dumps({'layer': str(self.layer)}))
+        self.assertEqual(D.derive_runtime(self.layout, dest, self.layer), linked)
+
+    def test_a_state_folder_behind_a_link_still_reaches_the_layer(self) -> None:
+        deep = Path(self.tmp.name) / 'disk/a/b/state/derived/runtime'
+        deep.mkdir(parents=True)
+        short = Path(self.tmp.name) / 'short'
+        short.symlink_to(deep)
+        D.derive_runtime(self.layout, short, self.layer)
+        rel = 'System/Library/Frameworks/Foo.framework/Foo'
+        self.assertTrue(os.path.samefile(short / 'simruntime' / PRE / rel, self.layer / rel))
 
 
 if __name__ == '__main__':

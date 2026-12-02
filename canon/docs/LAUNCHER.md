@@ -118,6 +118,25 @@ Root builds it once, in place; accounts read it, nobody writes it through their 
   `/etc/frostline/userns.json`. `store_trust` accepts a file that is root's or lies on a mount that record lists (the store's folders show
   as the account's own because of the idmap, so the listed mounts are how they are told from the account's writable ones).
 
+## Resource views and the shared store
+
+A device runs from a **resource view** its account builds: a tree of links into the composed runtime (`derived/runtime`) and the
+runtime layer (`cache/runtimes`). Both are the store's, on another mount than the view and not the account's files, so **no hard
+link from a view to them exists** (`EXDEV`; `fs.protected_hardlinks` would answer `EPERM` on one mount). Building views on the
+store's mount is not an option: it would give an account a writable name for root's inodes.
+
+So the composed runtime's images are themselves relative links into the layer (`frostline_derive.py`; SLIM-PROFILE.md lists what
+stays a real file). A view's link to an image ends in the layer's bundle, which is Apple's complete one: the image's real path has
+its `Assets.car`, `.strings`, plists and models beside it. There is **one inode per image for every view**, which is what the dyld
+shared cache validates (inode and mtime). Two things must not be used to give a bundle its resources:
+
+- a **copy** of the image into the view (a second identity: a cached image's copy is a root override loaded beside the cache's);
+- an **absolute `/Volumes/SystemRoot` link** to the image (the shared-cache builder does not see it as a file of the view).
+
+derive hashes each layer file against the kit's pin before it links it; later changes to the layer are the layer verifier's
+(`base_layer.verify`), as for every other file of the layer. One copy remains: P193's, of an image derive keeps as a real file whose
+folder has layer-only siblings (`usr/lib/usd/libusd_ms.dylib`, `IOKit`, `libGPUCompilerUtils.dylib`).
+
 ## What a device can and cannot reach (and the residuals)
 
 A device tree runs as the account's uid, in the host's user namespace, with **no capability and an empty bounding set**, `no_new_privs`, **no

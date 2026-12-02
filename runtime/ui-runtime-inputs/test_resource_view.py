@@ -6,6 +6,7 @@ Run with PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s runtime/ui-ru
 """
 import hashlib
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -963,6 +964,73 @@ class ResourceViewTests(unittest.TestCase):
                     del record['extra_font_input']
                 with self.assertRaises((AssertionError, KeyError)):
                     resource_view.after(record)
+
+
+    def split_mount_store(self):
+        """An installed store: the composed runtime and the base layer beside it. A composed image is the relative link into
+        the layer that frostline_derive.py makes; 'Kept' is one derive leaves a real file (its LINK_KEEP set)."""
+        layer = self.work / 'layer'
+        shared = 'System/Library/PrivateFrameworks/Other.framework'
+        cryptex = 'System/Cryptexes/OS/System/Library/PrivateFrameworks/Web.framework'
+        kept = 'System/Cryptexes/OS/System/Library/PrivateFrameworks/Kept.framework'
+        for framework in (shared, cryptex, kept):
+            name = PurePosixPath(framework).name.split('.')[0]
+            for leaf in (name, 'Info.plist', 'Assets.car', 'en.lproj/Localizable.strings'):
+                write(layer / framework / leaf, ('SYNTHETIC LAYER ' + framework + '/' + leaf).encode())
+            write(self.base / framework / 'Info.plist', (layer / framework / 'Info.plist').read_bytes())
+            composed = self.base / framework / name
+            if composed.exists():
+                composed.unlink()
+            if framework == kept:
+                write(composed, (layer / framework / name).read_bytes(), 0o555)
+            else:
+                composed.symlink_to(os.path.relpath(layer / framework / name, composed.parent))
+        entries = {}
+        for parent, dirs, files in os.walk(layer):
+            for name in dirs + files:
+                relative = os.path.relpath(os.path.join(parent, name), layer)
+                entries[relative] = ('d' if name in dirs else 'f', None)
+        return layer, {'root': str(layer), 'entries': entries}, (shared, cryptex, kept)
+
+    def split_mount_view(self, base_layer):
+        real_link = os.link
+
+        def across_mounts(source, destination, **kwargs):
+            if Path(source).parts[:len(self.work.parts) + 1][-1] in ('base', 'layer'):
+                raise OSError(errno.EXDEV, 'Invalid cross-device link', str(source))
+            return real_link(source, destination, **kwargs)
+
+        with patch.object(resource_view.os, 'link', across_mounts):
+            return resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=base_layer)
+
+    def test_split_mount_image_resolves_into_the_layers_complete_bundle(self):
+        """One-person box: the store is another mount than the view, so nothing of it can be hard linked into the view. An
+        image's view link must still end in a folder that holds the bundle's resources, on the layer file's own inode (the
+        dyld cache validates by inode), and no image is ever copied."""
+        layer, base_layer, (shared, cryptex, kept) = self.split_mount_store()
+        split = self.split_mount_view(base_layer)
+        one = resource_view.install(self.font, self.font_digest, self.prefix(), self.base, base_layer=base_layer)
+        for record in (split, one):
+            view = Path(record['view_root'])
+            for framework, name in ((shared, 'Other'), (cryptex, 'Web')):
+                image = view / framework / name
+                self.assertTrue(image.is_symlink() and not os.path.isabs(os.readlink(image)), image)
+                real = image.resolve(strict=True)
+                self.assertEqual(real, layer / framework / name)
+                self.assertEqual(image.stat().st_ino, (layer / framework / name).stat().st_ino)
+                self.assertTrue((real.parent / 'Assets.car').is_file())
+                self.assertTrue((real.parent / 'en.lproj/Localizable.strings').is_file())
+            self.assertFalse([x for x in record['bundle_executable_links'] if x.get('copied')])
+            resource_view.after(record)
+
+    def test_split_mount_real_image_is_a_link_and_never_a_copy(self):
+        layer, base_layer, (_, _, kept) = self.split_mount_store()
+        record = self.split_mount_view(base_layer)
+        image = Path(record['view_root']) / kept / 'Kept'
+        self.assertTrue(image.is_symlink())
+        self.assertEqual(image.resolve(strict=True), self.base / kept / 'Kept')
+        self.assertIn(kept + '/Kept', {x['relative'] for x in record['bundle_executable_degraded']})
+        resource_view.after(record)
 
 
 if __name__ == '__main__':
