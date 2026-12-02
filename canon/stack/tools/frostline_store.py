@@ -11,8 +11,10 @@ folder, at the paths the seals and cache keys were made for.
              the derived trees and machine.json are built IN PLACE, owned by root, with the umask the builders were written for (002).
   publish    move the views and dyld caches an account's own first launches built (inode and mode kept: a seal covers them) into
              <store>.a/<uid> and make them root's; no other account's namespace mounts them. `--account NAME` (its state: ~NAME/.local/state/frostline, or --state DIR).
-             A key a stable simulator root or a launch still has mounted in the account's namespace is refused (the mount would
-             follow the rename and show root's files): the installer ends those first.
+             Keys whose files are hard links of each other (a shared cache carried forward) are taken together. A key a stable
+             simulator root or a launch has mounted, a running device leases, or that shares a file with one that stays, is left
+             in the account's state (`kept`): a mount would follow the rename and show root's files. The installer ends its own
+             users first; a person's running device is never ended for this.
   attach     the account's views: <store>.d/<uid> (the store) and <store>.d/<uid>.own (its published layers), idmapped read-only bind mounts (root -> the account's ids). Inside
              it every file shows as the account's own, with the mode it was built with: the runtime's checks of its layers
              (owned by the user, receipts 0600, views 0700) hold unchanged, while nothing can be written through it by anyone. One
@@ -25,12 +27,16 @@ Nothing here is ever copied: a copy of a built layer has other inodes and its se
 """
 
 import argparse
+import collections
+import dataclasses
+import fcntl
 import json
 import os
 import pwd
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -215,7 +221,7 @@ MAX_DEPTH = 200  # deeper than any real view; a tree of folders thousands deep i
 MAX_ENTRIES = 3_000_000
 
 
-def lock_entry(fd: int, dev: int, is_dir: bool) -> int:
+def lock_entry(fd: int, dev: int, is_dir: bool, names: int = 1) -> int:
     """Make the open file or folder root's. The owner goes first (an owner who watches for the mode change could otherwise widen the
     mode or add an ACL in the gap, then keep a file in the shared store that others can write), then the extended attributes
     (ACLs and file capabilities), then the mode; the result is checked on the descriptor. A folder is closed to everyone but root
@@ -233,7 +239,7 @@ def lock_entry(fd: int, dev: int, is_dir: bool) -> int:
         after.st_uid != OWNER[0]
         or after.st_gid != OWNER[1]
         or stat.S_IMODE(after.st_mode) & 0o7022
-        or (not is_dir and after.st_nlink != 1)
+        or (not is_dir and after.st_nlink != names)
     ):
         raise Unsafe("an entry could not be made root's and closed to others")
     return final
@@ -247,23 +253,63 @@ def list_names(fd: int, room: int) -> list[str]:
         return [e.name for e in itertools.islice(entries, room + 1)]
 
 
-def lock_tree(dfd: int, dev: int) -> int:
+LOCK_WAIT_S = 300  # for the shared cache's own lock: a carry holds it while it checks and links a generation
+
+
+@dataclasses.dataclass
+class Shared:
+    """A file or link with several names among the keys being taken: made root's only when every one of them has been seen."""
+
+    path: str  # one of its names, below root's staging folder
+    ino: int
+    names: int = 0
+    keys: set[str] = dataclasses.field(default_factory=set)
+
+
+@dataclasses.dataclass
+class Ledger:
+    """What a publish leaves until every key is closed: the files and links with several names, and the folders' modes (a folder
+    opened up while such a file is still the account's would let a descriptor the account holds on it reach the file)."""
+
+    shared: dict[tuple[int, int], Shared] = dataclasses.field(default_factory=dict)
+    folders: list[tuple[str, int]] = dataclasses.field(default_factory=list)
+
+    def saw(self, entry: os.stat_result, path: str, key: str) -> None:
+        held = self.shared.setdefault(
+            (entry.st_dev, entry.st_ino), Shared(path, entry.st_ino)
+        )
+        held.names += 1
+        held.keys.add(key)
+
+
+def lock_tree(
+    dfd: int,
+    dev: int,
+    ledger: Ledger | None = None,
+    key: str = "",
+    path: str = "",
+) -> int:
     """Make the folder open on dfd and everything below it root's, through descriptors only (no path is followed), without recursion.
     A folder is made root's and closed to others before it is listed, so its entries cannot change while root reads them, and gets its
-    mode when its children are done. A regular file with other links, a device, a socket or a pipe is refused; so is a tree deeper than
-    MAX_DEPTH or with more than MAX_ENTRIES. -> the number of entries."""
+    mode when its children are done. A device, a socket or a pipe is refused; so is a tree deeper than MAX_DEPTH or with more than
+    MAX_ENTRIES. A regular file with other links is refused too, unless the caller passes a `ledger` (and `path`, the tree's name
+    below its staging folder): files and links with several names are then left as they are, for lock_shared, and every folder stays
+    closed until the caller gives it its mode. -> the number of entries."""
     count = 1
     stack: list[
-        tuple[int, list[str], bool, int]
-    ] = []  # fd, names left, we own the fd, mode to end with
+        tuple[int, list[str], bool, int, str]
+    ] = []  # fd, names left, we own the fd, mode to end with, path
     try:
         final = lock_entry(dfd, dev, True)
-        stack.append((dfd, list_names(dfd, MAX_ENTRIES), False, final))
+        stack.append((dfd, list_names(dfd, MAX_ENTRIES), False, final, path))
         while stack:
-            fd, names, owned, final = stack[-1]
+            fd, names, owned, final, here = stack[-1]
             if not names:
                 stack.pop()
-                os.fchmod(fd, final)
+                if ledger is None:
+                    os.fchmod(fd, final)
+                else:
+                    ledger.folders.append((here, final))
                 if owned:
                     os.close(fd)
                 continue
@@ -282,35 +328,173 @@ def lock_tree(dfd: int, dev: int) -> int:
                         raise Unsafe(f"{name}: changed while it was read")
                     mode = lock_entry(child, dev, True)
                     stack.append(
-                        (child, list_names(child, MAX_ENTRIES - count), True, mode)
+                        (
+                            child,
+                            list_names(child, MAX_ENTRIES - count),
+                            True,
+                            mode,
+                            f"{here}/{name}",
+                        )
                     )
                 except BaseException:
                     os.close(child)
                     raise
             elif stat.S_ISLNK(entry.st_mode):
-                os.chown(name, 0, 0, dir_fd=fd, follow_symlinks=False)
+                if ledger is None or entry.st_nlink == 1:
+                    os.chown(name, 0, 0, dir_fd=fd, follow_symlinks=False)
+                else:
+                    ledger.saw(entry, f"{here}/{name}", key)
             elif stat.S_ISREG(entry.st_mode):
                 child = os.open(name, FILEFLAGS, dir_fd=fd)
                 try:
                     held = os.fstat(child)
                     if (
                         (held.st_dev, held.st_ino) != (entry.st_dev, entry.st_ino)
-                        or held.st_nlink != 1
+                        or (ledger is None and held.st_nlink != 1)
                         or not stat.S_ISREG(held.st_mode)
                     ):
                         raise Unsafe(
                             f"{name}: not one plain file of this tree (links: {held.st_nlink})"
                         )
-                    lock_entry(child, dev, False)
+                    if ledger is None or held.st_nlink == 1:
+                        lock_entry(child, dev, False)
+                    else:
+                        ledger.saw(held, f"{here}/{name}", key)
                 finally:
                     os.close(child)
             else:
                 raise Unsafe(f"{name}: not a file, folder or link")
     finally:
-        for fd, _, owned, _ in stack:
+        for fd, _, owned, _, _ in stack:
             if owned:
                 os.close(fd)
     return count
+
+
+def lock_shared(held: Shared, dev: int, stagefd: int) -> None:
+    """Take a file or link with several names: only when each of them was listed in a folder that is root's and closed by now (a
+    name there cannot go away or be counted twice), so no name of it is left anywhere the account can reach."""
+
+    def entry() -> os.stat_result:
+        info = os.lstat(held.path, dir_fd=stagefd)
+        if (info.st_dev, info.st_ino) != (dev, held.ino):
+            raise Unsafe(f"{held.path}: changed while it was read")
+        if info.st_nlink != held.names:
+            raise Unsafe(
+                f"a file with {info.st_nlink} names, {held.names} of them among the keys being published"
+            )
+        return info
+
+    if stat.S_ISLNK(entry().st_mode):
+        os.chown(held.path, 0, 0, dir_fd=stagefd, follow_symlinks=False)
+        entry()
+        return
+    fd = os.open(held.path, FILEFLAGS, dir_fd=stagefd)
+    try:
+        if os.fstat(fd).st_ino != held.ino:
+            raise Unsafe(f"{held.path}: changed while it was read")
+        lock_entry(fd, dev, False, names=held.names)
+    finally:
+        os.close(fd)
+
+
+def linked_files(
+    dfd: int,
+) -> tuple[collections.Counter[tuple[int, int]], dict[tuple[int, int], int]]:
+    """The entries below the folder open on dfd that have several names: how many of them are in this tree, and how many there are.
+    Reads only, through descriptors; it chooses what to take, and lock_shared checks again what it takes."""
+    here: collections.Counter[tuple[int, int]] = collections.Counter()
+    links: dict[tuple[int, int], int] = {}
+    stack = [(os.dup(dfd), 0)]
+    seen = 0
+    try:
+        while stack:
+            fd, depth = stack.pop()
+            try:
+                for name in list_names(fd, MAX_ENTRIES - seen):
+                    seen += 1
+                    if seen > MAX_ENTRIES:
+                        raise Unsafe("too many entries")
+                    entry = os.lstat(name, dir_fd=fd)
+                    if stat.S_ISDIR(entry.st_mode):
+                        if depth >= MAX_DEPTH:
+                            raise Unsafe("folders nested too deep")
+                        stack.append((os.open(name, DIRFLAGS, dir_fd=fd), depth + 1))
+                    elif entry.st_nlink > 1:
+                        inode = (entry.st_dev, entry.st_ino)
+                        here[inode] += 1
+                        links[inode] = entry.st_nlink
+            finally:
+                os.close(fd)
+    finally:
+        for fd, _ in stack:
+            os.close(fd)
+    return here, links
+
+
+def left_behind(
+    trees: dict[
+        str,
+        tuple[collections.Counter[tuple[int, int]], dict[tuple[int, int], int]],
+    ],
+) -> set[str]:
+    """Which of the keys being taken (key -> linked_files) must stay: one with a name of a file outside the ones taken, and then
+    every key that shares a file with it. A shared-cache generation carried forward holds hard links to its donor's files."""
+    taken = set(trees)
+    while True:
+        names: collections.Counter[tuple[int, int]] = collections.Counter()
+        for key in taken:
+            names.update(trees[key][0])
+        out = {
+            key
+            for key in taken
+            if any(names[inode] < n for inode, n in trees[key][1].items())
+        }
+        if not out:
+            return set(trees) - taken
+        taken -= out
+
+
+def lock_bounded(fd: int, seconds: int, what: str) -> None:
+    """flock(LOCK_EX), woken by the kernel when the holder lets go; Unsafe after `seconds`."""
+
+    def late(*_: object) -> None:
+        raise Unsafe(f"{what} stayed locked for {seconds} s")
+
+    before = signal.signal(signal.SIGALRM, late)
+    signal.alarm(seconds)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def try_lock(name: str, dir_fd: int, flags: int) -> int | None:
+    """An exclusive lock on `name` if nobody holds it now: the descriptor, or None when it is held."""
+    fd = os.open(name, flags, dir_fd=dir_fd)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def hold_background_lock(sfd: int) -> int | None:
+    """The lock of the account's one background pass (frostline_core BG_LOCK): while root holds it, a pass started during a
+    publish ends at once instead of launching a device on a key that is moving. None: no such pass ever ran, or one holds it
+    (what it uses is then kept like any other device's)."""
+    try:
+        agent = os.open("frostline-agent", DIRFLAGS, dir_fd=sfd)
+    except OSError:
+        return None
+    try:
+        return try_lock("bgcache.lock", agent, FILEFLAGS)
+    except OSError:
+        return None
+    finally:
+        os.close(agent)
 
 
 def is_empty_dir(dfd: int, name: str) -> bool:
@@ -526,12 +710,26 @@ def refresh_namespace(uid: int) -> None:
         pass
 
 
+@dataclasses.dataclass
+class Candidate:
+    """A key of the account's state that publish may take."""
+
+    name: str
+    rel: str  # protected/<kind>
+    kfd: int  # the account's folder of that kind
+    dfd: int  # the published one
+    stage: str  # its name in root's staging folder
+    source: str  # its path in this namespace
+    dev: int
+
+
 def publish(args: argparse.Namespace) -> int:
     """Move the views and caches an account built into ITS OWN published folder (own_dir). Root acts on a tree the account (and any
     device code that runs as it) could write a moment ago, so each key is renamed into a folder only root can enter, made root's there
     through descriptors opened without following links (lock_tree), and given its name only after that succeeded; anything unusual
-    refuses that key. Run it with the account's devices down: a descriptor an account process holds open on a file it wrote keeps its
-    write access to that file (inside that account's own published layers, never another account's)."""
+    refuses that key. Keys in use stay where they are (`kept`, no failure). Keys whose files are hard links of each other are all
+    taken before any of them is given its name. A descriptor an account process holds open on a file it wrote keeps its write
+    access to that file (inside that account's own published layers, never another account's)."""
     require_root()
     with open("/proc/sys/fs/protected_hardlinks") as handle:
         if handle.read().strip() != "1":
@@ -544,18 +742,19 @@ def publish(args: argparse.Namespace) -> int:
     if uid < 0:
         uid = os.stat(state).st_uid
     ensure_own(store, uid)
-    moved, skipped, refused = [], [], {}
+    moved: list[str] = []
+    skipped: list[str] = []
+    refused: dict[str, str] = {}
+    kept: dict[str, str] = {}
     try:
         sfd = open_chain(state, uid)
     except Unsafe as error:
         die(str(error))
-    import fcntl
-
     lock = os.open(f"{store}.a/.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX)  # two publishes must not meet
     import frostline_nsd
 
-    live, here = namespace_mounts(uid), frostline_nsd.mountinfo_rows()
+    background = hold_background_lock(sfd)
     stagefd = os.open(f"{store}.a/.stage", DIRFLAGS)
     for leftover in os.listdir(stagefd):
         remove_tree(stagefd, leftover)
@@ -564,6 +763,10 @@ def publish(args: argparse.Namespace) -> int:
         pfd = os.open("protected", DIRFLAGS, dir_fd=sfd)
     except OSError as error:
         die(f"{state}/protected: {error.strerror}")
+    folders: list[int] = []
+    leases: list[int] = []
+    keys: dict[str, Candidate] = {}
+    trees = {}
     for rel in KEYED:
         kind = rel.split("/")[1]
         try:
@@ -571,101 +774,158 @@ def publish(args: argparse.Namespace) -> int:
             dfd = open_chain(own_dir(store, uid) / rel, 0)
         except (OSError, Unsafe):
             continue
-        try:
-            if os.fstat(kfd).st_uid != account:
+        folders += [kfd, dfd]
+        if os.fstat(kfd).st_uid != account:
+            continue
+        if kind == "dyld":
+            try:  # the cache's own namespace lock: no carry, publication or removal of a generation while these keys move
+                lock_bounded(kfd, LOCK_WAIT_S, "the account's shared-cache folder")
+            except (
+                Unsafe
+            ) as error:  # these stay for a later install; the install goes on
+                kept[rel] = str(error)
                 continue
-            for name in sorted(os.listdir(kfd)):
-                key = f"{rel}/{name}"
+        for name in sorted(os.listdir(kfd)):
+            key = f"{rel}/{name}"
+            try:
+                entry = os.lstat(name, dir_fd=kfd)
+                if (
+                    not HEX64.fullmatch(name)
+                    or not stat.S_ISDIR(entry.st_mode)
+                    or entry.st_uid != account
+                ):
+                    continue
+                if os.stat(name, dir_fd=kfd).st_dev != os.fstat(
+                    kfd
+                ).st_dev or is_empty_dir(kfd, name):
+                    continue  # a mount point, or the empty one of a store key
+                if os.fstat(dfd).st_dev != entry.st_dev:
+                    die(
+                        f"{state} and the store {store} are on different file systems: a layer cannot move (a copy is not what its seal was made for)"
+                    )
+                source = os.path.realpath(f"/proc/self/fd/{kfd}") + "/" + name
+                if mounts_under(source):
+                    refused[key] = "a mount inside the key"
+                    continue
+                if (
+                    kind == "dyld"
+                ):  # a device holds its generation's folder locked (dyld_cache.admit)
+                    lease = try_lock(name, kfd, DIRFLAGS)
+                    if lease is None:
+                        kept[key] = "leased by a running device"
+                        continue
+                    leases.append(lease)
                 try:
-                    entry = os.lstat(name, dir_fd=kfd)
-                    if (
-                        not HEX64.fullmatch(name)
-                        or not stat.S_ISDIR(entry.st_mode)
-                        or entry.st_uid != account
-                    ):
-                        continue
-                    if os.stat(name, dir_fd=kfd).st_dev != os.fstat(
-                        kfd
-                    ).st_dev or is_empty_dir(kfd, name):
-                        continue  # a mount point, or the empty one of a store key
-                    if os.fstat(dfd).st_dev != entry.st_dev:
-                        die(
-                            f"{state} and the store {store} are on different file systems: a layer cannot move (a copy is not what its seal was made for)"
-                        )
-                    source = os.path.realpath(f"/proc/self/fd/{kfd}") + "/" + name
-                    if mounts_under(source):
-                        refused[key] = "a mount inside the key"
-                        continue
-                    users = namespace_users(source, live, here, os.stat(source).st_dev)
-                    if users:
-                        refused[key] = (
-                            "in use in the account's namespace by "
-                            + "; ".join(users)
-                            + ": a mount follows the rename and would then "
-                            "show root's files. End what uses it (frostline down --all, as the account) and publish again"
-                        )
-                        continue
-                    try:
-                        os.lstat(name, dir_fd=dfd)
-                        skipped.append(key)
-                        continue
-                    except FileNotFoundError:
-                        pass
-                    if args.dry_run:
-                        moved.append(key)
-                        continue
-                    os.rename(name, name, src_dir_fd=kfd, dst_dir_fd=stagefd)
-                    try:
-                        tfd = os.open(name, DIRFLAGS, dir_fd=stagefd)
-                        try:
-                            lock_tree(tfd, os.fstat(stagefd).st_dev)
-                        finally:
-                            os.close(tfd)
-                    except (Unsafe, OSError, RecursionError) as error:
-                        refused[key] = str(error)
-                        if not remove_tree(stagefd, name):
-                            refused[key] += " (left in the staging folder)"
-                        continue
-                    if rel == "protected/views":
-                        try:
-                            refresh_view_identity(Path(f"{store}.a/.stage") / name)
-                        except (
-                            OSError,
-                            ValueError,
-                            KeyError,
-                            Unsafe,
-                            SystemExit,
-                            RecursionError,
-                        ) as error:
-                            refused[key] = f"identity: {error}"
-                            if not remove_tree(stagefd, name):
-                                refused[key] += " (left in the staging folder)"
-                            continue
-                    os.rename(name, name, src_dir_fd=stagefd, dst_dir_fd=dfd)
-                    os.mkdir(name, 0o700, dir_fd=kfd)  # the account's mount point stays
+                    os.lstat(name, dir_fd=dfd)
+                    skipped.append(key)
+                    continue
+                except FileNotFoundError:
+                    pass
+                tfd = os.open(name, DIRFLAGS, dir_fd=kfd)
+                try:
+                    trees[key] = linked_files(tfd)
+                finally:
+                    os.close(tfd)
+                keys[key] = Candidate(
+                    name, rel, kfd, dfd, f"{kind}.{name}", source, entry.st_dev
+                )
+            except (Unsafe, OSError) as error:
+                refused[key] = f"{type(error).__name__}: {error}"
+    # what the account's namespace has mounted, read last (the walks above take seconds), right before the renames
+    live, here = namespace_mounts(uid), frostline_nsd.mountinfo_rows()
+    for key, item in list(keys.items()):
+        users = namespace_users(item.source, live, here, item.dev)
+        if users:
+            kept[key] = (
+                "in use in the account's namespace by "
+                + "; ".join(users)
+                + ": a mount follows the rename and would then show root's files"
+            )
+            del keys[key], trees[key]
+    for key in left_behind(trees):
+        del keys[key]
+        kept[key] = "shares a file with a folder that stays in the account's state"
+    if args.dry_run:
+        moved, keys = list(keys), {}
+    # every key is made root's before any gets its name: a file two of them share is taken once both closed its folders
+    ledger = Ledger()
+    staged: list[str] = []
+    device = os.fstat(stagefd).st_dev
+    for key, item in keys.items():
+        try:
+            os.rename(item.name, item.stage, src_dir_fd=item.kfd, dst_dir_fd=stagefd)
+            staged.append(key)
+            tfd = os.open(item.stage, DIRFLAGS, dir_fd=stagefd)
+            try:
+                lock_tree(tfd, device, ledger, key, item.stage)
+            finally:
+                os.close(tfd)
+        except (Unsafe, OSError, RecursionError) as error:
+            refused[key] = str(error)
+    for held in ledger.shared.values():
+        try:
+            lock_shared(held, device, stagefd)
+        except (Unsafe, OSError) as error:
+            for key in held.keys:
+                refused.setdefault(key, str(error))
+    owner = {keys[key].stage: key for key in staged}
+    for path, mode in ledger.folders:  # nothing in them is the account's any more
+        try:
+            fd = os.open(path, DIRFLAGS, dir_fd=stagefd)
+            try:
+                os.fchmod(fd, mode)
+            finally:
+                os.close(fd)
+        except OSError as error:
+            refused.setdefault(owner[path.partition("/")[0]], str(error))
+    for key in staged:
+        item = keys[key]
+        if key not in refused and item.rel == "protected/views":
+            try:
+                refresh_view_identity(Path(f"{store}.a/.stage") / item.stage)
+            except (
+                Unsafe,
+                OSError,
+                ValueError,
+                KeyError,
+                SystemExit,
+                RecursionError,
+            ) as error:
+                refused[key] = f"identity: {error}"
+        if key not in refused:
+            try:
+                os.rename(
+                    item.stage, item.name, src_dir_fd=stagefd, dst_dir_fd=item.dfd
+                )
+                moved.append(key)
+                try:
+                    os.mkdir(
+                        item.name, 0o700, dir_fd=item.kfd
+                    )  # the account's mount point stays
                     os.chown(
-                        name,
+                        item.name,
                         account,
-                        os.fstat(kfd).st_gid,
-                        dir_fd=kfd,
+                        os.fstat(item.kfd).st_gid,
+                        dir_fd=item.kfd,
                         follow_symlinks=False,
                     )
-                    moved.append(key)
-                except (OSError, RecursionError) as error:
-                    refused[key] = f"{type(error).__name__}: {error}"
-        finally:
-            os.close(kfd)
-            os.close(dfd)
-    os.close(pfd)
-    os.close(sfd)
-    os.close(stagefd)
-    os.close(lock)
+                except FileExistsError:
+                    pass  # a launch built the key again meanwhile: the published one is mounted over it
+            except OSError as error:
+                refused[key] = f"{type(error).__name__}: {error}"
+        if key in refused and not remove_tree(stagefd, item.stage):
+            refused[key] += " (left in the staging folder)"
+    for fd in [*leases, *folders, pfd, sfd, stagefd, lock]:
+        os.close(fd)
+    if background is not None:
+        os.close(background)
     print(
         json.dumps(
             {
                 "ok": not refused,
                 "published": moved,
                 "already_there": skipped,
+                "kept": kept,
                 "refused": refused,
                 "dry_run": bool(args.dry_run),
             }

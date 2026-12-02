@@ -104,12 +104,20 @@ Root builds it once, in place; accounts read it, nobody writes it through their 
 - `publish` is an administrator's action (the installer runs it) on a tree the account, and device code running as it, could write a moment
   before. Each key is renamed into a folder only root can enter, made root's there (owner first, then extended attributes and ACLs, then
   the mode, checked on the descriptor) by an iterative walk through descriptors opened without following links, and given its name
-  only after that succeeded (a view's identity is made again while it is still in the staging folder). It refuses a file with other links, a device, a socket or a pipe, a mount inside the key, a tree deeper than
+  only after that succeeded (a view's identity is made again while it is still in the staging folder). It refuses a device, a socket or a pipe, a mount inside the key, a tree deeper than
   200 folders or with more than 3 million entries, and removes what it moved; it needs `fs.protected_hardlinks=1` and takes a lock so two
   publishes do not meet. It records each view's tree identity again (making the files root's changes their ctime, and the integrity check
   20 s into a launch compares it), reading `record.json` through the view's descriptor without following a link. A descriptor the account
-  still holds open on a file keeps its write access to that file: run it with the account's devices down; the exposure is the account's
-  own published layers, nobody else's.
+  still holds open on a file keeps its write access to that file; the exposure is the account's own published layers, nobody else's.
+- A file with several names is normal in the dyld caches (`dyld_cache.carry` makes a new kit's generation out of hard links to the old
+  one's files; a new view may share links the same way). All keys are made root's before any gets its name, such a file or link is taken
+  only when every one of its names was found in a folder already closed, and folders get their modes only after that. A key that has a name of a file elsewhere stays, and so does every key sharing a file with it (`kept`).
+- Publish moves only keys nothing uses, from kernel state: a mount in the account's namespace (a stable simulator root, a device's
+  launch) or a generation's lock (a running device's lease) leaves the key in the account's state (`kept`, not a failure; a later install
+  takes it). It holds the dyld folder's own lock meanwhile, so no cache is carried, published or removed under it. The installer first
+  ends its own users, in order: the background pass (by pid), that pass's warm-up session (`down`), the unused stable roots; it publishes
+  once and starts the pass again. A person's running device is never ended. A rollback to a kit whose `publish` predates linked keys
+  publishes nothing: what stays in the account's state works as it is.
 - `frostline_store.py attach --account NAME` makes `<store>.a/<uid>` (root's, 0700, tied to the account's name: a uid that a new account reuses after the old one was removed gets a fresh folder, the old one is moved aside) and `<store>.d/<uid>` (the store) and `<store>.d/<uid>.own` (its published folder), read-only **idmapped** binds (root → the
   account's ids). Inside it every file shows as the account's own with the mode it was built with, which is what the runtime's checks
   of its layers (owned by the user, receipts 0600, views 0700) were written for: they hold unchanged. The service refuses a view that mountinfo does not show as read-only, idmapped and a bind of the right source.

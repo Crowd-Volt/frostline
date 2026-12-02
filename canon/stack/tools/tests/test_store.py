@@ -3,6 +3,7 @@ are replaced by a recorder, everything else (the walk, the refusals, the mode ch
 Run: python3 -m unittest canon/stack/tools/tests/test_store.py"""
 
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -11,7 +12,7 @@ import stat
 import sys
 import tempfile
 import unittest
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -282,61 +283,302 @@ class Published(unittest.TestCase):
             [("/var/lib/frostline/sr-aaaaaaaa/p/runtime-resources", "/a/b", "8:1")],
         )
 
-    @unittest.skipUnless(
-        os.geteuid() == 0, "needs root (publish renames into root's folders)"
-    )
-    def test_publish_refuses_a_key_a_stable_root_uses_and_leaves_it_where_it_is(
+
+def inode(path: Path) -> tuple[int, int]:
+    st = os.lstat(path)
+    return st.st_dev, st.st_ino
+
+
+class LinkedKeys(unittest.TestCase):
+    """A shared cache carried forward (dyld_cache.carry) is hard links to its donor's files. The update refused the donor
+    ("libsystem_kernel.dylib: not one plain file of this tree (links: 2)"), removed it and failed the install."""
+
+    def pair(self, d: Path) -> tuple[Path, Path]:
+        old, new = d / "old", d / "new"
+        for tree in (old, new):
+            (tree / "host").mkdir(parents=True)
+        (old / "host/libsystem_kernel.dylib").write_text("x")
+        os.link(
+            old / "host/libsystem_kernel.dylib", new / "host/libsystem_kernel.dylib"
+        )
+        return old, new
+
+    def trees(self, *roots: Path) -> dict[str, Any]:
+        out = {}
+        for root in roots:
+            fd = os.open(root, S.DIRFLAGS)
+            try:
+                out[root.name] = S.linked_files(fd)
+            finally:
+                os.close(fd)
+        return out
+
+    def test_keys_that_share_a_file_are_taken_together(self) -> None:
+        with scratch() as d:
+            old, new = self.pair(d)
+            self.assertEqual(S.left_behind(self.trees(old, new)), set())
+
+    def test_a_key_that_shares_with_one_that_stays_stays_too(self) -> None:
+        with scratch() as d:
+            old, new = self.pair(d)
+            self.assertEqual(S.left_behind(self.trees(new)), {"new"})
+            # and a third key linked to `new` alone follows it
+            (d / "third").mkdir()
+            (new / "second").write_text("y")
+            os.link(new / "second", d / "third/second")
+            self.assertEqual(
+                S.left_behind(self.trees(new, d / "third")), {"new", "third"}
+            )
+            self.assertEqual(S.left_behind(self.trees(old, new, d / "third")), set())
+
+    def take(self, *roots: Path, then: Callable[[], None] | None = None) -> list[str]:
+        """lock_tree over each root with one ledger, then lock_shared; roots must be siblings. -> the keys whose files were taken."""
+        ledger = S.Ledger()
+        taken: list[str] = []
+        rec = Recorder()
+        stage = os.open(roots[0].parent, S.DIRFLAGS)
+        try:
+            with (
+                mock.patch.object(S.os, "fchown", rec.fchown),
+                mock.patch.object(S.os, "chown", rec.chown),
+                mock.patch.object(S, "OWNER", (os.getuid(), os.getgid())),
+            ):
+                for root in roots:
+                    fd = os.open(root, S.DIRFLAGS)
+                    try:
+                        S.lock_tree(
+                            fd, os.fstat(fd).st_dev, ledger, root.name, root.name
+                        )
+                    finally:
+                        os.close(fd)
+                # nothing shared was touched while only some of its names had been seen
+                self.assertFalse([c for c, _ in rec.calls if c.endswith("dylib")])
+                # and no folder was opened up yet
+                for path, _ in ledger.folders:
+                    mode = os.lstat(path, dir_fd=stage).st_mode
+                    self.assertEqual(stat.S_IMODE(mode), 0o700, path)
+                if then:
+                    then()
+                for held in ledger.shared.values():
+                    S.lock_shared(held, os.fstat(stage).st_dev, stage)
+                    taken += sorted(held.keys)
+        finally:
+            os.close(stage)
+        return taken
+
+    def test_a_shared_file_is_taken_after_every_name_was_seen(self) -> None:
+        with scratch() as d:
+            old, new = self.pair(d)
+            os.chmod(old / "host/libsystem_kernel.dylib", 0o666)
+            self.assertEqual(self.take(old, new), ["new", "old"])
+            self.assertEqual(
+                stat.S_IMODE(os.lstat(new / "host/libsystem_kernel.dylib").st_mode),
+                0o644,
+            )
+
+    def test_a_name_outside_the_keys_refuses_the_file_untouched(self) -> None:
+        with scratch() as d:
+            _, new = self.pair(d)
+            os.chmod(new / "host/libsystem_kernel.dylib", 0o666)
+            with self.assertRaises(S.Unsafe):
+                self.take(new)
+            self.assertEqual(
+                stat.S_IMODE(os.lstat(new / "host/libsystem_kernel.dylib").st_mode),
+                0o666,
+            )
+
+    def test_a_link_with_several_names_is_taken_only_when_all_are_in_the_keys(
         self,
     ) -> None:
-        with scratch() as d, mock.patch.object(S, "POINTER", d / "pointer"):
-            store, state = d / "store", d / "home/state"
-            key = "e" * 64
-            view = state / "protected/views" / key
-            (view / "runtime-resources").mkdir(parents=True)
-            (view / "runtime-resources/f").write_text("x")
-            (state / "protected/dyld").mkdir(parents=True)
-            for path in (
-                d / "home",
-                d / "home/state",
-                state / "protected",
-                state / "protected/views",
-                view,
-                view / "runtime-resources",
-                view / "runtime-resources/f",
-                state / "protected/dyld",
-            ):
-                os.chown(path, 65534, 65534)
-            os.chmod(d, 0o755)
-            want = nsd.expected_root(str(view), nsd.mountinfo_rows())
-            device = os.stat(view).st_dev
-            live = [
-                (
-                    "/var/lib/frostline/sr-5386547c/p/runtime-resources",
-                    want + "/runtime-resources",
-                    f"{os.major(device)}:{os.minor(device)}",
+        with scratch() as d:
+            old, new = d / "old", d / "new"
+            old.mkdir()
+            new.mkdir()
+            os.symlink("/etc/passwd", old / "one")
+            os.link(old / "one", new / "two", follow_symlinks=False)
+            self.assertEqual(self.take(old, new), ["new", "old"])
+            outside = d / "outside"
+            with self.assertRaises(S.Unsafe):
+                self.take(
+                    old,
+                    new,
+                    then=lambda: os.link(old / "one", outside, follow_symlinks=False),
                 )
-            ]
-            out = io.StringIO()
-            args = S.argparse.Namespace(
-                account="x", state=str(state), store=str(store), dry_run=False
+
+    def test_the_wait_for_a_lock_is_bounded(self) -> None:
+        with scratch() as d:
+            one, two = os.open(d, S.DIRFLAGS), os.open(d, S.DIRFLAGS)
+            try:
+                fcntl.flock(one, fcntl.LOCK_EX)
+                with self.assertRaises(S.Unsafe):
+                    S.lock_bounded(two, 1, "x")
+                fcntl.flock(one, fcntl.LOCK_UN)
+                S.lock_bounded(two, 1, "x")
+            finally:
+                os.close(one)
+                os.close(two)
+
+    def test_the_background_pass_lock_is_held_only_when_free(self) -> None:
+        with scratch() as d:
+            sfd = os.open(d, S.DIRFLAGS)
+            try:
+                self.assertIsNone(S.hold_background_lock(sfd))  # no pass ever ran
+                (d / "frostline-agent").mkdir()
+                (d / "frostline-agent/bgcache.lock").touch()
+                held = S.hold_background_lock(sfd)
+                assert held is not None
+                self.assertIsNone(S.hold_background_lock(sfd))
+                os.close(held)
+            finally:
+                os.close(sfd)
+
+
+@unittest.skipUnless(
+    os.geteuid() == 0, "needs root (publish renames into root's folders)"
+)
+class Publish(unittest.TestCase):
+    ACCOUNT = 65534
+    OLD, NEW, VIEW = "1" * 64, "2" * 64, "e" * 64
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = self.d = Path(os.path.realpath(tmp.name))
+        os.chmod(d, 0o755)
+        self.store, self.state = d / "store", d / "home/state"
+        self.dyld = self.state / "protected/dyld"
+        self.view = self.state / "protected/views" / self.VIEW
+        (self.view / "runtime-resources").mkdir(parents=True)
+        (self.view / "runtime-resources/f").write_text("x")
+        # the donor of the old kit and the generation carried from it, as dyld_cache.carry leaves them
+        (self.dyld / self.OLD / "host").mkdir(parents=True)
+        (self.dyld / self.OLD / "host/libsystem_kernel.dylib").write_text("k")
+        (self.dyld / self.NEW / "host").mkdir(parents=True)
+        os.link(
+            self.dyld / self.OLD / "host/libsystem_kernel.dylib",
+            self.dyld / self.NEW / "host/libsystem_kernel.dylib",
+        )
+        for folder, dirs, files in os.walk(d / "home"):
+            for name in [".", *dirs, *files]:
+                os.chown(os.path.join(folder, name), self.ACCOUNT, self.ACCOUNT)
+
+    def publish(
+        self,
+        mounts: list[tuple[str, str, str]] | None = None,
+        during: Callable[[Path], None] = lambda view: None,
+    ) -> tuple[int, Any]:
+        args = S.argparse.Namespace(
+            account="x", state=str(self.state), store=str(self.store), dry_run=False
+        )
+        out = io.StringIO()
+        with (
+            mock.patch.object(S, "POINTER", self.d / "pointer"),
+            mock.patch.object(S, "namespace_mounts", lambda uid: mounts or []),
+            mock.patch.object(S, "store_dir", lambda arg=None: self.store),
+            mock.patch.object(S, "refresh_view_identity", during),
+            mock.patch.object(S, "refresh_namespace", lambda uid: None),
+            contextlib.redirect_stdout(out),
+        ):
+            rc = S.publish(args)
+        return rc, json.loads(out.getvalue())
+
+    def published(self, rel: str) -> Path:
+        return self.d / f"store.a/{self.ACCOUNT}/{rel}"
+
+    def test_a_carried_generation_and_its_donor_publish_together_and_stay_linked(
+        self,
+    ) -> None:
+        rc, report = self.publish()
+        self.assertEqual((rc, report["refused"], report["kept"]), (0, {}, {}))
+        old = self.published(f"protected/dyld/{self.OLD}/host/libsystem_kernel.dylib")
+        new = self.published(f"protected/dyld/{self.NEW}/host/libsystem_kernel.dylib")
+        self.assertEqual(inode(old), inode(new))  # the cache recorded this inode
+        self.assertEqual(os.stat(new).st_uid, 0)
+        self.assertEqual(len(report["published"]), 3)
+
+    def test_a_leased_generation_stays_with_every_file_sharing_one_of_its_files(
+        self,
+    ) -> None:
+        lease = os.open(self.dyld / self.OLD, S.DIRFLAGS)  # what a running device holds
+        self.addCleanup(os.close, lease)
+        fcntl.flock(lease, fcntl.LOCK_SH)
+        rc, report = self.publish()
+        self.assertEqual((rc, report["refused"]), (0, {}))
+        self.assertEqual(report["published"], ["protected/views/" + self.VIEW])
+        self.assertIn("leased", report["kept"]["protected/dyld/" + self.OLD])
+        self.assertIn("shares a file", report["kept"]["protected/dyld/" + self.NEW])
+        for key in (self.OLD, self.NEW):
+            self.assertEqual(
+                os.stat(self.dyld / key / "host/libsystem_kernel.dylib").st_uid,
+                self.ACCOUNT,
             )
-            with (
-                mock.patch.object(S, "namespace_mounts", lambda uid: live),
-                mock.patch.object(S, "store_dir", lambda arg=None: store),
-                contextlib.redirect_stdout(out),
-            ):
-                rc = S.publish(args)
-            report = json.loads(out.getvalue())
-            self.assertEqual(rc, 1)
-            self.assertFalse(report["ok"])
-            self.assertEqual(report["published"], [])
-            why = report["refused"]["protected/views/" + key]
-            self.assertIn("stable simulator root sr-5386547c", why)
-            self.assertIn("frostline down --all", why)
-            self.assertTrue((view / "runtime-resources/f").exists())  # not renamed
-            self.assertFalse(
-                (store.parent / "store.a/65534/protected/views" / key).exists()
+
+    def test_a_file_named_outside_the_keys_keeps_its_keys_and_fails_nothing(
+        self,
+    ) -> None:
+        outside = self.d / "home/elsewhere"
+        os.link(self.dyld / self.OLD / "host/libsystem_kernel.dylib", outside)
+        rc, report = self.publish()
+        self.assertEqual((rc, report["refused"]), (0, {}))
+        self.assertEqual(len(report["kept"]), 2)
+        self.assertEqual(os.stat(outside).st_uid, self.ACCOUNT)
+
+    def test_a_stable_root_keeps_its_key_where_it_is(self) -> None:
+        want = nsd.expected_root(str(self.view), nsd.mountinfo_rows())
+        device = os.stat(self.view).st_dev
+        live = [
+            (
+                "/var/lib/frostline/sr-5386547c/p/runtime-resources",
+                want + "/runtime-resources",
+                f"{os.major(device)}:{os.minor(device)}",
             )
+        ]
+        rc, report = self.publish(live)
+        self.assertEqual((rc, report["refused"]), (0, {}))
+        why = report["kept"]["protected/views/" + self.VIEW]
+        self.assertIn("stable simulator root sr-5386547c", why)
+        self.assertTrue((self.view / "runtime-resources/f").exists())  # not renamed
+        self.assertFalse(self.published("protected/views/" + self.VIEW).exists())
+
+    def test_a_held_shared_cache_folder_keeps_the_caches_and_fails_nothing(
+        self,
+    ) -> None:
+        held = os.open(self.dyld, S.DIRFLAGS)  # a carry, or a build's publication
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with mock.patch.object(S, "LOCK_WAIT_S", 1):
+            rc, report = self.publish()
+        self.assertEqual((rc, report["refused"]), (0, {}))
+        self.assertIn("stayed locked", report["kept"]["protected/dyld"])
+        self.assertEqual(report["published"], ["protected/views/" + self.VIEW])
+
+    def test_the_background_pass_cannot_start_while_publish_moves_keys(self) -> None:
+        lock = self.state / "frostline-agent/bgcache.lock"
+        lock.parent.mkdir()
+        lock.touch()
+        free: list[bool] = []
+
+        def during(view: Path) -> None:
+            fd = os.open(lock, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                free.append(True)
+            except BlockingIOError:
+                free.append(False)
+            finally:
+                os.close(fd)
+
+        self.assertEqual(self.publish(during=during)[0], 0)
+        self.assertEqual(free, [False])
+
+    def test_an_unsafe_key_is_refused_and_the_keys_that_share_nothing_with_it_publish(
+        self,
+    ) -> None:
+        os.mkfifo(self.view / "runtime-resources/pipe")
+        rc, report = self.publish()
+        self.assertEqual(rc, 1)
+        self.assertEqual(list(report["refused"]), ["protected/views/" + self.VIEW])
+        self.assertEqual(len(report["published"]), 2)
 
 
 if __name__ == "__main__":

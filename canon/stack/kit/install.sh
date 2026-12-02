@@ -591,6 +591,32 @@ if not keep_kit or record_kit != keep_kit:
         os.unlink("bgcache.json", dir_fd=dfd)
 print("stopped pid %d and released the shared-cache lock" % pid)
 '
+# The app to start the account's background pass with again, only while one runs or is starting (read as the account, whose
+# files these are). A build queued behind that pass says it first, then the last build's record (which the first stop of an
+# update removes, so a new kit's order or LaunchServices pass may run without one), then the pass's own argument.
+BG_PASS_APP_PY='
+import json, os, sys
+def load(name):
+    try:
+        with open(os.path.join(sys.argv[1], name)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+def argv(pid):
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            words = f.read().split(bytes(1))
+    except (OSError, TypeError, ValueError):
+        return []
+    return [os.fsdecode(w) for w in words] if b"_cache-build" in words else []
+holder = load("bgcache.holder")
+running = argv(holder.get("pid") if isinstance(holder, dict) else None) or argv(load("bgcache.starting"))
+if running:
+    apps = [r.get("app") for r in (load("bgcache.want"), load("bgcache.json")) if isinstance(r, dict)]
+    if "--app" in running[:-1]:
+        apps.append(running[running.index("--app") + 1])
+    print(next((a for a in apps if a), ""))
+'
 # The warm-up session record of the kit being replaced, read as the service user (the owner of both), read-only, from the
 # state store (the only place a session lives).
 BG_SESSION_DOC_PY='
@@ -1564,21 +1590,32 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
   doit "Self-test" sudo -n -u "$ACCOUNT" -H "$WRAP" selftest --json
   if [ "$USERNS_OK" = 1 ]; then   # the views and shared caches the account's first launches built move into the store (root's, read-only to it)
-    # `publish` refuses a key the account's namespace still has mounted: a mount follows the rename into root's folder and then shows
-    # root's 0700 files (every launch on it dies on EACCES). A stable simulator root outlives its device by design, and it is in that
-    # namespace, not in this one: release the account's unused ones there (through the launcher, as the account, no sudo identity)
-    # and publish; a launch of this install that still holds a key (a warm-up ending) is waited for a little, never ended here.
+    # `publish` moves a key only when nothing uses it (a mount would follow the rename and show root's 0700 files). This install's
+    # own users end first, in order: the background pass setup started (by the pid in its holder file; it must go before its
+    # session, or it launches the next one), then its warm-up session on bgcache (`down`: the cgroup empties and the launch's
+    # mounts go), then the stable simulator roots no launch uses, which are in the account's namespace (through the launcher, as
+    # the account, no sudo identity). Then publish, once: what a person's own device still uses stays in the account's state
+    # (publish reports it as kept; no device is ever ended for this). The pass that was stopped is started again.
     publish_views() {
-      local i out rc
-      for i in 1 2 3 4 5 6; do
-        sudo -n -u "$ACCOUNT" -H env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND "$PREFIX/stack/tools/frostline_launch.py" enter -- /usr/bin/python3 -B "$PREFIX/stack/tools/frostline_views.py" --release-stable || true
-        out=$(python3 -B "$PREFIX/stack/tools/frostline_store.py" publish --account "$ACCOUNT"); rc=$?
-        printf '%s\n' "$out"
-        [ "$rc" = 0 ] && break
-        case "$out" in *"in use in the account's namespace"*) [ "$i" = 6 ] || { sleep 10; continue; } ;; esac
-        return "$rc"
-      done
-      [ "$rc" = 0 ] && python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"
+      local rc agent="$STATE/frostline-agent" app=''
+      # A rollback publishes with the older kit's tool. One from before linked keys would refuse a carried shared cache, delete it
+      # and fail: nothing is published then. What stays in the account's state works as it is.
+      if ! grep -q '^def left_behind' "$PREFIX/stack/tools/frostline_store.py" 2>/dev/null; then
+        echo "note: this kit's publish predates linked shared caches: the account's views and caches stay in its own state"
+        return 0
+      fi
+      # the app of the pass that is running or about to (it records its pid before it holds its lock); empty: none to restart
+      app=$(as_account python3 -I -c "$BG_PASS_APP_PY" "$agent" 2>/dev/null || true)
+      if [ -e "$agent/bgcache.holder" ] || [ -L "$agent/bgcache.holder" ]; then
+        python3 -I -c "$STOP_BG_PY" "$agent/bgcache.holder" "$ACCOUNT" "" || return 1
+      fi
+      OLD_STATE='' stop_old_cache_session "$agent" "$ACCOUNT" ""   # this kit's state, whatever layout was moved from
+      sudo -n -u "$ACCOUNT" -H env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND "$PREFIX/stack/tools/frostline_launch.py" enter -- /usr/bin/python3 -B "$PREFIX/stack/tools/frostline_views.py" --release-stable || true
+      python3 -B "$PREFIX/stack/tools/frostline_store.py" publish --account "$ACCOUNT"; rc=$?
+      if [ "$rc" = 0 ]; then python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"; rc=$?; fi
+      [ -z "$app" ] || as_account env FROSTLINE_OUTPUT=json "$WRAP" _cache-kick --app "$app" \
+        || echo "warning: the shared-cache pass was not started again: the first launch starts it"
+      return "$rc"
     }
     doit "The account's own views in the store" publish_views
   fi

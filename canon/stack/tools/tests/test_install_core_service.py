@@ -4,6 +4,7 @@ It is held for the whole kit switch by a lock the units and the core honor, rele
 and started only on the new kit, as the installing account's own user service."""
 
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -287,14 +288,139 @@ class TheAccountsDeviceNamespace(unittest.TestCase):
         )
         self.assertLess(selftest, publish)
         self.assertIn("attach --account", INSTALL[publish : publish + 900])
-        # a stable simulator root is released in the account's namespace first, and publish is retried only for "in use", never by
-        # ending a launch
-        release = INSTALL.index("--release-stable", selftest)
-        self.assertLess(release, publish)
-        self.assertIn(
-            "in use in the account's namespace", INSTALL[publish : publish + 900]
-        )
         self.assertNotIn(" down --all", INSTALL[selftest : publish + 900])
+
+    def publish_views(
+        self,
+        publish_rc: int = 0,
+        app: str = "/app/Preferences.app",
+        stop_rc: int = 0,
+        tool: str = "def left_behind(trees):\n",
+        rc: int | None = None,
+    ) -> list[str]:
+        """The installer's publish_views, run by bash with every command it calls replaced by a recorder."""
+        start = INSTALL.index("    publish_views() {")
+        body = INSTALL[start : INSTALL.index("\n    }\n", start) + 7]
+        script = (
+            r"""
+python3() { case "$*" in
+  *STOP*) echo stop-worker >> "$CALLS"; return "$STOP_RC" ;;
+  *"frostline_store.py publish"*) echo publish >> "$CALLS"; return "$PUBLISH_RC" ;;
+  *"frostline_store.py attach"*) echo attach >> "$CALLS" ;;
+esac; }
+stop_old_cache_session() { echo "down-session OLD_STATE=[$OLD_STATE]" >> "$CALLS"; }
+sudo() { case "$*" in *--release-stable*) echo release-stable >> "$CALLS" ;; esac; }
+as_account() { case "$*" in *_cache-kick*) echo "kick ${!#}" >> "$CALLS" ;; *PASS*) echo "$APP" ;; esac; }
+sleep() { echo sleep >> "$CALLS"; }
+STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD_STATE=/var/lib/old
+"""
+            + body
+            + "\npublish_views\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            agent = Path(d, "frostline-agent")
+            agent.mkdir()
+            (agent / "bgcache.holder").write_text("{}")
+            Path(d, "stack/tools").mkdir(parents=True)
+            Path(d, "stack/tools/frostline_store.py").write_text(tool)
+            calls = Path(d, "calls")
+            calls.touch()
+            done = subprocess.run(
+                ["bash", "-c", script],
+                env={
+                    **os.environ,
+                    "STATE": d,
+                    "PREFIX": d,
+                    "CALLS": str(calls),
+                    "PUBLISH_RC": str(publish_rc),
+                    "STOP_RC": str(stop_rc),
+                    "APP": app,
+                },
+                capture_output=True,
+                text=True,
+            )
+            want = publish_rc if rc is None else rc
+            self.assertEqual(done.returncode, want, done.stderr)
+            return calls.read_text().splitlines()
+
+    def test_publish_ends_the_installs_own_users_first_and_runs_once(self) -> None:
+        self.assertEqual(
+            self.publish_views(),
+            [
+                "stop-worker",
+                "down-session OLD_STATE=[]",
+                "release-stable",
+                "publish",
+                "attach",
+                "kick /app/Preferences.app",
+            ],
+        )
+
+    def test_a_refused_publish_is_not_retried_and_the_stopped_pass_starts_again(
+        self,
+    ) -> None:
+        calls = self.publish_views(publish_rc=1)
+        self.assertEqual(calls.count("publish"), 1)
+        self.assertNotIn("sleep", calls)
+        self.assertNotIn("attach", calls)
+        self.assertEqual(calls[-1], "kick /app/Preferences.app")
+
+    def test_nothing_is_started_when_no_pass_was_running(self) -> None:
+        self.assertEqual(self.publish_views(app="")[-1], "attach")
+
+    def test_a_pass_that_will_not_stop_means_no_publish(self) -> None:
+        self.assertEqual(self.publish_views(stop_rc=1, rc=1), ["stop-worker"])
+
+    def test_a_rollback_to_a_publish_without_linked_keys_publishes_nothing(
+        self,
+    ) -> None:
+        self.assertEqual(self.publish_views(tool="def publish(args):\n"), [])
+        store = Path(__file__).resolve().parents[1] / "frostline_store.py"
+        self.assertIn("\ndef left_behind(", store.read_text())
+
+    def test_a_pass_is_restarted_only_while_it_runs_or_is_starting(self) -> None:
+        code = re.search(r"^BG_PASS_APP_PY='(.*?)^'$", INSTALL, re.M | re.S)
+        assert code is not None
+        with tempfile.TemporaryDirectory() as d:
+            agent = Path(d)
+            (agent / "bgcache.json").write_text('{"app": "/app/Record.app"}')
+
+            def app() -> str:
+                return subprocess.run(
+                    [sys.executable, "-I", "-c", code[1], d],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.strip()
+
+            self.assertEqual(app(), "")
+            worker = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "input()",
+                    "_cache-build",
+                    "--app",
+                    "/app/Argv.app",
+                ],
+                stdin=subprocess.PIPE,
+            )
+            try:
+                (agent / "bgcache.starting").write_text(str(worker.pid))
+                self.assertEqual(app(), "/app/Record.app")
+                (agent / "bgcache.starting").unlink()
+                (agent / "bgcache.holder").write_text(f'{{"pid": {worker.pid}}}')
+                self.assertEqual(app(), "/app/Record.app")
+                # a build queued behind an order pass
+                (agent / "bgcache.want").write_text('{"app": "/app/Want.app"}')
+                self.assertEqual(app(), "/app/Want.app")
+                # the update's first stop removed the record and the new kit's pass has not written one
+                (agent / "bgcache.want").unlink()
+                (agent / "bgcache.json").unlink()
+                self.assertEqual(app(), "/app/Argv.app")
+            finally:
+                worker.communicate(b"\n")
+            self.assertEqual(app(), "")
 
 
 if __name__ == "__main__":
