@@ -154,6 +154,11 @@ if [ "$MODE" = uninstall ]; then
   user_ctl disable --now frostline-core.socket frostline-core.service frostline-gc.timer frostline-readahead.service frostline-ns.service >/dev/null 2>&1 || true
   rm -f /etc/systemd/user/frostline-core.socket /etc/systemd/user/frostline-core.service /etc/systemd/user/frostline-gc.service \
     /etc/systemd/user/frostline-gc.timer /etc/systemd/user/frostline-readahead.service /etc/frostline/core-switch.lock
+  # the account's serve (`frostline serve invite`) and its brokers go with the core: nothing of theirs may keep listening
+  user_ctl disable --now frostline-serve.service frostline-mcp-broker.socket frostline-mcp-broker.service \
+    frostline-forward-broker.socket frostline-forward-broker.service >/dev/null 2>&1 || true
+  rm -f /etc/systemd/user/frostline-serve.service /etc/systemd/user/frostline-mcp-broker.socket /etc/systemd/user/frostline-mcp-broker.service \
+    /etc/systemd/user/frostline-forward-broker.socket /etc/systemd/user/frostline-forward-broker.service
   user_ctl daemon-reload >/dev/null 2>&1 || true
   echo "install.sh: the core's user units are removed for $ACCOUNT"
   echo "install.sh: the kit ($PREFIX, ${PREFIX}-kits), your state ($STATE) and /usr/local/bin/frostline stay; remove them by hand for a full uninstall."
@@ -1598,7 +1603,10 @@ WantedBy=default.target
   if [ -f /etc/systemd/user/frostline-readahead.service ]; then user_ctl enable frostline-readahead.service || return 1; fi
   rm -f /etc/frostline/core-switch.lock
   user_ctl start frostline-core.socket frostline-gc.timer || return 1
-  user_ctl restart frostline-core.service
+  user_ctl restart frostline-core.service || return 1
+  # the account's serve (switched on by `frostline serve invite`, or by `team add`) and its brokers pick up the new kit; one that
+  # is off stays off
+  user_ctl try-restart frostline-serve.service frostline-mcp-broker.service frostline-forward-broker.service
 }
 if [ "$PHASE" = preflight ] || [ -f "$PREFIX/install/systemd/frostline-core.service" ]; then
   doit "Frostline core service (user unit, $STATE)" install_user_units

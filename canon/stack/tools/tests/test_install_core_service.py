@@ -229,6 +229,25 @@ class CoreService(unittest.TestCase):
         self.assertEqual(len(re.findall(re.escape(f"rm -f {LOCK}"), INSTALL)), 2)
         self.assertIn(f"/etc/systemd/user/frostline-readahead.service {LOCK}", INSTALL)
 
+    def test_an_upgrade_restarts_a_serve_that_is_on_and_uninstall_removes_it(
+        self,
+    ) -> None:
+        units = INSTALL[pos("install_user_units() {") :]
+        units = units[: units.index("\n}\n")]
+        brokers = "frostline-mcp-broker.service frostline-forward-broker.service"
+        # try-restart: a serve the owner never switched on stays off
+        self.assertIn(f"user_ctl try-restart frostline-serve.service {brokers}", units)
+        self.assertNotIn("enable frostline-serve", INSTALL)
+        gone = INSTALL[pos('if [ "$MODE" = uninstall ]; then') :]
+        gone = gone[: gone.index("exit 0")]
+        for name in (
+            "frostline-serve.service",
+            "frostline-mcp-broker.socket",
+            "frostline-forward-broker.socket",
+        ):
+            self.assertIn(f"/etc/systemd/user/{name}", gone)
+        self.assertIn("user_ctl disable --now frostline-serve.service", gone)
+
     def test_the_socket_unit_is_the_accounts_alone(self) -> None:
         unit = (KIT / "systemd/frostline-core.socket").read_text()
         for line in (

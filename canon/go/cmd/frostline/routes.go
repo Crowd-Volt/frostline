@@ -63,10 +63,7 @@ func (app *frontend) routeCaller(ctx context.Context, kit string, raw, argv []st
 	if code, taken := waitfile.Run(ctx, tokens, jsonMode, app.stdout, app.stderr, nil, false); taken {
 		return code, true
 	}
-	if tokens[0] == "team" {
-		return app.routeTeam(ctx, tokens, jsonMode), true
-	}
-	if tokens[0] == "team" {
+	if tokens[0] == "team" || team.OwnerInvite(tokens) {
 		return app.routeTeam(ctx, tokens, jsonMode), true
 	}
 	if tokens[0] == "token" || tokens[0] == "serve" {
@@ -116,14 +113,14 @@ func (app *frontend) tokenListOnly(tokens []string) bool {
 	return len(tokens) == 3 && tokens[0] == "serve" && tokens[1] == "token" && tokens[2] == "ls"
 }
 
-// routeTeam is `frostline team ...` (cli/team).
+// routeTeam is cli/team.
 func (app *frontend) routeTeam(ctx context.Context, tokens []string, jsonMode bool) int {
 	env := team.Env{Out: app.stdout, Err: app.stderr, Asker: app.arbiter, Interfaces: serve.SystemInterfaces, Admin: &app.admin, Euid: app.euid(),
-		Gated: restrictedOrigin(app.originLookup),
+		Origin: callOrigin(app.originLookup), Owner: &team.Owner{Socket: app.client.Socket, Home: app.getenv("HOME")},
 		Fail: func(kind render.ClientErrorKind, message, next string, code int) int {
-			return writeCommandError(app.stdout, app.stderr, "team", jsonMode, kind, message, next, code)
+			return writeCommandError(app.stdout, app.stderr, tokens[0], jsonMode, kind, message, next, code)
 		}}
-	return team.Run(ctx, &env, tokens[1:], jsonMode)
+	return team.Route(ctx, &env, tokens, jsonMode)
 }
 
 func (app *frontend) euid() int {

@@ -32,7 +32,7 @@ import threading
 import time
 from pathlib import Path
 
-CLIENT_INSTALL = 'run the install line that `sudo frostline team add NAME` prints on the box (it runs `frostline login INVITE`; the box needs team mode, installed with --team; NAME may be your own account)'   # dj-field B1
+CLIENT_INSTALL = 'run the install line that `frostline serve invite` prints on the box (a team box: `sudo frostline team add NAME`; it runs `frostline login INVITE`)'   # dj-field B1
 
 
 def client_hint(what: str, device: str | None) -> str:

@@ -32,7 +32,9 @@ What does not work, and what behaves differently from what you may expect. The q
 
 - **A route to the box is required:** tailnet, VPN or private network, or an ssh tunnel. Public internet exposure of a
   serve is not supported.
-- **A team box is required.** A box installed without `--team` has no serves: run the installer again with `--team`.
+- **One serve port on a one-person box.** `frostline serve invite` uses port 7400; if another account's program holds it,
+  no invite is made. A one-person box serves its tailnet address or loopback (ssh tunnel); for a VPN or private-network
+  address use team mode.
 - **Some commands are box-only for now** (for example `status`, `doctor`, `report`, `stats`, `run`, `motion`, `frame`,
   `snapshot` and most help topics). The refusal gives the reason and the ssh form. In MCP `execute`, the matching `d.*`
   operations work where `search` lists them.

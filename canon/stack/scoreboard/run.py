@@ -260,6 +260,15 @@ def rn_up_argv(dev, name, port, launch, up_args):
     return [CLI['path'], *device, 'rn', 'up', name, '--attach', '--port', str(port), '--minutes', str(int(launch['minutes']))] + out
 
 
+def rn_front_env():
+    """the environment of the `rn up` front: the board's, and on a one-person box the account's own laptop login to its serve
+    (FROSTLINE_BOARD_RN_CONFIG, canary/rn-login.sh), given to this front alone: the board's other calls stay the box's"""
+    env = dict(ENV, FROSTLINE_BIN=CLI['path'])
+    if ENV.get('FROSTLINE_BOARD_RN_CONFIG'):
+        env.update(FROSTLINE_CONFIG=ENV['FROSTLINE_BOARD_RN_CONFIG'], FROSTLINE_CONTEXT='canary-rn')
+    return env
+
+
 def rn_up(dev, name, port, launch, up_args, timeout, stderr_path):
     """start the attached front and answer like fl(): its first stdout line is the launch reply"""
     t = time.time()
@@ -267,7 +276,7 @@ def rn_up(dev, name, port, launch, up_args, timeout, stderr_path):
     try:
         with stderr_path.open('w') as errors:
             p = subprocess.Popen(rn_up_argv(dev, name, port, launch, up_args), stdout=subprocess.PIPE, stderr=errors,
-                                 stdin=subprocess.DEVNULL, text=True, env=dict(ENV, FROSTLINE_BIN=CLI['path']))
+                                 stdin=subprocess.DEVNULL, text=True, env=rn_front_env())
     except OSError as e:
         return {'ok': False, 'error': 'rn-front', 'message': str(e), '_s': 0.0}
     RN_FRONTS[dev] = p

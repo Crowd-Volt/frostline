@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/api/wire"
 	"frostline/cli/arbiter"
 )
 
@@ -215,7 +216,7 @@ func TestTeamChangesNeedRoot(t *testing.T) {
 func TestTeamRefusesAGatedOrigin(t *testing.T) {
 	for _, argv := range [][]string{{"add", "alice", "--host", "h"}, {"ls"}, {"remove", "alice"}} {
 		env, fake, out, errs := newEnv(t, 0)
-		env.Gated = true
+		env.Origin = wire.OriginMCP
 		if code := runTeam(env, false, argv...); code != 2 || len(fake.calls) != 0 || out.Len() != 0 || !strings.Contains(errs.String(), "direct shell") {
 			t.Errorf("%v: code %d calls %v out %q err %q", argv, code, fake.calls, out, errs)
 		}

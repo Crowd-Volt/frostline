@@ -1,7 +1,8 @@
 # Frostline serve: the account's own HTTPS front, the address a laptop's frostline reaches (a systemd USER unit; install.sh fills @PREFIX@).
 # One per account, run by that account's own user manager, never by root. On a personal box it listens on 7400; on a team box it
 # listens on the port the arbiter gave the account in /etc/frostline/team.json (canon/docs/ARBITER.md), and refuses to start when the
-# account is not in it. `sudo frostline team add NAME` is what enables and starts it on a team box.
+# account is not in it. `sudo frostline team add NAME` is what enables and starts it on a team box;
+# on a personal box the owner's `frostline serve invite` does.
 # It reaches the core over %t/frostline/core.sock like any caller of the account, so the core's admission (uid, not NoNewPrivs, not a
 # device) is the boundary. It execs nothing: a laptop's `frostline mcp` runs in the account's MCP broker and a forward agent in its
 # forward broker, user units of their own (frostline-mcp-broker.socket, frostline-forward-broker.socket). Both brokers accept only

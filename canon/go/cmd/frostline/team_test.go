@@ -117,3 +117,27 @@ func TestTeamWithoutTheNamespaceServiceSaysSo(t *testing.T) {
 		t.Fatalf("code %d err %q", code, errs)
 	}
 }
+
+// `serve invite` is routed to the owner's invite before the serve verbs, and only a direct shell gets past the front: an
+// extension child, which the other serve changes let through, mints nothing.
+func TestServeInviteWantsADirectShell(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"extension child":    {"FROSTLINE_EXTENSION_CHILD": "1"},
+		"ssh forced command": {"SSH_ORIGINAL_COMMAND": "frostline serve invite"},
+		"mcp child":          {"FROSTLINE_MCP_CHILD": "1"},
+		"serve child":        {"FROSTLINE_SERVE_CHILD": "1"},
+	} {
+		app, _, errs := teamFront(t, 1000, env, &refusingArbiter{})
+		argv := []string{"serve", "invite", "--host", "127.0.0.1"}
+		code, handled := app.routeCaller(context.Background(), "/kit", argv, argv, "", false)
+		if !handled || code != 2 || !strings.Contains(errs.String(), "invite requires a direct shell") {
+			t.Errorf("%s: handled %t code %d err %q", name, handled, code, errs)
+		}
+	}
+	app, out, errs := teamFront(t, 0, nil, &refusingArbiter{})
+	argv := []string{"serve", "invite"}
+	if code, handled := app.routeCaller(context.Background(), "/kit", argv, argv, "", true); !handled || code != 2 || !strings.Contains(errs.String(), "not as root") ||
+		!strings.Contains(out.String(), `"cmd":"serve"`) {
+		t.Fatalf("root: handled %t code %d out %q err %q", handled, code, out, errs)
+	}
+}

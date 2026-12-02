@@ -11,13 +11,22 @@ Contents: [5 minutes from a laptop](#5-minutes-from-a-laptop) · [Agent setup](#
 
 You need:
 
-- A team box that somebody has installed ([INSTALL.md](https://github.com/crowd-volt/frostline/blob/main/INSTALL.md)),
-  with a Unix account for you.
+- A box that is installed ([INSTALL.md](https://github.com/crowd-volt/frostline/blob/main/INSTALL.md)): your own, or a
+  team box with a Unix account for you.
 - A macOS or Linux laptop (x86_64 or arm64) with `curl`.
 - A network route from the laptop to the box: a tailnet, a VPN or private network, or an ssh tunnel. A public internet
   route is not supported.
 
-**1. Invite.** An admin runs this on the box:
+**1. Invite.** On your own box, run this from your own shell on the box (no `sudo`):
+
+```sh
+frostline serve invite                    # no tailnet: add --host 127.0.0.1 and use an ssh tunnel
+```
+
+It switches on your serve (it stays on, also after a reboot or upgrade). A login ends with
+`frostline token revoke NAME` (`frostline token ls` names them). Switching the serve off does not end logins; to do that:
+`systemctl --user disable --now frostline-serve.service frostline-forward-broker.socket frostline-mcp-broker.socket`.
+On a team box an admin runs this instead:
 
 ```sh
 sudo frostline team add NAME
@@ -194,9 +203,9 @@ Review the bundle before you send it: screenshots can show secrets.
 
 ## Run the box
 
-First install: [INSTALL.md](https://github.com/crowd-volt/frostline/blob/main/INSTALL.md). For laptops, install with
-`--team`. A box installed without it can run the installer again with `--team`; apps and saved data are kept. To use your
-own laptop, add your own account.
+First install: [INSTALL.md](https://github.com/crowd-volt/frostline/blob/main/INSTALL.md). A one-person box needs
+nothing more for your laptop: `frostline serve invite`. For several people, install with `--team`. A box installed without
+it can run the installer again with `--team`; apps and saved data are kept.
 
 ```sh
 sudo bash ./install-RELEASE.sh --yes --team

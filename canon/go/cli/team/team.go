@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"frostline/api/https"
+	"frostline/api/wire"
 	"frostline/cli/arbiter"
 	"frostline/cli/remote"
 	"frostline/cli/serve"
@@ -70,6 +71,8 @@ func (c *teamCall) mutates() bool { return c.verb != "ls" }
 
 // Env is what the verbs take from the front.
 type Env struct {
+	// Owner is what `serve invite` takes beyond the rest (nil takes this machine's own).
+	Owner    *Owner
 	Out, Err io.Writer
 	Asker    Asker // nil asks the arbiter at its socket
 	// Fail writes a command error the way the front does and returns the exit code.
@@ -77,8 +80,10 @@ type Env struct {
 	// Interfaces lists the box's interface addresses (serve.SystemInterfaces).
 	Interfaces func() (map[string][]netip.Addr, error)
 	Admin      *serve.Admin
-	Euid       int  // the effective uid: changes are root's
-	Gated      bool // the call comes from a restricted origin (an MCP or Code Mode child, a forced ssh command, serve)
+	// Origin is where the call was made from: only a direct shell (wire.OriginCLI) mints an owner's invite, and a gated
+	// origin (an MCP or Code Mode child, a forced ssh command, serve) neither changes nor lists a team.
+	Origin wire.Origin
+	Euid   int // the effective uid: changes are root's
 }
 
 // run is one call of the verb.
@@ -88,6 +93,22 @@ type run struct {
 	json  bool
 }
 
+// OwnerInvite reports the words of `frostline serve invite ...`, which Route answers.
+func OwnerInvite(tokens []string) bool {
+	return len(tokens) > 1 && tokens[0] == "serve" && tokens[1] == "invite"
+}
+
+// Route answers the words of this package: `team ...` and the owner's `serve invite ...`.
+func Route(ctx context.Context, env *Env, tokens []string, jsonMode bool) int {
+	if len(tokens) > 1 && OwnerInvite(tokens) { // the length again, where a reader (and nilaway) sees the slice
+		return runOwner(ctx, env, tokens[2:], jsonMode)
+	}
+	if len(tokens) > 0 {
+		tokens = tokens[1:] // the word `team`
+	}
+	return Run(ctx, env, tokens, jsonMode)
+}
+
 // Run is `frostline team ...` for args (the words after `team`): root (and, for `ls`, an administrator member) from a direct shell
 // makes members and prints their invites. Its result is the exit code. A gated origin may neither change nor list a team.
 func Run(ctx context.Context, env *Env, args []string, jsonMode bool) int {
@@ -95,7 +116,7 @@ func Run(ctx context.Context, env *Env, args []string, jsonMode bool) int {
 	if r.asker == nil {
 		r.asker = &arbiter.Client{}
 	}
-	if r.Gated {
+	if r.Origin.Restricted() && r.Origin != wire.OriginExtension {
 		return r.Fail(render.ClientPermission, "team changes and invites require a direct shell as your Unix account", Usage, 2)
 	}
 	call, problem := parseTeam(args)
@@ -234,7 +255,7 @@ func teamProblem(c *teamCall) string {
 func teamNext(code, verb, name string) string {
 	switch code {
 	case arbiter.CodeNoTeam:
-		return "sudo frostline team box --slots N --admin NAME   (makes this a team box)"
+		return "frostline serve invite   (your own laptop on a one-person box), or: sudo frostline team box --slots N --admin NAME"
 	case arbiter.CodeMemberBusy:
 		return "sudo frostline team remove " + name + " --force"
 	case arbiter.CodeNotMember:
@@ -434,7 +455,12 @@ var (
 	idShape   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
-func mintedInvite(ctx context.Context, asker Asker, name string) (minted, error) {
+// enroller asks a member's own core for an invite: through the arbiter (`team invite`) or directly (`serve invite`).
+type enroller interface {
+	TeamEnroll(ctx context.Context, name, action, value string) (json.RawMessage, error)
+}
+
+func mintedInvite(ctx context.Context, asker enroller, name string) (minted, error) {
 	raw, err := asker.TeamEnroll(ctx, name, arbiter.EnrollMint, name)
 	if err != nil {
 		return minted{}, fmt.Errorf("ask the member's core for the invite: %w", err)

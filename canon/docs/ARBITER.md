@@ -129,6 +129,14 @@ A lease ends when the agent's process ends, when the member leaves the team (che
 | `frostline-mcp-broker.socket/.service` | `%t/frostline/mcp.sock` (0600): the one place a served `frostline mcp` session starts; accepts only the member's own serve unit |
 | `frostline-forward-broker.socket/.service` | `%t/frostline/forward.sock` (0600): runs the forward agent (no sudo: `frostline_launch.py enter -- python3 -B frostline.py ... _forward-agent ...`), which asks the arbiter for the lease |
 
+**A personal box's laptop** uses these units too. The installer writes them but switches none on: the owner runs
+`frostline serve invite [--host HOST]` from their own direct shell (never as root, never from an agent, Code Mode, an
+extension, a forced ssh command or serve itself), which enables and starts the three for that account, waits until the
+serve shows the account's TLS key on its port, and mints one invite through the account's own core (`_enroll mint`, the
+same code a member gets from `team invite`: one use, 24 hours). The laptop logs in with `frostline login INVITE`. A team box
+refuses `serve invite`: its invites are the administrator's. `serve invite --revoke ID` withdraws an unused code; a
+login already made is ended with `frostline token revoke NAME`. An upgrade restarts the units that are on.
+
 ## What the migration (P5) does with all this
 
 See `frostline team migrate` (PR 2) and `canon/docs/TEAM-MIGRATION.md`.

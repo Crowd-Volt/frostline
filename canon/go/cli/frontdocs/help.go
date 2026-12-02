@@ -86,7 +86,10 @@ On the box itself: frostline skill --install
 
 A laptop can also drive the box with its own frostline, without ssh:
 
-  1. On the team box your admin runs:  sudo frostline team add NAME
+  0. Your own one-person box needs no team: on the box, from your own shell, run  frostline serve invite
+     (--host HOST names the address the laptop uses when the box has no tailnet; --revoke ID withdraws an
+     unused invite). Then go on at step 2.
+  1. On a team box your admin runs:  sudo frostline team add NAME
      (team invite NAME makes a fresh invite; team invite --revoke ID NAME withdraws one). It switches on your
      serve and prints an invite (flinv3:...) and one install line. A personal box becomes a team box first:
      sudo frostline team box --slots N --admin NAME. team ls shows the members and their devices (--devices);

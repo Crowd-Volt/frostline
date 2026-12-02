@@ -93,6 +93,7 @@ def _rn(args):
 # saved contexts, the serve and its tokens): only their first word is checked here, the front checks the rest
 FRONT_ONLY = {
     'login': _login,
+    'serve': _words('invite', 'token'),
     'team': _words('add', 'invite', 'remove', 'ls'),
     'context': _words('ls', 'use', 'rm'),
     'token': _words('ls', 'create', 'revoke'),
