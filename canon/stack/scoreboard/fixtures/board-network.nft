@@ -6,6 +6,8 @@ add rule inet frostline_board output meta skuid $board_uid tcp dport 53 reject w
 add rule inet frostline_board output meta skuid $board_uid udp dport 53 reject with icmpx type port-unreachable
 add rule inet frostline_board output meta skuid $board_uid ip daddr 127.0.0.0/8 return
 add rule inet frostline_board output meta skuid $board_uid ip6 daddr ::1 return
+# DemoApp's two local backends: the loopback relay (canary/app-backends.sh) reaches the one host that serves them
+add rule inet frostline_board output meta skuid $board_uid ip daddr $app_backend tcp dport { 8000, 8001 } return
 add rule inet frostline_board output meta skuid $board_uid meta l4proto tcp reject with tcp reset
 add rule inet frostline_board output meta skuid $board_uid reject with icmpx type admin-prohibited
 add chain inet frostline_board dns { type nat hook output priority dstnat; policy accept; }
