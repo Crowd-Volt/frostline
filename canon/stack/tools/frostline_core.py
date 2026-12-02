@@ -2515,7 +2515,8 @@ def preflight():
         for p in os.listdir('/proc'):
             if p.isdigit() and int(p) not in bg:
                 try:
-                    if open('/proc/%s/comm' % p, 'rb').read().strip() == name:
+                    # a build that is starting forks all the time: a process newer than the set read above is still its own
+                    if open('/proc/%s/comm' % p, 'rb').read().strip() == name and (DEVICE or int(p) not in _bg_processes()):
                         busy_another_launch(name.decode(), p)   # L4-0247 (was: 'another launch is live (mldr pid N)')
                 except OSError:
                     pass

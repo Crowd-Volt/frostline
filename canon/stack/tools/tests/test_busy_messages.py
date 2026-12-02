@@ -2,6 +2,7 @@
 JSON; error "busy" and exit code 4 are unchanged. Before: "a solo launch holds LAUNCH.lock (devices wait for it to end)" and
 "another launch is live (mldr pid N)" (the build stream met both on the team box and could not tell what to do).
 Run: python3 -m unittest canon/stack/tools/tests/test_busy_messages.py"""
+import io
 import os
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import IO
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -125,6 +127,36 @@ class SoloRefusedWhileOthersRun(_Box):
         finally:
             p.kill()
             p.wait()
+
+
+class BackgroundBuildStarting(_Box):
+    """canary 12-02, the first `up` after an update: the pass the installer had just restarted was starting, and one of its
+    processes, forked after preflight read the build's processes, was refused as a launch nobody knows about"""
+
+    def preflight(self, *reads: bool) -> None:
+        p = subprocess.Popen(['sleep', '30'])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        listdir, real_open, comm = os.listdir, open, f'/proc/{p.pid}/comm'
+        sets = [{p.pid} if r else set() for r in reads]
+
+        def opened(path: str, mode: str = 'r') -> IO[bytes]:
+            return io.BytesIO(b'mldr\n') if path == comm else real_open(path, mode)
+
+        with mock.patch.object(F, 'DEVICE', None), mock.patch.object(F, 'INSTALLED', True), \
+                mock.patch.object(F, 'auto_gc'), mock.patch.object(F.FC, 'min_free_gb', lambda cfg: 0), \
+                mock.patch.object(F.os, 'listdir', lambda path: [str(p.pid)] if path == '/proc' else listdir(path)), \
+                mock.patch.object(F, 'open', opened, create=True), \
+                mock.patch.object(F, '_bg_processes', side_effect=lambda: sets.pop(0) if len(sets) > 1 else sets[0]):
+            F.preflight()
+
+    def test_a_process_the_build_forked_after_the_first_read_is_not_a_strange_launch(self) -> None:
+        self.preflight(False, True)
+
+    def test_a_process_that_is_not_the_builds_is_still_refused(self) -> None:
+        with self.assertRaises(F.Fail) as refused:
+            self.preflight(False)
+        self.assertEqual(refused.exception.kind, 'busy')
 
 
 class Rendering(_Box):
