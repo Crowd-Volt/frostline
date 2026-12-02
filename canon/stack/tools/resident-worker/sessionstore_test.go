@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -38,5 +39,23 @@ func TestAStepThatCouldNotReachTheCoreIsAskedAgain(t *testing.T) {
 	s.pollStep()
 	if calls != 0 || len(s.queue) != 1 || s.queue[0].event != "app-exit" {
 		t.Fatalf("callbacks %d, queue %+v", calls, s.queue)
+	}
+}
+
+// No record the supervisor is given names a socket: the session is read from the account's own core. Dialling the team
+// box's old /run/frostline/core.sock, the worker went on with the record it held from the launch, and after a relaunch
+// every read of the screen answered "the device is switching generations" (one-person boxes up to 4.38.10).
+func TestASessionIsReadFromTheAccountsOwnCore(t *testing.T) {
+	run := t.TempDir()
+	if err := os.Mkdir(filepath.Join(run, "frostline"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", run)
+	core := startFakeCore(t, filepath.Join(run, "frostline", "core.sock"))
+	core.set(map[string]any{"id": "s", "state": "ready", "generation": 2})
+	d := &ctrlDevice{sessionKey: "own-core"}
+	got, err := d.readSession()
+	if err != nil || got["generation"] != float64(2) {
+		t.Fatal("not the stored record:", got, err)
 	}
 }

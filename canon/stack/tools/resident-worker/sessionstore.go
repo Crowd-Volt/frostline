@@ -8,6 +8,9 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -16,8 +19,15 @@ import (
 // internal verb _session over wire v1 (canon/go/api/wire/SPEC.md): one call per read. While the core cannot answer, the
 // worker goes on with the record it read last (a device keeps running while the core is down).
 
-// defaultCoreSocket is the core's socket; a control record may name another (tests).
-const defaultCoreSocket = "/run/frostline/core.sock"
+// defaultCoreSocket is the account's own core's socket, where the Python side finds it too (frostline_corecall.CORE_SOCKET);
+// a control record may name another (tests).
+func defaultCoreSocket() string {
+	run := os.Getenv("XDG_RUNTIME_DIR")
+	if run == "" {
+		run = "/run/user/" + strconv.Itoa(os.Getuid())
+	}
+	return filepath.Join(run, "frostline", "core.sock")
+}
 
 const sessionCallTimeout = 3 * time.Second
 
@@ -57,7 +67,7 @@ func lastSession(socket, key string) map[string]any {
 
 func fetchSession(socket, key string) (doc map[string]any, rev int64, found bool, err error) {
 	if socket == "" {
-		socket = defaultCoreSocket
+		socket = defaultCoreSocket()
 	}
 	id := make([]byte, 12)
 	if _, err = rand.Read(id); err != nil {
