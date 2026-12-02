@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"frostline/domain/lifecycle"
 	"frostline/ports"
 )
 
@@ -108,21 +107,11 @@ func TestASharedAppsRecordsGoWithIt(t *testing.T) {
 	}
 }
 
-func TestARefusalOrABusyAppChangesNothing(t *testing.T) {
+func TestABusyAppChangesNothing(t *testing.T) {
 	s := testStore(t)
 	rel := fileApp(t, s, "alice", &ports.AppPlan{Sig: "tree:abc"})
 	before := names(t, filepath.Join(s.State, "apps", "alice"))
 	plan := picks(rel)
-	plan.Check = func(app lifecycle.InstalledApp) *lifecycle.AppRefusal {
-		if app.Owner != "alice" || !app.Namespaced || app.Stem != "Demo" {
-			t.Errorf("the rule saw %+v", app)
-		}
-		return &lifecycle.AppRefusal{Message: "not yours", Next: "elsewhere"}
-	}
-	if _, err := s.Remove(plan); refusal(t, err).Class != "permission" || refusal(t, err).What != "not yours" {
-		t.Fatalf("got %v", err)
-	}
-	plan.Check = nil
 	plan.Busy = func(isApp func(string) bool) *ports.AppError {
 		if !isApp(filepath.Join(s.State, "apps", "alice", "Demo.app")) || isApp(filepath.Join(s.State, "apps", "alice", "Other.app")) {
 			t.Error("the store does not tell the app from another")
@@ -202,7 +191,7 @@ func TestAnAddOfTheSameNameWaitsAndIsNotHalfRemoved(t *testing.T) {
 	rel := fileApp(t, s, "alice", &ports.AppPlan{Sig: "tree:old"})
 	inside, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	plan := picks(rel)
-	plan.Check = func(lifecycle.InstalledApp) *lifecycle.AppRefusal {
+	plan.Busy = func(func(string) bool) *ports.AppError {
 		close(inside) // the remove holds the lock now
 		<-release
 		return nil

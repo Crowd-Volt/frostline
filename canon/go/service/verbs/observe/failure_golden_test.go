@@ -49,11 +49,7 @@ func TestEveryObserveRefusalAnswersAsItAlwaysDid(t *testing.T) {
 		f.After = []string{"  Saw:   Home", "  Saw:   Settings"}
 		return f
 	})
-	run("gate/denied", func() *service.Failure { return denial(&authz.Denial{Message: "that device belongs to alice"}) })
-	run("gate/not-started", func() *service.Failure { return denial(&authz.Denial{Message: "no app is running", NotStarted: true}) })
-	run("gate/fact", func() *service.Failure {
-		return denial(&authz.Denial{Message: authz.FactErrorMessage, Next: "frostline doctor   (or ask an admin)"})
-	})
+	run("gate/denied", func() *service.Failure { return denial(&authz.Denial{Message: "authorization changed"}) })
 	for _, read := range []struct {
 		err  error
 		name string

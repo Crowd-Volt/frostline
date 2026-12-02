@@ -36,9 +36,9 @@ func TestReportAsksTheEngineWhatAutopsyAsks(t *testing.T) {
 		w := reportWorld()
 		w.Secrets = []string{"live-box-secret-1"}
 		asked := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-		serveAutopsy(t, openWorld(w), w, asked, c.autopsyArgs, wire.OutputJSON)
+		serveAutopsy(t, openWorld(w), asked, c.autopsyArgs, wire.OutputJSON)
 		engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-		run := serveReportWith(t, openWorld(w), w, engine, c.reportArgs, "")
+		run := serveReportWith(t, openWorld(w), engine, c.reportArgs, "")
 		if !run.handed || len(asked.asked) != 1 || len(engine.asked) != 1 {
 			t.Fatalf("%s: handed %v, autopsy asked %d, report asked %d", c.name, run.handed, len(asked.asked), len(engine.asked))
 		}
@@ -63,7 +63,7 @@ func TestReportGivesTheEngineTheValuesTheBundleHides(t *testing.T) {
 	w := reportWorld()
 	w.Secrets = []string{"live-box-secret-1"}
 	engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-	run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live","redact":"/r.json"}`, redactFile)
+	run := serveReportWith(t, openWorld(w), engine, `{"out":"/tmp/o","run":"r-live","redact":"/r.json"}`, redactFile)
 	if !run.handed || len(engine.asked) != 1 {
 		t.Fatalf("handed %v, asked %d", run.handed, len(engine.asked))
 	}
@@ -72,7 +72,7 @@ func TestReportGivesTheEngineTheValuesTheBundleHides(t *testing.T) {
 		seen = append(seen, string(s))
 	}
 	plain := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-	serveReportWith(t, openWorld(w), w, plain, `{"out":"/tmp/o","run":"r-live"}`, "")
+	serveReportWith(t, openWorld(w), plain, `{"out":"/tmp/o","run":"r-live"}`, "")
 	var box []string
 	for _, s := range plain.asked[0].Secrets {
 		box = append(box, string(s))
@@ -88,7 +88,7 @@ func TestReportCrashSectionIsTheEnginesAnswerScrubbed(t *testing.T) {
 	w := reportWorld()
 	result := `{"ok":true,"cmd":"autopsy","schema_version":1,"run":{"name":"r-live"},"verdict":{"kind":"abort","summary":"it aborted near ` + secretToken + `"},"z":1,"a":[1,2]}`
 	engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(result)}}
-	run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live"}`, "")
+	run := serveReportWith(t, openWorld(w), engine, `{"out":"/tmp/o","run":"r-live"}`, "")
 	doc, ok := run.bundle["r-live/crash/autopsy.json"]
 	if !ok {
 		t.Fatalf("no autopsy in the bundle: %v", names(run.bundle))
@@ -118,7 +118,7 @@ func TestReportCrashSectionIsTheEnginesAnswerScrubbed(t *testing.T) {
 func TestReportWithoutAnAutopsyStillBundlesTheRun(t *testing.T) {
 	t.Parallel()
 	w := reportWorld()
-	full := serveReportWith(t, openWorld(w), w, &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}, `{"out":"/tmp/o","run":"r-live"}`, "")
+	full := serveReportWith(t, openWorld(w), &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}, `{"out":"/tmp/o","run":"r-live"}`, "")
 	for name, engine := range map[string]ports.AutopsyEngine{
 		"no engine":        nil,
 		"a refusal":        &fakeAutopsy{answer: ports.AutopsyAnswer{Error: "permission", Message: "no"}},
@@ -127,7 +127,7 @@ func TestReportWithoutAnAutopsyStillBundlesTheRun(t *testing.T) {
 		"a failure":        failingAutopsy{},
 		"not an object":    &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(`nope`)}},
 	} {
-		run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live"}`, "")
+		run := serveReportWith(t, openWorld(w), engine, `{"out":"/tmp/o","run":"r-live"}`, "")
 		if !run.handed || string(run.body["ok"]) != "true" {
 			t.Errorf("%s: answer %v", name, run.body)
 			continue
@@ -184,7 +184,7 @@ func TestReportCarriesEveryRecordedAutopsyAsItWas(t *testing.T) {
 		}
 		w := reportWorld()
 		engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: compact.Bytes()}}
-		run := serveReportWith(t, openWorld(w), w, engine, `{"out":"/tmp/o","run":"r-live"}`, "")
+		run := serveReportWith(t, openWorld(w), engine, `{"out":"/tmp/o","run":"r-live"}`, "")
 		doc, ok := run.bundle["r-live/crash/autopsy.json"]
 		if !ok {
 			t.Errorf("%s: no autopsy in the bundle", filepath.Base(dir))

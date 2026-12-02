@@ -77,40 +77,6 @@ type InstalledApp struct {
 	Namespaced bool
 }
 
-// AppRefusal is a refusal of the registry rules: the message and what to do next.
-type AppRefusal struct{ Message, Next string }
-
-// CheckAppOwner is frostline_users.app_check: nil when user may replace or remove the app (verb is "add" or "remove"), else
-// why not. user "" is a box with no accounts: nobody is refused. admin says whether user is an administrator, force that the
-// call carries --force.
-func CheckAppOwner(app InstalledApp, user string, admin, force bool, verb string) *AppRefusal {
-	if user == "" || app.Owner == user || (admin && force) {
-		return nil
-	}
-	name := app.Stem
-	if app.Owner != "" && app.Namespaced {
-		name = app.Owner + "/" + app.Stem
-	}
-	who := "a shared app added before multi-user mode belongs to the admins"
-	if app.Owner != "" {
-		who = "it belongs to " + app.Owner
-	}
-	var next string
-	switch {
-	case admin:
-		next = fmt.Sprintf("frostline %s %s --force   (you are an admin)", verb, name)
-	case verb == "add":
-		next = fmt.Sprintf("frostline add PATH --name %s   (your own copy, %s/%s)", app.Stem, user, app.Stem)
-	default:
-		next = fmt.Sprintf("frostline apps   (yours are listed as %s/NAME)", user)
-	}
-	needs := " or an admin with --force"
-	if admin {
-		needs = " (or --force)"
-	}
-	return &AppRefusal{Message: fmt.Sprintf("%s is not yours (%s): %s needs its owner%s", name, who, verb, needs), Next: next}
-}
-
 // ArchiveEntryError is frostline_human.check_archive_entry: why an entry of an app archive is refused, "" when it is not.
 func ArchiveEntryError(name string, entries int, size int64) string {
 	parts := strings.Split(name, "/")

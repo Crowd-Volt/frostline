@@ -10,7 +10,6 @@ import (
 
 type fakeFileWatch struct {
 	look  map[string]ports.FileLook
-	trees map[string]string
 	asked []string
 }
 
@@ -24,8 +23,6 @@ func (f *fakeFileWatch) Look(path string) ports.FileLook {
 	}
 	return ports.FileLook{Real: path, Account: "svc"}
 }
-
-func (f *fakeFileWatch) DeviceTrees() (map[string]string, error) { return f.trees, nil }
 
 func fileRig(t *testing.T, files *fakeFileWatch) *waitRig {
 	t.Helper()

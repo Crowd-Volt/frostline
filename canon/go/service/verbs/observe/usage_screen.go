@@ -9,7 +9,7 @@ import (
 )
 
 // The usage checks of the screen reads the core serves itself (look, screenshot, ui-tree), which cmd/frostline-core registers: each
-// refuses what its arguments alone refuse, as the read gate must not answer for them first (service.Native.Usage).
+// refuses what its arguments alone refuse, as no device state may answer for them first (service.Native.Usage).
 
 // LookUsage is what look refuses of its own arguments.
 func LookUsage(a service.Args) *service.Failure {

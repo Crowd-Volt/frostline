@@ -74,7 +74,7 @@ var errSessionUsage = errors.New("usage: _session get|put|merge|list DEVICE [--d
 // Native is _session, ready to register. A put or a merge converges (a replace; a compare-and-set that a repeat finds already
 // done), and a get or a list reads.
 func (h *Session) Native() service.Native {
-	return service.Native{Name: "_session", Handle: h.Handle, Repeat: service.Converges, Gate: service.GrantRequired}
+	return service.Native{Name: "_session", Handle: h.Handle, Repeat: service.Converges}
 }
 
 // Handle serves the internal verb _session, the only way the Python CLI reads or writes a session record:

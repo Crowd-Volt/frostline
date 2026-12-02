@@ -580,9 +580,9 @@ func TestOnlyOneActionAtATimeAndAFolderToRecordInto(t *testing.T) {
 	}
 }
 
-func TestRecordIsRegisteredAsADeviceReadThatTheHandlerGates(t *testing.T) {
+func TestRecordIsRegisteredAsADeviceRead(t *testing.T) {
 	native := (&Record{}).Native()
-	if native.Name != "record" || native.Repeat != service.ReadOnly || native.Gate != service.LateRead || !native.OnLiveDevice {
+	if native.Name != "record" || native.Repeat != service.ReadOnly || native.Usage == nil {
 		t.Fatalf("%+v", native)
 	}
 	if _, err := service.NewNatives(native); err != nil {

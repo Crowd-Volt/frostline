@@ -203,21 +203,6 @@ func (h *worldHost) Secrets() [][]byte {
 
 func (h *worldHost) StateDir() string { return h.w.State }
 
-// worldFacts are the accounts of the oracle's team box.
-type worldFacts struct{ owners map[string]string }
-
-func (f worldFacts) InGroup(_, group string) (bool, error) {
-	return group == "frostline-users", nil
-}
-func (f worldFacts) MemberList() ([]string, error) { return []string{"alice", "bob", "carol"}, nil }
-func (f worldFacts) UID(account string) (uint32, bool, error) {
-	return uint32(1000 + len(account)), true, nil //nolint:gosec // a short name
-}
-func (f worldFacts) Owner(device string) (string, bool, error) {
-	owner := f.owners[device]
-	return owner, owner != "", nil
-}
-
 // logsReply runs one oracle case through the handler and reads the JSON it printed.
 func logsReply(t *testing.T, w *oracleWorld, c *oracleCase) (map[string]json.RawMessage, int) {
 	t.Helper()
@@ -234,7 +219,7 @@ func logsReply(t *testing.T, w *oracleWorld, c *oracleCase) (map[string]json.Raw
 		host.session = ""
 	}
 	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
-	verbs := &Verbs{Logs: host, Facts: worldFacts{owners: w.Owners}, Clock: clock}
+	verbs := &Verbs{Logs: host, Clock: clock}
 	var out, errs bytes.Buffer
 	call := &service.Request{
 		Caller: service.Caller{RunOwnerOnly: c.OwnerOnly},
@@ -405,7 +390,7 @@ func servedLogs(t *testing.T, host ports.LogHost, w *oracleWorld, args string) (
 		Output: wire.OutputJSON,
 		Commit: func() error { return nil },
 	}
-	reply, _ := (&Verbs{Logs: host, Facts: worldFacts{owners: w.Owners}, Clock: clock}).handler("logs")(t.Context(), call)
+	reply, _ := (&Verbs{Logs: host, Clock: clock}).handler("logs")(t.Context(), call)
 	var body map[string]json.RawMessage
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &body); err != nil {
 		t.Fatalf("answer %q: %v", out.String(), err)

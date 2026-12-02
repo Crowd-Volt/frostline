@@ -2,18 +2,13 @@ package ports
 
 import (
 	"context"
-	"errors"
 
 	"frostline/domain/limits"
 	"frostline/domain/model"
 	"frostline/domain/status"
 )
 
-// ErrStatusOwner means the named caller does not own the selected run.
-var ErrStatusOwner = errors.New("device status is private to its owner")
-
-// StatusSession is the host-owned portion of a session as status reads it. The run owner is read from the matching run's owner
-// record, never a field in session.json.
+// StatusSession is the host-owned portion of a session as status reads it.
 type StatusSession struct {
 	ID      string `json:"id"`
 	Run     string `json:"run"`
@@ -21,7 +16,6 @@ type StatusSession struct {
 	State   string `json:"state"`
 	BootID  string `json:"boot_id"`
 	Variant string `json:"variant"`
-	Owner   string `json:"-"`
 	Raw     []byte `json:"-"` // the record as read, for the status domain's own decoding
 	PID     int    `json:"supervisor_pid"`
 }
@@ -35,12 +29,11 @@ type RunLimitsResult struct {
 	GuestPartial bool
 }
 
-// StatusHost is what status reads of the host: the selected session and its run owner, the supervisor's /proc entry, the bounds
+// StatusHost is what status reads of the host: the selected session, the supervisor's /proc entry, the bounds
 // the run hit, the kit's release and whether a caller's locale is installed.
 type StatusHost interface {
-	// Session is the session of a device ("solo" is the solo one) for an account ("" for the service). An absent session wraps
-	// os.ErrNotExist; another member's run is ErrStatusOwner.
-	Session(ctx context.Context, device, account string) (StatusSession, error)
+	// Session is the session of a device ("solo" is the solo one). An absent session wraps os.ErrNotExist.
+	Session(ctx context.Context, device string) (StatusSession, error)
 	// Liveness is the supervisor's /proc entry and the boot's id.
 	Liveness(pid int, id string) status.Liveness
 	// Limits reads the bounds the run hit.

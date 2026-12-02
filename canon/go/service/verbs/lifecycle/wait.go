@@ -19,7 +19,6 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // The words and the clock of `wait` (frostline_wait.py): a poll every quarter second, every second after forty polls, and the
@@ -298,7 +297,6 @@ type waitRun struct {
 type waitReport struct {
 	stop    *waitStop
 	refusal *service.Failure
-	denial  *authz.Denial
 	seen    seenRow
 	done    bool
 }
@@ -347,9 +345,6 @@ func (h *Wait) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		rep := run.probe(ctx, loopStart)
 		if rep.refusal != nil {
 			return h.refuseLaunch(c, "wait", started, rep.refusal), nil //nolint:nilerr // the refusal is the answer
-		}
-		if rep.denial != nil {
-			return h.refuseLaunch(c, "wait", started, denialFailure(rep.denial)), nil //nolint:nilerr // the denial is the answer
 		}
 		seen = rep.seen
 		waited := h.clock().Sub(loopStart).Seconds()
@@ -427,21 +422,8 @@ func (h *Wait) deviceOf(c *service.Request) string {
 	return string(c.Device)
 }
 
-// denialFailure is the read gate's refusal as `require_read` raised it.
-func denialFailure(d *authz.Denial) *service.Failure {
-	next := d.Next
-	if next == "" && !d.NotStarted {
-		next = "write under /tmp, e.g. frostline wait /tmp/out"
-	}
-	f := cliFail(d.Class(), d.Message, nil)
-	if next != "" {
-		f.With("next", rawString(next)).Next = next
-	}
-	return f
-}
-
-// session is the selected device's record as read_session gives it, with the read gate applied: its state as a caller sees it, whether its
-// supervisor lives, and the record. A device with no record answers nil.
+// waitSession is the selected device's record as read_session gives it: its state as the caller sees it, whether its
+// supervisor lives, and the record.
 type waitSession struct {
 	doc   map[string]any
 	state string
@@ -449,29 +431,30 @@ type waitSession struct {
 	alive bool
 }
 
-func (r *waitRun) session(ctx context.Context) (*waitSession, *authz.Denial, error) {
+// errNoRecord is a device with no session record: the wait goes on without one.
+var errNoRecord = errors.New("no session record")
+
+// session reads the selected device's record; a device with no record answers errNoRecord.
+func (r *waitRun) session(ctx context.Context) (*waitSession, error) {
 	h := r.h
 	if r.c.Reads == nil || h.StatusHost == nil {
-		return nil, nil, errors.New("no status host")
+		return nil, errors.New("no status host")
 	}
 	key := r.device
 	if key == "" {
 		key = "solo"
 	}
-	access := r.c.Reads.Check(ctx, r.c, key)
+	access := r.c.Reads.Read(ctx, key)
 	if access.Err != nil {
-		return nil, nil, fmt.Errorf("read session: %w", access.Err)
-	}
-	if access.Denial != nil {
-		return nil, access.Denial, nil
+		return nil, fmt.Errorf("read session: %w", access.Err)
 	}
 	if !access.Found {
-		return nil, nil, nil // another member's run was refused above; an absent one has no record
+		return nil, errNoRecord // an absent one has no record
 	}
 	sess := access.Session
 	parsed, perr := status.ParseSession(sess.Raw)
 	if perr != nil {
-		return nil, nil, fmt.Errorf("read session: %w", perr)
+		return nil, fmt.Errorf("read session: %w", perr)
 	}
 	now := float64(h.now().UnixNano()) / 1e9
 	l := h.StatusHost.Liveness(parsed.PID, parsed.ID)
@@ -483,7 +466,7 @@ func (r *waitRun) session(ctx context.Context) (*waitSession, *authz.Denial, err
 	var doc map[string]any
 	_ = json.Unmarshal(sess.Raw, &doc)
 	r.scale = status.TimeScaleN(parsed, recorded)
-	return &waitSession{doc: doc, raw: sess.Raw, state: recorded, alive: alive}, nil, nil
+	return &waitSession{doc: doc, raw: sess.Raw, state: recorded, alive: alive}, nil
 }
 
 // probe is one look at the condition (conditions.wait's probe).
@@ -498,13 +481,12 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	case "cache-ready", "background-idle", "quiet":
 		return r.background(ctx, rep)
 	}
-	s, denial, err := r.session(ctx)
+	s, err := r.session(ctx)
+	if errors.Is(err, errNoRecord) {
+		s, err = nil, nil
+	}
 	if err != nil {
 		rep.refusal = cliFail("device-failed", "the device's session record could not be read; nothing was done", nil)
-		return rep
-	}
-	if denial != nil {
-		rep.denial = denial
 		return rep
 	}
 	if r.cond == "device-gone" {
@@ -834,5 +816,5 @@ func waitLines(m status.Marks, o map[string]any) []string {
 
 // Native is wait, ready to register: it changes nothing and a repeat waits again.
 func (h *Wait) Native() service.Native {
-	return service.Native{Name: "wait", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadHanded}
+	return service.Native{Name: "wait", Handle: h.Handle, Repeat: service.ReadOnly}
 }

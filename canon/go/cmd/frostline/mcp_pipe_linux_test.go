@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"frostline/adapters/hostfacts"
 	"frostline/api/https"
 	"frostline/api/local"
 	"frostline/api/wire"
@@ -168,21 +167,13 @@ func newTestCore(t *testing.T) *testCore {
 	var verbs []service.Native
 	decoders := map[string]service.ArgsDecoder{}
 	for name, handle := range handlers {
-		native := service.Native{Name: name, Handle: handle, Repeat: service.Converges, Gate: service.GrantRequired}
+		native := service.Native{Name: name, Handle: handle, Repeat: service.Converges}
 		if authz.IsRead(name) {
 			native.Repeat = service.ReadOnly
-		}
-		if authz.LateReadGate(name) {
-			native.Gate, native.Read = service.LateRead, service.ReadOwn
 		}
 		verbs = append(verbs, native)
 		rows = append(rows, service.Verb{Name: name, Impl: service.ImplGo, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}})
 		decoders[name] = service.SchemaDecoder(&cat, name)
-	}
-	state := t.TempDir()
-	group := filepath.Join(state, "group")
-	if err = os.WriteFile(group, nil, 0o600); err != nil {
-		t.Fatal(err)
 	}
 	natives, err := service.NewNatives(verbs...)
 	if err != nil {
@@ -190,7 +181,6 @@ func newTestCore(t *testing.T) *testCore {
 	}
 	srv, err := service.NewServer(&service.Config{
 		Admission: local.NewAdmission(uint32(os.Getuid()), "test"), //nolint:gosec // a uid
-		Facts:     hostfacts.Host{State: state, GroupFile: group, PasswdFile: "/etc/passwd"},
 		Verbs:     service.NewManifest(rows, nil), Decoders: decoders, Natives: natives,
 		Park: func(context.Context, principal.Principal, int64, *os.File) (string, error) {
 			core.mu.Lock()

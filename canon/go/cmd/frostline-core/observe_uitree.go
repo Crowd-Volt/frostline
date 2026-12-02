@@ -76,9 +76,6 @@ func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint3
 	if sessionErr != nil {
 		return captureFailure(sessionErr)
 	}
-	if c.RunOwnerOnly && !c.Owns(device.Owner()) {
-		return observeError(wire.CodeDenied, "the run is private to its owner")
-	}
 	orientation, err := device.Orientation(ctx)
 	if err != nil {
 		return captureFailure(err)

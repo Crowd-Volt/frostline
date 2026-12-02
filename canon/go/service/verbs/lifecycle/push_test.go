@@ -148,15 +148,15 @@ func probeApps() []lifecycle.App {
 		{Name: "Shared", Shared: true, BundleID: &id, Path: "/state/apps/Shared.app"}}
 }
 
-func TestPushIsRegisteredAsALateWriteThatConverges(t *testing.T) {
+func TestPushIsRegisteredAsAVerbThatConverges(t *testing.T) {
 	var found bool
 	for _, n := range testFamily().Verbs {
 		if n.Name == "push-file" {
-			found = n.Repeat == service.Converges && n.Gate == service.LateWrite
+			found = n.Repeat == service.Converges
 		}
 	}
 	if !found {
-		t.Fatal("push-file is not registered as a late write that converges")
+		t.Fatal("push-file is not registered as converging")
 	}
 }
 

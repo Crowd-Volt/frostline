@@ -585,16 +585,13 @@ func TestHeadlessPassesTheRunnersWordsAndExitThrough(t *testing.T) {
 	}
 }
 
-func TestTheStepsAreTheCoresOwnAndTestIsALateWriteThatSharesItsDevice(t *testing.T) {
+func TestTheStepsAreTheCoresOwnAndTestSharesItsDevice(t *testing.T) {
 	t.Parallel()
 	if !authz.InternalStep("_test-step") || authz.InternalStep("test") {
 		t.Error("InternalStep must name the test step, and not the verb")
 	}
-	if d := authz.Hidden(authz.Caller{Account: "alice"}, "_test-step", nil); d == nil {
-		t.Error("a member may call _test-step")
-	}
 	n := (&Test{}).Native()
-	if n.Gate != service.LateWrite || !n.Concurrent || !n.OwnDevice || n.Name != "test" {
+	if !n.Concurrent || n.Name != "test" {
 		t.Errorf("native %+v", n)
 	}
 }

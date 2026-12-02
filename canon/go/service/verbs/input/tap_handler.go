@@ -72,8 +72,7 @@ func tapFallbackWhy(err error) string {
 // TapNative is the tap, ready to register: journaled (a repeated request id is answered by the journal, not injected again),
 // run on the caller's live device, and routed per call to the Python tap for what only it does (TapRoute).
 func TapNative(runner *tapservice.Runner, target TapTarget, options ...TapOption) service.Native {
-	return service.Native{Name: "tap", Handle: TapHandler(runner, target, options...), Route: TapRoute, Repeat: service.Journaled,
-		Gate: service.GrantRequired, OnLiveDevice: true}
+	return service.Native{Name: "tap", Handle: TapHandler(runner, target, options...), Route: TapRoute, Repeat: service.Journaled}
 }
 
 // TapHandler serves coordinate input using the shared journaled tap workflow.

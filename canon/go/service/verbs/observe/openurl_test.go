@@ -47,8 +47,7 @@ type fakeDevice struct {
 	nothingSeen bool
 }
 
-func (d *fakeDevice) Owner() model.Owner { return "" }
-func (d *fakeDevice) TimeScale() int64   { return max(d.scale, 1) }
+func (d *fakeDevice) TimeScale() int64 { return max(d.scale, 1) }
 func (d *fakeDevice) Session() ports.URLSession {
 	return d.session
 }

@@ -130,13 +130,10 @@ func publicLaunch(o *object, state string) {
 	}
 }
 
-// denial is the refusal of a read the read gate does not allow, in the CLI's words.
+// denial is a permission refusal, in the CLI's words.
 func denial(d *authz.Denial) *service.Failure {
 	f := service.DenialFailure(d)
 	f.Next = ""
-	if d.Next != "" && d.Message == authz.FactErrorMessage {
-		f.Next = d.Next
-	}
 	return f
 }
 

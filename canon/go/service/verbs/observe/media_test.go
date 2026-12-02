@@ -92,7 +92,7 @@ func (m *mediaCase) serve(t *testing.T, verbs *Verbs, verb, args string) (servic
 
 func mediaVerbs(w *oracleWorld, media ports.MediaOpener) *Verbs {
 	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
-	return &Verbs{Logs: &worldHost{w: w, alive: true, session: "ready"}, Facts: worldFacts{owners: w.Owners}, Clock: clock, Media: media}
+	return &Verbs{Logs: &worldHost{w: w, alive: true, session: "ready"}, Clock: clock, Media: media}
 }
 
 func text(t *testing.T, raw json.RawMessage) string {
@@ -246,7 +246,7 @@ func TestNoAudioSaysWhich(t *testing.T) {
 	host := &worldHost{w: w, session: ""}
 	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
 	m := &mediaCase{}
-	reply, got, _ := m.serve(t, &Verbs{Logs: host, Facts: worldFacts{owners: w.Owners}, Clock: clock}, "audio", `{}`)
+	reply, got, _ := m.serve(t, &Verbs{Logs: host, Clock: clock}, "audio", `{}`)
 	if text(t, got["error"]) != "no-session" || text(t, got["message"]) != "no frostline session" || reply.Code != 3 {
 		t.Errorf("no session: %v (exit %d)", got, reply.Code)
 	}
@@ -266,16 +266,14 @@ func TestAudioMuxNeedsAnOut(t *testing.T) {
 
 type fakeMedia struct {
 	reply   string
-	owner   model.Owner
 	nodes   []ports.MediaNode
 	removed []string
 	sent    []string
 	scale   int64
 }
 
-func (f *fakeMedia) Owner() model.Owner { return f.owner }
-func (f *fakeMedia) TimeScale() int64   { return max(1, f.scale) }
-func (f *fakeMedia) Close()             {}
+func (f *fakeMedia) TimeScale() int64 { return max(1, f.scale) }
+func (f *fakeMedia) Close()           {}
 func (f *fakeMedia) Command(_ context.Context, verb, argument string, _ time.Duration) (json.RawMessage, error) {
 	f.sent = append(f.sent, verb+" "+argument)
 	return json.RawMessage(f.reply), nil

@@ -22,7 +22,6 @@ type ownerStore interface {
 	hostfacts.StateBook
 	Owner(ctx context.Context, kind sqlite.OwnerKind, name string) (string, bool, error)
 	SetOwner(ctx context.Context, kind sqlite.OwnerKind, name, owner string) error
-	ClaimOwner(ctx context.Context, kind sqlite.OwnerKind, name, owner string) (bool, error)
 	ClearOwner(ctx context.Context, kind sqlite.OwnerKind, name string) error
 	Owners(ctx context.Context, kind sqlite.OwnerKind) (map[string]string, error)
 }

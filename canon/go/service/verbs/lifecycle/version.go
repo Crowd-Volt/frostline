@@ -36,5 +36,5 @@ func (h *Version) Handle(ctx context.Context, c *service.Request) (service.Reply
 
 // Native is version, ready to register: it reads kit files and changes nothing.
 func (h *Version) Native() service.Native {
-	return service.Native{Name: "version", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadOwn}
+	return service.Native{Name: "version", Handle: h.Handle, Repeat: service.ReadOnly}
 }

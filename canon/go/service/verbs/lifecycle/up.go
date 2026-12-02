@@ -37,7 +37,7 @@ type Up struct {
 // started, a slot another account may claim), and a down or a relaunch must be able to reach the device while the launch waits.
 // A call that names no device means the caller's own default device on a team box, never the solo session (REVIEW-1799 B1).
 func (h *Up) Native() service.Native {
-	return service.Native{Name: "up", Handle: h.Handle, Repeat: service.Converges, Gate: service.LateWrite, Concurrent: true, OwnDevice: true}
+	return service.Native{Name: "up", Handle: h.Handle, Repeat: service.Converges, Concurrent: true}
 }
 
 // Relaunch serves `frostline relaunch`: the app of the live session restarted by the runner, the record settled by the step.
@@ -49,7 +49,7 @@ type Relaunch struct {
 
 // Native is `relaunch`, ready to register (see Up.Native).
 func (h *Relaunch) Native() service.Native {
-	return service.Native{Name: "relaunch", Handle: h.Handle, Repeat: service.Converges, Gate: service.LateWrite, Concurrent: true, OnLiveDevice: true}
+	return service.Native{Name: "relaunch", Handle: h.Handle, Repeat: service.Converges, Concurrent: true}
 }
 
 // launchNext is frostline_core.NEXT_BY_KIND for the classes a launch answers with: the next step of an error that names none.

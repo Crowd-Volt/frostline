@@ -35,5 +35,5 @@ func (h *Claim) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 
 // Native is the verb for the core's registry: a repeat leaves the record as it is.
 func (h *Claim) Native() service.Native {
-	return service.Native{Name: "claim", Handle: h.Handle, Repeat: service.Converges, Gate: service.GrantRequired}
+	return service.Native{Name: "claim", Handle: h.Handle, Repeat: service.Converges}
 }

@@ -23,7 +23,6 @@ type fakeFrame struct {
 	locked      map[string]bool
 	pngs        map[string][]byte
 	runner      func(f *fakeFrame)
-	owner       model.Owner
 	alive       ports.Aliveness
 	tick        int64
 	displayStep bool
@@ -49,7 +48,6 @@ func (f *fakeFrame) put(name, body string) {
 	f.files[name], f.mtimes[name] = []byte(body), f.tick
 }
 
-func (f *fakeFrame) Owner() model.Owner                        { return f.owner }
 func (f *fakeFrame) HasLaunch() bool                           { return !f.noLaunch }
 func (f *fakeFrame) HasControl() bool                          { return !f.noControl }
 func (f *fakeFrame) DisplayStep(context.Context) (bool, error) { return f.displayStep, nil }

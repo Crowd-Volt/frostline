@@ -53,7 +53,6 @@ type fakeObserver struct {
 	scale     int64
 }
 
-func (o *fakeObserver) Owner() model.Owner             { return "" }
 func (o *fakeObserver) Geometry() model.Geometry       { return model.Geometry{Width: 402, Height: 874} }
 func (o *fakeObserver) TimeScale() int64               { return max(o.scale, 1) }
 func (o *fakeObserver) Check(context.Context) error    { return nil }

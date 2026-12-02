@@ -24,38 +24,9 @@ type Snapshot struct {
 	Reads
 }
 
-// Native is snapshot, ready to register. It is a device read for authz (the thread snapshot reads the session). The actions on
-// saved data act on the caller's own device and never follow the one device they have up: only the thread snapshot does.
+// Native is snapshot, ready to register. It is a device read (the thread snapshot reads the session).
 func (h *Snapshot) Native() service.Native {
-	return service.Native{Name: "snapshot", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadHanded, OwnDevice: true,
-		LiveWhen: func(a service.Args) bool { return snapshotAction(a) == "" }}
-}
-
-// snapshotAction is the action a snapshot call names, "" for the thread snapshot.
-func snapshotAction(a service.Args) string {
-	switch args := service.TypedArguments(a).(type) {
-	case *schema.SnapshotArgs:
-		if args != nil {
-			return deref0(args.Action)
-		}
-	case *schema.SnapshotListArgs:
-		if args != nil {
-			return deref0(args.Action)
-		}
-	case *schema.SnapshotSaveArgs:
-		if args != nil {
-			return deref0(args.Action)
-		}
-	case *schema.SnapshotRestoreArgs:
-		if args != nil {
-			return deref0(args.Action)
-		}
-	case *schema.SnapshotRmArgs:
-		if args != nil {
-			return deref0(args.Action)
-		}
-	}
-	return ""
+	return service.Native{Name: "snapshot", Handle: h.Handle, Repeat: service.ReadOnly}
 }
 
 type snapshotCall struct {

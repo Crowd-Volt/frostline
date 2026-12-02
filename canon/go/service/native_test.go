@@ -11,30 +11,25 @@ func idle(context.Context, *Request) (Reply, error) { return Reply{}, nil }
 
 func TestNewNativesRefusesWhatItCannotRegister(t *testing.T) {
 	t.Parallel()
-	good := Native{Name: "tap", Handle: idle, Repeat: Journaled, Gate: GrantRequired}
+	good := Native{Name: "tap", Handle: idle, Repeat: Journaled}
 	for _, tc := range []struct {
 		name  string
 		verbs []Native
 	}{
-		{"no name", []Native{{Handle: idle, Repeat: Journaled, Gate: GrantRequired}}},
+		{"no name", []Native{{Handle: idle, Repeat: Journaled}}},
 		{"twice", []Native{good, good}},
-		{"no handler", []Native{{Name: "tap", Repeat: Journaled, Gate: GrantRequired}}},
-		{"no repeat semantics", []Native{{Name: "tap", Handle: idle, Gate: GrantRequired}}},
-		{"an unknown repeat", []Native{{Name: "tap", Handle: idle, Repeat: Journaled + 1, Gate: GrantRequired}}},
-		{"no gate", []Native{{Name: "tap", Handle: idle, Repeat: Journaled}}},
-		{"a late read declared as needing a grant", []Native{{Name: "look", Handle: idle, Repeat: ReadOnly, Gate: GrantRequired}}},
-		{"a verb that is no late read declared as one", []Native{{Name: "tap", Handle: idle, Repeat: Journaled, Gate: LateRead, Read: ReadOwn}}},
-		{"a late read with no read policy", []Native{{Name: "look", Handle: idle, Repeat: ReadOnly, Gate: LateRead}}},
-		{"a read policy no late read has", []Native{{Name: "tap", Handle: idle, Repeat: Journaled, Gate: GrantRequired, Read: ReadStatus}}},
-		{"a mutation declared read-only", []Native{{Name: "tap", Handle: idle, Repeat: ReadOnly, Gate: GrantRequired}}},
-		{"a read declared as a mutation", []Native{{Name: "look", Handle: idle, Repeat: Converges, Gate: LateRead, Read: ReadOwn}}},
+		{"no handler", []Native{{Name: "tap", Repeat: Journaled}}},
+		{"no repeat semantics", []Native{{Name: "tap", Handle: idle}}},
+		{"an unknown repeat", []Native{{Name: "tap", Handle: idle, Repeat: Journaled + 1}}},
+		{"a mutation declared read-only", []Native{{Name: "tap", Handle: idle, Repeat: ReadOnly}}},
+		{"a read declared as a mutation", []Native{{Name: "look", Handle: idle, Repeat: Converges}}},
 	} {
 		if _, err := NewNatives(tc.verbs...); !errors.Is(err, ErrNative) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
-	registry, err := NewNatives(good, Native{Name: "look", Handle: idle, Repeat: ReadOnly, Gate: LateRead, Read: ReadOwn},
-		Native{Name: "_owner", Handle: idle, Repeat: Converges, Gate: GrantRequired})
+	registry, err := NewNatives(good, Native{Name: "look", Handle: idle, Repeat: ReadOnly},
+		Native{Name: "_owner", Handle: idle, Repeat: Converges})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +45,7 @@ func TestNewNativesRefusesWhatItCannotRegister(t *testing.T) {
 // A registered verb the manifest does not call Go would never run: the server refuses to start with it.
 func TestNewServerRefusesANativeTheManifestDoesNotCallGo(t *testing.T) {
 	t.Parallel()
-	natives, err := NewNatives(Native{Name: "tap", Handle: idle, Repeat: Journaled, Gate: GrantRequired})
+	natives, err := NewNatives(Native{Name: "tap", Handle: idle, Repeat: Journaled})
 	if err != nil {
 		t.Fatal(err)
 	}

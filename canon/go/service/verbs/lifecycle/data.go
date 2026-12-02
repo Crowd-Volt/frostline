@@ -25,7 +25,7 @@ type Data struct {
 // a device the caller owns; what that means for a device nobody has started, or one a session from before accounts runs, depends on
 // the device's live state, which the handler asks (frostline_users.device_check), so it takes the late write gate.
 func (h *Data) Native() service.Native {
-	return service.Native{Name: "data", Handle: h.Handle, Repeat: service.Converges, Gate: service.LateWrite, OwnDevice: true}
+	return service.Native{Name: "data", Handle: h.Handle, Repeat: service.Converges}
 }
 
 // Handle answers one data call.

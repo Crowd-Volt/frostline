@@ -57,9 +57,6 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 	if err != nil {
 		return captureFailure(err)
 	}
-	if c.RunOwnerOnly && !c.Owns(session.Owner()) {
-		return observeError(wire.CodeDenied, "the run is private to its owner")
-	}
 	started := time.Now()
 	sample, err := session.CapturePNG(ctx, opts, args.Alpha != nil && *args.Alpha)
 	if err != nil {

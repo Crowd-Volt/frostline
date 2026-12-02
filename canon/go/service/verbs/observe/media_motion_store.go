@@ -140,7 +140,7 @@ func (v *Verbs) motionSource(ctx context.Context, m *mediaCall, a *schema.Motion
 		}
 		return &motionData{mo: mo, dir: dir, window: windowOf(slurp(files[prefix+"motion-window.json"])), owned: files}, nil
 	}
-	if _, _, f := m.session(ctx); f != nil { // the read gate first: nothing is read for a caller who may not read this device
+	if _, _, f := m.session(ctx); f != nil { // the session first: nothing is read for a device that has none
 		return nil, f
 	}
 	v.mediaMu.Lock()

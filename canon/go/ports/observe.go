@@ -83,8 +83,6 @@ type Pixels struct {
 
 // Observer is one device's screen, as the observation verbs that wait read it. It is opened for one call.
 type Observer interface {
-	// Owner is the session run's owner.
-	Owner() model.Owner
 	// Geometry is the display's size.
 	Geometry() model.Geometry
 	// TimeScale is how many times longer than the app's own time a host second lasts (1: real time).

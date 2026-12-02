@@ -63,29 +63,6 @@ func TestLookSaysWhatIsThere(t *testing.T) {
 	}
 }
 
-func TestDeviceTreesAreTheDevicesFoldersWithLinksResolved(t *testing.T) {
-	t.Parallel()
-	state := realpath(t.TempDir())
-	devices := filepath.Join(state, "frostline-agent", "devices")
-	if err := os.MkdirAll(filepath.Join(devices, "alice"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	outside := filepath.Join(state, "elsewhere")
-	if err := os.MkdirAll(outside, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(devices, "bob")); err != nil {
-		t.Fatal(err)
-	}
-	got, err := FileWatch{State: state}.DeviceTrees()
-	if err != nil || got["alice"] != filepath.Join(devices, "alice") || got["bob"] != outside {
-		t.Fatalf("%v %v", got, err)
-	}
-	if none, err := (FileWatch{State: t.TempDir()}).DeviceTrees(); err != nil || len(none) != 0 {
-		t.Fatalf("a box with no devices: %v %v", none, err)
-	}
-}
-
 // What is judged is what is measured: a path with a link in it opens nothing (the folder was swapped for a link after it was
 // resolved), and a file opened answers by the path of the object it opened, not by the name it was asked for.
 func TestLookJudgesTheObjectItOpened(t *testing.T) {

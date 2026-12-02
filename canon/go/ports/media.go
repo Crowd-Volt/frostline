@@ -17,8 +17,6 @@ type MediaNode struct {
 // Media is a live device's capture side: the app's own observer commands, its screen's labels, and the frames folder the
 // capture files live in.
 type Media interface {
-	// Owner is the session run's owner.
-	Owner() model.Owner
 	// TimeScale is how many times longer than the app's own time a host second lasts (1: real time).
 	TimeScale() int64
 	// Command sends the app's observer a text command and returns its JSON answer.

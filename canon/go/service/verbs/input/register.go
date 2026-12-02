@@ -1,9 +1,6 @@
 package inputverbs
 
 import (
-	"time"
-
-	"frostline/domain/model"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -24,13 +21,7 @@ func (v *Verbs) Family(catalog *schema.Catalog, pages *service.Lent, first ...se
 		if verb.name == "swipe" && pages != nil {
 			pages.Set(v.Pager(catalog))
 		}
-		out = append(out, service.Native{Name: verb.name, Handle: v.Serve(verb.handler), Repeat: service.Journaled,
-			Gate: service.GrantRequired, OnLiveDevice: true, NothingRunning: nothingRunning})
+		out = append(out, service.Native{Name: verb.name, Handle: v.Serve(verb.handler), Repeat: service.Journaled})
 	}
 	return service.Family{Name: "input", Verbs: out}
-}
-
-// nothingRunning is a member's input on their default device when nothing was ever started there: "no app is running".
-func nothingRunning(call *service.Request) service.Reply {
-	return writeTapFailure(call, time.Now(), &TapNoSession{Device: model.DeviceID(call.Device)})
 }

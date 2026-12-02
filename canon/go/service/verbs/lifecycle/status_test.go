@@ -19,18 +19,17 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // fakeHost is ports.StatusHost over functions the case sets.
 type fakeHost struct {
-	session  func(ctx context.Context, device, account string) (ports.StatusSession, error)
+	session  func(ctx context.Context, device string) (ports.StatusSession, error)
 	liveness func(pid int, id string) status.Liveness
 	limits   func(ctx context.Context, run string, appRun, frames model.GuestPath) (ports.RunLimitsResult, error)
 }
 
-func (f fakeHost) Session(ctx context.Context, device, account string) (ports.StatusSession, error) {
-	return f.session(ctx, device, account)
+func (f fakeHost) Session(ctx context.Context, device string) (ports.StatusSession, error) {
+	return f.session(ctx, device)
 }
 func (f fakeHost) Liveness(pid int, id string) status.Liveness {
 	if f.liveness == nil {
@@ -128,7 +127,7 @@ func statusSession(t *testing.T, fields map[string]any) ports.StatusSession {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ports.StatusSession{ID: "s1", Owner: "alice", Raw: raw}
+	return ports.StatusSession{ID: "s1", Raw: raw}
 }
 
 func TestTheStatusHandlerAnswersFromHostFacts(t *testing.T) {
@@ -150,10 +149,10 @@ func TestTheStatusHandlerAnswersFromHostFacts(t *testing.T) {
 		{name: "an unreadable record fails closed", device: "alice", sessErr: errors.New("EACCES"), wantFailure: wire.CodeDeviceFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var askedDevice, askedAccount string
+			var askedDevice string
 			host := fakeHost{
-				session: func(_ context.Context, device, account string) (ports.StatusSession, error) {
-					askedDevice, askedAccount = device, account
+				session: func(_ context.Context, device string) (ports.StatusSession, error) {
+					askedDevice = device
 					if tc.sessErr != nil {
 						return ports.StatusSession{}, tc.sessErr
 					}
@@ -166,13 +165,13 @@ func TestTheStatusHandlerAnswersFromHostFacts(t *testing.T) {
 			c := statusCall(t, "alice", tc.device)
 			var out, errOut statusOut
 			c.Stdout, c.Stderr = &out, &errOut
-			o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
+			o, _ := h.Handle(t.Context(), through(&h.Reads, true, c))
 			wantDevice := tc.device
 			if wantDevice == "" {
 				wantDevice = "solo"
 			}
-			if askedDevice != wantDevice || askedAccount != "" {
-				t.Fatalf("read device %q as %q", askedDevice, askedAccount)
+			if askedDevice != wantDevice {
+				t.Fatalf("read device %q", askedDevice)
 			}
 			switch {
 			case tc.wantFailure != "":
@@ -195,7 +194,7 @@ func TestTheStatusHandlerMergesWhatTheDeviceRuntimeReports(t *testing.T) {
 	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7,
 		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
 	host := fakeHost{
-		session: func(context.Context, string, string) (ports.StatusSession, error) {
+		session: func(context.Context, string) (ports.StatusSession, error) {
 			return statusSession(t, ready), nil
 		},
 		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
@@ -207,7 +206,7 @@ func TestTheStatusHandlerMergesWhatTheDeviceRuntimeReports(t *testing.T) {
 		c := statusCall(t, "", "")
 		var out statusOut
 		c.Stdout = &out
-		o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
+		o, _ := h.Handle(t.Context(), through(&h.Reads, true, c))
 		if o.Err != nil {
 			t.Fatalf("%+v", o)
 		}
@@ -237,7 +236,7 @@ func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
 		"t_up": 100.0, "boot_id": "b", "app_run": "/state/r/1", "frames": "/state/p/frames"}
 	var asked [3]string
 	host := fakeHost{
-		session: func(context.Context, string, string) (ports.StatusSession, error) {
+		session: func(context.Context, string) (ports.StatusSession, error) {
 			return statusSession(t, ready), nil
 		},
 		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
@@ -251,7 +250,7 @@ func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
 	c := statusCall(t, "", "")
 	var out statusOut
 	c.Stdout = &out
-	o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
+	o, _ := h.Handle(t.Context(), through(&h.Reads, true, c))
 	if o.Err != nil {
 		t.Fatalf("%+v", o)
 	}
@@ -272,7 +271,7 @@ func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
 // carries the answer and writes nothing.
 func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
 	t.Parallel()
-	host := fakeHost{session: func(context.Context, string, string) (ports.StatusSession, error) {
+	host := fakeHost{session: func(context.Context, string) (ports.StatusSession, error) {
 		return ports.StatusSession{}, os.ErrNotExist
 	}}
 	h := statusHandlerOf(host, fakeSteps{}, time.Now, nil)
@@ -280,13 +279,13 @@ func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
 	c.Output = wire.OutputHuman
 	var out statusOut
 	c.Stdout = &out
-	if o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c)); o.Err != nil ||
+	if o, _ := h.Handle(t.Context(), through(&h.Reads, true, c)); o.Err != nil ||
 		out.String() != "No app is running.  Start one: frostline up NAME   (frostline apps lists them)\n" {
 		t.Fatalf("%+v %q", o, out.String())
 	}
 	out.Reset()
 	c.Reply = wire.ReplyTyped
-	if o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c)); o.Err != nil || len(o.Result) == 0 || out.Len() != 0 {
+	if o, _ := h.Handle(t.Context(), through(&h.Reads, true, c)); o.Err != nil || len(o.Result) == 0 || out.Len() != 0 {
 		t.Fatalf("typed: %+v %q", o, out.String())
 	}
 }
@@ -307,7 +306,7 @@ func TestTheStatusHandlerPrintsTheCallersMarks(t *testing.T) {
 	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7,
 		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
 	host := fakeHost{
-		session: func(context.Context, string, string) (ports.StatusSession, error) {
+		session: func(context.Context, string) (ports.StatusSession, error) {
 			return statusSession(t, ready), nil
 		},
 		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
@@ -319,23 +318,9 @@ func TestTheStatusHandlerPrintsTheCallersMarks(t *testing.T) {
 		c.Output, c.Env = wire.OutputHuman, map[string]string{"LANG": env}
 		var out statusOut
 		c.Stdout = &out
-		if o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c)); o.Err != nil || !strings.HasPrefix(out.String(), want) {
+		if o, _ := h.Handle(t.Context(), through(&h.Reads, true, c)); o.Err != nil || !strings.HasPrefix(out.String(), want) {
 			t.Errorf("LANG=%q: %+v %q", env, o, out.String())
 		}
-	}
-}
-
-// A refusal's next step is printed without terminal controls too.
-func TestStatusDeniedEscapesItsNextStep(t *testing.T) {
-	t.Parallel()
-	h := statusHandlerOf(fakeHost{}, nil, time.Now, nil)
-	c := statusCall(t, "alice", "bob")
-	c.Output = wire.OutputHuman
-	var errOut statusOut
-	c.Stderr = &errOut
-	h.denied(c, &authz.Denial{Message: authz.FactErrorMessage, Next: "frostline doctor\x1b]52;c;eA==\a\r\n"}, 1)
-	if strings.Count(errOut.String(), "\n") != 2 || strings.ContainsAny(errOut.String(), "\x1b\a\r") {
-		t.Fatalf("%q", errOut.String())
 	}
 }
 
@@ -385,7 +370,7 @@ func TestHumanLinesOfBuiltBodiesMatchThePythonGolden(t *testing.T) {
 	}
 	for i, b := range cases {
 		host := fakeHost{
-			session: func(context.Context, string, string) (ports.StatusSession, error) {
+			session: func(context.Context, string) (ports.StatusSession, error) {
 				if b.session == nil {
 					return ports.StatusSession{}, os.ErrNotExist
 				}
@@ -398,7 +383,7 @@ func TestHumanLinesOfBuiltBodiesMatchThePythonGolden(t *testing.T) {
 		c.Output = wire.OutputHuman
 		var out statusOut
 		c.Stdout = &out
-		o, _ := h.Handle(t.Context(), through(&h.Reads, service.ReadStatus, c))
+		o, _ := h.Handle(t.Context(), through(&h.Reads, true, c))
 		if o.Err != nil {
 			t.Fatalf("case %d: %+v", i, o.Err)
 		}

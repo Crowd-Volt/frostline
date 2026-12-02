@@ -81,8 +81,7 @@ type Deps struct {
 }
 
 // Family is the verbs of the lifecycle family for the core's registry. ps, devices and apps answer from the stored session records
-// and the host's own facts, change nothing, and are late reads (each row is gated by the handler against its session's
-// owner). add files a caller's app in the registry: it needs a grant, and an add of the same name converges on one registry
+// and the host's own facts, and change nothing. add files a caller's app in the registry: an add of the same name converges on one registry
 // entry (one atomic exchange under the install lock), so a repeat is safe. remove takes an app out by one rename under the
 // same lock; removing what is gone answers not-found as the first time did, so a repeat is safe too. down stops a caller's device or devices.
 // push-file puts a caller's files in an app's home: one rename or swap per source, so a repeat leaves the same files. up starts an app on a device and waits for it (a second up of the same app answers busy or already, so a repeat is safe), and relaunch
@@ -99,7 +98,7 @@ func (d *Deps) Family() service.Family {
 	remove := &Remove{Reads: reads, Store: store}
 	pushFile := &Push{Reads: reads, Files: files, Budget: push}
 	read := func(name string, handle service.Handler) service.Native { // the rows are judged one by one
-		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadOwn}
+		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly}
 	}
 	down.Reads = reads
 	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Reads: reads}
@@ -107,8 +106,8 @@ func (d *Deps) Family() service.Family {
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)
 	test := &Test{Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
-	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), pushFile.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
-		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges, Gate: service.GrantRequired}, down.Native(),
+	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), pushFile.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges},
+		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges}, down.Native(),
 		read("apps", (&Apps{Reads: reads}).Handle), read("devices", (&Devices{Reads: reads}).Handle), read("ps", (&Ps{Reads: reads}).Handle),
 		(&Status{Reads: reads}).Native(), (&Stats{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files}).Native(), (&Version{Kit: host.Kit}).Native(), (&Data{Reads: reads, Saved: d.Saved}).Native(),
 		(&Snapshot{Reads: reads, Saved: d.Saved}).Native(), (&Doctor{Reads: reads}).Native()}

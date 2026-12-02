@@ -39,10 +39,8 @@ type AppStage struct {
 	Tree  bool
 }
 
-// AppPlan is what `add` decided before installing: where the app is filed and who may replace what is there.
+// AppPlan is what `add` decided before installing: where the app is filed.
 type AppPlan struct {
-	// Check refuses a replacement of an app the caller does not own (nil: nobody is refused).
-	Check func(lifecycle.InstalledApp) *lifecycle.AppRefusal
 	// Alias is --name as the caller gave it, nil for the bundle's own name.
 	Alias *string
 	// Owner is the caller's account on a team box, "" otherwise: a new app is filed under it.
@@ -84,8 +82,6 @@ var ErrNoApp = errors.New("no such app in the registry")
 type AppRemoval struct {
 	// Pick names the app to remove as the registry holds it now ("NAME" or "OWNER/NAME"); ok is false when there is none.
 	Pick func() (rel string, ok bool)
-	// Check refuses the removal of an app the caller does not own (nil: nobody is refused).
-	Check func(lifecycle.InstalledApp) *lifecycle.AppRefusal
 	// Busy refuses the removal of the app while a live session runs it (nil: nothing is running). isApp says whether a
 	// session's app source is the app being removed, a link or not.
 	Busy func(isApp func(source string) bool) *AppError
@@ -102,8 +98,8 @@ type AppRemover interface {
 	// false when it is no entry of the registry.
 	Locate(path string) (rel string, ok bool)
 	// Remove takes the app plan picks out of the registry: it moves it, whole, to a name nothing lists, drops its records,
-	// then deletes what it moved. ErrNoApp when plan.Pick finds none or the app is gone; an *AppError for a refusal by Check
-	// or Busy, in which case nothing has changed. A tree that cannot be deleted is left under that name for the next sweep, and
+	// then deletes what it moved. ErrNoApp when plan.Pick finds none or the app is gone; an *AppError for a refusal by Busy,
+	// in which case nothing has changed. A tree that cannot be deleted is left under that name for the next sweep, and
 	// the app is gone all the same.
 	Remove(plan *AppRemoval) (*AppRemoved, error)
 }

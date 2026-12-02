@@ -184,10 +184,6 @@ func (v *Verbs) frameOpen(ctx context.Context, m *mediaCall) (*frameCall, *servi
 	if err != nil || dev == nil {
 		return nil, readFailure(err)
 	}
-	if m.c.RunOwnerOnly && !m.c.Owns(dev.Owner()) {
-		dev.Close()
-		return nil, fail("permission", "the run is private to its owner")
-	}
 	return &frameCall{v: v, m: m, dev: dev}, nil
 }
 

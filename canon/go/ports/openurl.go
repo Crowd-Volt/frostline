@@ -30,8 +30,6 @@ type Presented struct {
 // URLDevice is one device as `open-url` and `net probe` use it, opened for one call: the app's observer for the commands it
 // takes, the display for the frame that follows, the session's record for what the app is.
 type URLDevice interface {
-	// Owner is the session run's owner.
-	Owner() model.Owner
 	// TimeScale is how many times longer than the app's own time a host second lasts (1: real time).
 	TimeScale() int64
 	// Session is the record of the app that is up.

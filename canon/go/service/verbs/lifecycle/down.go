@@ -693,20 +693,7 @@ func downLines(m status.Marks, o map[string]any) []string {
 
 // Native is down, ready to register: a stop that repeats finds the device stopped, and answers so.
 func (h *Down) Native() service.Native {
-	return service.Native{Name: "down", Handle: h.Handle, Repeat: service.Converges, Gate: service.GrantRequired, OnLiveDevice: true,
-		NothingRunning: h.nothingRunning, NothingRunningNamed: true, EveryDevice: downsEveryDevice}
-}
-
-// downsEveryDevice is a `down --all`: it names no one device (Handle scopes what it stops to the caller).
-func downsEveryDevice(args service.Args) bool {
-	typed, ok := typedArgs[schema.DownArgs](args)
-	return ok && isSet(typed.All)
-}
-
-// nothingRunning is a down of a device where nothing was ever started: the default device, or one the call names (ruling 11-29:
-// `no-session`, exit 3, as stock).
-func (h *Down) nothingRunning(c *service.Request) service.Reply {
-	return h.refuse(c, h.now(), noSession())
+	return service.Native{Name: "down", Handle: h.Handle, Repeat: service.Converges}
 }
 
 // noSession is the refusal of a stop with nothing to stop, with the shutdown block of a teardown that was not done.

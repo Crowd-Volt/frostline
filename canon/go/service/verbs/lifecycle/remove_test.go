@@ -17,7 +17,7 @@ import (
 )
 
 // registry is the registry as `remove` sees it: the apps `apps` lists and who owns each (by listed name). Remove runs the plan the
-// handler made as the real store does, under no lock but in its order: pick, ownership, busy.
+// handler made as the real store does, under no lock but in its order: pick, busy.
 type registry struct {
 	removeErr error
 	owners    map[string]lifecycle.InstalledApp
@@ -33,14 +33,8 @@ func (r *registry) Remove(plan *ports.AppRemoval) (*ports.AppRemoved, error) {
 	if !ok {
 		return nil, ports.ErrNoApp
 	}
-	app, ok := r.owners[rel]
-	if !ok {
+	if _, ok = r.owners[rel]; !ok {
 		return nil, ports.ErrNoApp
-	}
-	if plan.Check != nil {
-		if refused := plan.Check(app); refused != nil {
-			return nil, &ports.AppError{Class: "permission", What: refused.Message, Next: refused.Next}
-		}
 	}
 	path := "/state/apps/" + rel + ".app"
 	if plan.Busy != nil {
@@ -228,14 +222,14 @@ func TestAStoreThatFailsIsAFailureNotARefusal(t *testing.T) {
 	}
 }
 
-func TestRemoveIsRegisteredAsAGrantedVerbThatConverges(t *testing.T) {
+func TestRemoveIsRegisteredAsAVerbThatConverges(t *testing.T) {
 	var found bool
 	for _, n := range testFamily().Verbs {
 		if n.Name == "remove" {
-			found = n.Repeat == service.Converges && n.Gate == service.GrantRequired
+			found = n.Repeat == service.Converges
 		}
 	}
 	if !found {
-		t.Fatal("remove is not registered as granted and converging")
+		t.Fatal("remove is not registered as converging")
 	}
 }

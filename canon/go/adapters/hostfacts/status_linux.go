@@ -17,22 +17,17 @@ const statusSessionLimit = 1 << 20
 
 var errStatusSession = errors.New("untrusted host status session record")
 
-// ErrStatusOwner means the named caller does not own the selected run.
-var ErrStatusOwner = ports.ErrStatusOwner
-
 // StatusSession is the host-owned portion of a legacy session.
 type StatusSession = ports.StatusSession
 
-// StatusReads is where a status read finds its records: the state folder, the ownership store and the session store.
+// StatusReads is where a status read finds its records: the state folder and the session store.
 type StatusReads struct {
-	Owners   OwnerBook
 	Sessions SessionBook
 	State    string
 }
 
-// ReadStatusSession reads a bounded session record from the session store and the corresponding run owner.
-// An absent session wraps os.ErrNotExist. A named team caller must match the run owner before any fields are returned.
-func (h *StatusReads) ReadStatusSession(ctx context.Context, device, account string) (StatusSession, error) {
+// ReadStatusSession reads a bounded session record from the session store. An absent session wraps os.ErrNotExist.
+func (h *StatusReads) ReadStatusSession(ctx context.Context, device string) (StatusSession, error) {
 	if !deviceRE.MatchString(device) {
 		return StatusSession{}, errStatusSession
 	}
@@ -64,22 +59,5 @@ func (h *StatusReads) ReadStatusSession(ctx context.Context, device, account str
 		return StatusSession{}, errStatusSession
 	}
 
-	if h.Owners == nil {
-		return StatusSession{}, ErrNoOwnerBook
-	}
-	owner, found, err := h.Owners.RunOwner(ctx, session.ID)
-	if err != nil {
-		return StatusSession{}, fmt.Errorf("owner of run %s: %w", session.ID, err)
-	}
-	if !found {
-		if account != "" {
-			return StatusSession{}, ErrStatusOwner
-		}
-		return session, nil // Single-user runs have no owner.
-	}
-	if account != "" && owner != account {
-		return StatusSession{}, ErrStatusOwner
-	}
-	session.Owner = owner
 	return session, nil
 }

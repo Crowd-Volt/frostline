@@ -16,7 +16,7 @@ import (
 // (11-29 canary check 5c: `stats` and `run list` met "device -997 already has its limit of calls queued").
 func TestStoreCallsAreNotRefusedWhileTheAccountsCallsFillItsLane(t *testing.T) {
 	t.Parallel()
-	uid, _, _ := me(t)
+	uid, _ := me(t)
 	if uid == 0 {
 		t.Skip("root is exempt from the per-account call limit")
 	}
@@ -76,7 +76,7 @@ func TestStoreCallsAreNotRefusedWhileTheAccountsCallsFillItsLane(t *testing.T) {
 // registry check ran four devices).
 func TestDoctorIsNotRefusedWhileTheAccountHoldsItsCallShare(t *testing.T) {
 	t.Parallel()
-	uid, _, _ := me(t)
+	uid, _ := me(t)
 	if uid == 0 {
 		t.Skip("root is exempt from the per-account call limit")
 	}

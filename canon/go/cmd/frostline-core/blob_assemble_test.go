@@ -756,7 +756,7 @@ func TestBlobVerbEndToEndAsAMember(t *testing.T) {
 	}
 	s, _ := testBlobStore(t, 1<<30)
 	b := newBoxWith(t, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
-	uid, _, _ := me(t)
+	uid, _ := me(t)
 	run := func(args string, stdin []byte) reply {
 		t.Helper()
 		c := call("_blob", "", args, nil)

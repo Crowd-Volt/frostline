@@ -102,9 +102,6 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	if sessionErr != nil {
 		return captureFailure(sessionErr)
 	}
-	if c.RunOwnerOnly && !c.Owns(device.Owner()) {
-		return observeError(wire.CodeDenied, "the run is private to its owner")
-	}
 	var labels observe.LabelSummary
 	var geometry model.Geometry
 	var publicRows *[]observe.PublicRow
@@ -119,9 +116,6 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	}
 	switch {
 	case args.Only != nil:
-		if !c.Owns(device.Owner()) {
-			return observeError(wire.CodeDenied, "only the run owner may publish input refs")
-		}
 		rows, gen, scene, rowErr := device.PublishRefRows(ctx, *args.Only, c.Commit)
 		if errors.Is(rowErr, observe.ErrRefTreeTooLarge) {
 			return observeError(wire.CodeEvidenceUnavailable, observe.ErrRefTreeTooLarge.Error())

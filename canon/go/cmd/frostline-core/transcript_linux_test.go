@@ -49,7 +49,7 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 	t.Parallel()
 	var state string
 	var b *box
-	uid, _, _ := me(t)
+	uid, _ := me(t)
 	boxed := make(chan struct{}) // closed once state and b are set: the server is already running by then
 	native := map[string]service.Handler{
 		"look": func(ctx context.Context, c *service.Request) (service.Reply, error) {
@@ -143,7 +143,7 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 // A device with no session record has no run and no row, and a transcript that is a link is never written through.
 func TestTheTranscriptWritesOnlyIntoTheSessionRun(t *testing.T) {
 	t.Parallel()
-	uid, _, _ := me(t)
+	uid, _ := me(t)
 	state := t.TempDir()
 	must(t, os.Chmod(state, 0o700)) //nolint:gosec // owner-only state root for the pinned-directory check
 	store := testOwners(t)

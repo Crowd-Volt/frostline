@@ -6,11 +6,14 @@ import (
 	"frostline/service"
 )
 
-// through applies the read stage of a verb's declared policy to a call, as the pipeline does before the verb's handler.
-func through(r *Reads, policy service.ReadPolicy, c *service.Request) *service.Request {
+// through applies the read stage to a call, as the pipeline does before the handler of a verb that declares Native.ReadsSession; the
+// verbs that only poll the session (wait) get the gate alone.
+func through(r *Reads, reads bool, c *service.Request) *service.Request {
 	gate := &service.ReadGate{Host: r.StatusHost}
 	c.Reads = gate
-	_ = gate.Admit(context.Background(), policy, c)
+	if reads {
+		gate.Admit(context.Background(), c)
+	}
 	return c
 }
 

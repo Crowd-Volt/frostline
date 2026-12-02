@@ -23,7 +23,7 @@ import (
 // start, stop and status) drive the app's own observer. A folder a caller names arrives as the tar of a snapshot of it, so what is
 // read was copied by the caller's own client and holds nothing the caller could swap while it is read.
 
-// mediaCall is one call of a capture verb: the read gate, the session and the device the call names.
+// mediaCall is one call of a capture verb: the session and the device the call names.
 type mediaCall struct {
 	logs *logsCall
 	r    *run
@@ -83,9 +83,6 @@ func (v *Verbs) mediaDevice(ctx context.Context, m *mediaCall) (ports.Media, *se
 	dev, err := v.Media(ctx, model.DeviceID(m.c.Device))
 	if err != nil || dev == nil {
 		return nil, readFailure(err)
-	}
-	if m.c.RunOwnerOnly && !m.c.Owns(dev.Owner()) {
-		return nil, fail("permission", "the run is private to its owner")
 	}
 	return dev, nil
 }

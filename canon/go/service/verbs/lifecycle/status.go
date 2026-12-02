@@ -9,17 +9,15 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/limits"
-	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // Status serves `frostline status` from host-owned facts: the selected session and its run owner, the supervisor's /proc entry,
 // the kit's device profiles and release. What only the device runtime knows (the guest's frames, the forwards, the shared cache
 // and the background job, the processes and mounts of the launch) is asked of it (`_runtime state`) and merged over the
-// answer. It applies status's late read gate itself (authz.StatusRead).
+// answer.
 type Status struct{ Reads }
 
 // statusReply is the answer before the result envelope frostline_core.emit adds (the clock, and what the runtime reports).
@@ -28,12 +26,9 @@ type statusReply struct {
 	status.Result
 }
 
-// statusPermissionNext is frostline_core.default_next('permission', 'status'): the hint status.py's refusal carries.
-const statusPermissionNext = "write under /tmp, e.g. frostline status /tmp/out"
-
-// Native is status, ready to register: it changes nothing, and its read gate depends on the session's own records.
+// Native is status, ready to register: it changes nothing, and the pipeline reads the device's session record for it.
 func (h *Status) Native() service.Native {
-	return service.Native{Name: "status", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadStatus, OnLiveDevice: true}
+	return service.Native{Name: "status", Handle: h.Handle, Repeat: service.ReadOnly, ReadsSession: true}
 }
 
 // Handle answers one status call.
@@ -42,28 +37,17 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	if !statusArgv(c.Args.Argv()) {
 		return statusFailure(wire.CodeUsage, "status takes no arguments in the native route"), nil
 	}
-	read := c.Read // the read stage's (readgate.go): the device, its record as the caller may see it, and status's answer
+	read := c.Read // the read stage's (readgate.go): the device and its record
 	if read == nil || read.Err != nil {
 		return statusFailure(wire.CodeDeviceFailure, "the device's session record could not be read; nothing was done"), nil //nolint:nilerr // the failure is the reply
 	}
-	device, sess, subject := read.Subject.Device, read.Session, read.Subject
+	device, sess := read.Device, read.Session
 	now := float64(h.now().UnixNano()) / 1e9
-	answer, denial := read.Answer, read.Denial
 	var result status.Result
 	timeScale := 1
-	full := false
-	switch answer {
-	case authz.StatusDenied:
-		ms := status.Round(float64(h.now().Sub(started).Microseconds())/1000, 1)
-		return h.denied(c, denial, ms), nil
-	case authz.StatusUnclaimed:
-		result = status.Unclaimed(h.StatusHost.Kit(), now)
-	case authz.StatusFull:
-		full = true
-		if !subject.HasSession {
-			result = status.NoSession(h.StatusHost.Kit(), now)
-			break
-		}
+	if !read.Found {
+		result = status.NoSession(h.StatusHost.Kit(), now)
+	} else {
 		parsed, perr := status.ParseSession(sess.Raw)
 		if perr != nil {
 			return statusFailure(wire.CodeDeviceFailure, "the device's session record is malformed; nothing was done"), nil //nolint:nilerr // the failure is the reply
@@ -81,9 +65,7 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	if err != nil {
 		return statusFailure(wire.CodeDeviceFailure, "could not encode status"), nil //nolint:nilerr // the failure is the reply
 	}
-	if full {
-		body = h.withHostRecords(ctx, c, body)
-	}
+	body = h.withHostRecords(ctx, c, body)
 	ms := status.Round(float64(h.now().Sub(started).Microseconds())/1000, 1)
 	body = withClock(body, ms, timeScale)
 	if c.Reply == wire.ReplyTyped {
@@ -196,21 +178,4 @@ func (h *Status) statusMarks(c *service.Request) status.Marks {
 		return status.UnicodeMarks
 	}
 	return h.Marks(c)
-}
-
-// denied answers as frostline_core's Fail('permission', ...) does for status, on the error stream as the server's own refusals are,
-// with the call's ms as emit adds it. A host fact that could not be read keeps its own next step (frostline doctor): writing under
-// /tmp does not help with an unreadable account database (REVIEW-1596 N1).
-func (h *Status) denied(c *service.Request, d *authz.Denial, ms float64) service.Reply {
-	next := statusPermissionNext
-	if d.Message == authz.FactErrorMessage && d.Next != "" {
-		next = d.Next
-	}
-	f := service.DenialFailure(d)
-	f.Cmd, f.Next, f.MS = "status", next, &ms
-	// emit: a JSON refusal on stdout; frostline_human.failure on stderr
-	f.Human = func(m status.Marks) []string {
-		return []string{m.Fail + " " + status.Sentence(d.Message), "  Next:  " + observe.TerminalText(next)}
-	}
-	return f.Reply(c, h.statusMarks(c))
 }

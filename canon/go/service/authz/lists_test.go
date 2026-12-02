@@ -18,25 +18,24 @@ import (
 // The authz name lists are functions of the catalog (each verb's manifest declares core_role and guard), not lists of their own.
 // These tests hold the declarations to the rules the lists carried.
 
-// A step the core runs itself, the stores, and the member-typeable underscore verbs are disjoint kinds: a step is never typed by
-// anyone, a member-hidden verb is never a step, and the runtime-only verbs are exactly those the shared-box rule hides.
+// memberTyped is an underscore verb the person's own client helpers run (_shot, _scrub, _blob ...): not a step of the core.
+func memberTyped(name string) bool {
+	role, ok := schema.RoleOf(name)
+	return ok && strings.HasPrefix(name, "_") && role.SharedBox == "member"
+}
+
+// A step the core runs itself and a store verb are disjoint kinds: a step is never typed by anyone and never one a member may type,
+// and a store verb names no device.
 func TestTheDeclaredRolesAreConsistent(t *testing.T) {
 	roles := schema.Roles()
 	if len(roles) < 60 {
 		t.Fatalf("only %d verbs have a declared role", len(roles))
 	}
 	for name, role := range roles {
-		hiddenFromMembers := role.SharedBox == "runtime/admin"
-		got := (strings.HasPrefix(name, "_") && !memberHidden(name)) || Internal(name)
-		if got != hiddenFromMembers {
-			t.Errorf("%s: the shared-box rule hides it from members %v, its manifest says shared_box %q", name, got, role.SharedBox)
+		if InternalStep(name) && (role.SharedBox != "runtime/admin" || memberTyped(name) || !strings.HasPrefix(name, "_")) {
+			t.Errorf("%s is a core step and must be a runtime/admin underscore verb nobody may type (shared_box %q)", name, role.SharedBox)
 		}
-		if InternalStep(name) {
-			if !hiddenFromMembers || memberHidden(name) || !strings.HasPrefix(name, "_") {
-				t.Errorf("%s is a core step and must be a runtime/admin underscore verb nobody may type (shared_box %q)", name, role.SharedBox)
-			}
-		}
-		if StoreVerb(name) && (!hiddenFromMembers || role.DeviceGate != "exempt" || InternalStep(name)) {
+		if StoreVerb(name) && (role.SharedBox != "runtime/admin" || role.DeviceGate != "exempt" || InternalStep(name)) {
 			t.Errorf("%s is a store verb: runtime/admin, naming no device, and not a step (%+v)", name, role)
 		}
 	}
@@ -83,7 +82,7 @@ func TestEveryStepTheCoreRunsIsDeclaredAndEveryDeclaredStepIsRun(t *testing.T) {
 	}
 	slices.Sort(steps)
 	for name := range used {
-		if !InternalStep(name) && !memberHidden(name) && !StoreVerb(name) {
+		if !InternalStep(name) && !memberTyped(name) && !StoreVerb(name) {
 			t.Errorf("%s is run by the core's adapters or verbs and declares no core_role: add core_role \"step\" to verbs/%s.json", name, name)
 		}
 	}
@@ -94,20 +93,5 @@ func TestEveryStepTheCoreRunsIsDeclaredAndEveryDeclaredStepIsRun(t *testing.T) {
 	}
 	if !slices.Contains(steps, "_record-capture") || !slices.Contains(steps, "_runtime") {
 		t.Fatalf("steps %v miss _record-capture or _runtime", steps)
-	}
-}
-
-// Go and Python agree on who may type which underscore verb: the Python CLI reads the same declaration (frostline_users).
-func TestMemberHiddenIsTheDeclaredMemberVerbs(t *testing.T) {
-	want := []string{"_blob", "_enroll", "_evidence", "_forward-agent", "_forward-ended", "_read-run", "_scrub", "_shot"}
-	var got []string
-	for name := range schema.Roles() {
-		if memberHidden(name) {
-			got = append(got, name)
-		}
-	}
-	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		t.Fatalf("member-typeable underscore verbs %v, want %v", got, want)
 	}
 }

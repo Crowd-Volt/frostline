@@ -28,7 +28,7 @@ func (f *fakeAutopsy) Analyze(_ context.Context, req *ports.AutopsyRequest) (por
 
 const autopsyResult = `{"ok":true,"cmd":"autopsy","schema_version":1,"run":{"name":"r-live"},"verdict":{"kind":"abort","summary":"it aborted"}}`
 
-func serveAutopsy(t *testing.T, host ports.LogHost, w *oracleWorld, engine *fakeAutopsy, args string, output wire.OutputMode) (map[string]json.RawMessage, string) {
+func serveAutopsy(t *testing.T, host ports.LogHost, engine *fakeAutopsy, args string, output wire.OutputMode) (map[string]json.RawMessage, string) {
 	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
@@ -50,7 +50,7 @@ func serveAutopsy(t *testing.T, host ports.LogHost, w *oracleWorld, engine *fake
 		Commit: func() error { return nil },
 	}
 	clock := Clock{Now: func() time.Time { return time.Unix(1_700_000_000, 0) }}
-	verbs := &Verbs{Logs: host, Facts: worldFacts{owners: w.Owners}, Clock: clock}
+	verbs := &Verbs{Logs: host, Clock: clock}
 	if engine != nil {
 		verbs.Autopsy = engine
 	}
@@ -64,7 +64,7 @@ func TestAutopsyAsksTheKitAboutTheRunTheCoreResolved(t *testing.T) {
 	t.Parallel()
 	w := reportWorld()
 	engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult), Human: []string{"Autopsy r-live [abort / app]: it aborted"}}}
-	body, _ := serveAutopsy(t, openWorld(w), w, engine, `{"run":"r-live"}`, wire.OutputJSON)
+	body, _ := serveAutopsy(t, openWorld(w), engine, `{"run":"r-live"}`, wire.OutputJSON)
 	if string(body["ok"]) != "true" || string(body["cmd"]) != `"autopsy"` || len(engine.asked) != 1 {
 		t.Fatalf("answer %v, asked %d", body, len(engine.asked))
 	}
@@ -76,7 +76,7 @@ func TestAutopsyAsksTheKitAboutTheRunTheCoreResolved(t *testing.T) {
 		t.Errorf("a named run asked for the forwards: %q", got.ForwardDir)
 	}
 	// the answer keeps the engine's key order
-	if _, text := serveAutopsy(t, openWorld(w), w, engine, `{"run":"r-live"}`, wire.OutputJSON); !strings.HasPrefix(text, `{"ok":true,"cmd":"autopsy","schema_version":1,"run":`) {
+	if _, text := serveAutopsy(t, openWorld(w), engine, `{"run":"r-live"}`, wire.OutputJSON); !strings.HasPrefix(text, `{"ok":true,"cmd":"autopsy","schema_version":1,"run":`) {
 		t.Errorf("answer %s", text)
 	}
 }
@@ -85,7 +85,7 @@ func TestAutopsyWithoutARunNamesTheDevicesForwardsAndPrintsTheReadableLines(t *t
 	t.Parallel()
 	w := reportWorld()
 	engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult), Human: []string{"Autopsy r-live [abort / app]: it aborted", "  next: x"}}}
-	_, text := serveAutopsy(t, openWorld(w), w, engine, `{}`, wire.OutputHuman)
+	_, text := serveAutopsy(t, openWorld(w), engine, `{}`, wire.OutputHuman)
 	got := engine.asked[0]
 	if !strings.HasSuffix(got.ForwardDir, "/frostline-agent/forward") || !got.Human {
 		t.Errorf("asked %+v", got)
@@ -100,14 +100,14 @@ func TestAutopsyRefusesWhatTheEngineRefusesAndNeverTrustsAMissingTool(t *testing
 	w := reportWorld()
 	for _, c := range []struct{ error, kind string }{{"permission", "permission"}, {"not-found", "not-found"}, {"what", "device-failed"}} {
 		engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Error: c.error, Message: "no"}}
-		body, _ := serveAutopsy(t, openWorld(w), w, engine, `{"run":"r-live"}`, wire.OutputJSON)
+		body, _ := serveAutopsy(t, openWorld(w), engine, `{"run":"r-live"}`, wire.OutputJSON)
 		var kind string
 		_ = json.Unmarshal(body["error"], &kind)
 		if string(body["ok"]) != "false" || kind != c.kind || string(body["next"]) == "" {
 			t.Errorf("engine said %q: %v", c.error, body)
 		}
 	}
-	if body, _ := serveAutopsy(t, openWorld(w), w, nil, `{"run":"r-live"}`, wire.OutputJSON); string(body["error"]) != `"device-failed"` {
+	if body, _ := serveAutopsy(t, openWorld(w), nil, `{"run":"r-live"}`, wire.OutputJSON); string(body["error"]) != `"device-failed"` {
 		t.Errorf("without a tool: %v", body)
 	}
 }
@@ -118,7 +118,7 @@ func TestAutopsyReadsNoPathOutsideTheRunsFolder(t *testing.T) {
 	w := reportWorld()
 	for _, arg := range []string{"/etc", "../outside", "/var/lib/frostline/runs/../x", "r-live/sub", "."} {
 		engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-		body, _ := serveAutopsy(t, openWorld(w), w, engine, `{"run":`+string(autopsyJSON(t, arg))+`}`, wire.OutputJSON)
+		body, _ := serveAutopsy(t, openWorld(w), engine, `{"run":`+string(autopsyJSON(t, arg))+`}`, wire.OutputJSON)
 		var kind string
 		_ = json.Unmarshal(body["error"], &kind)
 		if len(engine.asked) != 0 || kind != "not-found" {
@@ -142,7 +142,7 @@ func TestAutopsyOfAnotherRunCarriesNoSessionOrForwards(t *testing.T) {
 	t.Parallel()
 	w := reportWorld()
 	engine := &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}
-	serveAutopsy(t, openWorld(w), w, engine, `{"run":"r-live"}`, wire.OutputJSON)
+	serveAutopsy(t, openWorld(w), engine, `{"run":"r-live"}`, wire.OutputJSON)
 	got := engine.asked[0]
 	if got.ForwardDir != "" {
 		t.Errorf("a named run asked for forwards: %+v", got)

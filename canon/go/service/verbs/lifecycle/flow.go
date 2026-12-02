@@ -41,7 +41,7 @@ type Flow struct {
 // its steps again, as it always did; the engine and the device's own state decide what a second run finds. It shares its device
 // with the calls that look at it and stop it, as every legacy verb did.
 func (h *Flow) Native() service.Native {
-	return service.Native{Name: "flow", Handle: h.Handle, Repeat: service.Converges, Gate: service.LateWrite, OwnDevice: true, Concurrent: true}
+	return service.Native{Name: "flow", Handle: h.Handle, Repeat: service.Converges, Concurrent: true}
 }
 
 func flowUsage(message string) error { return failure(wire.CodeUsage, message) }

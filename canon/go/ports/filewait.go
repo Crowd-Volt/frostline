@@ -14,11 +14,8 @@ type FileLook struct {
 	Denied bool
 }
 
-// FileWatch is how the core looks at a path a caller named (`wait --for file`): one read of the path, and the device folders a member
-// may name. It changes nothing.
+// FileWatch is how the core looks at a path a caller named (`wait --for file`): one read of the path. It changes nothing.
 type FileWatch interface {
 	// Look resolves path and says what it is.
 	Look(path string) FileLook
-	// DeviceTrees are the folders of the box's devices, each with its links resolved, by device name.
-	DeviceTrees() (map[string]string, error)
 }

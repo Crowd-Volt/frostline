@@ -61,37 +61,6 @@ func TestNamespacedApp(t *testing.T) {
 	}
 }
 
-// The refusals are the words a stock 4.38.6 box printed.
-func TestCheckAppOwner(t *testing.T) {
-	mine := InstalledApp{Owner: "alice", Stem: "Demo", Namespaced: true}
-	theirs := InstalledApp{Owner: "alice", Stem: "Demo", Namespaced: true}
-	shared := InstalledApp{Owner: "root", Stem: "Shared"}
-	old := InstalledApp{Stem: "Old"}
-	for name, c := range map[string]struct { //nolint:govet // a test table
-		app          InstalledApp
-		user         string
-		admin, force bool
-		verb         string
-		message, nxt string
-	}{
-		"owner":            {app: mine, user: "alice", verb: "add"},
-		"no accounts":      {app: theirs, verb: "add"},
-		"admin forces":     {app: theirs, user: "rowan", admin: true, force: true, verb: "add"},
-		"admin without":    {app: theirs, user: "rowan", admin: true, verb: "add", message: "alice/Demo is not yours (it belongs to alice): add needs its owner (or --force)", nxt: "frostline add alice/Demo --force   (you are an admin)"},
-		"member add":       {app: theirs, user: "bob", verb: "add", message: "alice/Demo is not yours (it belongs to alice): add needs its owner or an admin with --force", nxt: "frostline add PATH --name Demo   (your own copy, bob/Demo)"},
-		"member remove":    {app: shared, user: "bob", verb: "remove", message: "Shared is not yours (it belongs to root): remove needs its owner or an admin with --force", nxt: "frostline apps   (yours are listed as bob/NAME)"},
-		"before team mode": {app: old, user: "bob", verb: "add", message: "Old is not yours (a shared app added before multi-user mode belongs to the admins): add needs its owner or an admin with --force", nxt: "frostline add PATH --name Old   (your own copy, bob/Old)"},
-	} {
-		got := CheckAppOwner(c.app, c.user, c.admin, c.force, c.verb)
-		switch {
-		case c.message == "" && got != nil:
-			t.Errorf("%s: refused: %+v", name, got)
-		case c.message != "" && (got == nil || got.Message != c.message || got.Next != c.nxt):
-			t.Errorf("%s: got %+v, want %q / %q", name, got, c.message, c.nxt)
-		}
-	}
-}
-
 func TestArchiveEntryError(t *testing.T) {
 	for _, c := range []struct { //nolint:govet // a test table
 		name    string

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"frostline/adapters/sqlite"
-	"frostline/domain/lifecycle"
 	"frostline/ports"
 )
 
@@ -185,35 +184,6 @@ func TestAnAddOverAnOldCopyExchangesItAndRemovesNoOtherApp(t *testing.T) {
 	}
 	if tmp, _ := filepath.Glob(filepath.Join(s.State, "tmp", "*")); len(tmp) != 0 {
 		t.Fatalf("staging left %v", tmp)
-	}
-}
-
-func TestTheOwnershipRuleRunsUnderTheLockBeforeAnythingIsReplaced(t *testing.T) {
-	s := testStore(t)
-	st := mustStage(t, s, tarOf(t, goodApp()))
-	if _, err := s.Install(st, &ports.AppPlan{Owner: "alice"}); err != nil {
-		t.Fatal(err)
-	}
-	_ = st.Close()
-	other, err := stage(t, s, tarOf(t, goodApp()), "Demo.app")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = other.Close() }()
-	_, err = s.Install(other, &ports.AppPlan{Owner: "alice", Check: func(app lifecycle.InstalledApp) *lifecycle.AppRefusal {
-		if app.Owner != "alice" || !app.Namespaced {
-			t.Errorf("the rule saw %+v", app)
-		}
-		return &lifecycle.AppRefusal{Message: "not yours", Next: "elsewhere"}
-	}})
-	if e := refusal(t, err); e.Class != "permission" || e.What != "not yours" || e.Next != "elsewhere" {
-		t.Fatalf("got %+v", e)
-	}
-	if _, ok := s.Existing("alice/Demo"); !ok {
-		t.Fatal("the installed app is gone")
-	}
-	if left, _ := filepath.Glob(filepath.Join(s.State, "apps", "alice", "*")); len(left) != 1 {
-		t.Fatalf("a refused add changed the registry folder: %v", left)
 	}
 }
 

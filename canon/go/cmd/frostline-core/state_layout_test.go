@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
 	"frostline/api/wire"
 	"frostline/service"
@@ -29,11 +28,6 @@ func TestInstalledAgentRegistryReaders(t *testing.T) {
 	owners := testOwners(t)
 	for key, id := range map[string]string{"canary-core": "named-session", sqlite.SoloSession: "solo-session"} {
 		seedSession(t, owners, key, []byte(fmt.Sprintf(`{"id":%q,"state":"ready","supervisor_pid":%d}`, id, os.Getpid())))
-	}
-	must(t, owners.SetOwner(t.Context(), sqlite.OwnerDevice, "canary-core", "alice"))
-	h := hostfacts.Host{State: state, Owners: owners}
-	if owner, found, err := h.Owner("canary-core"); err != nil || !found || owner != "alice" {
-		t.Errorf("owner = %q, found = %t, err = %v", owner, found, err)
 	}
 	// this test process stands in for both supervisors: a /proc whose entry for it names them
 	proc := filepath.Join(t.TempDir(), fmt.Sprint(os.Getpid()))

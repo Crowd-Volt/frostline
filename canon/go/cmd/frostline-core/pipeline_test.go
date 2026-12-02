@@ -9,14 +9,12 @@ import (
 	"maps"
 	"net"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"frostline/adapters/hostfacts"
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/model"
@@ -32,7 +30,7 @@ func productionNatives(t *testing.T) *service.Natives {
 	bridge := &legacyBridge{owners: store}
 	bridge.archives.sessions = store
 	cat := catalog()
-	families, closeNatives, err := coreFamilies(t.Context(), bridge, store, cat, hostfacts.Host{State: state, Owners: store},
+	families, closeNatives, err := coreFamilies(t.Context(), bridge, store, cat,
 		func(string) (uint32, error) { return 0, errors.New("not a member") }, nil, newBlobStore(state, &bridge.archives),
 		t.TempDir(), state, 0, "owner")
 	if err != nil {
@@ -59,43 +57,6 @@ func TestTheRegistryIsTheManifestsGoVerbs(t *testing.T) {
 	slices.Sort(want)
 	if got := productionNatives(t).Names(); !slices.Equal(got, want) {
 		t.Fatalf("registered %v, the manifest's Go verbs %v", got, want)
-	}
-}
-
-// A verb's OnLiveDevice is frostline_core.ACTS_ON_LIVE_DEVICE: a verb that flips to Go and is in the Python set is scoped.
-func TestScopedVerbsAreThoseOnPythonsLiveDeviceList(t *testing.T) {
-	t.Parallel()
-	source, err := os.ReadFile("../../../stack/tools/frostline_core.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listed := regexp.MustCompile(`(?s)ACTS_ON_LIVE_DEVICE = frozenset\(\((.*?)\)\)`).FindSubmatch(source)
-	if listed == nil {
-		t.Fatal("ACTS_ON_LIVE_DEVICE not found")
-	}
-	python := map[string]bool{}
-	for _, name := range regexp.MustCompile(`'([a-z-]+)'`).FindAllStringSubmatch(string(listed[1]), -1) {
-		python[name[1]] = true
-	}
-	registry := productionNatives(t)
-	checked := 0
-	for _, native := range registry.Verbs() {
-		// The observation waits gate their reads themselves, and are in Python's set for a reason that is not the live device.
-		if slices.Contains([]string{"expect", "find", "wait-for", "wait-stable"}, native.Name) {
-			continue
-		}
-		checked++
-		if live := native.OnLiveDevice || native.LiveWhen != nil; live != python[native.Name] { // snapshot is live for its thread snapshot only
-			t.Errorf("%s: OnLiveDevice %v, Python's ACTS_ON_LIVE_DEVICE %v", native.Name, live, python[native.Name])
-		}
-	}
-	for name := range python {
-		if _, registered := registry.Lookup(name); !registered && catalog().Verbs[name].Impl == string(service.ImplGo) {
-			t.Errorf("%s is served by Go and acts on a live device, and is not registered", name)
-		}
-	}
-	if checked < 10 {
-		t.Fatalf("only %d verbs checked", checked)
 	}
 }
 
@@ -139,7 +100,7 @@ func (l *lockedBuffer) lines() []string {
 // walkBox serves natives on the real manifest and a socket, as the service account on a box with no team. The call log goes to runs and the core's log to logs.
 func walkBox(t *testing.T, natives *service.Natives) (sock string, runs *walkRuns, logs *lockedBuffer) {
 	t.Helper()
-	uid, _, _ := me(t)
+	uid, _ := me(t)
 	cat := catalog()
 	verbs, err := service.ManifestFromSchema(cat)
 	if err != nil {
@@ -154,7 +115,7 @@ func walkBox(t *testing.T, natives *service.Natives) (sock string, runs *walkRun
 	state := t.TempDir()
 	runs, logs = &walkRuns{}, &lockedBuffer{}
 	srv, err := service.NewServer(&service.Config{Admission: local.NewAdmission(uid, "test"),
-		Facts: hostfacts.Host{State: state}, Reads: newStatusDeps("", state, hostfacts.Host{State: state}, testOwners(t)), Verbs: verbs, Decoders: decoders, EnvKeep: keep, Natives: natives,
+		Reads: newStatusDeps("", state, testOwners(t)), Verbs: verbs, Decoders: decoders, EnvKeep: keep, Natives: natives,
 		CallLog: calllog.New(runs), Log: slog.New(slog.NewTextHandler(logs, nil))})
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +256,7 @@ func TestEveryRegisteredVerbRunsThePipeline(t *testing.T) {
 				line = candidate
 			}
 		}
-		for _, want := range []string{"verb=" + native.Name, "by=go", "gate=" + native.Gate.String(), "repeat=" + native.Repeat.String(), "exit=0"} {
+		for _, want := range []string{"verb=" + native.Name, "by=go", "repeat=" + native.Repeat.String(), "exit=0"} {
 			if !strings.Contains(line, want) {
 				t.Errorf("%s: served line %q misses %s", native.Name, line, want)
 			}
@@ -318,7 +279,7 @@ func TestAHandlerThatFailsIsAnsweredByThePipeline(t *testing.T) {
 	}
 	var verbs []service.Native
 	for name, handle := range failures {
-		verbs = append(verbs, service.Native{Name: name, Handle: handle, Usage: service.NoUsage, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadRefused})
+		verbs = append(verbs, service.Native{Name: name, Handle: handle, Usage: service.NoUsage, Repeat: service.ReadOnly})
 	}
 	natives, err := service.NewNatives(verbs...)
 	if err != nil {
@@ -378,35 +339,13 @@ func TestTheRuntimeStepIsNoCommandAnyCallerCanName(t *testing.T) {
 	}
 }
 
-// The read policies the core's own verbs declare are the late read gate's list: a screen read that declared ReadOwn would skip the
-// gate, and nothing else would notice.
-func TestTheCoresVerbsDeclareTheReadPolicyTheGateNeeds(t *testing.T) {
+// Only status asks the pipeline for the device's session record before its handler; wait reads the record itself as it changes.
+func TestOnlyStatusAsksTheReadStageForTheSession(t *testing.T) {
 	t.Parallel()
 	registry := productionNatives(t)
-	want := []struct {
-		verbs  []string
-		policy service.ReadPolicy
-	}{
-		{[]string{"look", "screenshot", "ui-tree", "wait-for", "wait-stable", "find", "expect", "audio", "motion", "frame", "record"}, service.ReadRefused},
-		{[]string{"status"}, service.ReadStatus},
-		{[]string{"wait", "snapshot"}, service.ReadHanded},
-		{[]string{"logs", "report", "autopsy", "doctor", "ps", "devices", "apps", "version"}, service.ReadOwn},
-	}
-	for _, group := range want {
-		policy := group.policy
-		for _, name := range group.verbs {
-			native, ok := registry.Lookup(name)
-			if !ok {
-				continue // a verb the manifest does not call Go is not registered
-			}
-			if native.Read != policy {
-				t.Errorf("%s declares read policy %s, the gate needs %s", name, native.Read, policy)
-			}
-		}
-	}
-	for _, name := range registry.Names() {
-		if native, _ := registry.Lookup(name); native.Gate == service.LateRead && native.Read == service.ReadUndeclared {
-			t.Errorf("%s is a late read with no read policy", name)
+	for _, native := range registry.Verbs() {
+		if native.ReadsSession != (native.Name == "status") {
+			t.Errorf("%s: ReadsSession %v", native.Name, native.ReadsSession)
 		}
 	}
 }

@@ -18,7 +18,6 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // fakeStore is a registry holding the apps named in existing (by filed name, to their owner) and a staged app of one name.
@@ -328,20 +327,19 @@ func TestHumanLines(t *testing.T) {
 	}
 }
 
-func TestAddIsRegisteredAsAGrantedVerbThatConverges(t *testing.T) {
+func TestAddIsRegisteredAsAVerbThatConverges(t *testing.T) {
 	var found bool
 	for _, n := range testFamily().Verbs {
 		if n.Name == "add" {
-			found = n.Repeat == service.Converges && n.Gate == service.GrantRequired
+			found = n.Repeat == service.Converges
 		}
 	}
 	if !found {
-		t.Fatal("add is not registered as granted and converging")
+		t.Fatal("add is not registered as converging")
 	}
 	if _, err := service.NewFamilies(testFamily()); err != nil {
 		t.Fatal(err)
 	}
-	_ = authz.AdminGroup
 }
 
 func archiveCall(t *testing.T, size int64) *service.Request {

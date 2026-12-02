@@ -49,7 +49,7 @@ type Test struct {
 // with the ones that stop it (the runner ends each iteration with a `down` through the front). A repeated call names the same
 // run folder, which the runner refuses unless --replace says otherwise.
 func (h *Test) Native() service.Native {
-	return service.Native{Name: "test", Handle: h.Handle, Repeat: service.Converges, Gate: service.LateWrite, Concurrent: true, OwnDevice: true}
+	return service.Native{Name: "test", Handle: h.Handle, Repeat: service.Converges, Concurrent: true}
 }
 
 // Handle answers one test call.

@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"time"
 
-	"frostline/domain/model"
 	"frostline/internal/sampler"
 	"frostline/ports"
 )
@@ -134,7 +133,6 @@ func truthy(r json.RawMessage) bool {
 	return true
 }
 
-func (c *clockControl) Owner() model.Owner     { return c.dev.Owner() }
 func (c *clockControl) Alive() ports.Aliveness { return c.dev.Alive() }
 func (c *clockControl) Close() {
 	c.stop()

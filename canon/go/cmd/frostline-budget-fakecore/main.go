@@ -20,16 +20,9 @@ import (
 	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 	"frostline/service/journal"
 )
 
-type noFacts struct{}
-
-func (noFacts) InGroup(string, string) (bool, error) { return false, nil }
-func (noFacts) MemberList() ([]string, error)        { return nil, nil }
-func (noFacts) UID(string) (uint32, bool, error)     { return 0, false, nil }
-func (noFacts) Owner(string) (string, bool, error)   { return "", false, nil }
 func fakeReply(verb string) service.Handler {
 	return func(_ context.Context, c *service.Request) (service.Reply, error) {
 		_, _ = c.Stdout.Write([]byte(`{"ok":true,"cmd":"` + verb + `"}` + "\n"))
@@ -92,8 +85,6 @@ func reportResources() {
 	}()
 }
 
-var _ authz.Facts = noFacts{}
-
 func main() {
 	socket := flag.String("socket", "", "socket path")
 	collect := flag.Bool("collect", false, "emit handler resource counts")
@@ -120,11 +111,11 @@ func main() {
 	}
 	decoders := service.NativeDecoders(catalog()) // tap and look are native verbs: each takes the decoder the real service gives it
 	natives, nativesErr := service.NewNatives(
-		service.Native{Name: "tap", Handle: tapHandler, Repeat: service.Journaled, Gate: service.GrantRequired, OnLiveDevice: true},
-		service.Native{Name: "look", Handle: fakeReply("look"), Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadOwn, OnLiveDevice: true})
+		service.Native{Name: "tap", Handle: tapHandler, Repeat: service.Journaled},
+		service.Native{Name: "look", Handle: fakeReply("look"), Repeat: service.ReadOnly})
 	srv, err := service.NewServer(&service.Config{
 		Admission: local.NewAdmission(uint32(os.Getuid()), "fake"), //nolint:gosec // a uid
-		Facts:     noFacts{}, Verbs: verbs, Decoders: decoders,
+		Verbs:     verbs, Decoders: decoders,
 		Natives: natives, EnvKeep: keep,
 	})
 	if err != nil || nativesErr != nil {

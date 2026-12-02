@@ -56,8 +56,8 @@ func newSettleBox(t *testing.T, watch func(context.Context) *service.Tail) *sett
 		return service.Reply{Result: json.RawMessage(`{"ok":true,"labels":[]}`)}, nil
 	}
 	natives, err := service.NewNatives(
-		service.Native{Name: "swipe", Handle: swipe, Repeat: service.Journaled, Gate: service.GrantRequired},
-		service.Native{Name: "look", Handle: look, Usage: service.NoUsage, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadRefused})
+		service.Native{Name: "swipe", Handle: swipe, Repeat: service.Journaled},
+		service.Native{Name: "look", Handle: look, Usage: service.NoUsage, Repeat: service.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
 	}

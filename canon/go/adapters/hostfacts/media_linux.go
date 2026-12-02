@@ -27,8 +27,6 @@ func OpenMedia(state string, uid uint32, owners StateBook) ports.MediaOpener {
 	}
 }
 
-func (m media) Owner() model.Owner { return m.session.Owner() }
-
 func (m media) TimeScale() int64 { return max(1, int64(m.session.TimeScale())) }
 
 func (m media) Close() {}

@@ -137,9 +137,6 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 		return tap.Call{}, fmt.Errorf("tap session: %w", err)
 	}
 	sessionOwner := session.Owner
-	if !call.Reaches(sessionOwner) {
-		return tap.Call{}, model.Fail(model.CodeDenied, model.StagePlan, model.EffectNone, "device is private to its owner")
-	}
 	if sessionOwner == "" {
 		sessionOwner = n.owner
 	}

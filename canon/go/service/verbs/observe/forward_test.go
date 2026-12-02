@@ -127,30 +127,3 @@ func TestForwardHumanLineIsTheGenericOne(t *testing.T) {
 		t.Errorf("line %q", got.text)
 	}
 }
-
-// A device nobody has started is answered from what its folder holds, not from nothing: a client arms its forwards first.
-func TestForwardNothingRunningReadsTheFolderOfANeverStartedDevice(t *testing.T) {
-	t.Parallel()
-	row := json.RawMessage(`{"id":"armed","port":8081}`)
-	host := &fakeForwards{found: map[string]ports.ForwardList{"u1-d": {Live: []json.RawMessage{row}}}, address: "127.100.0."}
-	clock := &fakeClock{now: time.Unix(1000, 0)}
-	native := (&Forward{Host: host, Clock: clock.Clock()}).Native()
-	if native.NothingRunning == nil || !native.NothingRunningNamed || !native.StartScoped || !native.OwnDevice || native.Gate != service.GrantRequired {
-		t.Fatalf("forward is registered as %+v", native)
-	}
-	cat, err := schema.Commands()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for action, want := range map[string]string{"ls": `"forwards":[` + string(row) + `]`, "address": `"address":"127.100.0.u1-d"`} {
-		args, err := service.SchemaDecoder(&cat, "forward")([]byte(`{"action":"` + action + `"}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out bytes.Buffer
-		reply := native.NothingRunning(&service.Request{Verb: "forward", Device: "u1-d", Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &out})
-		if reply.Code != 0 || !strings.Contains(out.String(), want) || !strings.Contains(out.String(), `"device":"u1-d"`) {
-			t.Errorf("%s answered %s (code %d)", action, out.String(), reply.Code)
-		}
-	}
-}

@@ -44,7 +44,7 @@ type PushBudget struct {
 // for a device nobody has started, or one that runs a session from before accounts, depends on the device's live state, which
 // the handler asks first (frostline_users.device_check), so it takes the late write gate.
 func (h *Push) Native() service.Native {
-	return service.Native{Name: "push-file", Handle: h.Handle, Repeat: service.Converges, Gate: service.LateWrite, OwnDevice: true}
+	return service.Native{Name: "push-file", Handle: h.Handle, Repeat: service.Converges}
 }
 
 const pushNext = "frostline help push-file"

@@ -96,25 +96,3 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
-
-// A claim is one statement: the first account to ask owns a free device, the same account asking again still does, and no other
-// account ever takes it from them (an `up` is the one writer that replaces).
-func TestClaimDeviceOwnerNeverTakesAnotherAccountsDevice(t *testing.T) {
-	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
-	ctx := t.Context()
-	for _, step := range []struct {
-		account string
-		owned   bool
-	}{{"alice", true}, {"alice", true}, {"bob", false}, {"carol", false}} {
-		owned, err := store.ClaimDeviceOwner(ctx, "a-s1", step.account)
-		if err != nil || owned != step.owned {
-			t.Fatalf("%s claims a-s1: owned %v err %v, want %v", step.account, owned, err, step.owned)
-		}
-	}
-	if o, found, err := store.Owner(ctx, sqlite.OwnerDevice, "a-s1"); err != nil || !found || o != "alice" {
-		t.Fatalf("owner of a-s1: %q %v %v", o, found, err)
-	}
-	if _, err := store.ClaimDeviceOwner(ctx, "../x", "alice"); !errors.Is(err, sqlite.ErrOwnerRecord) {
-		t.Fatalf("a bad device name: %v", err)
-	}
-}

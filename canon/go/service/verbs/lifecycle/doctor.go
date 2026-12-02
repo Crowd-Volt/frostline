@@ -21,7 +21,7 @@ type Doctor struct{ Reads }
 
 // Native is doctor, ready to register: it reads and changes nothing (--bisect launches, and the runtime gates it as a launch).
 func (h *Doctor) Native() service.Native {
-	return service.Native{Name: "doctor", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadOwn}
+	return service.Native{Name: "doctor", Handle: h.Handle, Repeat: service.ReadOnly}
 }
 
 // Handle answers one doctor call.

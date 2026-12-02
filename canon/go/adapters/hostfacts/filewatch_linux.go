@@ -12,7 +12,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"frostline/internal/statelayout"
 	"frostline/ports"
 )
 
@@ -53,23 +52,6 @@ func (FileWatch) Look(path string) ports.FileLook {
 		}
 	}
 	return out
-}
-
-// DeviceTrees implements ports.FileWatch.
-func (f FileWatch) DeviceTrees() (map[string]string, error) {
-	dir := filepath.Join(statelayout.AgentRoot(f.State), "devices")
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]string{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("list the devices: %w", err)
-	}
-	out := make(map[string]string, len(entries))
-	for _, e := range entries {
-		out[e.Name()] = realpath(filepath.Join(dir, e.Name()))
-	}
-	return out, nil
 }
 
 func accountName() string {

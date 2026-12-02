@@ -15,7 +15,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"frostline/domain/model"
 	"frostline/internal/events"
 	"frostline/ports"
 )
@@ -40,8 +39,6 @@ var (
 
 // Folder is a launch's control folder and the facts beside it the clock needs. Names are file names in the folder, never paths.
 type Folder interface {
-	// Owner is the session run's owner.
-	Owner() model.Owner
 	// HasLaunch says the session names the launch run whose control folder this is.
 	HasLaunch() bool
 	// HasControl says the control folder is there and private to the host user.
@@ -80,7 +77,6 @@ type Folder interface {
 type controlFolder struct {
 	run         *os.File
 	displayStep func(context.Context) (bool, error)
-	owner       model.Owner
 	ref         ports.ControlRef
 }
 
@@ -88,15 +84,13 @@ var _ Folder = (*controlFolder)(nil)
 
 // NewFolder pins the launch's control folder. displayStep says whether the device's frames folder holds display.step (the frames
 // folder is the device's: its reading is the caller's, through the guest adapter).
-func NewFolder(ref ports.ControlRef, owner model.Owner, displayStep func(context.Context) (bool, error)) Folder {
-	f := &controlFolder{ref: ref, owner: owner, displayStep: displayStep}
+func NewFolder(ref ports.ControlRef, displayStep func(context.Context) (bool, error)) Folder {
+	f := &controlFolder{ref: ref, displayStep: displayStep}
 	if run, err := openControlRun(ref); err == nil {
 		f.run = run
 	}
 	return f
 }
-
-func (f *controlFolder) Owner() model.Owner { return f.owner }
 
 // Changes is the folder's inotify watch: the runner and the host both publish by rename, link or write-and-close. The runner's
 // end is not told this way (no event without its pid; its lock on the time page cannot be waited on and then abandoned), so a

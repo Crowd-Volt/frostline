@@ -41,8 +41,6 @@ func OpenObserver(state string, uid uint32, owners StateBook) ports.ObserverOpen
 	}
 }
 
-func (o observer) Owner() model.Owner { return o.session.Owner() }
-
 func (o observer) Geometry() model.Geometry { return o.session.Geometry() }
 
 func (o observer) TimeScale() int64 { return max(1, int64(o.session.TimeScale())) }

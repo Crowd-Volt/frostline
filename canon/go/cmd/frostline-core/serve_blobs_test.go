@@ -30,7 +30,7 @@ func TestServeBlobsAreTheCoreStore(t *testing.T) {
 	}
 	s, _ := testBlobStore(t, 1<<30)
 	b := newBoxWith(t, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
-	uid, _, _ := me(t)
+	uid, _ := me(t)
 	blobs := memberserve.NewBlobs(b.sock)
 	ctx := t.Context()
 	data := bytes.Repeat([]byte("frostline "), 100_000)
@@ -148,7 +148,7 @@ func TestServeUploadAndCallThroughTheCore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	uid, _, _ := me(t)
+	uid, _ := me(t)
 	if st, serr := s.stat(t.Context(), uid, blobDigest(d)); serr != nil || !st.Committed || st.Size != int64(len(data)) {
 		t.Fatalf("upload is not committed in the member's store: %+v %v", st, serr)
 	}

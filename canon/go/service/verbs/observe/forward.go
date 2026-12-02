@@ -25,15 +25,9 @@ type Forward struct {
 }
 
 // Native is forward, ready to register. Both actions only look, and a repeat finds what the first call found (ls also removes the
-// records of agents that are gone). A member's own device that was never started has no owner yet: it is answered from what its
-// folder holds (a client may arm its forwards before `up`), for a device the member may start, and refused otherwise (StartScoped);
-// another member's device is refused by the permission stage.
+// records of agents that are gone).
 func (f *Forward) Native() service.Native {
-	return service.Native{Name: "forward", Handle: f.Handle, Repeat: service.Converges, Gate: service.GrantRequired, OwnDevice: true,
-		NothingRunningNamed: true, StartScoped: true, NothingRunning: func(c *service.Request) service.Reply {
-			reply, _ := f.Handle(context.Background(), c)
-			return reply
-		}}
+	return service.Native{Name: "forward", Handle: f.Handle, Repeat: service.Converges}
 }
 
 func (f *Forward) begin(c *service.Request) *run {

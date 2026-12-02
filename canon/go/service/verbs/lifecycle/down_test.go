@@ -536,18 +536,6 @@ func TestDownHumanLines(t *testing.T) {
 	}
 }
 
-func TestDownIsRegisteredAsAGrantedVerbOnTheLiveDevice(t *testing.T) {
-	var found bool
-	for _, n := range testFamily().Verbs {
-		if n.Name == "down" {
-			found = n.Repeat == service.Converges && n.Gate == service.GrantRequired && n.OnLiveDevice && n.NothingRunning != nil
-		}
-	}
-	if !found {
-		t.Fatal("down is not registered as a granted, converging verb on the live device")
-	}
-}
-
 // The human refusal prints the step to take after it: the one the failure names (raw JSON in its fields), else the class's own.
 func TestAHumanRefusalPrintsItsNextStep(t *testing.T) {
 	h := newDown(t, map[string]string{"d1": liveDoc})

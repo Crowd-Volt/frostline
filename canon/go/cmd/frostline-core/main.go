@@ -215,12 +215,11 @@ func serve(args []string) error {
 	bridge.archives.sessions = store
 	decoders := service.SchemaDecoders(&cat)
 	maps.Copy(decoders, service.NativeDecoders(&cat)) // _blob and later Go verbs
-	facts := hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd", Owners: store}
-	blobs := newBlobStore(*state, &bridge.archives) // uploads, assemblies and parked outputs share one archive reservation
+	blobs := newBlobStore(*state, &bridge.archives)   // uploads, assemblies and parked outputs share one archive reservation
 	bridge.blobs = blobs
 	cfg := service.Config{
 		Admission: local.NewAdmission(uid, account), Verbs: verbs, Decoders: decoders,
-		Facts: facts, Sessions: &hostfacts.DeviceScope{Book: store, State: *state}, Reads: newStatusDeps(*home, *state, facts, store),
+		Sessions: &hostfacts.DeviceScope{Book: store}, Reads: newStatusDeps(*home, *state, store),
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: store, State: *state, UID: uid}),
 		Park: func(ctx context.Context, p principal.Principal, size int64, src *os.File) (string, error) {
@@ -229,7 +228,7 @@ func serve(args []string) error {
 		Release: func(p principal.Principal, shas []string) { blobs.releaseParked(p.UID, shas) }, SettleHold: hostfacts.SettleHolder(*state),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	families, closeNatives, err := coreFamilies(ctx, bridge, store, &cat, facts, ownAccount(account, uid),
+	families, closeNatives, err := coreFamilies(ctx, bridge, store, &cat, ownAccount(account, uid),
 		&signedmanifest.Signer{State: *state, Kit: *home}, blobs, *home, *state, uid, model.Owner(account))
 	cancel()
 	if err != nil {
@@ -352,17 +351,17 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 }
 
 // observations is the observe family and the screen reads.
-func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string, uid uint32) service.Family {
+func observations(bridge *legacyBridge, home, state string, uid uint32) service.Family {
 	history, trees := &lookHistory{}, &treeHistory{}
 	read := func(name string, run func(context.Context, *service.Request) service.Reply) service.Native {
-		return service.Native{Name: name, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadRefused, OnLiveDevice: true,
+		return service.Native{Name: name, Repeat: service.ReadOnly,
 			Handle: func(ctx context.Context, call *service.Request) (service.Reply, error) {
 				return renderObservationFailure(call, run(ctx, call)), nil
 			}}
 	}
 	verbs := &observeverbs.Verbs{
 		Open: hostfacts.OpenObserver(state, uid, bridge.owners), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(),
-		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid}, Facts: facts,
+		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid},
 		Report:  &hostfacts.ReportFacts{Kit: home, State: state},
 		Autopsy: hostfacts.NewAutopsy(),
 		Media:   hostfacts.OpenMedia(state, uid, bridge.owners), Frame: hostfacts.OpenClock(state, uid, bridge.owners),
@@ -401,19 +400,19 @@ func archiveReservation(bridge *legacyBridge, state string) lv.Budget {
 }
 
 // coreFamilies is every Go verb the core serves, by family. The closer ends the input verbs' connections.
-func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store, catalog *schema.Catalog, facts hostfacts.Host,
+func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store, catalog *schema.Catalog,
 	member enrollAccount, sign manifestSigner, blobs *blobStore, home, state string, uid uint32, owner model.Owner) ([]service.Family, func() error, error) {
 	space := &workspace.Space{State: state, Proc: bridge.procRoot}
 	internal := func(name string, handle service.Handler) service.Native {
-		return service.Native{Name: name, Handle: handle, Repeat: service.Converges, Gate: service.GrantRequired}
+		return service.Native{Name: name, Handle: handle, Repeat: service.Converges}
 	}
 	runtime := pyruntime.Runtime{CLI: bridge.r}
 	forward := &observeverbs.Forward{Host: hostfacts.NewForwards(state, bridge.owners), Clock: observeverbs.RealClock()}
 	families := []service.Family{
 		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store)),
 			internal("_session", sessionHandler(store, state)), internal("_enroll", enrollHandler(store, member, sign)),
-			forward.Native()}}, //nolint:contextcheck // the scope stage answers a never-started device without a call context
-		observations(bridge, facts, home, state, uid),
+			forward.Native()}},
+		observations(bridge, home, state, uid),
 		(&lv.Deps{
 			Reads:  lv.ReadsOf(hostfacts.NewLifecycle(store, home, state), uid),
 			Store:  appstore.NewStore(ctx, state, store),
@@ -440,7 +439,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 			Host: &lv.RuntimeReads{
 				State:  runtime,
 				Files:  hostfacts.FileWatch{State: state},
-				Status: newStatusDeps(home, state, facts, store),
+				Status: newStatusDeps(home, state, store),
 				Kit:    hostfacts.KitFiles{Home: home},
 			},
 			Record: &lv.Record{Steps: pyruntime.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}},

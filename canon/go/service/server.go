@@ -92,11 +92,11 @@ type Request struct {
 	RequestID model.RequestID
 	// Inputs are the descriptors that follow the first one, in the order the front attached them (a test's --same-path folders).
 	Inputs []Input
-	// Read is what the read stage found for a verb whose Native.Read asks for it (ReadRefused, ReadStatus); nil for every other call.
+	// Read is what the read stage found for a verb that declares Native.ReadsSession; nil for every other call.
 	Read *ReadAccess
-	// Reads is the read gate a handler asks again as the session changes (ReadHanded). The pipeline sets it on every call.
+	// Reads is the gate a handler asks again as the session changes (wait). The pipeline sets it on every call.
 	Reads *ReadGate
-	// Caller is who the call is made as, built once by the permission stage (and promoted: c.Principal, c.Team, c.Origin).
+	// Caller is who the call is made as, built once by serveCall (and promoted: c.Principal, c.Origin).
 	Caller
 	TTY    wire.TTY
 	Remote bool
@@ -111,15 +111,13 @@ type LegacyRunner interface {
 type Config struct {
 	// Admission admits connections (api/local over the kernel's credentials and callers.json).
 	Admission ports.Admission
-	Facts     authz.Facts
 	Legacy    LegacyRunner
 	// CallLog keeps the call records of the verbs Go handlers serve.
 	CallLog *calllog.Log
-	// Sessions is the live state the scope stage reads (scope.go). Without it a Go verb's call keeps authz.Decide's
-	// verdict: no default device is resolved and a deferral stays a deferral.
+	// Sessions is the live state a wait's deadline reads (scope.go). Without it no deadline is scaled.
 	Sessions Sessions
-	// Reads is the host the read gate looks at: the session of a device and the owner of its run (readgate.go). Without it a call
-	// that needs the gate is refused as unreadable.
+	// Reads is the host the read stage looks at: the session of a device (readgate.go). Without it a verb that declares
+	// Native.ReadsSession is refused at start.
 	Reads    ReadHost
 	Verbs    *Manifest
 	Decoders map[string]ArgsDecoder
@@ -215,8 +213,8 @@ func NewServer(config *Config) (*Server, error) {
 		}
 	}
 	for _, name := range config.Natives.Names() {
-		if native, _ := config.Natives.Lookup(name); config.Reads == nil && native.Read != ReadUndeclared && native.Read != ReadOwn {
-			return nil, fmt.Errorf("%w: %s declares read policy %s and the server has no host to read sessions from", ErrNative, name, native.Read)
+		if native, _ := config.Natives.Lookup(name); config.Reads == nil && native.ReadsSession {
+			return nil, fmt.Errorf("%w: %s reads the device's session and the server has no host to read sessions from", ErrNative, name)
 		}
 	}
 	cfg := *config
@@ -229,7 +227,7 @@ func NewServer(config *Config) (*Server, error) {
 	if cfg.Clock == nil {
 		cfg.Clock = wallClock{}
 	}
-	return &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads, Facts: cfg.Facts}, box: newBox(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
+	return &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads}, box: newBox(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
 		acceptDone: make(chan struct{}),
 		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, storesUID: map[uint32]int{}, diagUID: map[uint32]int{}, state: Starting}, nil
 }
@@ -489,14 +487,8 @@ func (s *Server) handle(raw *net.UnixConn) {
 	s.serveCall(c, wc, p, &call, files, step)
 }
 
-// commitCheck is the last admission and authorization check: the sender is admitted again, and the call is authorized again
-// under the host facts as they are.
-func (s *Server) commitCheck(wc *wire.Conn, p principal.Principal, verb *Verb, w *wire.Call, args Args) error {
-	if err := s.admitSender(wc, p); err != nil {
-		return err
-	}
-	return s.reauthorize(p, verb, w, args)
-}
+// commitCheck is the last admission check: the sender is admitted again, under the host as it is now.
+func (s *Server) commitCheck(wc *wire.Conn, p principal.Principal) error { return s.admitSender(wc, p) }
 
 // admitSender admits the call's sender (kernel credentials and pidfd of the process that wrote it) and requires the same principal
 // as the connection's. It runs when the call arrives, at dispatch and in the commit check.
@@ -511,31 +503,6 @@ func (s *Server) admitSender(wc *wire.Conn, p principal.Principal) error {
 	}
 	if q.UID != p.UID || q.Account != p.Account {
 		return fmt.Errorf("sender uid %d is not the connection's uid %d", q.UID, p.UID)
-	}
-	return nil
-}
-
-// reauthorize decides the call again under the host facts as they are: the effect-time half of the commit check. A grant that no
-// longer holds refuses the call; for a native verb only a positive grant holds.
-func (s *Server) reauthorize(p principal.Principal, verb *Verb, w *wire.Call, args Args) error {
-	made := NewCaller(p, w.Origin, w.RunOwnerOnly)
-	caller := made.Authz()
-	if d := authz.Hidden(caller, verb.Name, s.cfg.Facts); d != nil {
-		return d
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), scopeReadLimit)
-	defer cancel()
-	switch v := s.decide(ctx, caller, verb, w, args).(type) {
-	case authz.Denied:
-		return v.Denial
-	case authz.LegacyOnly:
-		if verb.Impl == ImplGo && !s.lateRead(verb.Name, v.Valid()) && !s.lateWrite(verb.Name, v.Valid()) || !v.Valid() {
-			return errors.New("the call is no longer authorized")
-		}
-	case authz.Allowed:
-		if !v.Valid() {
-			return errors.New("the call is no longer authorized")
-		}
 	}
 	return nil
 }
@@ -649,26 +616,6 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, usage(problem)) // before anything is allocated for the name
 		return
 	}
-	caller := made.Authz()
-	if d := authz.Hidden(caller, verb.Name, s.cfg.Facts); d != nil {
-		step(CeRefused)
-		s.deny(c, w, caller.Account, d)
-		return
-	}
-	// A member's device names live in their own namespace (authz.MemberDevice): the call carries the mapped name from here
-	// on, to the rules, the native handlers and the legacy verb alike.
-	mapped, problem, mapErr := authz.MemberDevice(caller, string(w.Device), s.cfg.Facts)
-	if mapErr != nil {
-		step(CeRefused)
-		s.deny(c, w, caller.Account, &authz.Denial{Message: authz.FactErrorMessage, Next: "frostline doctor   (or ask an admin)"})
-		return
-	}
-	if problem != "" {
-		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, usage(problem))
-		return
-	}
-	w.Device = wire.DeviceID(mapped)
 	decode := s.cfg.Decoders[verb.Name]
 	if decode == nil {
 		step(CeRefused)
@@ -742,34 +689,10 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	for k, v := range w.Env {
 		env[k] = v
 	}
-	grant, deferred, denial, refusal := s.permit(caller, &verb, w, args)
-	if denial != nil {
-		step(CeRefused)
-		s.deny(c, w, caller.Account, denial)
-		return
-	}
-	if refusal != nil {
+	if refusal := s.route(&verb, w, args); refusal != nil {
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, refusal)
 		return
-	}
-	// A native handler runs only on a positive grant; a deferral is the legacy CLI's to decide, never a native allowance,
-	// except for a registered late-gated read handler, which applies the read gate itself.
-	if verb.Impl == ImplGo && !grant.Valid() && !s.lateRead(verb.Name, deferred.Valid()) && !s.lateWrite(verb.Name, deferred.Valid()) {
-		step(CeRefused)
-		if printed, out, ok := s.nothingRunning(context.Background(), caller, &verb, w, args, deferred); ok {
-			if len(printed) > 0 {
-				_ = c.send(wire.Out{B64: printed})
-			}
-			_ = c.send(wire.Exit{Code: out.Code, Error: out.Err})
-			return
-		}
-		s.deny(c, w, caller.Account, &authz.Denial{Message: "this call needs a check Frostline cannot make yet; nothing was done",
-			Next: "frostline devices"})
-		return
-	}
-	if !grant.Valid() && !deferred.Valid() {
-		return // unreachable: Decide made the verdict
 	}
 	step(CeAuthorized)
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -845,7 +768,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	}
 	// commit is the last admission and authorization check, run by the handler (the legacy adapter: right before it
 	// starts the CLI) immediately before the call's external effect. See api/wire/SPEC.md, "Admission commit".
-	commit := func() error { return s.commitCheck(wc, p, &verb, w, args) }
+	commit := func() error { return s.commitCheck(wc, p) }
 	var parkedMu sync.Mutex
 	var parked []string
 	noteParked := func(sha string) {
@@ -1064,9 +987,6 @@ func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
 	f.Cmd = string(w.Verb)
 	if string(w.Device) != "" {
 		f.WithText("device", string(w.Device)).Set("owner", json.RawMessage("null"))
-		if d.Owner != "" {
-			f.SetText("owner", d.Owner)
-		}
 	}
 	body := f.Printed(f.Cmd)
 	e := f.wire(body)
@@ -1076,20 +996,6 @@ func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
 		_ = c.send(wire.Err{B64: []byte("frostline: " + sentence(d.Message) + "\n  Next:  " + d.Next + "\n")})
 	}
 	_ = c.send(wire.Exit{Code: ExitFor(f.Class), Error: e})
-}
-
-// lateRead reports whether a deferred call may run the verb's Go handler: only a registered late-gated device read, whose
-// handler applies the read gate itself.
-func (s *Server) lateRead(verb string, deferred bool) bool {
-	native, ok := s.cfg.Natives.Lookup(verb)
-	return deferred && ok && native.Gate == LateRead
-}
-
-// lateWrite reports whether a deferred call may run the verb's Go handler: only a registered late-write verb, whose first host
-// step makes the check authz could not.
-func (s *Server) lateWrite(verb string, deferred bool) bool {
-	native, ok := s.cfg.Natives.Lookup(verb)
-	return deferred && ok && native.Gate == LateWrite
 }
 
 // concurrent reports whether the verb's calls share their device (Native.Concurrent).

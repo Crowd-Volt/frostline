@@ -1,7 +1,5 @@
 package schema
 
-import "strings"
-
 // VerbRole is what a verb's manifest declares about its place in the core's machinery and the shared-box rules. The authz name
 // lists are functions of it (service/authz), and so are the Python CLI's: one declaration in verbs/<verb>.json, no list of names.
 type VerbRole struct {
@@ -25,24 +23,6 @@ func CoreStep(verb string) bool { return verbRoles[verb].CoreRole == "step" }
 
 // StoreVerb reports the core's own session and owner stores.
 func StoreVerb(verb string) bool { return verbRoles[verb].CoreRole == "store" }
-
-// MemberHidden reports an underscore verb a member may type (their client's own helpers: _shot, _scrub, _evidence, ...): the
-// shared-box rule hides every other underscore verb from members.
-func MemberHidden(verb string) bool {
-	role, ok := verbRoles[verb]
-	return ok && strings.HasPrefix(verb, "_") && role.SharedBox == "member"
-}
-
-// RuntimeCommand reports a verb without an underscore that is still the runtime's own (prewarm, ls-prep): on a shared box only
-// an admin runs it directly.
-func RuntimeCommand(verb string) bool {
-	role, ok := verbRoles[verb]
-	return ok && !strings.HasPrefix(verb, "_") && role.SharedBox == "runtime/admin"
-}
-
-// DeviceExempt reports a verb the device owner check never applies to: it names no device's session, or reads only the
-// caller's own.
-func DeviceExempt(verb string) bool { return verbRoles[verb].DeviceGate == "exempt" }
 
 // Roles is every top-level verb's declared role, by canonical name (a copy).
 func Roles() map[string]VerbRole {

@@ -82,33 +82,6 @@ func (s *Store) SetOwner(ctx context.Context, kind OwnerKind, name, owner string
 	return nil
 }
 
-// ClaimOwner records owner for kind/name only where nothing is recorded or owner already is, in one statement, so no other
-// writer can land between a check and the write. claimed is false when another account owns it: nothing changed.
-func (s *Store) ClaimOwner(ctx context.Context, kind OwnerKind, name, owner string) (claimed bool, err error) {
-	if owner == "" {
-		return false, fmt.Errorf("%w: empty owner", ErrOwnerRecord)
-	}
-	if verr := ValidOwnerRecord(kind, name, owner); verr != nil {
-		return false, verr
-	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO owners (kind, name, owner, updated) VALUES (?, ?, ?, ?)
-		ON CONFLICT (kind, name) DO UPDATE SET updated = excluded.updated WHERE owners.owner = excluded.owner`,
-		string(kind), name, owner, s.opts.Now().UnixMilli())
-	if err != nil {
-		return false, fmt.Errorf("sqlite: claim %s %s: %w", kind, name, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("sqlite: claim %s %s: %w", kind, name, err)
-	}
-	return n > 0, nil
-}
-
-// ClaimDeviceOwner is ClaimOwner for a device (hostfacts.LifecycleBook): owned is true when owner holds the device afterwards.
-func (s *Store) ClaimDeviceOwner(ctx context.Context, device, owner string) (owned bool, err error) {
-	return s.ClaimOwner(ctx, OwnerDevice, device, owner)
-}
-
 // ClearOwner forgets kind/name's owner (a run that was removed).
 func (s *Store) ClearOwner(ctx context.Context, kind OwnerKind, name string) error {
 	if err := ValidOwnerRecord(kind, name, ""); err != nil {
@@ -155,14 +128,4 @@ func (s *Store) DeviceOwner(ctx context.Context, device string) (string, bool, e
 // RunOwner is Owner for a run (hostfacts.OwnerBook).
 func (s *Store) RunOwner(ctx context.Context, run string) (string, bool, error) {
 	return s.Owner(ctx, OwnerRun, run)
-}
-
-// RunOwners returns the owner of every run that has one, by run id.
-func (s *Store) RunOwners(ctx context.Context) (map[string]string, error) {
-	return s.Owners(ctx, OwnerRun)
-}
-
-// DeviceOwners returns the owner of every device that has one.
-func (s *Store) DeviceOwners(ctx context.Context) (map[string]string, error) {
-	return s.Owners(ctx, OwnerDevice)
 }

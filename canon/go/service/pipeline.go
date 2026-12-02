@@ -17,9 +17,8 @@ import (
 // The pipeline is what every call goes through after admission, in this order, and nothing else is a stage:
 //
 //	usage       the verb's check of its own arguments that needs no device (Native.Usage), right after they are decoded (serveCall)
-//	permission  authz.Hidden, authz.Decide and the positive-grant rule (serveCall, before the queue; commitCheck decides again)
-//	scope       the member's device default, the Code Mode grant and the route (scope.go, in permit)
-//	read        the late read gate of every verb that declares a read policy (readgate.go): the device it means, who owns the run there
+//	route        the implementation that serves the call, for a verb that picks one per call (scope.go, in route)
+//	read        the session record of the device the call means, for a verb that declares Native.ReadsSession (readgate.go)
 //	repeat      the verb's declared repeat semantics (native.go: registered, and named on the line)
 //	handler     Native.Handle, under the panic guard; Reply and error become one outcome
 //	settle      the drain and deadline mapping, so the row and the line show what the caller gets
@@ -162,10 +161,8 @@ func (s *Server) serve(ctx context.Context, native Native, registered bool, req 
 		}
 	}()
 	req.Reads = s.reads
-	if native.Read != ReadUndeclared {
-		if refusal := s.reads.Admit(ctx, native.Read, req); refusal != nil {
-			return *refusal
-		}
+	if native.ReadsSession {
+		s.reads.Admit(ctx, req)
 	}
 	reply, err := native.Handle(ctx, req)
 	if err != nil {
@@ -200,12 +197,12 @@ func failedReply(req *Request, err error) Reply {
 // went there), what it was allowed to do, how it ended and where the time went. It holds no argument, reply or environment:
 // those carry secrets (an invitation code, a typed secret, a token).
 func (s *Server) logServed(verb *Verb, native Native, req *Request, out *Reply, stages map[string]int64, took time.Duration) {
-	by, gate, repeat := "python", "-", "-"
+	by, repeat := "python", "-"
 	if verb.Impl == ImplGo && out.Fallback == "" {
 		by = "go"
 	}
 	if verb.Impl == ImplGo {
-		gate, repeat = native.Gate.String(), native.Repeat.String()
+		repeat = native.Repeat.String()
 	}
 	errorCode := ""
 	if out.Err != nil {
@@ -216,6 +213,6 @@ func (s *Server) logServed(verb *Verb, native Native, req *Request, out *Reply, 
 		phases = append(phases, fmt.Sprintf("%s=%d", name, stages[name]/int64(time.Millisecond)))
 	}
 	s.cfg.Log.Info("served", "verb", req.Verb, "by", by, "fallback", out.Fallback, "call", req.ID, "device", string(req.Device),
-		"uid", req.Principal.UID, "gate", gate, "repeat", repeat, "exit", out.Code, "error", errorCode, "ms", took.Milliseconds(),
+		"uid", req.Principal.UID, "repeat", repeat, "exit", out.Code, "error", errorCode, "ms", took.Milliseconds(),
 		"stages_ms", strings.Join(phases, " "))
 }

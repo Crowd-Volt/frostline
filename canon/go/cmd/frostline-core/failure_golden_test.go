@@ -7,18 +7,13 @@ import (
 
 	"frostline/api/wire"
 	"frostline/service"
-	"frostline/service/authz"
 	"frostline/service/servicetest"
 )
 
-// TestEveryCoreRefusalAnswersAsItAlwaysDid pins what the refusals built in the core's own package print and return: the read gate's
-// denial, the observations' errors, the blob, owner and enroll refusals.
+// TestEveryCoreRefusalAnswersAsItAlwaysDid pins what the refusals built in the core's own package print and return: the observations' errors, the blob, owner and enroll refusals.
 func TestEveryCoreRefusalAnswersAsItAlwaysDid(t *testing.T) {
 	t.Parallel()
 	g := servicetest.NewGolden(t)
-	for _, d := range []*authz.Denial{{Message: "that device belongs to alice"}, {Message: "no app is running", NotStarted: true}} {
-		g.Both("gate/"+d.Message, func(c *service.Request) service.Reply { c.Verb = "look"; return service.ReadRefusal(c, d) })
-	}
 	for _, e := range []struct {
 		name    string
 		code    wire.Code

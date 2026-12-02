@@ -39,7 +39,7 @@ func OpenTypist(state string, uid uint32, book ScopeBook) ports.TypistOpener {
 		if err != nil {
 			return nil, ClassifyRead(err)
 		}
-		return &typist{session: session, scope: &DeviceScope{Book: book, State: state}, mailbox: mailbox, close: closeMailbox}, nil
+		return &typist{session: session, scope: &DeviceScope{Book: book}, mailbox: mailbox, close: closeMailbox}, nil
 	}
 }
 

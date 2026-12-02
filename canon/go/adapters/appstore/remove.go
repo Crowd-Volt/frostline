@@ -56,11 +56,6 @@ func (s Store) takeOut(plan *ports.AppRemoval) (takenOut, error) {
 	if !ok || !isDir(dest) {
 		return takenOut{}, ports.ErrNoApp
 	}
-	if plan.Check != nil {
-		if refused := plan.Check(s.installed(dest)); refused != nil {
-			return takenOut{}, &ports.AppError{Class: "permission", What: refused.Message, Next: refused.Next}
-		}
-	}
 	if plan.Busy != nil {
 		if busy := plan.Busy(sameFolder(dest)); busy != nil {
 			return takenOut{}, busy

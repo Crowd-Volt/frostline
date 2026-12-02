@@ -219,11 +219,6 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 		_ = os.Chmod(filepath.Dir(dest), dirMode) //nolint:gosec // the umask must not decide a member's folder
 	}
 	exists := isDir(dest)
-	if exists && p.Check != nil {
-		if refused := p.Check(s.installed(dest)); refused != nil {
-			return nil, &ports.AppError{Class: "permission", What: refused.Message, Next: refused.Next}
-		}
-	}
 	if p.ResourcesOnly && nativeChanged(dest, st.app) {
 		return nil, usage("native files changed → build and add", "", "frostline add PATH")
 	}

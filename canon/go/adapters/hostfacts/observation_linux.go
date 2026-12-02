@@ -61,7 +61,6 @@ func (s *ObservationSession) LookHistoryKey() string {
 }
 
 // Owner is the session run's owner in the ownership store.
-func (s *ObservationSession) Owner() model.Owner { return s.session.Owner }
 
 // AppScale is the host-configured application scale.
 func (s *ObservationSession) AppScale() uint8 { return s.session.AppScale }

@@ -244,7 +244,7 @@ func TestServeParksALargeOutput(t *testing.T) {
 	if got := run(small, "small1"); !bytes.Equal(got, small) {
 		t.Fatalf("small output: %d bytes", len(got))
 	}
-	uid, _, _ := me(t)
+	uid, _ := me(t)
 	if st, serr := s.stat(t.Context(), uid, digestOf(small)); serr != nil || st.Committed {
 		t.Fatalf("a small output was parked: %+v %v", st, serr)
 	}

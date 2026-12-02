@@ -142,8 +142,6 @@ type ClockUnavailable struct {
 // ClockControl is one device's clock control for one call: freeze, step and resume it, and read what holds it. The control folder is
 // pinned when the clock is opened and closed with it; nothing the device wrote is read.
 type ClockControl interface {
-	// Owner is the session run's owner.
-	Owner() model.Owner
 	// Unavailable says why this device cannot be frozen and stepped; nil when it can.
 	Unavailable(ctx context.Context) *ClockUnavailable
 	// Alive says whether the runner lives.

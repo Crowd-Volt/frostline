@@ -26,33 +26,31 @@ func TestTapRouteByFlagSet(t *testing.T) {
 	t.Parallel()
 	decode := service.SchemaDecoder(catalog(t), "tap")
 	for _, tc := range []struct { //nolint:govet // table order
-		name    string
-		args    string
-		env     map[string]string
-		granted bool
-		want    service.Impl
+		name string
+		args string
+		env  map[string]string
+		want service.Impl
 	}{
-		{"coordinates", `{"x":10,"y":20}`, nil, true, service.ImplGo},
-		{"defaults the front sends", `{"text":"General","contains":false,"count":1,"expect_change":false,"expect_gone":null,"gap":null,"hold":null,"keep_target":null,"no_wait":false,"only":null,"settle_timeout":null,"strict":false,"surprise_config":null,"verify_settle":false,"wait":0}`, nil, true, service.ImplGo},
-		{"wait 3 with the defaults", `{"text":"General","wait":3,"expect_gone":null}`, nil, true, service.ImplLegacy},
-		{"text", `{"text":"General"}`, nil, true, service.ImplGo},
-		{"text with contains, nth, hold", `{"text":"Gen","contains":true,"nth":2,"hold":120}`, nil, true, service.ImplGo},
-		{"no-wait", `{"x":1,"y":2,"no_wait":true}`, nil, true, service.ImplLegacy},
-		{"no-wait only", `{"text":"A","no_wait":true,"only":"x"}`, nil, true, service.ImplLegacy},
-		{"only needs no-wait", `{"text":"A","only":"x"}`, nil, true, service.ImplLegacy},
-		{"settle timeout", `{"text":"A","settle_timeout":"wall:3s"}`, nil, true, service.ImplGo},
-		{"settle timeout syntax", `{"text":"A","settle_timeout":"soon"}`, nil, true, service.ImplLegacy},
-		{"reference", `{"x":"e12"}`, nil, true, service.ImplLegacy},
-		{"expect change", `{"x":1,"y":2,"expect_change":true}`, nil, true, service.ImplLegacy},
-		{"expect visible", `{"text":"A","expect_visible":["B"]}`, nil, true, service.ImplLegacy},
-		{"strict", `{"text":"A","strict":true}`, nil, true, service.ImplLegacy},
-		{"verify settle", `{"x":1,"y":2,"verify_settle":true}`, nil, true, service.ImplLegacy},
-		{"wait", `{"text":"A","wait":3}`, nil, true, service.ImplLegacy},
-		{"ocr only", `{"text":"A","ocr_only":true}`, nil, true, service.ImplLegacy},
-		{"double tap", `{"x":1,"y":2,"count":2}`, nil, true, service.ImplLegacy},
-		{"no grant", `{"x":10,"y":20}`, nil, false, service.ImplLegacy},
-		{"python injector", `{"x":10,"y":20}`, map[string]string{"FROSTLINE_IOHID_INJECTOR": "1"}, true, service.ImplLegacy},
-		{"python planner", `{"x":10,"y":20}`, map[string]string{"FROSTLINE_PLAN_NATIVE": "0"}, true, service.ImplLegacy},
+		{"coordinates", `{"x":10,"y":20}`, nil, service.ImplGo},
+		{"defaults the front sends", `{"text":"General","contains":false,"count":1,"expect_change":false,"expect_gone":null,"gap":null,"hold":null,"keep_target":null,"no_wait":false,"only":null,"settle_timeout":null,"strict":false,"surprise_config":null,"verify_settle":false,"wait":0}`, nil, service.ImplGo},
+		{"wait 3 with the defaults", `{"text":"General","wait":3,"expect_gone":null}`, nil, service.ImplLegacy},
+		{"text", `{"text":"General"}`, nil, service.ImplGo},
+		{"text with contains, nth, hold", `{"text":"Gen","contains":true,"nth":2,"hold":120}`, nil, service.ImplGo},
+		{"no-wait", `{"x":1,"y":2,"no_wait":true}`, nil, service.ImplLegacy},
+		{"no-wait only", `{"text":"A","no_wait":true,"only":"x"}`, nil, service.ImplLegacy},
+		{"only needs no-wait", `{"text":"A","only":"x"}`, nil, service.ImplLegacy},
+		{"settle timeout", `{"text":"A","settle_timeout":"wall:3s"}`, nil, service.ImplGo},
+		{"settle timeout syntax", `{"text":"A","settle_timeout":"soon"}`, nil, service.ImplLegacy},
+		{"reference", `{"x":"e12"}`, nil, service.ImplLegacy},
+		{"expect change", `{"x":1,"y":2,"expect_change":true}`, nil, service.ImplLegacy},
+		{"expect visible", `{"text":"A","expect_visible":["B"]}`, nil, service.ImplLegacy},
+		{"strict", `{"text":"A","strict":true}`, nil, service.ImplLegacy},
+		{"verify settle", `{"x":1,"y":2,"verify_settle":true}`, nil, service.ImplLegacy},
+		{"wait", `{"text":"A","wait":3}`, nil, service.ImplLegacy},
+		{"ocr only", `{"text":"A","ocr_only":true}`, nil, service.ImplLegacy},
+		{"double tap", `{"x":1,"y":2,"count":2}`, nil, service.ImplLegacy},
+		{"python injector", `{"x":10,"y":20}`, map[string]string{"FROSTLINE_IOHID_INJECTOR": "1"}, service.ImplLegacy},
+		{"python planner", `{"x":10,"y":20}`, map[string]string{"FROSTLINE_PLAN_NATIVE": "0"}, service.ImplLegacy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -60,7 +58,7 @@ func TestTapRouteByFlagSet(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := TapRoute(args, tc.granted, tc.env)
+			got, err := TapRoute(args, tc.env)
 			if err != nil || got != tc.want {
 				t.Fatalf("route %q, %v; want %q", got, err, tc.want)
 			}

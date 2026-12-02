@@ -897,16 +897,16 @@
  },
  {
   "name": "gate/denied/json",
-  "stdout": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"that device belongs to alice\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline look /tmp/out\",\"ok\":false}\n",
+  "stdout": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"authorization changed\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline look /tmp/out\",\"ok\":false}\n",
   "stderr": "",
   "wire_code": "denied",
-  "wire_message": "that device belongs to alice",
+  "wire_message": "authorization changed",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"that device belongs to alice\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline look /tmp/out\",\"ok\":false}",
+  "row": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"authorization changed\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline look /tmp/out\",\"ok\":false}",
   "wire_data": {
    "cmd": "look",
    "error": "permission",
-   "message": "that device belongs to alice",
+   "message": "authorization changed",
    "ms": 1.2,
    "next": "write under /tmp, e.g. frostline look /tmp/out",
    "ok": false
@@ -917,91 +917,17 @@
  {
   "name": "gate/denied/human",
   "stdout": "",
-  "stderr": "x that device belongs to alice\n  Next:  write under /tmp, e.g. frostline look /tmp/out\n",
+  "stderr": "x authorization changed\n  Next:  write under /tmp, e.g. frostline look /tmp/out\n",
   "wire_code": "denied",
-  "wire_message": "that device belongs to alice",
+  "wire_message": "authorization changed",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"that device belongs to alice\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline look /tmp/out\",\"ok\":false}",
+  "row": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"authorization changed\",\"ms\":1.2,\"next\":\"write under /tmp, e.g. frostline look /tmp/out\",\"ok\":false}",
   "wire_data": {
    "cmd": "look",
    "error": "permission",
-   "message": "that device belongs to alice",
+   "message": "authorization changed",
    "ms": 1.2,
    "next": "write under /tmp, e.g. frostline look /tmp/out",
-   "ok": false
-  },
-  "exit": 2,
-  "started": false
- },
- {
-  "name": "gate/not-started/json",
-  "stdout": "{\"cmd\":\"look\",\"error\":\"no-session\",\"message\":\"no app is running\",\"ms\":1.2,\"ok\":false}\n",
-  "stderr": "",
-  "wire_code": "no-session",
-  "wire_message": "no app is running",
-  "wire_effect": "none",
-  "row": "{\"cmd\":\"look\",\"error\":\"no-session\",\"message\":\"no app is running\",\"ms\":1.2,\"ok\":false}",
-  "wire_data": {
-   "cmd": "look",
-   "error": "no-session",
-   "message": "no app is running",
-   "ms": 1.2,
-   "ok": false
-  },
-  "exit": 3,
-  "started": false
- },
- {
-  "name": "gate/not-started/human",
-  "stdout": "",
-  "stderr": "x no app is running\n",
-  "wire_code": "no-session",
-  "wire_message": "no app is running",
-  "wire_effect": "none",
-  "row": "{\"cmd\":\"look\",\"error\":\"no-session\",\"message\":\"no app is running\",\"ms\":1.2,\"ok\":false}",
-  "wire_data": {
-   "cmd": "look",
-   "error": "no-session",
-   "message": "no app is running",
-   "ms": 1.2,
-   "ok": false
-  },
-  "exit": 3,
-  "started": false
- },
- {
-  "name": "gate/fact/json",
-  "stdout": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"Frostline could not read the account or device records it needs to check this call; nothing was done\",\"ms\":1.2,\"next\":\"frostline doctor   (or ask an admin)\",\"ok\":false}\n",
-  "stderr": "",
-  "wire_code": "denied",
-  "wire_message": "Frostline could not read the account or device records it needs to check this call; nothing was done",
-  "wire_effect": "none",
-  "row": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"Frostline could not read the account or device records it needs to check this call; nothing was done\",\"ms\":1.2,\"next\":\"frostline doctor   (or ask an admin)\",\"ok\":false}",
-  "wire_data": {
-   "cmd": "look",
-   "error": "permission",
-   "message": "Frostline could not read the account or device records it needs to check this call; nothing was done",
-   "ms": 1.2,
-   "next": "frostline doctor   (or ask an admin)",
-   "ok": false
-  },
-  "exit": 2,
-  "started": false
- },
- {
-  "name": "gate/fact/human",
-  "stdout": "",
-  "stderr": "x Frostline could not read the account or device records it needs to check this call; nothing was done\n  Next:  frostline doctor   (or ask an admin)\n",
-  "wire_code": "denied",
-  "wire_message": "Frostline could not read the account or device records it needs to check this call; nothing was done",
-  "wire_effect": "none",
-  "row": "{\"cmd\":\"look\",\"error\":\"permission\",\"message\":\"Frostline could not read the account or device records it needs to check this call; nothing was done\",\"ms\":1.2,\"next\":\"frostline doctor   (or ask an admin)\",\"ok\":false}",
-  "wire_data": {
-   "cmd": "look",
-   "error": "permission",
-   "message": "Frostline could not read the account or device records it needs to check this call; nothing was done",
-   "ms": 1.2,
-   "next": "frostline doctor   (or ask an admin)",
    "ok": false
   },
   "exit": 2,

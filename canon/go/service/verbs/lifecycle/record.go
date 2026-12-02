@@ -65,10 +65,9 @@ type Record struct {
 	StopWait time.Duration
 }
 
-// Native is `record`, ready to register: authz counts it among the device reads (a member records a device they may read), so
-// it is a late read, applying the read gate itself.
+// Native is `record`, ready to register: a device read.
 func (h *Record) Native() service.Native {
-	return service.Native{Name: "record", Handle: h.Handle, Usage: recordUsage, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadRefused, OnLiveDevice: true}
+	return service.Native{Name: "record", Handle: h.Handle, Usage: recordUsage, Repeat: service.ReadOnly}
 }
 
 type recordAction int

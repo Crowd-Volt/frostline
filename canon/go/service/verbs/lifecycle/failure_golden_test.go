@@ -10,7 +10,6 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 	"frostline/service/servicetest"
 )
 
@@ -65,15 +64,6 @@ func TestEveryLifecycleRefusalAnswersAsItAlwaysDid(t *testing.T) {
 				t.Fatal(err)
 			}
 			return reply
-		})
-	}
-	for _, denial := range []*authz.Denial{
-		{Message: "that device belongs to alice", Next: "frostline devices"},
-		{Message: "no app is running", NotStarted: true},
-		{Message: authz.FactErrorMessage, Next: "frostline doctor   (or ask an admin)"},
-	} {
-		g.Both("status-denied/"+denial.Message, func(c *service.Request) service.Reply {
-			return (&Status{Reads: reads}).denied(c, denial, 1.2)
 		})
 	}
 	g.Both("status-failure/usage", func(c *service.Request) service.Reply {

@@ -30,7 +30,7 @@ func OpenClock(state string, uid uint32, owners StateBook) ports.ClockOpener {
 			}
 			return ok, nil
 		}
-		return pyruntime.NewClock(pyruntime.NewFolder(session.Control(uid), session.Owner, displayStep), w), nil
+		return pyruntime.NewClock(pyruntime.NewFolder(session.Control(uid), displayStep), w), nil
 	}
 }
 

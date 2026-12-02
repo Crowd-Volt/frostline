@@ -52,11 +52,8 @@ func tapPythonEnv() []string {
 	return []string{"FROSTLINE_PLAN_NATIVE", "FROSTLINE_IOHID_INJECTOR"}
 }
 
-// TapRoute decides which implementation serves one tap. granted is a positive grant from the authorisation (not a deferral).
-func TapRoute(args service.Args, granted bool, env map[string]string) (service.Impl, error) {
-	if !granted {
-		return service.ImplLegacy, nil
-	}
+// TapRoute decides which implementation serves one tap.
+func TapRoute(args service.Args, env map[string]string) (service.Impl, error) {
 	typed, ok := typedArgs[schema.TapArgs](args)
 	if !ok {
 		return "", fmt.Errorf("%w: tap arguments", service.ErrArgs)

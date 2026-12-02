@@ -26,7 +26,7 @@ func newWaitRig(t *testing.T, session map[string]any, sessErr error, steps map[s
 	t.Helper()
 	r := &waitRig{clock: time.Unix(1000, 0)}
 	host := fakeHost{
-		session: func(context.Context, string, string) (ports.StatusSession, error) {
+		session: func(context.Context, string) (ports.StatusSession, error) {
 			if sessErr != nil {
 				return ports.StatusSession{}, sessErr
 			}
@@ -60,7 +60,7 @@ func (r *waitRig) run(t *testing.T, args string) (service.Reply, map[string]any,
 	}
 	var out, errOut statusOut
 	c.Stdout, c.Stderr = &out, &errOut
-	o, _ := r.h.Handle(t.Context(), through(&r.h.Reads, service.ReadHanded, c))
+	o, _ := r.h.Handle(t.Context(), through(&r.h.Reads, false, c))
 	var obj map[string]any
 	_ = json.Unmarshal([]byte(out.String()), &obj)
 	return o, obj, out.String()

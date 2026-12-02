@@ -188,8 +188,6 @@ type Failure struct {
 	Body json.RawMessage
 	// Started says the call had begun to act when it failed.
 	Started bool
-	// Gate marks the read gate's refusal: a permission failure, or no-session for a device nobody has started.
-	Gate bool
 	// AsObject is a refusal the CLI prints as its object in every output mode (a call that names no device when it must).
 	AsObject bool
 }
@@ -222,14 +220,10 @@ func StepFailure(name, message string) *Failure {
 	return f
 }
 
-// DenialFailure is an authz refusal as a failure: permission, or no-session for a device nobody has started.
+// DenialFailure is an authz refusal as a failure: permission.
 func DenialFailure(d *authz.Denial) *Failure {
-	class := ClassPermission
-	if d.NotStarted {
-		class = ClassNoSession
-	}
-	f := Fail(class, d.Message)
-	f.Next, f.Gate = d.Next, true
+	f := Fail(ClassPermission, d.Message)
+	f.Next = d.Next
 	return f
 }
 
@@ -293,9 +287,6 @@ func (f *Failure) Took(ms float64) *Failure {
 	f.MS = &ms
 	return f
 }
-
-// Denied says the failure is a refusal of who the caller is (the read gate's, or a permission class).
-func (f *Failure) Denied() bool { return f != nil && (f.Gate || f.Class == ClassPermission) }
 
 // Public is the public error name: the class's own unless the failure answers under another.
 func (f *Failure) Public() string { return f.name() }

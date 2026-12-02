@@ -47,7 +47,7 @@ func (f *stepFixture) runnerAnswering(t *testing.T, delay time.Duration) {
 func TestFreezeIsWokenByTheRunnersStatus(t *testing.T) {
 	f := newStepFixture(t)
 	f.runner(t)
-	folder := NewFolder(f.session, "", func(context.Context) (bool, error) { return true, nil })
+	folder := NewFolder(f.session, func(context.Context) (bool, error) { return true, nil })
 	clock, isClock := NewClock(folder, realWaiter()).(*clockControl)
 	if !isClock {
 		t.Fatal("not the clock protocol")

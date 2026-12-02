@@ -24,7 +24,6 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 )
 
 // Clock is the time the waits run on. Now carries a monotonic reading; Wait returns after d or when ctx ends.
@@ -45,9 +44,8 @@ func RealClock() Clock {
 
 // Verbs serves the waiting observation verbs for one core.
 type Verbs struct {
-	// Logs and Facts are what `logs` reads: the box's records and logs, and the accounts its read gate asks about.
-	Logs  ports.LogHost
-	Facts authz.Facts
+	// Logs is what `logs` reads: the box's records and logs.
+	Logs ports.LogHost
 	// Report is what `report` reads beyond the logs: the kit and host facts, and the doctor's findings.
 	Report ports.ReportHost
 	// Autopsy reads a retained run and says what killed it (nil: this box has no autopsy tool).
@@ -73,18 +71,16 @@ type Verbs struct {
 	mediaMu sync.Mutex
 }
 
-// Family is the verbs, ready to register. Each is a device read whose read gate (authz.LateReadGate) depends on the session's own
-// records: authz defers it, and the call reaches the handler on a deferral. The read stage (service/readgate.go) applies the gate
-// each verb declares before its handler runs: the screen reads are refused there; logs, report and autopsy judge the run they resolve.
+// Family is the verbs, ready to register. Each is a device read; logs, report and autopsy judge the run they resolve.
 func (v *Verbs) Family() service.Family {
-	read := func(name string, handle service.Handler, live bool, policy service.ReadPolicy, usage func(service.Args) *service.Failure) service.Native {
-		return service.Native{Name: name, Handle: handle, Usage: usage, Repeat: service.ReadOnly, Gate: service.LateRead, Read: policy, OnLiveDevice: live}
+	read := func(name string, handle service.Handler, usage func(service.Args) *service.Failure) service.Native {
+		return service.Native{Name: name, Handle: handle, Usage: usage, Repeat: service.ReadOnly}
 	}
-	verbs := append([]service.Native{read("wait-for", v.waitFor, false, service.ReadRefused, usageOf(v, "wait-for", waitForUsage)),
-		read("wait-stable", v.waitStable, false, service.ReadRefused, usageOf(v, "wait-stable", waitStableUsage)),
-		read("find", v.find, false, service.ReadRefused, usageOf(v, "find", v.findUsage)),
-		read("expect", v.expect, false, service.ReadRefused, usageOf(v, "expect", expectUsage)), read("logs", v.serveLogs, true, service.ReadOwn, nil),
-		read("audio", v.serveAudio, true, service.ReadRefused, usageOf(v, "audio", audioUsage)), read("report", v.serveReport, false, service.ReadOwn, nil), read("autopsy", v.serveAutopsy, false, service.ReadOwn, nil),
+	verbs := append([]service.Native{read("wait-for", v.waitFor, usageOf(v, "wait-for", waitForUsage)),
+		read("wait-stable", v.waitStable, usageOf(v, "wait-stable", waitStableUsage)),
+		read("find", v.find, usageOf(v, "find", v.findUsage)),
+		read("expect", v.expect, usageOf(v, "expect", expectUsage)), read("logs", v.serveLogs, nil),
+		read("audio", v.serveAudio, usageOf(v, "audio", audioUsage)), read("report", v.serveReport, nil), read("autopsy", v.serveAutopsy, nil),
 		v.motionNative(), v.frameNative()}, v.NetNatives()...)
 	return service.Family{Name: "observe", Verbs: verbs}
 }
@@ -386,9 +382,6 @@ func (v *Verbs) opened(ctx context.Context, c *service.Request, r *run, verb str
 	opened, err := v.Open(ctx, model.DeviceID(c.Device))
 	if err != nil || opened == nil {
 		return nil, r.failed(readFailure(err)), false
-	}
-	if c.RunOwnerOnly && !c.Owns(opened.Owner()) {
-		return nil, service.FailCode(wire.CodeDenied, "the run is private to its owner").Outcome(), false
 	}
 	r.scale = opened.TimeScale()
 	return opened, service.Reply{}, true

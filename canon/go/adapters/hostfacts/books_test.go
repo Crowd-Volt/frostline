@@ -3,9 +3,6 @@ package hostfacts
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
-	"testing"
 
 	"frostline/ports"
 )
@@ -50,23 +47,4 @@ func (b book) DeviceOwner(_ context.Context, device string) (string, bool, error
 
 func (b book) RunOwner(_ context.Context, run string) (string, bool, error) {
 	return b.lookup("run:" + run)
-}
-
-// An owner.json in the device folder is never read: device code can write the state tree it sees.
-func TestOwnerIgnoresOwnerJSON(t *testing.T) {
-	h := host(t)
-	dir := filepath.Join(h.State, "frostline-agent", "devices", "bob")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "owner.json"), []byte(`{"owner":"alice"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if o, ok, err := h.Owner("bob"); ok || err != nil {
-		t.Fatalf("forged owner.json read: %q %v %v", o, ok, err)
-	}
-	h.Owners = nil
-	if _, _, err := h.Owner("alice"); !errors.Is(err, ErrNoOwnerBook) {
-		t.Fatalf("no store: %v, want ErrNoOwnerBook (never \"no owner\")", err)
-	}
 }

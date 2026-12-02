@@ -26,7 +26,6 @@ import (
 	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
-	"frostline/service/authz"
 	"frostline/service/calllog"
 )
 
@@ -119,18 +118,16 @@ echo "user:${SUDO_USER:-none}"
 exit 3
 `
 
-func me(t *testing.T) (uint32, uint32, string) {
+func me(t *testing.T) (uint32, string) {
 	u, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
 	uid, _ := strconv.ParseUint(u.Uid, 10, 32)
-	gid, _ := strconv.ParseUint(u.Gid, 10, 32)
-	return uint32(uid), uint32(gid), u.Username //nolint:gosec // parsed as 32-bit
+	return uint32(uid), u.Username //nolint:gosec // parsed as 32-bit
 }
 
-// newBox: team mode puts the test's own account in frostline-users (by its primary group, which the live database and
-// the kernel both report) beside alice, who owns device "alice"; otherwise the test's account is the service user.
+// newBox serves the test's own account.
 func newBox(t *testing.T, drain time.Duration) *box {
 	t.Helper()
 	return newBoxWith(t, drain, nil)
@@ -152,21 +149,16 @@ func newBoxLate(t *testing.T, drain time.Duration, native, late map[string]servi
 // of the parked blobs a call announced when it ends.
 func newBoxPark(t *testing.T, drain time.Duration, native, late map[string]service.Handler,
 	park func(context.Context, principal.Principal, int64, *os.File) (string, error), release func(principal.Principal, []string),
-	edit ...func(*service.Config),
+	edit ...func(cfg *service.Config, state string),
 ) *box {
 	t.Helper()
 	dir := t.TempDir()
-	uid, gid, name := me(t)
+	uid, name := me(t)
 	cli := filepath.Join(dir, "frostline")
 	must(t, writeExec(cli, []byte(fakeCLI), 0o700))
 	state := filepath.Join(dir, "state")
 	must(t, os.MkdirAll(filepath.Join(state, "frostline-agent", "devices", "alice"), 0o700))
 	owners := testOwners(t)
-	must(t, owners.SetOwner(t.Context(), sqlite.OwnerDevice, "alice", "alice"))
-	group := filepath.Join(dir, "group")
-	passwd := filepath.Join(dir, "passwd")
-	must(t, os.WriteFile(group, []byte(""), 0o600))
-	must(t, os.WriteFile(passwd, []byte(name+":x:"+strconv.Itoa(int(uid))+":"+strconv.Itoa(int(gid))+"::/:/bin/sh\nalice:x:5001:5001::/:/bin/sh\n"), 0o600))
 	rows := []service.Verb{
 		{Name: "add", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
 		{Name: "up", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
@@ -211,13 +203,12 @@ func newBoxPark(t *testing.T, drain time.Duration, native, late map[string]servi
 	bridge.archives.probe = func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}
-	facts := hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd, Owners: owners}
-	cfg := &service.Config{Admission: local.NewAdmission(uid, name), Verbs: verbs, Reads: newStatusDeps("", state, facts, owners),
-		Decoders: decoders(native, late), Facts: facts,
-		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Natives: registered(t, native, late), Park: park, Release: release,
+	cfg := &service.Config{Admission: local.NewAdmission(uid, name), Verbs: verbs, Reads: newStatusDeps("", state, owners),
+		Decoders: decoders(native, late),
+		Legacy:   bridge, EnvKeep: keep, DrainCap: drain, Natives: registered(t, native, late), Park: park, Release: release,
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: owners, State: state, UID: uid})}
 	for _, change := range edit {
-		change(cfg)
+		change(cfg, state)
 	}
 	srv, err := service.NewServer(cfg)
 	if err != nil || srv == nil {
@@ -416,7 +407,7 @@ func TestMain(m *testing.M) {
 
 func TestPerUIDConnectionCap(t *testing.T) {
 	t.Parallel()
-	uid, _, _ := me(t)
+	uid, _ := me(t)
 	if uid == 0 {
 		t.Skip("root is exempt from the per-UID connection cap")
 	}
@@ -596,52 +587,6 @@ func TestPushRejectsMismatchedDescriptorBindingsBeforeAccept(t *testing.T) {
 				t.Fatalf("invalid descriptor binding crossed admission: %+v", r)
 			}
 		})
-	}
-}
-
-func TestLegacyLaunchClaimAuthorizesOwner(t *testing.T) {
-	t.Parallel()
-	// The Python up records its claim through the core socket's _owner verb (the box runs as this test's uid, so the
-	// fixture is the service account); Go's authorization then reads the same store.
-	owners := testOwners(t)
-	dir := t.TempDir()
-	h := hostfacts.Host{State: filepath.Join(dir, "state"), GroupFile: filepath.Join(dir, "group"), PasswdFile: filepath.Join(dir, "passwd"),
-		Owners: owners}
-	b := newBoxWith(t, time.Second, map[string]service.Handler{"_owner": ownerHandler(owners)})
-	must(t, os.WriteFile(h.GroupFile, []byte("frostline-users:x:500:alice,bob\n"), 0o600))
-	must(t, os.WriteFile(h.PasswdFile, []byte("alice:x:1001:1001::/:/bin/sh\nbob:x:1002:1002::/:/bin/sh\n"), 0o600))
-	const device = "canary-core"
-	// An older kit's owner.json, at the current path and the former one, never supplies an owner.
-	for _, stale := range []string{filepath.Join(h.State, "devices", device), filepath.Join(h.State, "frostline-agent", "devices", device)} {
-		must(t, os.MkdirAll(stale, 0o700))
-		must(t, os.WriteFile(filepath.Join(stale, "owner.json"), []byte(`{"owner":"bob"}`), 0o600))
-	}
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 is needed to exercise the legacy launch reservation")
-	}
-	stack, err := filepath.Abs("../../../stack")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), python, "-B", "testdata/legacy_launch.py", h.State) //nolint:gosec // python3 and the repository launch fixture
-	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(stack, "tools"), "FROSTLINE_HOME="+stack, "FROSTLINE_STATE="+h.State,
-		"TEST_CORE_SOCKET="+b.sock)
-	if output, runErr := cmd.CombinedOutput(); runErr != nil {
-		t.Fatalf("legacy launch reservation: %v\n%s", runErr, output)
-	}
-	for _, req := range []authz.Request{
-		{Verb: "screenshot", Device: device, Read: true},
-		{Verb: "tap", Device: device},
-	} {
-		got := authz.Decide(authz.Caller{Account: "alice", Team: true}, &req, h)
-		if allowed, ok := got.(authz.Allowed); !ok || !allowed.Valid() {
-			t.Errorf("%s: owner verdict = %#v", req.Verb, got)
-		}
-		got = authz.Decide(authz.Caller{Account: "bob", Team: true}, &req, h)
-		if denied, ok := got.(authz.Denied); !ok || denied.Denial.Owner != "alice" {
-			t.Errorf("%s: other member verdict = %#v", req.Verb, got)
-		}
 	}
 }
 

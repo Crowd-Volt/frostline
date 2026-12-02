@@ -53,7 +53,7 @@ func (h *Stats) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 
 // Native is stats, ready to register: a repeat measures another window.
 func (h *Stats) Native() service.Native {
-	return service.Native{Name: "stats", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.GrantRequired, OnLiveDevice: true}
+	return service.Native{Name: "stats", Handle: h.Handle, Repeat: service.ReadOnly}
 }
 
 // pyG formats as Python's %g does (six significant digits, no trailing zeros, e or plain by exponent).

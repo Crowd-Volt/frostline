@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
 	"frostline/api/wire"
 	"frostline/schema"
@@ -41,25 +40,21 @@ func (s *handlerSpy) ranCount(verb string) int {
 // newGateBox builds the box. B is the account the test runs as: the socket's peer credentials make the call B's.
 func newGateBox(t *testing.T) *gateBox {
 	t.Helper()
-	_, _, name := me(t)
 	spy := &handlerSpy{ran: map[string]int{}}
 	var registry *service.Natives
-	var facts hostfacts.Host
-	b := newBoxPark(t, 0, nil, nil, nil, nil, func(cfg *service.Config) {
+	b := newBoxPark(t, 0, nil, nil, nil, nil, func(cfg *service.Config, state string) {
 		bridge, ok := cfg.Legacy.(*legacyBridge)
-		host, factsOK := cfg.Facts.(hostfacts.Host)
-		if !ok || !factsOK {
-			t.Fatalf("the test box's legacy runner is %T and its facts %T", cfg.Legacy, cfg.Facts)
+		if !ok {
+			t.Fatalf("the test box's legacy runner is %T", cfg.Legacy)
 		}
-		facts = host
 		store, storeOK := bridge.owners.(*sqlite.Store)
 		if !storeOK {
 			t.Fatalf("the test box's ownership book is %T", bridge.owners)
 		}
 		cat := catalog()
-		families, closeNatives, err := coreFamilies(t.Context(), bridge, store, cat, facts,
-			func(string) (uint32, error) { return 0, errors.New("not a member") }, nil, newBlobStore(facts.State, &bridge.archives),
-			t.TempDir(), facts.State, 0, "owner")
+		families, closeNatives, err := coreFamilies(t.Context(), bridge, store, cat,
+			func(string) (uint32, error) { return 0, errors.New("not a member") }, nil, newBlobStore(state, &bridge.archives),
+			t.TempDir(), state, 0, "owner")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,14 +84,8 @@ func newGateBox(t *testing.T) *gateBox {
 		cfg.Natives, cfg.Verbs, cfg.Decoders = registry, verbs, decoders
 	})
 	g := &gateBox{box: b, spy: spy, registry: registry, own: "own-1"}
-	if err := b.owners.SetOwner(t.Context(), sqlite.OwnerDevice, g.own, name); err != nil {
-		t.Fatal(err)
-	}
 	run := "run-own"
 	seedSession(t, b.owners, g.own, []byte(fmt.Sprintf(`{"id":%q,"state":"ready","device":%q,"run":%q}`, run, g.own, b.state+"/runs/"+run)))
-	if err := b.owners.SetOwner(t.Context(), sqlite.OwnerRun, run, name); err != nil {
-		t.Fatal(err)
-	}
 	return g
 }
 
