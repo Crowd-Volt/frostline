@@ -23,7 +23,7 @@
         "--directory",
         "/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded",
         "--receipt",
-        "da9b13f677ec962ffa89955b64bccab8309265545ab3e7f78eb938bc4cd8685a",
+        "ffd66e4842a3a2e722da3a1c73d508d0197a16fef77228ffed22c43824bf678e",
         "--out",
         "/run/ios-linux-lab-1000/arm-display/r/20261030T195721Z-f6c2/runtime-before.json"
       ],
@@ -234,7 +234,7 @@
         "--directory",
         "/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded",
         "--receipt",
-        "da9b13f677ec962ffa89955b64bccab8309265545ab3e7f78eb938bc4cd8685a",
+        "ffd66e4842a3a2e722da3a1c73d508d0197a16fef77228ffed22c43824bf678e",
         "--out",
         "/run/ios-linux-lab-1000/arm-display/r/20261030T195721Z-f6c2/runtime-after.json"
       ],
@@ -257,7 +257,7 @@
     "sha256": "ce9ef05474e0217635c3bb7487e5ad2af3bf448a4462a7bc2be542b7967ecbf7"
   },
   "runtime": {
-    "receipt_sha256": "da9b13f677ec962ffa89955b64bccab8309265545ab3e7f78eb938bc4cd8685a",
+    "receipt_sha256": "ffd66e4842a3a2e722da3a1c73d508d0197a16fef77228ffed22c43824bf678e",
     "manifest_sha256": "18c3b60677645a1024521b858cb173842160297509a750c3c8ebb4820b1a00f3",
     "tree": "/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded/simruntime",
     "runtime_root": "/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded/simruntime/Contents/Resources/RuntimeRoot",

@@ -13,7 +13,7 @@ No Apple compiler, header or file is used. **M** = MEASURED, **I** = INFERRED.
   at 16.7 ms p50 per frame. 0 faults. (v43: clear colour only.)
 - **Compile time (M):** 124–177 ms per library in the service (preprocess 16, clang 54–74, link + opt 32–62 ms); the
   app sees 143–253 ms on a miss. A second launch hits the cache for all 6 libraries in 1–55 ms.
-- **Offline coverage of all MapLibre 6.31.0 Metal shaders (M, `lab/tools/cov45.py`):** 31 shader programs, each
+- **Offline coverage of all MapLibre 6.31.0 Metal shaders (M, `cov45.py` of the private lab tooling):** 31 shader programs, each
   compiled with every `HAS_UNIFORM_*` macro and with none: **60 of 62** compile, translate in Iridium (all entry
   points) and pass `spirv-val`. Median 143 ms, max 185 ms. The two left: a circle variant with every property
   data-driven leaves a byte-sliced local that Iridium refuses (`store reinterprets a local object`); one symbol variant

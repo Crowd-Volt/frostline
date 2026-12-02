@@ -116,8 +116,8 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 - `frostline selftest` reports `indium_metal`: provisioned, usable, and the host libraries lavapipe or Iridium lack
   (LLVM 20, libdrm, xcb, wayland-client; LLVM 19). It never fails the selftest.
 - Lab 3 v42 (M): LocalSend first present 9–13 s after `up` (23 runs), Habo 12–17 s, Open Food Facts 12–16 s, 0 faults;
-  Wikipedia, Ice Cubes and DuckDuckGo ready with the variant on. The kit form is built by `lab/tools/mk42.py` and
-  `lab/tools/edit0249.py`.
+  Wikipedia, Ice Cubes and DuckDuckGo ready with the variant on. The kit form is built by two scripts of the private
+  lab tooling (`mk42.py`, `edit0249.py`).
 
 ## INTEGRATE (for canon; the canon4.19 integrator merges, lab 3 does not)
 

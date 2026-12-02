@@ -167,7 +167,7 @@ def _mount_types():
 
 
 # coldstart: the device number is not a persistent name. A VM with two or more disks enumerates them in a different order on
-# some boots (MEASURED lab-board1, 8 boots on 2026-11-25: the 256 GB OS disk was sda1 on 4 and sdb1 on 4, because a 512 GB
+# some boots (MEASURED the board VM, 8 boots on 2026-11-25: the 256 GB OS disk was sda1 on 4 and sdb1 on 4, because a 512 GB
 # data disk attaches at the same time), and device-mapper, NVMe and USB minors move the same way. A verdict, a custody record
 # or a view generation that named st_dev then missed on every boot that renumbered the disk: the 135 s base-layer walk, the
 # runtime-before content check (+27 s) and a view-cache revoke, all paid again for an unchanged tree. device_token() names the

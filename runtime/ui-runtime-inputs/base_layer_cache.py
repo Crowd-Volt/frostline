@@ -339,7 +339,7 @@ def _sweep_scratch(scratch, older_than_s=3600.0):
 def fingerprint_lines(directory, processes=None, scratch=None):
     """fingerprint() and every entry's line (str), for sealing: one parallel walk (it was a serial `find` after the fast key,
     132 s of the 150 s the first start after a boot spent authenticating the base layer on a 500 IOPS disk, MEASURED
-    lab-board1; the same layer walks in 12.5 s with the fork pool). The fingerprint is the one custody and the background
+    the board VM; the same layer walks in 12.5 s with the fork pool). The fingerprint is the one custody and the background
     check compute (it used to be a second one, so the background check could never agree with the seal).
     scratch: a directory only this user writes (the cache directory), where the walker hands the lines back."""
     import tempfile
@@ -653,7 +653,7 @@ def _custody_identities(directory, token=None):
     """the kernel identity of the layer directory, receipt, inventory and every directory down to CUSTODY_DEPTH. The device is
     named by verdicts.device_token (the file system's UUID-derived id on ext4), never by st_dev: a reboot that enumerates the
     disks in another order renumbers st_dev, and a record naming it was refused on every such boot (coldstart, MEASURED
-    lab-board1: 4 of 8 boots), which cost the whole 135 s walk on the first start."""
+    the board VM: 4 of 8 boots), which cost the whole 135 s walk on the first start."""
     token = token or _device_token
     d = Path(directory).resolve(strict=True)
     out = [_identity(d, token)] + [_identity(d / n, token) for n in ('receipt.json', 'inventory.jsonl.xz')]
@@ -784,7 +784,7 @@ def custody_verify(module, module_path, directory, digest, cache_dir, verdict_di
 
 # coldstart: a stale record. CUSTODY_SYNC_MAX_AGE_S (6 h) makes a launch with no completed full verification in the last 6 hours
 # walk the layer BEFORE it is admitted. A board that was idle, stopped or deallocated overnight meets that on its first start and
-# pays the whole walk: 107 s on a 500 IOPS disk with the fork pool, 127 s with the serial find (MEASURED lab-board1, cold after a
+# pays the whole walk: 107 s on a 500 IOPS disk with the fork pool, 127 s with the serial find (MEASURED the board VM, cold after a
 # deallocate). The seal made by the last full verification names the same layer, so a record that is stale but otherwise valid is
 # renewed from it:
 #   before the launch  receipt, both module digests and the kernel identities of the layer directory, receipt, inventory and every
@@ -803,11 +803,11 @@ def custody_verify(module, module_path, directory, digest, cache_dir, verdict_di
 # walks per record on the box (flock), however many launches were admitted on it.
 # FROSTLINE_CUSTODY_STALE=sync restores the synchronous walk for every stale record.
 STALE_CHECK_DELAY_S = 20.0
-# MEASURED lab-board1 cold after a deallocate (500 IOPS): the whole 1/32 slice (22.7k entries spread over ~20k directories) took 37 s,
+# MEASURED the board VM cold after a deallocate (500 IOPS): the whole 1/32 slice (22.7k entries spread over ~20k directories) took 37 s,
 # the walk it stands in for 107 s; a launch checks 1/8 of that slice (2.8k entries), and the walk after the launch is the real check.
 STALE_SLICE_STRIDE = 8
 STALE_WALK_PROCESSES = 4
-# The renewal walk yields to launches (MEASURED lab-board1, cold, 500 IOPS: an unpaced walk starting 20 s after admission cost a
+# The renewal walk yields to launches (MEASURED the board VM, cold, 500 IOPS: an unpaced walk starting 20 s after admission cost a
 # stale record's first start about 25 s over a valid one's; idle I/O class alone did not keep it out of the way). It is paced by a
 # token bucket (_Pacer) to finish at STALE_WALK_PACE_SHARE of the window (about 1,700 entries/s for 727,771 entries, a fraction of
 # what the disk walks unpaced), runs unpaced as soon as it is behind, and is stopped at STALE_WINDOW_S after the admission. So the

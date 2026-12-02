@@ -237,7 +237,7 @@ connection to the serve.
   7401-7499 to your laptops only.
 
   ```sh
-  echo 192.0.2.4 | sudo tee /etc/frostline/serve-listen    # root-owned; loopback, private, link-local or tailnet only
+  echo 192.168.1.20 | sudo tee /etc/frostline/serve-listen    # root-owned; loopback, private, link-local or tailnet only
   sudo systemctl restart 'frostline-serve@*'
   sudo frostline team invite NAME
   ```

@@ -135,6 +135,25 @@ def canon_variant(v):
     return _VCHECK[v]
 
 
+def load_registry(path):
+    """The app registry with its roots filled in: a string that starts `$NAME/` takes the directory `"roots"` gives NAME,
+    so the registry names each lab folder once. A name `"roots"` does not have is refused."""
+    doc = json.loads(Path(path).read_text())
+    roots = doc.get('roots') or {}
+
+    def fill(value):
+        if isinstance(value, dict):
+            return {k: fill(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [fill(v) for v in value]
+        if isinstance(value, str) and (m := re.match(r'\$([A-Z][A-Z0-9_]*)/', value)):
+            if m[1] not in roots:
+                raise ValueError('%s: %r names $%s, which "roots" does not define' % (path, value, m[1]))
+            return roots[m[1]].rstrip('/') + value[m.end() - 1:]
+        return value
+    return dict(doc, apps=fill(doc['apps']))
+
+
 def reroot(app, root):
     """canon4.15 --app-root: the board's own copy of a bundle, ROOT/<name>/**/<bundle dir name>, comes before the registry's
     path: the registry names the lab's working folders, which other rounds write into (the 12-02 board launched lab4/apps-in's
@@ -2503,7 +2522,7 @@ def flow_app(a, here, name):
         ADDED[a.app] = {'ok': True}   # launched by name (`frostline up NAME`), as an added app is
         return {'name': a.app, 'app': a.app}
     try:
-        reg = json.loads(Path(a.apps).read_text())['apps']
+        reg = load_registry(a.apps)['apps']
     except (OSError, ValueError, KeyError):
         reg = []
     x = next((reroot(x, a.app_root) for x in reg if x['name'] == name), None)
@@ -2753,7 +2772,7 @@ def main():
         sys.exit(flow_main(a, here))
     if a.render:
         doc = json.loads(Path(a.render).read_text())
-        registry = json.loads(Path(a.apps).read_text())['apps']
+        registry = load_registry(a.apps)['apps']
         final = {r['app']: r for r in doc['final']}
         meta = {k: doc[k] for k in ('ts', 'host', 'devices', 'wall_s', 'variant', 'recipe', 'apps_per_hour', 'registry', 'cli', 'cli_mode', 'cli_state',
                                     'fixtures', 'secret_scrub', 'scheduler', 'io', 'builds') if k in doc}
@@ -2761,7 +2780,7 @@ def main():
         write_reports(Path(a.render).parent / meta['ts'], meta['ts'], meta, doc['attempts'], final, registry, summary)
         print(json.dumps(summary))
         return
-    reg_doc = json.loads(Path(a.apps).read_text())
+    reg_doc = load_registry(a.apps)
     only = a.only.split(',') if a.only else None
     # L4-0144: a wave the registry keeps apart (`separate_waves`, wave 4: the honest test) runs only with --wave N or --only
     sep = {str(w) for w in reg_doc.get('separate_waves', [])}

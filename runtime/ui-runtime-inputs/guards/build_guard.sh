@@ -6,7 +6,7 @@
 # The same toolchain and flags as lab 3's make_init_guard.sh / addmap18.py (iOS simulator 15.1 target, SDK 26.5, -O2).
 set -euo pipefail
 SRC="$1"; NAME="$2"; OUT="$3"; shift 3
-T=/home/user/work/ios-linux-lab/native-build
+T=${FROSTLINE_NATIVE_BUILD:?set it to the native-build tree (guard toolchain and simulator SDK)}
 SDK=$T/.local/apple/sdk/iPhoneSimulator.sdk
 OBJ="${OUT%.dylib}.o"
 "$T/tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64/usr/bin/clang" -target arm64-apple-ios15.1-simulator -isysroot "$SDK" \

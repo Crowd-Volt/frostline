@@ -167,7 +167,7 @@ def _cache_lock(root, mode=fcntl.LOCK_EX, *, timeout=None):
 
 
 # coldstart: a receipt or admission verdict that names st_dev is refused on every boot that enumerates the disks in another order
-# (MEASURED lab-board1: sda1/sdb1 on half the boots), which re-verifies or relocates a cache whose inodes did not move. What is
+# (MEASURED the board VM: sda1/sdb1 on half the boots), which re-verifies or relocates a cache whose inodes did not move. What is
 # stored names the file system (verdicts.device_token: the UUID-derived statfs id on ext4, btrfs and f2fs; the device number
 # elsewhere); what is compared in the same call (dyld_sim's own device/inode/mtime test, the live rebinding) stays the live
 # device number, because that is what dyld_sim sees. The cache bytes hold only inode and mtime, never a device.

@@ -40,11 +40,11 @@ sum over the jobs (it was 2,971 + 6 scripts for canon/stack/tools before; test_r
 
 A memory budget (2026-11-21). On a box with a systemd user manager the tests run in a transient user scope
 (`frostline-pr-check-PID.scope`) with MemoryMax (RAM and tmpfs pages together, no swap) and the whole scope killed at once
-on an out-of-memory (OOMPolicy=kill); the run folder (the scratch; on dev-box TMPDIR=/dev/shm, which is RAM) has its own
+on an out-of-memory (OOMPolicy=kill); the run folder (the scratch; on the shared dev box TMPDIR=/dev/shm, which is RAM) has its own
 cap, watched every 2 s. The process you started stays outside the scope: it prints the limits first, stops the scope when
 the scratch passes its cap, removes the run folder however the check ended, and says which budget was exceeded:
 `PR-CHECK FAIL budget: ...`. Nothing outside the scope is touched. On 2026-11-20 checks and worktrees under /dev/shm took
-dev-box to 26 GB of 40 and the out-of-memory killer took other tenants' processes. Without a reachable user manager a
+the shared dev box to 26 GB of 40 and the out-of-memory killer took other tenants' processes. Without a reachable user manager a
 check whose scratch is RAM does not start (exit 2); on disk it runs without a budget and says so.
 FROSTLINE_PR_CHECK_BUDGET=off runs without a budget (a box of your own, or the measurement); never on a shared box.
 
@@ -604,7 +604,7 @@ def units_process(names, *, base, env, result, legacy=False):
 
 
 # ---- the work list: a suite's test files cut into jobs, run by a few worker processes at a time ---------------------------
-# MEASURED 2026-11-21 (dev-box, 8 CPUs, other lanes running): canon/stack/tools alone took 853 s in one test process; the
+# MEASURED 2026-11-21 (the shared dev box, 8 CPUs, other lanes running): canon/stack/tools alone took 853 s in one test process; the
 # other ten suites 83 s together; a check used about one core. Its 295 files now run as a few dozen jobs of a few files each,
 # several at a time, the small suites beside the big one. Each job is its own process with its own TMPDIR, so what a test
 # leaves behind is still named with the test that made it.
@@ -1815,7 +1815,7 @@ def _sweep(parent, prefix):
 WAIT_LINES = 15
 
 # ---- the memory budget (see the docstring) ------------------------------------------------------------------------------
-# MEASURED 2026-11-21 on dev-box, two full checks of main cfa52d50 under umask 002 with TMPDIR=/dev/shm, in an unlimited
+# MEASURED 2026-11-21 on the shared dev box, two full checks of main cfa52d50 under umask 002 with TMPDIR=/dev/shm, in an unlimited
 # scope sampled every second (canon/valtools/release-driver/budget/measure_check.py): memory.peak 849 and 808 MB (of it page
 # cache 123 MB; anon + shmem 741 and 688 MB), scratch 123 MB both times. MEM_MAX is 2.4 x the higher peak; with five slots (2026-11-22)
 # Frostline's checks hold at most 10 GB at 2G, 15 GB at 3G, of the box's 48 (6 of 40 with three). SCRATCH_MAX is 8 x the scratch (and counts inside MEM_MAX too).
@@ -2144,7 +2144,7 @@ def wait_run(argv):
 
 
 # ---- --runner: the same check on a dedicated box (2026-11-22, check-speed) -----------------------------------------------------
-# dev-box runs ~15 agent lanes on 10 CPUs: a full check there took 396 s (CPU 730 s) where an idle 8-CPU runner took 205 s (CPU 631 s)
+# the shared dev box runs ~15 agent lanes on 10 CPUs: a full check there took 396 s (CPU 730 s) where an idle 8-CPU runner took 205 s (CPU 631 s)
 # on the same commit, and the load-only failures (RERUN-PASSED) come from that contention. `--runner HOST` (or FROSTLINE_PR_CHECK_RUNNER=HOST)
 # runs this same check there: the working tree as it is now (tracked and untracked files, not ignored ones) becomes one commit object
 # (a copy of the index, `git add -A`, `git commit-tree`), is pushed over ssh to a bare repository on the runner (no GitHub credentials there),

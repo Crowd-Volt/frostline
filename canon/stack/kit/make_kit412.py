@@ -103,6 +103,29 @@ def portable_prebuilt_meta(meta):
             'stderr': scrub(meta.get('stderr', ''))}
 
 
+def portable_core_record(record):
+    """The kit's copy of a core record or its build receipt: the build lab's folders become tokens in every string.
+
+    Almost all of such a record is the build log. A launch reads `kind`, `passed`, `capabilities`, `diagnostic_receipt`,
+    `inputs` and `build.artifacts`: `inputs` is compared with the kit's own arm-workqueue/inputs.json and so stays as it
+    is, and launch.py sets each artifact's path (and the receipt's owner) on the installed machine."""
+    def scrub(value):
+        if isinstance(value, dict):
+            return {scrub(k): scrub(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [scrub(v) for v in value]
+        if not isinstance(value, str):
+            return value
+        value = re.sub(r'/(?:home|Users)/[\w.-]+/work/ios-linux-lab/native-build(?![\w-])', '<NATIVE_BUILD>', value)
+        value = re.sub(r'/(?:home|Users)/[\w.-]+/work/ios-linux-lab(?![\w-])', '<LAB_WORK>', value)
+        value = re.sub(r'/run/ios-linux-lab-\d+(?![\w-])', '<BUILD_RUN>', value)
+        return re.sub(r'/(?:home|Users)/(?!runner\b)[\w.-]+', '<BUILD_HOME>', value)
+
+    out = {scrub(k): v if k == 'inputs' else scrub(v) for k, v in record.items()}
+    assert len(out) == len(record), 'two keys of the record became one'
+    return out
+
+
 def stage_overlay(rel, source, digest, copies):
     # All staged overlay payloads have mode 0644. Derived modes and mtimes come from the layout.
     if BACKUP.search(Path(rel).name):
@@ -407,8 +430,9 @@ core = json.loads((C / 'core/core.json').read_text())
 for rel, art in core['build']['artifacts'].items():
     assert sha(art['path']) == art['sha256']
     put('core/artifacts/' + Path(rel).name, art['path'], mode=0o755 if os.access(art['path'], os.X_OK) else 0o644)
-put('core/core.template.json', text=json.dumps(core, indent=2, sort_keys=True) + '\n')
-put('core/fastloop-build-receipt.template.json', text=(C / 'core/fastloop-build-receipt.json').read_text())
+put('core/core.template.json', text=json.dumps(portable_core_record(core), indent=2, sort_keys=True) + '\n')
+put('core/fastloop-build-receipt.template.json', text=json.dumps(
+    portable_core_record(json.loads((C / 'core/fastloop-build-receipt.json').read_text())), indent=2, sort_keys=True) + '\n')
 
 # 4. vendored launch infrastructure (Frostline code + metadata, unchanged unless noted)
 V10_DIRS = ['arm-workqueue', 'arm-cpu-query', 'arm-dnssd', 'ui-frame-probe', 'ui-runtime-inputs', 'arm-inputs', 'arm-bootstrap']

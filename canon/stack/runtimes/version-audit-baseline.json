@@ -79,16 +79,6 @@
     "digest": "27c0f9e665288287aaf9c2bdaf27df08812e9131c25480f2d7a78c2aa552367a"
    }
   },
-  "canon/stack/scoreboard/tools/symcache.py": {
-   "offset": {
-    "count": 1,
-    "digest": "b9a5b6d21059afade2bdf30488b571d8bbcfb669b6f1fb250a8b87d5654f3e66"
-   },
-   "version": {
-    "count": 1,
-    "digest": "75d2fd840b2638cf2e0cc4a9941927a1db1f5c3f9869384dee203a440eef31a6"
-   }
-  },
   "canon/stack/seal.py": {
    "offset": {
     "count": 3,
@@ -1497,18 +1487,6 @@
    "version": {
     "count": 1,
     "digest": "2c095c5248e14536a2e60f65b65e419bf53ee22a7698371e1a96079ba3d4fa90"
-   }
-  },
-  "runtime/indium-metal/lab/tools/ffv.sh": {
-   "offset": {
-    "count": 1,
-    "digest": "e0aed6b1f93e911af0d68048d02bc2459ce2bf2dfe505cd8339f077553ad82b7"
-   }
-  },
-  "runtime/indium-metal/lab/tools/ishloop47c.sh": {
-   "version": {
-    "count": 1,
-    "digest": "149498bdfbd057071267015c950e9819263136dbdacf4e8c3d10800dba76d557"
    }
   },
   "runtime/indium-metal/msl/flmslc.py": {

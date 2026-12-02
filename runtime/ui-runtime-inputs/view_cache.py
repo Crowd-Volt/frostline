@@ -74,7 +74,7 @@ _VERDICTS_MODULE = []
 
 def _device_token(dev):
     """coldstart: the persisted view identity names the file system by verdicts.device_token (the UUID-derived statfs id on ext4),
-    not by st_dev, which a reboot that enumerates the disks in another order changes (MEASURED lab-board1: the stored view was
+    not by st_dev, which a reboot that enumerates the disks in another order changes (MEASURED the board VM: the stored view was
     revoked by its own background check on every such boot, and the next launch rebuilt 81k entries)."""
     if not _VERDICTS_MODULE:
         import importlib.util
