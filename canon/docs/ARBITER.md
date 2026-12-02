@@ -42,8 +42,10 @@ refuse a file that is not a regular file owned by root or that others can write.
 (`team.add`, `team.remove`, `team.set`, `team.enroll`, `team.sync`, the "root" rows below) are asked of the **root socket**
 (`/run/frostline-nsd/root.sock`, 0600, owned by root: a member cannot open it) by `sudo frostline team ...` and by the installer, and the shared socket
 refuses them with `permission` even from root. The root socket serves nobody but root, and it is accepted before the shared one (a member who keeps the shared socket busy cannot hold root's operations back;
-the box-wide worker cap does not apply to it). A kit older than this one has no root socket: going back across it leaves `frostline-nsd-root.socket` enabled, so
-`systemctl disable --now frostline-nsd-root.socket` first (the installer refuses such a rollback anyway).
+the box-wide worker cap does not apply to it). A kit older than this one has no root socket, and its service listens on whatever socket systemd hands it
+first: going back across (`frostline update --rollback`), the installer ends `frostline-nsd-root.socket`, and the serve and
+broker units that kit does not ship, before the older kit's setup runs. Installing an older release's tarball by hand runs that
+release's installer, which does not know the socket: `systemctl disable --now frostline-nsd-root.socket` first.
 
 The namespace service's wire (`frostline_nsproto.py`): a 4-byte big-endian length, a JSON object (at most 1 MiB), requests
 `{"v":1,"op":NAME,...}`, replies `{"ok":true,...}` or `{"ok":false,"err":TEXT,"code":CLASS}`. A descriptor rides (SCM_RIGHTS) on the

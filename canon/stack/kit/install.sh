@@ -1541,6 +1541,30 @@ if [ "$PHASE" = preflight ] || [ -f "$PREFIX/stack/tools/frostline_update.py" ];
   doit "The frostline update command" sh -c "install -d -m 0755 /usr/local/lib/frostline && install -m 0644 '$PREFIX/stack/tools/frostline_update.py' /usr/local/lib/frostline/frostline_update.py"
 fi
 
+# A switch to a kit older than this one (`frostline update --rollback` runs THIS installer over it) leaves the units this
+# installer wrote that the older kit does not ship, and the older kit's own setup does not know them. The namespace service of a
+# kit before the arbiter listens on whatever socket systemd hands it first: with frostline-nsd-root.socket still enabled that was
+# root's socket, nothing accepted on the shared one, and the older kit could not be put back (canary 12-02, the sealed 4.38.10
+# under the tenancy stack: `userns-setup.sh: ... refused: timed out`). So they are ended before its setup runs.
+drop_units_the_kit_lacks() { # KIT_DIR [SYSTEM_UNIT_DIR USER_UNIT_DIR]
+  local kit=$1 system=${2:-/etc/systemd/system} user=${3:-/etc/systemd/user} f
+  if [ -f "$system/frostline-nsd-root.socket" ] && [ ! -f "$kit/install/systemd/frostline-nsd-root.socket" ]; then
+    systemctl disable --now frostline-nsd-root.socket >/dev/null || return 1
+    rm -f -- "$system/frostline-nsd-root.socket" || return 1
+    systemctl daemon-reload || return 1
+  fi
+  for f in frostline-serve.service frostline-mcp-broker.socket frostline-mcp-broker.service \
+           frostline-forward-broker.socket frostline-forward-broker.service; do
+    { [ -f "$user/$f" ] && [ ! -f "$kit/install/systemd/$f" ]; } || continue
+    user_ctl stop "$f" >/dev/null 2>&1 || true   # the account's manager may not run: there is nothing to stop then
+    user_ctl disable "$f" >/dev/null 2>&1 || true
+    rm -f -- "$user/$f" || return 1
+  done
+}
+if [ "$PHASE" = apply ]; then
+  doit "Units the active kit does not ship" drop_units_the_kit_lacks "$(readlink -f -- "$PREFIX")"
+fi
+
 # ---- 6b. the account's device namespace (the kit's launcher) ------------------------------------------------------------
 # A kit that ships the no-root launcher (stack/tools/frostline_launch.py) gives the account its own user+mount namespace for the
 # core and its devices: root only prepares the host once here (the AppArmor profile that lets the launcher make a namespace, the
@@ -1563,11 +1587,15 @@ fi
 # frostline-core (5 s) while systemd keeps the socket, so callers wait instead of being refused; devices are launch units of the
 # account's manager and are not touched. The units' kit path is the resolved kit (never the PREFIX link).
 install_user_units() {
-  local kit f
+  local kit f units="frostline-core.socket frostline-core.service frostline-gc.service frostline-gc.timer"
+  local restart="frostline-serve.service frostline-mcp-broker.service frostline-forward-broker.service"   # with a unit file each
   kit=$(readlink -f -- "$PREFIX") || return 1
   install -d -o root -g root -m 0755 /etc/systemd/user || return 1
-  for f in frostline-core.socket frostline-core.service frostline-gc.service frostline-gc.timer \
-           frostline-serve.service frostline-mcp-broker.socket frostline-mcp-broker.service frostline-forward-broker.socket frostline-forward-broker.service; do
+  # a kit from before the arbiter (a rollback runs this installer over it) ships no serve and no brokers
+  if [ -f "$kit/install/systemd/frostline-nsd-root.socket" ]; then
+    units="$units $restart frostline-mcp-broker.socket frostline-forward-broker.socket"
+  else restart=""; fi
+  for f in $units; do
     [ -f "$kit/install/systemd/$f" ] || { echo "the kit has no unit $f" >&2; return 1; }
     sed -e "s|@PREFIX@|$kit|g" "$kit/install/systemd/$f" > "/etc/systemd/user/$f.new" || return 1
     # in the account's device namespace the core is started by the launcher, which execs it in place (socket fd and pid kept)
@@ -1606,7 +1634,7 @@ WantedBy=default.target
   user_ctl restart frostline-core.service || return 1
   # the account's serve (switched on by `frostline serve invite`, or by `team add`) and its brokers pick up the new kit; one that
   # is off stays off
-  user_ctl try-restart frostline-serve.service frostline-mcp-broker.service frostline-forward-broker.service
+  [ -z "$restart" ] || user_ctl try-restart frostline-serve.service frostline-mcp-broker.service frostline-forward-broker.service
 }
 if [ "$PHASE" = preflight ] || [ -f "$PREFIX/install/systemd/frostline-core.service" ]; then
   doit "Frostline core service (user unit, $STATE)" install_user_units

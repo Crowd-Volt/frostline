@@ -164,6 +164,164 @@ class TheStateStoreIsOneWay(unittest.TestCase):
             self.assertNotIn(gone, INSTALL)
 
 
+class SteppingDownAcrossTheArbiter(unittest.TestCase):
+    """canary 12-02: the sealed 4.38.10 could not be put back under the tenancy stack. Its namespace service took the first
+    socket systemd handed it, the root socket the newer installer had left enabled, and every account's call timed out."""
+
+    USER = (
+        "frostline-serve.service",
+        "frostline-mcp-broker.socket",
+        "frostline-mcp-broker.service",
+        "frostline-forward-broker.socket",
+        "frostline-forward-broker.service",
+    )
+
+    def step(self, ships: bool) -> tuple[list[str], list[str]]:
+        """run the installer's function over scratch unit folders -> (the units left, the manager calls)"""
+        body = INSTALL[pos("drop_units_the_kit_lacks() {") :]
+        body = body[: body.index("\n}\n") + 3]
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            kit, system, user = root / "kit", root / "system", root / "user"
+            for folder in (kit / "install/systemd", system, user):
+                folder.mkdir(parents=True)
+            units = {
+                system: ("frostline-nsd-root.socket", "frostline-nsd.socket"),
+                user: self.USER,
+            }
+            for folder, names in units.items():
+                for name in names:
+                    (folder / name).write_text("")
+                    if ships or name == "frostline-nsd.socket":
+                        (kit / "install/systemd" / name).write_text("")
+            script = (
+                'systemctl() { echo "systemctl $*" >> "$log"; }\n'
+                'user_ctl() { echo "user $*" >> "$log"; }\n'
+                + body
+                + 'log=$1; drop_units_the_kit_lacks "$2" "$3" "$4"\n'
+            )
+            log = root / "log"
+            log.write_text("")
+            done = subprocess.run(
+                [
+                    "bash",
+                    "-euo",
+                    "pipefail",
+                    "-c",
+                    script,
+                    "-",
+                    str(log),
+                    str(kit),
+                    str(system),
+                    str(user),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            left = sorted(p.name for folder in (system, user) for p in folder.iterdir())
+            return left, log.read_text().splitlines()
+
+    def test_an_older_kit_gets_none_of_the_units_it_does_not_ship(self) -> None:
+        left, calls = self.step(ships=False)
+        self.assertEqual(left, ["frostline-nsd.socket"])
+        self.assertIn("systemctl disable --now frostline-nsd-root.socket", calls)
+        self.assertIn("systemctl daemon-reload", calls)
+        for name in self.USER:
+            self.assertIn(f"user stop {name}", calls)
+            self.assertIn(f"user disable {name}", calls)
+
+    def test_a_kit_that_ships_them_keeps_them(self) -> None:
+        left, calls = self.step(ships=True)
+        self.assertEqual(
+            left,
+            sorted((*self.USER, "frostline-nsd-root.socket", "frostline-nsd.socket")),
+        )
+        self.assertEqual(calls, [])
+
+    def units(self, arbiter: bool) -> tuple[list[str], list[str]]:
+        """run install_user_units over a scratch kit -> (the user units written, the manager calls)"""
+        body = INSTALL[pos("install_user_units() {") :]
+        body = body[: body.index("\n}\n") + 3]
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            kit, user = root / "kit", root / "user"
+            for folder in (kit / "install/systemd", user):
+                folder.mkdir(parents=True)
+            core = (
+                "frostline-core.socket",
+                "frostline-core.service",
+                "frostline-gc.service",
+                "frostline-gc.timer",
+            )
+            names = core + (
+                (*self.USER, "frostline-nsd-root.socket") if arbiter else ()
+            )
+            for name in names:
+                (kit / "install/systemd" / name).write_text("[Unit]\n")
+            body = body.replace("/etc/systemd/user", str(user)).replace(
+                "/etc/frostline/core-switch.lock", str(root / "lock")
+            )
+            script = (
+                "install() { :; }\n"
+                'user_ctl() { echo "user $*" >> "$log"; }\n'
+                + body
+                + "log=$1 PREFIX=$2 STATE=$3 USERNS_OK=1; install_user_units\n"
+            )
+            log = root / "log"
+            log.write_text("")
+            done = subprocess.run(
+                [
+                    "bash",
+                    "-euo",
+                    "pipefail",
+                    "-c",
+                    script,
+                    "-",
+                    str(log),
+                    str(kit),
+                    str(root),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return sorted(p.name for p in user.iterdir()), log.read_text().splitlines()
+
+    def test_a_kit_from_before_the_arbiter_installs_without_serve_and_brokers(
+        self,
+    ) -> None:
+        # canary-lite 12-02, rollback to the sealed 4.38.10: `the kit has no unit frostline-serve.service`
+        written, calls = self.units(arbiter=False)
+        self.assertEqual(
+            written,
+            [
+                "frostline-core.service",
+                "frostline-core.socket",
+                "frostline-gc.service",
+                "frostline-gc.timer",
+            ],
+        )
+        self.assertFalse([c for c in calls if "serve" in c or "broker" in c], calls)
+
+    def test_an_arbiter_kit_installs_and_restarts_them(self) -> None:
+        written, calls = self.units(arbiter=True)
+        for name in self.USER:
+            self.assertIn(name, written)
+        self.assertIn(
+            "user try-restart frostline-serve.service frostline-mcp-broker.service frostline-forward-broker.service",
+            calls,
+        )
+
+    def test_they_are_ended_before_the_active_kits_setup_runs(self) -> None:
+        self.assertLess(
+            pos('doit "Units the active kit does not ship"'),
+            pos('doit "The account\'s device namespace"'),
+        )
+
+
 class CoreService(unittest.TestCase):
     def test_the_core_is_held_across_the_whole_kit_switch(self) -> None:
         hold = INSTALL[
