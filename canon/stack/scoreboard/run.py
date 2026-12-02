@@ -95,6 +95,30 @@ _VCHECK = {}
 
 AUTO_ALLOW_ALERTS = False   # canon4.24: run.py --auto-allow-alerts
 
+# tenancy P1 (#1879): on a one-person box the core runs in the account's launcher namespace and answers its paths as that
+# namespace names them. Outside it, where the board runs, the same folder is the account's own state folder.
+NS_STATE = '/var/lib/frostline'
+CORE_UNIT = Path('/etc/systemd/user/frostline-core.service')
+
+
+def in_namespace():
+    """True when the installed core runs under the kit's launcher (the test cli/local/namespace.go makes)"""
+    try:
+        return 'frostline_launch.py core' in CORE_UNIT.read_text(errors='replace')
+    except OSError:
+        return False
+
+
+def host_path(path):
+    """PATH as the core answered it -> the same file as this process sees it. Unmapped, the canary board of 12-02 read the
+    team state a migrated box still holds at /var/lib/frostline: no app run was found, so no native fault was counted and
+    every hosted tap failed with 'no app run to read the hit test from'."""
+    s = str(path or '')
+    if (s != NS_STATE and not s.startswith(NS_STATE + '/')) or not in_namespace():
+        return path
+    return (ENV.get('FROSTLINE_STATE') or os.path.expanduser('~/.local/state/frostline')) + s[len(NS_STATE):]
+
+
 def canon_variant(v):
     """canon4.15: the tokens of V this canon accepts. A lab-only token (another lab's bisect core, a feature canon does not
     have) is dropped and reported instead of failing every launch."""
@@ -113,25 +137,37 @@ def canon_variant(v):
 
 
 def reroot(app, root):
-    """canon4.15 --app-root: a registry path that does not exist here is looked up as ROOT/<name>/**/<bundle dir name>."""
+    """canon4.15 --app-root: the board's own copy of a bundle, ROOT/<name>/**/<bundle dir name>, comes before the registry's
+    path: the registry names the lab's working folders, which other rounds write into (the 12-02 board launched lab4/apps-in's
+    Bitwarden, rewritten by an old secret scrub, once the board's account could read it; the board member never could). Without
+    such a copy the registry's path stands."""
+    def copy_of(path):
+        hits = sorted(Path(root, app['name']).rglob(Path(path).name)) if Path(root, app['name']).is_dir() else []
+        return next((str(h) for h in hits if (h / 'Info.plist').is_file()), None)
     inst = app.get('installed') or {}
-    if inst.get('app') and root and not os.path.exists(inst['app']) and Path(root, app['name']).is_dir():   # canon4.16: the installed block too
-        ih = [h for h in sorted(Path(root, app['name']).rglob(Path(inst['app']).name)) if (h / 'Info.plist').is_file()]
+    if inst.get('app') and root:   # canon4.16: the installed block too
+        ih = copy_of(inst['app'])
         if ih:
-            app = dict(app, installed=dict(inst, app=str(ih[0]), app_registry=inst['app']))
+            app = dict(app, installed=dict(inst, app=ih, app_registry=inst['app']))
     p = app.get('app')
-    if not p or not root or os.path.exists(p):   # os.path: an unreadable path counts as missing
+    if not p or not root:
         return app
-    hits = sorted(Path(root, app['name']).rglob(Path(p).name)) if Path(root, app['name']).is_dir() else []
-    hits = [h for h in hits if (h / 'Info.plist').is_file()]
-    if not hits and Path(root, app['name']).is_dir():
+    own = copy_of(p)
+    if own:
+        return dict(app, app=own, app_registry=p)
+    if os.path.exists(p):   # os.path: an unreadable path counts as missing
+        return app
+    hits = []
+    if Path(root, app['name']).is_dir():
         # lab 4 L4-0147: a fresh wave is registered before its bundles land, so the registry's bundle name is the expected one.
         # When ROOT/<name> holds exactly ONE top-level .app (not one nested in another bundle), that is the build: use it, flagged.
         tops = [h for h in sorted(Path(root, app['name']).rglob('*.app')) if (h / 'Info.plist').is_file()
                 and not any(q.suffix == '.app' for q in h.relative_to(Path(root, app['name'])).parents if str(q) != '.')]
         if len(tops) == 1:
             return dict(app, app=str(tops[0]), app_registry=p, app_by_dir=True)
-    return dict(app, app=str(hits[0]), app_registry=p) if hits else dict(app, app_missing=p)
+    return dict(app, app_missing=p)
+
+
 CLOCK = re.compile(r'^\d{1,2}:\d{2}$')
 SIGNALS = {129: 'SIGHUP', 131: 'SIGQUIT', 132: 'SIGILL', 133: 'SIGTRAP', 134: 'SIGABRT', 135: 'SIGEMT', 136: 'SIGFPE',
            137: 'SIGKILL', 138: 'SIGBUS', 139: 'SIGSEGV', 140: 'SIGSYS', 141: 'SIGPIPE'}
@@ -273,8 +309,8 @@ def own_app_run(run):
     """This session's native app run: RUN/run/launch.stdout names the controller, whose app.stdout names the run (the
     same rule as frostline's own_app_run, L4-0097)."""
     try:
-        m = re.search(r'"controller": "([^"]+)"', (Path(run) / 'run' / 'launch.stdout').read_text(errors='replace'))
-        p = Path((Path(m.group(1)) / 'app.stdout').read_text(errors='replace').splitlines()[0].strip())
+        m = re.search(r'"controller": "([^"]+)"', (Path(host_path(run)) / 'run' / 'launch.stdout').read_text(errors='replace'))
+        p = Path(host_path((Path(host_path(m.group(1))) / 'app.stdout').read_text(errors='replace').splitlines()[0].strip()))
         return str(p) if p.is_dir() else None
     except (OSError, AttributeError, IndexError, KeyError, ValueError, TypeError):
         return None
@@ -283,7 +319,7 @@ def own_app_run(run):
 def newest_app_run(t0):
     """Single-device mode only (one session at a time): the newest app run under the CLI's own state root since t0."""
     try:
-        root = Path(CLI['state'] or R) / 'demoapp-launch/r'
+        root = Path(host_path(CLI['state']) or R) / 'demoapp-launch/r'
         c = [p for p in root.iterdir() if p.is_dir() and p.stat().st_mtime >= t0 - 2 and (p / 'stderr.log').exists()]
         return str(max(c, key=lambda p: p.stat().st_mtime)) if c else None
     except OSError:
@@ -767,6 +803,8 @@ def hosted_tap(dev, st, remaining):
             return read_log(log)
 
         def read_service():
+            if in_namespace():   # the service's log is in the device's own mounts: only the core sees it
+                return member_logs(dev, ['--service', 'vs_' + proc], r'frostline-wkbridge|frostline-webkit-focus')
             return b'\n'.join(read_log(p) for p in service_logs(run, proc))
 
     spawn = re.compile(rb'daemon-spawn tag=vs_%s pid=(\d+)' % re.escape(proc.encode()))
@@ -1567,7 +1605,7 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     ticket.release()
     sess = fl(dev, ['status'], 20) if ENV.get('FROSTLINE_BOARD_MEMBER') == '1' else session(dev)
     row.update(up_s=up.get('_s'), first_ui_s=(up.get('boot') or {}).get('first_ui'), cpus=(up.get('cpu_budget') or {}).get('cpus'),
-               run=up.get('run'), app_run=own_app_run(up.get('run')) or (newest_app_run(t0) if CLI['single'] else None),
+               run=host_path(up.get('run')), app_run=own_app_run(up.get('run')) or (newest_app_run(t0) if CLI['single'] else None),
                recipe=(sess.get('recipe_sha256') or '')[:16] or None, variant=sess.get('variant'))
     core = flow.get('core') or {}
     row['gate'] = core.get('gate')
@@ -2543,7 +2581,7 @@ def flow_main(a, here):
             adir.mkdir(parents=True, exist_ok=True)
             sess = session(dev)
             st = fl(dev, ['status'], 30)
-            row = {'app': name, 'device': dev, 'mode': 'live', 't0': round(t0, 1), 'run': sess.get('run'),
+            row = {'app': name, 'device': dev, 'mode': 'live', 't0': round(t0, 1), 'run': host_path(sess.get('run')),
                    'app_run': own_app_run(sess.get('run')), 'launch': 'ui' if st.get('app_alive') else 'no-ui'}
             if row['launch'] != 'ui':
                 row.update(usable=False, core='not-run', usable_detail={'why': 'no live app (frostline status: app_alive false)'})
@@ -2646,7 +2684,7 @@ def main():
                     'with the backends still up. The headline counts first tries only; a later pass is a flaky pass, reported apart')
     ap.add_argument('--cpus', default='auto')
     ap.add_argument('--variant')
-    ap.add_argument('--app-root', help='canon4.15: re-root registry app paths missing here (ROOT/<name>/**/<App>.app)')
+    ap.add_argument('--app-root', help='canon4.15: the board\'s own copies of the registry bundles (ROOT/<name>/**/<App>.app), used first')
     ap.add_argument('--render', help='re-write the reports and galleries from OUT/<ts>.json (no runs)')
     ap.add_argument('--cli', help='single-device mode: this frostline binary, no --device/--cpus/--slots (L4-0103)')
     ap.add_argument('--cli-device', action='store_true', help='with --cli: the binary has device mode (--device dK, --cpus, --slots): '
