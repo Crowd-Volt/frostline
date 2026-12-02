@@ -23,6 +23,7 @@ PROBES = (
     "kqueue_dirwatch",
     "mach_stub_calls",
     "kqueue_closestress",
+    "kqueue_deferred_delete",
 )
 
 

@@ -1,0 +1,239 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 2 Dec 2026 16:45:42 +0000
+Subject: [PATCH] fix(libkqueue): a delivered dispatch note's EV_DELETE is
+ deferred, as in XNU (D296)
+
+What: a note registered EV_DISPATCH|EV_UDATA_SPECIFIC (how libdispatch registers a source) is disabled once its event is
+handed out. Until it is re-enabled, an EV_DELETE without EV_ENABLE now answers EINPROGRESS and keeps it, on every kqueue and
+for every filter; the delete ack (EV_DELETE|EV_ENABLE) drops it. A registration superseded by another on the same descriptor
+keeps the rule. The workqueue pump accepts the EINPROGRESS of a worker's change list instead of aborting, and the workloop
+shim, which already applies the rule to its own records (D231c), passes EV_ENABLE with the deletes it has decided on.
+
+Why: D231c gave the rule to the workloop shim only. A source on a queue without a workloop (a global queue: file watches,
+sockets, pipes) goes to the workqueue kqueue, where the delete freed the note at once while a worker held its event, so
+libdispatch freed the source object under the worker: SIGSEGV in _dispatch_kevent_merge (libdispatch +0x27ACC on iOS 26.5).
+Apps crashed about 10 s after launch, about 1 launch in 50, once D288 made vnode watches register (before it every watch was
+refused with EBADF, so no file event ever reached libdispatch).
+
+Evidence: guest probe kqueue_deferred_delete checks the contract on a pipe and on a file watch, then cancels sources while
+their events are being delivered. On the D295 core the bare delete of a delivered note returns 0, and the race alone dies at
+libdispatch +0x27ACC.
+---
+ src/external/libkqueue/src/common/kevent.c    | 85 +++++++++++++++++--
+ src/external/libkqueue/src/linux/platform.c   |  4 +
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 16 +++-
+ 3 files changed, 97 insertions(+), 8 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index f00700e..8868c5c 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -142,10 +142,15 @@ static struct kq_udata_ghost {
+     uint64_t ident, udata;
+     int16_t  filter;
+     int16_t  used;
++    int16_t  disabled;   /* D296: its event was handed out and not re-enabled: a bare EV_DELETE answers EINPROGRESS */
+ } kq_ghosts[KQ_UDATA_GHOSTS];
+ static unsigned kq_ghost_next;
+ static pthread_mutex_t kq_ghost_mtx = PTHREAD_MUTEX_INITIALIZER;
+ 
++/* D296 knote flag, beside private.h's KNFL_*; platform.c sets it: the note's last event never reached userspace, so
++ * nothing will acknowledge a delete. */
++#define KNFL_EVENT_DROPPED (0x20)
++
+ /* Call with kq_ghost_mtx held. */
+ static struct kq_udata_ghost *
+ udata_ghost_find(const struct kqueue *kq, const struct kevent64_s *src)
+@@ -187,6 +192,54 @@ udata_ghost_report(const char *what, int filter, unsigned long long ident)
+     (void)write(2, buf, (size_t)len);
+ }
+ 
++/*
++ * D296: XNU's deferred delete (kern_event.c kevent_register). A dispatch knote (EV_DISPATCH|EV_UDATA_SPECIFIC) is disabled
++ * when its event is handed out (linux_kevent_copyout, under the kqueue lock), before any thread sees the event. From then
++ * until it is re-enabled, an EV_DELETE without EV_ENABLE answers EINPROGRESS and keeps it; the delete ack
++ * (EV_DELETE|EV_ENABLE) drops it. libdispatch relies on this: cancelling a source from another thread while a worker holds
++ * its event keeps the source object until that worker has merged the event. Deleting at once let libdispatch free it under
++ * the worker (SIGSEGV in _dispatch_kevent_merge). The workloop shim applies the same rule to its records (D231c) and
++ * therefore passes EV_ENABLE with the deletes it has decided on.
++ */
++static int
++kevent_delete_deferrable(const struct knote *kn)
++{
++    const int want = EV_DISPATCH | EV_UDATA_SPECIFIC | EV_DISABLE;
++    return (kn->kev.flags & want) == want && !(kn->kn_flags & KNFL_EVENT_DROPPED);
++}
++
++static int
++kevent_bare_delete(const struct kevent64_s *src)
++{
++    return (src->flags & (EV_DELETE | EV_ENABLE)) == EV_DELETE;
++}
++
++/* D296: bounded, the first 8 and then every power of two, with the total. */
++static void
++deferred_delete_report(int filter, unsigned long long ident)
++{
++    static unsigned long long reported;
++    char buf[128], num[24];
++    int len = 0, k, i;
++    unsigned long long n = __atomic_add_fetch(&reported, 1, __ATOMIC_RELAXED);
++    const char *parts[] = { "darling: d296-deferred-delete filter=", " ident=", " n=" };
++    long long vals[] = { filter, (long long)ident, (long long)n };
++
++    if (n > 8 && (n & (n - 1)))
++        return;
++    for (i = 0; i < 3; i++) {
++        long long v = vals[i];
++        unsigned long long u = v < 0 ? -(unsigned long long)v : (unsigned long long)v;
++        for (const char *t = parts[i]; *t && len < (int)sizeof(buf) - 24; t++) buf[len++] = *t;
++        k = 0;
++        do { num[k++] = (char)('0' + u % 10); u /= 10; } while (u && k < 22);
++        if (v < 0) num[k++] = '-';
++        while (k > 0 && len < (int)sizeof(buf) - 1) buf[len++] = num[--k];
++    }
++    buf[len++] = '\n';
++    (void)write(2, buf, (size_t)len);
++}
++
+ /* Call with kq_ghost_mtx held. */
+ static void
+ udata_ghost_add(const struct kqueue *kq, const struct knote *kn)
+@@ -202,6 +255,7 @@ udata_ghost_add(const struct kqueue *kq, const struct knote *kn)
+     slot->ident = kn->kev.ident;
+     slot->udata = kn->kev.udata;
+     slot->filter = kn->kev.filter;
++    slot->disabled = kevent_delete_deferrable(kn);
+     slot->used = 1;
+ }
+ 
+@@ -222,13 +276,19 @@ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+ 
+     /* lab 3 0221: see udata_ghost_find above */
+     if (src->flags & EV_UDATA_SPECIFIC) {
+-        int absorbed = 0, supersede = 0;
++        int absorbed = 0, supersede = 0, deferred = 0;
+         pthread_mutex_lock(&kq_ghost_mtx);
+         struct kq_udata_ghost *g = udata_ghost_find(kq, src);
+         if (g != NULL && !(src->flags & EV_ADD)) {
+-            if (src->flags & EV_DELETE)
+-                g->used = 0;
+-            absorbed = 1;
++            if (g->disabled && kevent_bare_delete(src)) {
++                deferred = 1;   /* D296: the superseded registration's event may still be with a worker */
++            } else {
++                if (src->flags & EV_ENABLE)
++                    g->disabled = 0;
++                if (src->flags & EV_DELETE)
++                    g->used = 0;
++                absorbed = 1;
++            }
+         } else {
+             if (g != NULL)
+                 g->used = 0;    /* added again: it becomes the live registration below */
+@@ -238,6 +298,11 @@ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+             }
+         }
+         pthread_mutex_unlock(&kq_ghost_mtx);
++        if (deferred) {
++            deferred_delete_report(src->filter, src->ident);
++            errno = EINPROGRESS;
++            return (-1);
++        }
+         if (absorbed)
+             return (0);
+         if (supersede) {
+@@ -316,6 +381,15 @@ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+         kn->kev.ext[1] = src->ext[1];
+     }
+ 
++    /* D296 (see kevent_delete_deferrable) */
++    if (kevent_bare_delete(src) && (src->flags & EV_UDATA_SPECIFIC) && kn->kev.udata == src->udata &&
++        kevent_delete_deferrable(kn)) {
++        kn->kn_flags |= KNFL_DEFER_DELETE;
++        deferred_delete_report(src->filter, src->ident);
++        errno = EINPROGRESS;
++        return (-1);
++    }
++
+     if ((src->flags & EV_DELETE) || ((kn->kn_flags & KNFL_DEFER_DELETE) && (src->flags & EV_ENABLE))) {
+         rv = knote_delete(filt, kn);
+         dbg_printf("knote_delete returned %d", rv);
+@@ -365,7 +439,8 @@ err_path:
+         if (nevents > 0) {
+             memcpy(eventlist, src, sizeof(*src));
+             eventlist->data = status;
+-            eventlist->flags = EV_ERROR;
++            /* D296: XNU keeps the change's flags on an error; libdispatch tells a deferred delete by them */
++            eventlist->flags = status == EINPROGRESS ? (src->flags | EV_ERROR) : EV_ERROR;
+             nevents--;
+             eventlist++;
+             nret++;
+diff --git a/src/external/libkqueue/src/linux/platform.c b/src/external/libkqueue/src/linux/platform.c
+index 499f690..ecb91c6 100644
+--- a/src/external/libkqueue/src/linux/platform.c
++++ b/src/external/libkqueue/src/linux/platform.c
+@@ -282,6 +282,8 @@ kqfix3_report(int filter, unsigned long long ident, int err)
+     (void)write(2, buf, (size_t)len);
+ }
+ 
++#define KNFL_EVENT_DROPPED (0x20)   /* D296: see kevent.c */
++
+ int
+ linux_kevent_copyout(struct kqueue *kq, int nready,
+         struct kevent64_s *eventlist, int nevents UNUSED)
+@@ -334,6 +336,8 @@ linux_kevent_copyout(struct kqueue *kq, int nready,
+          * Certain flags cause the associated knote to be deleted
+          * or disabled.
+          */
++        if (event->filter == EVFILT_DROP_POSTPROCESS)
++            kn->kn_flags |= KNFL_EVENT_DROPPED;   /* D296 */
+         if (event->flags & EV_DISPATCH) 
+             knote_disable(filt, kn); //FIXME: Error checking
+         if (event->flags & EV_ONESHOT) {
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 21908f4..6eec125 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -150,9 +150,15 @@ static void *pump(void *unused) {
+             for (int i=0;i<delivery.nevents;i++) to64(&events[i],&raw[i]);
+             ret=sys_kevent64(default_kq,raw,delivery.nevents,raw,EVENT_LIMIT,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
+             if (ret<0) {__simple_printf("workqueue callback changes failed: %ld\n",ret);__simple_abort();}
+-            for (int i=0;i<ret;i++) if (raw[i].data) {__simple_printf("workqueue callback change refused: %ld\n",(long)raw[i].data);__simple_abort();}
++            /* D296: EINPROGRESS is a deferred delete, not a refusal: the registration stays until its delete ack */
++            for (int i=0;i<ret;i++) if (raw[i].data && raw[i].data!=EINPROGRESS) {__simple_printf("workqueue callback change refused: %ld\n",(long)raw[i].data);__simple_abort();}
+             os_unfair_lock_lock(&state_lock);
+-            for (int i=0;i<delivery.nevents;i++) if (remember(&events[i])) __simple_abort();
++            for (int i=0;i<delivery.nevents;i++) {
++                int deferred=0;
++                for (int j=0;j<ret;j++) if ((events[i].flags&EV_DELETE) && raw[j].data==EINPROGRESS &&
++                    raw[j].ident==events[i].ident && raw[j].filter==events[i].filter) deferred=1;
++                if (!deferred && remember(&events[i])) __simple_abort();
++            }
+             os_unfair_lock_unlock(&state_lock);
+         }
+     }
+@@ -1169,7 +1175,7 @@ static void wl_notify_superseded(struct wl_record *w) {
+ static uint64_t wl_native_enoent_deletes[2];
+ static int wl_native_delete_after_enoent(struct wl_record *w,int slot,const struct kevent64_s *in) {
+     struct kevent64_s plain=*in,out;struct timespec zero={0,0};
+-    plain.flags=EV_DELETE|(in->flags&EV_UDATA_SPECIFIC);
++    plain.flags=EV_DELETE|EV_ENABLE|(in->flags&EV_UDATA_SPECIFIC);
+     long ret=sys_kevent64(w->native_kq,&plain,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
+     int removed=(ret==0) || (ret==1 && (out.flags&EV_ERROR) && out.data==0);
+     int had_pending=WL_NN(w,slot)->pending_generation!=0;
+@@ -1441,6 +1447,10 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+         /* The caller starts the pump only after its atomic rearm+poll. */
+     }
+     struct kevent64_s in,out;struct timespec zero={0,0};to64(e,&in);
++    /* D296: libkqueue defers a bare delete of a delivered dispatch knote too. This shim has applied that rule to its own
++     * record above (D231c): a delete that reaches here is to drop the backend knote now, including one whose event was
++     * copied out and is still pending here, which no worker holds. */
++    if(in.flags&EV_DELETE)in.flags|=EV_ENABLE;
+     long ret=sys_kevent64(w->native_kq,&in,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
+     if(ret<0) {
+         if((e->flags&EV_DELETE) && -ret==ENOENT && wl_pending_cancel(w,slot)) {
+-- 
+2.43.0
+
