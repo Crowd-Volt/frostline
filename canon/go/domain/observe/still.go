@@ -23,6 +23,11 @@ const (
 	LoopHold = 1.0
 	// regionalShare: an unproven loop must stay in one rectangle no larger than half the content.
 	regionalShare = 0.5
+	// An animation that does not end: tiles that change in each second of ambientHold app seconds with no pause of
+	// ambientGap, at most ambientShare of the watched ones. The rest must be still for the caller's hold as always.
+	ambientHold  = 3.0
+	ambientGap   = 0.5
+	ambientShare = 2.0 / 3
 	// settleQuiet is the quiet an early-region verdict needs (SETTLE_QUIET_S).
 	settleQuiet = 0.25
 	maxSeen     = 4096
@@ -178,6 +183,7 @@ type StillWatch struct {
 	last         []uint32
 	base         []uint32
 	motionTimes  []float64
+	moves        []move
 	gaps         []float64
 	cells        cellWatch
 	grid         Grid
@@ -192,6 +198,12 @@ type StillWatch struct {
 	earlyRegions bool
 	Changed      bool
 	started      bool
+}
+
+// move is one sample that changed: when, and which watched tiles.
+type move struct {
+	tiles []int
+	at    float64
 }
 
 // NewStillWatch starts a watch. quiet is the app seconds the screen must be still; watch is the tiles that count (nil: all);
@@ -397,6 +409,7 @@ func (w *StillWatch) FeedHashes(t float64, frame Hashes) *StillVerdict {
 		}
 	}
 	if len(moved) != 0 {
+		w.moves = append(w.moves, move{at: t, tiles: moved})
 		w.Changes++
 		for _, i := range moved {
 			w.changedAt[i] = t
@@ -424,7 +437,7 @@ func (w *StillWatch) FeedHashes(t float64, frame Hashes) *StillVerdict {
 	}
 	if !w.loops || float64(len(active)) > w.share*float64(len(tiles)) {
 		w.loopSet = nil
-		return w.small(t)
+		return w.spread(t)
 	}
 	region := map[int]bool{}
 	for i := range w.loopSet {
@@ -448,7 +461,76 @@ func (w *StillWatch) FeedHashes(t float64, frame Hashes) *StillVerdict {
 		rect := w.grid.Rect(slices.Collect(mapKeys(region)))
 		return &StillVerdict{Still: true, Animating: &rect}
 	}
-	return w.small(t)
+	return w.spread(t)
+}
+
+// spread is the verdict for motion no loop region holds: small places far apart, else an animation that does not end.
+func (w *StillWatch) spread(t float64) *StillVerdict {
+	if verdict := w.small(t); verdict != nil {
+		return verdict
+	}
+	return w.ambient(t)
+}
+
+// ambient is the verdict for decoration too large for a region and too slow to repeat exactly (a turning gradient logo over a
+// third of an onboarding screen). The tiles that changed in every second of the ambient hold, without a pause, are that
+// animation; everything else must have been still for the caller's hold, as for any still screen. Something crossing the
+// screen, pieces still appearing and a running scroll all change tiles that are not part of it.
+func (w *StillWatch) ambient(t float64) *StillVerdict {
+	hold := max(w.quiet, ambientHold)
+	for len(w.moves) != 0 && t-w.moves[0].at > hold {
+		w.moves = w.moves[1:]
+	}
+	if !w.loops || !w.earlyRegions || t-w.t0 < hold {
+		return nil
+	}
+	start := t - hold
+	seconds := min(int(math.Ceil(hold)), 62)
+	seen := map[int]int{} // the tile's seconds of the hold that saw it change, one bit each
+	for i := range w.moves {
+		second := min(max(int((w.moves[i].at-start)*float64(seconds)/hold), 0), seconds-1)
+		for _, tile := range w.moves[i].tiles {
+			seen[tile] |= 1 << second
+		}
+	}
+	animation := map[int]bool{}
+	for tile, bits := range seen {
+		if bits == 1<<seconds-1 {
+			animation[tile] = true
+		}
+	}
+	watched := len(w.last)
+	if w.watch != nil {
+		watched = len(w.watch)
+	}
+	if len(animation) == 0 || float64(len(animation)) > ambientShare*float64(watched) {
+		return nil
+	}
+	last := start
+	for i := range w.moves {
+		part := 0
+		for _, tile := range w.moves[i].tiles {
+			if animation[tile] {
+				part++
+			}
+		}
+		if part != len(w.moves[i].tiles) && t-w.moves[i].at < w.quiet {
+			return nil // something else changed within the hold the caller asked for
+		}
+		if part != 0 {
+			if w.moves[i].at-last > ambientGap {
+				return nil
+			}
+			last = w.moves[i].at
+		}
+	}
+	if t-last > ambientGap {
+		return nil
+	}
+	tiles := slices.Sorted(mapKeys(animation))
+	rect := w.grid.Rect(tiles)
+	motion := Moving{Tiles: tiles, Pct: roundTo(100*float64(len(tiles))/float64(watched), 1)}
+	return &StillVerdict{Still: true, Regional: true, Animating: &rect, Moving: &motion}
 }
 
 func mapKeys(m map[int]bool) func(yield func(int) bool) {
