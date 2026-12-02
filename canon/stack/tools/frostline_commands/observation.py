@@ -4,14 +4,11 @@ import argparse
 import sys
 from pathlib import Path
 
-import frostline_users as USERS
-
 from .host import Host
 from .interactive_specs import BLOB as BLOB
 from .interactive_specs import ENROLL as ENROLL
 from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
-from .interactive_specs import OWNER as OWNER
 from .interactive_specs import SCREENSHOT as SCREENSHOT
 from .interactive_specs import SESSION as SESSION
 from .interactive_specs import SHOT as SHOT
@@ -43,14 +40,6 @@ def blob(_a: object, host: Host) -> Result | None:
     )
 
 
-def owner(_a: object, host: Host) -> Result | None:
-    """_owner is served by frostline-core itself (a Go handler); the Python CLI never runs it."""
-    raise host.Fail(
-        "usage",
-        "_owner is served by the box service (frostline-core), not by the frostline CLI.",
-    )
-
-
 def session(_a: object, host: Host) -> Result | None:
     """_session is served by frostline-core itself (a Go handler); the Python CLI never runs it."""
     raise host.Fail(
@@ -69,18 +58,8 @@ def enroll(_a: object, host: Host) -> Result | None:
 
 def shot(a: ShotArgs | argparse.Namespace, host: Host) -> Result | None:
     """Return the caller's saved first-screen screenshot for copying back after add."""
-    member = None
-    if USERS.multi_user():
-        actor, service = USERS.read_actor()
-        if actor is None:
-            raise host.Fail(
-                "permission",
-                "Frostline could not resolve the account requesting this screenshot.",
-            )
-        if not service:
-            member = actor
     assert a.name is not None  # required positional
-    p = host.warm_shots_dir(member) / Path(a.name).name
+    p = host.warm_shots_dir() / Path(a.name).name
     if p.suffix != ".png" or not p.is_file():
         raise host.Fail("not-found", f"no saved screenshot {p.name}")
     sys.stdout.buffer.write(p.read_bytes())
@@ -100,7 +79,6 @@ def evidence(a: EvidenceArgs | argparse.Namespace, host: Host) -> Result | None:
     if p.is_symlink() or not p.is_file():
         raise host.Fail("not-found", f"no expectation evidence {name}")
     data = p.read_bytes()
-    host.check_read_sources()
     sys.stdout.buffer.write(data)
     sys.stdout.flush()
     return None

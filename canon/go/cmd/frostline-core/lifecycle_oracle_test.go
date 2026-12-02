@@ -113,8 +113,8 @@ func fixtureReads(t *testing.T, sessions map[string]json.RawMessage, now float64
 		Judge:    func() service.Judge { return service.Judge{Procfs: proc, Now: at} },
 		Profiles: func() ([]status.Profile, error) { return hostfacts.ReadProfiles(kit) },
 		Types:    func() ([]lifecycle.DeviceType, error) { return hostfacts.ReadDeviceTypes(kit) },
-		Apps: func(caller string) ([]lifecycle.App, error) {
-			return hostfacts.ReadApps(context.Background(), fixtureApps{}, state, caller)
+		Apps: func() ([]lifecycle.App, error) {
+			return hostfacts.ReadApps(context.Background(), fixtureApps{}, state)
 		},
 		AppsDir: filepath.Join(state, "apps"), Now: func() time.Time { return at },
 		HostCPUs: func() []int { return []int{0, 1, 2, 5} },

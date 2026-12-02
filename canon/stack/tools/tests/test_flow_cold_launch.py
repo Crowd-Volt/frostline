@@ -76,8 +76,8 @@ class PublicSelection(unittest.TestCase):
         self.session = {'id': 'new', 'state': 'ready', 'run': str(self.root), 'variant': 'device',
                         'app': {'bundle_id': 'test.example', 'source': str(self.app)}}
         from types import SimpleNamespace
-        for obj, name, value in ((F, 'CFG', SimpleNamespace(state=self.root)), (F, 'MULTI', False),
-                                  (F, 'DEVICE', 'owned'), (F.H, 'CALLER', None)):
+        for obj, name, value in ((F, 'CFG', SimpleNamespace(state=self.root)),
+                                  (F, 'DEVICE', 'owned')):
             self.stack.enter_context(patch.object(obj, name, value))
         self.stack.enter_context(patch.object(F, 'fixture', return_value=None))
         self.stack.enter_context(patch.object(F, 'read_session', return_value=None))
@@ -260,18 +260,10 @@ class PublicSelection(unittest.TestCase):
             self.run_flow('--app', 'Example')
         self.up.assert_not_called()
 
-    def test_member_path_check_and_configured_default(self):
-        with patch.object(F, 'MULTI', True), patch.object(F.USERS, 'is_admin', return_value=False), \
-             patch.object(F.USERS, 'member_may_read', side_effect=PermissionError('denied')) as check:
-            # canon4.37.8.4: a registry result is admitted, as for `up NAME`; any other resolved path needs the caller's own read access.
-            # (A registry result used to be checked as a path too, and the app store is under the service state, which no member can
-            # search: every `flow --app NAME` of a member was refused on a real shared box.)
-            named = F.flow_selection(F.parser().parse_args(['flow', str(self.flow), '--app', 'Example']))
-            self.assertEqual(named, {'app': str(self.app), 'bundle_id': 'test.example'})
-            check.assert_not_called()
-            with self.assertRaises(F.Fail):
-                self.run_flow('--app', str(self.app))
-            check.assert_called_once()
+    def test_registry_name_and_configured_default(self):
+        # a registry result is admitted, as for `up NAME`
+        named = F.flow_selection(F.parser().parse_args(['flow', str(self.flow), '--app', 'Example']))
+        self.assertEqual(named, {'app': str(self.app), 'bundle_id': 'test.example'})
         from types import SimpleNamespace
         with patch.object(F, 'fixture', return_value=SimpleNamespace(BUNDLE_ID='test.example')):
             self.assertTrue(self.run_flow()['ok'])

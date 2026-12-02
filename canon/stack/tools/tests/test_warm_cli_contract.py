@@ -51,12 +51,8 @@ class WarmCliContract(unittest.TestCase):
 
     def test_the_real_cli_has_every_name_the_warm_pool_reads(self) -> None:
         names = {n.attr for n in self.reads()}
-        self.assertIn("_member_cap_held", names)
         cli = F._warm_cli()
         self.assertEqual(sorted(n for n in names if not hasattr(cli, n)), [])
-
-    def test_a_claim_takes_the_real_member_cap_lock(self) -> None:
-        self.assertIs(F._warm_cli()._member_cap_held, F._member_cap_held)
 
 
 if __name__ == "__main__":

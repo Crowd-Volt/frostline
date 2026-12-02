@@ -260,18 +260,3 @@ func flowDefaults(args schema.RawArgs, home string) {
 	cwd, _ := os.Getwd()
 	args["failure_as"], _ = json.Marshal(localFailurePicture(cwd, home, time.Now()))
 }
-
-// shardOptions are the options of a flow run that spreads its flows over devices, which the Python client still does.
-var shardOptions = []string{"--devices", "--shard-split", "--shard-all", "--shards", "--shard-index", "--split", "--shard-env-file", "--timings"}
-
-// ShardedFlow reports whether a call is `flow` with a sharding option: the client's own run of several flows, each of them a
-// `flow` call through the core.
-func ShardedFlow(tokens []string) bool {
-	if len(tokens) == 0 || tokens[0] != "flow" {
-		return false
-	}
-	return slices.ContainsFunc(tokens[1:], func(word string) bool {
-		name, _, _ := strings.Cut(word, "=")
-		return slices.Contains(shardOptions, name)
-	})
-}

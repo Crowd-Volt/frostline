@@ -35,7 +35,7 @@ func TestBoxWideCap(t *testing.T) {
 	}
 }
 
-// A store call (`_session`, `_owner`) has its own lane: the box's MaxAdmitted does not refuse it, and it has its own
+// A store call (`_session`) has its own lane: the box's MaxAdmitted does not refuse it, and it has its own
 // per-account and box limits. It never reaches a device, so a full or wedged device never refuses it either (cmd/frostline-core store_lane_test.go).
 func TestStoreCallsHaveALaneOfTheirOwn(t *testing.T) {
 	t.Parallel()

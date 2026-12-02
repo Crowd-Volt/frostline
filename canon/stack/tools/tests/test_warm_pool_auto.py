@@ -463,13 +463,6 @@ class Mismatch(unittest.TestCase):
         finally:
             del os.environ["FROSTLINE_NO_PROGRESS"]
 
-    def test_cross_member_never_claims(self) -> None:
-        ns = self.box.ns(MULTI=True, CALLER="alice")
-        s = self.box.standby(ns, owner="bob")
-        self.assertIn("another member", ns["_warm_mismatch"](up_args(), s))
-        s = self.box.standby(ns, owner="alice")
-        self.assertIsNone(ns["_warm_mismatch"](up_args(), s))
-
     def test_claimed_standby(self) -> None:
         self.assertIn(
             "claimed",
@@ -829,23 +822,6 @@ class Refill(unittest.TestCase):
         self.assertTrue(
             ns2["_pool_memory"](0.0)[0] or ns2["_pool_psi_some10"]() is not None
         )
-
-    def test_cross_member_request_is_not_served(self) -> None:
-        ns = self.box.ns(MULTI=True, CALLER="bob")
-        out, _ = self.request(ns=ns)
-        alice = self.box.ns(MULTI=True, CALLER="alice")
-        self.assertIn(
-            "another member", alice["_pool_refill_decision"](out["requested"])[0]
-        )
-        taken = self.box.ns(
-            MULTI=True,
-            CALLER="bob",
-            USERS=SimpleNamespace(read_owner=lambda d: "alice"),
-        )
-        self.assertIn(
-            "another member", taken["_pool_refill_decision"](out["requested"])[0]
-        )
-        self.assertIsNone(ns["_pool_refill_decision"](out["requested"])[0])
 
 
 class Capacity(unittest.TestCase):

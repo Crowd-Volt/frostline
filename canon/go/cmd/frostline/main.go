@@ -276,7 +276,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			return code
 		}
 	}
-	if status, known := schema.CoreRoute(command); app.remote == nil && (status != schema.RoutePublic || callerio.ShardedFlow(tokens)) && (known || builtIn(&catalog, command)) {
+	if status, known := schema.CoreRoute(command); app.remote == nil && status != schema.RoutePublic && (known || builtIn(&catalog, command)) {
 		return app.legacy(kit, raw)
 	}
 	parsed, err := argparse.Parse(&catalog, argv, opts)

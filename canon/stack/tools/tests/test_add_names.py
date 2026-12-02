@@ -7,7 +7,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
-import frostline_users as Users
+import frostline_names as Users
 
 
 class AddNames(unittest.TestCase):

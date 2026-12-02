@@ -182,7 +182,7 @@ class TestProductError(ValueError):
 
 
 def _open_product(root: Path, path: Path, flags: int) -> int:
-    from frostline_users import _openat2
+    from frostline_openat import openat2 as _openat2
 
     try:
         rel = path.relative_to(root)
@@ -1099,11 +1099,9 @@ def test_session_after(
 TEST_EVIDENCE_FILES = {'summary.json': 8 << 20, 'junit.xml': 8 << 20, 'test.log': 1 << 20}
 
 
-def prepare_evidence_run(out: Path, caller: str | None, replace: bool, fail: Callable[..., Exception]) -> None:
-    from frostline_users import claim, read_owner
-
+def prepare_evidence_run(out: Path, replace: bool, fail: Callable[..., Exception]) -> None:
     if os.path.lexists(out):
-        if out.is_symlink() or not out.is_dir() or (caller is not None and read_owner(out) != caller):
+        if out.is_symlink() or not out.is_dir():
             raise fail('usage', f'a test run named {out.stem} is already there', why='name-taken',
                        next='pick another --name, or omit --name')
         if not replace:
@@ -1111,7 +1109,6 @@ def prepare_evidence_run(out: Path, caller: str | None, replace: bool, fail: Cal
                        next='run it again with --replace, or pick another --name')
         shutil.rmtree(out)
     out.mkdir(parents=True, mode=0o700)
-    claim(out, caller)
 
 
 def publish_test_evidence(cfg: "FC.Config", source: Path, dest: Path) -> None:

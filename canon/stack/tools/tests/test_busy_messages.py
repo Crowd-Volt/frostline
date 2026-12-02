@@ -22,7 +22,6 @@ sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 import frostline_human as H  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
-from owner_store_fake import owner_store  # noqa: E402
 
 
 class _Box(unittest.TestCase):
@@ -34,7 +33,6 @@ class _Box(unittest.TestCase):
                   mock.patch.object(F.sys, 'argv', ['frostline', 'up', 'Settings', '--minutes', '23'])]
         for x in self.p:
             x.start()
-        self.owners = self.enterContext(owner_store())
         self.t0 = time.time() - 12 * 60
 
     def tearDown(self):
@@ -48,15 +46,6 @@ class _Box(unittest.TestCase):
         s = dict({'id': 'S-%s' % (device or 'solo'), 'state': 'ready', 't_up': self.t0, 'app_seconds': 1380,
                   'bound_end': self.t0 + 1400, 'app': {'app_name': app}, 'prefix': str(d / 'dn-0000abcd' / 'p')}, **kw)
         SSF.put(d, s)
-        if owner and device is not None:
-            self.owners.claim(d, owner)
-        elif owner:
-            # the solo session's folder is no device or run folder, so the store holds no owner for it; answer for it directly
-            # to keep the message wording (who to ask) covered
-            real = F.USERS.read_owner
-            patch = mock.patch.object(F.USERS, 'read_owner', lambda p: owner if Path(p) == self.root else real(p))
-            patch.start()
-            self.addCleanup(patch.stop)
         return s
 
     def refusal(self, fn, *a):
@@ -69,23 +58,16 @@ class _Box(unittest.TestCase):
 
 
 class SoloHoldsTheBox(_Box):
-    def test_names_the_session_owner_time_and_what_to_do(self):
-        self.session(owner='alice')
+    def test_names_the_session_time_and_what_to_do(self):
+        self.session()
         f = self.refusal(F.busy_solo_holds_box)
         hm = time.strftime('%H:%M', time.localtime(self.t0))
-        self.assertIn("A solo session of Settings (alice's, started %s, 12 min ago, ends by" % hm, f.message)
+        self.assertIn('A solo session of Settings (started %s, 12 min ago, ends by' % hm, f.message)
         self.assertIn('is using the whole box; devices can start once it ends', f.message)
-        self.assertIn('ask alice to run `frostline down`', f.message)
-        self.assertNotIn('LAUNCH.lock', f.message)
-        self.assertIn('ask alice', f.extra['next'])
-        self.assertEqual(f.extra['holders'][0]['owner'], 'alice')
-        self.assertIsNone(f.extra['holders'][0]['device'])
-
-    def test_own_session_says_run_it(self):
-        self.session(owner='bob')
-        f = self.refusal(F.busy_solo_holds_box)
-        self.assertIn('of Settings (you, started', f.message)
         self.assertIn('run `frostline down`', f.message)
+        self.assertNotIn('LAUNCH.lock', f.message)
+        self.assertEqual(f.extra['next'], 'frostline down')
+        self.assertIsNone(f.extra['holders'][0]['device'])
 
     def test_no_live_session_yet(self):
         f = self.refusal(F.busy_solo_holds_box)
@@ -95,7 +77,7 @@ class SoloHoldsTheBox(_Box):
 
 class SoloRefusedWhileOthersRun(_Box):
     def test_devices_listed_and_device_auto_offered(self):
-        self.session('d1', owner='alice')
+        self.session('d1')
         self.session('d2', app='Maps.app')
         self.session('bgcache', app='bg.app')   # the background build is never listed
         f = self.refusal(F.busy_another_launch, 'mldr', '4242')
@@ -103,7 +85,7 @@ class SoloRefusedWhileOthersRun(_Box):
         self.assertIn('on d2 Maps', f.message)
         self.assertNotIn('bg', f.message)
         self.assertIn('A solo launch needs the whole box', f.message)
-        self.assertIn('ask alice to run `frostline --device d1 down`', f.message)
+        self.assertIn('run `frostline --device d1 down`', f.message)
         self.assertIn('run `frostline --device d2 down`', f.message)
         self.assertEqual(f.extra['next'], 'frostline --device auto up Settings --minutes 23')
         self.assertEqual([h['device'] for h in f.extra['holders']], ['d1', 'd2'])
@@ -147,7 +129,7 @@ class SoloRefusedWhileOthersRun(_Box):
 
 class Rendering(_Box):
     def test_human_output_shows_the_message_and_next(self):
-        self.session(owner='alice')
+        self.session()
         f = self.refusal(F.busy_solo_holds_box)
         ui = mock.Mock(mark=lambda k: 'x', c=lambda code, t: t)
         lines = H.failure(ui, 'up', f.kind, f.message, f.extra)
@@ -167,31 +149,6 @@ class Rendering(_Box):
 if __name__ == '__main__':
     unittest.main()
 
-class OwnerAwareNext(_Box):
-    def test_member_next_asks_owner_in_combined_team_mode(self):
-        self.session(owner='alice')
-        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob'), \
-                mock.patch.object(F.USERS, 'is_admin', lambda user: False):
-            f = self.refusal(F.busy_solo_holds_box)
-        self.assertIn('ask alice', f.extra['next'])
-        self.assertNotIn('`frostline down`', f.extra['next'])
-
-    def test_admin_next_explicitly_targets_solo(self):
-        self.session(owner='alice')
-        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob'), \
-                mock.patch.object(F.USERS, 'is_admin', lambda user: True):
-            f = self.refusal(F.busy_solo_holds_box)
-        self.assertIn('frostline --solo down', f.extra['next'])
-
-    def test_starting_solo_without_record_has_actionable_team_hint(self):
-        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob'), \
-                mock.patch.object(F.USERS, 'is_admin', lambda user: False):
-            f = self.refusal(F.busy_solo_holds_box)
-            self.assertIn('ask an admin', f.extra['next'])
-        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob'), \
-                mock.patch.object(F.USERS, 'is_admin', lambda user: True):
-            f = self.refusal(F.busy_solo_holds_box)
-            self.assertEqual(f.extra['next'], 'frostline --solo status')
 
 
 class NextContract(unittest.TestCase):

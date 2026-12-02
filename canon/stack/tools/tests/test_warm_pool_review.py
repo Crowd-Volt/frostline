@@ -3,7 +3,6 @@ finding; each test failed on 281d5a627 (before the fixes) and passes after. The 
 
 from __future__ import annotations
 
-import contextlib
 import fcntl
 import json
 import os
@@ -12,7 +11,6 @@ import threading
 import time
 import unittest
 import unittest.mock
-from collections.abc import Generator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -247,25 +245,6 @@ class P1DownFencing(unittest.TestCase):
             ns["_pool_down_cancel"]()
         self.assertEqual(cm.exception.kind, "busy")
 
-    def test_an_unclaimed_standby_does_not_make_the_team_default_ambiguous(
-        self,
-    ) -> None:
-        box = T.Box(self, device="a-1")
-        box.put({"id": "app", "state": "ready"}, device="a-1")
-        pool_standby(box, "a-2", "sb", 5, owner="bob")
-        owners = {
-            "a-1": "bob",
-            "a-2": "bob",
-        }  # the ownership store's answers, by device
-        ns = box_ns(
-            self,
-            box,
-            MULTI=True,
-            CALLER="bob",
-            USERS=SimpleNamespace(read_owner=lambda d: owners.get(Path(d).name)),
-        )
-        self.assertEqual(ns["own_live_devices"](), ["a-1"])
-
 
 class P1SupervisorKeepsAnAcceptedStop(unittest.TestCase):
     def test_a_stop_written_before_the_supervisor_ran_is_honoured(self) -> None:
@@ -284,17 +263,6 @@ class P1SupervisorKeepsAnAcceptedStop(unittest.TestCase):
         ns["cmd_supervise"]("sb-1")
         self.assertTrue((box.state / "stop-sb-1").exists())
         self.assertTrue(any(u.get("state") == "ended" for u in updates), updates)
-
-
-class P2OwnerChangedDuringUp(unittest.TestCase):
-    def test_a_replaced_owner_is_neither_discarded_nor_reported(self) -> None:
-        box = T.Box(self)
-        ns = box_ns(self, box, MULTI=True, CALLER="bob")
-        box.standby(ns, owner="alice")
-        a = T.up_args()
-        self.assertIsNone(ns["_pool_up"](a))
-        self.assertEqual(box.stops, [])
-        self.assertNotIn("standby_session", a._warm)
 
 
 class P2MatchUsesRecordedSettings(unittest.TestCase):
@@ -422,29 +390,6 @@ class P2ClaimCommitsTheObservedRecord(unittest.TestCase):
         with self.assertRaises(Fail):
             ns["_up_warm"](T.up_args(no_wait=True))
         self.assertEqual(cf.published, [])
-
-    def test_a_member_at_the_device_cap_cannot_claim_a_standby(self) -> None:
-        """the claim turns the standby into one of the member's devices: it is counted and
-        published under _member_cap_held, so a member at the cap is refused before publication"""
-        box = T.Box(self)
-        cf = ClaimFakes(self, box)
-        ns = box_ns(self, box, _real_claim=True, **cf.fakes)
-        claimable(box, ns)
-        held: list[object] = []
-
-        @contextlib.contextmanager
-        def at_cap(device: object) -> Generator[None]:
-            held.append(device)
-            raise Fail("full", "device cap reached (3)")
-            yield
-
-        ns["_member_cap_held"] = at_cap
-        with self.assertRaises(Fail) as caught:
-            ns["_up_warm"](T.up_args(no_wait=True))
-        self.assertEqual(caught.exception.kind, "full")
-        self.assertEqual(held, [ns["DEVICE"]])
-        self.assertEqual(cf.published, [])
-        self.assertEqual((box.read() or {}).get("state"), "standby")
 
     def test_the_result_never_reports_a_successor(self) -> None:
         box = T.Box(self)
@@ -767,18 +712,6 @@ class P2Config(unittest.TestCase):
 
 
 class P3NoForeignMetadata(unittest.TestCase):
-    def test_a_member_sees_only_their_own_holder_rows(self) -> None:
-        box = T.Box(self)
-        ns = box_ns(self, box, MULTI=True, CALLER="bob")
-        rows = [
-            {"device": "a-1", "owner": "bob", "app": "Mine"},
-            {"device": "a-2", "owner": "alice", "app": "Secret", "pool": True},
-            {"device": "a-3", "owner": "alice", "app": "Other"},
-        ]
-        out = ns["_visible_holders"](rows)
-        self.assertNotIn("Secret", json.dumps(out))
-        self.assertNotIn("a-2", json.dumps(out))
-
     def test_a_full_pool_reason_names_no_device(self) -> None:
         box = T.Box(self)
         ns = box_ns(self, box)

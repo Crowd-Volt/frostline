@@ -73,7 +73,7 @@ func TestEveryVerbIsClassifiedForTheSettle(t *testing.T) {
 		}
 	}
 	never := []string{"ps", "status", "devices", "apps", "logs", "version", "help", "doctor", "net", "trust", "forward", "artifacts",
-		"add", "remove", "gc", "mcp", "run", "setup", "update", "skill", "selftest", "_session", "_owner", "_blob", "_runtime"}
+		"add", "remove", "gc", "mcp", "run", "setup", "update", "skill", "selftest", "_session", "_blob", "_runtime"}
 	for _, name := range never {
 		if v, ok := manifest.Lookup(name); !ok || settlesFirst(&v) {
 			t.Errorf("%s waits for a settle", name)

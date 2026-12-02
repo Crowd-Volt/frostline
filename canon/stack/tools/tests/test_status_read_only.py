@@ -35,10 +35,9 @@ class StatusReadOnly(unittest.TestCase):
         host.RECIPE = run / "missing"
         host.STATE = run
         host._forward_dir.return_value = forward_dir
-        host._forward_rows.side_effect = lambda directory, rows: rows
         host._background_state.return_value = {}
         host._shared_cache_state.return_value = {}
-        host.require_read.return_value = {
+        host.read_session.return_value = {
             "id": "fixture",
             "run": str(run),
             "prefix": "/guest/prefix",

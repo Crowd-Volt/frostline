@@ -584,7 +584,6 @@ SHOT = Command[ShotArgs, Host, Result | None](
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_users.py",
             ],
             "policy": None,
             "skill": False,
@@ -660,31 +659,6 @@ BLOB = Command[BlobArgs, Host, Result | None](
     handler=LazyHandler("observation", "blob"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     manifest_verbs=_internal_manifest("_blob", stdin=True),
-)
-
-
-@dataclass(frozen=True, slots=True)
-class OwnerArgs:
-    action: str | None = flag(
-        None, "action"
-    )  # get | set | clear | list; frostline-core's handler checks it
-    kind: str | None = flag(None, "kind")  # device | run
-    name: str | None = flag(None, "name", nargs="?")
-    owner: str | None = flag(None, "owner", nargs="?")
-
-
-# The ownership authority (REVIEW-1660 finding 4, root ruling 11-26 "one state store"): served natively by frostline-core
-# from its service-only SQLite store (cmd/frostline-core owner_store.go). The service account and root may call it; a
-# frostline-admin running a CLI tree directly may get, list, and set only a run, with their own account, that is unowned
-# or already theirs. The Python CLI reaches it through frostline_users.read_owner/claim and never executes it.
-OWNER = Command[OwnerArgs, Host, Result | None](
-    name="_owner",
-    args_type=OwnerArgs,
-    handler=LazyHandler("observation", "owner"),
-    routes=frozenset((Route.LOCAL,)),
-    manifest_verbs=_internal_manifest(
-        "_owner", shared_box="runtime/admin", core_role="store"
-    ),
 )
 
 
@@ -787,7 +761,6 @@ COMMANDS = {
         UI_TREE,
         SHOT,
         BLOB,
-        OWNER,
         SESSION,
         EVIDENCE,
     )

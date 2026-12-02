@@ -74,21 +74,21 @@ GO_FRONT_VERBS = ('mcp',)
 def read_default_device():
     """the device of this caller's agent session (FROSTLINE_SESSION, or the `frostline mcp` connection's own), or None without one.
     B2 (root's ruling 1, 11-20): the default device belongs to a session, never to the account"""
+    import frostline_names as NAMES
     import frostline_session as SES
-    import frostline_users as USERS
     try:
         name = SES.device()
     except SES.SessionError:
         return None
-    return None if not name or USERS.device_name_error(name, allow_auto=False) else name
+    return None if not name or NAMES.device_name_error(name, allow_auto=False) else name
 
 
 def write_default_device(name):
     """`up --device auto` inside a session: the session's device becomes NAME; False without a session"""
+    import frostline_names as NAMES
     import frostline_session as SES
-    import frostline_users as USERS
     sid = os.environ.get(SES.ENV)
-    if not sid or USERS.device_name_error(name, allow_auto=False):
+    if not sid or NAMES.device_name_error(name, allow_auto=False):
         return False
     return SES.set_device(sid, name)
 
@@ -151,16 +151,6 @@ def code_mode_command(args):
     if argv and argv[0] in go_served_verbs() and not (argv[0] == 'tap' and wants_expectation(argv)):
         return dispatch_argv(args, False)
     return [sys.executable, '-B', os.path.abspath(ENTRY), *args]
-
-
-def strip_device(args):
-    return take_device(args)
-
-
-def device_args(args):
-    _, explicit = take_device(args)
-    dev = os.environ.get('FROSTLINE_DEVICE')
-    return ['--device', dev] if dev and not explicit else []
 
 
 def env_for(json_out):
@@ -286,32 +276,6 @@ def others_can_read(path):
         return bool(m & 0o004) and (not os.path.isdir(p) or bool(m & 0o001))
     except OSError:
         return False
-
-
-def others_can_read_tree(path, limit=200000):
-    """lab 3 v58 (L3-0321): others_can_read for PATH and everything below it (a test products folder with one 0600 file inside,
-    e.g. a Core Data store, was handed over unstaged and the service user's copy failed: MEASURED by the build stream, Simplenote)"""
-    if not others_can_read(path):
-        return False
-    p = Path(path).resolve()
-    if not p.is_dir():
-        return True
-    n = 0
-    for r, ds, fs in os.walk(p):
-        for x in ds + fs:
-            q = os.path.join(r, x)
-            n += 1
-            if n > limit:
-                return False   # too large to check: stage it
-            try:
-                st = os.lstat(q)
-            except OSError:
-                return False
-            if os.path.islink(q):
-                continue
-            if not st.st_mode & 0o004 or (os.path.isdir(q) and not st.st_mode & 0o001):
-                return False
-    return True
 
 
 def caller_can_see(path):
@@ -669,8 +633,8 @@ def _copy_bounded_tree(src, dst, *, byte_limit, entry_limit, depth_limit, kind, 
                     except OSError as e:
                         if kind != 'app' or e.errno != errno.ELOOP:
                             raise
-                        import frostline_users as USERS
-                        child = USERS.open_beneath(root_fd, child_path.relative_to(dst), flags, follow_links=True)
+                        import frostline_openat
+                        child = frostline_openat.open_beneath(root_fd, child_path.relative_to(dst), flags, follow_links=True)
                     try:
                         copy(child, child_path, depth + 1)
                     finally:
@@ -731,7 +695,7 @@ def write_input_tar(root_fd, name, stream, *, preserve_links, wire_limit=None):
     import stat
 
     import frostline_human as H
-    import frostline_users as USERS
+    import frostline_openat
 
     max_wire_bytes = H.APP_ARCHIVE_BYTES + (128 << 20) if preserve_links else H.APP_ARCHIVE_BYTES
     if wire_limit is not None:
@@ -775,7 +739,7 @@ def write_input_tar(root_fd, name, stream, *, preserve_links, wire_limit=None):
                                 link.type, link.linkname = tarfile.SYMTYPE, target
                                 tar.addfile(link)
                                 continue
-                            child = USERS.open_beneath(root_fd, path.relative_to(name), flags, follow_links=True)
+                            child = frostline_openat.open_beneath(root_fd, path.relative_to(name), flags, follow_links=True)
                         else:
                             child = os.open(entry.name, flags | os.O_NOFOLLOW, dir_fd=fd)
                         try:
@@ -1609,68 +1573,8 @@ def status_as_caller(passthrough, json_out, interactive, *, default_device=None)
     return p.returncode
 
 
-def read_device_inventory(argv, env, run=None):
-    """The `devices --all` list the run's admission reads. A reading that fails is {'ok': False, 'why': ...}, so the refusal says
-    why. It is tried twice: the bench saw one 'could not verify device ownership' that was gone on retry, while two runs and a
-    launch shared the box (INFERRED: the first reading outlived its 10 s)."""
-    why = 'no answer'
-    run = run or subprocess.run   # looked up at call time: tests replace subprocess.run
-    for timeout in (10, 20):
-        try:
-            query = run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env, timeout=timeout)
-            if query.returncode:
-                why = 'devices exited %d' % query.returncode
-                continue
-            inventory = json.loads(query.stdout.splitlines()[-1])
-            if isinstance(inventory, dict):
-                return inventory
-            why = 'devices returned JSON that is not an object'
-        except subprocess.TimeoutExpired:
-            why = 'devices did not answer within %d s' % timeout
-        except (OSError, ValueError, IndexError):
-            why = 'devices returned no readable JSON'
-    return {'ok': False, 'why': why}
-
-
-def run_device(device, cli):
-    """A team code-mode run pins a device owned by the invoking account."""
-    import pwd
-
-    import frostline_users as users
-
-    account = pwd.getpwuid(os.getuid()).pw_name
-    fallback = users.default_device(account)
-    chosen = device or fallback
-    if chosen == 'auto':
-        raise ValueError('run needs one named device. Your default is %s' % fallback)
-    inventory = cli()
-    if not inventory.get('ok'):
-        raise ValueError('could not verify device ownership for run (%s)' % inventory.get('why', 'devices reported a failure'))
-    rows = [row for row in inventory.get('devices', []) if isinstance(row, dict)]
-    record = next((row for row in rows if row.get('device') == chosen), None)
-    if record is None or record.get('owner') not in (None, account):
-        # a member's own names live in their namespace (frostline_users.member_device): "b" is u<uid>-b, theirs to start
-        mapped = users.member_device(account, chosen, Path('/nonexistent')) or chosen
-        if mapped != chosen:
-            chosen, record = mapped, next((row for row in rows if row.get('device') == mapped), None)
-    uid = users.user_uid(account)
-    if record is not None:
-        owned = record.get('owner') in (None, account) and not record.get('internal')   # no owner: a one-person box's device is the account's
-    else:
-        owned = (chosen in users.own_devices(account) or chosen == users.tool_device(account)
-                 or (uid is not None and chosen.startswith(users.member_space(uid)))
-                 or chosen == read_default_device() and re.fullmatch(users.SESSION_DEVICE_RE, chosen) is not None)
-    if not owned:
-        session = read_default_device()
-        mine = session if session and re.fullmatch(users.SESSION_DEVICE_RE, session) else fallback
-        raise ValueError(f'run needs a device owned by {account}, and {chosen} is someone else\'s. Leave the device out to use '
-                         f'your session\'s device ({mine}), or name a device of your own: d.on("NAME").up(APP) starts it')
-    return chosen
-
-
 def member_devices_up(inventory, account):
-    """How many devices this account has up (the ceiling on its concurrent runs); at least one. A device without an owner
-    record (a single-owner install) is the account's own."""
+    """How many devices this account has up (the ceiling on its concurrent runs); at least one."""
     count = 0
     for row in inventory.get('devices', []) if isinstance(inventory, dict) else []:
         if (isinstance(row, dict) and not row.get('internal') and row.get('owner') in (None, account)
@@ -1791,7 +1695,6 @@ def artifacts_as_caller(argv):
 def run_as_caller(argv, json_out, interactive):
     """Run a code-mode script as the calling member."""
     import frostline_run as RUN
-    import frostline_users as USERS
     if argv[1:] == ['--types']:
         sys.stdout.write(RUN.typescript_declaration())
         return 0
@@ -1857,8 +1760,8 @@ def run_as_caller(argv, json_out, interactive):
         return fail('usage', '--lang is js, ts or flow')
     if source_name is not None and (not source_name or len(source_name) > 120 or '/' in source_name or '\0' in source_name):
         return fail('usage', '--source is the check file\'s name')
-    if problem := USERS.member_process_problem():
-        return fail('usage', problem)
+    if not os.geteuid():   # Code Mode and the other caller-side workflows run as the account itself; root is refused
+        return fail('usage', 'run this workflow as your own account without sudo')
     if source_path is not None:
         if code_inline is not None or stdin_script or lang is not None or source_name is not None:
             return fail('usage', 'a check file sets its own kind and name: give only the file')
@@ -1910,19 +1813,12 @@ def run_as_caller(argv, json_out, interactive):
         except (ValueError, IndexError):
             return {'ok': False, 'error': 'cli', 'message': 'inner call returned no JSON (exit %d)' % code}
 
-    multi = bool(USERS.multi_user())
     device = DEVICE_ARG
     import pwd
     account = pwd.getpwuid(os.getuid()).pw_name
     seen = {}
 
-    def inventory():
-        if 'rows' not in seen:
-            seen['rows'] = read_device_inventory(dispatch_argv(['devices', '--all', '--json'], False), env_for(True))
-        return seen['rows']
-
-    # One policy decision for the whole admission (goru review finding 4): it is read once here and handed to run_script, and
-    # on a team box the device is verified as the caller's own whatever that decision says.
+    # One policy decision for the whole admission (goru review finding 4): it is read once here and handed to run_script.
     token_policy = None
     import frostline_run_policy as SERVE
     raw_authority = os.environ.pop(SERVE.MCP_AUTH_ENV, None)
@@ -1932,29 +1828,23 @@ def run_as_caller(argv, json_out, interactive):
             device = SERVE.device_for(token_policy, device)
         except (ValueError, SERVE.Refused) as error:
             return fail('permission', getattr(error, 'message', str(error)))
-    policy = RUN.policy_status(multi)
-    if multi:
+    policy = RUN.policy_status()
+
+    def devices_up():   # read only when the run's first slot is taken: a lone run costs no extra call
         try:
-            device = run_device(device, inventory)
-        except ValueError as error:
-            return fail('permission', str(error), 'frostline devices')
-    def devices_up():   # read only when the member's first run slot is taken: a lone run costs no extra call
-        if not multi:   # a single-owner install reads its own device table
-            try:
-                query = subprocess.run(dispatch_argv(['devices', '--json'], False),
-                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                                       env=env_for(True), timeout=10)
-                seen['rows'] = json.loads(query.stdout.decode(errors='replace').strip().splitlines()[-1]) if not query.returncode else {}
-            except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-                seen['rows'] = {}
-        return member_devices_up(inventory() if multi else seen.get('rows') or {}, account)
+            query = subprocess.run(dispatch_argv(['devices', '--json'], False),
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                   env=env_for(True), timeout=10)
+            seen['rows'] = json.loads(query.stdout.decode(errors='replace').strip().splitlines()[-1]) if not query.returncode else {}
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+            seen['rows'] = {}
+        return member_devices_up(seen.get('rows') or {}, account)
 
     if lang == 'flow':
         return flow_text_as_caller(script, source_name, device, token_policy, run_seconds, out_tokens, json_out, fail)
-    out = RUN.run_script(script, _exec_cli, multi_user=multi, device=device, timeout=timeout, out_tokens=out_tokens,
+    out = RUN.run_script(script, _exec_cli, device=device, timeout=timeout, out_tokens=out_tokens,
                          wait=wait, policy=policy, devices_up=devices_up, on_start=run_started, lang=lang, capture_images=capture_images,
-                         cleanup_cli=lambda cli_args, run_id: _exec_cli(cli_args, run_id, cleanup=True), token_policy=token_policy,
-                         devices=lambda: inventory().get('devices') if multi and inventory().get('ok') else None)
+                         cleanup_cli=lambda cli_args, run_id: _exec_cli(cli_args, run_id, cleanup=True), token_policy=token_policy)
     out = dict(out, kind='script', **({'source': source_name} if source_name else {}))
     if json_out:
         print(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
@@ -2037,16 +1927,26 @@ RESTRICTED_FORWARD_COMMANDS = frozenset(('forward', action) for action in ('add'
 RESTRICTED_FORWARD_STEPS = frozenset(('_forward-agent', '_forward-ended'))   # the supervisor's own steps
 
 
-def restricted_origin() -> str | None:
-    import frostline_users as USERS
+# The markers of a call that did not come from a person's own shell, in precedence order: (variable, what to call it)
+RESTRICTED_ORIGINS = (
+    ('SSH_ORIGINAL_COMMAND', 'SSH forced command'),
+    ('FROSTLINE_SERVE_CHILD', 'serve'),
+    ('FROSTLINE_RUN_ID', 'code mode'),
+    ('FROSTLINE_MCP_RUN_AUTH', 'MCP'),
+    ('FROSTLINE_MCP_CHILD', 'MCP'),
+    ('FROSTLINE_JOURNAL_VIA', 'journal'),
+    ('FROSTLINE_GATED', 'member gate'),   # frostline_names.GATE_ENV: a step of another command
+)
 
-    return next((route for marker, route, _ in USERS.CALL_ORIGINS if marker in os.environ), None)
+
+def restricted_origin() -> str | None:
+    return next((route for marker, route in RESTRICTED_ORIGINS if marker in os.environ), None)
 
 
 def dispatch_extension(raw, env_dev, session):
     import frostline_cliux as CU
     import frostline_ext as EXT
-    import frostline_users as USERS
+    import frostline_names as NAMES
 
     command = EXT.command(raw)
     if command is None:
@@ -2076,7 +1976,7 @@ def dispatch_extension(raw, env_dev, session):
     path, fd = resolved
     try:
         device = device or env_dev or read_default_device()
-        if problem := USERS.device_name_error(device):
+        if problem := NAMES.device_name_error(device):
             sys.exit(_out_fail(verb, json_out, problem, 'frostline help', error='usage'))
         try:
             EXT.exec_extension(path, tail, device=device, session=session, json_out=json_out,
@@ -2108,7 +2008,7 @@ def main():
         sys.exit(_out_fail(cmd, json_out, removed, 'frostline help', error='removed'))
     dispatch_extension(raw, env_dev, session)
     saved_dev = read_default_device()
-    import frostline_users as USERS
+    import frostline_names as NAMES
     if cmd == 'up' and CU.argv_exposes_app_url(argv[1:]):
         sys.exit(_out_fail(cmd, json_out, CU.APP_ARG_URL_ERROR, 'frostline help up', code=2, error='usage'))
     if cmd.split('=', 1)[0] == '--dev-overlay':
@@ -2119,7 +2019,7 @@ def main():
     DEVICE_ARG = explicit_dev or env_dev or (saved_dev if cmd != 'mcp' else None)
     if DEVICE_ARG:
         os.environ['FROSTLINE_DEVICE'] = DEVICE_ARG
-    if problem := USERS.device_name_error(DEVICE_ARG, allow_auto=cmd != 'add'):
+    if problem := NAMES.device_name_error(DEVICE_ARG, allow_auto=cmd != 'add'):
         sys.exit(_out_fail(cmd, json_out, problem, 'frostline help ' + cmd, error='usage'))
     interactive = sys.stdin.isatty()
     passthrough = list(sys.argv[1:])
@@ -2132,15 +2032,6 @@ def main():
         sys.exit(watch_as_caller(argv[1:], interactive))
     if cmd == 'artifacts':
         sys.exit(artifacts_as_caller(argv[1:]))
-    if cmd == 'flow':
-        import frostline_flow_shards as shards
-
-        if shards.requested(argv[1:]):
-            if DEVICE_ARG:
-                sys.exit(_out_fail(cmd, json_out, '--device cannot be combined with flow sharding',
-                                   'frostline flow --devices N DIR --app NAME', error='usage'))
-            sys.exit(shards.main(argv[1:], json_out, '/usr/local/bin/frostline', SUDO, _copy_flow_tree,
-                                 Path(os.environ.get('FROSTLINE_STATE') or '/var/lib/frostline')))
     if argv and argv[0] not in ('exec', 'mcp') and CU.help_requested(argv[1:]):
         # --help wins over positionals: `frostline add --help` was staged as a path ("no file or folder at --help")
         handover(passthrough, interactive, env_for(json_out))

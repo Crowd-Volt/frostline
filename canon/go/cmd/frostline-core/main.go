@@ -409,9 +409,8 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 	runtime := pyruntime.Runtime{CLI: bridge.r}
 	forward := &observeverbs.Forward{Host: hostfacts.NewForwards(state, bridge.owners), Clock: observeverbs.RealClock()}
 	families := []service.Family{
-		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store)),
-			internal("_session", sessionHandler(store, state)), internal("_enroll", enrollHandler(store, member, sign)),
-			forward.Native()}},
+		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)), internal("_session", sessionHandler(store, state)),
+			internal("_enroll", enrollHandler(store, member, sign)), forward.Native()}},
 		observations(bridge, home, state, uid),
 		(&lv.Deps{
 			Reads:  lv.ReadsOf(hostfacts.NewLifecycle(store, home, state), uid),

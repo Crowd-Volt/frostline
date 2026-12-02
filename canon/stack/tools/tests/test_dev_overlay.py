@@ -600,15 +600,13 @@ class Admission(unittest.TestCase):
             ):
                 overlay.require_local(True, env={})
 
-    def test_real_cli_refuses_team_admin_solo_and_member(self) -> None:
+    def test_real_cli_refuses_on_a_team_host(self) -> None:
         cli = TOOLS / "frostline_core.py"
         shim = f"""
 import runpy, sys
 sys.path.insert(0, {str(TOOLS)!r})
 import frostline_overlay as overlay
-import frostline_users as users
-overlay._team_host = users.multi_user = lambda: True
-users.is_admin = lambda caller: caller == 'fladmin'
+overlay._team_host = lambda: True
 sys.argv = [{str(cli)!r}, *sys.argv[1:]]
 runpy.run_path(sys.argv[0], run_name='__main__')
 """

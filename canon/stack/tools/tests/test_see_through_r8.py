@@ -237,7 +237,7 @@ class GcBox(unittest.TestCase):
         # the box's free space is fixed for the test: the real one moved between the first read and cmd_gc's own (other lanes write to it)
         free_gb = 100.0
         vfs = types.SimpleNamespace(f_bavail=int(free_gb * 1e9 / 4096), f_frsize=4096)
-        with mock.patch.object(F.os, 'statvfs', return_value=vfs), mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), mock.patch.object(F, 'MULTI', False), \
+        with mock.patch.object(F.os, 'statvfs', return_value=vfs), mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), \
                 mock.patch.object(F, 'stored_sessions', lambda: {}):
             o = F.cmd_gc(p.parse_args(['gc', '--keep', '0']))
             self.assertEqual(o['count'], 0)

@@ -10,7 +10,6 @@ import os
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -57,31 +56,6 @@ class TypedWords(unittest.TestCase):
             F._same_up_on_device(["my app", "--minutes", "3"]),
             "frostline --device auto up 'my app' --minutes 3",
         )
-
-
-class MembersOwnLaunch(unittest.TestCase):
-    """lab 5 r19: a member's `add` warm-up (`_runtime up`, `boot.run`, with `--app her installed path`) was refused as a path she cannot read:
-    the runtime's own launch skipped the step that knows her installed apps."""
-
-    def test_her_installed_path_is_a_registry_app_in_the_runtime_launch(self) -> None:
-        mine = str(F.H.apps_dir(F.CFG) / "alice" / "Demo.app")
-        step = argparse.Namespace(argv=json.dumps(["--app", mine]), app_path=None)
-        with (
-            mock.patch.object(F, "MULTI", True),
-            mock.patch.object(F, "CALLER", "alice"),
-            mock.patch.object(F.USERS, "is_admin", return_value=False),
-            mock.patch.object(
-                F.USERS, "member_may_read", side_effect=AssertionError("read as a file")
-            ),
-            mock.patch.object(F.H, "list_apps", return_value=[{"path": mine}]),
-        ):
-            ua = lifecycle._launch_args(
-                F.CommandHost(vars(F), entry_file=F.CLI_FILE),
-                "up",
-                step,
-                registry=False,
-            )
-            self.assertEqual(F._checked_member_app_path(ua, ua.app), mine)
 
 
 if __name__ == "__main__":

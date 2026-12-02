@@ -86,7 +86,7 @@ func (f *fakeSaved) Remove(_ context.Context, member, name string) error {
 func savedReads() Reads {
 	apps := []lifecycle.App{{Name: "alice/Demo", Path: "/apps/alice/Demo.app", Owner: strptr("alice"), Display: "Demo", BundleID: strptr("com.demo.App")}}
 	return Reads{Now: nowFn,
-		Apps:     func(string) ([]lifecycle.App, error) { return apps, nil },
+		Apps:     func() ([]lifecycle.App, error) { return apps, nil },
 		Sessions: func(context.Context) (map[string]json.RawMessage, error) { return map[string]json.RawMessage{}, nil },
 		Judge:    func() service.Judge { return service.Judge{} }}
 }

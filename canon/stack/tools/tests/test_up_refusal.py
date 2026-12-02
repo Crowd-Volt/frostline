@@ -1,4 +1,4 @@
-"""Actual preboot refusals must survive cleanup of a claimed run."""
+"""Actual preboot refusals clean up after themselves."""
 import contextlib
 import os
 import plistlib
@@ -17,7 +17,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='up-refusal-'))
 sys.argv = ['frostline']
 import frostline_core as F
 from frostline_commands import up_effects  # noqa: E402
-from owner_store_fake import owner_store  # noqa: E402
 
 
 class UpRefusal(unittest.TestCase):
@@ -41,32 +40,10 @@ class UpRefusal(unittest.TestCase):
                 self.assertTrue(Path(str(stop) + '.abort').exists())
                 self.assertFalse(stop.exists())
 
-    def test_native_lab_run_records_its_direct_owner_on_a_team_host(self):
-        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-            root = Path(td) / 'runs'
-            root.mkdir()
-            owners = stack.enter_context(owner_store())
-            values = dict(RUNS=root, INSTALLED=False, MULTI=False, CALLER=None)
-            for key, value in values.items():
-                stack.enter_context(patch.object(F, key, value))
-            stack.enter_context(patch.object(F.USERS, 'read_actor', return_value=('lab-user', False)))
-            stack.enter_context(patch.object(F, '_launch_secrets', return_value=(None, None)))
-            stack.enter_context(patch.object(F, 'session_lifetime', side_effect=F.Fail('usage', 'stop after staging')))
-            args = F.parser().parse_args(['up', 'Inert', '--name', 'lab-run'])
-            up_effects.plan.apply_defaults(args)   # configure_launch's, which this test skips
-            intent = up_effects.LaunchIntent(None, None, None, 0, 0, None, {}, {})
-            reservation = up_effects.Reservation(-1, None, 0, None, None, None, None)
-            with self.assertRaisesRegex(F.Fail, 'stop after staging'):
-                up_effects.stage_launch(args, F.CommandHost(vars(F)), intent, reservation)
-            session = {'run': str(root / 'lab-run')}
-            self.assertEqual(owners.rows, {('run', 'lab-run'): 'lab-user'})
-            self.assertIsNone(F.USERS.read_denial(root, None, session))
-            with patch.object(F.USERS, 'read_actor', return_value=('another-user', False)):
-                self.assertIn('private to its owner', F.USERS.read_denial(root, None, session))
 
     def test_original_refusals_and_evidence(self):
         for case in ('stage', 'live-stage', 'missing-app', 'time-scale', 'capacity'):
-            for evidence in (False, True):
+            for evidence in (False,):
                 with self.subTest(case=case, evidence=evidence), tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
                     root = Path(td)
                     app = root / 'Inert.app'
@@ -83,15 +60,9 @@ class UpRefusal(unittest.TestCase):
                     if case == 'capacity':
                         args.app = None
                         args.cpus = 'auto'
-                    claimed = {}
-                    def claim(path, caller, claimed: dict[str, str] = claimed):
-                        if evidence:
-                            claimed[path.name] = caller
-                            (path / 'recovery.txt').write_text('keep')
                     values = dict(STATE=root, RUNS=root / 'runs', AGENT_ROOT=root, R=root,
                         RECIPE=recipe, CANON=root, LAUNCH_LOCK=root / 'launch.lock',
-                        DEVICE=None, SOLO=True, GATED=False, MULTI=True, _DEV_ARG=None,
-                        CALLER='test', USERS=types.SimpleNamespace(claim=claim, is_admin=lambda c: True, user_uid=lambda c: None))
+                        DEVICE=None, SOLO=True, GATED=False, _DEV_ARG=None)
                     for key, value in values.items():
                         stack.enter_context(patch.object(F, key, value))
                     stop_path = str(root / '.trace-1-aa.stop')
@@ -128,9 +99,6 @@ class UpRefusal(unittest.TestCase):
                             self.assertIn('no app at' if case == 'missing-app' else '--time-scale', error.message)
                         run = root / 'runs' / 'refused'
                         self.assertEqual(run.exists(), evidence)
-                        if evidence:
-                            self.assertEqual(claimed, {'refused': 'test'})
-                            self.assertEqual((run / 'recovery.txt').read_text(), 'keep')
                         write.assert_not_called()
                         launch.assert_not_called()
                         # active density r2 review (#1180): every one of these refusals comes after the tracer started
@@ -150,8 +118,7 @@ class UpRefusal(unittest.TestCase):
         recipe.write_text('{}')
         args = F.parser().parse_args(['up', '--app', str(app), '--name', 'spawn', '--no-wait'])
         values = dict(STATE=root, RUNS=root / 'runs', AGENT_ROOT=root, R=root, RECIPE=recipe, CANON=root,
-                      LAUNCH_LOCK=root / 'launch.lock', DEVICE=None, SOLO=True, GATED=False, MULTI=False, _DEV_ARG=None,
-                      CALLER='test', USERS=types.SimpleNamespace(claim=lambda path, caller: None, is_admin=lambda c: True, user_uid=lambda c: None))
+                      LAUNCH_LOCK=root / 'launch.lock', DEVICE=None, SOLO=True, GATED=False, _DEV_ARG=None)
         for key, value in values.items():
             stack.enter_context(patch.object(F, key, value))
         stop_path = str(root / '.trace-1-bb.stop')

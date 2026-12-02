@@ -24,9 +24,8 @@ import (
 const appPlistBytes = 1 << 20
 
 // ReadApps lists STATE/apps: the shared apps at the top and each account's own under apps/<account>/, in Python's order
-// (sorted names), reading each bundle's Info.plist, and its adder and launch recipe from the store's records, as caller may see
-// it (caller "" is a single-user box or the service).
-func ReadApps(ctx context.Context, book ports.AppBook, state, caller string) ([]lifecycle.App, error) {
+// (sorted names), reading each bundle's Info.plist, and its adder and launch recipe from the store's records.
+func ReadApps(ctx context.Context, book ports.AppBook, state string) ([]lifecycle.App, error) {
 	records, err := book.AppRecords(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read the app records: %w", err)
@@ -41,7 +40,7 @@ func ReadApps(ctx context.Context, book ports.AppBook, state, caller string) ([]
 	}
 	out := []lifecycle.App{}
 	add := func(owner, dir string) {
-		if app, ok := readApp(owner, dir, caller, records); ok {
+		if app, ok := readApp(owner, dir, records); ok {
 			out = append(out, app)
 		}
 	}
@@ -65,7 +64,7 @@ func ReadApps(ctx context.Context, book ports.AppBook, state, caller string) ([]
 	return out, nil
 }
 
-func readApp(owner, dir, caller string, records map[string]ports.AppRecord) (lifecycle.App, bool) {
+func readApp(owner, dir string, records map[string]ports.AppRecord) (lifecycle.App, bool) {
 	info, ok := readRegistryPlist(dir)
 	if !ok {
 		return lifecycle.App{}, false
@@ -78,42 +77,25 @@ func readApp(owner, dir, caller string, records map[string]ports.AppRecord) (lif
 	} else if info.Name != nil && *info.Name != "" {
 		app.Display = *info.Name
 	}
-	adder := ""
 	entry := stem
 	if owner != "" {
 		app.Name, app.Owner = owner+"/"+stem, &owner
-		adder = owner
 		entry = owner + "/" + stem
 	} else {
 		app.Owner = records[entry].AddedBy
 		app.Shared = true
-		if app.Owner != nil {
-			adder = *app.Owner
-		}
 	}
-	app.Launch = launchSettings(records[entry].Launch, caller, adder)
+	app.Launch = launchSettings(records[entry].Launch)
 	return app, true
 }
 
-// launchSettings is frostline_human.launch_settings: the recipe the store keeps for the app, shown only to the app's own
-// adder (recipe_allowed), without its _owner key; nil otherwise.
-func launchSettings(stored []byte, caller, adder string) json.RawMessage {
+// launchSettings is frostline_human.launch_settings: the recipe the store keeps for the app, without the `_owner` key a team box's
+// core wrote beside it (the adder it was filed for; every account has its own registry now); nil when there is none.
+func launchSettings(stored []byte) json.RawMessage {
 	var doc struct {
 		Recipe map[string]json.RawMessage `json:"recipe"`
 	}
 	if json.Unmarshal(stored, &doc) != nil || doc.Recipe == nil {
-		return nil
-	}
-	if caller != "" && adder != caller {
-		return nil
-	}
-	marked := ""
-	if raw, ok := doc.Recipe["_owner"]; ok && string(raw) != "null" {
-		if json.Unmarshal(raw, &marked) != nil {
-			return nil
-		}
-	}
-	if marked != caller {
 		return nil
 	}
 	rest := map[string]json.RawMessage{}

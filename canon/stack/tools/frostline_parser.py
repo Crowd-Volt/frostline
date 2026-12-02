@@ -13,7 +13,6 @@ _REGISTERED_NAMES = {
     "READ_RUN": "_read-run",
     "SHOT": "_shot",
     "BLOB": "_blob",
-    "OWNER": "_owner",
     "SESSION": "_session",
     "ENROLL": "_enroll",
     "CLAIM": "claim",
@@ -89,7 +88,6 @@ def build_parser(
             "UI_TREE",
             "SHOT",
             "BLOB",
-            "OWNER",
             "SESSION",
             "ENROLL",
             "CLAIM",
@@ -361,7 +359,6 @@ def build_parser(
     registered("AUTOPSY")
     registered("SHOT")
     registered("BLOB")
-    registered("OWNER")
     registered("SESSION")
     registered("ENROLL")
     registered("CLAIM")

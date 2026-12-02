@@ -27,7 +27,6 @@ sys.argv = _argv
 import frostline_client as C  # noqa: E402
 import frostline_human as H  # noqa: E402
 import frostline_ui as U  # noqa: E402
-import frostline_users as USERS  # noqa: E402
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'x' * 32
 TREE = json.dumps([{'label': 'Home'}]).encode()
@@ -60,10 +59,6 @@ class Service(unittest.TestCase):
                 self.out(bad, run)
             self.assertEqual(e.exception.kind, 'not-found', bad)
 
-    def test_a_member_may_ask_for_it_on_their_own_device_only(self):
-        self.assertIn('_evidence', USERS.MEMBER_HIDDEN)
-        self.assertNotIn('_evidence', USERS.READ_ONLY)   # not another member's device
-        self.assertNotIn('_evidence', USERS.NO_DEVICE)
 
     def test_what_expect_writes_is_what_the_command_serves(self):
         run = scratch_dir(self.addCleanup, prefix='fl-evid-')

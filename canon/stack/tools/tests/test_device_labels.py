@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import frostline_labels as LBL
-import frostline_users as USERS
+import frostline_names as NAMES
 from frostline_commands import up_effects
 
 
@@ -22,21 +22,9 @@ class Labels(unittest.TestCase):
         self.devices = self.tmp / "devices"
         (self.devices / "d3").mkdir(parents=True)
         (self.devices / "shared-box-1").mkdir()
-        self.enterContext(
-            mock.patch.object(USERS, "members", return_value=["alice", "bob"])
-        )
-        self.enterContext(
-            mock.patch.object(
-                USERS,
-                "tool_device",
-                side_effect=lambda m: {"alice": "flb-u1001", "bob": "flb-u1002"}[m],
-            )
-        )
 
-    def err(
-        self, label: str, owner: str = "alice", rows: list | None = None
-    ) -> str | None:
-        return LBL.label_error(label, self.devices, owner, rows or [])
+    def err(self, label: str, labels: list | None = None) -> str | None:
+        return LBL.label_error(label, self.devices, labels or [])
 
     def test_plain_label_is_accepted(self) -> None:
         self.assertIsNone(self.err("rt1"))
@@ -44,12 +32,6 @@ class Labels(unittest.TestCase):
 
     def test_collisions_with_canonical_names_are_refused(self) -> None:
         for name in (
-            "bob",
-            "BOB",
-            "bob-2",
-            "bob-16",
-            "alice-3",
-            "flb-u1002",
             "a-1234abcd",
             "d1",
             "t12",
@@ -67,12 +49,12 @@ class Labels(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertIn("a label is 1 to", self.err(bad) or "")
 
-    def test_one_owner_cannot_reuse_a_live_label_but_two_members_may(self) -> None:
+    def test_a_live_label_is_not_reused(self) -> None:
         self.assertIn(
             "already on another live device of yours",
-            self.err("rt1", "alice", [("alice", "RT1")]) or "",
+            self.err("rt1", ["RT1"]) or "",
         )
-        self.assertIsNone(self.err("rt1", "alice", [("bob", "rt1")]))
+        self.assertIsNone(self.err("rt1", ["rt2"]))
 
     def test_label_lives_with_the_live_session_only(self) -> None:
         self.assertEqual(LBL.shown({"state": "ready", "label": "rt1"}), "rt1")
@@ -82,7 +64,7 @@ class Labels(unittest.TestCase):
             LBL.shown({"state": "ready"})
         )  # the next session on the device starts without one
 
-    def test_live_rows_skip_this_device_dead_and_unlabelled_sessions(self) -> None:
+    def test_live_labels_skip_this_device_dead_and_unlabelled_sessions(self) -> None:
         sessions = {
             "alice": {"state": "ready", "label": "rt1"},
             "alice-2": {"state": "ready", "label": "rt2"},
@@ -90,32 +72,15 @@ class Labels(unittest.TestCase):
             "bob": {"state": "ready"},
             "alice-4": {"state": "ready", "label": "dead"},
         }
-        rows = LBL.live_rows(
-            sessions,
-            lambda d: d.split("-")[0],
-            lambda s: s.get("label") != "dead",
-            "alice-2",
+        labels = LBL.live_labels(
+            sessions, lambda s: s.get("label") != "dead", "alice-2"
         )
-        self.assertEqual(rows, [("alice", "rt1")])
+        self.assertEqual(labels, ["rt1"])
 
     def test_labels_never_select_a_device(self) -> None:
         self.assertIsNotNone(
-            USERS.device_name_error("DJ lane 2")
+            NAMES.device_name_error("DJ lane 2")
         )  # not a device name: commands refuse it as before
-        with (
-            mock.patch.object(USERS, "read_owner", return_value=None),
-            mock.patch.object(USERS, "reserved_by", return_value=[]),
-            mock.patch.object(USERS, "is_admin", return_value=False),
-            mock.patch.object(USERS, "may_start", return_value=False),
-            mock.patch.object(
-                USERS, "own_devices", return_value=["alice", "alice-2", "alice-16"]
-            ),
-        ):
-            refused = USERS.device_check(
-                "up", "rt1", self.devices / "rt1", "alice", False, False
-            )
-        self.assertIn("is not one of yours", refused[0])
-        self.assertIn("--label NAME", refused[1])
 
 
 class LaunchLabels(unittest.TestCase):
@@ -123,9 +88,7 @@ class LaunchLabels(unittest.TestCase):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_bad_label_refuses_before_launch_configuration(self) -> None:
-        host = mock.Mock(
-            AGENT_ROOT=self.tmp, DEVICE="alice", MULTI=True, CALLER="alice"
-        )
+        host = mock.Mock(AGENT_ROOT=self.tmp, DEVICE="alice")
         host.Fail = lambda kind, message, **extra: ValueError(message)
         host.stored_sessions.return_value = {}
         with mock.patch.object(
@@ -136,15 +99,12 @@ class LaunchLabels(unittest.TestCase):
         configure.assert_not_called()
 
     def test_live_duplicate_is_rechecked_before_staging(self) -> None:
-        host = mock.Mock(
-            AGENT_ROOT=self.tmp, DEVICE="alice", MULTI=True, CALLER="alice"
-        )
+        host = mock.Mock(AGENT_ROOT=self.tmp, DEVICE="alice")
         host.Fail = lambda kind, message, **extra: ValueError(message)
         host.stored_sessions.side_effect = [
             {},
             {"alice-2": {"state": "ready", "label": "rt1"}},
         ]
-        host.USERS.read_owner.return_value = "alice"
         host.supervisor_alive.return_value = True
         intent = up_effects.LaunchIntent(None, None, None, 0, 0, None, {}, {})
         with (
@@ -159,13 +119,13 @@ class LaunchLabels(unittest.TestCase):
     def test_stage_failure_unlinks_pending_launch_secrets(self) -> None:
         secret = self.tmp / "launch.json"
         secret.write_text("{}")
-        host = mock.Mock(RUNS=self.tmp / "runs", MULTI=True)
+        host = mock.Mock(RUNS=self.tmp / "runs")
         host.Fail = ValueError
         host._launch_secrets.return_value = (secret, {})
-        host.USERS.claim.side_effect = RuntimeError("staging failed")
+        host.session_lifetime.side_effect = RuntimeError("staging failed")
         intent = up_effects.LaunchIntent(None, None, None, 0, 0, None, {}, {})
         reservation = up_effects.Reservation(0, None, 0, None, None, None, None)
-        args = argparse.Namespace(name="take")
+        args = argparse.Namespace(name="take", minutes=10)
         with (
             mock.patch.object(up_effects, "configure_launch", return_value=intent),
             mock.patch.object(up_effects, "reserve_launch", return_value=reservation),

@@ -4,7 +4,7 @@
         store.put('d1', {'id': 's1', 'state': 'ready'})     # what an `up` records ('@solo' = the solo session)
         F.read_session()                                     # reads it back
 
-It replaces frostline_users.core_call for the _session verb for the duration of the block, so the adapter, its supervisor
+It replaces frostline_corecall.core_call for the _session verb for the duration of the block, so the adapter, its supervisor
 buffer and every reader in the CLI run unchanged. merge() has the store's exact compare-and-set: one atomic step, no row or
 another session id or a differing EXPECT value writes nothing, and stop_by is kept once set."""
 
@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-import frostline_users as U
+import frostline_corecall as U
 
 
 class FakeSessions:
@@ -115,9 +115,9 @@ class FakeSessions:
         self.calls.append((action, device))
         if self.fail_for:
             self.fail_for -= 1
-            raise U.OwnerStoreError(5, f"{store} (frostline-core) did not answer: test")
+            raise U.CoreCallError(5, f"{store} (frostline-core) did not answer: test")
         if self.fail or (self.fail_after is not None and self.fail_after <= 0):
-            raise U.OwnerStoreError(5, f"{store} (frostline-core) did not answer: test")
+            raise U.CoreCallError(5, f"{store} (frostline-core) did not answer: test")
         if self.fail_after is not None:
             self.fail_after -= 1
         arg = {
@@ -126,7 +126,7 @@ class FakeSessions:
             if k in ("doc", "fields", "expect")
         }
         if self.refuse and self.refuse[0] in arg.get("doc", {}):
-            e = U.OwnerStoreError(5, f"{store} refused {what}: {self.refuse[1]}")
+            e = U.CoreCallError(5, f"{store} refused {what}: {self.refuse[1]}")
             e.wire_code = self.refuse[1]
             raise e
         if action == "get":
@@ -152,7 +152,7 @@ class FakeSessions:
                 and cur.get("state") in ("ended", "failed")
                 and doc.get("state") != cur.get("state")
             ):
-                e = U.OwnerStoreError(5, f"{store} refused {what}: illegal transition")
+                e = U.CoreCallError(5, f"{store} refused {what}: illegal transition")
                 e.wire_code = "stale_session"
                 raise e
             cur.update(
@@ -182,7 +182,7 @@ class FakeSessions:
             rec = self.apps.setdefault(device, {"by": None, "launch": None})
             rec["launch"] = copy.deepcopy(arg.get("doc"))
             return {"wrote": True}
-        raise U.OwnerStoreError(5, f"{store} refused {what}: unknown action")
+        raise U.CoreCallError(5, f"{store} refused {what}: unknown action")
 
 
 @contextlib.contextmanager
@@ -238,7 +238,7 @@ class CoreSocket:
                             call["verb"], args, "the session store", args["action"]
                         ),
                     }
-                except U.OwnerStoreError as e:
+                except U.CoreCallError as e:
                     exit_frame = {"t": "exit", "code": 20, "error": {"message": str(e)}}
                 body = json.dumps(exit_frame).encode()
                 conn.sendall(struct.pack(">I", len(body)) + body)

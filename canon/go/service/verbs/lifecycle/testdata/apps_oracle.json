@@ -73,6 +73,12 @@
     "bundle_id": "org.wiki",
     "display": "Wikipedia",
     "executable": "Wiki",
+    "launch": {
+     "recipe": {
+      "minutes": 5,
+      "variant": "lean"
+     }
+    },
     "name": "Wikipedia",
     "owner": "amelia",
     "path": "../../go/service/verbs/lifecycle/testdata/state/apps/Wikipedia.app",

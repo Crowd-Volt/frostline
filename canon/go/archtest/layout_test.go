@@ -82,8 +82,8 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/blob_park.go":           7746,
 	"cmd/frostline-core/blob_store.go":          35723,
 	"cmd/frostline-core/device_broker_linux.go": 8230,
-	"cmd/frostline-core/enroll_handler.go":      7445,
-	"cmd/frostline-core/main.go":                16991,
+	"cmd/frostline-core/enroll_handler.go":      7420,
+	"cmd/frostline-core/main.go":                16947,
 	"cmd/frostline-core/observe_history.go":     1753,
 	"cmd/frostline-core/observe_look.go":        13235,
 	"cmd/frostline-core/observe_look_early.go":  2036,
@@ -92,7 +92,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/observe_uitree.go":      13362,
 	"cmd/frostline-core/observe_zoom.go":        2746,
 	"cmd/frostline-core/output.go":              3532,
-	"cmd/frostline-core/owner_store.go":         4236,
+	"cmd/frostline-core/owner_store.go":         1423,
 	"cmd/frostline-core/record_artifact.go":     8261,
 	"cmd/frostline-core/record_cleanup.go":      5948,
 	"cmd/frostline-core/record_directory.go":    10738,
@@ -112,7 +112,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/extension_linux.go":          8756,
 	"cmd/frostline/forward_context.go":          13335,
 	"cmd/frostline/keeper.go":                   2072,
-	"cmd/frostline/main.go":                     20796,
+	"cmd/frostline/main.go":                     20762,
 	"cmd/frostline/mcp.go":                      13962,
 	"cmd/frostline/mcp_remote.go":               3311,
 	"cmd/frostline/mcpbroker_linux.go":          530,
@@ -161,7 +161,7 @@ var cmdLongLines = map[string]int{
 	"cmd/frostline/context_info.go":            1,
 	"cmd/frostline/device.go":                  1,
 	"cmd/frostline/forward_context.go":         8,
-	"cmd/frostline/main.go":                    11,
+	"cmd/frostline/main.go":                    10,
 	"cmd/frostline/mcp.go":                     1,
 	"cmd/frostline/remote.go":                  4,
 	"cmd/frostline/routes.go":                  1,
@@ -197,7 +197,6 @@ var handlersOutsideVerbs = map[string]int{
 	"cmd/frostline-core/observe_screenshot.go": 2, // the screenshot verb (E1 cmd emptying)
 	"cmd/frostline-core/observe_uitree.go":     2, // the ui-tree verb (E1 cmd emptying)
 	"cmd/frostline-core/output.go":             1, // the legacy route's output step
-	"cmd/frostline-core/owner_store.go":        1, // the _owner verb
 	"service/failure.go":                       1, // Failure.Reply: a failure printed on a call's streams, not a verb
 	"service/pipeline.go":                      3, // the pipeline's own dispatch, serve and failure answer: not a verb
 }

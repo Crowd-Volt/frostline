@@ -118,18 +118,10 @@ def parse(argv):
 
 
 def tool_device(fl):
-    """lab 4 L4-0232 (team decision c): with no --device, a ready tool device (exec-host) another exec started, or None.
-    lab 4 L4-0237 (#443 review P1): on a shared box only a device the caller owns (the ownership store names them, as their own
-    exec --up records it): an admin's exec --solo landed in another member's exec-host device, with the admin's maps"""
-    users = getattr(fl, 'USERS', None)
-    shared = getattr(fl, 'MULTI', False) is True and users is not None
+    """lab 4 L4-0232 (team decision c): with no --device, a ready tool device (exec-host) another exec started, or None"""
     for key, x in fl.live_sessions():
         if x.get('exec_host') and x.get('state') == 'ready' and key != SS.SOLO:
-            d = Path(fl.AGENT_ROOT) / 'devices' / key
-            if shared and (users.read_owner(d) != fl.CALLER or
-                           users.device_check('exec', d.name, d, fl.CALLER, True, False) is not None):
-                continue
-            return d.name
+            return key
     return None
 
 
@@ -166,8 +158,6 @@ def device_session(fl, up_app):
                 fl.set_device(json.loads(r.stdout.strip().splitlines()[-1])['device'])
             except (ValueError, KeyError, IndexError, TypeError):
                 raise ExecError(EXIT_EXEC, 'frostline up did not say which device it started: %s' % (r.stdout or '').strip()[-200:])
-            if getattr(fl, 'MULTI', False) is True:   # L4-0237 (P1): the tool device is this caller's (tool_device finds only theirs)
-                fl.USERS.claim(fl.STATE, fl.CALLER)
         s = fl.read_session()
         if s is not None:
             s = dict(s, exec_up_s=round(time.time() - t0, 2))
@@ -635,51 +625,6 @@ def load_guard(fl):
     raise ExecError(EXIT_EXEC, 'the kit has no Landlock guard (arm-cpu-query/source_guard.py)')
 
 
-def restrict_fds(paths, fds):
-    """lab 4 L4-0233 (#438 second review N4): source_guard.restrict, with some rules bound to already-open fds (a member's
-    stage folders, opened beneath their stage root with no link on the way) instead of names resolved now. Same ruleset: the
-    write rights of Landlock ABI 3 (truncate included) on PATHS and FDS, /dev/null writable, no new privileges."""
-    import ctypes
-    import struct
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.syscall.restype = ctypes.c_long
-
-    def call(n, *args):
-        r = libc.syscall(ctypes.c_long(n), *args)
-        if r < 0:
-            err = ctypes.get_errno()
-            raise OSError(err, os.strerror(err))
-        return r
-    abi = call(444, ctypes.c_void_p(), ctypes.c_size_t(0), ctypes.c_uint(1))
-    if abi < 3:
-        raise RuntimeError('Landlock ABI 3 required; unprotected fallback refused')
-    write = (1 << 1) | sum(1 << bit for bit in range(4, 15))
-    # Landlock ABI 6 scope 1 only (lab 3 v142): no connect/send to an abstract unix socket made outside this domain. No
-    # signal scope here: a payload is a sibling domain of the device it joins and may signal that device's processes.
-    scoped = 1 if abi >= 6 else 0
-    attr = ctypes.create_string_buffer(struct.pack('=QQQ', write, 0, scoped) if scoped else struct.pack('=Q', write))
-    rules = call(444, ctypes.byref(attr), ctypes.c_size_t(24 if scoped else 8), ctypes.c_uint(0))
-    try:
-        def add(fd, rights):
-            rule = ctypes.create_string_buffer(struct.pack('=Qi', rights, fd))
-            call(445, ctypes.c_int(rules), ctypes.c_uint(1), ctypes.byref(rule), ctypes.c_uint(0))
-        for p, rights in [(str(Path(x).resolve(strict=True)), write) for x in paths] + [('/dev/null', 1 << 1)]:
-            fd = os.open(p, os.O_PATH | os.O_CLOEXEC)
-            try:
-                add(fd, rights)
-            finally:
-                os.close(fd)
-        for fd in fds:
-            add(fd, write)
-        if libc.prctl(38, 1, 0, 0, 0):
-            err = ctypes.get_errno()
-            raise OSError(err, os.strerror(err))
-        call(446, ctypes.c_int(rules), ctypes.c_uint(0))
-    finally:
-        os.close(rules)
-    return abi
-
-
 def children_of(root):
     pp = {}
     for p in os.listdir('/proc'):
@@ -728,69 +673,6 @@ def kill_exact(pids):
             pass
 
 
-def member(fl):
-    """lab 4 L4-0233: the member this exec runs for on a shared box (None: admin, service user, single user)"""
-    users = getattr(fl, 'USERS', None)
-    if not getattr(fl, 'MULTI', False) or users is None or getattr(fl, 'GATED', False) or users.is_admin(fl.CALLER):
-        return None
-    return fl.CALLER
-
-
-def member_environment(a, fl):
-    """Members cannot replace the loader roots used to authorize runtime programs."""
-    if member(fl) is None:
-        return
-    for assignment in getattr(a, 'env', None) or []:
-        name = assignment.partition('=')[0]
-        if name.startswith('DYLD_') and getattr(a, '_internal_env', {}).get(name) != assignment.partition('=')[2]:
-            raise ExecError(EXIT_EXEC, '--env %s is reserved on shared boxes' % name)
-
-
-def snapshot_map_fd(a, host):
-    """L4-0258: only test_main's exact private snapshot roots get a writable fd."""
-    roots = getattr(a, '_snapshot_maps', None)
-    if not isinstance(roots, (set, frozenset)) or str(host) not in roots:
-        return None
-    import stat
-    fd = os.open(host, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
-    st = os.fstat(fd)
-    if st.st_uid != os.geteuid() or not stat.S_ISDIR(st.st_mode):
-        os.close(fd)
-        raise ExecError(EXIT_EXEC, 'test snapshot is not owned by the service user')
-    return fd
-
-
-def member_paths(a, fl):
-    """lab 4 L4-0228 (#438 review C3): on a shared box a member's tool may write only what the client staged for them. Every
-    --map is writable (Landlock), so its host must sit in the member's own stage (/var/tmp/frostline-stage-UID or
-    frostline-exec-UID, which the frostline command makes); so must --same-path hosts with --same-path-rw. Read-only
-    --same-path is not limited: the device already sees the host root read-only at /Volumes/SystemRoot (ALPHA-KNOWN-ISSUES)."""
-    member_environment(a, fl)
-    users = getattr(fl, 'USERS', None)
-    if not getattr(fl, 'MULTI', False) or users is None or users.is_admin(fl.CALLER):
-        return
-    hosts = [('--map', split_map(x)[0]) for x in a.map]
-    if getattr(a, 'same_path_rw', False):
-        hosts += [('--same-path', x.split('=', 1)[0]) for x in (getattr(a, 'same_path', None) or [])]
-    for opt, h in hosts:
-        fd = snapshot_map_fd(a, h)
-        if fd is not None:
-            os.close(fd)
-            continue
-        if not h or not users.path_allowed(Path(h).expanduser(), fl.CALLER):
-            raise ExecError(EXIT_EXEC, '%s %s: on a shared box a tool may write only folders the frostline command staged for '
-                            'you (run exec through the frostline command, which copies --map folders as you)' % (opt, h))
-    # lab 4 L4-0240 (#438 review #3 R3): a host PROGRAM is read (and run) as the service user: only one the member could read
-    prog = getattr(a, 'program', None)
-    if (isinstance(prog, str) and os.path.isabs(prog) and os.path.lexists(prog)
-            and prog not in (getattr(a, '_snapshot_program', None), getattr(a, '_internal_program', None))
-            and hasattr(users, 'member_may_read')):
-        try:
-            users.member_may_read(fl.CALLER, prog)
-        except users.StageError as e:
-            raise ExecError(EXIT_EXEC, 'PROGRAM %s: %s' % (prog, e.strerror))
-
-
 def runtime_base_roots(fl):
     """Return the runtime cache directory only when every ancestor has admin custody."""
     try:
@@ -805,14 +687,6 @@ def runtime_base_roots(fl):
     except (OSError, ValueError, KeyError, TypeError):
         return []
     return [str(root)]
-
-
-def readonly_runtime_view(path):
-    """Device views are read-only mounts. The surrounding device prefix is writable."""
-    try:
-        return bool(path and os.statvfs(path).f_flag & os.ST_RDONLY)
-    except OSError:
-        return False
 
 
 def in_runtime(host_prog, roots):
@@ -849,7 +723,6 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         env['DARLING_BOOTSTRAP_DONOR_PID'] = str(donor)   # L3-0272
     diag = Path(a.diag).resolve() if a.diag else scratch / 'darling.log'   # a member's --diag: here, copied out at the end
     env['DARLING_DIAG_FILE'] = str(diag)                  # L3-0271
-    member_paths(a, fl)
     maps = Maps(prefix, a.map)
     same = SamePaths(prefix, getattr(a, 'same_path', None) or [])
     if not a.no_subst:
@@ -868,16 +741,11 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         if getattr(maps, 'swept', None):
             rep['swept'] = maps.swept
         host_prog = resolve_program(a.program, maps, prefix, env, same)
-        outs = getattr(a, '_program_snapshot_outputs', None)
         runtime_root = env.get('DYLD_ROOT_PATH', '')
         if runtime_root.startswith(SYSTEM_ROOT + '/'):
             runtime_root = runtime_root[len(SYSTEM_ROOT):]
         base_roots = runtime_base_roots(fl)
-        who = member(fl)
-        if who is None:
-            runtime_roots = [str(prefix), runtime_root] + base_roots
-        else:
-            runtime_roots = ([runtime_root] if readonly_runtime_view(runtime_root) else []) + base_roots
+        runtime_roots = [str(prefix), runtime_root] + base_roots
         # review 6 F1: a PROGRAM reached through a member's --map / --same-path folder went through a folder the member can
         # write (a link there can be retargeted before mldr opens it): never runtime, wherever it leads now. Checked by the
         # guest spelling and by the host path, so a relative name found in a mapped folder counts too.
@@ -886,17 +754,8 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             or any(os.path.normpath(host_prog).startswith(os.path.normpath(d).rstrip('/') + '/') for d in member_dirs)
         resolved_program = os.path.realpath(host_prog)
         from_runtime = not through_member and in_runtime(resolved_program, runtime_roots)
-        if from_runtime and (who is not None or in_runtime(resolved_program, base_roots)):
+        if from_runtime and in_runtime(resolved_program, base_roots):
             host_prog = resolved_program
-        if outs is not None and not from_runtime and host_prog != getattr(a, '_snapshot_program', None):
-            # A {MAP} or guest PROGRAM is resolved only here. It still consumes
-            # the member-produced map archive, never the mutable mapped file.
-            work = outs._scratch()
-            outs.items.append(('temp', None, work / 'cleanup', False))
-            try:
-                host_prog = str(fl.USERS.snapshot_input(fl.CALLER, host_prog, work))
-            except Exception as e:
-                raise ExecError(EXIT_EXEC, 'PROGRAM snapshot failed: %s' % e) from None
         if a.cwd:
             cwd = maps.host_of(a.cwd)
             if not cwd or not os.path.isdir(cwd):
@@ -906,29 +765,9 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         else:
             cwd = str(scratch)
         outputs = sorted({str(scratch), str(Path(prefix).parent)}
-                         | ({str(hp) for hp, _ in maps.items} if who is None else set())
-                         | ({str(hp) for hp, _ in same.items} if getattr(a, 'same_path_rw', False) and who is None else set())
-                         | ({str(diag.parent)} if a.diag and who is None else set()))   # N1: never a member's diag folder
-        # lab 4 L4-0233 (#438 second review N4): a member's writable folders are opened once, beneath their verified stage root
-        # with no link on the way (openat2), and Landlock is bound to those fds: swapping a folder for a link afterwards only
-        # redirects names to places that have no write rule
-        member_fds = []
-        if who is not None:
-            hosts = [split_map(x)[0] for x in a.map] + ([x.split('=', 1)[0] for x in (getattr(a, 'same_path', None) or [])]
-                                                        if getattr(a, 'same_path_rw', False) else [])
-            try:
-                for h in hosts:
-                    fd = snapshot_map_fd(a, h)
-                    if fd is not None:
-                        member_fds.append(fd)
-                    else:
-                        member_fds.append(fl.USERS.stage_open(who, Path(h).expanduser(), os.O_PATH | os.O_DIRECTORY))
-            except OSError as e:
-                for fd in member_fds:
-                    os.close(fd)
-                raise ExecError(EXIT_EXEC, '%s: on a shared box a tool may write only folders the frostline command staged for you '
-                                '(%s)' % (getattr(e, 'filename', '') or '', e.strerror or e))
-        rep['_member_fds'] = len(member_fds)
+                         | {str(hp) for hp, _ in maps.items}
+                         | ({str(hp) for hp, _ in same.items} if getattr(a, 'same_path_rw', False) else set())
+                         | ({str(diag.parent)} if a.diag else set()))
         guard = load_guard(fl)
         slot_fd, slot_i, slot_wait = slot(fl.STATE, a.timeout)
         rep.update(slot=slot_i, slot_wait_s=slot_wait, landlock=outputs, timeout_s=a.timeout)
@@ -942,11 +781,7 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             libc.prctl(36, 1, 0, 0, 0)   # PR_SET_CHILD_SUBREAPER: the tool's orphans come back here to be killed by PID
 
             def confine():
-                member_paths(a, fl)   # L4-0228: again just before Landlock opens the folders (a member owns their stage)
-                if member_fds:
-                    restrict_fds(outputs, member_fds)
-                else:
-                    guard.restrict(outputs, scope=1)   # abstract sockets only; see restrict_fds
+                guard.restrict(outputs, scope=1)   # abstract sockets only (Landlock ABI 6 scope)
             t0 = time.monotonic()
             pipe = subprocess.PIPE if capture else None
             proc = subprocess.Popen([mldr, host_prog] + list(a.args), env=env, cwd=cwd, preexec_fn=confine,
@@ -954,9 +789,6 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             rep['pid'] = proc.pid
             with contextlib.suppress(OSError):
                 slot_record(fl.STATE, slot_i, tool=proc.pid)
-            for fd in member_fds:
-                os.close(fd)
-            member_fds = []
             if watchdog:
                 watchdog(proc)
             tees = [tee(proc.stdout, sys.stdout.buffer, Path(capture) / 'stdout.log'),
@@ -997,8 +829,6 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
                     time.sleep(0.05)
                 rep['leftover_killed'] = left
         finally:
-            for fd in member_fds:
-                os.close(fd)
             activity(fl)
             slot_record(fl.STATE, slot_i)
             os.close(slot_fd)
@@ -1029,7 +859,6 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
     if not keep_diag or a.diag:   # the per-exec scratch goes (a failed tool's default diag file stays in it, as before)
         import shutil
         shutil.rmtree(scratch, ignore_errors=True)
-    rep.pop('_member_fds', None)
     rep['ok'] = rc == 0
     return rc
 
@@ -1279,16 +1108,6 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
     if not all(p.resolve().is_relative_to(work.resolve()) for p in (bundle, root)):
         say('TestBundlePath must stay inside the private input snapshot')
         return EXIT_EXEC
-    if member(fl):
-        for key, value in env.items():
-            if not key.startswith('DYLD_'):
-                continue
-            # Member-controlled loader paths must refer only to test products or pinned XCTest files.
-            if key not in ('DYLD_INSERT_LIBRARIES', 'DYLD_FRAMEWORK_PATH', 'DYLD_LIBRARY_PATH') or not isinstance(value, str) or not all(
-                    re.fullmatch(r'__(?:TESTROOT|PLATFORMS)__(?:/[^:]*)?', part) and '..' not in Path(part).parts
-                    for part in value.split(':')):
-                say('%s from the test products is reserved on shared boxes' % key)
-                return EXIT_EXEC
     recipe = json.loads((Path(fl.CANON) / 'core.json').read_text())
     pick = (recipe.get('additions_xct') or {}).get('path')
     plat = Path(pick.replace('${STATE}', str(fl.R))) / 'resources' if pick else None
@@ -1358,9 +1177,6 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
         xa = parse(xargv + ['--', str(plat / 'Developer/Library/Xcode/Agents/xctest')] + args)
         xa._test_tree = tree
         xa._session = session
-        xa._internal_program = str(plat / 'Developer/Library/Xcode/Agents/xctest')
-        xa._snapshot_maps = {str(root)}
-        xa._internal_env = {k: v for k, v in env.items() if k.startswith('DYLD_')}
         irep = {}
         hang = {}
         try:

@@ -23,7 +23,6 @@ _argv = sys.argv
 sys.argv = ['frostline']
 import appdata  # noqa: E402
 import frostline_core as F  # noqa: E402
-import frostline_users as U  # noqa: E402
 
 sys.argv = _argv
 
@@ -165,34 +164,33 @@ class Fork(unittest.TestCase):
 
 
 class Command(unittest.TestCase):
-    """`up --from` as the service decides it: the caller's own devices only, a stopped source, an empty target"""
+    """`up --from` as the core decides it: a stopped source, an empty target"""
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
         self.addCleanup(self.td.cleanup)
         self.root = Path(self.td.name)
-        patches = [mock.patch.object(F, 'APP_DATA', self.root), mock.patch.object(F, 'MULTI', True), mock.patch.object(F, 'CALLER', 'bob'),
-                   mock.patch.object(F, 'DEVICE', 'a-s1'), mock.patch.object(F, 'OWNER_FORCE', False),
-                   mock.patch.object(F, 'AGENT_ROOT', self.root / 'agent'), mock.patch.object(F, 'live_sessions', lambda: self.live),
-                   mock.patch.object(U, 'members', lambda: ['bob', 'alice']), mock.patch.object(U, 'is_admin', lambda u: False)]
+        patches = [mock.patch.object(F, 'APP_DATA', self.root), mock.patch.object(F, '_DEV_ARG', 'a-s1'),
+                   mock.patch.object(F, 'DEVICE', 'a-s1'),
+                   mock.patch.object(F, 'AGENT_ROOT', self.root / 'agent'), mock.patch.object(F, 'live_sessions', lambda: self.live)]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
         self.live = []
-        self.source = self.root / '@bob' / BUNDLE
+        self.source = self.root / 'default' / BUNDLE
         seed(self.source)
         self.store = F.app_data_store(BUNDLE)
 
-    def fork(self, source='bob', limit=None):
+    def fork(self, source='default', limit=None):
         return F.app_data_fork(source, self.store, BUNDLE, limit)
 
     def test_a_session_device_starts_with_the_logged_in_data_of_the_default_device(self):
-        self.assertEqual(self.store, self.root / '@bob@a-s1' / BUNDLE)
+        self.assertEqual(self.store, self.root / 'a-s1' / BUNDLE)
         out = self.fork()
-        self.assertEqual((out['device'], out['bytes'] > 0), ('bob', True))
+        self.assertEqual((out['device'], out['bytes'] > 0), ('default', True))
         self.assertEqual(digest(self.store / 'home'), digest(self.source / 'home'))
-        other = self.root / '@bob@a-s2' / BUNDLE
+        other = self.root / 'a-s2' / BUNDLE
         with mock.patch.object(F, 'DEVICE', 'a-s2'):
-            F.app_data_fork('a-s1', other, BUNDLE)   # forks of forks work: every device of the account is a source
+            F.app_data_fork('a-s1', other, BUNDLE)   # forks of forks work: every device is a source
         self.assertEqual(digest(other / 'home'), digest(self.source / 'home'))
 
     def test_a_running_source_is_refused_with_the_command_that_stops_it(self):
@@ -200,15 +198,9 @@ class Command(unittest.TestCase):
         with self.assertRaises(F.Fail) as caught:
             self.fork()
         self.assertEqual(caught.exception.kind, 'busy')
-        self.assertIn('frostline --device bob down', caught.exception.extra['next'])
+        self.assertIn('frostline --device default down', caught.exception.extra['next'])
         self.assertFalse((self.store / 'home').exists())
 
-    def test_only_the_callers_own_data_can_be_a_source(self):
-        seed(self.root / '@alice' / BUNDLE)
-        with self.assertRaises(F.Fail) as caught:
-            self.fork('alice')   # the key carries the account: '@bob@alice' is bob's, and empty
-        self.assertEqual(caught.exception.kind, 'not-found')
-        self.assertFalse((self.store / 'home').exists())
 
     def test_the_target_is_never_overwritten_and_the_device_is_not_its_own_source(self):
         self.fork()
@@ -225,18 +217,15 @@ class Command(unittest.TestCase):
 
     def test_the_size_cap_refuses_before_anything_is_copied(self):
         with self.assertRaises(F.Fail) as caught:
-            F.app_data_fork('bob', self.store, BUNDLE, 0.0001)   # 104 bytes
+            F.app_data_fork('default', self.store, BUNDLE, 0.0001)   # 104 bytes
         self.assertEqual(caught.exception.kind, 'usage')
         self.assertIn('--from-limit-mib', caught.exception.extra['next'])
         self.assertFalse((self.store / 'home').exists())
 
-    def test_the_key_of_another_device_is_the_callers_and_a_solo_box_keeps_its_device_names(self):
-        self.assertEqual(F.app_data_device('bob'), '@bob')
-        self.assertEqual(F.app_data_device('a-s2'), '@bob@a-s2')
-        self.assertEqual(F.app_data_device(), '@bob@a-s1')
-        with mock.patch.object(F, 'MULTI', False):
-            self.assertEqual(F.app_data_device('d2'), 'd2')
-            self.assertEqual(F.app_data_device(None), 'default')
+    def test_a_device_keeps_its_own_name_as_its_data_key(self):
+        self.assertEqual(F.app_data_device('d2'), 'd2')
+        self.assertEqual(F.app_data_device(None), 'default')
+        self.assertEqual(F.app_data_device(), 'a-s1')
 
     def test_the_options_exist_for_the_cli_and_for_mcp(self):
         args = F.parser().parse_args(['up', 'Hello', '--from', 'a-s1', '--from-limit-mib', '64'])

@@ -13,7 +13,7 @@ from .specs import StatusArgs as StatusArgs
 def extras(host: Host) -> Result:
     """What `frostline status` reports from the device runtime's own records (`_runtime state`, `state.status`; the Go handler builds the rest and
     merges this over it): the guest's frames, the forwards, the shared cache, the background job, the launch's processes and mounts."""
-    s = host.require_read(host.read_session(), host.DEVICE)
+    s = host.read_session()
     out: dict = {"config": host.cmd_status_config()}
     try:  # raw frames a killed native take left behind (advisory: it never fails a status)
         o = host.native_raw_orphans()
@@ -60,14 +60,11 @@ def extras(host: Host) -> Result:
         import frostline_forward as FWD
 
         ended = []
-        out["forwards"] = host._forward_rows(
-            host.STATE,
-            FWD.listing(
-                host._forward_dir(), sweep=False, stopped=ended, report_dead=True
-            ),
+        out["forwards"] = FWD.listing(
+            host._forward_dir(), sweep=False, stopped=ended, report_dead=True
         )
         if ended:  # lab 5 r22 (review 10): a forward that ended without being removed says so, and why
-            out["forwards_ended"] = host._forward_rows(host.STATE, ended)
+            out["forwards_ended"] = ended
     except Exception:  # noqa: BLE001
         out["forwards"] = []
     if s.get("frames"):

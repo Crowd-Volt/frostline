@@ -444,50 +444,6 @@ class FailOpenAndClosed(Base):
         self.assertEqual([op for op, _b, _n in self.daemon.seen], [FN.OP_CONNECTION])
 
 
-class NamesHidden(unittest.TestCase):
-    """I1: status and ps show mapped names to the owner and admins only"""
-
-    def rows(self, caller, admin):
-        text = (Path(HERE).parent / "frostline_core.py").read_text()
-        a = text.index("def _forward_rows(devdir, rows):")
-        body = text[a : text.index("\ndef ", a + 10)]
-        ns = {
-            "MULTI": True,
-            "CALLER": caller,
-            "Path": Path,
-            "USERS": type(
-                "U",
-                (),
-                {
-                    "is_admin": staticmethod(lambda c: admin),
-                    "read_owner": staticmethod(lambda p: "m1"),
-                },
-            ),
-        }
-        exec(compile(body, "_forward_rows", "exec"), ns)  # noqa: S102
-        return ns["_forward_rows"](
-            "/x",
-            [
-                {
-                    "id": "443",
-                    "reach": "127.150.1.2:443",
-                    "name": "sso.corp.internal",
-                    "name_mapped": True,
-                    "name_why": None,
-                    "connections": 3,
-                }
-            ],
-        )
-
-    def test_other_member_sees_no_name(self):
-        self.assertEqual(
-            self.rows("m2", False),
-            [{"id": "443", "reach": "127.150.1.2:443", "connections": 3}],
-        )
-
-    def test_owner_and_admin_see_it(self):
-        self.assertEqual(self.rows("m1", False)[0]["name"], "sso.corp.internal")
-        self.assertEqual(self.rows("boss", True)[0]["name"], "sso.corp.internal")
 
 
 if __name__ == "__main__":

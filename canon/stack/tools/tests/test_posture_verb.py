@@ -32,7 +32,6 @@ class PostureVerb(unittest.TestCase):
 
     def test_registered_everywhere(self) -> None:
         self.assertIn("posture", F.INPUT_COMMANDS)
-        self.assertIn("posture", F.ACTS_ON_LIVE_DEVICE)
         self.assertIn("posture", X.PARSER_VERBS)
         self.assertEqual(S.VERBS["posture"][1], ["W"])
         a = F.parser().parse_args(["posture", "half"])

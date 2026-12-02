@@ -279,7 +279,6 @@ class Regions(unittest.TestCase):
             mock.patch.multiple(
                 F,
                 R=state,
-                require_read=lambda s, _: s,
                 frames=lambda _: self.raw,
                 record_frame_mb=lambda *a: (1.405, 1),
                 _record_identity=lambda *a: {},

@@ -19,7 +19,7 @@ type Apps struct{ Reads }
 // Handle answers one apps call.
 func (h *Apps) Handle(_ context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
-	apps, err := h.Apps("")
+	apps, err := h.Apps()
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the app registry could not be read")
 	}

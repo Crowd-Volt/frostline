@@ -150,7 +150,7 @@ func (h *Push) target(c *service.Request, name string) (app, bundle, shown strin
 		}
 		return name, *info.BundleID, name, nil, nil
 	}
-	listed, err := h.Apps("")
+	listed, err := h.Apps()
 	if err != nil {
 		return "", "", "", nil, fmt.Errorf("list the apps: %w", err)
 	}

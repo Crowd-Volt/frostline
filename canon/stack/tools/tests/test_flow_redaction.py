@@ -152,10 +152,10 @@ else:
         with tempfile.TemporaryDirectory() as directory:
             plan_path = Path(directory) / 'visual-coverage.yaml'
             args = argparse.Namespace(file=str(plan_path), app_id=None, app=None, dry_run=True, env=[], env_file=[])
-            outputs = mock.Mock(map={str(plan_path.parent): '/caller'})
+            outputs = {str(plan_path.parent): '/caller'}
             for contents in ('- [', 'not a flow', '- unknownCommand'):
                 with self.subTest(contents=contents), tree(plan_path), \
-                        mock.patch.object(F, 'OUTS', outputs), mock.patch.object(F, 'read_session', return_value=None), \
+                        mock.patch.object(F, 'PRIVATE_PATHS', outputs), mock.patch.object(F, 'read_session', return_value=None), \
                         self.assertRaises(F.Fail) as failed:
                     plan_path.write_text(contents)
                     F.cmd_flow(args)
@@ -227,9 +227,9 @@ else:
     def test_dry_run_never_reads_the_live_session_for_evidence(self) -> None:
         words = ['flow', '--dry-run', '/fixture.yml']
         bounds = []
-        with mock.patch.object(F, 'ARGV', words), mock.patch.object(F, 'READ_GATE', False), \
-                mock.patch.object(F, 'RUN_OWNER_ONLY', False), mock.patch.object(F, '_owner_gate'), \
-                mock.patch.object(F, '_member_io'), mock.patch.object(F, 'read_session', return_value={}), \
+        with mock.patch.object(F, 'ARGV', words), \
+                mock.patch.object(F, 'RUN_OWNER_ONLY', False), \
+                mock.patch.object(F, '_core_io'), mock.patch.object(F, 'read_session', return_value={}), \
                 mock.patch.object(F, 'live_session') as live, mock.patch.object(F, 'emit'), \
                 mock.patch.object(F, 'flow_load', return_value=({'_stats': {'files': 1, 'commands': {}}, '_alias': None}, [])), \
                 mock.patch.object(F.G, 'arm', side_effect=lambda cmd, limit, *unused: bounds.append((cmd, limit)) or (lambda: None)), \

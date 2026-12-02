@@ -116,7 +116,6 @@ class Timeout(unittest.TestCase):
         code = ('import sys, time, json; sys.argv = ["frostline", "status", "--timeout", "0.3"]; sys.path.insert(0, %r)\n'
                 'import frostline_core as F\n'
                 'from dataclasses import replace\nfrom frostline_commands import registry\nregistry.COMMANDS = tuple(replace(command, handler=lambda *_: time.sleep(10)) if command.name == "status" else command for command in registry.COMMANDS)\n'
-                'F._owner_gate = lambda *a, **k: None\n'
                 'F.main()' % str(HERE))
         p = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                            env=dict(os.environ, FROSTLINE_OUTPUT='json'), timeout=30)

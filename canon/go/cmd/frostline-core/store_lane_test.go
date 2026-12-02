@@ -24,7 +24,7 @@ func TestStoreCallsAreNotRefusedWhileTheAccountsCallsFillItsLane(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	b := newBoxWith(t, time.Second, map[string]service.Handler{
-		"_owner": ownerHandler(owners),
+		"_session": sessionHandler(owners, t.TempDir()),
 		"look": func(ctx context.Context, _ *service.Request) (service.Reply, error) {
 			select {
 			case <-release:
@@ -56,7 +56,7 @@ func TestStoreCallsAreNotRefusedWhileTheAccountsCallsFillItsLane(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			replies[i] = roundTrip(t, b.sock, call("_owner", "", `{"action":"list","kind":"run"}`, nil))
+			replies[i] = roundTrip(t, b.sock, call("_session", "", `{"action":"list"}`, nil))
 		}()
 	}
 	wg.Wait()

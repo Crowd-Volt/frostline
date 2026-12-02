@@ -22,7 +22,6 @@ os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 
 import frostline_run as RUN  # noqa: E402
 import frostline_run_policy as AUTH  # noqa: E402
-import frostline_users as USERS  # noqa: E402
 
 MEMBER, UID, PINNED = "sam", 1000, "u1000-lap1"
 
@@ -54,14 +53,6 @@ class HostileBase(unittest.TestCase):
                 AUTH, "room", side_effect=lambda *a, **k: contextlib.nullcontext()
             )
         )
-        stack.enter_context(mock.patch.object(USERS, "multi_user", return_value=True))
-        stack.enter_context(mock.patch.object(USERS, "is_admin", return_value=False))
-        stack.enter_context(
-            mock.patch.object(USERS, "own_devices", return_value=[MEMBER])
-        )
-        stack.enter_context(mock.patch.object(USERS, "tool_device", return_value=None))
-        stack.enter_context(mock.patch.object(USERS, "reserved_by", return_value=[]))
-        stack.enter_context(mock.patch.object(USERS, "user_uid", return_value=UID))
         stack.enter_context(
             mock.patch("pwd.getpwuid", return_value=mock.Mock(pw_name=MEMBER))
         )
@@ -313,107 +304,6 @@ class HostileInstall(Hostile):
             with self.subTest(path=path):
                 self.sent.clear()
                 self.refused(self.call(path, **options))
-
-
-class CanonicalDeviceName(HostileBase):
-    """finding 2: d.on(NAME) is resolved once, the way the core resolves --device NAME for the member; the pin is checked
-    against that name and the CLI receives it, in every typed route, direct op and watch"""
-
-    def broker_for(
-        self, rows: list | None, pin: str = PINNED, scopes: tuple = ("drive",)
-    ) -> RUN.Broker:
-        self.rec = {
-            "scopes": list(scopes),
-            "devices": [pin],
-            "name": "ci",
-            "hash": "c" * 64,
-        }
-        self.sent.clear()
-        return RUN.Broker(
-            lambda argv, _id, **_kw: (
-                self.sent.append(list(argv))
-                or {
-                    "ok": True,
-                    "cmd": "x",
-                    "source": "js",
-                    "cursor": "0:0:0",
-                    "lines": [],
-                    "truncated": False,
-                }
-            ),
-            run_id="canon",
-            device=pin,
-            journal=False,
-            token_policy=self.rec,
-            devices=None if rows is None else (lambda: rows),
-        )
-
-    def sent_devices(self) -> list[str]:
-        return [
-            argv[argv.index("--device") + 1] for argv in self.sent if "--device" in argv
-        ]
-
-    def on(self, broker: RUN.Broker, path: str, name: str, **options: object) -> dict:
-        return broker.handle(
-            {"op": "device", "args": {"path": path, "options": options, "device": name}}
-        )
-
-    def test_a_short_name_the_core_puts_in_the_namespace_reaches_the_pinned_device_by_its_namespaced_name(
-        self,
-    ) -> None:
-        broker = self.broker_for([])
-        self.assertTrue(self.on(broker, "logs", "lap1", tail=5)["ok"])
-        self.assertEqual(self.sent_devices(), [PINNED])
-
-    def test_a_plain_device_the_member_owns_is_not_the_pinned_namespaced_one(
-        self,
-    ) -> None:
-        broker = self.broker_for([{"device": "lap1", "owner": MEMBER}])
-        self.assertFalse(self.on(broker, "logs", "lap1", tail=5).get("ok"))
-        self.assertEqual(self.sent, [])
-
-    def test_a_pin_stored_plain_follows_the_owner_record_both_ways(self) -> None:
-        owned = self.broker_for([{"device": "lap1", "owner": MEMBER}], pin="lap1")
-        self.assertTrue(self.on(owned, "logs", "lap1", tail=5)["ok"])
-        self.assertEqual(self.sent_devices(), ["lap1"])
-        gone = self.broker_for(
-            [], pin="lap1"
-        )  # the owner record went away: the core now maps lap1 to u1000-lap1
-        self.assertFalse(self.on(gone, "logs", "lap1", tail=5).get("ok"))
-        self.assertEqual(self.sent, [])
-
-    def test_every_route_checks_and_sends_the_same_name(self) -> None:
-        broker = self.broker_for([], scopes=("drive", "install"))
-        for path, options in (("logs", {"tail": 5}), ("status", {})):
-            with self.subTest(path=path):
-                self.sent.clear()
-                reply = self.on(broker, path, "lap1", **options)
-                self.assertTrue(reply["ok"], reply)
-                self.assertEqual(set(self.sent_devices()), {PINNED}, self.sent)
-        (self.area / "out").mkdir(parents=True, exist_ok=True)
-        (self.area / "out" / "a").write_text("x")
-        self.sent.clear()
-        reply = self.on(broker, "state.pushFile", "lap1", app="Demo", source="out/a")
-        self.assertTrue(reply["ok"], reply)
-        self.assertEqual(self.sent_devices(), [PINNED])
-
-    def test_the_run_device_spelled_another_way_is_still_the_run_device(self) -> None:
-        broker = self.broker_for([])
-        self.on(broker, "logs", PINNED, tail=5)
-        self.assertEqual(self.sent_devices(), [PINNED])
-
-    def test_a_pinned_run_that_cannot_tell_who_owns_a_name_refuses_it(self) -> None:
-        broker = self.broker_for(None)
-        with mock.patch.object(
-            USERS, "read_owner", side_effect=USERS.OwnerStoreError("no answer")
-        ):
-            self.assertFalse(self.on(broker, "logs", "lap1", tail=5).get("ok"))
-        self.assertEqual(self.sent, [])
-
-    def test_a_name_too_long_once_prefixed_is_refused_before_the_cli(self) -> None:
-        broker = self.broker_for([])
-        self.assertFalse(self.on(broker, "logs", "a" * 20, tail=5).get("ok"))
-        self.assertEqual(self.sent, [])
 
 
 class PipedFlow(unittest.TestCase):

@@ -55,7 +55,6 @@ class Fit(unittest.TestCase):
 
         with (mock.patch.object(REC, '_free_mb', return_value=free_mb),
               mock.patch.object(F, 'read_session', return_value=None),
-              mock.patch.object(F, 'require_read', return_value=session),
               mock.patch.object(F, 'slowmo_check', side_effect=PreflightDone)):
             with self.assertRaises(PreflightDone):
                 F.cmd_record(a, session=session)
@@ -91,8 +90,7 @@ class Fit(unittest.TestCase):
             for budget in ([], ['--max-mb', '50000']):
                 with self.subTest(budget=budget):
                     a = F.parser().parse_args(['record', str(out), '--seconds', '1', '--background', *budget])
-                    with (mock.patch.object(F, 'require_read', return_value=session),
-                          mock.patch.object(REC, '_free_mb', return_value=1024) as free,
+                    with (mock.patch.object(REC, '_free_mb', return_value=1024) as free,
                           mock.patch.object(F.subprocess, 'Popen') as spawn,
                           self.assertRaises(F.Fail) as refused):
                         F.cmd_record(a, session=session)
@@ -140,7 +138,6 @@ class Fit(unittest.TestCase):
 
                         with (mock.patch.object(Path, 'stat', stat),
                               mock.patch.object(F, 'R', scratch.parent),
-                              mock.patch.object(F, 'require_read', return_value=session),
                               mock.patch.object(F.os, 'statvfs', side_effect=statvfs),
                               mock.patch.object(F.subprocess, 'Popen', side_effect=WorkerStarted) as spawn):
                             if layout == 'split':
@@ -190,7 +187,6 @@ class Fit(unittest.TestCase):
         with (mock.patch.object(REC, '_free_mb', return_value=100_000),
               mock.patch.object(F.os, 'statvfs', return_value=SimpleNamespace(f_bavail=100_000, f_frsize=1_000_000)),
               mock.patch.object(F, 'read_session', return_value=None),
-              mock.patch.object(F, 'require_read', return_value=session),
               mock.patch.object(F.sys, 'argv', argv),
               mock.patch.object(F.subprocess, 'Popen', side_effect=WorkerStarted) as popen,
               self.assertRaises(WorkerStarted)):
@@ -337,37 +333,6 @@ class Fit(unittest.TestCase):
             ):
                 record(RECORD.bind(parsed), Host(vars(F)), session=session)
 
-    def test_native_worker_commits_its_first_frame_timeout_for_both_qualities(self) -> None:
-        for quality in ('full', 'fast'):
-            with self.subTest(quality=quality), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                out = root / 'take'
-                frames = root / 'frames'
-                frames.mkdir()
-                session = {'id': 'take-session', 'run': str(root / 'run'), 'frames': str(frames)}
-                parsed = F.parser().parse_args(['record', str(out), '--native', '--quality', quality,
-                                                '--seconds', '0.1', '--quiet'])
-                reason = 'DisplayHost did not answer the native screenshot in 2 s'
-                with (
-                    mock.patch.dict(os.environ, {'FROSTLINE_RECORD_WORKER': '1'}),
-                    mock.patch.object(F, 'R', root),
-                    mock.patch.object(F, 'pixel_lease', return_value=nullcontext()),
-                    mock.patch.object(F, 'require_read', return_value=session),
-                    mock.patch.object(F, 'read_session_raw', return_value=session),
-                    mock.patch.object(F.USERS, 'multi_user', return_value=True),
-                    mock.patch.object(REC, '_free_mb', return_value=12000),
-                    mock.patch.object(REC, 'spawn_watchdog'),
-                    mock.patch.object(F, 'native_frame', side_effect=F.Fail('timeout', reason)) as render,
-                    self.assertRaises(F.Fail) as worker,
-                ):
-                    F.cmd_record(parsed, session=session)
-                render.assert_called_once_with(session, scale=0, timeout=2.0)
-                self.assertEqual(worker.exception.kind, 'no-first-frame')
-                self.assertTrue(completed(out))
-                summary = json.loads((out / 'summary.json').read_text())
-                self.assertEqual((summary['kept'], summary['failure']['kind']), (0, 'no-first-frame'))
-                self.assertIn(reason, summary['failure']['message'])
-                self.assertEqual(summary['failure']['next'], worker.exception.extra['next'])
 
     def test_native_encoder_failure_retains_partial_frames_without_completing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

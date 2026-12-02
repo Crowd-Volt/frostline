@@ -51,10 +51,10 @@ func (l *Lifecycle) Profiles() ([]status.Profile, error) { return ReadProfiles(l
 func (l *Lifecycle) DeviceTypes() ([]lifecycle.DeviceType, error) { return ReadDeviceTypes(l.Home) }
 
 // Apps implements ports.LifecycleHost.
-func (l *Lifecycle) Apps(caller string) ([]lifecycle.App, error) {
+func (l *Lifecycle) Apps() ([]lifecycle.App, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), appRecordTimeout)
 	defer cancel()
-	return ReadApps(ctx, l.Book, l.State, caller)
+	return ReadApps(ctx, l.Book, l.State)
 }
 
 // appRecordTimeout bounds the read of the registry's records (a busy database answers within its own busy timeout).

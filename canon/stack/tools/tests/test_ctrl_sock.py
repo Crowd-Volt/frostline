@@ -196,8 +196,7 @@ class CliBridge(unittest.TestCase):
         self.root = self.top / 'root'   # the state root: every device's control socket (nsguard hides it)
         self.root.mkdir(mode=0o700)
         self.enterContext(mock.patch.multiple(self.cli, INSTALLED=True, STATE=self.state,
-                                             R=self.root, MULTI=False, CALLER=None, DEVICE=None))
-        self.enterContext(mock.patch.object(self.cli.USERS, 'multi_user', return_value=False))
+                                             R=self.root, DEVICE=None))
         self.enterContext(mock.patch.object(self.cli, 'supervisor_alive', return_value=True))
         SSF.STORE.put('@solo', self.session)
 
@@ -296,11 +295,6 @@ class CliBridge(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'read limit'):
             self.cli._control_receipt(leaf, 256)
 
-    def test_a_team_box_uses_the_socket_too(self):
-        # ruling 6: on by default on team boxes too; only a native peer of the service user can connect
-        with mock.patch.object(self.cli.USERS, 'multi_user', return_value=True):
-            self.assertTrue(self.serve().ready)
-            self.assertIsNotNone(self.cli._control_socket_call(self.session, 'ping'))
 
     def test_a_relaunch_moves_the_server_to_the_new_generation(self):
         # relaunch renames frames/ to frames.g1 and creates a fresh frames/, and resets the counters: the server must follow

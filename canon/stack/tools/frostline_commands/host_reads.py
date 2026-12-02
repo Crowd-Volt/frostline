@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import frostline_config as FC
-import frostline_users as USERS
 
 from .host import Host
 from .schema import Result
@@ -65,7 +64,7 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
         )
         return dict(r, devices_up=len(S.live(include_internal=False)))
     if method == "state.app-pid":
-        s = H.require_read(H.read_session(), H.DEVICE)
+        s = H.read_session()
         alive = bool(s) and H.supervisor_alive(s)
         return {"app_pid": H.app_pid(s) if s and s.get("frames") and alive else None}
     if method == "state.run-done":
@@ -106,7 +105,7 @@ def _threads(H: Host, seconds: float) -> Result:
     snapshotter the supervisor started."""
     import time
 
-    s = H.require_read(H.read_session(), H.DEVICE)
+    s = H.read_session()
     if not s or s.get("state") in ("ended", "failed"):
         raise H.Fail("no-session", "no running session")
     snaps = Path(s["run"]) / "stallsnap"
@@ -154,8 +153,6 @@ def _doctor_request(spec: dict[str, Any], H: Host) -> Result:
     ):
         raise H.Fail("usage", "the runtime's doctor request is not as expected")
     ns = argparse.Namespace(run=run, max_launches=bound, **flags)
-    if ns.bisect:
-        H._owner_gate("doctor", H.OWNER_FORCE, sub=None)
     return doctor(ns, H)
 
 
@@ -163,17 +160,6 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     """tooling lane (audit row 12): what can go from this state and how much it frees; removes it only with --yes"""
     import frostline_gc as GC
 
-    if (
-        host.MULTI
-        and not host.GATED
-        and host.CALLER
-        and not USERS.is_admin(host.CALLER)
-    ):
-        raise host.Fail(
-            "permission",
-            f"gc looks at every member's runs: it is for admins (group {USERS.ADMIN_GROUP})",
-            next="frostline run list   (your own runs)",
-        )
     protected = []
     for s in (
         host.stored_sessions().values()
@@ -328,7 +314,7 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
         import frostline_hostcheck as HC
         from frostline_ext import shipped_extensions
 
-        r = HC.run(host.CFG, host.visible_session)
+        r = HC.run(host.CFG, host.read_session)
         extension_issues: list[str] = []
         for _ in shipped_extensions(issues=extension_issues):
             pass
@@ -379,9 +365,8 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
         except Exception:  # noqa: BLE001
             pass
         HC.merge_check(r, HC.codemode_check(host.CFG))
-        HC.merge_check(r, HC.service_group_check())
         return dict(r, cmd="doctor", mode="host")
-    if run or USERS.multi_user():
+    if run:
         # a run of this box's runs folder, named as every run verb names one (a name, or the folder's own path): never any other
         # directory, whoever the caller is
         _, selected_run, _, s = host._run_arg(run or "last")

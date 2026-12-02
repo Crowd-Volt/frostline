@@ -1,5 +1,5 @@
 """Surface purge: every removed verb or flag answers with the command that does its job now, and the commands that took over
-`double-tap` and `hold` work as a team member types them: they send the same injector plans the removed verbs sent.
+`double-tap` and `hold` work as a person types them: they send the same injector plans the removed verbs sent.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_removed_spellings"""
 
 import json
@@ -13,10 +13,47 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(TOOLS), str(Path(__file__).resolve().parent)]
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 sys.dont_write_bytecode = True
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+
 import frostline_cliux as CU  # noqa: E402
 import frostline_run_verbs as VERBS  # noqa: E402
 from frostline_commands import tap  # noqa: E402
-from test_read_route_matrix import Base, run_cli  # noqa: E402
+
+
+def run_cli(args: list[str], state: Path) -> tuple[int, dict, str]:
+    """(exit status, last JSON line or {}, all output) of the real CLI over an empty state"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FROSTLINE_")}
+    env.update(
+        FROSTLINE_HOME=str(state),
+        FROSTLINE_STATE=str(state),
+        FROSTLINE_OUTPUT="json",
+        OS_ACTIVITY_MODE="disable",
+        FROSTLINE_TEXT_CMD_TIMEOUT_S="2",
+    )
+    done = subprocess.run(
+        [sys.executable, "-B", str(TOOLS / "frostline.py"), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    last = {}
+    for line in reversed(done.stdout.strip().splitlines()):
+        try:
+            last = json.loads(line)
+            break
+        except ValueError:
+            continue
+    return done.returncode, last, done.stdout + done.stderr
+
+
+class Base(unittest.TestCase):
+    def setUp(self) -> None:
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.state = Path(self.td.name)
+
 
 REMOVED = (
     (["use", "d2"], "--device NAME"),
@@ -37,10 +74,10 @@ REPLACEMENTS = (["tap", "201", "437", "--count", "2"],)
 
 
 class Pointers(Base):
-    def test_a_member_typing_a_removed_spelling_is_told_what_to_run(self) -> None:
+    def test_typing_a_removed_spelling_is_told_what_to_run(self) -> None:
         for argv, now in REMOVED:
             with self.subTest(argv=argv):
-                _, reply, text = run_cli(argv, self.state, "flalice")
+                _, reply, text = run_cli(argv, self.state)
                 self.assertEqual(reply.get("error"), "removed", text[-300:])
                 self.assertIn(now, reply.get("message", ""))
 
@@ -67,12 +104,10 @@ class Pointers(Base):
         kit = (TOOLS.parent / "kit/make_kit412.py").read_text()
         self.assertIn("'removed_verbs.json'", kit)
 
-    def test_a_member_runs_the_replacements(self) -> None:
+    def test_the_replacements_run(self) -> None:
         for argv in REPLACEMENTS:
             with self.subTest(argv=argv):
-                _, reply, text = run_cli(
-                    ["--device", "flalice"] + argv, self.state, "flalice"
-                )
+                _, reply, text = run_cli(["--device", "alice"] + argv, self.state)
                 self.assertNotIn(
                     reply.get("error"), ("usage", "removed", "permission"), text[-300:]
                 )

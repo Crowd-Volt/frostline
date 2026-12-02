@@ -23,15 +23,14 @@ type kitVersion struct {
 var errInvalidKitVersion = errors.New("invalid installed kit metadata")
 
 type versionInfo struct {
-	Command            string           `json:"cmd"`
-	Release            *string          `json:"release"`
-	Version            *string          `json:"version"`
-	Format             *json.RawMessage `json:"format,omitempty"`
-	Recipe             *json.RawMessage `json:"recipe,omitempty"`
-	KitContent         *json.RawMessage `json:"kit_content,omitempty"`
-	SourceOffer        json.RawMessage  `json:"source_offer"`
-	OK                 bool             `json:"ok"`
-	PrivateDeviceReads bool             `json:"private_device_reads"`
+	Command     string           `json:"cmd"`
+	Release     *string          `json:"release"`
+	Version     *string          `json:"version"`
+	Format      *json.RawMessage `json:"format,omitempty"`
+	Recipe      *json.RawMessage `json:"recipe,omitempty"`
+	KitContent  *json.RawMessage `json:"kit_content,omitempty"`
+	SourceOffer json.RawMessage  `json:"source_offer"`
+	OK          bool             `json:"ok"`
 }
 
 // KitFiles reads version metadata supplied by the installed kit.
@@ -41,7 +40,7 @@ type KitFiles interface {
 
 // Version renders the release and source offer from the installed kit.
 func Version(ctx context.Context, out io.Writer, kit KitFiles, jsonOutput bool) error {
-	info := versionInfo{OK: true, Command: "version", PrivateDeviceReads: true, SourceOffer: json.RawMessage("null")}
+	info := versionInfo{OK: true, Command: "version", SourceOffer: json.RawMessage("null")}
 	record, err := readKitVersion(ctx, kit)
 	if err != nil {
 		return err

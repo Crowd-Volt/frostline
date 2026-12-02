@@ -16,7 +16,6 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "tests"))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
-import frostline_users as USERS  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from frostline_commands import lifecycle  # noqa: E402
 from test_down_step import _args, _host, _projection  # noqa: E402
@@ -47,11 +46,6 @@ def _stop(method: str, **spec: object) -> dict:
 
 
 class NobodyRunsTheStep(unittest.TestCase):
-    def test_the_hidden_check_no_longer_lets_a_member_type_it(self) -> None:
-        with mock.patch.object(USERS, "is_admin", return_value=False):
-            self.assertIsNotNone(USERS.hidden_check("_runtime", "alice"))
-        self.assertNotIn("_runtime", USERS.MEMBER_HIDDEN)
-
     def test_the_cli_refuses_it_without_the_cores_marker_whoever_calls(self) -> None:
         with tempfile.TemporaryDirectory() as state:
             for argv, request in (
@@ -268,22 +262,8 @@ class TheScopeIsTheCallers(unittest.TestCase):
             out = lifecycle.down_step(
                 _args("all-begin"), host
             )  # there is no --member to leave out
-        host._pool_withdraw_all.assert_called_once_with(True)
+        host._pool_withdraw_all.assert_called_once_with()
         self.assertEqual(out["withdrawn"], ["alice1"])
-
-    def test_all_end_of_a_member_names_no_one_elses_leftover(self) -> None:
-        sessions = mock.MagicMock()
-        sessions.live.return_value = []
-        sessions.scan.return_value = []
-        sessions.ps.return_value = {"leftover": [{"prefix": "/bobs", "pids": [9]}]}
-        host = _host(Path("/nonexistent"), None)  # a member of a shared box
-        host._release_stale_stable_roots.return_value = []
-        with mock.patch.dict(sys.modules, {"frostline_sessions": sessions}):
-            out = lifecycle.down_step(
-                _args("all-end"), host
-            )  # there is no --team to leave out
-        self.assertEqual(out["others"], [])
-        sessions.ps.assert_not_called()
 
 
 if __name__ == "__main__":

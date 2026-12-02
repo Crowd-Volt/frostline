@@ -416,14 +416,14 @@ class SnapshotCommand(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         root = Path(scratch.name)
-        patches = {'APP_DATA': root / 'appdata', 'MULTI': True, 'CALLER': 'bob', 'DEVICE': 'bob',
-                   'OWNER_FORCE': False, 'AGENT_ROOT': root / 'agent', 'LAUNCH_LOCK': root / 'launch.lock',
+        patches = {'APP_DATA': root / 'appdata', 'DEVICE': 'bob', '_DEV_ARG': 'bob',
+                   'AGENT_ROOT': root / 'agent', 'LAUNCH_LOCK': root / 'launch.lock',
                    'live_sessions': lambda: [], '_resolve_caller_app': lambda a, name: None}
         for attr, value in patches.items():
             patch = mock.patch.object(F, attr, value)
             patch.start()
             self.addCleanup(patch.stop)
-        self.source = F.app_data_store(BUNDLE)
+        self.source = F.app_data_store(BUNDLE, 'default')
         seed(self.source)
 
     def snapshot(self, action: str, name: str, app: str) -> dict:
@@ -431,7 +431,7 @@ class SnapshotCommand(unittest.TestCase):
         assert action == 'save'
         member = F._snapshot_member_dir()
         member.mkdir(mode=0o700, parents=True, exist_ok=True)
-        out = F._clone_app_data(F.app_data_store(app), F._snapshot_path(name), None, snapshot_bundle=app, limit_flag='--limit-mib')
+        out = F._clone_app_data(F.app_data_store(app, 'default'), F._snapshot_path(name), None, snapshot_bundle=app, limit_flag='--limit-mib')
         return dict(out, ok=True, action='save', snapshot=name, bundle_id=app)
 
     def test_a_snapshot_the_core_saved_is_a_source_of_up(self):
@@ -485,7 +485,7 @@ class SnapshotCommand(unittest.TestCase):
 
         plan = GC.snapshots(root)
         self.assertEqual((plan['count'], plan['members']), (2, 1))
-        self.assertEqual([(r['member'], r['name']) for r in plan['stale']], [('@bob', 'old-login')])
+        self.assertEqual([(r['member'], r['name']) for r in plan['stale']], [('local', 'old-login')])
         self.assertEqual([r['path'] for r in plan['stages']], [str(dead)])
         self.assertTrue(dead.exists() and (member / 'old-login').exists())   # a plan removes nothing
 
@@ -508,7 +508,7 @@ class SnapshotCommand(unittest.TestCase):
         meta.write_text(json.dumps(record))
         runs = F.APP_DATA.parent / 'runs'
         runs.mkdir(parents=True, exist_ok=True)
-        with (mock.patch.object(F, 'RUNS', runs), mock.patch.object(F, 'R', F.APP_DATA.parent), mock.patch.object(F, 'MULTI', False),
+        with (mock.patch.object(F, 'RUNS', runs), mock.patch.object(F, 'R', F.APP_DATA.parent),
               mock.patch.object(F, 'stored_sessions', lambda: {})):
             dry = F.cmd_gc(F.parser().parse_args(['gc', '--dry-run']))
             self.assertEqual([r['name'] for r in dry['snapshots']['stale']], ['old-login'])

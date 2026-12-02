@@ -199,7 +199,7 @@ def _root_owned(st, path) -> bool:
     return bool(frostline_config.store_trust().root_owned(st, path))
 
 
-def policy_status(multi_user, policy_file=RUN_POLICY_FILE):
+def policy_status(policy_file=RUN_POLICY_FILE):
     """Read the protected code-mode opt-in for this installation."""
     p = Path(policy_file)
     if p.exists() or p.is_symlink():
@@ -1417,47 +1417,19 @@ class Broker:
     def device(self, name: str | None) -> None:
         self._device = name
 
-    def canonical_device(self, name: str) -> str:
-        """What the core makes of --device NAME for this member (authz.MemberDevice, frostline_users.member_device): a name the
-        owner store knows stays as it is, any other becomes u<uid>-NAME in the member's namespace. The pin is checked against
-        this name and the CLI is sent this name, so the two can never differ (REVIEW-goru-jail finding 2). The owner store is
-        service-only, so a member's run reads who owns a name from the device list its admission already read."""
-        import frostline_users as USERS
-        if not USERS.multi_user():
-            return name
-        import pwd
-        account = pwd.getpwuid(os.getuid()).pw_name
-        rows = self._devices() if self._devices is not None else None
-        if isinstance(rows, list):
-            if any(isinstance(row, dict) and row.get('device') == name and row.get('owner') for row in rows):
-                return name
-            return USERS.member_device(account, name, Path('/nonexistent')) or name
-        try:   # no list: the owner store answers (a service run)
-            return USERS.member_device(account, name, Path('devices')) or name
-        except USERS.OwnerStoreError:
-            if self.scoped:
-                raise   # a pin is checked against a name nobody could resolve: refuse
-            return name   # the member's own run: the core maps the name as written
-
     def _bound(self, req: object) -> tuple[object, str | None, dict[str, Any] | None]:
-        """a typed call made through d.on(NAME) carries its device: take it off the envelope. The name is made the one the core
-        would act on (canonical_device) and that name alone is checked against the pin and sent; the core still checks the owner
-        call by call"""
+        """a typed call made through d.on(NAME) carries its device: take it off the envelope. That name alone is checked against
+        the pin and sent"""
         if not (isinstance(req, dict) and req.get('op') == 'device' and isinstance(req.get('args'), dict)
                 and 'device' in req['args']):
             return req, None, None
         args = dict(req['args'])
         name = args.pop('device')
-        import frostline_users as USERS
-        if not isinstance(name, str) or not name or USERS.device_name_error(name, allow_auto=False) is not None:
+        import frostline_names as NAMES
+        if not isinstance(name, str) or not name or NAMES.device_name_error(name, allow_auto=False) is not None:
             return req, None, {'ok': False, 'error': 'usage', 'message': 'd.on takes a device name: ' + (
-                (USERS.device_name_error(name, allow_auto=False) or 'not empty') if isinstance(name, str) else 'a string')}
-        try:
-            canonical = self.canonical_device(name)
-        except (ValueError, OSError) as error:   # a name too long once prefixed, or an owner store that did not answer
-            return req, None, {'ok': False, 'error': 'usage' if isinstance(error, ValueError) else 'permission',
-                               'message': str(error)[:200] if isinstance(error, ValueError) else f'could not tell who owns device {name}'}
-        return {**req, 'args': args}, None if canonical == self._device else canonical, None
+                (NAMES.device_name_error(name, allow_auto=False) or 'not empty') if isinstance(name, str) else 'a string')}
+        return {**req, 'args': args}, None if name == self._device else name, None
 
     def handle(self, req: object) -> dict[str, Any]:
         """One guest envelope -> one reply, stamped with the run's elapsed time (the sandbox has no clock of its own). The one
@@ -2252,7 +2224,7 @@ def worker_argv(run_id: str, fd: int, wall_ms: int, cpu_s: int, out_cap: int) ->
     return argv + [worker_exe(fd), 'run', str(wall_ms), str(cpu_s), str(out_cap), *GUEST_OPS]
 
 
-def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAULT_TIMEOUT_S,
+def run_script(script, exec_cli, *, device=None, timeout=DEFAULT_TIMEOUT_S,
                out_tokens=DEFAULT_OUT_TOKENS, max_calls=MAX_CALLS, cpu_s=RLIMIT_CPU_S,
                policy_file=RUN_POLICY_FILE, journal=True, wait=0.0, devices_up=1, on_start=None,
                lang='js', goru_bin=None, cleanup_cli=None, policy=None, capture_images=False, token_policy=None,
@@ -2287,7 +2259,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         return cap_result(dict(ok=False, cmd='run', error=error, message=message, **details), out_cap)
 
     # POLICY is the caller's one decision when it verified the device under it (goru review finding 4); never re-read then
-    allowed, reason, _ = policy if policy is not None else policy_status(multi_user, policy_file)
+    allowed, reason, _ = policy if policy is not None else policy_status(policy_file)
     if not allowed:
         return failure('disabled', reason)
     try:

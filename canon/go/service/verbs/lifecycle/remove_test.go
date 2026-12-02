@@ -64,7 +64,7 @@ func removeHandler(t *testing.T, reg *registry, docs map[string]string) *Remove 
 	t.Helper()
 	reads := psReads(t, docs)
 	reads.AppsDir = "/state/apps"
-	reads.Apps = func(string) ([]lifecycle.App, error) { return reg.apps, nil }
+	reads.Apps = func() ([]lifecycle.App, error) { return reg.apps, nil }
 	return &Remove{Reads: reads, Store: reg}
 }
 

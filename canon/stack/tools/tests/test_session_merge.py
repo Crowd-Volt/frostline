@@ -353,7 +353,7 @@ class CoreCall(unittest.TestCase):
         # the core hangs up on a longer call frame, which read as "did not answer": retried for ever
         with mock.patch.object(SSF.U, "CORE_SOCKET", "/nonexistent/core.sock"):
             for size, code in ((70_000, "usage"), (10, None)):
-                with self.subTest(size), self.assertRaises(SSF.U.OwnerStoreError) as e:
+                with self.subTest(size), self.assertRaises(SSF.U.CoreCallError) as e:
                     SSF._core_call(
                         "_session", {"doc": "x" * size}, "the session store", "merge"
                     )

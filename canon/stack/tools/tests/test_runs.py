@@ -204,7 +204,7 @@ class Cli(Box):
         p = F.parser()
         with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'read_session_raw', lambda: self.session), \
                 mock.patch.object(F, 'AGENT_ROOT', Path(self.tmp.name) / 'agent'), mock.patch.object(F, 'live_sessions', lambda: []), \
-                mock.patch.object(F, 'supervisor_alive', lambda s: False), mock.patch.object(F, 'MULTI', False):
+                mock.patch.object(F, 'supervisor_alive', lambda s: False):
             mirror(self.session)
             o = F.cmd_run(p.parse_args(['run', 'show']))
             self.assertEqual((o['run'], o['end']['cause']), ('agent-new', 'app bound reached'))
@@ -213,18 +213,6 @@ class Cli(Box):
                 F.cmd_run(p.parse_args(['run', 'show', 'nope']))
             self.assertEqual(c.exception.kind, 'not-found')
 
-    def test_member_sees_only_own_runs(self):
-        p = F.parser()
-        owner = lambda d: 'bob' if Path(d).name == 'agent-old' else 'al'   # noqa: E731
-        with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'read_session_raw', lambda: self.session), \
-                mock.patch.object(F, 'AGENT_ROOT', Path(self.tmp.name) / 'agent'), mock.patch.object(F, 'MULTI', True), \
-                mock.patch.object(F, 'GATED', False), mock.patch.object(F, 'CALLER', 'bob'), \
-                mock.patch.object(F.USERS, 'is_admin', lambda u: False), mock.patch.object(F.USERS, 'read_owner', owner), \
-                mock.patch.object(F.USERS, 'multi_user', lambda: True), mock.patch.object(F.USERS, 'read_actor', lambda: ('bob', False)):
-            self.assertEqual([r['run'] for r in F.cmd_run(p.parse_args(['run', 'list']))['runs']], ['agent-old'])
-            with self.assertRaises(F.Fail) as c:
-                F.cmd_run(p.parse_args(['run', 'show', 'agent-new']))
-            self.assertEqual(c.exception.kind, 'not-found')   # not "permission": a guessed name confirms nothing
 
 
 if __name__ == '__main__':

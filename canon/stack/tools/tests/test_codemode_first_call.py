@@ -16,37 +16,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 import codemode_bridge as bridge  # noqa: E402
-import frostline_core as F  # noqa: E402
-import frostline_users as users  # noqa: E402
 from test_codemode_failures import Device  # noqa: E402
-
-NOT_STARTED = "device a-1bbcf130 has no app running yet: start one first"
-
-
-class FirstCallClass(unittest.TestCase):
-    def test_a_device_nobody_started_is_no_session_not_permission(self) -> None:
-        self.assertEqual(users.denial_kind(NOT_STARTED), "no-session")
-        for private in (
-            "Device d1 is private to its owner.",
-            "a code-mode run reaches only a device its member owns",
-            None,
-        ):
-            self.assertEqual(users.denial_kind(private), "permission")
-
-    def test_the_refusal_the_core_prints_carries_the_class_and_its_exit(self) -> None:
-        for text, kind, exit_code in (
-            (NOT_STARTED, "no-session", 3),
-            ("Device d1 is private to its owner.", "permission", 2),
-        ):
-            emitted: list[dict] = []
-            with (
-                self.subTest(kind=kind),
-                mock.patch.object(F, "emit", side_effect=emitted.append),
-                self.assertRaises(SystemExit) as stop,
-            ):
-                F._refuse("look", (text, "frostline up APP"))
-            self.assertEqual(stop.exception.code, exit_code)
-            self.assertEqual(emitted[0]["error"], kind)
 
 
 @unittest.skipUnless(bridge.NODE, "node runs the guest prelude here")

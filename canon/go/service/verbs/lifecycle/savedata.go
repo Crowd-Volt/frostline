@@ -22,7 +22,7 @@ const snapshotMember = "local"
 // bundleOf is the bundle id of the app a caller names: the registry's own answer for a name of theirs or a shared app (the
 // Info.plist's id), else the word itself, taken as a bundle id. A registry app whose id cannot be read is a refusal.
 func (r *Reads) bundleOf(name string) (bundle string, refusal *ports.AppError, err error) {
-	listed, err := r.Apps("")
+	listed, err := r.Apps()
 	if err != nil {
 		return "", nil, fmt.Errorf("list the apps: %w", err)
 	}

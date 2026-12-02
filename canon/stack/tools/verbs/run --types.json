@@ -31,8 +31,7 @@
       "frostline_parser.py",
       "frostline_run.py",
       "frostline_run_policy.py",
-      "frostline_scrub.py",
-      "frostline_users.py"
+      "frostline_scrub.py"
     ],
     "policy": [
       "run",

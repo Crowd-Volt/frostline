@@ -11,12 +11,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
-import frostline_users as USERS  # noqa: E402
 
 
 def _cli(
@@ -42,12 +40,6 @@ def _ask(method: str, **spec: object) -> dict:
 
 
 class NobodyRunsTheEntryPoint(unittest.TestCase):
-    def test_a_member_may_not_type_it(self) -> None:
-        with mock.patch.object(USERS, "is_admin", return_value=False):
-            for step in ("_runtime", "_warm-app"):
-                self.assertIsNotNone(USERS.hidden_check(step, "alice"), step)
-                self.assertNotIn(step, USERS.MEMBER_HIDDEN)
-
     def test_the_cli_refuses_each_request_without_the_cores_marker(self) -> None:
         with tempfile.TemporaryDirectory() as state:
             for argv, request in (

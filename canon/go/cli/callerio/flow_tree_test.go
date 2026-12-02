@@ -224,17 +224,6 @@ func TestPrepareRefusesAFlowThatIsNotYAML(t *testing.T) {
 	}
 }
 
-func TestOnlyAShardedFlowStaysWithTheClient(t *testing.T) {
-	for argv, want := range map[string]bool{
-		"flow a.yaml": false, "flow a.yaml --app X": false, "flow dir --devices 3": true, "flow dir --devices=3": true,
-		"flow dir --shard-all": true, "flow dir --timings": true, "tap 1 2 --devices": false, "": false,
-	} {
-		if got := callerio.ShardedFlow(strings.Fields(argv)); got != want {
-			t.Errorf("%q: %t, want %t", argv, got, want)
-		}
-	}
-}
-
 func TestTheStagedFolderIsPrivateToTheCaller(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "login.yaml"), "appId: x\n---\n- back\n", 0o600)

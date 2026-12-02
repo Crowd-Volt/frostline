@@ -7,7 +7,6 @@ the next `up DJ` replays it."""
 import argparse
 import importlib.util
 import os
-import plistlib
 import sys
 import tempfile
 import unittest
@@ -126,60 +125,6 @@ class Store(unittest.TestCase):
         H.save_recipe(self.cfg, self.app, WORKED, now=100)
         self.assertEqual(sorted(os.listdir(self.apps)), ["DJ.app"])
         self.assertEqual(SSF.STORE.apps["DJ"]["launch"]["recipe"]["minutes"], 60)
-
-    def test_second_member_cannot_select_the_app_nor_read_or_overwrite_its_recipe(
-        self,
-    ) -> None:
-        app = self.apps / "alice" / "DJ.app"
-        app.mkdir(parents=True)
-        (app / "Info.plist").write_bytes(
-            plistlib.dumps({"CFBundleIdentifier": "example.test"})
-        )
-        for member, expected in [("alice", WORKED), ("bob", None)]:
-            with (
-                mock.patch.object(H, "CALLER", member),
-                mock.patch.object(H, "RECIPE_GATED", False),
-            ):
-                saved = H.save_recipe(self.cfg, app, WORKED, now=100)
-                self.assertEqual(saved, dict(WORKED, at=100) if expected else None)
-                # root ruling 11-29 (REVIEW-1799): another account's private app is not selectable by OWNER/NAME either
-                self.assertEqual(
-                    H.resolve_registry_app(self.cfg, "alice/DJ"),
-                    str(app) if expected else None,
-                )
-                self.assertEqual(
-                    H.list_apps(self.cfg)[0].get("launch", {}).get("recipe"), saved
-                )
-                if expected:
-                    self.assertEqual(self.configured_minutes("alice/DJ"), 60)
-        with mock.patch.object(H, "CALLER", "alice"):
-            self.assertEqual(
-                H.launch_settings(app, self.cfg)["recipe"], dict(WORKED, at=100)
-            )
-
-    def test_an_admin_who_selects_another_accounts_app_does_not_get_its_recipe(
-        self,
-    ) -> None:
-        # REVIEW-1799b N3: since the root ruling only an admin is a non-owner who can still select a private app
-        app = self.apps / "alice" / "DJ.app"
-        app.mkdir(parents=True)
-        (app / "Info.plist").write_bytes(
-            plistlib.dumps({"CFBundleIdentifier": "example.test"})
-        )
-        with (
-            mock.patch.object(H, "CALLER", "alice"),
-            mock.patch.object(H, "RECIPE_GATED", False),
-        ):
-            self.assertEqual(
-                H.save_recipe(self.cfg, app, WORKED, now=100), dict(WORKED, at=100)
-            )
-        with (
-            mock.patch.object(H, "CALLER", "carol"),
-            mock.patch.object(H.USERS, "is_admin", return_value=True),
-            mock.patch.object(H, "RECIPE_GATED", False),
-        ):
-            self.assertEqual(H.resolve_registry_app(self.cfg, "alice/DJ"), str(app))
-            self.assertEqual(self.configured_minutes("alice/DJ"), 23)
 
     def configured_minutes(self, target: str) -> int:
         """the lifetime `up TARGET` (23 minutes unless a recipe says else) is configured with, stopped before it launches"""

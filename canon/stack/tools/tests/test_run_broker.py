@@ -37,12 +37,11 @@ class RunPolicy(unittest.TestCase):
 
     def test_code_mode_is_on_by_default_on_every_layout(self) -> None:
         missing = Path(self.td.name) / "no-such-policy"
-        for multi_user in (False, True):
-            ok, msg, src = RUN.policy_status(multi_user=multi_user, policy_file=missing)
-            self.assertTrue(ok, multi_user)
-            self.assertEqual(src, "default-on")
-            self.assertIn("enabled by default", msg)
-            self.assertIn("contained worker", msg)
+        ok, msg, src = RUN.policy_status(policy_file=missing)
+        self.assertTrue(ok)
+        self.assertEqual(src, "default-on")
+        self.assertIn("enabled by default", msg)
+        self.assertIn("contained worker", msg)
 
     def test_policy_file_validates_owner_mode_and_content(self) -> None:
         p = Path(self.td.name) / "run-policy"
@@ -50,7 +49,7 @@ class RunPolicy(unittest.TestCase):
         os.chmod(p, 0o644)
         # Non-root owner fails closed when uid != 0
         if os.geteuid() != 0:
-            ok, msg, _ = RUN.policy_status(multi_user=True, policy_file=p)
+            ok, msg, _ = RUN.policy_status(policy_file=p)
             self.assertFalse(ok)
             self.assertIn("root-owned", msg)
 
@@ -59,19 +58,19 @@ class RunPolicy(unittest.TestCase):
         fake_stat_w = os.stat_result((stat.S_IFREG | 0o664, 0, 0, 1, 0, 0, 3, 0, 0, 0))
         parent = os.stat_result((stat.S_IFDIR | 0o755, 0, 0, 1, 0, 0, 3, 0, 0, 0))
         with mock.patch.object(Path, "lstat", side_effect=[parent, fake_stat_ok] * 3):
-            self.assertEqual(RUN.policy_status(True, p)[:1], (True,))
+            self.assertEqual(RUN.policy_status(p)[:1], (True,))
             p.write_text("off\n")
-            self.assertEqual(RUN.policy_status(False, p)[:1], (False,))
+            self.assertEqual(RUN.policy_status(p)[:1], (False,))
             p.write_text("maybe\n")
-            self.assertEqual(RUN.policy_status(True, p)[:1], (False,))
+            self.assertEqual(RUN.policy_status(p)[:1], (False,))
         with mock.patch.object(Path, "lstat", side_effect=[parent, fake_stat_w]):
-            self.assertEqual(RUN.policy_status(True, p)[:1], (False,))
+            self.assertEqual(RUN.policy_status(p)[:1], (False,))
 
         # Symlink fails closed
         link = Path(self.td.name) / "run-link"
         link.symlink_to(p)
         with mock.patch.object(Path, "lstat", side_effect=[parent, link.lstat()]):
-            ok_l, msg_l, _ = RUN.policy_status(True, link)
+            ok_l, msg_l, _ = RUN.policy_status(link)
         self.assertFalse(ok_l)
         self.assertIn("symlink", msg_l)
 
@@ -86,31 +85,6 @@ class RunPolicy(unittest.TestCase):
         self.assertTrue(result["truncated"])
         self.assertLessEqual(RUN.result_size(result), 256)
         cli.assert_not_called()
-
-    def test_caller_permission_error_shares_the_result_budget(self) -> None:
-        import frostline_client_main as client
-        import frostline_users as member
-        import frostline_users as users
-
-        output = io.StringIO()
-        with (
-            mock.patch.object(member, "member_process_problem", return_value=None),
-            mock.patch.object(users, "multi_user", return_value=True),
-            mock.patch.object(
-                RUN, "policy_status", return_value=(True, "", "explicit-on")
-            ),
-            mock.patch.object(client, "run_device", side_effect=ValueError("Ω" * 2550)),
-            mock.patch.object(RUN, "run_script") as script,
-            contextlib.redirect_stdout(output),
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            rc = client.run_as_caller(
-                ["run", "-c", "print(1)", "--out-tokens", "256"], True, False
-            )
-        self.assertEqual(rc, 2)
-        self.assertEqual(json.loads(output.getvalue())["error"], "permission")
-        self.assertLessEqual(len(output.getvalue().rstrip().encode()), 256)
-        script.assert_not_called()
 
     def test_minimum_budget_covers_the_full_failure_record(self) -> None:
         result = RUN.cap_result(
@@ -255,8 +229,6 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
         self,
     ) -> None:
         import frostline_client_main as client
-        import frostline_users as member
-        import frostline_users as users
 
         seen = {}
 
@@ -278,8 +250,6 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
             }
 
         with (
-            mock.patch.object(member, "member_process_problem", return_value=None),
-            mock.patch.object(users, "multi_user", return_value=False),
             mock.patch.object(RUN, "run_script", side_effect=fake_run),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
@@ -314,7 +284,7 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
                 goru_bin=Path(root) / "missing-worker",
             )
             self.assertEqual(
-                RUN.run_script("0", cli, multi_user=True, **options)["error"],
+                RUN.run_script("0", cli, **options)["error"],
                 "sandbox-unavailable",
             )
             self.assertEqual(
@@ -361,7 +331,7 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
             ):
                 policy.write_text(text + "\n")
                 with mock.patch.object(Path, "lstat", _root_lstat):
-                    got = RUN.run_script("0", cli, multi_user=True, **options)["error"]
+                    got = RUN.run_script("0", cli, **options)["error"]
                 self.assertEqual(got, want, text)
         cli.assert_not_called()
 

@@ -55,10 +55,9 @@ func TestEveryCoreRefusalAnswersAsItAlwaysDid(t *testing.T) {
 		name string
 		code wire.Code
 	}{
-		{errors.New("usage: _owner get|set|clear|list KIND [NAME [OWNER]]"), "usage", wire.CodeUsage},
+		{errors.New("usage: _enroll mint|revoke VALUE"), "usage", wire.CodeUsage},
 		{errors.New("the store failed"), "device", wire.CodeDeviceFailure},
 	} {
-		g.Both("owner/"+e.name, func(c *service.Request) service.Reply { return ownerRefusal(e.code, e.err) })
 		g.Both("enroll/"+e.name, func(c *service.Request) service.Reply { return enrollRefusal(e.code, e.err) })
 	}
 	for _, blob := range []struct {

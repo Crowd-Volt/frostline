@@ -75,16 +75,7 @@ type pushHarness struct { //nolint:govet // a test double
 func (h *pushHarness) handler(t *testing.T) *Push {
 	t.Helper()
 	reads := psReads(t, h.docs)
-	reads.Apps = func(caller string) ([]lifecycle.App, error) { // the registry lists a caller's own apps and the shared ones
-		var out []lifecycle.App
-		for i := range h.apps {
-			a := h.apps[i]
-			if caller == "" || a.Shared || deref0(a.Owner) == caller {
-				out = append(out, a)
-			}
-		}
-		return out, nil
-	}
+	reads.Apps = func() ([]lifecycle.App, error) { return h.apps, nil }
 	return &Push{Reads: reads, Files: h.files, Budget: PushBudget{
 		Reserve: func(_ context.Context, _ string, _ uint32, size int64, depth int, tree bool) (uint64, error) {
 			h.reserved, h.depths, h.trees = append(h.reserved, size), append(h.depths, depth), append(h.trees, tree)

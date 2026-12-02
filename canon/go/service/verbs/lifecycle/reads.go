@@ -24,7 +24,7 @@ type Reads struct {
 	Procs       func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
 	Profiles    func() ([]status.Profile, error)
 	Types       func() ([]lifecycle.DeviceType, error)
-	Apps        func(caller string) ([]lifecycle.App, error)
+	Apps        func() ([]lifecycle.App, error)
 	Judge       func() service.Judge
 	Now         func() time.Time
 	HostCPUs    func() []int

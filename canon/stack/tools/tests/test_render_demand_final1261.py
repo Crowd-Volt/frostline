@@ -74,7 +74,6 @@ class RecordHoldsItsLease(Base):
         args.background = args.stop = args.status = False
         code: int | None = 0
         with (
-            mock.patch.object(F, "_owner_gate", lambda *a, **k: None),
             mock.patch.object(REC, "Recorder", FakeRecorder),
             mock.patch.object(F, "read_session", lambda *a, **k: session),
             mock.patch.object(F, "live_session", lambda *a, **k: session),

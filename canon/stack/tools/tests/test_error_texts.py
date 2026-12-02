@@ -106,7 +106,7 @@ class Others(unittest.TestCase):
         code = ('import sys; sys.argv = ["frostline", "status"]; sys.path.insert(0, %r)\n'
                 'import frostline_core as F\n'
                 'def boom(a, host):\n    raise PermissionError(13, "Permission denied", "/var/lib/frostline/frostline-agent/session.json")\n'
-                'from dataclasses import replace\nfrom frostline_commands import registry\nregistry.COMMANDS = tuple(replace(command, handler=boom) if command.name == "status" else command for command in registry.COMMANDS)\nF._owner_gate = lambda *a, **k: None\nF.main()' % str(HERE))
+                'from dataclasses import replace\nfrom frostline_commands import registry\nregistry.COMMANDS = tuple(replace(command, handler=boom) if command.name == "status" else command for command in registry.COMMANDS)\nF.main()' % str(HERE))
         p = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                            env=dict(os.environ, FROSTLINE_OUTPUT='json'), timeout=30)
         o = json.loads(p.stdout.strip().splitlines()[-1])

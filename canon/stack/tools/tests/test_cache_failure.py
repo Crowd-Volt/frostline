@@ -156,32 +156,6 @@ class CacheFailure(unittest.TestCase):
             self.assertEqual(child['FROSTLINE_OUTPUT'], 'json')
             self.assertEqual(F.os.environ['SUDO_USER'], MEMBER)
 
-    def test_team_background_launches_use_service_access_to_private_apps(self) -> None:
-        app = self.root / 'Settings.app'
-        app.mkdir()
-
-        def check_app(env: Mapping[str, str], path: str) -> None:
-            # Model the service uid and re-evaluate the same member path gate as a child CLI.
-            caller = F.USERS.caller(env, euid=1004)
-            with mock.patch.multiple(F, CALLER=caller, MULTI=bool(caller)):
-                self.assertEqual(F._checked_member_app_path(argparse.Namespace(), path), str(app))
-
-        def ls_drain(env: dict[str, str]) -> list:
-            check_app(env, str(app))
-            return []
-
-        with (mock.patch.dict(F.os.environ, ATTRIBUTION),
-              mock.patch.object(F.USERS, 'stage_open', side_effect=PermissionError),
-              mock.patch.object(F.USERS, 'is_admin', return_value=False),
-              mock.patch.object(F, '_bg_ls_drain', side_effect=ls_drain) as drain):
-            with self.assertRaises(F.Fail) as refusal:
-                check_app(F.os.environ, str(app))
-            self.assertIn(f'is not searchable by {MEMBER}', refusal.exception.message)
-            bg = self.build(('{"ok":true}\n', '', 0, None), {'state': 'admitted'}, check_app)
-            self.assertTrue(bg['ok'])
-            ls = F.cmd_cache_build(argparse.Namespace(ls_only=True))
-            self.assertTrue(ls['ok'])
-            drain.assert_called_once()
 
     def test_warm_wait_reuses_a_cache_admitted_for_the_active_kit(self) -> None:
         with (mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64),
@@ -622,9 +596,8 @@ class CacheFailure(unittest.TestCase):
         self.assertIn(f'_warm-wait --timeout {default:g} --json', doctor['checks'][0]['fix'])
 
     def test_doctor_warns_before_first_build(self) -> None:
-        for team, missing in ((True, None), (False, None), (True, 'missing cache tools')):
-            with (self.subTest(team=team, missing=missing),
-                  mock.patch.object(F.USERS, 'multi_user', return_value=team),
+        for missing in (None, 'missing cache tools'):
+            with (self.subTest(missing=missing),
                   mock.patch.object(F, '_cache_tools_problem', return_value=missing)):
                 doctor = self.doctor()
                 self.assertTrue(doctor['ok'])

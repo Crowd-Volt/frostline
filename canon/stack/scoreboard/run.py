@@ -79,7 +79,6 @@ import argparse, html, json, os, queue, re, shutil, signal, subprocess, sys, thr
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'tools'))
 import label_coverage   # lab 4 L4-0105
-import boardmember   # noqa: E402
 import diskaware   # lab 4 L4-0128: cold-launch gate, flow-first order, IO sampler
 import drawn   # lab 4 L4-0138 (TRIAGE #35): a pass needs drawn content
 import buildvariant   # lab 4 L4-0139: xcode vs linux-built bundles of one app
@@ -178,9 +177,7 @@ ADDED = {}   # canon4.16: installed-block apps added this run (name -> add resul
 
 
 def board_devices(count):
-    if ENV.get('FROSTLINE_BOARD_MEMBER') != '1':
-        return ['d%d' % (i + 1) for i in range(count)]
-    return boardmember.devices(ENV['FROSTLINE_HOME'], count)
+    return ['d%d' % (i + 1) for i in range(count)]
 
 
 def add_all(registry, how):
@@ -747,7 +744,7 @@ def service_logs(run, proc):
     return [Path(m[-1].decode(errors='replace'))] if m else []
 
 
-def member_logs(dev, source, pattern=None):
+def core_logs(dev, source, pattern=None):
     args = ['logs', *source, '--tail', '2000']
     if pattern:
         args += ['--grep', pattern]
@@ -787,25 +784,18 @@ def hosted_tap(dev, st, remaining):
     else:
         x, y = [float(c) for c in st['tap_hosted']]
     proc = st.get('process', 'safariviewservice')
-    if ENV.get('FROSTLINE_BOARD_MEMBER') == '1':
-        def read_native():
-            return member_logs(dev, ['--native', '--all'], r'daemon-spawn tag=vs_|iohid-hit')
+    run = own_app_run(session(dev).get('run')) if not CLI['single'] else newest_app_run(time.time() - 3600)
+    if not run:
+        return {'ok': False, 'error': 'no app run to read the hit test from'}
+    log = Path(run) / 'stderr.log'
 
-        def read_service():
-            return member_logs(dev, ['--service', 'vs_' + proc], r'frostline-wkbridge|frostline-webkit-focus')
-    else:
-        run = own_app_run(session(dev).get('run')) if not CLI['single'] else newest_app_run(time.time() - 3600)
-        if not run:
-            return {'ok': False, 'error': 'no app run to read the hit test from'}
-        log = Path(run) / 'stderr.log'
+    def read_native():
+        return read_log(log)
 
-        def read_native():
-            return read_log(log)
-
-        def read_service():
-            if in_namespace():   # the service's log is in the device's own mounts: only the core sees it
-                return member_logs(dev, ['--service', 'vs_' + proc], r'frostline-wkbridge|frostline-webkit-focus')
-            return b'\n'.join(read_log(p) for p in service_logs(run, proc))
+    def read_service():
+        if in_namespace():   # the service's log is in the device's own mounts: only the core sees it
+            return core_logs(dev, ['--service', 'vs_' + proc], r'frostline-wkbridge|frostline-webkit-focus')
+        return b'\n'.join(read_log(p) for p in service_logs(run, proc))
 
     spawn = re.compile(rb'daemon-spawn tag=vs_%s pid=(\d+)' % re.escape(proc.encode()))
     hit = re.compile(rb'iohid-hit x=%.1f y=%.1f rc=-?\d+ context=\d+ pid=(-?\d+)' % (x, y))
@@ -1603,7 +1593,7 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     if GATE.on:
         row['cold_released_by'] = ticket.released_by or 'up returned'
     ticket.release()
-    sess = fl(dev, ['status'], 20) if ENV.get('FROSTLINE_BOARD_MEMBER') == '1' else session(dev)
+    sess = session(dev)
     row.update(up_s=up.get('_s'), first_ui_s=(up.get('boot') or {}).get('first_ui'), cpus=(up.get('cpu_budget') or {}).get('cpus'),
                run=host_path(up.get('run')), app_run=own_app_run(up.get('run')) or (newest_app_run(t0) if CLI['single'] else None),
                recipe=(sess.get('recipe_sha256') or '')[:16] or None, variant=sess.get('variant'))
@@ -1705,13 +1695,7 @@ def flow_body(dev, flow, adir, row, deadline):
 def flow_end(row, t0):
     """lab 4 L4-0151: the native faults and end-of-flow verdicts (shared by attempts and `--flow --live`)"""
     row['app_run'] = row.get('app_run') or own_app_run(row.get('run')) or (newest_app_run(t0) if CLI['single'] else None)
-    if ENV.get('FROSTLINE_BOARD_MEMBER') == '1':
-        pattern = '|'.join(['darling: native-fault tid=', 'darling: exit-trace status=',
-                            *(rx.pattern.decode() for rx, _ in SIGS)])
-        log = member_logs(row['device'], ['--native', '--all'], pattern)
-        log += b'\n' + member_logs(row['device'], ['--app-stdout'], pattern)
-    else:
-        log = app_logs(row.get('app_run'))
+    log = app_logs(row.get('app_run'))
     row['faults'] = faults(log)
     if row['faults']:   # a fault in an app that then exited is the app's own crash; anything else is flagged for review
         row['faults_attribution'] = 'app-crash' if row['launch'] != 'ui' or not row.get('alive_at_end') else 'unexplained'

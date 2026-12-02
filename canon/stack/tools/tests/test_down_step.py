@@ -65,7 +65,6 @@ def _host(state: Path, session: dict | None) -> mock.MagicMock:
         False,
         "alice",
     )  # a member of a shared box
-    host.USERS.is_admin.return_value = False
     host.read_session.return_value = session
     host.stop_requester.return_value = {"why": "test", "verb": "down"}
     host.time.time.return_value = 110.0
@@ -220,22 +219,12 @@ class DownStepTests(unittest.TestCase):
                 lifecycle.down_step(_args("finish"), host)
         self.assertEqual(raised.exception.args[0], "no-session")
 
-    def test_all_begin_withdraws_a_members_own_refills_only(self) -> None:
+    def test_all_begin_withdraws_the_pending_refills(self) -> None:
         host = _host(Path("/nonexistent"), None)
         host._pool_withdraw_all.return_value = ["d1"]
         out = lifecycle.down_step(_args("all-begin"), host)
         self.assertEqual(out, {"withdrawn": ["d1"]})
-        host._pool_withdraw_all.assert_called_once_with(True)
-
-    def test_all_begin_of_an_admin_or_the_service_withdraws_every_accounts(
-        self,
-    ) -> None:
-        for admin, caller, multi in ((True, "root1", True), (False, None, False)):
-            host = _host(Path("/nonexistent"), None)
-            host.MULTI, host.CALLER = multi, caller
-            host.USERS.is_admin.return_value = admin
-            lifecycle.down_step(_args("all-begin"), host)
-            host._pool_withdraw_all.assert_called_once_with(False)
+        host._pool_withdraw_all.assert_called_once_with()
 
     def test_all_end_reports_what_is_left_of_the_devices_the_verb_meant(self) -> None:
         sessions = mock.MagicMock()

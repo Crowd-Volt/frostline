@@ -17,7 +17,6 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
-import frostline_users as USERS  # noqa: E402
 from frostline_commands import lifecycle  # noqa: E402
 
 
@@ -92,18 +91,6 @@ class TheStepIsTheCoresOwn(unittest.TestCase):
             ),
             {},
         )
-
-
-class MembersNeverRunItDirectly(unittest.TestCase):
-    def test_a_member_may_not_type_it(self) -> None:
-        with mock.patch.object(USERS, "is_admin", return_value=False):
-            self.assertIsNotNone(USERS.hidden_check("_test-step", "alice"))
-        self.assertNotIn("_test-step", USERS.MEMBER_HIDDEN)
-
-    def test_an_admin_and_a_single_user_box_are_not_refused_here(self) -> None:
-        with mock.patch.object(USERS, "is_admin", return_value=True):
-            self.assertIsNone(USERS.hidden_check("_test-step", "root"))
-        self.assertIsNone(USERS.hidden_check("_test-step", None))
 
 
 class TheDeviceStageIsVisibleToTheGuardedTree(unittest.TestCase):

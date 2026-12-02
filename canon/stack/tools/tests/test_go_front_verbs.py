@@ -54,7 +54,6 @@ class PythonClient(unittest.TestCase):
         for verb in ("mcp",):
             with (
                 self.subTest(verb=verb),
-                mock.patch("frostline_users.member_process_problem", return_value=None),
             ):
                 code, out, _ = run(CM.main, ["--json", verb])
                 answer = json.loads(out.strip().splitlines()[-1])
@@ -94,8 +93,6 @@ class RunFile(unittest.TestCase):
 
             with (
                 mock.patch.object(RUN, "run_script", side_effect=run_script),
-                mock.patch("frostline_users.member_process_problem", return_value=None),
-                mock.patch("frostline_users.multi_user", return_value=False),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 code = CM.run_as_caller(["run", str(check)], True, False)
@@ -105,7 +102,6 @@ class RunFile(unittest.TestCase):
     def test_a_missing_check_file_is_a_typed_failure(self) -> None:
         out = io.StringIO()
         with (
-            mock.patch("frostline_users.member_process_problem", return_value=None),
             contextlib.redirect_stdout(out),
         ):
             code = CM.run_as_caller(

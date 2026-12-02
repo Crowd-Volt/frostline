@@ -26,80 +26,11 @@ import frostline_forward as F  # noqa: E402
 import fwd_lease_fake  # noqa: E402
 
 fwd_lease_fake.install(F)
-import frostline_users as U  # noqa: E402
-from owner_store_fake import owner_store  # noqa: E402
 from test_forward_r16 import Harness, own_cgroup  # noqa: E402
 
 
-class OwnerGate(unittest.TestCase):
-    """H1: a forward goes only where the caller may start a session"""
-    def setUp(self):
-        self.root = os.path.join(_tmpdir(), 'devices')
-        os.makedirs(self.root)
-        self.owners = self.enterContext(owner_store())
-        for name, value in (('members', lambda: ['rowan', 'm1']), ('is_admin', lambda u: False),
-                            ('tool_device', lambda u: {'rowan': 'flb-u1000', 'm1': 'flb-u1001'}[u])):
-            p = mock.patch.object(U, name, value)
-            p.start()
-            self.addCleanup(p.stop)
-
-    def check(self, user, dev):
-        return U.device_check('forward', dev, os.path.join(self.root, dev), user, False, False)
-
-    def test_another_members_unused_names_and_the_shared_slots_are_refused(self):
-        for dev in ('rowan', 'rowan-2', 'd3'):
-            r = self.check('m1', dev)
-            self.assertIsNotNone(r, dev)
-            self.assertIn('not', r[0])
-
-    def test_own_names_are_allowed(self):
-        for dev in ('m1', 'm1-2'):
-            self.assertIsNone(self.check('m1', dev), dev)
-        self.assertIsNone(self.check('rowan', 'rowan-2'))
-
-    def test_a_device_owned_by_someone_else_is_refused(self):
-        d = os.path.join(self.root, 'd3')
-        os.makedirs(d)
-        self.owners.claim(d, 'rowan')
-        self.assertIsNotNone(self.check('m1', 'd3'))
-        self.assertIsNone(self.check('rowan', 'd3'))
 
 
-class OwnerPerSession(unittest.TestCase):
-    """H1: the agent asks again who owns the device for every new session"""
-    def harness(self, session, owner_ok):
-        orig = F.Agent.__init__
-
-        def init(self_, *a, **k):
-            orig(self_, *a, owner_ok=owner_ok, **k)
-        with mock.patch.object(F.Agent, '__init__', init):
-            return Harness(session)
-
-    def test_armed_forward_ends_when_someone_else_starts_the_device(self):
-        ok = {'v': True}
-        h = self.harness(None, lambda: ok['v'])
-        self.assertTrue(h.hello[1]['armed'])
-        ok['v'] = False
-        cg = own_cgroup()
-        h.session = {'id': 's-other', 'unit': 'x'}
-        with mock.patch.object(F, 'unit_cgroup', lambda unit, uid=None: cg):
-            _, bye = h.expect(F.BYE)
-        self.assertEqual(bye['reason'], 'owner')
-        h.th.join(5)
-        self.assertEqual(F.listing(h.dir), [])
-
-    def test_a_forward_on_someone_elses_live_session_is_refused_at_start(self):
-        cg = own_cgroup()
-        r1, w1 = os.pipe()
-        r2, w2 = os.pipe()
-        d = _tmpdir()
-        with mock.patch.object(F, 'unit_cgroup', lambda unit, uid=None: cg):
-            a = F.Agent({'id': 't1', 'port': 0, 'name': None}, lambda: {'id': 's1', 'unit': 'x'}, d, d, 'dev-a',
-                        os.fdopen(r1, 'rb', 0), os.fdopen(w2, 'wb', 0), owner_ok=lambda: False)
-            self.assertEqual(a.run(), 1)
-        fr = F.Mux(os.fdopen(r2, 'rb', 0), os.fdopen(w1, 'wb', 0)).recv()
-        self.assertEqual(fr[0], F.BYE)
-        self.assertIn(b'"permission"', fr[2])
 
 
 class Limits(unittest.TestCase):

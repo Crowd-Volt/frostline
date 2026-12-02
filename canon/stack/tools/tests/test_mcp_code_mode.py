@@ -2,19 +2,16 @@
 execute argument checks) is the Go front's (canon/go/api/mcp, canon/go/cmd/frostline)."""
 
 import base64
-import contextlib
-import io
 import json
 import os
 import random
 import subprocess
-import sys
 import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from unittest import mock
 
 import frostline_record as RECORD
@@ -274,121 +271,6 @@ class WorkerPictures(unittest.TestCase):
         self.assertLessEqual(
             len(base64.b64decode(broker.images[0]["data"])), RUN.MAX_RUN_IMAGE_BYTES
         )
-
-    def test_token_scope_and_device_admission_through_member_execute(self) -> None:
-        import pwd
-
-        import frostline_client_main as client
-        import frostline_run_policy as auth
-        import frostline_users as member
-        import frostline_users as users
-
-        actor = pwd.getpwuid(os.getuid()).pw_name
-        fixtures = {
-            "ok": True,
-            "devices": [
-                {"device": "d2", "owner": actor},
-                {"device": "d3", "owner": "someone-else"},
-            ],
-        }
-        commands = []
-        real_run = RUN.run_script
-        real_subprocess = cast(
-            Callable[..., subprocess.CompletedProcess[bytes]], subprocess.run
-        )
-        root = Path(self.state)
-
-        def inventory(
-            argv: list[str], *args: object, **kwargs: object
-        ) -> subprocess.CompletedProcess[bytes] | SimpleNamespace:
-            if argv[-3:] == ["devices", "--all", "--json"]:
-                return SimpleNamespace(
-                    returncode=0, stdout=json.dumps(fixtures).encode()
-                )
-            return real_subprocess(argv, *args, **kwargs)
-
-        def inner(argv: list[str], **options: object) -> tuple[bytes, int, str]:
-            self.assertIn("--device", argv)
-            self.assertEqual(argv[argv.index("--device") + 1], "d2")
-            commands.append(argv[argv.index("--device") + 2])
-            return b'{"ok":true,"state":"ready","nodes":[],"apps":[]}\n', 0, "ok"
-
-        def invoke(
-            argv: list[str], input_data: bytes | None
-        ) -> subprocess.CompletedProcess[bytes] | SimpleNamespace:
-            device = argv[argv.index("--device") + 1]
-            assert input_data is not None
-            result = io.StringIO()
-            with (
-                mock.patch.object(client, "DEVICE_ARG", device),
-                mock.patch.object(sys, "stdin", io.StringIO(input_data.decode())),
-                contextlib.redirect_stdout(result),
-                contextlib.redirect_stderr(io.StringIO()),
-            ):
-                rc = client.run_as_caller(argv[argv.index("run") :], True, False)
-            return SimpleNamespace(stdout=result.getvalue().encode(), returncode=rc)
-
-        def fixture_run(*args: dict[str, Any], **kw: object) -> dict[str, Any]:
-            return real_run(*args, goru_bin=str(_worker()), journal=False, **kw)
-
-        with (
-            mock.patch.object(member, "member_process_problem", return_value=None),
-            mock.patch.object(users, "multi_user", return_value=True),
-            mock.patch.object(client.subprocess, "run", side_effect=inventory),
-            mock.patch.object(
-                RUN, "policy_status", return_value=(True, "enabled", "explicit-on")
-            ),
-            mock.patch.object(RUN, "run_script", side_effect=fixture_run),
-            mock.patch.object(RUN, "run_capped", side_effect=inner),
-            mock.patch.multiple(
-                auth, SPOOL=root / "spool", CONF=root / "serve", MIN_FREE=0
-            ),
-        ):
-            for scope, expected, calls in (
-                (
-                    "drive",
-                    [True, True, "scope", "scope", True],
-                    ["up", "frame", "down"],
-                ),
-                ("install", ["scope", "scope", True, "scope", "scope"], ["push-file"]),
-                (
-                    "admin",
-                    [True, True, True, True, True],
-                    ["up", "frame", "push-file", "trust", "down"],
-                ),
-            ):
-                with self.subTest(scope=scope):
-                    commands.clear()
-                    token = {
-                        "name": "fixture-" + scope,
-                        "hash": "a" * 64,
-                        "uid": os.getuid(),
-                        "scopes": [scope],
-                        "devices": ["d2"],
-                    }
-                    with mock.patch.dict(
-                        os.environ, {auth.MCP_AUTH_ENV: json.dumps(token)}
-                    ):
-                        receipt = execute(
-                            """
-                            const outcome = call => { try { return call().ok; } catch (e) { return e.code; } };
-                            return [
-                                () => d.up("settings"), () => d.frame.status(),
-                                () => d.state.pushFile({app: "settings", source: "input/seed.txt"}),
-                                () => d.device.trustAddRoot({certificate: "input/test.pem"}), () => d.down(),
-                            ].map(outcome);
-                        """,
-                            invoke,
-                        )
-                    self.assertTrue(receipt["ok"], receipt)
-                    self.assertEqual(json.loads(receipt["stdout"]), expected)
-                    self.assertEqual(commands, calls)
-            token.update({"scopes": ["drive"], "devices": ["d3"]})
-            commands.clear()
-            with mock.patch.dict(os.environ, {auth.MCP_AUTH_ENV: json.dumps(token)}):
-                rejected = execute("d.status()", invoke, device="d3")
-            self.assertEqual(rejected["error"], "permission")
-            self.assertEqual(commands, [])
 
     def test_scoped_execute_permits_owned_device_flow_and_resumes_after_refusals(
         self,

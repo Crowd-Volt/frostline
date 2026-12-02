@@ -18,7 +18,7 @@ type LifecycleHost interface {
 	// DeviceTypes are the device types `devices types` lists.
 	DeviceTypes() ([]lifecycle.DeviceType, error)
 	// Apps is the app registry as caller sees it.
-	Apps(caller string) ([]lifecycle.App, error)
+	Apps() ([]lifecycle.App, error)
 	// AppsDir is the registry folder.
 	AppsDir() string
 	// DeviceProcs are the processes of the cgroups scope names, grouped by the prefix of their launch.

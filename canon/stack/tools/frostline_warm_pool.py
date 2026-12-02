@@ -430,7 +430,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             )
         app = hit
     elif getattr(a, "app", None):
-        app = fl._checked_member_app_path(a, a.app)
+        app = a.app
     else:
         raise fl.Fail("usage", "a claim needs the app: frostline up APP")
     if not (Path(app) / "Info.plist").is_file():
@@ -628,14 +628,12 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         )
         try:
             # lab 3 v198 (REVIEW-1266 P2-6): only over the free standby record read above; a refused write publishes nothing.
-            # A claim makes the standby one of the member's devices: counted and published under one lock.
-            with fl._member_cap_held(fl.DEVICE):
-                if not fl.write_session(
-                    cur,
-                    fields=("state", "standby", "app_data", "app"),
-                    expect={"state": "standby"},
-                ):
-                    raise fl.Fail("no-session", "the standby is no longer free")
+            if not fl.write_session(
+                cur,
+                fields=("state", "standby", "app_data", "app"),
+                expect={"state": "standby"},
+            ):
+                raise fl.Fail("no-session", "the standby is no longer free")
             fl.control_write(
                 cfd,
                 "frostline-claim.req",
@@ -1053,8 +1051,6 @@ def _warm_mismatch(
         left < 60 * minutes
     ):  # lab 3 v198 (REVIEW-1266 P2-9): the claim must fit in what the standby has left
         return f"the standby has {max(0.0, left) / 60:.0f} min left, the claim asks for {minutes}"
-    if fl.MULTI and sb.get("owner") != fl.CALLER:
-        return "the standby was booted for another member"
     if sb.get("claimed_at"):
         return "the standby was already claimed"
     return None
@@ -1116,9 +1112,7 @@ def _standby_stop(fl: ModuleType, state_dir: Path, s: dict[str, Any], why: str) 
         ):
             return False
         standby = cur.get("standby") or {}
-        if standby.get("claimed_at") or (
-            fl.MULTI and standby.get("owner") != fl.CALLER
-        ):
+        if standby.get("claimed_at"):
             return False
         own = fl.own_app_run(cur)
         if own is not None:
@@ -1203,12 +1197,6 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
         return None
     try:
         s = fl.read_session() or {}
-        if fl.MULTI and (
-            fl.USERS.read_owner(fl.STATE) not in (None, fl.CALLER)
-            or (s.get("standby") and s["standby"].get("owner") != fl.CALLER)
-        ):
-            warm["why"] = "no standby on this device"
-            return None
         fl._pool_epoch(bump=True)
         fl._pool_cancel_request()
     finally:
@@ -1426,7 +1414,6 @@ def _pool_request_refill(
         req = {
             "token": token,
             "app": app,
-            "owner": fl.CALLER if fl.MULTI else None,
             "kit": fl._warm_kit_id(),
             "t": time.time(),
             "after_session": s.get("id"),
@@ -1620,12 +1607,6 @@ def _pool_refill_decision(
         return f"the box holds {b['max_devices']} devices", req
     if req.get("kit") != fl._warm_kit_id():
         return "the kit changed since the down", req
-    if fl.MULTI:
-        if req.get("owner") != fl.CALLER:
-            return "the request is another member's", req
-        owner = fl.USERS.read_owner(fl.STATE)
-        if owner not in (None, fl.CALLER):
-            return "the device now belongs to another member", req
     return None, req
 
 
@@ -1699,22 +1680,6 @@ def _pool_should_yield(
     return True
 
 
-def _member_view(fl: ModuleType) -> bool:
-    """lab 3 v198 (REVIEW-1266 P3): a team member (not an admin) sees no other member's standby"""
-    return bool(fl.MULTI and fl.CALLER and not fl.USERS.is_admin(fl.CALLER))
-
-
-def _visible_holders(fl: ModuleType, rows: list[Record]) -> list[Record]:
-    """holder rows a caller may see: on a team host a member does not see another member's pool standby (device, app, times)"""
-    if not fl._member_view():
-        return rows
-    return [
-        r
-        for r in rows
-        if not (r.get("pool") and r.get("owner") not in (None, fl.CALLER))
-    ]
-
-
 def _session_bound_end(fl: ModuleType, s: dict[str, Any], launch_bound: float) -> float:
     """lab 3 v197: the session's end: the launch's bound, or a claim's own --minutes when that is sooner (a pool standby boots
     for its idle time plus WARM_POOL_CLAIM_MINUTES)"""
@@ -1746,14 +1711,12 @@ def _claim_bound_check(
         stop_file.write_text(str(time.time()))
 
 
-def _pool_withdraw_all(fl: ModuleType, member: bool) -> list[str]:
-    """lab 3 v198 (REVIEW-1266 P1-3): `down --all` withdraws every pending refill of the caller's devices and bumps each device's
+def _pool_withdraw_all(fl: ModuleType) -> list[str]:
+    """lab 3 v198 (REVIEW-1266 P1-3): `down --all` withdraws every pending refill of the account's devices and bumps each device's
     epoch under its pool lock: a refill still deciding finishes first (and its standby is in the snapshot), none starts after"""
     out = []
     for req in sorted((fl.AGENT_ROOT / "devices").glob("*/pool-refill.json")):
         d = req.parent
-        if member and fl.USERS.read_owner(d) not in (None, fl.CALLER):
-            continue
         fd = fl._pool_lock(d / "pool.lock", POOL_LOCK_WAIT_S)
         if fd is None:
             continue

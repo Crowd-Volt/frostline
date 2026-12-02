@@ -129,17 +129,9 @@ def set_device(name):
 
 
 def busy_next():
-    """canon4.35.1 (build stream, team box): several people share the service user, and a plain `up` takes the one default
-    device, so everyone after the first got `busy`. Point a caller who is not the service user at a device of their own
-    (per-caller devices by default: canon4.36)."""
-    caller = os.environ.get('FROSTLINE_CALLER') or ''
+    """the busy session is the account's solo one: it holds the whole host, so no device can start beside it"""
     if DEVICE:
         return 'frostline --device %s down   (or another device: frostline --device NAME up ...)' % DEVICE
-    # the busy session is the solo one (no --device): it holds the whole host, so no device can start beside it (MEASURED
-    # canon4.35.1 r12 VM: a second login's FROSTLINE_DEVICE up waited 30 s, then "a solo launch holds LAUNCH.lock")
-    if caller and caller != (os.environ.get('USER') or '') and re.fullmatch(DEVICE_RE, caller):
-        return ('the default session takes the whole host: devices start when it ends (frostline down, by whoever started it). '
-                'On a shared box everyone uses their own device: FROSTLINE_DEVICE=%s frostline up ...' % caller)
     return 'frostline down   (the default session takes the whole host; devices start when it ends)'
 
 
@@ -208,28 +200,14 @@ def _take_solo(argv):
 
 
 SOLO = _take_solo(sys.argv)
-# lab 4 L4-0224: several people on one box (frostline_users.py). The caller is the account sudo names; in multi-user mode a
-# caller's commands default to their own device instead of the solo session. Only the top-level CLI decides: its children
-# (the supervisor, background jobs, add's warm-up) inherit GATE_ENV and keep the device they are given, as before.
-import frostline_users as USERS   # noqa: E402
+# Only the top-level CLI decides the device: its children (the supervisor, background jobs, add's warm-up) inherit GATE_ENV and
+# keep the device they are given. Every account runs its own core and its own devices (tenancy P3): there is no caller, no owner
+# and no other account's device to refuse here.
+import frostline_names as NAMES   # noqa: E402
 import frostline_sessions as SS   # noqa: E402
-DEVICE_RE = USERS.DEVICE_RE
-CALLER = USERS.caller()
-MULTI = CALLER is not None and USERS.multi_user()
-GATED = USERS.GATE_ENV in os.environ
-_DEV_GIVEN = bool(_DEV_ARG)   # r13: a device the caller (or the client, for its agent session) named, not the account's default one
-READ_GATE = False
-READ_SOURCES = {}
-if MULTI and not GATED and not _DEV_ARG and not SOLO and not any(x in ('setup', 'update') for x in sys.argv[1:2]):
-    _DEV_ARG = USERS.default_device(CALLER)
-# a member's device names live in their own namespace (frostline_users.member_device): two members' "a" never meet
-MEMBER_DEVICE_ERROR = None
-if MULTI and not GATED and _DEV_ARG:
-    try:
-        _DEV_ARG = USERS.member_device(CALLER, _DEV_ARG, AGENT_ROOT / 'devices')
-    except ValueError as _too_long:
-        MEMBER_DEVICE_ERROR, _DEV_ARG = str(_too_long), None
-os.environ[USERS.GATE_ENV] = CALLER or '-'
+DEVICE_RE = NAMES.DEVICE_RE
+GATED = NAMES.GATE_ENV in os.environ
+os.environ[NAMES.GATE_ENV] = '-'
 if _DEV_ARG:
     os.environ['FROSTLINE_DEVICE'] = _DEV_ARG   # children (supervisor, run.sh, the MCP's CLI calls) inherit it
     if _DEV_ARG != 'auto':
@@ -292,7 +270,6 @@ import frostline_open_url as URL  # noqa: E402
 import frostline_markers as MK  # noqa: E402
 import frostline_human as H   # noqa: E402
 H.RECIPE_GATED = GATED
-H.CALLER = CALLER if MULTI else None   # lab 4 L4-0224: resolve_app looks in the caller's apps, then the shared ones
 import frostline_ui as U      # noqa: E402
 import frostline_cliux as CU   # noqa: E402  (tooling lane, audit row 14: aliases, did-you-mean, --minutes, help --json)
 import frostline_guard as G   # noqa: E402  (tooling lane: stdin only for verbs that read it; --timeout on every verb)
@@ -527,16 +504,13 @@ def public_paths(obj, alias):
 def emit(obj, stream=None):
     import frostline_errors as _GATE
     obj = _GATE.check_result(obj)   # rule 2: one gate for every error result (a class on the list, a message that says something)
-    if OUTS is not None and OUTS.map:   # lab 4 L4-0233: the member sees the paths they named, not the service user's scratch
-        recovery = obj.get('recovery', []) + getattr(OUTS, 'recovery', [])
-        recovery_message = any(r['path'] in obj.get('message', '') for r in recovery)
+    if PRIVATE_PATHS:   # the caller sees the paths they named, not the private ones the core handed this call
+        recovery = obj.get('recovery') or []
         obj = {k: v for k, v in obj.items() if k != 'recovery'}
-        for private, original in sorted(OUTS.map.items(), key=lambda item: -len(item[0])):
+        for private, original in sorted(PRIVATE_PATHS.items(), key=lambda item: -len(item[0])):
             obj = _unmask(obj, private, original)
         if recovery:
             obj['recovery'] = recovery
-            if obj.get('error') == 'publication' or recovery_message:
-                obj['message'] = 'output publication failed; inspect recovery locations'
     recovery = obj.pop('recovery', None)
     obj = public_paths(obj, launch_alias())
     if recovery is not None:
@@ -692,30 +666,8 @@ def read_session_raw():
     return SS.read(SS.key(DEVICE))
 
 
-def require_read(session, device=None):
-    device = device if device is not None else (session or {}).get('device', DEVICE)
-    if denied := USERS.code_read_denial(AGENT_ROOT, device, session, DEVICE, RUN_OWNER_ONLY):
-        raise Fail(USERS.denial_kind(denied), denied)
-    if USERS.multi_user():
-        READ_SOURCES[(device, (session or {}).get('id'), (session or {}).get('run'))] = session
-    return session
-
-
-def check_read_sources():
-    for (device, _, _), session in READ_SOURCES.items():
-        if denied := USERS.code_read_denial(AGENT_ROOT, device, session, DEVICE, RUN_OWNER_ONLY):
-            raise Fail(USERS.denial_kind(denied), denied)
-
-
-def visible_session():
-    s = read_session()
-    return None if USERS.read_denial(AGENT_ROOT, DEVICE, s) else s
-
-
 def live_session(need_ready=True):
     s = read_session()
-    if READ_GATE:
-        require_read(s, DEVICE)
     if not s or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
         msg, extra = ERR.no_session(s, bool(s) and supervisor_alive(s), DEVICE, CU.session_limit(CANON))   # tooling lane: why, and the up line
         extra.setdefault('state', None)
@@ -2999,21 +2951,12 @@ def cmd_order_check(a):
 
 
 def _auto_names():
-    """lab 4 DOGFOOD-1 #3: the names `--device auto` tries. On a shared box only the caller's own devices (bob, bob-2 ...):
-    before, auto took the first free shared d1..d16, and a member's agent landed on (and left running) a device named for
-    everyone. The service user and single-user boxes keep d1..d16."""
-    if MULTI and CALLER:
-        return USERS.own_devices(CALLER)
+    """the names `--device auto` tries: d1..d16"""
     return ['d%d' % n for n in range(1, DEVICE_MAX + 1)]
 
 
 def _another_device_text():
-    """the busy messages' "start another" hint: a named free device of the caller's own on a shared box (an agent copies the
-    hint; it must never be a device of someone else's, nor `auto` on a team box)"""
-    if MULTI and CALLER:
-        live = {_session_device(k) for k, _ in live_sessions()}
-        free = [n for n in USERS.own_devices(CALLER) if n not in live and n != DEVICE]
-        return 'another device of yours with `--device %s`' % free[0] if free else 'another device of yours (all are in use)'
+    """the busy messages' "start another" hint"""
     return 'a free device with `--device auto`'
 
 
@@ -3051,10 +2994,6 @@ def _clock(t):
     return time.strftime('%H:%M', time.localtime(t)) if t else None
 
 
-def _me():
-    return globals().get('CALLER') or os.environ.get('SUDO_USER') or os.environ.get('USER') or ''
-
-
 def _session_device(key):
     """the device a session key belongs to (None for the solo session)"""
     return None if key == SS.SOLO else key
@@ -3066,24 +3005,19 @@ def _session_dir(key):
 
 
 def _holder(key, x):
-    """one live session for a busy message: device (None = solo), app, state, started (HH:MM), minutes up, ends by (HH:MM) and,
-    on a team box, its owner (the ownership store). KEY is the stored key, or a device name (None = solo)"""
+    """one live session for a busy message: device (None = solo), app, state, started (HH:MM), minutes up and ends by (HH:MM).
+    KEY is the stored key, or a device name (None = solo)"""
     key = SS.key(key)
     t = x.get('t_up')
     row = {'device': _session_device(key), 'app': Path((x.get('app') or {}).get('app_name') or 'an app').stem,
            'state': x.get('state'), 'started': _clock(t), 'minutes_up': round((time.time() - t) / 60) if t else None,
            'ends_by': _clock(x.get('bound_end') or (t + x['app_seconds'] if t and x.get('app_seconds') else None))}
-    owner = USERS.read_owner(_session_dir(key))
-    if owner:
-        row['owner'] = owner
     return row
 
 
 def _holder_text(h):
-    """'Settings (alice's, started 14:02, 12 min ago, ends by 14:25)'"""
+    """'Settings (started 14:02, 12 min ago, ends by 14:25)'"""
     bits = []
-    if h.get('owner'):
-        bits.append('you' if h['owner'] == _me() else h['owner'] + "'s")
     if h.get('started'):
         bits.append('started %s, %s min ago' % (h['started'], h['minutes_up']))
     if h.get('ends_by'):
@@ -3092,29 +3026,18 @@ def _holder_text(h):
     return '%s%s%s' % (where, h['app'], ' (%s)' % ', '.join(bits) if bits else '')
 
 
-def _team_admin():
-    # #460 also runs before #443 has introduced these globals.
-    return bool(globals().get('MULTI') and USERS.is_admin(CALLER))
-
-
-def _ask(h, cmd):
-    if globals().get('MULTI') and not _team_admin() and h.get('device') is None:
-        return 'ask %s to end the solo session (`frostline devices` shows ownership)' % (h.get('owner') or 'an admin')
-    if h.get('owner') and h['owner'] != _me() and not _team_admin():
-        return 'ask %s to run `%s`' % (h['owner'], cmd)
+def _run_text(cmd):
     return 'run `%s`' % cmd
 
 
 def _down_cmd(h):
     if h.get('device') is None:
-        return 'frostline --solo down' if globals().get('MULTI') else 'frostline down'
+        return 'frostline down'
     return 'frostline --device %s down' % h['device']
 
 
 def _next_down(h):
-    cmd = _down_cmd(h)
-    action = _ask(h, cmd)
-    return cmd if action.startswith('run `') else action
+    return _down_cmd(h)
 
 
 def _same_up_on_device(words=None):
@@ -3146,7 +3069,7 @@ def busy_if_devices():
         raise Fail('busy', '%d device session%s %s running on this box: %s. A solo launch needs the whole box, so it waits for '
                    'them to end. Start yours on a device instead (`--device auto`), or end them first (%s).' % (
                        len(devs), '' if len(devs) == 1 else 's', 'is' if len(devs) == 1 else 'are', listed,
-                       '; '.join(_ask(h, _down_cmd(h)) for h in devs[:4])),
+                       '; '.join(_run_text(_down_cmd(h)) for h in devs[:4])),
                    holders=devs, why='Devices share the box; a solo launch runs alone.', next=_same_up_on_device())
 
 
@@ -3177,7 +3100,7 @@ def busy_another_launch(name, pid):
         cmd = _down_cmd(h)
         raise Fail('busy', 'A launch that did not shut down cleanly is still running (%s %s, its %s process %s pid %s). '
                    'Clean it up: %s, then try again.' % (
-                       'device ' + h['device'] if h['device'] else 'the solo session', x.get('id'), name, 'is', pid, _ask(h, cmd)),
+                       'device ' + h['device'] if h['device'] else 'the solo session', x.get('id'), name, 'is', pid, _run_text(cmd)),
                    holders=[h], pid=int(pid), why='Its processes outlived the session; down reaps them.', next=_next_down(h))
     raise Fail('busy', 'Another launch is running on this box that this Frostline does not know about (%s pid %s%s%s). It may '
                'belong to another install or to lab work. See what it is with `ps -o pid,user,lstart,args -p %s`; when it has '
@@ -3191,13 +3114,10 @@ def busy_solo_holds_box():
     if solo:
         h = _holder(*solo[0])
         raise Fail('busy', 'A solo session of %s is using the whole box; devices can start once it ends. Wait for it, or %s '
-                   'and try again.' % (_holder_text(h), _ask(h, _down_cmd(h))),
+                   'and try again.' % (_holder_text(h), _run_text(_down_cmd(h))),
                    holders=[h], why='A solo session runs alone; devices share the box only with each other.',
                    next=_next_down(h))
     hint = 'frostline status'
-    if globals().get('MULTI'):
-        hint = ('frostline --solo status' if _team_admin() else
-                'ask an admin to check the solo session (`frostline devices` shows ownership)')
     raise Fail('busy', 'A solo launch is starting or stopping and is using the whole box; devices can start once it ends. '
                'Try again in a minute. Next: %s.' % hint, why='A solo session runs alone on the box.', next=hint)
 
@@ -3341,12 +3261,8 @@ def capacity_check(evict=True):
             b['pool_yielded'] = evicted   # lab 3 v198 (REVIEW-1266 P1-1/P3): how many, never whose
     if why is None:
         return b
-    held = [h for h in held if not h.get('pool')]   # a standby is the host's: never "ask bob to free a device" for one
-    mine = [h['device'] for h in held if h.get('owner') in (None, _me())]
-    nxt = [_next_down(h) for h in held if h['device'] in mine][:1]
-    others = [h for h in held if h['device'] not in mine]
-    if others:
-        why += '; ask %s to free a device' % ', '.join(sorted({h.get('owner') or h['device'] for h in others}))
+    held = [h for h in held if not h.get('pool')]   # a standby is the host's: never named as a device to stop
+    nxt = [_next_down(h) for h in held][:1]
     nxt.append('frostline devices   (who holds what)')
     # lab 4 L4-0254 (4.36 review): `next` is one actionable command, as in every other refusal (human output printed the
     # list's Python repr); the alternatives go in next_options
@@ -3845,20 +3761,8 @@ BUNDLE_ID_RE = r'[0-9A-Za-z][0-9A-Za-z._-]{0,254}'
 
 def app_data_device(device='__current__'):
     """canon4.25 goal 1: the device whose data an `up` uses: the name given with --device, else 'default' (a solo launch and
-    --device auto share it, so an app finds its data again whichever free slot it got). lab 4 L4-0224: in multi-user mode a
-    caller's --device auto (and numbered slots) use the caller's own data, not the shared 'default'.
-    On a team box the key is the account ('@' is never in a device name or an account name), and, for any device other than
-    the account's own default one, the account and the device: '@bob' for bob's default device (what was saved before devices
-    had data of their own stays there), '@bob@bob-2' for bob's second device. One member can run the same app on several
-    devices at once, each with its own data; two sessions on ONE device's data are still refused (app_data_holder)."""
-    named = DEVICE if device == '__current__' else device   # r13: `up --from DEVICE` asks for the key of another device of the caller
-    if MULTI:   # lab 4 L4-0228 (#438 review H4): keyed on the account, whatever --device says
-        owner = USERS.read_owner(AGENT_ROOT / 'devices' / named) if named and device == '__current__' else None
-        # only an admin's --force reaches another member's device, and then acts on that member's data
-        who = owner if owner and OWNER_FORCE and USERS.is_admin(CALLER) else CALLER
-        if not named or named == USERS.default_device(who):
-            return '@' + who
-        return '@%s@%s' % (who, named)
+    --device auto share it, so an app finds its data again whichever free slot it got). One account can run the same app on
+    several devices at once, each with its own data; two sessions on ONE device's data are still refused (app_data_holder)."""
     if device != '__current__':
         return device or 'default'
     return _DEV_ARG if _DEV_ARG and _DEV_ARG != 'auto' else 'default'
@@ -3866,7 +3770,7 @@ def app_data_device(device='__current__'):
 
 def _snapshot_member_dir():
     """the caller's own snapshots; nothing here names another account"""
-    return APP_DATA.parent / 'appdata-snapshots' / ('@' + CALLER if MULTI else 'local')
+    return APP_DATA.parent / 'appdata-snapshots' / 'local'
 
 
 def _snapshot_path(name):
@@ -3938,13 +3842,8 @@ def app_data_fork(source, store, bundle_id, limit_mib=None):
         if snapshot_bundle != bundle_id:
             raise Fail('usage', 'snapshot %s belongs to %s, not %s' % (source, snapshot_bundle, bundle_id))
         return dict(_clone_app_data(snapshot, store, limit_mib), snapshot=source)
-    if problem := USERS.device_name_error(source, allow_auto=False):
+    if problem := NAMES.device_name_error(source, allow_auto=False):
         raise Fail('usage', '--from: ' + problem)
-    if MULTI:   # the same namespace as --device: a member's `b` is u<uid>-b; the data key below is the caller's whatever the name
-        try:
-            source = USERS.member_device(CALLER, source, AGENT_ROOT / 'devices')
-        except ValueError as error:
-            raise Fail('usage', '--from: ' + str(error)) from None
     if source == DEVICE:
         raise Fail('usage', '--from names this device: it needs another device of yours')
     src = app_data_store(bundle_id, app_data_device(source))
@@ -3964,22 +3863,15 @@ def _snapshot_app_target(name):
     _, bundle = _snapshot_source(name)
     if bundle is None:
         raise Fail('usage', 'give the app to launch with --from DEVICE, or name a saved snapshot')
-    candidates = [app['name'] for app in H.list_apps(CFG) if app['bundle_id'] == bundle
-                  and (not MULTI or app.get('owner') == CALLER or app.get('shared'))]
+    candidates = [app['name'] for app in H.list_apps(CFG) if app['bundle_id'] == bundle]
     if len(candidates) != 1:
         raise Fail('usage', 'pass the app for snapshot %s explicitly (bundle ID %s)' % (name, bundle))
     return candidates[0]
 
 
 def app_data_busy_next(other):
-    """DOGFOOD-2 #14: what to do when another session holds this app's saved data. On a team box the data is the caller's own
-    whatever --device says, so "--device NAME" (which the caller may have passed already) does not help there"""
+    """DOGFOOD-2 #14: what to do when another session holds this app's saved data"""
     down = 'frostline down' if other == 'solo' else 'frostline --device %s down' % other
-    if MULTI:
-        alt = next((n for n in USERS.own_devices(CALLER) if n != other), None) if CALLER else None
-        return ('end that session first (%s); each of your devices has its own saved app data, so the same app can run on %s. '
-                'To run a second copy on this device anyway, add --ephemeral (starts with empty data and saves nothing)'
-                % (down, 'another device of yours (frostline --device %s up ...)' % alt if alt else 'another device of yours'))
     if _DEV_ARG and _DEV_ARG != 'auto':
         return 'end that session first (%s), or pass a --device name other than %s (each name has its own data)' % (down, _DEV_ARG)
     return 'end that session first (%s), or give this one its own data with --device NAME' % down
@@ -4108,8 +4000,6 @@ def _launch_secrets(a, sid):
         raise Fail('usage', CU.APP_ARG_URL_ERROR, next='frostline help up')
     sec_env = list(getattr(a, 'secret_env', None) or [])
     refs = [x for x in args_all if isinstance(x, _SecretRef)]
-    if refs and MULTI and not USERS.is_admin(CALLER):
-        raise Fail('permission', '--secret-arg is unavailable to team members; use --secret-env')
     if not refs and not sec_env:
         if getattr(a, 'secrets', None):
             raise Fail('usage', '--secrets needs --secret-env VAR=NAME or --secret-arg NAME')
@@ -4395,22 +4285,7 @@ def _timezone_variant(a):
 
 
 
-def _checked_member_app_path(a, path):
-    if not MULTI or USERS.is_admin(CALLER) or path == getattr(a, '_flow_app_selection', None) \
-            or path in getattr(a, '_installed_apps', ()):
-        return path
-    resolved = str(Path(path).expanduser().resolve())
-    if resolved != getattr(a, '_member_app_snapshot', None):
-        try:
-            USERS.member_may_read(CALLER, resolved)
-        except USERS.StageError as error:
-            raise Fail('permission', error.strerror, next='run Frostline from your account to stage the app') from None
-    return resolved
-
-
 def _resolve_caller_app(a, name):
-    if name in getattr(a, '_installed_apps', ()):   # already the registry's answer (_installed_app): no second lookup
-        return name
     if route := getattr(a, '_core_registry_app', None):
         if name == getattr(a, '_member_app_snapshot', None):
             return name
@@ -4420,8 +4295,6 @@ def _resolve_caller_app(a, name):
         return hit
     if IN_RUN:
         return H.resolve_registry_app(CFG, name)
-    if MULTI and not USERS.is_admin(CALLER):
-        return H.resolve_app(CFG, name, check_path=lambda path: _checked_member_app_path(a, path))
     return H.resolve_app(CFG, name)
 
 
@@ -4431,15 +4304,15 @@ def _warm_cli():
     from frostline_warm_pool import CLI as WarmPoolCLI
 
     return WarmPoolCLI(lambda: dict(
-        AGENT_ROOT=AGENT_ROOT, APPS=APPS, BG_DEVICE=BG_DEVICE, CALLER=CALLER, CANON=CANON, CFG=CFG,
+        AGENT_ROOT=AGENT_ROOT, APPS=APPS, BG_DEVICE=BG_DEVICE, CANON=CANON, CFG=CFG,
         DEFAULT_UI_TIMEOUT=DEFAULT_UI_TIMEOUT, DEFAULT_UP_TIMEOUT=DEFAULT_UP_TIMEOUT, DEVICE=DEVICE,
-        DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LS_DEVICE=LS_DEVICE, MULTI=MULTI, R=R,
+        DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LS_DEVICE=LS_DEVICE, R=R,
         RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
-        USERS=USERS, _boot_id=_boot_id, _capacity_why=_capacity_why, _checked_member_app_path=_checked_member_app_path,
+        _boot_id=_boot_id, _capacity_why=_capacity_why,
         _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
         _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
         _launch_module=_launch_module, _learned_all=_learned_all, _mem_available_gb=_mem_available_gb,
-        _member_cap_held=_member_cap_held, _member_view=_member_view, _pool_cancel_request=_pool_cancel_request,
+        _pool_cancel_request=_pool_cancel_request,
         _pool_cgroup_headroom_gb=_pool_cgroup_headroom_gb, _pool_discard=_pool_discard, _pool_epoch=_pool_epoch,
         _pool_lock=_pool_lock, _pool_memory=_pool_memory, _pool_psi_some10=_pool_psi_some10,
         _pool_reclaim_path=_pool_reclaim_path, _pool_refill_decision=_pool_refill_decision,
@@ -4472,7 +4345,6 @@ def _warm_call(name: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN4
 _claim_bound_check = _warm_partial(_warm_call, '_claim_bound_check')
 _claim_ui_deadline = _warm_partial(_warm_call, '_claim_ui_deadline')
 _device_trust_roots = _warm_partial(_warm_call, '_device_trust_roots')
-_member_view = _warm_partial(_warm_call, '_member_view')
 _pool_cancel_request = _warm_partial(_warm_call, '_pool_cancel_request')
 _pool_cgroup_headroom_gb = _warm_partial(_warm_call, '_pool_cgroup_headroom_gb')
 _pool_discard = _warm_partial(_warm_call, '_pool_discard')
@@ -4509,7 +4381,6 @@ _standby_stop = _warm_partial(_warm_call, '_standby_stop')
 _standby_variant_refused = _warm_partial(_warm_call, '_standby_variant_refused')
 _supervise_standby = _warm_partial(_warm_call, '_supervise_standby')
 _up_warm = _warm_partial(_warm_call, '_up_warm')
-_visible_holders = _warm_partial(_warm_call, '_visible_holders')
 _warm_env_settings = _warm_partial(_warm_call, '_warm_env_settings')
 _warm_given = _warm_partial(_warm_call, '_warm_given')
 _warm_kit_id = _warm_partial(_warm_call, '_warm_kit_id')
@@ -5824,7 +5695,6 @@ APP_DATA_INPUT_VERBS = {'tap', 'tap-label', 'swipe', 'pinch', 'multitouch', 'key
 def saved_data_holder(key, session, now=None):
     now = time.time() if now is None else now
     device = session.get('device') or _session_device(key) or 'solo'
-    owner = USERS.read_owner(_session_dir(key)) if device != 'solo' else None
     last_input = None
     if session.get('run'):
         try:
@@ -5843,7 +5713,7 @@ def saved_data_holder(key, session, now=None):
         except OSError:
             pass
     started = session.get('t_up')
-    return {'owner': owner, 'device': device, 'session': session['id'],
+    return {'device': device, 'session': session['id'],
             'age_s': round(max(0, now - started), 1) if started else None, 'last_input_age_s': last_input}
 
 
@@ -5851,8 +5721,7 @@ def stop_saved_data_holder(key, holder, store, timeout=120):
     """Send the existing supervisor stop request only to the exact session selected by the caller."""
     sid = holder['session']
     current = SS.read(key)
-    if (not current or current.get('id') != sid or (current.get('app_data') or {}).get('store') != str(store)
-            or (MULTI and USERS.read_owner(_session_dir(key)) != holder['owner'])):
+    if not current or current.get('id') != sid or (current.get('app_data') or {}).get('store') != str(store):
         return False
     if supervisor_alive(current):
         by = dict(stop_requester('up: take over the saved app data this session holds', 'up'), addressed={'session': sid})
@@ -5895,17 +5764,15 @@ def app_data_holder(store, sid, bundle_id, take_over=None):
                 raise Fail('busy', "%s's saved data on device %s is held by flb's build helper (device %s, %s)"
                            % (bundle_id, app_data_device(), dev, why), holder=holder,
                            next='flb end-own-exec-host   (ends the helper), or wait for the build tool and run this again')
-            owns = not MULTI or bool(CALLER and holder['owner'] == CALLER)
-            if take_over == holder['session'] and owns and stop_saved_data_holder(_p, holder, store):
+            if take_over == holder['session'] and stop_saved_data_holder(_p, holder, store):
                 return dict(holder, ended=True)
             age = 'age unknown' if holder['age_s'] is None else 'up %.0f s' % holder['age_s']
             idle = ('no recent input recorded' if holder['last_input_age_s'] is None else
                     'last input %.0f s ago' % holder['last_input_age_s'])
             next_step = app_data_busy_next(dev)
-            if owns:
-                next_step += '; retry the same up with --take-over-data %s to end that session and use its data' % holder['session']
-            raise Fail('busy', "%s's saved data is in use by another session on %s (owner %s, %s, %s)"
-                       % (bundle_id, dev, holder['owner'] or ('unknown' if MULTI else 'local user'), age, idle),
+            next_step += '; retry the same up with --take-over-data %s to end that session and use its data' % holder['session']
+            raise Fail('busy', "%s's saved data is in use by another session on %s (owner local user, %s, %s)"
+                       % (bundle_id, dev, age, idle),
                        holder=holder, next=next_step)
     if take_over:
         raise Fail('busy', 'the selected session no longer holds this app data. Retry up without --take-over-data',
@@ -5927,8 +5794,6 @@ def take_over_exec_host(key, o):
     devdir = _session_dir(key)
     if key == SS.SOLO:
         return {'error': 'not a named device'}
-    if MULTI and CALLER and USERS.read_owner(devdir) != CALLER:
-        return {'not_yours': True}
     slots, fds = devdir / 'exec-slots', []
     try:
         for p in (sorted(slots.iterdir()) if slots.is_dir() else []):
@@ -6167,18 +6032,6 @@ def _learn_services_at_down(s, alive):
     return row
 
 
-def _forward_rows(devdir, rows):
-    """review 9 I1: the host names a member maps (api.corp.internal, an SSO host) are shown to the device's owner and to
-    admins only. status and ps are open to every member of a box; they keep the id, the address and the counters."""
-    try:
-        mine = not MULTI or USERS.is_admin(CALLER) or USERS.read_owner(Path(devdir)) == CALLER
-    except Exception:   # noqa: BLE001
-        mine = False
-    if mine:
-        return rows
-    return [{k: v for k, v in r.items() if k not in ('name', 'name_mapped', 'name_why', 'names_limited')} for r in rows]
-
-
 def release_dead_mounts(s: dict) -> None:
     """For a session that has ended with no process left: the mounts a runner that was killed could not release. The
     mount helper is the installed kit's; on the lab route nothing is done."""
@@ -6286,7 +6139,7 @@ def stop_requester(why=None, verb='down'):
     RUN/stop-requests.jsonl, so a stop nobody expected names its source (B8: the session keeper of an earlier MCP connection)"""
     me = os.getpid()
     ppid, uid = _proc_ppid_uid(me)
-    return {'t': round(time.time(), 3), 'why': _why_text(why), 'caller': CALLER, 'pid': me, 'uid': uid,
+    return {'t': round(time.time(), 3), 'why': _why_text(why), 'pid': me, 'uid': uid,
             'command': (os.path.basename(sys.argv[0] if sys.argv else '') or 'frostline')[:40], 'verb': verb,
             'parent': _proc_comm(ppid) if ppid else None}
 
@@ -8860,48 +8713,19 @@ def _run_source(run, current=None):
 
 
 def _run_arg(name):
-    """Resolve the read source first. Fallback only considers runs the caller may read."""
+    """The run NAME names (the newest for none or `last`), the way it was found, and the session record that made it."""
     import frostline_runs as FRU
     current = read_session()
-    if USERS.multi_user() and name in (None, '', 'last'):
-        if current and current.get('run') and Path(current['run']).is_dir() and not FRU.is_internal(Path(current['run']).name):
-            d = Path(current['run'])
-            _, source = _run_source(d, current)
-            if not USERS.code_read_denial(AGENT_ROOT, source['device'], source, DEVICE, RUN_OWNER_ONLY):
-                require_read(source, source['device'])
-                return FRU, d.resolve(), "this device's last session", current
-        rows = _readable_runs(1, own=True)   # the implicit "last" never lands on a run that was only shared with the caller
-        d, how = (Path(rows[0]['path']), 'the newest run record of yours') if rows else (None, 'no run records of yours yet')
-    else:
-        d, how = FRU.resolve(name, RUNS, current)
+    d, how = FRU.resolve(name, RUNS, current)
     if d is None:
         raise Fail('not-found', how, next='frostline run list')
-    saved, source = _run_source(d, current)
-    try:
-        require_read(source, source['device'])
-    except Fail as failure:
-        if failure.kind == 'permission' and name not in (None, '', 'last') and USERS.multi_user() and not USERS.read_actor()[1]:
-            # a run the caller cannot read answers exactly as a run that does not exist: a guessed name confirms nothing
-            raise Fail('not-found', 'no run named %s' % name, next='frostline run list') from None
-        raise
+    saved, _ = _run_source(d, current)
     return FRU, d.resolve(), how, saved
 
 
-def _readable_runs(limit, internal=False, own=False):
+def _list_runs(limit, internal=False):
     import frostline_runs as FRU
-    if not USERS.multi_user() or USERS.read_actor()[1]:
-        return FRU.list_runs(RUNS, limit, internal=internal)
-    rows = []
-    actor = USERS.read_actor()[0]
-    for row in FRU.list_runs(RUNS, None, internal=internal):
-        _, source = _run_source(row['path'])
-        if own and USERS.read_owner(Path(row['path'])) != actor:
-            continue
-        if not USERS.code_read_denial(AGENT_ROOT, source['device'], source, DEVICE, RUN_OWNER_ONLY):
-            rows.append(row)
-            if len(rows) >= limit:
-                break
-    return rows
+    return FRU.list_runs(RUNS, limit, internal=internal)
 
 
 def cmd_run(a):
@@ -10590,7 +10414,7 @@ def _relaunch_stage_locked(s, a):
         raise Fail('usage', 'relaunch --app needs the device host, and this session runs without it (its darlingserver and device '
                    'jobs restart each generation); start it with `frostline up APP --dev` (or --variant device / services)',
                    variant=s.get('variant'), needs='down + up', next='frostline down; frostline up --dev --app %s' % a.app)
-    app = _resolve_caller_app(a, a.app) or _checked_member_app_path(a, a.app)
+    app = _resolve_caller_app(a, a.app) or a.app
     if not (Path(app) / 'Info.plist').is_file():
         why = unreadable_why(app)   # lab 3 v50 (hand-ported onto lab 4 L4-0140's _relaunch_stage)
         if why:
@@ -10791,7 +10615,6 @@ def _doctor_bisect(a):
     options, then one option of the failed launch at a time (ERR.bisect_launch). Each launch is ended again, a kept failed session first."""
     s = read_session()
     run = _run_arg(a.run)[1] if a.run else (Path(s['run']) if s and s.get('run') else None)   # a run of this box's runs folder, never any other directory
-    run = _run_arg('last')[1] if USERS.multi_user() and not a.run else run   # a team box: read-gated as `doctor RUN` is (bisect launches its app)
     try:
         import frostline_sessions as SS
 
@@ -10922,16 +10745,11 @@ def _selector(cmd, value, where, depth: int = 0):
 import frostline_maestro as MAE   # noqa: E402  lab 4 L4-0220
 
 
-def _member_quiet():
-    """lab 4 L4-0233 (#438 second review N6): a member's flow errors name places (line, column), never file contents"""
-    return MULTI and not GATED and not USERS.is_admin(CALLER)
-
-
 def _flow_display_path(path: Path) -> Path:
     """a file of the extracted flow folder is named by the caller's own path, never the service's scratch"""
-    if FLOW_CORE_TREE is not None and OUTS is not None and str(FLOW_CORE_TREE) in OUTS.map:
+    if FLOW_CORE_TREE is not None and str(FLOW_CORE_TREE) in PRIVATE_PATHS:
         try:
-            return Path(OUTS.map[str(FLOW_CORE_TREE)]) / path.relative_to(FLOW_CORE_TREE)
+            return Path(PRIVATE_PATHS[str(FLOW_CORE_TREE)]) / path.relative_to(FLOW_CORE_TREE)
         except ValueError:
             pass
     return path
@@ -11048,8 +10866,7 @@ def _flow_load(path, app_id=None, selected=None):
     bad = set(header) - FLOW_HEADER_KEYS
     if bad:
         raise FlowSpecError('flow config key(s) %s not supported by frostline flow (supported: %s)'
-                            % ('(%d)' % len(bad) if _member_quiet() else ', '.join(sorted(map(str, bad))),
-                               ', '.join(sorted(FLOW_HEADER_KEYS))))
+                            % (', '.join(sorted(map(str, bad))), ', '.join(sorted(FLOW_HEADER_KEYS))))
     cur = (read_session() or {}).get('app') or {}
     f = fixture(cur)
     session_id = cur.get('bundle_id') or (cur.get('app') or {}).get('bundle_id') or (f.BUNDLE_ID if f else None)
@@ -11071,7 +10888,7 @@ def _flow_load(path, app_id=None, selected=None):
             alias = {'flow': want, 'session': session_id, 'why': 'a variant of the flow\'s app (bundle id + one suffix)'}
         else:
             raise FlowSpecError('appId %s: this session runs %s (--app-id %s runs the flow on it)'
-                                % ('(the flow\'s)' if _member_quiet() else repr(want), session_id, session_id))
+                                % (repr(want), session_id, session_id))
     cache, stats = {}, {'files': 1, 'commands': collections.Counter()}
     steps = flow_parse(raw, path, [path], cache, stats, header)
     for hook in ('onFlowStart', 'onFlowComplete'):
@@ -11098,8 +10915,7 @@ def _flow_file(base, rel, stack, cache, stats, where, inherited_app_id=None):
         sub_header, raw = _flow_docs(p)
         bad = set(sub_header) - FLOW_HEADER_KEYS
         if bad:
-            raise FlowSpecError('%s: config key(s) %s not supported' % (p.name, '(%d)' % len(bad) if _member_quiet() else
-                                                                        ', '.join(sorted(map(str, bad)))))
+            raise FlowSpecError('%s: config key(s) %s not supported' % (p.name, ', '.join(sorted(map(str, bad)))))
         if 'appId' not in sub_header:
             sub_header = dict(sub_header, appId=inherited_app_id)
         cache[key] = (sub_header, flow_parse(raw, p, stack + [p], cache, stats, sub_header))
@@ -12464,8 +12280,6 @@ def _flow_step(s, st, out_dir, state):
                 argv.append('--clear-state')
             state['launch_failed'] = True
             up_args = parser().parse_args(argv)
-            if selected and selected.get('app') and MULTI and not USERS.is_admin(CALLER):
-                up_args._flow_app_selection = selected['app']
             res = _launch_up(up_args)
             if not res.get('ok', False):
                 raise StepFailed('launchApp: ' + flow_diagnostic(state, res.get('error') or 'launch failed'))
@@ -13047,9 +12861,6 @@ def flow_env_file(path):
         text = sys.stdin.read()
     else:
         p = Path(path)
-        if CALLER is not None:   # L4-0228 (#438 review M3): this process is the service user, not the caller: their own
-            raise Fail('usage', '--env-file PATH is read as the service user; pass the values on stdin (--env-file -), as '
-                       'the frostline command does with your file', next='frostline flow F.yaml --env-file %s' % p)
         try:
             st = p.stat()
         except OSError as e:
@@ -13340,34 +13151,6 @@ SCRUB_SHAPES = (re.compile(rb'Fl-[A-Za-z0-9_-]{12,}'), re.compile(rb'(?:frosty|l
 SCRUB_SKIP = {'.png', '.jpg', '.jpeg', '.mp4', '.mov', '.raw', '.rgba', '.gz', '.zst', '.tar'}
 
 
-def _scrub_allowed():
-    """L4-0228 (#438 review H1): the folders a member's _scrub may rewrite: the runs (and their native app runs) of sessions
-    on devices the member owns, and of runs recorded as theirs (the run's owner in the ownership store, recorded by their up)"""
-    out = set()
-    sessions = []
-    try:
-        for key, doc in stored_sessions().items():
-            if key != SS.SOLO and USERS.read_owner(_session_dir(key)) == CALLER:
-                sessions.append(doc)
-    except OSError:
-        pass
-    try:
-        for r in RUNS.iterdir():
-            if USERS.read_owner(r) == CALLER:
-                sessions.append({'run': str(r)})
-    except OSError:
-        pass
-    for s in sessions:
-        if s.get('run'):
-            out.add(Path(s['run']).resolve())
-            own = own_app_run(s)
-            if own:
-                out.add(Path(own).resolve())
-        if s.get('app_run'):
-            out.add(Path(s['app_run']).resolve())
-    return out
-
-
 def cmd_scrub(a):
     """lab 4 L4-0151 (hidden): redact the scoreboard's secret values in this state's own run dirs, as the CLI's user. An installed
     kit's runs are its service user's (mode 0700), so the caller's scrub could not read them (the build stream's run.py crashed
@@ -13378,7 +13161,6 @@ def cmd_scrub(a):
         raise Fail('usage', 'stdin: {"paths": [...], "values": [...]}')
     vals = sorted({str(v).encode() for v in req.get('values') or [] if str(v)}, key=len, reverse=True)
     root = R.resolve()
-    mine = _scrub_allowed() if MULTI and not USERS.is_admin(CALLER) else None   # L4-0228 (#438 review H1)
     done, refused, unreadable, checked, redacted = [], [], 0, 0, 0
     for raw in req.get('paths') or []:
         try:
@@ -13387,9 +13169,6 @@ def cmd_scrub(a):
             refused.append(raw)
             continue
         if p != root and root not in p.parents:
-            refused.append(raw)
-            continue
-        if mine is not None and not any(p == m or m in p.parents for m in mine):
             refused.append(raw)
             continue
         files = [p] if p.is_file() else [Path(d) / n for d, _, ns in os.walk(p) for n in ns] if p.is_dir() else []
@@ -14993,7 +14772,7 @@ def _ls_prep_once(app, me, env):
 
 def _core_step_only(name, also=False):
     """REVIEW-1787 B1: a step of the core's own verbs (core_role "step" in the catalog) is nobody's to type, whoever they are"""
-    assert name in USERS.CORE_STEPS, name
+    assert name in NAMES.CORE_STEPS, name
     if not (CORE_STEP or also):
         raise Fail('usage', 'unknown command %s' % name, next='frostline help')
 
@@ -15084,9 +14863,8 @@ def cmd_warm_app(a):
     return lifecycle.warm_app(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
-def warm_shots_dir(member=None):
-    base = R / 'shots'
-    return base / 'users' / member if member else base
+def warm_shots_dir():
+    return R / 'shots'
 
 
 def cmd_evidence(a):
@@ -15165,8 +14943,6 @@ def kit_version():
     # canon4.35.1 (root, team box): `version` is the release number (4.35), as users compare it with the download; the recipe
     # format (4.12.0, which never moves) is `format`. Nothing reads `version` from this output (frostline_update reads the kit files).
     out = {'ok': True, 'cmd': 'version', 'release': release, 'version': release.split()[-1] if release else None}
-    if callable(getattr(USERS, 'read_denial', None)) and not {'status', 'ui-tree', 'wait-stable'} & USERS.READ_ONLY:
-        out['private_device_reads'] = True
     try:
         rc = json.loads((home / 'stack/core.json').read_text())
         out.update(format=rc.get('version'), recipe=((rc.get('kit') or {}).get('recipe_content_sha256') or '')[:12] or None)
@@ -15198,402 +14974,68 @@ def public_source_offer(so):
     return so
 
 
-def _member_cap_check(dev: str | None) -> None:
-    """a member's devices up at once are capped (frostline_users.member_device_cap), so one member's agents leave room on a
-    shared box: a further device is refused, naming the member's devices that are up. The count includes launches written
-    but not yet supervised, so under devices/CPUS.lock it and the session write that follows are one step. Only the warm
-    pool's own free standbys are left out (they are the host's until claimed)."""
-    if not MULTI or GATED or not dev or dev in (BG_DEVICE, LS_DEVICE) or CALLER is None or USERS.is_admin(CALLER):
-        return
-    held = set()
-    for path, x in _sessions_reserving():
-        standby = x.get('standby') or {}
-        if standby.get('pool') and not standby.get('claimed_at'):
-            continue
-        row = _holder(path, x)
-        if row['device'] not in (None, dev, BG_DEVICE, LS_DEVICE) and row.get('owner') == CALLER:
-            held.add(row['device'])
-    cap = USERS.member_device_cap()
-    if len(held) < cap:
-        return
-    shown = sorted(USERS.shown_device(CALLER, d) or d for d in held)
-    raise Fail('full', 'device cap reached (%d): your devices %s are up; stop one first (frostline --device NAME down)'
-               % (cap, ', '.join(shown)), next='frostline devices', devices=shown, cap=cap)
+PRIVATE_PATHS: dict[str, str] = {}   # a private path the core handed this call (its I/O folder) -> the path the caller named, for the answer
 
 
-@contextlib.contextmanager
-def _member_cap_held(dev: str | None) -> Generator[None]:
-    """the cap re-counted under devices/CPUS.lock, held while the caller publishes what the next count must see"""
-    if not MULTI:
-        yield
-        return
-    (AGENT_ROOT / 'devices').mkdir(parents=True, exist_ok=True)
-    fd = os.open(AGENT_ROOT / 'devices' / 'CPUS.lock', os.O_RDWR | os.O_CREAT, 0o644)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        _member_cap_check(dev)
-        yield
-    finally:
-        os.close(fd)
-
-
-def _member_cap_gate(cmd: str, dev: str) -> None:
-    """the early answer of _member_cap_check, before anything is staged (up_effects and the standby claim check again)"""
-    try:
-        _member_cap_check(dev)
-    except Fail as error:
-        emit({'ok': False, 'cmd': cmd, 'error': error.kind, 'message': error.message, **error.extra})
-        sys.exit(EXIT['full'])
-
-
-def _owner_gate(cmd, force, sub=None):
-    """lab 4 L4-0224: in multi-user mode another caller's device is theirs (frostline_users.py): one JSON line and exit 2
-    when CMD may not run on this command's device; the caller's own unowned device is claimed on first use"""
-    if not MULTI or GATED:
-        return
-    dev = _DEV_ARG if _DEV_ARG and _DEV_ARG != 'auto' else None
-    devdir = AGENT_ROOT / 'devices' / dev if dev else None
-    if SOLO and dev is None:   # L4-0232 (team decision a): the whole-box session is an admin's, by an explicit --solo
-        if not USERS.is_admin(CALLER):
-            _refuse(cmd, ('the solo session (the whole box) is for admins (group %s)' % USERS.ADMIN_GROUP,
-                          'frostline %s   (on your own device, %s)' % (cmd, USERS.default_device(CALLER))))
-        if cmd == 'up':
-            others = sorted({(x.get('device') or k, USERS.read_owner(_session_dir(k))) for k, x in live_sessions() if k != SS.SOLO})
-            others = [(d, o) for d, o in others if o and o != CALLER]
-            if others and not force:
-                _refuse(cmd, ('up --solo takes the whole box, and other members\' devices are up: %s'
-                              % ', '.join('%s (%s)' % x for x in others),
-                              'frostline up --solo --force   (stops nothing, but their next launches wait), or frostline up'),
-                        devices=[d for d, _ in others])
-        return
-    s0 = read_session()
-    live = bool(s0 and s0.get('state') not in ('ended', 'failed') and supervisor_alive(s0))
-    refused = USERS.device_check(cmd, dev, devdir, CALLER, live, force, sub=sub)
-    if refused:
-        emit({'ok': False, 'cmd': cmd, 'error': 'permission', 'message': refused[0], 'next': refused[1],
-              'device': dev, 'owner': USERS.read_owner(devdir), 'caller': CALLER})
-        sys.exit(EXIT['permission'])
-    if cmd == 'up' and dev and not live and not USERS.is_admin(CALLER):
-        _member_cap_gate(cmd, dev)
-    if dev and dev == USERS.default_device(CALLER) and not live and USERS.read_owner(devdir) is None:
-        USERS.claim(devdir, CALLER)   # the caller's own device is theirs from their first command on it
-
-
-OWN_FORCE = {'add', 'up', 'data', 'push-file', 'relaunch', 'remove', '_test-step', 'snapshot'}
-OWNER_FORCE = False   # set by main(): an admin's --force on a shared box   # L4-0228: commands whose parser has its own --force (tests/test_users.py checks the parser against it)
-
-
-OUTS = None   # lab 4 L4-0233: a member's output paths (frostline_users.Outputs), moved into their stage when the command ends
-
-
-def _own_run(arg):
-    """lab 4 L4-0233 (#438 second review N7): a member's report/doctor --run must be one of their own runs (the run's recorded owner,
-    written by their `up`), under the state's runs: never any folder or another member's session id"""
-    try:   # a session id names a run under the state's runs (never a folder relative to the caller's cwd)
-        p = Path(arg) if os.path.isabs(str(arg)) else Path(CFG.runs) / str(arg)
-        p = p if p.is_dir() else None
-        ok = p is not None and Path(p).resolve().parent == Path(CFG.runs).resolve() and USERS.read_owner(p) == CALLER
-    except OSError:
-        ok = False
-    if not ok:
-        raise USERS.StageError(13, 'on a shared box --run names one of your own runs (frostline devices / your up output)', str(arg))
-    return str(Path(p).resolve())
-
-
-def _lexical_path(value: str | Path) -> str:
-    """VALUE as an absolute path by its spelling alone (nothing on disk is looked at); `//x` and `///x` are `/x`"""
-    return '/' + os.path.abspath(os.path.expanduser(value)).lstrip('/')
-
-
-def _under(path: str, roots: tuple[str, ...]) -> tuple[str, ...] | None:
-    """the components of PATH below one of ROOTS (() for a root itself), None when it is under none: strings only"""
-    for root in roots:
-        if path == root:
-            return ()
-        if path.startswith(root + '/'):
-            return tuple(path[len(root) + 1:].split('/'))
-    return None
-
-
-def _passes_through(value: str, roots: tuple[str, ...]) -> bool:
-    """whether the spelling of VALUE goes below one of ROOTS on the way, `..` included: strings only"""
-    current = '/'
-    for part in os.path.join(os.getcwd(), os.path.expanduser(value)).split('/'):
-        if part == '..':
-            current = os.path.dirname(current)
-        elif part not in ('', '.'):
-            current = os.path.join(current, part)
-            if _under(current, roots):
-                return True
-    return False
-
-
-def _installed_app(value: str | None) -> str | None:
-    """team papercut (11-26, a member's agent on the team box, 8 times in a night): `up --app STATE/apps/<you>/<name>.app`, the
-    path where your own added app is installed, was refused as an input you cannot read (members cannot read STATE/apps).
-
-    A member's value that points into STATE/apps is decided by its spelling, so nothing a member names there is ever looked at
-    as the service user (the answer for a target that exists is the answer for one that does not). Your own
-    STATE/apps/<you>/<name>.app and a shared STATE/apps/<name>.app select the registry's app at exactly that path (never
-    another app with the same or a longer name): that path is returned. Everything else there is refused. None: the value
-    does not point into STATE/apps (a name, or a path elsewhere)."""
-    if not value or value == '-' or not ('/' in value or value.startswith('~') or value.endswith('.app')):
-        return None
-    apps = H.apps_dir(CFG)
-    try:
-        roots = tuple(dict.fromkeys((_lexical_path(apps), _lexical_path(os.path.realpath(apps)))))
-        parts = _under(_lexical_path(value), roots)
-        if parts is None and not _passes_through(value, roots):
-            return None
-    except OSError:   # a relative value and your current folder is gone
-        return None
-    mine = parts is not None and len(parts) == 2 and parts[0] == CALLER
-    shared = parts is not None and len(parts) == 1
-    if (mine or shared) and parts[-1].endswith('.app') and not parts[-1].startswith('.'):
-        wanted = str(apps.joinpath(*parts))
-        if any(row['path'] == wanted for row in H.list_apps(CFG)):
-            return wanted
-        raise Fail('not-found', 'no added app is installed at that path', next='frostline apps   (your apps and the shared ones, by name)')
-    if parts is not None and len(parts) > 1 and parts[0] != CALLER and not parts[0].endswith('.app'):
-        message = 'that path is an app installed for another member; you can launch your own apps and the shared ones'
-    else:
-        message = 'that path is in the installed-app folder but does not name an app of yours or a shared one'
-    raise Fail('permission', message, next='frostline apps   (your apps and the shared ones, by name)')
-
-
-def _member_installed_apps(a: argparse.Namespace) -> None:
-    """select the installed apps a member names by path (see _installed_app), before any input check. The selected paths are
-    recorded in a._installed_apps: they are resolved, so no later step reads one as a name or as a path of the caller's"""
-    a._installed_apps = ()
-    if not MULTI or USERS.is_admin(CALLER) or a.cmd not in ('up', 'relaunch', 'flow'):
-        return
-    for attr in ('app', 'target') if a.cmd == 'up' else ('app',):
-        selected = _installed_app(getattr(a, attr, None))
-        if selected is not None:
-            setattr(a, attr, selected)
-            a._installed_apps += (selected,)
-
-
-def _member_io(a):
-    """lab 4 L4-0233 (#438 second review N1/N3/N6/N7): on a shared box every path a member names is the service user's to
-    act on, so it goes through one place: output paths must be in the caller's stage and are written to a scratch of the
-    service user's own, then moved into the stage by fd (USERS.Outputs); input files are read through a stage fd; runs must be
-    the caller's own; secrets and push-file sources come on stdin (the client reads them as you). Admins, the service user and
-    single-user boxes are unchanged. Verified admin flow stages use the same private publication boundary."""
-    global FLOW_CORE_TREE, FLOW_BOUNDED, OUTS
+def _core_io(a):
+    """`flow` takes its files from the core's private I/O folder (FROSTLINE_CORE_IO_DIR, one per call): the caller's own paths
+    survive only in messages (PRIVATE_PATHS maps the private ones back)."""
+    global FLOW_CORE_TREE, FLOW_BOUNDED
     a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
     a._core_registry_app = None
-    _member_installed_apps(a)
-    # The core creates a private directory per call. The caller's path
-    # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('flow',)
-    core_io = os.environ.pop('FROSTLINE_CORE_IO_DIR', '') if bound_io else ''
-    if a.cmd == 'flow' and not core_io:   # the flow engine is a step of the core's `flow`: it takes the caller's files from the core's run folder
+    if a.cmd != 'flow':
+        return
+    core_io = os.environ.pop('FROSTLINE_CORE_IO_DIR', '')
+    if not core_io:   # the flow engine is a step of the core's `flow`: it takes the caller's files from the core's run folder
         _refuse('flow', ('flow runs through the installed frostline command', 'frostline flow FILE.yaml'))
-    if bound_io and core_io:
-        prefix, name = {
-            'flow': ('archive-', 'plan.yaml'),
-        }[a.cmd]
-        try:
-            work = Path(core_io)
-            parent = (R / 'core-io').resolve(strict=True)
-            st = work.lstat()
-            if (GATED or os.geteuid() != os.getuid()
-                    or not work.name.startswith(prefix) or work.parent != parent
-                    or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid()
-                    or stat.S_IMODE(st.st_mode) != 0o700):
-                raise ValueError('invalid private caller I/O directory')
-        except (OSError, ValueError):
-            _refuse(a.cmd, ('invalid private caller I/O directory', 'retry through the frostline command'))
-        OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs')
-        if a.cmd == 'flow':
-            try:
-                original, root = Path(a.file), Path(a.flow_root or '')
-                if ('\x00' in a.file or not original.is_absolute() or '..' in original.parts
-                        or original.suffix.lower() not in ('.yaml', '.yml')
-                        or not root.is_absolute() or '..' in root.parts or not original.is_relative_to(root)
-                        or a.secrets or (a.env_file and a.env_file != ['-'])):
-                    raise ValueError('invalid flow binding')
-                tree = work / 'flow'
-                info = tree.lstat()
-                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                    raise ValueError('invalid private flow folder')
-                FLOW_CORE_TREE = tree
-                FLOW_BOUNDED = True   # a caller's bytes are read with the bounded loader: no anchors or aliases, nodes and nesting limited
-                OUTS.map[str(tree)] = str(root)
-                a.file = str(tree / original.relative_to(root))
-                a._core_registry_app = 'flow'   # --app is an added app's name: the registry answers, no path of the caller's is read
-                if a.output:
-                    folder = work / 'output'
-                    folder.mkdir(mode=0o700)
-                    OUTS.map[str(folder)] = a.output
-                    a.output = str(folder)
-                if a.failure_as:
-                    OUTS.map[str(work / 'failure.png')] = a.failure_as
-                    a.failure_as = str(work / 'failure.png')
-            except (OSError, ValueError):
-                _refuse(a.cmd, ('invalid flow input', 'retry through the frostline command'))
-            return
-            return
-        private = str(work / name)
-        OUTS.map[private] = a.path
-        a.path = private
-        return
-    member_route = MULTI and not GATED and not USERS.is_admin(CALLER)
-    caller_app = CALLER and not GATED and a.cmd in ('up', 'relaunch') and bool(_member_inputs(a))
-    if not (member_route or caller_app):
-        return
-    OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs', AGENT_ROOT)
-    cmd = a.cmd
     try:
-        if cmd == 'snapshot' and a.out and not a.action:
-            a.out = OUTS.dir(a.out)
-        # lab 4 L4-0240 (#438 review #3 R3): input paths are read as the service user: only what the member could read
-        inputs = _member_inputs(a)
-        for x in inputs:
-            USERS.member_may_read(CALLER, x)
-        if inputs:
-            work = OUTS._scratch()
-            OUTS.items.append(('temp', None, work / 'cleanup', False))
-            snapshots = {}
-            replacements = {str(x): str(USERS.snapshot_input(CALLER, x, work, snapshots)) for x in inputs}
-            app_input = getattr(a, 'app', None) or getattr(a, 'target', None)
-            a._member_app_snapshot = replacements.get(app_input)
-            for original, private in snapshots.items():
-                OUTS.map[str(private)] = original
-            if getattr(a, 'path_alias', None):
-                a.path_alias = [left + '=' + str(snapshots.get(right, right))
-                                for left, right in (alias.split('=', 1) for alias in a.path_alias)]
-            for key, value in vars(a).items():
-                if isinstance(value, str) and value in replacements:
-                    setattr(a, key, replacements[value])
-        if cmd in ('up', 'relaunch') and getattr(a, 'secrets', None) not in (None, '-'):
-            raise USERS.StageError(13, 'on a shared box --secrets comes on stdin (--secrets -): the frostline command reads your '
-                                       'file as you and hands it over', a.secrets)
-    except USERS.StageError as e:
-        OUTS.discard()
-        OUTS = None
-        _refuse(cmd, ('%s: %s' % (e.strerror, e.filename), 'frostline %s ...   (through the frostline command, which stages '
-                                                            'paths as you)' % cmd))
-    except Exception as e:
-        OUTS.discard()
-        OUTS = None
-        _refuse(cmd, ('input snapshot failed: %s' % type(e).__name__, 'retry through the frostline command'))
+        work = Path(core_io)
+        parent = (R / 'core-io').resolve(strict=True)
+        st = work.lstat()
+        if (GATED or os.geteuid() != os.getuid()
+                or not work.name.startswith('archive-') or work.parent != parent
+                or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid()
+                or stat.S_IMODE(st.st_mode) != 0o700):
+            raise ValueError('invalid private caller I/O directory')
+    except (OSError, ValueError):
+        _refuse(a.cmd, ('invalid private caller I/O directory', 'retry through the frostline command'))
+    try:
+        original, root = Path(a.file), Path(a.flow_root or '')
+        if ('\x00' in a.file or not original.is_absolute() or '..' in original.parts
+                or original.suffix.lower() not in ('.yaml', '.yml')
+                or not root.is_absolute() or '..' in root.parts or not original.is_relative_to(root)
+                or a.secrets or (a.env_file and a.env_file != ['-'])):
+            raise ValueError('invalid flow binding')
+        tree = work / 'flow'
+        info = tree.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError('invalid private flow folder')
+        FLOW_CORE_TREE = tree
+        FLOW_BOUNDED = True   # a caller's bytes are read with the bounded loader: no anchors or aliases, nodes and nesting limited
+        PRIVATE_PATHS[str(tree)] = str(root)
+        a.file = str(tree / original.relative_to(root))
+        a._core_registry_app = 'flow'   # --app is an added app's name: the registry answers, no path of the caller's is read
+        if a.output:
+            folder = work / 'output'
+            folder.mkdir(mode=0o700)
+            PRIVATE_PATHS[str(folder)] = a.output
+            a.output = str(folder)
+        if a.failure_as:
+            PRIVATE_PATHS[str(work / 'failure.png')] = a.failure_as
+            a.failure_as = str(work / 'failure.png')
+    except (OSError, ValueError):
+        _refuse(a.cmd, ('invalid flow input', 'retry through the frostline command'))
 
 
-def _pathish(x):
-    """an APP/TARGET argument that names a path (not an added app's name, OWNER/NAME or bundle id)"""
-    return bool(x) and x != '-' and (os.path.isabs(x) or x.startswith(('./', '../', '~')) or os.path.lexists(x))
-
-
-def _member_inputs(a):
-    """lab 4 L4-0240 (#438 review #3 R3): the input paths of this command a member names (checked by USERS.member_may_read)"""
-    if getattr(a, '_core_registry_app', None):
-        return []
-    cmd, out = a.cmd, []
-    installed = getattr(a, '_installed_apps', ())   # selected apps, not files of yours, whatever your current folder holds
-    if cmd in ('up', 'relaunch'):
-        out += [x for x in (getattr(a, 'app', None), getattr(a, 'target', None) if cmd == 'up' else None)
-                if x not in installed and _pathish(x)]
-    elif cmd == 'trust' and a.action == 'add-root' and a.target:
-        out.append(a.target)
-    elif cmd == 'data' and a.action == 'clear' and _pathish(a.target):
-        out.append(a.target)
-    return out
-
-
-CHILD_ENV_PREFIXES = ('FROSTLINE_CHILD_ENV_', 'FROSTLINE_UITEST_')
-CHILD_ENV_SWITCH = re.compile(r'[A-Za-z0-9_.,:=+-]{0,64}')
-
-
-def _member_child_env():
-    """lab 4 L4-0240 (#438 review #3 R4): sudo keeps FROSTLINE_CHILD_ENV_* and FROSTLINE_UITEST_* for the service user (UI-test
-    overrides and app-child switches). A member's values must be short switches, not paths: a path there pointed shipped
-    Frostline code (the Indium cache) at another member's folder. Others are dropped, with one note."""
-    if not MULTI or GATED or USERS.is_admin(CALLER):
-        return []
-    dropped = [k for k, v in os.environ.items() if k.startswith(CHILD_ENV_PREFIXES) and not CHILD_ENV_SWITCH.fullmatch(v)]
-    for k in dropped:
-        os.environ.pop(k, None)
-    if dropped:
-        print('frostline: on a shared box these variables take short switch values only (no paths); dropped: %s'
-              % ', '.join(sorted(dropped)), file=sys.stderr, flush=True)
-    return dropped
-
-
-def _member_io_finish():
-    if OUTS is None:
-        return
-    # Flow teardown normally reaps these already. Never publish while a
-    # supervisor still owns workers, including on an exceptional exit.
+def _stop_flow_recorders():
+    """a flow's recorders end with the command, whatever way it ends"""
     for recorder in list(_FLOW_RECORDERS):
         recorder.stop()
-    problems = OUTS.finish()
-    if problems:
-        print('frostline: could not move %d output(s) into your stage: %s' % (len(problems), '; '.join(problems[:3])),
-              file=sys.stderr, flush=True)
-    return problems
 
-
-
-
-def run_owner_refusal(device, cmd=None):
-    """Recheck device custody before every broker call."""
-    if not MULTI:
-        return None
-    denial = ('a code-mode run reaches only a device its member owns', 'frostline devices')
-    actor = USERS.read_actor()[0]
-    if not device or device == 'auto' or actor is None:
-        return denial
-    session = read_session()
-    owner = USERS.device_owner(AGENT_ROOT, device, session)
-    if owner == actor:
-        return None
-    if owner is None and session is None and USERS.may_start(actor, device, STATE):
-        if cmd in ('up', 'status', 'devices', 'add', 'apps', 'push-file', 'help', 'skill'):
-            return None
-        # nobody has started it and the caller may: say that, not that another member owns it
-        return (f'device {device} has no app running yet: start one first', 'frostline up APP   (in a script: await d.up(APP))')
-    return denial
 
 def _refuse(cmd, refused, **extra):
-    kind = USERS.denial_kind(refused[0])
-    emit(dict(extra, ok=False, cmd=cmd, error=kind, message=refused[0], next=refused[1], caller=CALLER))
-    sys.exit(EXIT[kind])
-
-
-# r13 (root's ruling 1, 11-20): the default device belongs to an agent session, never to the account. A call of a caller with no
-# session that names no device works only when exactly one device of the account is live (that one); with two or more it is refused
-# and they are listed. `up` is not in the list: it starts the account's own default device, or says it is busy.
-ACTS_ON_LIVE_DEVICE = frozenset((
-    'net', 'status', 'look', 'tap', 'swipe', 'type', 'key', 'back', 'pinch', 'multitouch', 'tap-label', 'screenshot',
-    'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'logs', 'down', 'relaunch', 'record', 'take', 'frame',
-    'audio', 'motion', 'rotate', 'appearance', 'posture', 'open-url', 'expect', 'stats', 'snapshot', 'run'))
-
-
-def own_live_devices():
-    """the devices of the caller that have a live session"""
-    out = []
-    for k, x in live_sessions():
-        if (x.get('standby') or {}).get('pool') and not x['standby'].get('claimed_at'):
-            continue   # lab 3 v198 (REVIEW-1266 P1-3): the pool's standby is no device the member acts on
-        if k != SS.SOLO and USERS.read_owner(_session_dir(k)) == CALLER:
-            out.append(k)
-    return sorted(out)
-
-
-def _sessionless_device(cmd):
-    if not (MULTI and CALLER and not GATED and not _DEV_GIVEN and not SOLO and cmd in ACTS_ON_LIVE_DEVICE):
-        return
-    live = own_live_devices()
-    if len(live) >= 2:
-        emit({'ok': False, 'cmd': cmd, 'error': 'usage', 'devices': live,
-              'message': 'you have %d devices up (%s) and this call names none: no call lands on a device by guessing' % (len(live), ', '.join(live)),
-              'next': 'frostline --device %s %s   (or export FROSTLINE_DEVICE=NAME once for this shell)' % (live[0], cmd)})
-        sys.exit(EXIT['usage'])
-    if len(live) == 1 and live[0] != DEVICE:
-        os.environ['FROSTLINE_DEVICE'] = live[0]
-        set_device(live[0])
+    emit(dict(extra, ok=False, cmd=cmd, error='permission', message=refused[0], next=refused[1]))
+    sys.exit(EXIT['permission'])
 
 
 SETTLE_HOLD = 'settling.'   # the name a settle watch's lock file starts with (adapters/hostfacts settle_hold_linux.go)
@@ -15659,7 +15101,7 @@ def main(*, headless_tree=None):
     G.detach_stdin(argv)   # tooling lane: stdin is /dev/null unless this command reads it (no `< /dev/null` needed)
     # lab 4 L4-0228 (#438 review C3): the device name is checked before anything uses it (exec and test --headless run
     # before the parser, and --device ../x pointed STATE at a folder the caller made)
-    if problem := MEMBER_DEVICE_ERROR or USERS.device_name_error(_DEV_ARG, allow_auto=argv[:1] != ['add']):
+    if problem := NAMES.device_name_error(_DEV_ARG, allow_auto=argv[:1] != ['add']):
         emit({'ok': False, 'cmd': argv[0] if argv else '', 'error': 'usage', 'message': problem})
         sys.exit(EXIT['usage'])
     if removed := CU.removed_box_command(argv):
@@ -15667,11 +15109,6 @@ def main(*, headless_tree=None):
         sys.exit(EXIT['usage'])
     if headless_tree is not None and (argv[:1] != ['test'] or '--headless' not in argv):
         sys.exit(EXIT['usage'])
-    _member_child_env()   # L4-0240 (review #3 R4): before exec, test and every launch read them
-    if MULTI and not GATED and argv and not ((CORE_STEP or (argv[0] == '_record-capture' and os.environ.get('FROSTLINE_RECORD_WORKER') == '1')) and argv[0] in USERS.CORE_STEPS):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
-        refused = USERS.setup_check(argv[0], argv[1:], CALLER) or USERS.hidden_check(argv[0], CALLER)
-        if refused:
-            _refuse(argv[0], refused)
     if argv[:1] == ['setup']:   # canon4.8: frostline setup (stack/tools/frostline_setup.py; setup --help)
         setup = Path(CLI_FILE).resolve().with_name('frostline_setup.py')
         os.execv(sys.executable, [sys.executable, '-B', str(setup)] + sys.argv[2:])
@@ -15679,8 +15116,6 @@ def main(*, headless_tree=None):
         upd = Path(CLI_FILE).resolve().with_name('frostline_update.py')
         os.execv(sys.executable, [sys.executable, '-B', str(upd)] + sys.argv[2:])
     if headless_tree is not None:   # the launch tree's re-entry of `test --headless` (the core's _test-step started it)
-        _owner_gate(argv[0], '--force' in argv)
-        # this re-entry is the caller's own command, not a helper of one: the member rules of the run hold in it
         GATED = False
         import frostline_exec
         raw = sys.argv[1:]
@@ -15704,10 +15139,10 @@ def main(*, headless_tree=None):
         sys.exit(frostline_skill.run(argv[1:], json_out=not HUMAN))
     if not argv:   # devx: a short overview, not a usage error
         if HUMAN:
-            print('\n'.join(H.overview(UIO, CFG, visible_session)))
+            print('\n'.join(H.overview(UIO, CFG, read_session)))
         else:
             emit({'ok': True, 'cmd': 'overview', 'apps': [x['name'] for x in H.list_apps(CFG)],
-                  'runtime_ready': (R / 'machine.json').is_file(), 'session': (visible_session() or {}).get('state')})
+                  'runtime_ready': (R / 'machine.json').is_file(), 'session': (read_session() or {}).get('state')})
         sys.exit(0)
     if argv[:2] == ['help', 'first-hour']:   # tooling lane: the first-hour path, for a shell and (as JSON) for an agent
         if HUMAN:
@@ -15771,10 +15206,6 @@ def main(*, headless_tree=None):
     if argv[:1] == ['flow'] and not CU.help_requested(argv[1:]) and H.scoreboard_file(argv):
         emit({'ok': False, 'cmd': 'flow', 'error': 'removed', 'message': CU.RUN_LOCALLY})
         sys.exit(EXIT['usage'])
-    force = MULTI and '--force' in argv   # lab 4 L4-0224: an admin's override of another caller's device or app (any command)
-    if force and argv[:1] and (argv[0] not in OWN_FORCE or
-                                (argv[0] in ('up', 'relaunch', '_test-step') and '--clear-state' not in argv)):   # L4-0228 (#438 review L2): a command's own --force is kept
-        argv = [x for x in argv if x != '--force']
     try:
         a = _parse_dispatch(argv)
     except SystemExit as e:
@@ -15795,34 +15226,10 @@ def main(*, headless_tree=None):
     if SOLO and a.cmd == '_runtime' and a.serves != 'down':   # REVIEW-1799 B1, 1799b N1: the core adds --solo to a stop only; here it is the core's fault, refused before anything acts
         emit({'ok': False, 'cmd': a.cmd, 'error': 'internal', 'message': 'a launch step was handed --solo, which the core never asks for'})
         sys.exit(EXIT['internal'])
-    a.owner_force = force
-    global OWNER_FORCE
-    OWNER_FORCE = force
-    _app_data_snapshot = a.cmd == 'snapshot' and bool(getattr(a, 'action', None))
-    if not _app_data_snapshot:
-        _sessionless_device(a.cmd)
-    global READ_GATE, OUTS
-    read_verb = 'record' if a.cmd == '_record-capture' else a.cmd   # the capture step is read as the verb it serves (a device read)
-    state_read = a.cmd == '_runtime' and a.serves == 'state'   # the runtime's read-only records of a device, asked by the core's read verbs
-    READ_GATE = (read_verb in USERS.DEVICE_READS and not _app_data_snapshot) or (a.cmd == 'control' and a.action == 'status') or state_read
-    read_command = READ_GATE or read_verb in USERS.RESOLVED_READS
-    READ_SOURCES.clear()
-    if read_command:
-        if USERS.multi_user() and USERS.read_actor()[0] is None:
-            _refuse(a.cmd, ('Frostline could not resolve the account requesting this read.', 'frostline devices'))
-        if READ_GATE and read_verb not in ('logs', 'record', 'audio', 'status', 'snapshot') and not state_read:
-            if denied := USERS.read_denial(AGENT_ROOT, DEVICE, read_session()):
-                _refuse(a.cmd, (denied, 'frostline devices'))
-    if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG, a.cmd)):
-        _refuse(a.cmd, refused)
     gate_cmd = {'_runtime': getattr(a, 'serves', None), '_test-step': 'test', '_record-capture': 'record'}.get(a.cmd, a.cmd)   # a step is gated as the verb it serves
-    solo_stop = SOLO and not _DEV_ARG and a.cmd == '_runtime' and gate_cmd == 'down'   # its request names the phase: lifecycle.serve gates it
-    if not read_command and a.dev_overlay is None and a.cmd != '_supervise' and not solo_stop and not (gate_cmd == 'up' and _DEV_ARG == 'auto'):
-        _owner_gate(gate_cmd, force, sub=getattr(a, 'action', None))
     if a.cmd == '_supervise' and not a.pool_refill:
         sys.exit(cmd_supervise(a.sid, step=a.step, resume_fd=a.resume_fd, resume_sha256=a.resume_sha256, overlay_source=a.overlay_source))
     if a.cmd == '_supervise':
-        _owner_gate('up', False)
         emit(_pool_refill(a))
         return
     if _DEV_ARG == 'auto' and gate_cmd != 'up':   # lab 4 L4-0097
@@ -15842,11 +15249,7 @@ def main(*, headless_tree=None):
         given = getattr(a, 'hard_timeout', None) is not None or getattr(a, 'deadline', None) is not None
         disarm = G.arm(a.cmd, limit, given, G.waits_of(a))
         await_settle(a.cmd)
-        if a.cmd in INPUT_COMMANDS:
-            selected = read_session()
-            if selected and selected.get('state') not in ('ended', 'failed'):
-                require_read(selected, DEVICE)
-        _member_io(a)
+        _core_io(a)
         if a.cmd in INPUT_COMMANDS - {'relaunch'}:
             _raise_if_app_exited(read_session() or {})
         held = FRAME.frame_step_hold(_frame_cli(), read_session() or {}) if a.cmd in INPUT_COMMANDS else None   # lab 3 v181
@@ -15885,31 +15288,17 @@ def main(*, headless_tree=None):
                         failure.extra.setdefault('effect', out['effect'])
                     raise
         disarm()
-        check_read_sources()
-        if OUTS is not None:
-            problems = _member_io_finish()
-            if problems:
-                out = dict(out or {}, ok=False, error='publication', message='; '.join(problems[:3]))
         if out is not None:
             emit(dict(out := ERR.classed(out), cmd=a.cmd))
             kind = out.get('error') if isinstance(out.get('error'), str) else None   # a result that names its failure kind
             sys.exit(0 if out.get('ok', True) else EXIT.get(kind, EXIT['error']))
         sys.exit(0)
     except G.Expired as e:   # tooling lane: the verb's --timeout (or its default) passed
-        _member_io_finish()
         emit({'ok': False, 'cmd': a.cmd, 'error': 'timeout', 'message': e.message(), 'timeout_s': round(e.limit, 2),
               'timeout_from': '--timeout' if e.given else 'default', 'next': e.next()})
         sys.exit(EXIT['timeout'])
     except Fail as f:
         disarm()
-        try:
-            check_read_sources()
-        except Fail as denied:
-            f = denied
-        if f.kind == 'permission' and READ_SOURCES and OUTS is not None:
-            OUTS.discard()
-            OUTS = None
-        _member_io_finish()
         extra = dict(f.extra)
         if not extra.get('next') and default_next(f.kind, a.cmd):   # lab 4 L4-0197: every error says what to do next
             extra['next'] = default_next(f.kind, a.cmd)
@@ -15925,26 +15314,21 @@ def main(*, headless_tree=None):
         emit(dict(extra, ok=False, cmd=a.cmd, error=f.kind, message=message))
         sys.exit(EXIT.get(f.kind, EXIT['error']))   # L4-0189: mismatch/not-drawn/occluded had no code (KeyError after the JSON line)
     except H.AddError as e:
-        _member_io_finish()
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': e.what, 'why': e.why, 'next': e.nxt})
         sys.exit(EXIT['usage'])
     except KeyboardInterrupt:
-        _member_io_finish()
         emit({'ok': False, 'error': 'cancelled', 'cmd': a.cmd, 'message': 'frostline %s was interrupted (Ctrl-C or a signal) before it finished: nothing after the interruption ran' % a.cmd,
               'next': 'frostline status   (what is up now), then repeat the command'})
         sys.exit(130)
     except PermissionError as e:   # tooling lane: the path, its owner and mode, and the fix (was a raw PermissionError(13, ...))
-        _member_io_finish()
         msg, extra = ERR.permission(e, a.cmd, os.environ.get('FROSTLINE_SERVICE_USER') or ('frostline' if INSTALLED else None), R)
         emit(dict(extra, ok=False, cmd=a.cmd, error='permission', message=msg))
         sys.exit(EXIT.get('permission', EXIT['error']))
     except subprocess.CalledProcessError as e:   # wishlist: a failed helper as a sentence with its own last line and a next step
-        _member_io_finish()
         msg, extra = ERR.helper_failed(e, a.cmd)
         emit(dict(extra, ok=False, cmd=a.cmd, error='tool-failed', message=msg))
         sys.exit(EXIT['error'])
     except Exception as e:   # unexpected: still one JSON line, and a sentence an agent can act on
-        _member_io_finish()
         if isinstance(e, OSError) and getattr(e, 'errno', None) in (28, 122, 30):   # a full disk, a quota, a read-only mount: the file, the operation, the room left
             msg, extra = ERR.oserror_where(e, 'running frostline %s' % a.cmd)   # (lab 4: "[Errno 28] No space left on device" alone)
             emit(dict(extra, ok=False, cmd=a.cmd, error='disk', message=msg, next='frostline gc --dry-run   (what can go), then frostline doctor --host'))
@@ -15954,11 +15338,7 @@ def main(*, headless_tree=None):
         sys.exit(EXIT['error'])
     finally:
         disarm()
-        problems = _member_io_finish()
-        if problems:
-            emit({'ok': False, 'cmd': a.cmd, 'error': 'publication',
-                  'message': 'output publication failed; inspect recovery locations'})
-            raise SystemExit(EXIT['error'])
+        _stop_flow_recorders()
 
 
 if __name__ == '__main__':

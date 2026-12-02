@@ -193,7 +193,7 @@ func (h *Add) row(added *ports.AppAdded) map[string]any {
 
 // launch is the recipe stored beside the app at path, as the caller may see it (the apps listing's rule).
 func (h *Add) launch(path string) json.RawMessage {
-	apps, err := h.Apps("")
+	apps, err := h.Apps()
 	if err != nil {
 		return nil
 	}

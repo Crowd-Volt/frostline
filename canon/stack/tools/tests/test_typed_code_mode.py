@@ -179,7 +179,6 @@ class TypedBroker(unittest.TestCase):
             "state": "ready",
             "app": {"app_name": "Pantry Fixed", "bundle_id": "example.Pantry"},
         }
-        require_read = mock.Mock()
         start = mock.Mock(return_value={"ok": True, "state": "ready"})
         parser = F.parser()
         host = Host(
@@ -188,7 +187,6 @@ class TypedBroker(unittest.TestCase):
                 "DEVICE": "d2",
                 "read_session": lambda: session,
                 "supervisor_alive": lambda _: True,
-                "require_read": require_read,
                 "_holder": F._holder,
                 "_resolve_caller_app": lambda _, name: name,
                 "up_phase_times": dict,
@@ -228,7 +226,6 @@ class TypedBroker(unittest.TestCase):
                     "already": True,
                 },
             )
-            require_read.assert_called_once_with(session, "d2")
             refusal = self.call(self.broker("drive"), "up", app="Another")
             self.assertEqual(refusal["error"], "busy")
             self.assertEqual(refusal["running_app"], "Pantry Fixed")

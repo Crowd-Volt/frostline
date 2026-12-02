@@ -72,7 +72,7 @@ func enrollCodeFrom(r io.Reader) (string, error) {
 //	_enroll redeem CODE   → {"account"}                 the caller redeems a code minted for ITS OWN uid
 //
 // The account's serve calls check and redeem as that account, so a code is useless on any other account's serve. A code minted for
-// another account, an unknown, expired or used one, are one answer and the code is not burned by a wrong account.
+// another account, an unknown, expired or used one, is one answer.
 func enrollHandler(store enrollStore, member enrollAccount, sign manifestSigner) service.Handler {
 	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
 		args, ok := service.TypedArguments(c.Args).(*schema.InternalEnrollArgs)
@@ -193,5 +193,5 @@ func enrollResult(v any) service.Reply {
 }
 
 func enrollRefusal(code wire.Code, err error) service.Reply {
-	return ownerRefusal(code, err)
+	return service.FailCode(code, err.Error()).Outcome()
 }

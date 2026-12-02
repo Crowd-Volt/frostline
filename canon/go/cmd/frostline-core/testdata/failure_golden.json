@@ -344,35 +344,11 @@
   "started": false
  },
  {
-  "name": "owner/usage/json",
-  "stdout": "",
-  "stderr": "",
-  "wire_code": "usage",
-  "wire_message": "usage: _owner get|set|clear|list KIND [NAME [OWNER]]",
-  "wire_effect": "none",
-  "row": "",
-  "wire_data": null,
-  "exit": 2,
-  "started": false
- },
- {
-  "name": "owner/usage/human",
-  "stdout": "",
-  "stderr": "",
-  "wire_code": "usage",
-  "wire_message": "usage: _owner get|set|clear|list KIND [NAME [OWNER]]",
-  "wire_effect": "none",
-  "row": "",
-  "wire_data": null,
-  "exit": 2,
-  "started": false
- },
- {
   "name": "enroll/usage/json",
   "stdout": "",
   "stderr": "",
   "wire_code": "usage",
-  "wire_message": "usage: _owner get|set|clear|list KIND [NAME [OWNER]]",
+  "wire_message": "usage: _enroll mint|revoke VALUE",
   "wire_effect": "none",
   "row": "",
   "wire_data": null,
@@ -384,35 +360,11 @@
   "stdout": "",
   "stderr": "",
   "wire_code": "usage",
-  "wire_message": "usage: _owner get|set|clear|list KIND [NAME [OWNER]]",
+  "wire_message": "usage: _enroll mint|revoke VALUE",
   "wire_effect": "none",
   "row": "",
   "wire_data": null,
   "exit": 2,
-  "started": false
- },
- {
-  "name": "owner/device/json",
-  "stdout": "",
-  "stderr": "",
-  "wire_code": "device_failure",
-  "wire_message": "the store failed",
-  "wire_effect": "none",
-  "row": "",
-  "wire_data": null,
-  "exit": 20,
-  "started": false
- },
- {
-  "name": "owner/device/human",
-  "stdout": "",
-  "stderr": "",
-  "wire_code": "device_failure",
-  "wire_message": "the store failed",
-  "wire_effect": "none",
-  "row": "",
-  "wire_data": null,
-  "exit": 20,
   "started": false
  },
  {

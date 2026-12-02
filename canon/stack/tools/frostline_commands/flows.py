@@ -29,7 +29,7 @@ def run(a: RunArgs | argparse.Namespace, host: Host) -> Result:
             next="frostline help run",
         )
     if a.action == "list":
-        rows = host._readable_runs(a.limit, a.all)
+        rows = host._list_runs(a.limit, a.all)
         return {
             "ok": True,
             "runs": rows,

@@ -22,7 +22,6 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import frostline_cliux as CU
-import frostline_users as USERS
 from frostline_config import Config
 
 SETTINGS_APP = 'Applications/Preferences.app'   # Apple's Settings, from the user's own runtime (frostline up settings)
@@ -183,7 +182,6 @@ def app_info(path):
 
 
 RECIPE_GATED: bool = False
-CALLER = None   # lab 4 L4-0224: set by frostline.py in multi-user mode (the account sudo names)
 
 
 def _app_dirs(d):
@@ -252,17 +250,9 @@ def resolve_registry_app(cfg, name):
     want = norm(name.removesuffix('.app'))
     apps = list_apps(cfg)
     if '/' in name:
-        # OWNER/NAME names one app exactly. A member means their own (the plain NAME works too); another account's private app is not
-        # theirs to launch: members share an app by making it shared. An admin, and a call with no account (the solo box's user, the
-        # service, root), keep OWNER/NAME (REVIEW-1799, root ruling 11-29)
-        hit = [a for a in apps if a['name'] == name.removesuffix('.app') and (CALLER is None or a.get('owner') == CALLER or USERS.is_admin(CALLER))]
+        # OWNER/NAME names one app exactly
+        hit = [a for a in apps if a['name'] == name.removesuffix('.app')]
         return hit[0]['path'] if len(hit) == 1 else None
-    if CALLER is not None:   # lab 4 L4-0224: a caller's own apps, then the shared ones
-        mine = [dict(a, name=a['name'].split('/', 1)[1]) for a in apps if a.get('owner') == CALLER and '/' in a['name']]
-        shared = [a for a in apps if a.get('shared')]
-        return _resolve_in(mine, name, want) or _resolve_in(shared, name, want)
-    # no account (the solo box's user, the service, root): the shared apps, never another account's private one by a name it merely
-    # holds (REVIEW-1799 B2: the service user once resolved a member's `exec --up NAME` across every account)
     return _resolve_in([a for a in apps if a.get('shared')], name, want)
 
 
@@ -327,9 +317,18 @@ def bundle_path(root, relative):
     return path
 
 
+def app_entry(apps_dir: Path, path: str | Path) -> str | None:
+    """the registry entry of an app ('NAME', or 'OWNER/NAME' for one filed in a namespace folder), None for a path outside the registry"""
+    try:
+        rel = Path(path).resolve().relative_to(Path(apps_dir).resolve())
+    except (OSError, ValueError):
+        return None
+    return '/'.join(rel.parts).removesuffix('.app') if len(rel.parts) in (1, 2) else None
+
+
 def _launch_settings(cfg: Config | SimpleNamespace, path: str | Path, records: dict | None = None) -> dict:
     """canon4.16: the launch settings `frostline up` stored for an added app (the store's launch record), or {}."""
-    entry = USERS.app_entry(apps_dir(cfg), path)
+    entry = app_entry(apps_dir(cfg), path)
     if entry is None:
         return {}
     if records is None:
@@ -342,22 +341,20 @@ RECIPE_KEYS = ('variant', 'minutes', 'timezone')
 
 
 def recipe_allowed(cfg: Config | SimpleNamespace, path: str | Path) -> bool:
-    """Only the registry app's owner can read or replace its launch recipe."""
+    """A registry app's launch recipe is read or replaced by the account's own commands, never by a step of one."""
     try:
         rel = Path(path).resolve().relative_to(apps_dir(cfg).resolve())
     except (OSError, ValueError):
         return False
-    return not RECIPE_GATED and len(rel.parts) in (1, 2) and (
-        CALLER is None or USERS.app_owner(apps_dir(cfg), path) == CALLER
-    )
+    return not RECIPE_GATED and len(rel.parts) in (1, 2)
 
 
 def launch_settings(path: str | Path, cfg: Config | SimpleNamespace | None = None, records: dict | None = None) -> dict:
     if cfg is None:
         return {}
     recipe = _launch_settings(cfg, path, records).get('recipe')
-    if isinstance(recipe, dict) and recipe_allowed(cfg, path) and recipe.get('_owner') == CALLER:
-        return {'recipe': {k: v for k, v in recipe.items() if k != '_owner'}}
+    if isinstance(recipe, dict) and recipe_allowed(cfg, path):
+        return {'recipe': {k: v for k, v in recipe.items() if k != '_owner'}}   # a recipe a team box filed carries its adder: not shown
     return {}
 
 
@@ -428,9 +425,12 @@ def save_recipe(cfg: Config | SimpleNamespace, app_path: str | Path, given: dict
         return prior
     recipe['at'] = int(now if now is not None else time.time())
     cur = _launch_settings(cfg, p)
-    cur['recipe'] = dict(recipe, _owner=CALLER)
+    cur['recipe'] = dict(recipe)
+    entry = app_entry(apps_dir(cfg), p)
+    if entry is None:
+        return None
     try:
-        SS.app_launch_write(USERS.app_entry(apps_dir(cfg), p), cur)
+        SS.app_launch_write(entry, cur)
     except OSError:
         return None
     return recipe

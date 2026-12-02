@@ -136,14 +136,8 @@ class Launched:
 
 
 def _check_label(label: str, host: Host) -> None:
-    rows = LBL.live_rows(
-        host.stored_sessions(),
-        lambda key: host.USERS.read_owner(host._session_dir(key)),
-        host.supervisor_alive,
-        host.DEVICE,
-    )
-    owner = host.CALLER if host.MULTI else None
-    if error := LBL.label_error(label, host.AGENT_ROOT / "devices", owner, rows):
+    labels = LBL.live_labels(host.stored_sessions(), host.supervisor_alive, host.DEVICE)
+    if error := LBL.label_error(label, host.AGENT_ROOT / "devices", labels):
         raise host.Fail("usage", error, next="frostline up ... --label NAME")
 
 
@@ -173,7 +167,6 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
         and not session["standby"].get("claimed_at")
     ):
         return None
-    host.require_read(session, host.DEVICE)
     app = session.get("app") or {}
     running = host._holder(host.DEVICE, session)["app"]
     target = a.target
@@ -418,8 +411,6 @@ def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result
                 else "No apps are added yet.",
             )
         a.app = hit
-    elif getattr(a, "app", None):
-        a.app = host._checked_member_app_path(a, a.app)
     if getattr(a, "dev", False):
         a.variant = plan.development_variant(a.variant or "")
     return LaunchIntent(
@@ -483,10 +474,6 @@ def reserve_launch(
                     s
                     and s.get("state") not in ("ended", "failed")
                     and host.supervisor_alive(s)
-                    or host.MULTI  # (shared box) not this caller's to start
-                    and host.USERS.device_check(
-                        "up", name, host.STATE, host.CALLER, False, False
-                    )
                 ):
                     try:  # a slot that cannot be cleaned does not stop the others
                         host.clear_dead_session(s)
@@ -505,27 +492,22 @@ def reserve_launch(
                 next=host._next_down({"device": next(iter(stuck)), "owner": None}),
             )
         if lock_fd is None:  # L4-0247 (was: 'no free device (d1..dN all live)')
-            held = host._visible_holders(
-                [
-                    dict(
-                        host._holder(p, x),
-                        **(
-                            {"pool": True}
-                            if x.get("standby")
-                            and not (x["standby"] or {}).get("claimed_at")
-                            else {}
-                        ),
-                    )
-                    for p, x in host.live_sessions()
-                    if host._session_device(p) not in (None, host.BG_DEVICE)
-                ]
-            )  # lab 3 v198 (P3)
+            held = [
+                dict(
+                    host._holder(p, x),
+                    **(
+                        {"pool": True}
+                        if x.get("standby")
+                        and not (x["standby"] or {}).get("claimed_at")
+                        else {}
+                    ),
+                )
+                for p, x in host.live_sessions()
+                if host._session_device(p) not in (None, host.BG_DEVICE)
+            ]  # lab 3 v198 (P3)
             raise host.Fail(
                 "busy",
-                f"All {len(names)} of your devices ({names[0]} ... {names[-1]}) are in use. End one you no longer need (`frostline --device "
-                f"{names[0]} down`), then try again."
-                if host.MULTI and host.CALLER
-                else f"All {host.DEVICE_MAX:d} devices are in use. End one you no longer need (`frostline --device dN down`), then try again.",
+                f"All {host.DEVICE_MAX:d} devices are in use. End one you no longer need (`frostline --device dN down`), then try again.",
                 holders=held,
                 next="frostline devices   (who holds which device)",
             )
@@ -543,12 +525,8 @@ def reserve_launch(
         )  # L4-0247: say where, since when, and what to do
         cmd = host._down_cmd(h)
         nxt = host._next_down(h)
-        if (
-            not host.DEVICE
-            and not host.MULTI
-            and not (h.get("owner") and h["owner"] == host._me())
-        ):
-            nxt = host.busy_next()  # canon4.35.1 (kept in 4.36): a caller that is not the service user gets a device of its own
+        if not host.DEVICE:
+            nxt = host.busy_next()
         raise host.Fail(
             "busy",
             "{} is already {} {}({}). End it first ({}), or start another on {}.".format(
@@ -558,16 +536,13 @@ def reserve_launch(
                 ", ".join(
                     x
                     for x in (
-                        ("{}'s".format(h["owner"]))
-                        if h.get("owner") and h["owner"] != host._me()
-                        else None,
                         "started {}".format(h["started"]) if h.get("started") else None,
                         "ends by {}".format(h["ends_by"]) if h.get("ends_by") else None,
                     )
                     if x
                 )
                 or "live",
-                host._ask(h, cmd),
+                host._run_text(cmd),
                 host._another_device_text(),
             ),
             session=s.get("id"),
@@ -602,31 +577,10 @@ def reserve_launch(
         a._locks.append(lock_fd)
     if host._DEV_ARG != "auto":  # under the lock; auto cleaned its slot as it took it
         host.clear_dead_session(host.read_session())
-    if not getattr(a, "_pool", None):
-        # the device is chosen now, however it was chosen (named, moved off the
-        # tool devices, --device auto, a dev overlay): the early gate skips some
-        host._member_cap_check(host.DEVICE)
     host.capacity_check(
         evict=not getattr(a, "standby", False)
     )  # lab 4 L4-0245: answer at once when the box is full (checked again under CPUS.lock below)
     free_gb = host.preflight()
-    if (
-        host.MULTI and host.DEVICE and not host.GATED
-    ):  # lab 4 L4-0224: the device is the caller's while its lock is held (the ownership store)
-        if (
-            host._DEV_ARG == "auto"
-        ):  # a slot taken by auto: checked here, now that it is known
-            refused = host.USERS.device_check(
-                "up",
-                host.DEVICE,
-                host.STATE,
-                host.CALLER,
-                False,
-                getattr(a, "owner_force", False),
-            )
-            if refused:
-                raise host.Fail("permission", refused[0], next=refused[1])
-        host.USERS.claim(host.STATE, host.CALLER)
     if (
         host.DEVICE and host.DEVICE != host.BG_DEVICE
     ):  # lab 4 L4-0097: devices share the host; a solo session holds LAUNCH.lock exclusive and excludes them
@@ -745,15 +699,6 @@ def stage_launch(
     )  # canon4.26 goal 2 (raises before anything starts)
     a._pending_launch_secrets = launch_secrets_file
     run.mkdir(parents=True)
-    if host.MULTI:
-        host.USERS.claim(
-            run, host.CALLER
-        )  # L4-0228: the run is the caller's (their _scrub may redact it)
-    elif not host.INSTALLED and host.USERS.multi_user():
-        # A native lab launch runs directly under its owner without going through sudo.
-        actor, service = host.USERS.read_actor()
-        if not service:
-            host.USERS.claim(run, actor)
     a._pending_run = run
     ts_life = int(getattr(a, "time_scale", 1) or 1)
     app_seconds = (
@@ -988,10 +933,6 @@ def stage_launch(
     slots = getattr(a, "slots", None) or int(
         os.environ.get("FROSTLINE_DEVICE_SLOTS", "0") or 0
     )
-    if host.MULTI and not host.USERS.is_admin(
-        host.CALLER
-    ):  # L4-0228 (#438 review L1): a member cannot shrink everyone's CPU blocks
-        slots = min(max(slots, 0), os.cpu_count() or 1)
     publish_session(a, host, s, want, slots, label_fd)
     return StagedLaunch(s, sid, run, launch_secrets_file, app_seconds, lifetime)
 
@@ -1017,8 +958,6 @@ def publish_session(
         if cpu_fd is not None:
             fcntl.flock(cpu_fd, fcntl.LOCK_EX)
         if want:
-            if not getattr(a, "_pool", None):
-                host._member_cap_check(host.DEVICE)  # again, under CPUS.lock
             host.capacity_check(evict=False)
             cpus, s["cpu_budget"] = host.allocate_cpus(want, slots)
             if cpus is not None:
@@ -1033,9 +972,8 @@ def publish_session(
                 "profile_decisions": host._standby_profile_decisions(
                     s["app"]
                 ),  # lab 3 v196
-                # lab 3 v197: what a claim must match (_warm_mismatch) and who may claim it (team hosts)
+                # lab 3 v197: what a claim must match (_warm_mismatch)
                 "settings": host._warm_env_settings(),
-                "owner": host.CALLER if host.MULTI else None,
                 "given": getattr(a, "_standby_given", None) or [],
             }  # lab 3 v198 (REVIEW-1266 P2-5)
             if getattr(a, "_pool", None):

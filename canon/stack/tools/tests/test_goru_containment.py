@@ -332,7 +332,7 @@ class FailClosed(unittest.TestCase):
         with patch.object(Path, 'lstat', protected):
             for value, allowed in (('on', False), ('on goru', True), ('off', False)):
                 policy.write_text(value)
-                self.assertEqual(run.policy_status(True, policy)[0], allowed)
+                self.assertEqual(run.policy_status(policy)[0], allowed)
         # inside the account's launcher namespace root's files show as the overflow uid: the launcher's trusted mounts decide
         def overflow(path: Path) -> SimpleNamespace:
             info = lstat(path)
@@ -343,9 +343,9 @@ class FailClosed(unittest.TestCase):
         trust = SimpleNamespace(root_owned=lambda st, path: True)
         with patch.object(Path, 'lstat', overflow), patch.object(FC, 'store_trust', return_value=trust):
             policy.write_text('on goru')
-            self.assertTrue(run.policy_status(True, policy)[0])
+            self.assertTrue(run.policy_status(policy)[0])
         with patch.object(Path, 'lstat', overflow), patch.object(FC, 'store_trust', return_value=SimpleNamespace(root_owned=lambda st, path: False)):
-            self.assertEqual(run.policy_status(True, policy)[2], 'policy-error')
+            self.assertEqual(run.policy_status(policy)[2], 'policy-error')
         from test_flow_maestro import F
         args = F.parser().parse_args(['run', '-c', 'console.log(1)', '--lang', 'js'])
         self.assertEqual((args.cmd, args.lang), ('run', 'js'))

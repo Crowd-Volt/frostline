@@ -323,7 +323,6 @@ func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"setup", "--status"},
 		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"_dispatch", "--", "update"},
-		{"flow", "--devices", "2", "x"},
 		{"ocr", "Continue"},
 		{"--device", "named", "ocr", "x"},
 	} {

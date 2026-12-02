@@ -256,7 +256,6 @@ NATIVE = frozenset(
         "doctor",
         "add",
         "_blob",
-        "_owner",
         "_session",
         "_enroll",
         "claim",

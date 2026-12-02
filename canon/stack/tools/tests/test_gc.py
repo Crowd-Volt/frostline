@@ -119,7 +119,7 @@ class Remove(Box):
     def test_cmd_gc_dry_run_by_default_then_yes(self):
         p = F.parser()
         sess = {'@solo': {'run': str(self.runs / 'agent-live'), 'app_run': str(self.lr / '20261117T000000Z-bbbb')}}
-        with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), mock.patch.object(F, 'MULTI', False), \
+        with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), \
                 mock.patch.object(F, 'stored_sessions', lambda: sess):
             o = F.cmd_gc(p.parse_args(['gc', '--keep', '0']))
             self.assertEqual((o['dry_run'], o['count']), (True, 3))
@@ -135,12 +135,6 @@ class Remove(Box):
             self.assertTrue((self.lr / BASELINE).is_dir())
             self.assertTrue((self.runs / 'agent-pinfile').is_dir())
 
-    def test_member_is_refused_and_mcp_never_removes(self):
-        with mock.patch.object(F, 'MULTI', True), mock.patch.object(F, 'GATED', False), mock.patch.object(F, 'CALLER', 'bob'), \
-                mock.patch.object(F.USERS, 'is_admin', lambda u: False):
-            with self.assertRaises(F.Fail) as c:
-                F.cmd_gc(F.parser().parse_args(['gc']))
-        self.assertEqual(c.exception.kind, 'permission')
 
 
 class Doctor(unittest.TestCase):

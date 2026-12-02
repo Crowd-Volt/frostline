@@ -25,7 +25,7 @@ Launches mark their device tree for merging when the host's ksmd runs (launch.py
                                        this file only: the file and every directory above it must be owned by root and not
                                        group- or world-writable (the kit's own root-owned tree). From a checkout it refuses.
 
-Team boxes (the group frostline-users exists): launches do NOT mark their devices by default, and a member's `ksm` token or
+Team boxes (/etc/frostline/team.json exists): launches do NOT mark their devices by default, and a member's `ksm` token or
 FROSTLINE_KSM=on does not change that. Merged pages are copy-on-write: the timing of a write to a page tells a device whether
 another device holds the same page, a side channel BETWEEN MEMBERS. Only `team-allow --accept-side-channel` (root writes
 /etc/frostline/ksm-team, which members cannot) turns it on for the box. KSM itself is host-wide: it never stops a native process

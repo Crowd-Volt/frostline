@@ -37,13 +37,13 @@
       "frostline_look.py",
       "frostline_lookdiff.py",
       "frostline_mcpimg.py",
+      "frostline_names.py",
       "frostline_parser.py",
       "frostline_region_record.py",
       "frostline_run.py",
       "frostline_run_policy.py",
       "frostline_run_verbs.py",
       "frostline_scrub.py",
-      "frostline_users.py",
       "prelude.js"
     ],
     "policy": [

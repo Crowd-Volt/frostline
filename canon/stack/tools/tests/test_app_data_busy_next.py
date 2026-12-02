@@ -19,22 +19,15 @@ import frostline_core as F  # noqa: E402
 
 
 class BusyNext(unittest.TestCase):
-    def test_team_box_points_at_another_device_of_the_members_own(self):
-        with mock.patch.object(F, 'MULTI', True), mock.patch.object(F, '_DEV_ARG', 'd1'):
-            n = F.app_data_busy_next('dogfood')
-        self.assertIn('frostline --device dogfood down', n)
-        self.assertIn('another device of yours', n)
-        self.assertIn('--ephemeral', n)
-        self.assertNotIn('--device NAME', n)
 
     def test_solo_box_with_a_name_given(self):
-        with mock.patch.object(F, 'MULTI', False), mock.patch.object(F, '_DEV_ARG', 'd1'):
+        with mock.patch.object(F, '_DEV_ARG', 'd1'):
             n = F.app_data_busy_next('solo')
         self.assertIn('other than d1', n)
         self.assertNotIn('--device NAME', n)
 
     def test_solo_box_without_a_name(self):
-        with mock.patch.object(F, 'MULTI', False), mock.patch.object(F, '_DEV_ARG', None):
+        with mock.patch.object(F, '_DEV_ARG', None):
             self.assertIn('--device NAME', F.app_data_busy_next('solo'))
 
 

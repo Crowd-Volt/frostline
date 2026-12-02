@@ -74,8 +74,9 @@ class Refused(ValueError):
     pass
 
 
-def _team_host() -> bool:
-    """a box whose devices several accounts share (the arbiter's registry exists)"""
+def _team_host() -> (
+    bool
+):  # a box whose devices several accounts share (frostline_config.team_box)
     import frostline_config
 
     return frostline_config.team_box()

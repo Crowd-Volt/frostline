@@ -112,7 +112,7 @@ func (h *addHarness) next() uint64 {
 }
 
 func (h *addHarness) handler() *Add {
-	h.reads.Apps = func(string) ([]lifecycle.App, error) { return nil, nil }
+	h.reads.Apps = func() ([]lifecycle.App, error) { return nil, nil }
 	return &Add{Reads: h.reads, Store: h.store,
 		Warm: func(_ context.Context, _ *service.Request, in WarmApp) (map[string]json.RawMessage, error) {
 			h.warmed = append(h.warmed, in)

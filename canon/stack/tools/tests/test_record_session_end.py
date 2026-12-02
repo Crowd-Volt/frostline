@@ -244,37 +244,14 @@ class Cli(unittest.TestCase):
             SS=F.SS,
             DEVICE="d1",
             Fail=F.Fail,
-            USERS=SimpleNamespace(multi_user=lambda: True),
-            require_read=lambda s, device: s,
             read_session_raw=F.read_session_raw,
         )
         base.update(host)
         fake: Any = SimpleNamespace(**base)  # the parts of Host the check uses
-        check = capture._take_authority(fake, {"id": "a"}, None)
+        core_work = self.enterContext(tempfile.TemporaryDirectory())   # the core's own take: the source session is checked
+        check = capture._take_authority(fake, {"id": "a"}, core_work)
         return check, F
 
-    def test_a_take_keeps_recording_while_the_stores_cannot_be_reached(self) -> None:
-        # ... and so did the take's own per-frame authorization: both stores raised through it and aborted the take
-        owners = SSF.U.OwnerStoreError(5, "the ownership store did not answer")
-        up = [False]
-
-        def require_read(session: dict, device: str) -> dict:
-            if not up[0]:
-                raise owners
-            return session
-
-        check, F = self.authority(require_read=require_read)
-        SSF.STORE.fail = True
-        check()  # mid-take: no answer is not a refusal
-        up[0] = True
-        check()
-        SSF.STORE.fail, SSF.STORE.fail_for = False, 3
-        with mock.patch.object(F.SS.time, "sleep") as slept:
-            check(wait=True)  # the start and the end of a take need a real answer
-        self.assertEqual(slept.call_count, 3)
-        SSF.STORE.put("d1", {"id": "b", "state": "ready"})
-        with self.assertRaises(F.Fail):  # the store's answer still ends it
-            check()
 
     def test_a_take_gives_up_on_a_core_that_stays_down_past_the_bound(self) -> None:
         check, F = self.authority()
@@ -288,15 +265,6 @@ class Cli(unittest.TestCase):
             with self.assertRaises(F.Fail) as failed:
                 check()
         self.assertEqual(failed.exception.kind, "session")
-        refused = SSF.U.OwnerStoreError(5, "the ownership store refused get run")
-        refused.wire_code = "denied"
-
-        def deny(session: dict, device: str) -> dict:
-            raise refused
-
-        check, F = self.authority(require_read=deny)
-        with self.assertRaises(SSF.U.OwnerStoreError):  # a refusal is an answer
-            check()
 
     def test_the_clients_failure_carries_the_services_reason(self):
         import importlib.util

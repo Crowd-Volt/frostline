@@ -45,7 +45,7 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	)
 	plan := &ports.AppRemoval{
 		Pick: func() (string, bool) {
-			listed, pickErr = h.Apps("")
+			listed, pickErr = h.Apps()
 			if pickErr != nil {
 				return "", false
 			}

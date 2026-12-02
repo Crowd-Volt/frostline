@@ -67,10 +67,11 @@ def _launch_args(
     ua = host.parser().parse_args([verb, *json.loads(a.argv)])
     ua._typed_argv = json.loads(a.argv)
     ua._member_app_snapshot = None
-    if not registry:  # the runtime's own launches name the app they mean (a path of their own, a member's installed one too)
-        return host._member_installed_apps(ua) or ua
+    if (
+        not registry
+    ):  # the runtime's own launches name the app they mean (a path of their own)
+        return ua
     ua._core_registry_app = verb
-    host._member_installed_apps(ua)
     if a.app_path:
         if not host.H.is_registry_path(host.CFG, a.app_path):
             raise host.Fail(
@@ -159,9 +160,6 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     if method not in _STOP | _BOOT or verb != a.serves:
         raise host.Fail("usage", f"the runtime has no request {method!r} of {a.serves}")
     if verb == "down":
-        # the solo session is an admin's. `down --all`'s two phases name no device either, and bound themselves by the caller
-        if host.SOLO and method not in ("stop.all-begin", "stop.all-end"):
-            host._owner_gate("down", False)
         if set(spec) - set(_STOP_FIELDS.split()):
             raise host.Fail("usage", f"{method} is not asked with those fields")
         stop = dict.fromkeys(
@@ -225,7 +223,6 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     if s and s.get("state") not in ("ended", "failed") and host.supervisor_alive(s):
         return {"skipped": "another app is running; it warms up on its first launch"}
     t = host.time.time()
-    owner = host.CALLER if host.MULTI else None
     env = dict(os.environ, FROSTLINE_OUTPUT="json")
     env.pop(
         "FROSTLINE_CORE_NONDUMPABLE", None
@@ -283,7 +280,7 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         "run": r.get("run"),
     }
     if r.get("ok"):
-        shot = host.warm_shots_dir(owner) / (
+        shot = host.warm_shots_dir() / (
             "{}-first.png".format(re.sub(r"[^0-9A-Za-z.-]+", "-", a.name))
         )
         shot.parent.mkdir(parents=True, exist_ok=True)
@@ -411,14 +408,8 @@ def down_step(a: argparse.Namespace, host: Host) -> Result:
         host._bg_hold()  # canon4.16: the hold counts from the user's last down
         return {}
     if phase == "all-begin":
-        # lab 3 v198 (REVIEW-1266 P1-3): before the Go verb's snapshot, so no refill starts after it. A member's own only: who the
-        # caller is says so, never a flag (REVIEW-1787 B1)
-        who = host.CALLER if host.MULTI and not host.GATED else None
-        return {
-            "withdrawn": host._pool_withdraw_all(
-                bool(who and not host.USERS.is_admin(who))
-            )
-        }
+        # lab 3 v198 (REVIEW-1266 P1-3): before the Go verb's snapshot, so no refill starts after it
+        return {"withdrawn": host._pool_withdraw_all()}
     if phase == "all-end":
         return _down_all_end(a, host)
     by = dict(host.stop_requester(a.why), addressed=_addressed(a))
@@ -556,7 +547,7 @@ def _down_all_end(a: argparse.Namespace, host: Host) -> Result:
             {k: p.get(k) for k in ("pid", "comm", "prefix", "age_s")} for p in left
         ],
         "live": live,
-        "others": [] if host.MULTI and host.CALLER else S.ps()["leftover"],
+        "others": S.ps()["leftover"],
         "freed": release() if release else [],
     }
 
@@ -1584,7 +1575,7 @@ def _cmd_test(
         ) from e
     assert out is not None
     name = out.stem
-    ft.prepare_evidence_run(out, host.CALLER, getattr(a, "replace", False), host.Fail)
+    ft.prepare_evidence_run(out, getattr(a, "replace", False), host.Fail)
     # the core's private folder for what goes back to the caller
     evidence_dir = getattr(a, "evidence_dir", None)
     evidence_out = Path(evidence_dir) if evidence_dir else out

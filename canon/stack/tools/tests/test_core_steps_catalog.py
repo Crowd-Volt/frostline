@@ -14,7 +14,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
-import frostline_users as USERS  # noqa: E402
+import frostline_names as NAMES  # noqa: E402
 
 VERBS = json.loads((TOOLS / "verbs.json").read_text())["verbs"]
 
@@ -56,13 +56,13 @@ def _cli(*argv: str, state: str) -> subprocess.CompletedProcess[str]:
 class CoreStepsAreTheCatalogs(unittest.TestCase):
     def test_the_steps_are_exactly_the_declared_ones(self) -> None:
         declared = {n for n, row in VERBS.items() if row.get("core_role") == "step"}
-        self.assertEqual(set(USERS.CORE_STEPS), declared)
+        self.assertEqual(set(NAMES.CORE_STEPS), declared)
         self.assertIn("_record-capture", declared)
         self.assertIn("_runtime", declared)
 
     def test_a_typed_step_is_an_unknown_command_whoever_types_it(self) -> None:
         with tempfile.TemporaryDirectory() as state:
-            for step in sorted(USERS.CORE_STEPS):
+            for step in sorted(NAMES.CORE_STEPS):
                 with self.subTest(step=step):
                     out = _cli(step, *_minimal_words(step), state=state)
                     self.assertNotEqual(out.returncode, 0, out.stdout)
@@ -70,43 +70,6 @@ class CoreStepsAreTheCatalogs(unittest.TestCase):
                     self.assertEqual(
                         answer.get("message"), "unknown command " + step, out.stdout
                     )
-
-    def test_a_step_is_never_a_command_a_member_may_type(self) -> None:
-        for step in USERS.CORE_STEPS:
-            self.assertNotIn(step, USERS.MEMBER_HIDDEN)
-            self.assertEqual(VERBS[step]["guard"]["shared_box"], "runtime/admin", step)
-
-    def test_the_shared_box_sets_are_the_manifests(self) -> None:
-        for name, row in VERBS.items():
-            if " " in name:
-                continue
-            hidden = row["guard"]["shared_box"] == "runtime/admin"
-            self.assertEqual(
-                (name.startswith("_") and name not in USERS.MEMBER_HIDDEN)
-                or name in USERS.INTERNAL,
-                hidden,
-                name,
-            )
-            self.assertEqual(
-                name in USERS.NO_DEVICE, row["guard"]["device_gate"] == "exempt", name
-            )
-
-    def test_the_members_underscore_verbs_are_the_ones_the_go_service_allows(
-        self,
-    ) -> None:
-        self.assertEqual(
-            set(USERS.MEMBER_HIDDEN),
-            {
-                "_blob",
-                "_enroll",
-                "_evidence",
-                "_forward-agent",
-                "_forward-ended",
-                "_read-run",
-                "_scrub",
-                "_shot",
-            },
-        )
 
 
 if __name__ == "__main__":

@@ -103,7 +103,7 @@ class Orphans(unittest.TestCase):
         runs = self.t / 'runs'
         runs.mkdir()
         p = F.parser()
-        with mock.patch.object(F, 'RUNS', runs), mock.patch.object(F, 'R', self.t), mock.patch.object(F, 'MULTI', False), \
+        with mock.patch.object(F, 'RUNS', runs), mock.patch.object(F, 'R', self.t), \
                 mock.patch.object(F, 'stored_sessions', lambda: {}):
             o = F.cmd_gc(p.parse_args(['gc']))
             self.assertEqual((o['native_raw']['count'], o['dry_run']), (1, True))

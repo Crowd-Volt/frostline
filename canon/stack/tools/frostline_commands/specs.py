@@ -13,7 +13,6 @@ from .interactive_specs import CLAIM as CLAIM
 from .interactive_specs import ENROLL as ENROLL
 from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
-from .interactive_specs import OWNER as OWNER
 from .interactive_specs import SCREENSHOT as SCREENSHOT
 from .interactive_specs import SESSION as SESSION
 from .interactive_specs import SHOT as SHOT
@@ -1114,13 +1113,13 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_look.py",
                 "frostline_lookdiff.py",
                 "frostline_mcpimg.py",
+                "frostline_names.py",
                 "frostline_parser.py",
                 "frostline_region_record.py",
                 "frostline_run.py",
                 "frostline_run_policy.py",
                 "frostline_run_verbs.py",
                 "frostline_scrub.py",
-                "frostline_users.py",
                 "prelude.js",
             ],
             "policy": ["run", "free"],
@@ -1155,7 +1154,6 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_run.py",
                 "frostline_run_policy.py",
                 "frostline_scrub.py",
-                "frostline_users.py",
             ],
             "policy": ["run", "free"],
             "skill": False,
@@ -1193,13 +1191,13 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_look.py",
                 "frostline_lookdiff.py",
                 "frostline_mcpimg.py",
+                "frostline_names.py",
                 "frostline_parser.py",
                 "frostline_region_record.py",
                 "frostline_run.py",
                 "frostline_run_policy.py",
                 "frostline_run_verbs.py",
                 "frostline_scrub.py",
-                "frostline_users.py",
                 "prelude.js",
             ],
             "policy": ["run", "free"],
@@ -1755,7 +1753,6 @@ GC = Command[GcArgs, Host, Result](
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_users.py",
             ],
             "policy": ["gc", "plan"],
             "skill": False,
@@ -3743,7 +3740,6 @@ OBSERVATION_COMMANDS = (
     UI_TREE,
     SHOT,
     BLOB,
-    OWNER,
     SESSION,
     ENROLL,
     CLAIM,

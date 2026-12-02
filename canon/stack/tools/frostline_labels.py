@@ -3,8 +3,8 @@
 `up --label rt1` stores the label in that session's record only, so a failed start, a crash, `down` and the next session on
 the device never inherit it. A label never selects a device: every command still takes the canonical `--device` name, and
 every output keeps the canonical name in `device` with the label beside it in `label`. A label that reads like a device name
-(any member's default, numbered or tool device, an agent-session or slot name, a reserved name, or any device on the box) is
-refused, so a label cannot impersonate a device in a listing; one owner's live sessions do not share a label.
+(a numbered device, an agent-session or slot name, a reserved name, or any device of the account) is refused, so a label
+cannot impersonate a device in a listing; the live sessions do not share a label.
 """
 
 import re
@@ -12,21 +12,15 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-import frostline_users as USERS
+import frostline_names as NAMES
 
 LABEL_LIMIT = 24
 LABEL_RE = rf"[0-9A-Za-z][0-9A-Za-z._ -]{{0,{LABEL_LIMIT - 1}}}"
 
 
-def canonical_names(devices_dir: Path, members: list[str] | None = None) -> set[str]:
-    """every device name in use or reserved on this box, lower-cased"""
-    ms = USERS.members() if members is None else members
-    names = set(USERS.RESERVED)
-    for m in ms:
-        names.update(USERS.own_devices(m, ms))
-        tool = USERS.tool_device(m)
-        if tool:
-            names.add(tool)
+def canonical_names(devices_dir: Path) -> set[str]:
+    """every device name in use or reserved, lower-cased"""
+    names = set(NAMES.RESERVED)
     try:
         names.update(p.name for p in devices_dir.iterdir())
     except OSError:
@@ -37,12 +31,10 @@ def canonical_names(devices_dir: Path, members: list[str] | None = None) -> set[
 def label_error(
     label: object,
     devices_dir: Path,
-    owner: str | None,
-    live_rows: Iterable[tuple[str | None, str]],
-    members: list[str] | None = None,
+    live_labels: Iterable[str],
 ) -> str | None:
-    """None when LABEL may be set on OWNER's new session, else a sentence. LIVE_ROWS: (owner, label) of the live sessions
-    other than this one, read under the same lock that writes this session."""
+    """None when LABEL may be set on the new session, else a sentence. LIVE_LABELS: the labels of the live sessions other than
+    this one, read under the same lock that writes this session."""
     if (
         not isinstance(label, str)
         or not re.fullmatch(LABEL_RE, label)
@@ -54,12 +46,12 @@ def label_error(
         )
     low = label.lower()
     if (
-        low in canonical_names(devices_dir, members)
-        or re.fullmatch(USERS.SLOT_RE, low)
-        or re.fullmatch(USERS.SESSION_DEVICE_RE, low)
+        low in canonical_names(devices_dir)
+        or re.fullmatch(NAMES.SLOT_RE, low)
+        or re.fullmatch(NAMES.SESSION_DEVICE_RE, low)
     ):
         return f"label {label} reads like a device name; pick a label no device has (it is shown beside the device name)"
-    if any(o == owner and (lb or "").lower() == low for o, lb in live_rows):
+    if any((lb or "").lower() == low for lb in live_labels):
         return f"label {label} is already on another live device of yours"
     return None
 
@@ -76,15 +68,14 @@ def shown(session: object, *, alive: bool = True) -> str | None:
     return label if isinstance(label, str) else None
 
 
-def live_rows(
+def live_labels(
     sessions: Mapping[str, dict[str, Any]],
-    owner_of: Callable[[str], str | None],
     alive: Callable[[dict[str, Any]], bool],
     this_device: str | None,
-) -> list[tuple[str | None, str]]:
-    """(owner, label) of every live labelled session in SESSIONS (stored records by device key) except THIS_DEVICE's own record"""
+) -> list[str]:
+    """the label of every live labelled session in SESSIONS (stored records by device key) except THIS_DEVICE's own record"""
     return [
-        (owner_of(key), s["label"])
+        s["label"]
         for key, s in sessions.items()
         if key != this_device and shown(s) and alive(s)
     ]

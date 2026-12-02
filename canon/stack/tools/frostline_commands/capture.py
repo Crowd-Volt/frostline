@@ -84,11 +84,7 @@ def _take_authority(
     down: list[float] = []  # since when no store has answered
 
     def source() -> None:
-        if host.USERS.multi_user():
-            host.require_read(session, host.DEVICE)
-        if (core_work or host.USERS.multi_user()) and (
-            host.read_session_raw() or {}
-        ).get("id") != session.get("id"):
+        if core_work and (host.read_session_raw() or {}).get("id") != session.get("id"):
             raise host.Fail("permission", "The recording source session changed.")
 
     def authorize(wait: bool = False) -> None:
@@ -123,14 +119,7 @@ def _record(
         raise host.Fail("permission", "The recording source session changed.")
     try:  # a switch whose recorder was killed keeps the device writing raw frames: whoever looks first removes it
         _s0 = host.read_session()
-        if (
-            _s0
-            and _s0.get("frames")
-            and (
-                not host.USERS.multi_user()
-                or not host.USERS.read_denial(host.AGENT_ROOT, host.DEVICE, _s0)
-            )
-        ):
+        if _s0 and _s0.get("frames"):
             REC.reap_switch(host.frames(_s0), own_pid=os.getpid())
     except Exception:  # noqa: BLE001 - advisory
         pass
@@ -179,9 +168,7 @@ def _record(
                 str(e),
                 next="frostline record DIR --background   (without --owner)",
             ) from e
-    s = host.require_read(
-        session if session is not None else host.live_session(), host.DEVICE
-    )
+    s = session if session is not None else host.live_session()
     a.seconds = host.dur(duration, "--seconds", "s", n=host.session_time_scale(s))
     if expected := core_session or os.environ.get("FROSTLINE_RECORD_SESSION"):
         if expected != s.get("id"):
@@ -437,11 +424,7 @@ def _record(
         def first_frame() -> (
             tuple[bytes, int, int, int | None]
         ):  # frame 0: the screen as it is, the same render as `screenshot --native` (not rotated: nor is the take)
-            timeout = (
-                2.0
-                if host.USERS.multi_user()
-                else 10.0 + 2.0 * host.session_time_scale(s)
-            )
+            timeout = 10.0 + 2.0 * host.session_time_scale(s)
             rgba, w, h, info = host.native_frame(s, scale=nscale, timeout=timeout)
             return rgba, w, h, info.get("scale")
 
