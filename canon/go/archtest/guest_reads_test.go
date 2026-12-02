@@ -120,6 +120,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/install.go:MarkAdded",                         // host: the registry's source record
 		"adapters/appstore/install.go:AddedVia",                          // host: the registry's source record
 		"adapters/appstore/install.go:Sig",                               // host: the staged app's own files
+		"adapters/appstore/samebuild.go:sameTree",                        // host: the registered app and the staged one, compared entry by entry
+		"adapters/appstore/samebuild.go:sameBytes",                       // host: one file of each, O_NOFOLLOW|O_NONBLOCK
 		"adapters/appstore/push.go:fill",                                 // host: the private staging folder's input copy (O_EXCL) and its unpacked list
 		"adapters/appstore/push_publish.go:openResolving",                // host: the one open of a push: openat2 beneath a pinned folder, no link, no magic link, and for a tree no mount
 		"adapters/appstore/push_publish.go:openHome",                     // host: pins the state folder or the live session's parent before openat2 goes beneath it

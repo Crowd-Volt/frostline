@@ -186,3 +186,33 @@ func TestAddRefusesALinkThatLeavesTheBundleInStocksWords(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// A path that holds nothing is refused here, with the path it meant: the service has no folder for it and could only say
+// that a slot is invalid.
+func TestUpRefusesARelativeAppPathThatIsNotThere(t *testing.T) {
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"app", "target"} {
+		_, err := Prepare(t.Context(), cat.Parser("up"), addArgs(t, map[string]any{field: "./Missing.app"}), "", false)
+		if err == nil || !strings.Contains(err.Error(), "no app folder at /") {
+			t.Fatalf("%s: %v", field, err)
+		}
+	}
+	if _, err := Prepare(t.Context(), cat.Parser("up"), addArgs(t, map[string]any{"target": "IceCubes"}), "", false); err != nil {
+		t.Fatalf("a name must pass: %v", err)
+	}
+}
+
+// The path `frostline apps` prints is not a file the caller can add: the refusal says to launch the app by its name.
+func TestAddOfARegistryPathSaysItNeedsNoAdd(t *testing.T) {
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Prepare(t.Context(), cat.Parser("add"), addArgs(t, map[string]any{"source": "/var/lib/frostline/apps/alice/Gone.app"}), "", false)
+	if err == nil || !strings.Contains(err.Error(), "needs no add") || !strings.Contains(err.Error(), "frostline up Gone") {
+		t.Fatal(err)
+	}
+}

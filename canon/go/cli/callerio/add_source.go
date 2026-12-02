@@ -77,11 +77,27 @@ func refuseName(args schema.RawArgs) error {
 func refuseMissing(args schema.RawArgs) error {
 	var source string
 	if json.Unmarshal(args["source"], &source) == nil && source != "" && source != "-" {
-		if _, err := os.Lstat(source); errors.Is(err, os.ErrNotExist) {
+		_, err := os.Lstat(source)
+		absolute, absErr := filepath.Abs(source)
+		if err != nil && absErr == nil && registryPath(absolute) {
+			// `frostline apps` prints this path, which the caller cannot read: another account's folder on a team box, a path of
+			// the device namespace on a one-person box.
+			name := strings.TrimSuffix(filepath.Base(absolute), ".app")
+			return &InputRefusal{Message: source + " is in the app registry: an added app needs no add. Launch it by name: `frostline up " + name + "` (frostline apps)"}
+		}
+		if errors.Is(err, os.ErrNotExist) {
 			return &InputRefusal{Message: "no file or folder at " + source}
 		}
 	}
 	return nil
+}
+
+// namespaceApps is the registry as `frostline apps` names it on a one-person box (the state's path inside its namespace).
+const namespaceApps = "/var/lib/frostline/apps/"
+
+// registryPath reports whether path names an app of the registry.
+func registryPath(path string) bool {
+	return installedAppPath(path) || strings.HasPrefix(path, namespaceApps) && strings.HasSuffix(path, ".app")
 }
 
 // signSource sets the hidden source_sig argument of an add from the build's own files (frostline_human.source_sig): a folder

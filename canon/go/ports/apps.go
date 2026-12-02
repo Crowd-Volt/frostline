@@ -110,6 +110,8 @@ type AppInstaller interface {
 	Existing(rel string) (lifecycle.InstalledApp, bool)
 	// Kept is the app filed as rel when it was added from a build with sig and its copy is untouched, else nil.
 	Kept(rel, sig string) *lifecycle.AppInfo
+	// SameBuild is the app filed as rel when its files are the staged ones (times aside), else nil.
+	SameBuild(rel string, st StagedApp) *lifecycle.AppInfo
 	// AddedVia is how the app filed as rel arrived ("upload" for a launch's install), "" for an `add`, an older record or none.
 	AddedVia(rel string) string
 	// MarkAdded drops the upload mark of the app filed as rel.

@@ -224,7 +224,8 @@ func checkBundleLinks(app string) error {
 		}
 		rel, _ := filepath.Rel(root, p)
 		if _, linkErr := bundlePath(root, rel); linkErr != nil {
-			return usage(fmt.Sprintf("The bundle link %s must stay inside the app.", rel), "", "")
+			return usage(fmt.Sprintf("The bundle link %s must stay inside the app.", rel), "",
+				"replace that link with a copy of what it points to (or remove it), then add the app again")
 		}
 		return nil
 	})
@@ -289,8 +290,17 @@ func readInfo(app string) *lifecycle.AppInfo {
 func checkBuild(app string) (*lifecycle.AppInfo, error) {
 	info := readInfo(app)
 	base := filepath.Base(app)
+	missing := "a readable Info.plist"
+	if info != nil {
+		missing = "CFBundleIdentifier in Info.plist"
+		if info.BundleID != nil && *info.BundleID != "" {
+			missing = "CFBundleExecutable in Info.plist"
+		}
+	}
 	complete := info != nil && info.BundleID != nil && *info.BundleID != "" && info.Executable != nil && *info.Executable != ""
 	if complete {
+		missing = "the executable " + *info.Executable + " that Info.plist names"
+
 		root, err := filepath.EvalSymlinks(app)
 		complete = err == nil
 		if complete {
@@ -304,7 +314,8 @@ func checkBuild(app string) (*lifecycle.AppInfo, error) {
 	}
 	if !complete {
 		return nil, usage(base+" doesn't look like a complete app.",
-			"Its Info.plist needs CFBundleIdentifier and CFBundleExecutable, and the executable must be inside.", "frostline add --help")
+			"Missing: "+missing+". Its Info.plist needs CFBundleIdentifier and CFBundleExecutable, and the executable must be inside.",
+			"finish the simulator build, then add the .app from Build/Products")
 	}
 	simulator := len(info.Platforms) == 0
 	for _, p := range info.Platforms {

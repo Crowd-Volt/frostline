@@ -47,6 +47,11 @@ func installedAppPath(path string) bool {
 	return len(parts) <= 2 && strings.HasSuffix(parts[len(parts)-1], ".app")
 }
 
+// relativeApp reports whether value is written as a path from here: no app's name begins this way.
+func relativeApp(value string) bool {
+	return strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") || strings.HasPrefix(value, "~/")
+}
+
 type destination struct {
 	path      string
 	kind      wire.ArtifactKind
@@ -224,6 +229,10 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 	}
 	if kind == schema.AppOrPath {
 		info, statErr := os.Stat(path)
+		if errors.Is(statErr, os.ErrNotExist) && relativeApp(value) {
+			// Not a name, and nothing there: sent on, the service could only refuse a path it has no folder for.
+			return "", &InputRefusal{Message: "no app folder at " + path + " on this machine; for an added app pass its name (frostline apps)"}
+		}
 		if errors.Is(statErr, os.ErrNotExist) || errors.Is(statErr, os.ErrPermission) && installedAppPath(path) {
 			return value, nil
 		}

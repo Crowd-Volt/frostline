@@ -24,6 +24,7 @@ import (
 type fakeStore struct {
 	existing   map[string]lifecycle.InstalledApp
 	kept       map[string]*lifecycle.AppInfo
+	same       map[string]*lifecycle.AppInfo
 	installErr error
 	stageErr   error
 	grows      []int64 // what Stage asks room for, in order, as an archive file unpacking does
@@ -48,6 +49,9 @@ func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
 func (s *fakeStore) Kept(rel, sig string) *lifecycle.AppInfo { return s.kept[rel+"|"+sig] }
 func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append(s.marked, rel) }
 func (s *fakeStore) AddedVia(string) string                  { return "" }
+func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *lifecycle.AppInfo {
+	return s.same[rel]
+}
 func (s *fakeStore) Stage(_ context.Context, in ports.AppStage) (ports.StagedApp, error) {
 	s.staged = in
 	for _, n := range s.grows {

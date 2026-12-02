@@ -512,15 +512,14 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		return "", uploadFailure(err)
 	}
 	defer func() { _ = staged.Close() }()
-	sig := staged.Sig()
-	if kept := h.Store.Kept(rel, sig); kept != nil {
-		return kept.Path, nil
+	if same := h.Store.SameBuild(rel, staged); same != nil { // this build is installed already, however it got there
+		return same.Path, nil
 	}
 	if exists && h.Store.AddedVia(rel) != "upload" { // REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload
-		return "", cliFail("usage", "could not install the selected app: an app named "+rel+" is already registered, and a launch did not install it; launching this build would replace it",
-			map[string]any{"next": "frostline add " + selected + "   (replace it on purpose), or rename the .app bundle"})
+		return "", cliFail("usage", "could not install the selected app: an app named "+rel+" was added with different files, and a launch does not replace an added app; nothing was launched",
+			map[string]any{"next": "frostline add " + selected + "   (replace it with this build), then the same up again; or rename the .app bundle"})
 	}
-	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: sig, Via: "upload"})
+	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload"})
 	if err != nil {
 		return "", uploadFailure(err)
 	}

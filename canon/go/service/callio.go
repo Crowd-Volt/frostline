@@ -12,6 +12,9 @@ import (
 
 var errFileSlot = errors.New("invalid input descriptor slot for this command")
 
+// errTwoApps is a launch that names its app twice.
+var errTwoApps = errors.New("name the app once: pass NAME or --app PATH, not both; nothing ran")
+
 // checkLegacyInput admits only an audited slot. The bridge quarantines the descriptor
 // after authorization, before the Python process can read any bytes.
 func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
@@ -118,7 +121,7 @@ func checkPushBindings(args Args, specs []wire.FDSpec) error {
 func checkLaunchAppBinding(args Args, specs []wire.FDSpec) error {
 	app, target := FileArgument(args, "app"), FileArgument(args, "target")
 	if app != "" && target != "" {
-		return errFileSlot
+		return errTwoApps
 	}
 	path, slot := app, wire.SlotName("app")
 	if target != "" {
