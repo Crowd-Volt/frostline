@@ -286,6 +286,8 @@ class RelaunchInterrupted(unittest.TestCase):
             (rec["state"], rec["generation"], rec["context"]), ("ready", 2, "ctx-2")
         )
         self.assertEqual(len(rec["relaunches"]), 1)
+        # the call is over: the runner starts no further generation by itself, which no record would name
+        self.assertTrue((self.d / "control" / "relaunch-over.g2").exists())
 
     def test_a_finished_relaunch_never_puts_a_stopping_session_back_to_ready(
         self,

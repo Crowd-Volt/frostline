@@ -57,6 +57,18 @@ class ControlDir(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             runner.control_dir_create(self.run, self.workspace)
 
+    def test_a_chain_is_restarted_unasked_only_while_its_relaunch_still_waits(self):
+        ctl = runner.control_dir_create(self.run, self.workspace)
+        due = runner.relaunch_retry_due
+        self.assertTrue(due(ctl, 2, 'frostline-relaunch-2.req', 5.0, 600.0))
+        self.assertFalse(due(ctl, 1, None, 5.0, 600.0))          # `up`'s own launch is not a relaunch
+        self.assertFalse(due(ctl, 3, 'auto-retry', 5.0, 600.0))  # once
+        self.assertFalse(due(ctl, 2, 'r', 91.0, 600.0))
+        self.assertFalse(due(ctl, 2, 'r', 5.0, 100.0))
+        (ctl / 'relaunch-over.g2').write_text('{}')              # the call ended: its generation is on the record
+        self.assertFalse(due(ctl, 2, 'r', 5.0, 600.0))
+        self.assertTrue(due(ctl, 3, 'r', 5.0, 600.0))            # the next relaunch waits again
+
     def test_folders_of_removed_runs_are_pruned(self):
         gone = self.r / 'control/20261119T000000Z-0000'
         gone.mkdir(parents=True, mode=0o700)

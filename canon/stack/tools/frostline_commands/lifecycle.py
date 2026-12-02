@@ -732,7 +732,18 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
                 return _relaunch_app_only(host, s, a, app_run, fr, run)
             return _relaunch(host, s, a, app_run, fr, run)
     finally:
+        _relaunch_over(host, app_run, fr)
         os.close(lock_fd)
+
+
+def _relaunch_over(host: Host, app_run: Path, fr: Path) -> None:
+    """No call waits for this generation any more: the runner must not start another by itself (relaunch_retry_due)."""
+    with contextlib.suppress(OSError, host.Fail):
+        cfd, _ = host.control_dir(app_run)
+        try:
+            host.control_write(cfd, f"relaunch-over.g{int(host._generation(fr))}", {})
+        finally:
+            os.close(cfd)
 
 
 # W2-observe soak (lab 6, 3 of 84): a relaunch killed at its caller's deadline left the record `relaunching` for good, and
