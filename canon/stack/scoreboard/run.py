@@ -728,6 +728,12 @@ def _hold_s(st):
     return out * max(1, int(st.get('count') or 1))
 
 
+def _app_ms(value):
+    """A hold as the whole ms of app time `--hold-ms` takes (600, "800ms", "20s", "app:20s"), or 0 for a form it cannot read:
+    never turn such a form into a hold of nothing."""
+    return int(round(_hold_s({'hold': str(value).strip().removeprefix('app:')}) * 1000))
+
+
 def run_step(dev, st, adir, remaining):
     """One step, with two generic retries for input sent while the screen is still settling:
     a tap/tap_label with "until": LABEL is re-sent (up to "tries", default 3) until LABEL is visible within "until_wait"
@@ -1432,22 +1438,28 @@ def _run_step(dev, st, adir, remaining):
             if r.get(x):
                 row[x] = r[x]
     elif k == 'key':   # L4-0128: "count": N repeats it (clear a prefilled field with backspace)
-        # L4-0155: "hold": "800ms" keeps the key (or chord "ctrl+left") down; "down"/"up": true press or release and leave it;
-        # "gap" between repeats. The CLI waits for the whole hold, so the step's budget grows with it.
+        # L4-0155: "hold": "800ms" keeps the key (or chord "ctrl+left") down; "down"/"up": true press or release and leave it.
+        # The CLI waits for the whole hold, so the step's budget grows with it.
+        if st.get('gap') is not None:
+            return {'ok': False, 'error': 'key "gap" has no command: write the presses and the pauses as a key_timeline step'}
         ka = ['key', v] + (['--count', int(st['count'])] if st.get('count') else [])
         ka += ['--' + f for f in ('down', 'up') if st.get(f)]
-        ka += sum((['--' + f, str(st[f])] for f in ('hold', 'gap') if st.get(f) is not None), [])
+        if st.get('hold') is not None:
+            held = _app_ms(st['hold'])
+            if held <= 0:
+                return {'ok': False, 'error': 'key "hold" %r is app time, as 600, "800ms" or "20s"' % st['hold']}
+            ka += ['--hold-ms', str(held)]
         r = fl(dev, ka, min(30 + _hold_s(st), remaining))
     elif k == 'hold':   # L4-0155: {"hold": [X, Y], "ms": "20s", "to": [X2, Y2], "move_ms": "500ms", "after_ms": "10s"}: one finger
         # held (a joystick or pedal), optionally dragged and held again; any length fits one plan
+        held = _app_ms(st.get('ms', 1000))
+        if held <= 0:
+            return {'ok': False, 'error': 'hold "ms" %r is app time, as 600, "800ms" or "20s"' % st.get('ms')}
         if st.get('to'):
-            ha = ['swipe', v[0], v[1], st['to'][0], st['to'][1], str(st.get('move_ms', 300)), '--hold', str(st.get('ms', 1000)),
+            ha = ['swipe', v[0], v[1], st['to'][0], st['to'][1], str(st.get('move_ms', 300)), '--hold-ms', str(held),
                   '--after', str(st.get('after_ms', 0))]
-        else:   # tap --hold takes whole app-time ms: never turn a form _hold_s cannot read into a hold of 0
-            held = _hold_s({'hold': str(st.get('ms', 1000)).strip().removeprefix('app:')})
-            if held <= 0:
-                return {'ok': False, 'error': 'hold "ms" %r: without "to" it is app time, as 600, "800ms" or "20s"' % st['ms']}
-            ha = ['tap', v[0], v[1], '--hold', str(int(round(held * 1000)))]
+        else:
+            ha = ['tap', v[0], v[1], '--hold-ms', str(held)]
         r = fl(dev, ha, min(30 + _hold_s({'hold': st.get('ms', 1000)}) + _hold_s({'hold': st.get('after_ms', 0)}) +
                             _hold_s({'hold': st.get('move_ms', 0)}), remaining))
     elif k == 'key_timeline':   # L4-0155: "up@0-3000,left@1000-1800" = overlapping holds on one schedule (drive a game)
