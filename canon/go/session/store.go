@@ -2,8 +2,8 @@
 //
 // A session is an MCP connection (the member's frostline mcp process) or a CLI caller with FROSTLINE_SESSION=ID in its
 // environment. Every call of the session that names no device goes to the session's device. The records are the
-// caller's own files (0600 in a 0700 folder) under $XDG_STATE_HOME/frostline/sessions; the service user never reads
-// them. The format is the one frostline_session.py writes, so both can run side by side while Python remains.
+// caller's own files (0600 in a 0700 folder) under the account's Frostline state, STATE/sessions (Open), where the core reads them
+// for its custody check. The format is the one frostline_session.py writes, so both can run side by side while Python remains.
 package session
 
 import (
@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -127,6 +128,12 @@ func Valid(value string) bool { return idPattern.MatchString(value) }
 // DeviceOf is a session's own device name.
 func DeviceOf(id ID) string { return devicePrefix + string(id) }
 
+// NamedOwner is the session an a-ID device is named for: the device is that session's whatever its record says.
+func NamedOwner(device string) (ID, bool) {
+	id, named := strings.CutPrefix(device, devicePrefix)
+	return ID(id), named && Valid(id)
+}
+
 // IsSessionDevice says whether a device name is an agent session's own device (a-ID).
 func IsSessionDevice(device string) bool { return strings.HasPrefix(device, devicePrefix) }
 
@@ -148,24 +155,44 @@ func ParseDeviceNote(instructions string) (id ID, device string, found bool) {
 	return ID(m[1]), m[2], true
 }
 
+// ScopeEnv names a scope of sessions of their own (a serve token's): its records are a folder under the account's, which the core
+// reads too. A session id in one scope is another session than the same id in another.
+const ScopeEnv = "FROSTLINE_SESSION_SCOPE"
+
+var scopePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)
+
 // Store is the caller's session folder.
 type Store struct {
 	now  func() time.Time
-	root string
+	root string // this caller's records: base, or a scope's folder under it
+	base string // every record of the account is here or in a scope folder under it (Owners)
 	uid  int
 }
 
-// Open returns the store under XDG_STATE_HOME (or ~/.local/state).
+// Open returns the account's store: the sessions folder of the account's Frostline state (FROSTLINE_STATE, else
+// ~/.local/state/frostline: the folder the installer and the core's unit name), or the scope's folder under it. XDG_STATE_HOME is
+// not asked: the core reads the records a harness writes whatever the harness sets (REVIEW-2006 G7).
 func Open(getenv func(string) string) (*Store, error) {
-	base := getenv("XDG_STATE_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("find the home folder: %w", err)
+	state := getenv("FROSTLINE_STATE")
+	if state == "" {
+		home := getenv("HOME")
+		if home == "" {
+			var err error
+			if home, err = os.UserHomeDir(); err != nil {
+				return nil, fmt.Errorf("find the home folder: %w", err)
+			}
 		}
-		base = filepath.Join(home, ".local", "state")
+		state = filepath.Join(home, ".local", "state", "frostline")
 	}
-	return &Store{root: filepath.Join(base, "frostline", "sessions"), uid: os.Getuid(), now: time.Now}, nil
+	base := filepath.Join(filepath.Clean(state), "sessions")
+	root := base
+	if scope := getenv(ScopeEnv); scope != "" {
+		if !scopePattern.MatchString(scope) {
+			return nil, refuse("%s is a scope name: letters, digits, '.', '_' and '-'", ScopeEnv)
+		}
+		root = filepath.Join(base, "scopes", scope)
+	}
+	return &Store{root: root, base: base, uid: os.Getuid(), now: time.Now}, nil
 }
 
 // Root is the store's folder.
@@ -193,11 +220,14 @@ func (s *Store) ensureRoot() error {
 }
 
 // Read returns a session's record, or nil when it is unreadable, someone else's, or not a record.
-func (s *Store) Read(id ID) *Record {
+func (s *Store) Read(id ID) *Record { return s.readIn(s.root, id) }
+
+// readIn reads the record of id in folder dir.
+func (s *Store) readIn(dir string, id ID) *Record {
 	if !Valid(string(id)) {
 		return nil
 	}
-	file, err := os.OpenFile(s.path(id), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := os.OpenFile(filepath.Join(dir, string(id)+".json"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- a valid id in the account's own session folder
 	if err != nil {
 		return nil
 	}
@@ -219,6 +249,63 @@ func (s *Store) Read(id ID) *Record {
 		return nil
 	}
 	return &record
+}
+
+// AccountBook is the store of the account this process runs as, for a reader that asks only who owns a device (the core's Code
+// Mode custody check). With no home folder it is nil, and its Owners knows the a-ID names alone.
+func AccountBook() *Store {
+	store, err := Open(os.Getenv)
+	if err != nil {
+		return nil
+	}
+	return store
+}
+
+// Owners are the agent sessions that own device: the session an a-ID device is named for, and each session whose record names
+// the device (the one its end stops). A device no session owns has none. Unreadable records own nothing.
+func (s *Store) Owners(device string) []ID {
+	var owners []ID
+	if named, ok := NamedOwner(device); ok {
+		owners = append(owners, named)
+	}
+	if s == nil {
+		return owners
+	}
+	folders := []string{s.base}
+	if scopes, err := os.ReadDir(filepath.Join(s.base, "scopes")); err == nil {
+		for _, scope := range scopes {
+			if scope.IsDir() && scopePattern.MatchString(scope.Name()) {
+				folders = append(folders, filepath.Join(s.base, "scopes", scope.Name()))
+			}
+		}
+	}
+	for _, dir := range folders {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			id, isRecord := strings.CutSuffix(entry.Name(), ".json")
+			if !isRecord || !Valid(id) {
+				continue
+			}
+			if record := s.readIn(dir, ID(id)); record != nil && record.DeviceName() == device && !slices.Contains(owners, record.ID) {
+				owners = append(owners, record.ID)
+			}
+		}
+	}
+	return owners
+}
+
+// ForeignTo is the custody question for session own: which other agent session owns device, when one does and own does not.
+func (s *Store) ForeignTo(own ID) func(device string) (ID, bool) {
+	return func(device string) (ID, bool) {
+		owners := s.Owners(device)
+		if len(owners) == 0 || slices.Contains(owners, own) {
+			return "", false
+		}
+		return owners[0], true
+	}
 }
 
 // Lock holds a session's record lock; the connection and the keeper change the record one at a time.

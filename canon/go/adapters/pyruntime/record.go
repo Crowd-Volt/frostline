@@ -28,7 +28,7 @@ func (r Recorder) run(ctx context.Context, t ports.RunAs, phase string, in *port
 	}
 	argv := stepArgv(t, "_record-capture", phase, []string{"--argv", string(words)}, false)
 	if in.RunOwnerOnly {
-		argv = append([]string{"--run-owner-only"}, argv...) // the CLI's own Code Mode custody recheck
+		argv = append([]string{"--run-owner-only"}, argv...) // the step answers as a Code Mode run's (IN_RUN); device custody is the core's (service/custody.go)
 	}
 	var out, errOut limited
 	stderr := io.Writer(&errOut)

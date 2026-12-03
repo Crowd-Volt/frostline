@@ -2,8 +2,8 @@
 
 `frostline mcp` (the Go front) creates and ends sessions and hands its calls FROSTLINE_SESSION=ID. The session's device is
 `a-<id>` until `up --device auto` records another one, so every call of the session that names no device goes to it. The
-records are the caller's own files (0600, a folder of 0700) under `$XDG_STATE_HOME/frostline/sessions`; the service user
-never reads them."""
+records are the caller's own files (0600, a folder of 0700) under the account's Frostline state, `STATE/sessions` (root()),
+where the core reads them for its custody check."""
 import contextlib
 import fcntl
 import json
@@ -21,8 +21,16 @@ class SessionError(ValueError):
 
 
 def root():
-    base = Path(os.environ.get('XDG_STATE_HOME') or (Path.home() / '.local/state')).expanduser()
-    return base / 'frostline' / 'sessions'
+    """session.Open: the sessions folder of the account's Frostline state (FROSTLINE_STATE, else ~/.local/state/frostline),
+    or FROSTLINE_SESSION_SCOPE's folder under it. XDG_STATE_HOME is not asked: the core reads the same records."""
+    state = os.environ.get('FROSTLINE_STATE') or str(Path.home() / '.local/state/frostline')
+    base = Path(state).expanduser() / 'sessions'
+    scope = os.environ.get('FROSTLINE_SESSION_SCOPE', '')
+    if not scope:
+        return base
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', scope):
+        raise SessionError("FROSTLINE_SESSION_SCOPE is a scope name: letters, digits, '.', '_' and '-'")
+    return base / 'scopes' / scope
 
 
 def device_of(session_id):
@@ -113,3 +121,10 @@ def device():
 
 def set_device(session_id, name):
     return update(session_id, device=name or device_of(session_id)) is not None
+
+
+def run_session() -> str:
+    """the agent session a run acts for (FROSTLINE_SESSION, which the front checked), "" for a run of no session: a busy reply
+    names only its own session's run (frostline_run.busy_result)"""
+    value = os.environ.get(ENV, '')
+    return value if valid_id(value) else ''

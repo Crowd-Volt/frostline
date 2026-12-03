@@ -41,7 +41,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
         self.addCleanup(self.td.cleanup)
-        env = {'XDG_STATE_HOME': self.td.name}
+        env = {'XDG_STATE_HOME': self.td.name, 'FROSTLINE_STATE': self.td.name}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)

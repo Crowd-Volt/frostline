@@ -46,6 +46,8 @@ var deviceRE = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,15}$`)
 type Denial struct {
 	Message string
 	Next    string
+	// Rule names the rule that refused, when the caller's tools may show the refusal as said ("custody": service/custody.go).
+	Rule string
 }
 
 func (d *Denial) Error() string { return d.Message }

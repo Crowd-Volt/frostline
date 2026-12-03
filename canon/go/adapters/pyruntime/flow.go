@@ -55,7 +55,7 @@ func (f Flows) Run(ctx context.Context, s *ports.FlowStep) (ports.FlowRan, error
 	}
 	argv := []string{}
 	if s.RunOwnerOnly {
-		argv = append(argv, "--run-owner-only") // the CLI's own Code Mode custody recheck
+		argv = append(argv, "--run-owner-only") // the step answers as a Code Mode run's (IN_RUN); device custody is the core's (service/custody.go)
 	}
 	if s.Device != "" {
 		argv = append(argv, "--device", s.Device)

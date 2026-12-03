@@ -51,12 +51,15 @@ var ErrInvokeTimeout = errors.New("the command timed out")
 
 // Server is one MCP connection.
 type Server struct {
-	Invoker      Invoker
-	Surface      *codemode.Surface
-	Journal      *Journal
-	Device       func() string
-	ReadFile     func(path string, limit int) ([]byte, error)
-	Report       func(agentsession.ToolReport)
+	Invoker  Invoker
+	Surface  *codemode.Surface
+	Journal  *Journal
+	Device   func() string
+	ReadFile func(path string, limit int) ([]byte, error)
+	Report   func(agentsession.ToolReport)
+	// Custody is which other agent session owns a device this session's execute names, if one does (session.Store.ForeignTo):
+	// execute refuses it before anything runs or locks the device (REVIEW-2006 G1, G3). Nil checks nothing.
+	Custody      func(device string) (agentsession.ID, bool)
 	Machine      func(ctx context.Context, tool string, arguments json.RawMessage) *codemode.Record // the tools that run on the agent's machine; nil on the box
 	Instructions string
 	Version      string

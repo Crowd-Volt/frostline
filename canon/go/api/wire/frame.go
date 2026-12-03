@@ -158,13 +158,17 @@ type Call struct {
 	Reply         ReplyMode         `json:"reply"`
 	Output        OutputMode        `json:"output"`
 	Cwd           string            `json:"cwd"`
-	Args          json.RawMessage   `json:"args"`
-	FDs           []FDSpec          `json:"fds"`
-	TTY           TTY               `json:"tty"`
-	V             int               `json:"v"`
-	DeadlineMS    int64             `json:"deadline_ms,omitempty"`
-	// RunOwnerOnly narrows the call to the run's own device and records (a Code Mode inner call, set by the front's
-	// broker). It can only take authority away, so the service honours it from any caller; absent means false.
+	// Session is the agent session the call comes from (FROSTLINE_SESSION, set by the front). The service refuses a Code Mode
+	// call that reaches a device another agent session owns (service/custody.go); absent is a call of no agent session.
+	Session    string          `json:"session,omitempty"`
+	Args       json.RawMessage `json:"args"`
+	FDs        []FDSpec        `json:"fds"`
+	TTY        TTY             `json:"tty"`
+	V          int             `json:"v"`
+	DeadlineMS int64           `json:"deadline_ms,omitempty"`
+	// RunOwnerOnly marks a call a script or an agent makes: the service hides what has no owner (ps leftovers) and the Python
+	// steps answer as a run's. Which devices a Code Mode call reaches is decided by Origin and Session (service/custody.go).
+	// It can only take authority away, so the service honours it from any caller; absent means false.
 	RunOwnerOnly bool `json:"run_owner_only,omitempty"`
 	// Solo names the box's single session (the global --solo) instead of a device. It excludes Device; the service
 	// decides which verbs accept it.
@@ -288,6 +292,7 @@ func (Exit) sealed()     {}
 var (
 	reID        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	reDevice    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	reSession   = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,13}$`) // session.Valid: a-ID is a device name
 	reEnv       = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
 	reFlowEnv   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	reName      = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -317,6 +322,8 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 		return refuse("invalid device name")
 	case c.Solo && c.Device != "":
 		return refuse("solo excludes a device")
+	case c.Session != "" && !reSession.MatchString(c.Session):
+		return refuse("invalid session id")
 	case c.DeadlineMS < 0 || c.DeadlineMS > MaxDeadline:
 		return refuse("deadline_ms out of range")
 	case c.Reply != ReplyText && c.Reply != ReplyTyped:

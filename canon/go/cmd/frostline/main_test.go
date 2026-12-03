@@ -373,6 +373,48 @@ func TestWireOrigin(t *testing.T) {
 	}
 }
 
+// markerValue is the value a KEY=VALUE marker gives key ("" for a bare marker, which only says the variable is set).
+func markerValue(markers []string, key string) string {
+	for _, marker := range markers {
+		if name, value, ok := strings.Cut(marker, "="); ok && name == key {
+			return value
+		}
+	}
+	return ""
+}
+
+// A Code Mode inner call carries its agent session: the core refuses it on another session's device (service/custody.go).
+func TestWireSession(t *testing.T) {
+	// Every inner call of an MCP session (a Code Mode call, a flow's or a file's, whatever origin marker the MCP server's environment
+	// also carried) is marked run_owner_only, the core's custody key, and names the session (REVIEW-2006 G1, G2).
+	for _, tc := range []struct {
+		name, want string
+		origin     wire.Origin
+		markers    []string
+	}{
+		{name: "session run", markers: []string{"FROSTLINE_RUN_ID", "FROSTLINE_SESSION=sess-a"}, want: "sess-a", origin: wire.OriginCodeMode},
+		{name: "no session", markers: []string{"FROSTLINE_RUN_ID"}, origin: wire.OriginCodeMode},
+		{name: "a flow under mcp", markers: []string{"FROSTLINE_MCP_CHILD", "FROSTLINE_SESSION=sess-a"}, want: "sess-a", origin: wire.OriginMCP},
+		{name: "ssh forced", markers: []string{"SSH_ORIGINAL_COMMAND", "FROSTLINE_MCP_CHILD", "FROSTLINE_RUN_ID", "FROSTLINE_SESSION=sess-a"},
+			want: "sess-a", origin: wire.OriginSSHForced},
+		{name: "serve child", markers: []string{"FROSTLINE_SERVE_CHILD", "FROSTLINE_MCP_CHILD", "FROSTLINE_SESSION=sess-a"},
+			want: "sess-a", origin: wire.OriginServe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _ := fakeDispatch(t, tc.markers, []string{"--device", "b", "device", "list"}, func(conn *wire.Conn, call *wire.Call) error {
+				if call.Session != tc.want || call.Origin != tc.origin || call.Device != "b" || !call.RunOwnerOnly {
+					return fmt.Errorf("call session/origin/device/run_owner_only = %q/%q/%q/%t, want %q/%q/b/true",
+						call.Session, call.Origin, call.Device, call.RunOwnerOnly, tc.want, tc.origin)
+				}
+				return conn.Send(wire.Exit{Code: 0})
+			})
+			if code != 0 {
+				t.Fatalf("devices exit = %d", code)
+			}
+		})
+	}
+}
+
 func TestCoreRefusalDoesNotFallback(t *testing.T) {
 	const denial = "{\"ok\":false,\"error\":\"permission\"}\n"
 	code, out := fakeDispatch(t, []string{"FROSTLINE_RUN_ID"}, []string{"device", "list"}, func(conn *wire.Conn, call *wire.Call) error {
@@ -412,9 +454,9 @@ func fakeDispatchWithInput(t *testing.T, markers, argv []string, input io.Reader
 	done := make(chan error, 1)
 	go func() { done <- serveTestCall(listener, reply) }()
 	var stdout, stderr bytes.Buffer
-	app := frontend{legacy: func(string, []string) int { t.Error("unexpected legacy fallback"); return 125 }, stdin: input, stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
+	app := frontend{legacy: func(string, []string) int { t.Error("unexpected legacy fallback"); return 125 }, stdin: input, stdout: &stdout, stderr: &stderr, getenv: func(key string) string { return markerValue(markers, key) },
 		lookupEnv: func(key string) (string, bool) {
-			return "present", slices.Contains(markers, key)
+			return "present", slices.Contains(markers, key) || markerValue(markers, key) != ""
 		}, client: local.Client{Socket: path}}
 	var code int
 	if coreOnly {
@@ -751,6 +793,7 @@ func TestRestrictedOriginDoesNotHandOverTeamExtension(t *testing.T) {
 func TestRNIsAnswered(t *testing.T) {
 	for _, member := range []bool{true, false} {
 		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		t.Setenv("FROSTLINE_STATE", t.TempDir())
 		var stdout bytes.Buffer
 		app := frontend{stdout: &stdout, stderr: io.Discard, getenv: func(string) string { return "" },
 			home:      func() (string, error) { return t.TempDir(), nil },

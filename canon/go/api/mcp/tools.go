@@ -149,6 +149,17 @@ func (s *Server) execute(ctx context.Context, args map[string]any) (toolResult, 
 	if problem := deviceNameProblem(device); problem != "" {
 		return toolResult{}, usage(problem)
 	}
+	if s.Custody != nil {
+		if owner, foreign := s.Custody(device); foreign {
+			record := codemode.NewObject()
+			record.SetBool("ok", false)
+			record.SetString("error", "permission")
+			record.SetString("message", fmt.Sprintf("device %s belongs to agent session %s: an agent acts only on its own session's devices", device, owner))
+			record.SetString("next", "use your own device, or a device no other agent session owns")
+			record.SetString("refused_by", "custody")
+			return resultOf(record, nil, false), nil
+		}
+	}
 	argv, script, err := runInput(args)
 	if err != nil {
 		return toolResult{}, err

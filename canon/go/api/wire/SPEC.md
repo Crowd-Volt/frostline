@@ -21,7 +21,7 @@ unchanged.
   - every member's JSON type is checked on the raw value before Go decodes it: strings, integer literals (no fraction or
     exponent), booleans, objects, objects of strings (`env`), and `b64` as a padded standard base64 string spelled
     without escapes;
-  - an optional member, when present, carries a value its omission does not mean: a non-empty `device`, a positive
+  - an optional member, when present, carries a value its omission does not mean: a non-empty `device` or `session`, a positive
     `deadline_ms`, `run_owner_only` and `solo` only as `true`, a non-empty error `phase` or `effect`.
 - Encoding is compact, ASCII only (`\uXXXX` escapes outside `' '..'~'`, as Python's `json.dumps(ensure_ascii=True)`),
   with no HTML escaping. Empty byte chunks encode as `""`, never `null`. The encoder decodes its own output with the
@@ -71,7 +71,8 @@ Every frame is an object with a string member `t`. The tables list the other mem
 | `deadline_ms` | int | `1..86400000`; absent means the verb's `guard.default_deadline_s` |
 | `flow_env` | object of strings | optional for `flow` only. The front reads private caller files, merges values in file order (last wins), and sends the resulting map separately from process environment and argv. Explicit `-e` values keep precedence. Send a nonempty object with at most 128 entries and 32 KiB encoded. Keys use shell variable name syntax and contain at most 128 characters and values exclude NUL and Python line separators. |
 | `launch_secrets` | object of strings | optional for `up` only. Contains values resolved from the caller’s secret source by reference name. Send a nonempty object with at most 128 entries, 128 bytes per key, 4096 bytes per value and 32 KiB encoded. Keys and values exclude NUL. |
-| `run_owner_only` | `true` | optional; narrows the call to the run's own selected device and records (a Code Mode inner call, set by the front's broker). It only removes authority, so the service honours it from any caller |
+| `run_owner_only` | `true` | optional; marks a call a script or an agent makes (Code Mode, MCP): the service hides what has no owner (`ps` leftovers) and the Python steps answer as a run's. Which devices a Code Mode call reaches is decided by `origin` and `session`. It only removes authority, so the service honours it from any caller |
+| `session` | string | optional; `[0-9A-Za-z][0-9A-Za-z-]{0,13}`, the agent session the call comes from (`FROSTLINE_SESSION`, set by the front). An agent's call (`run_owner_only`) is refused on a device another agent session owns: its `a-ID`, or the device its session record names, and on any argument whose catalog `reach` names one (`service/custody.go`). **Not isolation:** the session and the markers come from the caller's environment, so this confines an agent limited to MCP `execute`; a shell-capable agent of the same account can claim any session (the tenancy model isolates accounts) |
 | `solo` | `true` | optional; names the box's single session (the global `--solo`) instead of a device. It excludes `device`; the service decides which verbs accept it |
 | `reply` | `"text"` \| `"typed"` | text: rendered stdout and stderr bytes (CLI); typed: `exit.result` (MCP, Code Mode) |
 | `output` | `"json"` \| `"human"` | |

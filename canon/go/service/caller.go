@@ -12,7 +12,8 @@ type Caller struct {
 	Origin wire.Origin
 	// Principal is the admitted peer: the core's own account.
 	Principal principal.Principal
-	// RunOwnerOnly limits the call to a device whose run the caller owns: a Code Mode call, or a caller that asks for the custody recheck.
+	// RunOwnerOnly marks a call a script or an agent makes (Code Mode, MCP, or a caller that asks): ps hides leftovers and the
+	// Python steps answer as a run's. Which devices a Code Mode call may reach is custody.go's check, on the origin and the session.
 	RunOwnerOnly bool
 }
 

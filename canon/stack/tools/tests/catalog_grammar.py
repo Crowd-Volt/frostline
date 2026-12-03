@@ -64,11 +64,244 @@ IO_WHEN = {
 }
 
 
+# What each argument that carries a name reaches besides the call's own device (REVIEW-2006 G6): a free string declares it here,
+# whatever its name says; a flag, a number or a choice names nothing unless it is listed (down --all reaches every device). The core's
+# custody check reads the catalog's "reach" (service/custody.go): device, session (an agent session's a-ID device), run, snapshot,
+# snapshot-or-device, every, none.
+REACHES = {
+    "_blob": {"action": "none", "sha": "none"},
+    "_cache-build": {"app": "none", "variant": "none", "why": "none"},
+    "_cache-kick": {"app": "none"},
+    "_enroll": {"action": "none", "value": "none"},
+    "_evidence": {"name": "none"},
+    "_forward-agent": {"id": "none", "name": "none"},
+    "_forward-ended": {"id": "none", "why": "none"},
+    "_ls-prep": {"app": "none"},
+    "_ocr": {"text": "none"},
+    "_order-check": {"app": "none", "sid": "run", "variant": "none"},
+    "_prewarm": {"app": "none", "cpus": "none", "shot": "none", "variant": "none"},
+    "_read-run": {"run": "run", "session": "run"},
+    "_record-capture": {"argv": "none"},
+    "_session": {
+        "action": "none",
+        "device": "device",
+        "doc": "none",
+        "expect": "none",
+        "fields": "none",
+    },
+    "_shot": {"name": "none"},
+    "_supervise": {
+        "overlay_source": "none",
+        "resume_sha256": "none",
+        "sid": "run",
+        "step": "none",
+    },
+    "_test-step": {"argv": "none"},
+    "_warm-app": {"app": "none", "bundle_id": "none", "name": "none"},
+    "app add": {
+        "from_name": "none",
+        "name": "none",
+        "source": "none",
+        "source_sig": "none",
+    },
+    "app remove": {"target": "none"},
+    "artifacts list": {"cursor": "none"},
+    "artifacts read": {"id": "none"},
+    "artifacts save": {"dest": "none", "id": "none"},
+    "autopsy": {"run": "run"},
+    "device appearance": {"style": "none"},
+    "device claim": {"session": "session"},
+    "device open-url": {"url": "none", "wait": "none"},
+    "device rotate": {"orientation": "none"},
+    "device trust": {"certificate": "none"},
+    "device untrust": {"certificate": "none"},
+    "down": {"all": "every", "session": "run", "unclaimed": "every", "why": "none"},
+    "exec": {
+        "args": "none",
+        "cwd": "none",
+        "diag": "none",
+        "env": "none",
+        "map": "none",
+        "program": "none",
+        "same_path": "none",
+        "up": "none",
+    },
+    "expect": {"gone": "none", "pixel": "none", "step": "none", "visible": "none"},
+    "frame": {"out": "none"},
+    "frostline": {"dev_overlay": "none"},
+    "gesture": {"expect_visible": "none", "plan_json": "none", "values": "none"},
+    "help": {"topic": "none"},
+    "key": {
+        "expect_visible": "none",
+        "keep_target": "none",
+        "name": "none",
+        "surprise_key": "none",
+        "timeline": "none",
+    },
+    "logs": {"broker_window": "none", "grep": "none", "run": "run", "service": "none"},
+    "look": {"out": "none", "zoom": "none"},
+    "mcp": {"device": "device"},
+    "motion": {
+        "channel": "none",
+        "dir": "none",
+        "element": "none",
+        "fields": "none",
+        "plot": "none",
+    },
+    "net forward": {"alias": "none", "port": "none", "to": "none"},
+    "net probe": {"contains": "none", "url": "none"},
+    "record": {
+        "element": "none",
+        "out": "none",
+        "owner": "none",
+        "rect": "none",
+        "region": "none",
+        "scale": "none",
+    },
+    "relaunch": {"app": "none"},
+    "report": {"out": "none", "redact": "none", "run": "run"},
+    "run": {"action": "none", "name": "run"},
+    "setup": {
+        "arch": "none",
+        "base_layer_module": "none",
+        "build": "none",
+        "cache_dir": "none",
+        "export_image": "none",
+        "export_state": "none",
+        "import_from": "none",
+        "import_image": "none",
+        "import_state": "none",
+        "log": "none",
+        "prewarm_app": "none",
+        "prewarm_variant": "none",
+        "runtime_layer": "none",
+        "runtime_tools_dmg": "none",
+        "tools_dir": "none",
+        "xctest_platform": "none",
+    },
+    "state clear": {"app": "none"},
+    "state push": {"app": "none", "dest": "none", "source": "none"},
+    "state restore": {"name": "snapshot"},
+    "state rm": {"name": "snapshot"},
+    "state save": {"app": "none", "name": "snapshot"},
+    "swipe": {
+        "after": "none",
+        "expect_visible": "none",
+        "keep_target": "none",
+        "surprise_key": "none",
+    },
+    "tap": {
+        "expect_gone": "none",
+        "expect_visible": "none",
+        "step": "none",
+        "text": "none",
+    },
+    "test flow": {
+        "app": "none",
+        "app_id": "none",
+        "env": "none",
+        "env_file": "none",
+        "failure_as": "none",
+        "file": "none",
+        "flow_root": "none",
+        "output": "none",
+        "secrets": "none",
+        "variant": "none",
+    },
+    "test xctest": {
+        "cpus": "none",
+        "device_type": "none",
+        "evidence_dir": "none",
+        "junit": "none",
+        "language": "none",
+        "locale": "none",
+        "max_tests_per_session": "none",
+        "name": "none",
+        "path_alias": "none",
+        "same_path": "none",
+        "target": "none",
+        "target_name": "none",
+        "variant": "none",
+        "xctestrun": "none",
+    },
+    "test xctest --headless": {
+        "junit": "none",
+        "only": "none",
+        "path_alias": "none",
+        "same_path": "none",
+        "staged": "none",
+        "target": "none",
+        "target_name": "none",
+        "up": "none",
+        "xctestrun": "none",
+    },
+    "type": {
+        "expect_visible": "none",
+        "into": "none",
+        "keep_target": "none",
+        "submit": "none",
+        "surprise_key": "none",
+        "text": "none",
+        "text2": "none",
+    },
+    "up": {
+        "app": "none",
+        "app_arg": "none",
+        "cpus": "none",
+        "device_type": "none",
+        "fixture_route": "none",
+        "from_device": "snapshot-or-device",
+        "idle": "none",
+        "label": "none",
+        "language": "none",
+        "locale": "none",
+        "location": "none",
+        "name": "none",
+        "secret_env": "none",
+        "secrets": "none",
+        "standby_idle": "none",
+        "take_over_data": "run",
+        "target": "none",
+        "timezone": "none",
+        "variant": "none",
+    },
+    "update": {"sha256": "none", "src": "none", "xctest_platform": "none"},
+    "wait": {"cond": "none", "label": "none"},
+    "watch": {"during": "none", "out": "none", "target": "none"},
+}
+
+# Actions that carry no name a caller chooses: a flag, a count, a constant, help.
+NAMELESS_ACTIONS = (
+    argparse._HelpAction,
+    argparse._VersionAction,
+    argparse._StoreTrueAction,
+    argparse._StoreFalseAction,
+    argparse._CountAction,
+    argparse._StoreConstAction,
+    argparse._AppendConstAction,
+    argparse._SubParsersAction,
+)
+
+
+def reach_of(path: str, action: argparse.Action) -> str:
+    """the catalog's reach of one argument: REACHES, else none for one that carries no free string"""
+    declared = REACHES.get(path, {}).get(action.dest)
+    if declared is not None:
+        return declared
+    typed = action.type is not None and getattr(action.type, "__name__", "") != "str"
+    if isinstance(action, NAMELESS_ACTIONS) or action.choices is not None or typed:
+        return "none"
+    raise ValueError(
+        f"{path} {action.dest}: an argument that carries a free string declares its reach in REACHES"
+    )
+
+
 def argument(
     action: argparse.Action,
     normal: argparse.Action,
     path: str | None,
     when: tuple[str, dict[str, str]] | None = None,
+    reach: str = "none",
 ) -> dict[str, Any]:
     result = {
         "name": action.dest,
@@ -92,6 +325,7 @@ def argument(
         result["io_kind"] = path
     if when:
         result["io_when"] = {"arg": when[0], "kinds": when[1]}
+    result["reach"] = reach
     return result
 
 
@@ -107,7 +341,9 @@ def parser_specs(
             if not isinstance(ordinary, argparse._SubParsersAction):
                 raise ValueError(f"Subparser structure differs for {name}")
             choices = list(action.choices)
-            arguments.append(argument(action, ordinary, None))
+            arguments.append(
+                argument(action, ordinary, None, None, reach_of(name, action))
+            )
             for choice in choices:
                 path = choice if name == "frostline" else f"{name} {choice}"
                 subparsers.update(
@@ -125,6 +361,7 @@ def parser_specs(
                     ordinary,
                     IO_KINDS.get(name, {}).get(action.dest),
                     IO_WHEN.get(name, {}).get(action.dest),
+                    reach_of(name, action),
                 )
             )
     config = {
@@ -223,6 +460,14 @@ def collect() -> dict[str, Any]:
     specs = parser_specs(normal, advanced)
     for name, parser in separate_parsers():
         specs.update(parser_specs(parser, parser, name))
+    for name, reaches in REACHES.items():
+        names = {
+            argument["name"] for argument in specs.get(name, {}).get("arguments", ())
+        }
+        if missing := reaches.keys() - names:
+            raise ValueError(
+                f"{name} reach annotations refer to unknown arguments: {sorted(missing)}"
+            )
     for name, kinds in IO_KINDS.items():
         names = {
             argument["name"] for argument in specs.get(name, {}).get("arguments", ())

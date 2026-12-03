@@ -304,7 +304,9 @@ func (b *MCPBroker) run(ctx context.Context, reader *bufio.Reader, conn *net.Uni
 			failed(err)
 			return
 		}
-		env = append(slices.DeleteFunc(env, func(e string) bool { return strings.HasPrefix(e, "XDG_STATE_HOME=") }), "XDG_STATE_HOME="+home)
+		env = append(slices.DeleteFunc(env, func(e string) bool {
+			return strings.HasPrefix(e, "XDG_STATE_HOME=") || strings.HasPrefix(e, session.ScopeEnv+"=")
+		}), "XDG_STATE_HOME="+home, session.ScopeEnv+"="+authority.tokenState()) // its session records: a scope the core reads too
 	}
 	if value := authority.env(os.Getuid()); value != "" {
 		env = append(env, value)

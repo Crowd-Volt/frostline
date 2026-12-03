@@ -116,6 +116,9 @@ type Config struct {
 	CallLog *calllog.Log
 	// Sessions is the live state a wait's deadline reads (scope.go). Without it no deadline is scaled.
 	Sessions Sessions
+	// AgentSessions is the account's agent session book: which session owns a device (custody.go). Without it a Code Mode call is
+	// checked by the a-ID name alone.
+	AgentSessions AgentSessions
 	// Reads is the host the read stage looks at: the session of a device (readgate.go). Without it a verb that declares
 	// Native.ReadsSession is refused at start.
 	Reads    ReadHost
@@ -589,7 +592,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	freeCall := func() { slotOnce.Do(releaseCall) } // the call's slot is given back when its reply is sent: a settle watch does not hold it
 	defer freeCall()
 	// A declared origin can only narrow a call. Privileged forwarding stays
-	// on the direct sudo path, and Code Mode always gets the live custody check.
+	// on the direct sudo path, and a Code Mode call is checked for custody below (custody.go).
 	if forwardStepRefused(w.Origin, verb.Name) {
 		step(CeRefused)
 		s.deny(c, w, p.Account, &authz.Denial{Message: "forward changes require a direct shell as your Unix account",
@@ -605,6 +608,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	}
 	made := NewCaller(p, w.Origin, w.RunOwnerOnly) // the caller of this call, made once, here
 	w.RunOwnerOnly = made.RunOwnerOnly
+	if d := s.custodyRefusal(made, w, &verb); d != nil {
+		// one check for every verb, before anything reads the call's arguments or its device: a Code Mode run never reaches
+		// another agent session's device (custody.go)
+		step(CeRefused)
+		s.deny(c, w, p.Account, d)
+		return
+	}
 	if err := s.cfg.EnvKeep.Check(w.Env); err != nil {
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
@@ -989,6 +999,9 @@ func (s *Server) readClient(c *conn, stdin *stdinQueue, cancel context.CancelCau
 func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
 	f := DenialFailure(d).WithText("next", d.Next).WithText("caller", account)
 	f.Cmd = string(w.Verb)
+	if d.Rule != "" {
+		f = f.WithText("refused_by", d.Rule)
+	}
 	if string(w.Device) != "" {
 		f.WithText("device", string(w.Device)).Set("owner", json.RawMessage("null"))
 	}

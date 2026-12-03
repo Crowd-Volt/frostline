@@ -143,6 +143,25 @@ class AggregateBounds(Base):
             res["message"],
         )
 
+    def test_a_busy_device_names_only_its_own_session_s_run(self) -> None:
+        """REVIEW-2006 G3: the busy reply of a device another agent session's run holds gives no run id"""
+        fail = lambda e, m, **d: dict(error=e, message=m, **d)  # noqa: E731
+        with mock.patch.dict(os.environ, {"FROSTLINE_SESSION": "sessb"}):
+            locks, busy = RUN.acquire_run_locks("dev-held", 50, "r-theirs")
+            self.assertIsNotNone(locks, busy)
+        self.addCleanup(locks.release)
+        with mock.patch.dict(os.environ, {"FROSTLINE_SESSION": "sessa"}):
+            again, busy = RUN.acquire_run_locks("dev-held", 50, "r-mine")
+            self.assertIsNone(again)
+            res = RUN.busy_result("dev-held", busy, fail)
+        self.assertNotIn("r-theirs", json.dumps(res))
+        self.assertIn("another agent session runs a script here", res["message"])
+        with mock.patch.dict(os.environ, {"FROSTLINE_SESSION": "sessb"}):
+            res = RUN.busy_result(
+                "dev-held", RUN.acquire_run_locks("dev-held", 50, "r-2")[1], fail
+            )
+        self.assertIn("r-theirs", res["message"])
+
     def test_run_capped_cuts_a_reply_by_size_and_by_time(self) -> None:
         out, rc, status = RUN.run_capped(
             [sys.executable, "-c", 'import sys; sys.stdout.write("x" * 5000)'],

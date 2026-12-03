@@ -180,7 +180,6 @@ func hostReadHelper(file, function string) bool {
 		"cli/callerio/input.go:OpenFile",                                 // host: opens the caller's own input file
 		"cli/callerio/output.go:openOutputRoot",                          // host: opens the caller's own output directory
 		"cli/callerio/transfer.go:installedState",                        // host: reads installed host configuration
-		"cmd/frostline/device.go:sessionRecordDevice",                    // host: reads the caller-owned session record
 		"cmd/frostline/extension_linux.go:openExtension",                 // host: opens the caller's extension file without following links
 		"cmd/frostline/main.go:ReadKitFile",                              // host: reads fixed metadata names in the installed kit
 		"cmd/frostline/routes.go:configuredKit",                          // host: reads installed host configuration
@@ -202,8 +201,9 @@ func hostReadHelper(file, function string) bool {
 		"codemode/capabilities.go:readBounded",                           // host: the installed kit's own files
 		"session/keeper.go:StartKeeper",                                  // host: the caller's own session lock
 		"session/proc_linux.go:processStat",                              // host: a numeric /proc path of the caller's own process
-		"session/store.go:Read",                                          // host: the caller's own session store
+		"session/store.go:readIn",                                        // host: the account's own session store
 		"session/store.go:Lock",                                          // host: the caller's own session store
+		"session/store.go:Owners",                                        // host: lists the caller's own session store (names only; Read opens each)
 		"session/store.go:write",                                         // host: the caller's own session store
 		"session/store.go:List",                                          // host: the caller's own session store
 		"codemode/capabilities.go:KitRelease",                            // host: the installed kit's own files

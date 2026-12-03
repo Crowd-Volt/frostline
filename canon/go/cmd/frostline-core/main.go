@@ -1,6 +1,5 @@
-// Command frostline-core is the user's core. `frostline-core serve` runs as the account that installed Frostline (a systemd user
-// service): it admits that account's own processes on $XDG_RUNTIME_DIR/frostline/core.sock by their kernel credentials and runs
-// each verb (through the legacy Python CLI until it is ported).
+// Command frostline-core is the user's core: `frostline-core serve` runs as the installing account (a systemd user service),
+// admits that account's processes on $XDG_RUNTIME_DIR/frostline/core.sock by kernel credentials, and runs each verb.
 package main
 
 import (
@@ -37,6 +36,7 @@ import (
 	"frostline/service/calllog"
 	lv "frostline/service/verbs/lifecycle"
 	observeverbs "frostline/service/verbs/observe"
+	"frostline/session"
 )
 
 func main() {
@@ -188,7 +188,7 @@ func serve(args []string) error {
 	blobs := newBlobStore(*state, &bridge.archives)   // uploads, assemblies and parked outputs share one archive reservation
 	bridge.blobs = blobs
 	cfg := service.Config{
-		Admission: local.NewAdmission(uid, account), Verbs: verbs, Decoders: decoders,
+		Admission: local.NewAdmission(uid, account), Verbs: verbs, Decoders: decoders, AgentSessions: session.AccountBook(),
 		Sessions: &hostfacts.DeviceScope{Book: store}, Reads: newStatusDeps(*home, *state, store),
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: store, State: *state, UID: uid}),

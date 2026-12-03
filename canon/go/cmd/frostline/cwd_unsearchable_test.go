@@ -146,6 +146,7 @@ func TestRNStatusFromAnUnsearchableWorkingDirectory(t *testing.T) {
 
 func inRNStatusFromAnUnsearchableWorkingDirectory(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("FROSTLINE_STATE", t.TempDir())
 	var stdout, stderr bytes.Buffer
 	front := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" }, home: func() (string, error) { return t.TempDir(), nil },
 		lookupEnv: func(string) (string, bool) { return "", false },

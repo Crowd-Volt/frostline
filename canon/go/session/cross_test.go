@@ -19,9 +19,9 @@ func pythonSession(ctx context.Context, t *testing.T, store *Store, code string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := filepath.Dir(filepath.Dir(store.Root()))
+	state := filepath.Dir(store.Root())
 	command := exec.CommandContext(ctx, "python3", "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1])\nimport frostline_session as SES\n"+code, tools) // #nosec G204 -- test oracle
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + state, "XDG_STATE_HOME=" + state}
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + state, "FROSTLINE_STATE=" + state}
 	return command
 }
 

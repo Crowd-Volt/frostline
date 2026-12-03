@@ -37,6 +37,8 @@ type Verb struct {
 	Name  string
 	Impl  Impl
 	Guard Guard
+	// Reaches are the verb's catalog arguments that name something besides the call's own device (custody.go).
+	Reaches []ArgReach
 }
 
 // Manifest is the verb table, read once at start from the catalog compiled into the schema package
@@ -105,7 +107,22 @@ func ManifestFromSchema(cat *schema.Catalog) (*Manifest, error) {
 		if impl != ImplLegacy && impl != ImplGo {
 			return nil, fmt.Errorf("verbs: %s impl %q", name, v.Impl)
 		}
-		m.verbs[name] = Verb{Name: name, Impl: impl, Guard: man.Guard}
+		verb := Verb{Name: name, Impl: impl, Guard: man.Guard}
+		if v.Grammar != nil {
+			for _, a := range v.Grammar.Arguments {
+				if !a.Reach.Valid() {
+					return nil, fmt.Errorf("verbs: %s argument %s declares no reach (%q)", name, a.Name, a.Reach)
+				}
+				if a.Reach != schema.ReachNone {
+					flag := strings.ToUpper(a.Name)
+					if len(a.Flags) > 0 {
+						flag = a.Flags[len(a.Flags)-1]
+					}
+					verb.Reaches = append(verb.Reaches, ArgReach{Arg: a.Name, Flag: flag, Reach: a.Reach})
+				}
+			}
+		}
+		m.verbs[name] = verb
 	}
 	if len(m.verbs) == 0 {
 		return nil, errors.New("verbs: the schema catalog is empty")

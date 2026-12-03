@@ -14,6 +14,7 @@ import (
 	"frostline/api/wire"
 	"frostline/schema"
 	"frostline/service"
+	agentsession "frostline/session"
 )
 
 // gateBox is a box that serves every verb coreFamilies registers, with the real catalog manifest and decoders, each handler wrapped
@@ -22,6 +23,8 @@ type gateBox struct {
 	*box
 	spy      *handlerSpy
 	registry *service.Natives
+	// agents is the box's agent session book (service.Config.AgentSessions), empty until a test starts a session in it.
+	agents *agentsession.Store
 	// own is a device with a live session.
 	own string
 }
@@ -42,7 +45,18 @@ func newGateBox(t *testing.T) *gateBox {
 	t.Helper()
 	spy := &handlerSpy{ran: map[string]int{}}
 	var registry *service.Natives
+	agentState := t.TempDir()
+	agents, err := agentsession.Open(func(key string) string {
+		if key == "FROSTLINE_STATE" {
+			return agentState
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	b := newBoxPark(t, 0, nil, nil, nil, nil, func(cfg *service.Config, state string) {
+		cfg.AgentSessions = agents
 		bridge, ok := cfg.Legacy.(*legacyBridge)
 		if !ok {
 			t.Fatalf("the test box's legacy runner is %T", cfg.Legacy)
@@ -83,7 +97,7 @@ func newGateBox(t *testing.T) *gateBox {
 		maps.Copy(decoders, service.NativeDecoders(cat))
 		cfg.Natives, cfg.Verbs, cfg.Decoders = registry, verbs, decoders
 	})
-	g := &gateBox{box: b, spy: spy, registry: registry, own: "own-1"}
+	g := &gateBox{box: b, spy: spy, registry: registry, own: "own-1", agents: agents}
 	run := "run-own"
 	seedSession(t, b.owners, g.own, []byte(fmt.Sprintf(`{"id":%q,"state":"ready","device":%q,"run":%q}`, run, g.own, b.state+"/runs/"+run)))
 	return g

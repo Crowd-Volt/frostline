@@ -294,7 +294,7 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 	env := replaceEnvAll(os.Environ(), map[string]string{session.Env: string(record.ID), "FROSTLINE_MCP_CHILD": "1"})
 	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, session.PipeAuditEnv+"=") })
 	server := &mcp.Server{
-		Report:  report,
+		Report: report, Custody: store.ForeignTo(record.ID),
 		Surface: surface, Invoker: selfInvoker{path: app.self(), env: env}, Journal: mcp.NewJournal(app.getenv),
 		Device: currentDevice, Version: codemode.KitRelease(kit), ClientFiles: options.clientFile,
 		Instructions: mcp.Instructions + "\n" + session.DeviceNote(record.ID, currentDevice()),
@@ -307,8 +307,8 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 	return 0
 }
 
-// mcpCall is frostline_mcp_member.one_shot: one tools/call through the same stdio route as an agent client. Through a context
-// (via) the server it asks is this front's own `mcp` in that context, so the call runs on the box's server as the context's token.
+// mcpCall is one tools/call through the stdio route an agent client uses. Through a context (via) the server it asks is this
+// front's `mcp` in that context, so the call runs on the box's server as the context's token.
 func (app *frontend) mcpCall(ctx context.Context, args []string, device wire.DeviceID, via *remote.Resolved) int {
 	fail := func(kind, message string, code int) int {
 		record := codemode.NewObject()

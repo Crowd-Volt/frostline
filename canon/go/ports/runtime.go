@@ -24,7 +24,8 @@ type RunAs struct {
 	Device string // "" is the caller's own default device, or the solo device when Solo says so
 	// Solo names the box's solo session when Device is "": a stop's scope decides it (`down`); a launch never asks for it.
 	Solo bool
-	// RunOwnerOnly is a Code Mode call's mark: the runtime rechecks that the run it reads is the caller's own.
+	// RunOwnerOnly is a Code Mode call's mark: the step answers as a run's (IN_RUN). The core checked, before the step, that the
+	// device is the run's session's to reach (service/custody.go); the runtime checks nothing again.
 	RunOwnerOnly bool
 }
 

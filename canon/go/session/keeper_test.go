@@ -15,13 +15,14 @@ import (
 
 const fakeFront = `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_LOG"
+printf 'session=%s\n' "$FROSTLINE_SESSION" >> "$FAKE_LOG.env"
 if [ -n "$FAKE_ANSWER" ]; then printf '%s\n' "$FAKE_ANSWER"; else echo '{"ok": true, "cmd": "down"}'; fi
 `
 
 func testStore(t *testing.T) *Store {
 	t.Helper()
 	store, err := Open(func(key string) string {
-		if key == "XDG_STATE_HOME" {
+		if key == "FROSTLINE_STATE" {
 			return t.TempDir()
 		}
 		return ""
@@ -438,5 +439,19 @@ func TestKeeperSeesAReconnectAtOnce(t *testing.T) {
 	}
 	if calls := readCalls(t, log); len(calls) > 0 && calls[0] != "" {
 		t.Fatalf("a device went down for a connection that came back: %q", calls)
+	}
+}
+
+// The teardown's down is the session's own call: it names the session, so the core's custody check (which reads the session on
+// every call under an MCP marker) lets it stop the session's own device.
+func TestTheTeardownSendsItsOwnSession(t *testing.T) {
+	teardown, log := fakeTeardown(t)
+	record := &Record{ID: "sessk"}
+	if _, _, finished := teardown.Down(t.Context(), record, nil, ""); !finished {
+		t.Fatal("the down did not finish")
+	}
+	seen, err := os.ReadFile(log + ".env") // #nosec G304 -- the test's own file
+	if err != nil || strings.TrimSpace(string(seen)) != "session=sessk" {
+		t.Fatalf("the teardown's environment: %q %v", seen, err)
 	}
 }

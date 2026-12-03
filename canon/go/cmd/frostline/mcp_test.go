@@ -18,7 +18,7 @@ import (
 func mcpApp(t *testing.T, state, self string, stdin string) (*frontend, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	env := map[string]string{"XDG_STATE_HOME": state, "USER": "alice"}
+	env := map[string]string{"XDG_STATE_HOME": state, "FROSTLINE_STATE": state, "USER": "alice"}
 	app := &frontend{stdin: strings.NewReader(stdin), stdout: &stdout, stderr: &stderr,
 		getenv:     func(key string) string { return env[key] },
 		lookupEnv:  func(key string) (string, bool) { value, ok := env[key]; return value, ok },
@@ -64,7 +64,7 @@ func TestServeMCPIsOneAgentSession(t *testing.T) {
 		!strings.HasSuffix(init.Result.Instructions, "\nAgent session agent1 uses device a-agent1. Reconnect with frostline mcp --session agent1.") {
 		t.Fatalf("responses %q", lines)
 	}
-	store, err := session.Open(func(key string) string { return map[string]string{"XDG_STATE_HOME": state}[key] })
+	store, err := session.Open(func(key string) string { return map[string]string{"FROSTLINE_STATE": state}[key] })
 	if err != nil {
 		t.Fatal(err)
 	}

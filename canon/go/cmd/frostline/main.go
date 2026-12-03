@@ -95,7 +95,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	_, explicitDevice := callerio.TakeDevice(argv, "")
 	argv, device := callerio.TakeDevice(argv, app.getenv("FROSTLINE_DEVICE"))
 	if solo {
-		// --solo names the box's single session: a device given with it is a contradiction, the environment's is ignored.
+		// --solo names the box's single session: a --device with it is refused, FROSTLINE_DEVICE ignored.
 		if explicitDevice != "" {
 			_, _ = fmt.Fprintln(app.stderr, "frostline: --solo names the box's single session; drop --device")
 			return 2
@@ -119,7 +119,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		command = tokens[0]
 	}
 	if route, served := callerio.SoloServedByFront(tokens); solo && served {
-		// These routes run in the front and have no single-session meaning: refuse rather than drop --solo.
+		// Front-served routes have no single-session meaning: refuse, not drop --solo.
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage,
 			"--solo is not supported for "+route, "frostline help "+command, 2)
 	}
@@ -381,6 +381,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		V: wire.Version, ID: wire.CallID(rand.Text()), Verb: wire.VerbName(verb), Args: args,
 		Device: device, Solo: target.solo, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: callCwd,
 		Env: callerio.KeptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: callerio.RequireRunCustody(app.lookupEnv), FDs: transfer.Specs,
+		Session: app.getenv(session.Env),
 	}
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, os.Interrupt)

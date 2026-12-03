@@ -16,7 +16,7 @@ type RecordIn struct {
 	Commit       func() error
 	Work         string
 	Argv         []string
-	RunOwnerOnly bool // the call came from a Code Mode run: the step keeps the run's custody check
+	RunOwnerOnly bool // the call came from a Code Mode run: the step answers as one (IN_RUN); the core checked its device (service/custody.go)
 }
 
 // RecordSteps is the host's part of `record`: the capture itself, which is the device runtime (the present record, the frame

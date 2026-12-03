@@ -1,15 +1,12 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
-	"syscall"
 	"unicode/utf8"
 
 	"frostline/api/wire"
+	"frostline/session"
 )
 
 const invalidSession = "FROSTLINE_SESSION is a session id: letters, digits and hyphens, at most 14 characters (`frostline mcp` makes one)"
@@ -39,44 +36,10 @@ func deviceProblem(device wire.DeviceID, verb string) string {
 }
 
 func sessionDevice(id string) wire.DeviceID {
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		home, _ := os.UserHomeDir()
-		if home == "" {
-			return wire.DeviceID("a-" + id)
+	if store, err := session.Open(os.Getenv); err == nil {
+		if record := store.Read(session.ID(id)); record != nil && record.Device != "auto" && namedDevice(record.Device, 16) {
+			return wire.DeviceID(record.Device)
 		}
-		base = filepath.Join(home, ".local", "state")
-	}
-	path := filepath.Join(base, "frostline", "sessions", id+".json")
-	if value := sessionRecordDevice(path, id); value != "" {
-		return wire.DeviceID(value)
 	}
 	return wire.DeviceID("a-" + id)
-}
-
-func sessionRecordDevice(path, id string) string {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- caller-owned state
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || info == nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || int(stat.Uid) != os.Getuid() {
-		return ""
-	}
-	var record struct {
-		ID     string `json:"id"`
-		Device string `json:"device"`
-	}
-	if err := json.NewDecoder(io.LimitReader(file, 64<<10)).Decode(&record); err != nil || record.ID != id {
-		return ""
-	}
-	if record.Device != "auto" && namedDevice(record.Device, 16) {
-		return record.Device
-	}
-	return ""
 }

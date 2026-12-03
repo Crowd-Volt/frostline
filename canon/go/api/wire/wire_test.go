@@ -634,6 +634,9 @@ func TestRawMembersAreTypedBeforeDecoding(t *testing.T) {
 		"explicit zero deadline": {strings.Replace(call, `"deadline_ms":5000`, `"deadline_ms":0`, 1), FromClient},
 		"run_owner_only false":   {strings.Replace(call, `"cwd"`, `"run_owner_only":false,"cwd"`, 1), FromClient},
 		"solo false":             {strings.Replace(call, `"cwd"`, `"solo":false,"cwd"`, 1), FromClient},
+		"explicit empty session": {strings.Replace(call, `"cwd"`, `"session":"","cwd"`, 1), FromClient},
+		"session not an id":      {strings.Replace(call, `"cwd"`, `"session":"a/b","cwd"`, 1), FromClient},
+		"session too long":       {strings.Replace(call, `"cwd"`, `"session":"abcdefghijklmno","cwd"`, 1), FromClient},
 		"numeric b64":            {`{"t":"out","b64":[104,105]}`, FromServer},
 		"unpadded b64":           {`{"t":"out","b64":"YQ"}`, FromServer},
 		"escaped b64":            {`{"t":"out","b64":"\u0059Q=="}`, FromServer},
@@ -652,6 +655,11 @@ func TestRawMembersAreTypedBeforeDecoding(t *testing.T) {
 	got, err := Decode(FromClient, payloadOf(t, owner))
 	if c, ok := got.(Call); err != nil || !ok || !c.RunOwnerOnly {
 		t.Fatalf("run_owner_only did not round-trip: %v", err)
+	}
+	owner.Session = "sess-1"
+	got, err = Decode(FromClient, payloadOf(t, owner))
+	if c, ok := got.(Call); err != nil || !ok || c.Session != "sess-1" {
+		t.Fatalf("session did not round-trip: %v", err)
 	}
 }
 

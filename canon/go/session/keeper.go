@@ -89,7 +89,7 @@ func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float
 	if startedBefore != nil {
 		argv = append(argv, "--started-before", strconv.FormatFloat(*startedBefore, 'f', -1, 64))
 	}
-	code, answer, finished := t.run(ctx, argv)
+	code, answer, finished := t.run(ctx, record.ID, argv)
 	if !finished {
 		t.say(fmt.Sprintf("session %s: the down of device %s did not finish; the session is kept", record.ID, device))
 		return code, answer, false
@@ -105,7 +105,7 @@ func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float
 	newerCaller := startedBefore != nil && (truthy(answer.Already) || answer.ErrorKind() == "no-session")
 	cleared := record.Anon && !newerCaller
 	if cleared {
-		_, _, _ = t.run(ctx, []string{"--device", device, "state", "clear", "--all", "--json"})
+		_, _, _ = t.run(ctx, record.ID, []string{"--device", device, "state", "clear", "--all", "--json"})
 	}
 	suffix := ""
 	if cleared {
@@ -121,11 +121,12 @@ func (t Teardown) say(line string) {
 	}
 }
 
-func (t Teardown) run(ctx context.Context, argv []string) (int, Answer, bool) {
+func (t Teardown) run(ctx context.Context, id ID, argv []string) (int, Answer, bool) {
 	ctx, cancel := context.WithTimeout(ctx, teardownTimeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, t.Client, argv...) // #nosec G204 -- the front runs itself with a fixed verb
-	command.Env = append(withoutSession(os.Environ()), Env+"=")
+	// The teardown is the session's own: under an MCP marker the core checks custody, and the session's device is its own.
+	command.Env = append(withoutSession(os.Environ()), Env+"="+string(id))
 	var stdout bytes.Buffer
 	command.Stdout = &stdout
 	err := command.Run()

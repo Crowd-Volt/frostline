@@ -30,6 +30,7 @@ import frostline_code_mode as CODE
 import frostline_region_record as REGION
 import frostline_run_policy as AUTH
 import frostline_run_verbs as VERBS
+import frostline_session as SESSION
 from frostline_run_verbs import artifact_root
 
 RUN_POLICY_FILE = Path('/etc/frostline/run')
@@ -2025,10 +2026,9 @@ def _try_flock(path):
 def read_holder(info_path):
     """The record the holder of a device lock wrote, or None when it is missing, unreadable or its process is gone."""
     try:
-        with open(info_path, 'rb') as f:
-            info = json.loads(f.read(1024))
+        info = json.loads(Path(info_path).read_bytes()[:1024])   # the run's own small record, in its own folder
         os.kill(int(info['pid']), 0)
-        return {'run_id': str(info['run_id'])[:20], 'started': float(info['started'])}
+        return {'run_id': str(info['run_id'])[:20], 'started': float(info['started']), 'session': str(info.get('session', ''))[:14]}
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -2084,7 +2084,7 @@ def acquire_run_locks(device, devices_up, run_id, wait_s=0.0):
                     try:
                         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
                         with os.fdopen(fd, 'w') as f:
-                            json.dump({'run_id': run_id, 'pid': os.getpid(), 'started': time.time()}, f)
+                            json.dump({'run_id': run_id, 'pid': os.getpid(), 'started': time.time(), 'session': SESSION.run_session()}, f)
                         os.replace(tmp, info_path)
                     except OSError:
                         pass
@@ -2106,9 +2106,9 @@ def busy_result(device, busy, failure):
         return failure('busy', 'run limit: %d device(s) up, %d run(s) active; wait for one' % (detail, detail), limit=detail)
     if detail is None:
         return failure('busy', 'device busy: another script is starting here', device=device)
-    since = time.strftime('%H:%M:%SZ', time.gmtime(detail['started']))
-    return failure('busy', 'device busy: script %s running since %s' % (detail['run_id'], since), device=device,
-                   running={'run_id': detail['run_id'], 'since': since, 'elapsed_s': max(0, int(time.time() - detail['started']))})
+    since, mine = time.strftime('%H:%M:%SZ', time.gmtime(detail['started'])), detail.get('session', '') == SESSION.run_session()
+    return failure('busy', 'device busy: %s since %s' % ('script %s running' % detail['run_id'] if mine else 'another agent session runs a script here', since),
+                   device=device, running={**({'run_id': detail['run_id']} if mine else {}), 'since': since, 'elapsed_s': max(0, int(time.time() - detail['started']))})
 
 
 def _wait_guest(proc, deadline):
