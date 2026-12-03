@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lab 4 L4-0105: tappable-label coverage of a first-screen ui-tree.
+"""Lab 4 L4-0105: tappable-label coverage of a first-screen look --raw.
 interactive = visible node with a tap point and the button/link trait (UIControls carry it in the view walk);
 labelled    = it (or, for an unlabelled control, a labelled descendant node fully inside its frame) has a usable name:
               label / text / id with at least one letter or digit (icon-font glyphs and blanks do not count).

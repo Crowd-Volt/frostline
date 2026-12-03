@@ -20,7 +20,7 @@ import (
 )
 
 // The test binary doubles as the Frostline front: the CLI a session calls is this binary with RN_FAKE_FRONT set, answering
-// the box's verbs from fixed text and playing the box end of `forward agent`.
+// the box's verbs from fixed text and playing the box end of `_forward-agent`.
 func TestMain(m *testing.M) {
 	if os.Getenv("RN_FAKE_FRONT") == "1" {
 		os.Exit(fakeFront(os.Args[1:]))
@@ -40,15 +40,14 @@ func fakeFront(args []string) int {
 	switch args[0] {
 	case "status":
 		return say(`{"ok":true,"supervisor_alive":false}`)
-	case "forward":
-		if args[1] == "address" {
-			return say(`{"ok":true,"address":"127.150.2.3"}`)
-		}
-		return fakeAgent(dir, args[2:])
+	case "net":
+		return say(`{"ok":true,"address":"127.150.2.3","forwards":[]}`)
+	case "_forward-agent":
+		return fakeAgent(dir, args[1:])
 	case "up":
 		_ = appendFile(filepath.Join(dir, "up.log"), strings.Join(args, " ")+"\n")
 		return say(`{"ok":true,"session":"s-1"}`)
-	case "wait-for":
+	case "wait":
 		return say(`{"ok":true}`)
 	case "down":
 		entries, _ := filepath.Glob(filepath.Join(dir, "agent-*.pid"))
@@ -82,7 +81,7 @@ func appendFile(path, text string) error {
 	return err //nolint:wrapcheck // test helper
 }
 
-// fakeAgent is the box end of `forward agent`: HELLO, then (RN_FAKE_PROBE) one device connection through the forward whose
+// fakeAgent is the box end of `_forward-agent`: HELLO, then (RN_FAKE_PROBE) one device connection through the forward whose
 // reply is written to agent-PORT.got, then it waits for its input to close or a TERM.
 func fakeAgent(dir string, args []string) int {
 	port := ""

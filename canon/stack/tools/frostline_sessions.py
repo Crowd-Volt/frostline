@@ -278,7 +278,7 @@ def ps() -> dict[str, Any]:
     """the core's `ps` answer for the caller: the live devices (with their pids and prefix) and the device processes of no
     live session. A caller sees what `ps` shows them."""
     try:
-        return CC.core_call("ps", {}, "the process query", "ps")
+        return CC.core_call("_ps", {}, "the process query", "ps")
     except CC.CoreCallError as e:
         kind = SessionStoreError if e.unreachable else SessionRefused
         raise kind(e.errno, str(e)) from e

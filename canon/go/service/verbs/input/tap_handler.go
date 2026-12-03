@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,9 +125,12 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 				return writeTapFailure(call, start, err), nil
 			}
 		}
+		if set(args.NoSettle) && call.Track == nil {
+			input.Wait = model.WaitImmediate // no settle, and the server cannot carry one
+		}
 		// The settle the call does not wait for: it answers after delivery and the server runs the watch (tails.go).
 		watching := input.Wait == model.WaitSettle
-		later := watching && call.Track != nil && !set(args.Settle)
+		later := watching && call.Track != nil && set(args.NoSettle)
 		if later {
 			input.Wait = model.WaitImmediate
 		}
@@ -161,7 +163,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 			}
 		}
 		if watching {
-			if settleErr := configureSettle(&device, args.SettleTimeout); settleErr != nil {
+			if settleErr := configureSettle(&device); settleErr != nil {
 				return tapFailure(call.RequestID, settleErr), nil
 			}
 			probe := ports.EvidenceRequest{Session: device.Snapshot.Session, AppEpoch: device.Snapshot.AppEpoch,
@@ -185,7 +187,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 			out.DeviceNS = int64(res.DeviceNS)
 			return out, nil
 		}
-		tapKeepAction(ctx, &device, &input, before) // the last-action record, which wait-for --new reads
+		tapKeepAction(ctx, &device, &input, before) // the last-action record, which wait --new reads
 		var watched *Watched
 		if later && res.Receipt != nil {
 			watched = settleTapLater(runner, call, &device, &input, res.Receipt, before, release)
@@ -203,7 +205,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 		}
 		var timing *Times
 		if watching && !later {
-			timing = settleTime(args.SettleTimeout, int64(device.Snapshot.TimeScale))
+			timing = settleTime(int64(device.Snapshot.TimeScale))
 		}
 		out := writeTapReply(call, &input, device.Geometry.Orientation, &res, start, watched, device.Ready, timing)
 		return out, nil
@@ -218,33 +220,27 @@ func coordinateInput(args *schema.TapArgs) (model.TapArgs, error) {
 		return model.TapArgs{}, errTapAim
 	}
 
-	for _, condition := range args.ExpectPixel {
-		if !tapPixelSyntax.MatchString(condition) {
-			return model.TapArgs{}, &tapPixelSyntaxError{condition: condition}
-		}
-	}
-	noWait := args.NoWait != nil && *args.NoWait
 	// These options require the target or expectation evidence workflows.
-	if args.ExpectChange != nil && *args.ExpectChange || args.ExpectNavigated != nil && *args.ExpectNavigated ||
-		len(args.ExpectVisible)+len(args.ExpectGone)+len(args.ExpectPixel) != 0 || args.Only != nil && !noWait ||
-		args.Strict != nil && *args.Strict || args.VerifySettle != nil && *args.VerifySettle || (len(args.SurpriseConfig) != 0 && string(args.SurpriseConfig) != "null") || args.SurpriseKey != nil || len(args.KeepTarget) != 0 {
+	if args.ExpectChange != nil && *args.ExpectChange ||
+		len(args.ExpectVisible)+len(args.ExpectGone) != 0 || args.Only != nil && !set(args.NoSettle) ||
+		args.Strict != nil && *args.Strict || (len(args.SurpriseConfig) != 0 && string(args.SurpriseConfig) != "null") {
 		return model.TapArgs{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "tap evidence options unavailable")
 	}
-	if args.Count != nil && *args.Count != 1 || args.Gap != nil {
+	if args.Scroll != nil && *args.Scroll != 0 {
+		return model.TapArgs{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "tap --scroll goes with a LABEL")
+	}
+	if args.Count != nil && *args.Count != 1 {
 		return model.TapArgs{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "double tap unavailable")
 	}
 	hold := int64(80)
-	if args.Hold != nil {
-		hold = *args.Hold
+	if args.HoldMs != nil {
+		hold = *args.HoldMs
 	}
 	duration, err := model.NewAppMilliseconds(hold)
 	if err != nil {
 		return model.TapArgs{}, fmt.Errorf("tap hold: %w", err)
 	}
 	wait := model.WaitSettle
-	if noWait {
-		wait = model.WaitImmediate
-	}
 	var point model.Point
 	if !selected && !ref {
 		point = model.Point{X: *args.X.Number, Y: *args.Y, Space: model.SpaceInterface}
@@ -252,27 +248,19 @@ func coordinateInput(args *schema.TapArgs) (model.TapArgs, error) {
 	return model.TapArgs{Point: point, Hold: duration, Wait: wait}, nil
 }
 
-func configureSettle(device *tapservice.Call, timeout *schema.NumberOrText) error {
+// settleLimitS is how long a call that waits for the screen waits for it to be still, in app seconds.
+const settleLimitS = 5
+
+func configureSettle(device *tapservice.Call) error {
 	windows, err := settle.WindowsFromApp(device.Snapshot, settleInterval, settleQuiet, settleFirstChange)
 	if err != nil {
 		return fmt.Errorf("tap settle windows: %w", err)
 	}
-	seconds, wall, err := parseSettleTimeout(timeout)
-	if err != nil {
-		return err
-	}
-	if seconds > float64(math.MaxUint32)/1000 {
-		return &model.InvalidValue{Field: "tap settle timeout"}
-	}
-	limit, err := model.NewAppMilliseconds(int64(math.Ceil(seconds * 1000)))
+	limit, err := model.NewAppMilliseconds(settleLimitS * 1000)
 	if err != nil {
 		return fmt.Errorf("tap settle timeout: %w", err)
 	}
-	scale := device.Snapshot.TimeScale
-	if wall {
-		scale = 1
-	}
-	device.SettleLimit, err = budget.WallDuration(limit, scale)
+	device.SettleLimit, err = budget.WallDuration(limit, device.Snapshot.TimeScale)
 	if err != nil {
 		return fmt.Errorf("tap settle duration: %w", err)
 	}
@@ -300,29 +288,6 @@ const (
 	loopHold  model.AppMilliseconds = 1000
 )
 
-func parseSettleTimeout(value *schema.NumberOrText) (float64, bool, error) {
-	if value == nil {
-		return 5, false, nil
-	}
-	if value.Number != nil && *value.Number > 0 {
-		return *value.Number, false, nil
-	}
-	if value.Text != nil {
-		text, wall := strings.CutPrefix(*value.Text, "wall:")
-		text, _ = strings.CutPrefix(text, "app:")
-		number := strings.TrimSuffix(text, "s")
-		multiplier := 1.0
-		if strings.HasSuffix(number, "m") && strings.HasSuffix(text, "ms") {
-			number = strings.TrimSuffix(number, "m")
-			multiplier = 0.001
-		}
-		if parsed, err := strconv.ParseFloat(number, 64); err == nil && parsed > 0 && !math.IsInf(parsed, 0) {
-			return parsed * multiplier, wall, nil
-		}
-	}
-	return 0, false, &model.InvalidValue{Field: "tap settle timeout"}
-}
-
 // coordinateReply keeps the legacy reply's key order (ok, x, y, plan, injector, ..., cmd, ms), so it is not reordered for alignment.
 type coordinateReply struct { //nolint:govet // wire key order
 	OK          bool              `json:"ok"`
@@ -349,32 +314,15 @@ type Times struct { //nolint:govet // wire key order
 	Scale     int64                       `json:"scale"`
 }
 
-// settleTime is the `time` block of a tap that waits: its settle timeout, as given and in both clocks. Python echoes every
-// duration it parses, and a waiting tap always parses --settle-timeout, whose default is "5.0".
-func settleTime(timeout *schema.NumberOrText, scale int64) *Times {
-	seconds, wall, err := parseSettleTimeout(timeout)
-	if err != nil {
-		return nil
-	}
+// settleTime is the `time` block of a call that waits: its settle timeout, in both clocks. Python echoes every duration it parses,
+// and a waiting call always parses its settle timeout, "5.0".
+func settleTime(scale int64) *Times {
 	if scale < 1 {
 		scale = 1
 	}
-	given := "5.0"
-	if v := timeout; v != nil {
-		switch {
-		case v.Text != nil:
-			given = *v.Text
-		case v.Number != nil:
-			given = strconv.FormatFloat(*v.Number, 'f', -1, 64)
-		}
-	}
-	app := seconds * 1000
-	if wall {
-		app /= float64(scale)
-	}
-	round := func(f float64) float64 { return math.Round(f*1000) / 1000 }
+	app := float64(settleLimitS * 1000)
 	return &Times{Base: "app", Scale: scale,
-		Durations: map[string]service.Duration{"settle_timeout": {Given: given, AppMS: round(app), WallMS: round(app * float64(scale))}}}
+		Durations: map[string]service.Duration{"settle_timeout": {Given: "5.0", AppMS: app, WallMS: app * float64(scale)}}}
 }
 
 // tapReady is the reply's account of a tap-ready wait, in Python's keys.
@@ -473,18 +421,6 @@ var errTapAim = errors.New("tap takes X Y or REF")
 
 var errTapNoTree = errors.New("the screen cannot be read before the tap")
 
-var tapPixelSyntax = regexp.MustCompile(`^\s*[0-9]+(?:\.[0-9]+)?,[0-9]+(?:\.[0-9]+)?(?:,[0-9]+(?:\.[0-9]+)?,[0-9]+(?:\.[0-9]+)?)?\s*!?=\s*#?[0-9a-fA-F]{6}(?:~[0-9]+)?(?:@[0-9]+(?:\.[0-9]+)?%?)?\s*$`)
-
-type tapPixelSyntaxError struct{ condition string }
-
-func (e *tapPixelSyntaxError) Error() string {
-	text := strconv.Quote(e.condition)
-	if !strings.ContainsRune(e.condition, '\'') {
-		text = "'" + strings.ReplaceAll(text[1:len(text)-1], `\"`, `"`) + "'"
-	}
-	return "a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \"not\"): got " + text
-}
-
 // TapNoSession marks an absent host session for a coordinate command.
 type TapNoSession struct{ Device model.DeviceID }
 
@@ -512,7 +448,6 @@ func writeTapFailure(call *service.Request, start time.Time, err error) service.
 	reply := tapLegacyError{Command: commandOf(call), Message: err.Error(), Millis: float64(time.Since(start)) / float64(time.Millisecond)}
 	var missing *TapNoSession
 	var outside *domaintap.OutsideScreen
-	var pixel *tapPixelSyntaxError
 	var staleRef *locator.StaleReference
 	var refused *service.Failure
 	switch {
@@ -526,10 +461,6 @@ func writeTapFailure(call *service.Request, start time.Time, err error) service.
 	case errors.As(err, &staleRef):
 		reply.Next, reply.Error = "frostline look --only buttons", "stale-ref"
 		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
-	case errors.As(err, &pixel):
-		reply.Next = "frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2"
-		reply.Error = "usage"
-		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
 	case errors.As(err, &outside):
 		setOutsideScreenReply(&reply, outside)
 		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
@@ -541,7 +472,7 @@ func writeTapFailure(call *service.Request, start time.Time, err error) service.
 		if missing.Device != "" {
 			command += " --device " + string(missing.Device)
 		}
-		reply.Next = command + " up NAME   (frostline apps lists the names)"
+		reply.Next = command + " up NAME   (frostline app list lists the names)"
 		err = model.Fail(model.CodeStaleSession, model.StagePlan, model.EffectNone, reply.Message)
 	case errors.Is(err, errTapAim):
 		reply.Next, reply.Error = "frostline tap --help", "usage"
@@ -566,11 +497,11 @@ func setOutsideScreenReply(reply *tapLegacyError, outside *domaintap.OutsideScre
 	reply.Error = "usage"
 	reply.Screen = []int64{width, height}
 	reply.Message = fmt.Sprintf("point %.6g,%.6g is outside the %dx%d screen (points, not pixels)", x, y, width, height)
-	reply.Next = "frostline ui-tree --compact   (the frames of what is on screen, in points)"
+	reply.Next = "frostline look   (the frames of what is on screen, in points)"
 	if x >= 0 && x/3 < float64(width) && y >= 0 && y/3 < float64(height) {
 		fixed := fmt.Sprintf("%.0f %.0f", math.RoundToEven(x/3), math.RoundToEven(y/3))
 		reply.Message += ": these look like pixels of a 3x picture; in points they are " + fixed
-		reply.Next = "frostline tap " + fixed + "   (pixels / 3; ui-tree and look --labels give points)"
+		reply.Next = "frostline tap " + fixed + "   (pixels / 3; look gives points)"
 	}
 }
 

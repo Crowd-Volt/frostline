@@ -91,11 +91,11 @@ func TestMachineToolsAreListedBehindAFrontAndAnsweredThere(t *testing.T) {
 		tools, _ := result["tools"].(json.RawMessage)
 		return string(tools)
 	}
-	if got := list(&Server{Surface: surface}); strings.Contains(got, `"name":"rn"`) || strings.Contains(got, `"name":"forward"`) {
+	if got := list(&Server{Surface: surface}); strings.Contains(got, `"name":"rn"`) || strings.Contains(got, `"name":"net"`) {
 		t.Errorf("a box without a front that runs them lists them: %s", got)
 	}
 	behind := list(&Server{Surface: surface, ClientFiles: true})
-	for _, want := range []string{`"name":"execute"`, `"name":"search"`, `"name":"rn"`, `"name":"forward"`, `"enum":["up","down","status","reload"]`, `"required":["action"]`} {
+	for _, want := range []string{`"name":"execute"`, `"name":"search"`, `"name":"rn"`, `"name":"net"`, `"enum":["up","down","status","reload"]`, `"required":["action"]`} {
 		if !strings.Contains(behind, want) {
 			t.Errorf("behind a front, tools/list lacks %s: %s", want, behind)
 		}
@@ -113,15 +113,15 @@ func TestMachineToolsAreListedBehindAFrontAndAnsweredThere(t *testing.T) {
 		record.SetString("cmd", tool)
 		return record
 	}}
-	call := `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"forward","arguments":{"action":"status"}}}`
+	call := `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"net","arguments":{"action":"status"}}}`
 	forward, answer, ferr := agent.ClientRequest(t.Context(), []byte(call+"\n"))
-	if ferr != nil || len(forward) != 0 || !strings.Contains(string(answer), `"id":8`) || !strings.Contains(string(answer), `\"cmd\":\"forward\"`) || len(ran) != 1 || ran[0] != `forward {"action":"status"}` {
+	if ferr != nil || len(forward) != 0 || !strings.Contains(string(answer), `"id":8`) || !strings.Contains(string(answer), `\"cmd\":\"net\"`) || len(ran) != 1 || ran[0] != `net {"action":"status"}` {
 		t.Fatalf("forward %q answer %q ran %v (%v)", forward, answer, ran, ferr)
 	}
 	// execute and search still go to the box, whatever else is in the batch.
 	batch := "[" + call + `,{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"search","arguments":{"query":"rn"}}}]`
 	forward, answer, ferr = agent.ClientRequest(t.Context(), []byte(batch))
-	if ferr != nil || strings.Count(string(forward), "\n") != 1 || !strings.Contains(string(forward), `"search"`) || strings.Contains(string(forward), `"forward"`) || !strings.Contains(string(answer), `"id":8`) {
+	if ferr != nil || strings.Count(string(forward), "\n") != 1 || !strings.Contains(string(forward), `"search"`) || strings.Contains(string(forward), `"net"`) || !strings.Contains(string(answer), `"id":8`) {
 		t.Fatalf("batch: forward %q answer %q (%v)", forward, answer, ferr)
 	}
 }

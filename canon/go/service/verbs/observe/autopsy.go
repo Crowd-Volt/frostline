@@ -35,7 +35,38 @@ func (v *Verbs) serveAutopsy(ctx context.Context, c *service.Request) (service.R
 	if human != nil {
 		r.lines = human
 	}
+	if deref(args.Run) == "" {
+		v.withThreads(ctx, c, l, reply) // a live device's autopsy carries what `snapshot` captured: its threads
+	}
 	return r.finish(reply), nil
+}
+
+// threadsWindow is how long the thread capture of a running session waits for the snapshotter, seconds.
+const threadsWindow = 20.0
+
+// withThreads adds the threads of the device's running session to an autopsy of its own run: the capture the bare `snapshot` verb
+// made, now part of what autopsy says about a live device. A device that is not running, a runtime that cannot be asked and a
+// snapshotter that does not answer leave the autopsy as it is; the last two say so under threads_error.
+func (v *Verbs) withThreads(ctx context.Context, c *service.Request, l *logsCall, reply *object) {
+	if v.Threads == nil {
+		return
+	}
+	rec, alive, f := l.currentSession(ctx)
+	if f != nil || rec == nil || !alive || rec.State == "ended" || rec.State == "failed" {
+		return
+	}
+	doc, err := v.Threads.Threads(ctx, ports.RunAs{Device: string(c.Device), Env: c.Env, RunOwnerOnly: c.RunOwnerOnly}, threadsWindow)
+	if err != nil {
+		reply.set("threads_error", "the device's threads could not be captured")
+		return
+	}
+	threads := map[string]json.RawMessage{}
+	for k, raw := range doc {
+		if k != "cmd" && k != "ms" && k != "ok" {
+			threads[k] = raw
+		}
+	}
+	reply.set("threads", threads)
 }
 
 func (l *logsCall) autopsy(ctx context.Context, engine ports.AutopsyEngine, name string) (*object, []string, *service.Failure) {

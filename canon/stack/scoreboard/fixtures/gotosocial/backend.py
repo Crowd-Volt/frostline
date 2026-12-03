@@ -10,7 +10,7 @@ Ice Cubes, founder-approved 2026-11-09 with throwaway accounts.
 up:   a fresh WORK (mode 0700):
       - a lab-only CA (CN "FROSTLINE LAB CA", 2 days) and a server certificate for localhost / 127.0.0.1 signed by it. The CA's
         private key is deleted right after signing, so nothing else can ever be issued under a root the device trusts.
-        WORK/ca.pem is returned as `trust_roots`: the runner adds it with `frostline trust add-root` (and removes it at down).
+        WORK/ca.pem is returned as `trust_roots`: the runner adds it with `frostline device trust` (and removes it at down).
       - one throwaway account (random username suffix and password) created with GoToSocial's admin CLI before the server
         starts; its email and password are written only to WORK/secrets.json (0600), for `type: {"secret": ...}` steps.
       - GoToSocial on https://localhost (127.0.0.1:443 only; the binary needs cap_net_bind_service). host "localhost" because

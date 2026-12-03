@@ -449,7 +449,7 @@ func xmlFrom(decoder *xml.Decoder, kind string, depth int, visits *int) (any, er
 	return nil, errPlist
 }
 
-// AppInfo is the part of an app's Info.plist `frostline apps` lists (frostline_human.read_app_plist). A field the kit
+// AppInfo is the part of an app's Info.plist `frostline app list` lists (frostline_human.read_app_plist). A field the kit
 // never writes with another type refuses the whole plist.
 type AppInfo struct {
 	BundleID, Version, DisplayName, Name, Executable *string

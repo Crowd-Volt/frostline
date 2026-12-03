@@ -151,7 +151,7 @@
     {
      "layer": "unknown",
      "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "app.stderr:9",
       "app.stderr:9",
@@ -194,6 +194,6 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  }
 }

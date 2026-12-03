@@ -64,11 +64,8 @@ func (app *frontend) routeCaller(ctx context.Context, kit string, raw, argv []st
 		return app.routeTeam(ctx, tokens, jsonMode), true
 	}
 	if tokens[0] == "token" || tokens[0] == "serve" {
-		if tokens[0] == "token" {
-			// The box form of the token verbs (design §6): frostline token ls|create|revoke.
-			tokens = append([]string{"serve"}, tokens...)
-		}
-		if device != "" && len(tokens) > 2 && tokens[1] == "token" && tokens[2] == "create" && namesDevice(raw) {
+		// `token create|ls|revoke` is the one path of the token verbs; `serve token` is a removed name the refusal answers.
+		if device != "" && tokens[0] == "token" && len(tokens) > 1 && tokens[1] == "create" && namesDevice(raw) {
 			// `token create --device D` pins the token: the front took the first --device as its own (which device a call
 			// acts on) and a token pin is that word, so it goes back where the verb reads it. Only a --device the person typed pins
 			// (FROSTLINE_DEVICE is a default for calls, not a pin: REVIEW-1712b S4).
@@ -104,10 +101,10 @@ func namesDevice(raw []string) bool {
 	return false
 }
 
-// tokenListOnly is `serve token ls`, the one serve command a gated origin (a forced-command key, an MCP or Code Mode child)
+// tokenListOnly is `token ls`, the one serve command a gated origin (a forced-command key, an MCP or Code Mode child)
 // may run: starting a serve and creating or revoking a credential need a direct shell (REVIEW-1684 finding 3).
 func (app *frontend) tokenListOnly(tokens []string) bool {
-	return len(tokens) == 3 && tokens[0] == "serve" && tokens[1] == "token" && tokens[2] == "ls"
+	return len(tokens) == 2 && tokens[0] == "token" && tokens[1] == "ls"
 }
 
 // routeTeam is cli/team.
@@ -176,7 +173,7 @@ func forwardMutation(argv []string) bool {
 	if len(argv) > 0 && strings.HasPrefix(argv[0], "_forward-") { // the supervisor's own steps: never a restricted origin's
 		return true
 	}
-	return len(argv) > 1 && argv[0] == "forward" && slices.Contains([]string{"add", "allow", "disallow", "rm", "agent"}, argv[1])
+	return len(argv) > 2 && argv[0] == "net" && argv[1] == "forward" && !slices.Contains(argv[2:], "--help") && !slices.Contains(argv[2:], "-h")
 }
 
 func restrictedOrigin(lookup func(string) (string, bool)) bool {

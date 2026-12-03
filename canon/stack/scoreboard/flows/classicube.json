@@ -1,6 +1,6 @@
 {
  "wave": "games",
- "notes": "lab 4 t53 (L4-0152): agent-first game flow for the Linux build (apps/linux-built/classicube) and its Xcode twin (apps/mac-gt/games/classicube): frostline flow classicube.json --app ClassiCube.app. Internal only (asset licence). Coordinates MEASURED on canon4.27 402x874 (joystick centre 95,780; jump 322,812). L4-0172 (t60): the drive turns the camera while walking so the content check does not depend on the random world's terrain; floors unchanged.",
+ "notes": "lab 4 t53 (L4-0152): agent-first game flow for the Linux build (apps/linux-built/classicube) and its Xcode twin (apps/mac-gt/games/classicube): frostline test flow classicube.json --app ClassiCube.app. Internal only (asset licence). Coordinates MEASURED on canon4.27 402x874 (joystick centre 95,780; jump 322,812). L4-0172 (t60): the drive turns the camera while walking so the content check does not depend on the random world's terrain; floors unchanged.",
  "launch": {
   "timeout_s": 180
  },

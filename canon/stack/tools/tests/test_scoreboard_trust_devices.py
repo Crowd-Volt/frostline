@@ -1,5 +1,5 @@
 """4.37.10 B2: #800 files a trust root under one device. The scoreboard's fixture CA must go to every device the run drives
-(icecubes and mastodon core failed when `trust add-root` ran with no --device: the workers' apps did not trust GoToSocial)."""
+(icecubes and mastodon core failed when `device trust` ran with no --device: the workers' apps did not trust GoToSocial)."""
 import importlib.util
 import json
 import sys
@@ -30,11 +30,11 @@ class TrustDevices(unittest.TestCase):
         res, calls = self.run_cli(['d1', 'd2'], False, ['add-root', 'ca.pem'])
         self.assertTrue(res['ok'])
         self.assertEqual([c[:3] for c in calls], [['fl', '--device', 'd1'], ['fl', '--device', 'd2']])
-        self.assertTrue(all(c[3:] == ['trust', 'add-root', 'ca.pem', '--json'] for c in calls))
+        self.assertTrue(all(c[3:] == ['device', 'trust', 'ca.pem', '--json'] for c in calls))
 
     def test_single_cli_has_no_device_flag(self):
         _, calls = self.run_cli([None], True, ['remove-root', 'abcd'])
-        self.assertEqual(calls, [['fl', 'trust', 'remove-root', 'abcd', '--json']])
+        self.assertEqual(calls, [['fl', 'device', 'untrust', 'abcd', '--json']])
 
     def test_list_is_one_call(self):
         _, calls = self.run_cli(['d1', 'd2'], False, ['list'])

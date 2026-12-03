@@ -27,11 +27,11 @@ class TypedDiscovery(unittest.TestCase):
             [
                 "d.frame (4)",
                 "d.motion (5)",
-                "d.net (1)",
-                "d.forward (3)",
-                "d.state (5)",
-                "d.device (6)",
-                "d.test (3)",
+                "d.net (3)",
+                "d.state (6)",
+                "d.device (4)",
+                "d.test (2)",
+                "d.artifacts (2)",
             ],
         )
         self.assertIn(code.surface()["saved_check_lifecycle"], execute)
@@ -79,14 +79,17 @@ class TypedBroker(unittest.TestCase):
             {"op": "device", "args": {"path": path, "options": options}}
         )
 
-    def test_forward_status_reads_the_selected_device_only(self) -> None:
-        self.cli.return_value = {"ok": True, "forwards": [{"id": "8081"}]}
-        reply = self.call(self.broker("drive"), "forward.status")
+    def test_net_status_reads_the_selected_device_only(self) -> None:
+        self.cli.return_value = {
+            "ok": True,
+            "forwards": [{"id": "8081"}],
+            "address": "127.100.0.1",
+        }
+        reply = self.call(self.broker("drive"), "net.status")
         self.assertEqual(reply["forwards"], [{"id": "8081"}])
-        self.assertIn("forward", self.cli.call_args.args[0])
-        self.assertIn("ls", self.cli.call_args.args[0])
+        self.assertEqual(self.cli.call_args.args[0][-2:], ["net", "status"])
         self.cli.reset_mock()
-        self.assertFalse(self.call(self.broker("install"), "forward.status")["ok"])
+        self.assertFalse(self.call(self.broker("install"), "net.status")["ok"])
         self.cli.assert_not_called()
 
     def test_a_member_drives_flow_net_probe_autopsy_and_state_list_on_their_own_device(
@@ -99,7 +102,7 @@ class TypedBroker(unittest.TestCase):
             ("autopsy", {}),
             ("net.probe", {"url": "https://example.test"}),
             ("state.list", {}),
-            ("forward.status", {}),
+            ("net.status", {}),
         ):
             with self.subTest(path=path):
                 self.cli.reset_mock()
@@ -239,18 +242,18 @@ class TypedBroker(unittest.TestCase):
         cases = (
             (
                 "frame.freeze",
-                "drive",
-                {"hz": 60, "idleTimeout": 5},
-                ["frame", "--hz=60", "--idle-timeout=5", "freeze"],
+                "admin",
+                {"hz": 60},
+                ["frame", "--hz=60", "freeze"],
             ),
             (
                 "frame.step",
-                "drive",
-                {"count": 2, "save": False},
-                ["frame", "--no-save", "step", "2"],
+                "admin",
+                {"count": 2},
+                ["frame", "step", "2"],
             ),
-            ("frame.resume", "drive", {}, ["frame", "resume"]),
-            ("frame.status", "drive", {}, ["frame", "status"]),
+            ("frame.resume", "admin", {}, ["frame", "resume"]),
+            ("frame.status", "admin", {}, ["frame", "status"]),
             ("motion.start", "drive", {"maxMiB": 16}, ["motion", "start", "--mb=16"]),
             (
                 "motion.stop",
@@ -272,12 +275,11 @@ class TypedBroker(unittest.TestCase):
             (
                 "motion.stutter",
                 "drive",
-                {"targetFps": 60, "capture": "input/motion"},
+                {"capture": "input/motion"},
                 [
                     "motion",
                     "stutter",
                     str(self.root / "input/motion"),
-                    "--target-fps=60",
                 ],
             ),
             (
@@ -301,50 +303,56 @@ class TypedBroker(unittest.TestCase):
             (
                 "state.save",
                 "admin",
-                {"name": "one", "app": "Demo", "limitMiB": 8},
-                ["snapshot", "save", "--limit-mib=8", "one", "Demo"],
+                {"name": "one", "app": "Demo", "replace": True},
+                ["state", "save", "--app=Demo", "--replace", "one"],
             ),
-            ("state.restore", "admin", {"name": "one"}, ["snapshot", "restore", "one"]),
-            ("state.list", "drive", {}, ["snapshot", "list"]),
-            ("state.rm", "admin", {"name": "one"}, ["snapshot", "rm", "one"]),
+            ("state.restore", "admin", {"name": "one"}, ["state", "restore", "one"]),
+            ("state.list", "drive", {}, ["state", "list"]),
+            ("state.rm", "admin", {"name": "one"}, ["state", "rm", "one"]),
             (
-                "state.pushFile",
+                "state.clear",
+                "install",
+                {"app": "Demo"},
+                ["state", "clear", "Demo"],
+            ),
+            (
+                "state.push",
                 "install",
                 {"app": "Demo", "source": "input/a"},
-                ["push-file", "Demo", str(self.root / "input/a")],
+                ["state", "push", "Demo", str(self.root / "input/a")],
             ),
             (
                 "device.rotate",
                 "drive",
                 {"orientation": "portrait"},
-                ["rotate", "portrait"],
+                ["device", "rotate", "portrait"],
             ),
-            ("device.appearance", "drive", {"style": "dark"}, ["appearance", "dark"]),
-            ("device.posture", "drive", {"state": "half"}, ["posture", "half"]),
+            (
+                "device.appearance",
+                "drive",
+                {"style": "dark"},
+                ["device", "appearance", "dark"],
+            ),
             (
                 "device.openUrl",
                 "drive",
                 {"url": "demo:settings"},
-                ["open-url", "demo:settings"],
+                ["device", "open-url", "demo:settings"],
             ),
-            (
-                "device.trustAddRoot",
-                "admin",
-                {"certificate": "input/root.pem"},
-                ["trust", "add-root", str(self.root / "input/root.pem")],
-            ),
-            ("device.list", "drive", {}, ["devices"]),
+            ("device.list", "drive", {}, ["device", "list"]),
+            ("device.list", "drive", {"all": True}, ["device", "list", "--all"]),
             (
                 "test.xctest",
                 "admin",
                 {"project": "input/Demo", "timeout": 30},
-                ["test", "--timeout=30", str(self.root / "input/Demo")],
+                ["test", "xctest", "--deadline=30", str(self.root / "input/Demo")],
             ),
             (
                 "test.flow",
                 "drive",
                 {"file": "input/check.yaml"},
                 [
+                    "test",
                     "flow",
                     "--output=" + str(self.root / "out/.code/typed-1"),
                     str(self.root / "input/check.yaml"),
@@ -365,12 +373,11 @@ class TypedBroker(unittest.TestCase):
                 if path in (
                     "state.save",
                     "state.restore",
-                    "state.pushFile",
+                    "state.push",
                     "motion.start",
                     "motion.stop",
                     "test.flow",
                     "test.xctest",
-                    "device.trustAddRoot",
                 ):
                     self.room.assert_called_once()
                 if path == "device.list":
@@ -382,18 +389,18 @@ class TypedBroker(unittest.TestCase):
                 self.cli.assert_not_called()
 
         self.cli.reset_mock()
-        for path in ("net.record", "net.replay", "net.status"):
-            args = {} if path.endswith(".status") else {"name": "fixture"}
-            self.assertEqual(
-                self.call(self.broker("install"), path, **args)["error"], "scope"
-            )
+        for path in (
+            "net.record",
+            "net.replay",
+        ):  # deleted: no kit serves a network tape
             for scope in ("drive", "admin"):
                 self.assertEqual(
-                    self.call(self.broker(scope), path, **args)["error"], "unsupported"
+                    self.call(self.broker(scope), path, name="fixture")["error"],
+                    "usage",
                 )
         with mock.patch.object(run_policy, "area", return_value=self.root):
             self.assertEqual(
-                self.call(self.broker("drive"), "test.artifacts")["artifacts"], []
+                self.call(self.broker("drive"), "artifacts.list")["artifacts"], []
             )
         self.cli.assert_not_called()
 
@@ -431,14 +438,15 @@ class TypedBroker(unittest.TestCase):
             )["ok"]
         )
         first, second = [call.args[0][3:] for call in self.cli.call_args_list]
-        self.assertEqual(first, ["tap-label", "--hold", "500", "--", "Go"])
+        self.assertEqual(first, ["tap", "--no-settle", "--hold-ms", "500", "--", "Go"])
         self.assertEqual(
             second,
             [
-                "tap-label",
+                "tap",
                 "--expect-visible=Next",
                 "--expect-timeout=2s",
-                "--hold",
+                "--no-settle",
+                "--hold-ms",
                 "500",
                 "--",
                 "Go",
@@ -451,7 +459,15 @@ class TypedBroker(unittest.TestCase):
         )
         self.assertEqual(
             self.cli.call_args.args[0][3:],
-            ["type", "--into=Name", "--submit=return", "--replace", "--", "hello"],
+            [
+                "type",
+                "--no-settle",
+                "--into=Name",
+                "--submit=return",
+                "--clear",
+                "--",
+                "hello",
+            ],
         )
         for gesture in (
             {"kind": "pinch", "center": {"x": 4, "y": 6}, "scale": 2},
@@ -459,7 +475,7 @@ class TypedBroker(unittest.TestCase):
                 "kind": "drag",
                 "fromPoint": {"x": 4, "y": 6},
                 "to": {"x": 40, "y": 60},
-                "moveMs": 500,
+                "holdMs": 500,
             },
             {"kind": "multitouch", "plan": "input/touches.json"},
         ):
@@ -474,10 +490,10 @@ class TypedBroker(unittest.TestCase):
             ("type", {"text": "x", "expect": {"timeout": "5s"}}),
             ("frame.step", {"count": 1.5}),
             ("device.rotate", {"orientation": "Landscape"}),
-            ("state.pushFile", {"app": "Demo", "source": "../escape"}),
+            ("state.push", {"app": "Demo", "source": "../escape"}),
         ):
             with self.subTest(path=path, options=options):
-                scope = "install" if path == "state.pushFile" else "drive"
+                scope = "install" if path == "state.push" else "drive"
                 result = self.call(self.broker(scope), path, **options)
                 self.assertEqual(result["error"], "usage")
                 self.assertEqual(result["accepted"], run.call_declaration(path))

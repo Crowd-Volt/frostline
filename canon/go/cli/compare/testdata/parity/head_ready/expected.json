@@ -32,7 +32,7 @@
    "--clear-state"
   ],
   [
-   "wait-for",
+   "wait",
    "New headline",
    "--timeout",
    "30"

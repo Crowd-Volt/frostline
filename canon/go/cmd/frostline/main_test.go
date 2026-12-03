@@ -33,7 +33,7 @@ func TestCallerRefusalBeforeSocket(t *testing.T) {
 		kind string
 		args []string
 	}{
-		{"restricted dispatch", "permission", []string{"_dispatch", "--", "forward", "add"}},
+		{"restricted dispatch", "permission", []string{"_dispatch", "--", "net", "forward", "8081"}},
 		{"removed svc", "removed", []string{"svc", "ls"}},
 		{"removed recipe", "removed", []string{"recipe", "x"}},
 		{"removed dev", "removed", []string{"dev"}},
@@ -75,13 +75,13 @@ func TestRemovedSpellingsNameTheirReplacement(t *testing.T) {
 		{"tap --locate past", "frostline tap REF"},
 		{"type --locate=user alice", "frostline look --only buttons"},
 		{"wait-home --timeout 60", "frostline wait --for first-ui"},
-		{"do steps.json", "frostline flow FILE.yaml"},
+		{"do steps.json", "frostline test flow FILE.yaml"},
 		{"double-tap 201 437", "frostline tap X Y --count 2"},
-		{"hold 105 165 --ms 20s", "frostline swipe X1 Y1 X2 Y2 MS --hold MS"},
-		{"recipe save login", "frostline flow FILE"},
+		{"hold 105 165 --ms 20s", "frostline tap X Y --hold-ms MS"},
+		{"recipe save login", "frostline test flow FILE"},
 		{"up MyApp --metro", "frostline rn up APP --port PORT"},
 		{"up MyApp --metro-url=127.0.0.1:8081", "frostline rn up APP --port PORT"},
-		{"add MyApp.app --metro-url 127.0.0.1:8081", "`frostline add PATH`, then `frostline rn up APP --port PORT`"},
+		{"app add MyApp.app --metro-url 127.0.0.1:8081", "`frostline app add PATH`, then `frostline rn up APP --port PORT`"},
 	} {
 		t.Run(test.line, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -150,9 +150,9 @@ func TestRunDispatchesDevicesToSocket(t *testing.T) {
 		argv   []string
 		team   bool
 	}{
-		{"plain verb on team context", "contextdev", []string{"devices", "--json"}, true},
-		{"leading device overrides context", "selected", []string{"--device", "selected", "devices", "--json"}, true},
-		{"leading equals form", "selected", []string{"--device=selected", "devices", "--json"}, false},
+		{"plain verb on team context", "contextdev", []string{"device", "list", "--json"}, true},
+		{"leading device overrides context", "selected", []string{"--device", "selected", "device", "list", "--json"}, true},
+		{"leading equals form", "selected", []string{"--device=selected", "device", "list", "--json"}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -193,7 +193,7 @@ func TestRunDispatchesDevicesToSocket(t *testing.T) {
 
 func replyToDevices(listener net.Listener, device wire.DeviceID) error {
 	return serveTestCall(listener, func(conn *wire.Conn, call *wire.Call) error {
-		if call.Verb != "devices" || call.Device != device || call.Output != wire.OutputJSON {
+		if call.Verb != "device list" || call.Device != device || call.Output != wire.OutputJSON {
 			return errors.New("invalid devices call")
 		}
 		if err := conn.Send(wire.Out{B64: []byte("{\"ok\":false}\n")}); err != nil {
@@ -272,14 +272,16 @@ func TestInternalScreenshotPublishesThroughSymlinkedAncestor(t *testing.T) {
 	received := make(chan error, 1)
 	go func() {
 		received <- serveTestCall(listener, func(conn *wire.Conn, call *wire.Call) error {
-			var args struct{ Path string }
+			var args struct {
+				Path string `json:"out"`
+			}
 			if decodeErr := json.Unmarshal(call.Args, &args); decodeErr != nil {
 				return decodeErr
 			}
-			if call.Verb != "screenshot" || args.Path != target {
+			if call.Verb != "look" || args.Path != target {
 				return errors.New("expected screenshot with its absolute caller path")
 			}
-			artifact := wire.Artifact{Name: "path", Kind: wire.ArtifactFile, Size: int64(len(payload)), Mode: 0o600}
+			artifact := wire.Artifact{Name: "out", Kind: wire.ArtifactFile, Size: int64(len(payload)), Mode: 0o600}
 			if sendErr := conn.Send(artifact, fixture); sendErr != nil {
 				return sendErr
 			}
@@ -289,7 +291,7 @@ func TestInternalScreenshotPublishesThroughSymlinkedAncestor(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
 		lookupEnv: func(string) (string, bool) { return "", false }, client: local.Client{Socket: socket}}
-	if code := callParsed(ctx, t, &app, []string{"screenshot", callerTarget}, true); code != 0 {
+	if code := callParsed(ctx, t, &app, []string{"look", "--out", callerTarget}, true); code != 0 {
 		t.Fatalf("code %d, stderr %s", code, stderr.String())
 	}
 	if serverErr := <-received; serverErr != nil {
@@ -323,8 +325,6 @@ func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"setup", "--status"},
 		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"_dispatch", "--", "update"},
-		{"ocr", "Continue"},
-		{"--device", "named", "ocr", "x"},
 	} {
 		var legacyArgs []string
 		app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },
@@ -360,7 +360,7 @@ func TestWireOrigin(t *testing.T) {
 		{name: "extension", markers: []string{"FROSTLINE_EXTENSION_CHILD"}, origin: wire.OriginExtension},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, _ := fakeDispatch(t, tc.markers, []string{"devices"}, func(conn *wire.Conn, call *wire.Call) error {
+			code, _ := fakeDispatch(t, tc.markers, []string{"device", "list"}, func(conn *wire.Conn, call *wire.Call) error {
 				if call.Origin != tc.origin || call.RunOwnerOnly != tc.ownerOnly {
 					return fmt.Errorf("call origin/custody = %q/%t, want %q/%t", call.Origin, call.RunOwnerOnly, tc.origin, tc.ownerOnly)
 				}
@@ -375,8 +375,8 @@ func TestWireOrigin(t *testing.T) {
 
 func TestCoreRefusalDoesNotFallback(t *testing.T) {
 	const denial = "{\"ok\":false,\"error\":\"permission\"}\n"
-	code, out := fakeDispatch(t, []string{"FROSTLINE_RUN_ID"}, []string{"devices"}, func(conn *wire.Conn, call *wire.Call) error {
-		if call.Verb != "devices" || call.Origin != wire.OriginCodeMode || !call.RunOwnerOnly {
+	code, out := fakeDispatch(t, []string{"FROSTLINE_RUN_ID"}, []string{"device", "list"}, func(conn *wire.Conn, call *wire.Call) error {
+		if call.Verb != "device list" || call.Origin != wire.OriginCodeMode || !call.RunOwnerOnly {
 			return errors.New("expected devices request with Code Mode custody")
 		}
 		if err := conn.Send(wire.Out{B64: []byte(denial)}); err != nil {
@@ -465,7 +465,7 @@ func TestFlowEnvDoesNotEnterLegacyArgvOrCallJournal(t *testing.T) {
 	if writeErr := os.WriteFile(flowFile, []byte("appId: x\n---\n- back\n"), 0o600); writeErr != nil {
 		t.Fatal(writeErr)
 	}
-	args := []string{"flow", flowFile, "--env-file", envFile, "-e", "TOKEN=older",
+	args := []string{"test", "flow", flowFile, "--env-file", envFile, "-e", "TOKEN=older",
 		"--env=TOKEN=" + secret}
 	code, _ := fakeDispatchWithInput(t, nil, args, nil, true, func(conn *wire.Conn, call *wire.Call) error {
 		var request schema.RawArgs
@@ -474,15 +474,15 @@ func TestFlowEnvDoesNotEnterLegacyArgvOrCallJournal(t *testing.T) {
 		}
 		_, hasFileArg := request["env_file"]
 		_, hasEnvArg := request["env"]
-		if call.Verb != "flow" || hasFileArg || hasEnvArg || len(call.FDs) != 1 ||
+		if call.Verb != "test" || hasFileArg || hasEnvArg || len(call.FDs) != 1 ||
 			call.FlowEnv["TOKEN"] != secret || call.FlowEnv["FILE_ONLY"] != "yes" {
 			return errors.New("expected both sources in typed flow env with no env arguments")
 		}
-		decoded, decodeErr := service.SchemaDecoder(&catalog, "flow")(call.Args)
+		decoded, decodeErr := service.SchemaDecoder(&catalog, "test")(call.Args)
 		if decodeErr != nil {
 			return decodeErr
 		}
-		argv := append([]string{"flow", "--env-file=-"}, decoded.Argv()...)
+		argv := append([]string{"test", "--env-file=-"}, decoded.Argv()...)
 		if strings.Contains(strings.Join(argv, " "), secret) {
 			return errors.New("explicit flow env value entered legacy argv")
 		}
@@ -518,7 +518,7 @@ core.transcript({"cmd": "flow", "ok": True})
 	if err != nil {
 		return fmt.Errorf("read legacy call journal: %w", err)
 	}
-	if !bytes.Contains(data, []byte(`"argv":["flow"]`)) || bytes.Contains(data, []byte(secret)) {
+	if !bytes.Contains(data, []byte(`"argv":["test","flow"]`)) || bytes.Contains(data, []byte(secret)) {
 		return errors.New("legacy flow journal is missing its argv or contains an explicit env value")
 	}
 	return nil
@@ -616,7 +616,7 @@ func TestJSONUsageReplyUsesStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
 		lookupEnv: func(string) (string, bool) { return "", false }}
-	if code := app.run(t.Context(), []string{"devices", "--not-a-device-option", "--json"}); code != 2 {
+	if code := app.run(t.Context(), []string{"device", "list", "--not-a-device-option", "--json"}); code != 2 {
 		t.Fatalf("usage exit = %d", code)
 	}
 	var reply struct {
@@ -633,16 +633,11 @@ func TestLegacyFallbackRatchet(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fallback []string
-	for verb, spec := range catalog.Verbs {
+	for verb := range catalog.Verbs {
 		parent, _, _ := strings.Cut(verb, " ")
 		status, known := schema.CoreRoute(parent)
 		if !known {
 			t.Errorf("catalog verb %q has no route entry", verb)
-		}
-		for _, alias := range spec.Aliases {
-			if aliasStatus, aliasKnown := schema.CoreRoute(alias); !aliasKnown || aliasStatus != status {
-				t.Errorf("alias %q route differs from %q", alias, verb)
-			}
 		}
 		if verb == parent && !strings.HasPrefix(verb, "_") && status != schema.RoutePublic {
 			fallback = append(fallback, verb)
@@ -654,7 +649,7 @@ func TestLegacyFallbackRatchet(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := strings.Fields(string(data))
-	const fallbackLimit = 19
+	const fallbackLimit = 9
 	if len(expected) != fallbackLimit || len(fallback) != fallbackLimit || !slices.Equal(expected, fallback) {
 		t.Fatalf("fallback verbs (%d) = %v, want ratchet (%d) %v", len(fallback), fallback, len(expected), expected)
 	}
@@ -675,8 +670,10 @@ func TestPublicScreenshotKeepsRelativeResultAndPublishesArtifact(t *testing.T) {
 	if _, writeErr := artifact.WriteString(contents); writeErr != nil {
 		t.Fatal(writeErr)
 	}
-	code, out := fakeDispatchWithInput(t, nil, []string{"screenshot", "relative.png", "--json"}, nil, true, func(conn *wire.Conn, call *wire.Call) error {
-		var args struct{ Path string }
+	code, out := fakeDispatchWithInput(t, nil, []string{"look", "--out", "relative.png", "--json"}, nil, true, func(conn *wire.Conn, call *wire.Call) error {
+		var args struct {
+			Path string `json:"out"`
+		}
 		if decodeErr := json.Unmarshal(call.Args, &args); decodeErr != nil {
 			return decodeErr
 		}
@@ -686,12 +683,12 @@ func TestPublicScreenshotKeepsRelativeResultAndPublishesArtifact(t *testing.T) {
 		if sendErr := conn.Send(wire.Out{B64: []byte("{\"legacy\":true}\n")}); sendErr != nil {
 			return sendErr
 		}
-		if sendErr := conn.Send(wire.Artifact{Name: "path", Kind: wire.ArtifactFile, Size: int64(len(contents))}, artifact); sendErr != nil {
+		if sendErr := conn.Send(wire.Artifact{Name: "out", Kind: wire.ArtifactFile, Size: int64(len(contents))}, artifact); sendErr != nil {
 			return sendErr
 		}
 		return conn.Send(wire.Exit{Code: 0})
 	})
-	if code != 0 || out != `{"ok": true, "cmd": "screenshot", "path": "relative.png", "message": null}`+"\n" {
+	if code != 0 || out != `{"ok": true, "cmd": "look", "path": "relative.png", "message": null}`+"\n" {
 		t.Fatalf("exit %d, reply %q", code, out)
 	}
 	data, err := os.ReadFile("relative.png")
@@ -701,20 +698,20 @@ func TestPublicScreenshotKeepsRelativeResultAndPublishesArtifact(t *testing.T) {
 }
 
 func TestPublicScreenshotKeepsNoSessionResult(t *testing.T) {
-	code, out := fakeDispatchWithInput(t, nil, []string{"screenshot", "relative.png", "--json"}, nil, true, func(conn *wire.Conn, _ *wire.Call) error {
+	code, out := fakeDispatchWithInput(t, nil, []string{"look", "--out", "relative.png", "--json"}, nil, true, func(conn *wire.Conn, _ *wire.Call) error {
 		if sendErr := conn.Send(wire.Out{B64: []byte(`{"ok":false,"error":"no-session","message":"no app","next":"frostline apps"}` + "\n")}); sendErr != nil {
 			return sendErr
 		}
 		return conn.Send(wire.Exit{Code: 3})
 	})
-	if code != 3 || out != `{"ok": false, "cmd": "screenshot", "path": null, "error": "no-session", "message": "no app", "next": "frostline apps", "exit": 3}`+"\n" {
+	if code != 3 || out != `{"ok": false, "cmd": "look", "path": null, "error": "no-session", "message": "no app", "next": "frostline apps", "exit": 3}`+"\n" {
 		t.Fatalf("exit %d, reply %q", code, out)
 	}
 }
 
 func TestPublicScreenshotRejectsSuccessWithoutArtifact(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing.png")
-	code, out := fakeDispatchWithInput(t, nil, []string{"screenshot", path, "--json"}, nil, true, func(conn *wire.Conn, _ *wire.Call) error {
+	code, out := fakeDispatchWithInput(t, nil, []string{"look", "--out", path, "--json"}, nil, true, func(conn *wire.Conn, _ *wire.Call) error {
 		return conn.Send(wire.Exit{Code: 0})
 	})
 	if code != 125 || !strings.Contains(out, "the service returned no screenshot artifact") {
@@ -734,7 +731,7 @@ func TestNestedDispatchIsRefused(t *testing.T) {
 	app := frontend{stdout: io.Discard, stderr: &stderr, getenv: func(string) string { return "" },
 		lookupEnv: func(string) (string, bool) { return "", false },
 		legacy:    func(string, []string) int { t.Fatal("nested dispatch reached Python"); return 0 }}
-	if code := app.run(t.Context(), []string{"_dispatch", "--", "_dispatch", "--", "devices"}); code != 1 || !strings.Contains(stderr.String(), errInternalUsage.Error()) {
+	if code := app.run(t.Context(), []string{"_dispatch", "--", "_dispatch", "--", "device", "list"}); code != 1 || !strings.Contains(stderr.String(), errInternalUsage.Error()) {
 		t.Fatalf("nested dispatch returned %d, stderr %q", code, stderr.String())
 	}
 }
@@ -780,7 +777,7 @@ func TestServiceUserLookAndScreenshotAreNotHandedToPython(t *testing.T) {
 		t.Fatalf("a core verb was handed to %q %q", path, args)
 		return 1
 	}}
-	for _, verb := range []string{"look", "screenshot"} {
+	for _, verb := range []string{"look"} {
 		if _, handled := app.routeCaller(context.Background(), "/kit", []string{verb}, []string{verb}, "", false); handled {
 			t.Fatalf("%s was handled before the core", verb)
 		}
@@ -904,8 +901,8 @@ func TestFrontKeepsTheControlSocketSwitchAndDropsOtherVariables(t *testing.T) {
 }
 
 func TestSoloReachesTheCoreAsAWireField(t *testing.T) {
-	code, _ := fakeDispatch(t, nil, []string{"--solo", "devices"}, func(conn *wire.Conn, call *wire.Call) error {
-		if !call.Solo || call.Device != "" || call.Verb != "devices" || strings.Contains(string(call.Args), "solo") {
+	code, _ := fakeDispatch(t, nil, []string{"--solo", "device", "list"}, func(conn *wire.Conn, call *wire.Call) error {
+		if !call.Solo || call.Device != "" || call.Verb != "device list" || strings.Contains(string(call.Args), "solo") {
 			return fmt.Errorf("call solo=%t device=%q args=%s", call.Solo, call.Device, call.Args)
 		}
 		return conn.Send(wire.Exit{Code: 0})
@@ -920,7 +917,7 @@ func TestSoloWithADeviceIsAUsageError(t *testing.T) {
 	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
 		lookupEnv: func(string) (string, bool) { return "", false }, legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
 		client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
-	if code := app.run(t.Context(), []string{"--solo", "--device", "d1", "devices"}); code != 2 || !strings.Contains(stderr.String(), "--solo") {
+	if code := app.run(t.Context(), []string{"--solo", "--device", "d1", "device", "list"}); code != 2 || !strings.Contains(stderr.String(), "--solo") {
 		t.Fatalf("exit %d, stderr %q", code, stderr.String())
 	}
 }
@@ -963,7 +960,7 @@ func TestLocaleIsForwardedOnlyAsAPlainName(t *testing.T) {
 
 func TestSoloIsRefusedOnRoutesTheFrontServes(t *testing.T) {
 	for _, argv := range [][]string{
-		{"mcp"}, {"mcp", "call", "execute"}, {"forward", "agent"}, {"serve"}, {"version"},
+		{"mcp"}, {"mcp", "call", "execute"}, {"net", "forward", "8081"}, {"_forward-agent", "--id", "1", "--port", "1"}, {"serve"}, {"version"},
 	} {
 		for _, placed := range [][]string{append([]string{"--solo"}, argv...), append(append([]string{}, argv...), "--solo")} {
 			t.Run(strings.Join(placed, " "), func(t *testing.T) {

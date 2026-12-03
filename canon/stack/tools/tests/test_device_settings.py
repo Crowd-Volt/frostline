@@ -38,13 +38,14 @@ def _run_py_defs():
 class DeviceSettings(unittest.TestCase):
     def test_up_flag_forms(self):
         p = F.parser()
-        a = p.parse_args(['up', 'X.app', '--reduce-motion', '--autocorrect', 'off', '--prediction', 'off', '--non-blinking-cursor'])
-        self.assertEqual((a.reduce_motion, a.autocorrect, a.prediction, a.non_blinking_cursor), ('on', 'off', 'off', 'on'))
+        # SURFACE-V2 census: `up` no longer takes the device-setting flags (test xctest keeps them)
+        with self.assertRaises(SystemExit):
+            p.parse_args(['up', 'X.app', '--reduce-motion'])
         a = p.parse_args(['up', 'X.app'])
-        self.assertEqual([getattr(a, d) for _, d in F.DEVICE_SETTING_FLAGS], [None] * 4)
+        self.assertEqual([getattr(a, d, None) for _, d in F.DEVICE_SETTING_FLAGS], [None] * 4)
 
     def test_test_flags(self):
-        a = F.parser().parse_args(['test', 'X.app', '--reduce-motion', 'off', '--prediction', 'off'])
+        a = F.parser().parse_args(['test', 'xctest', 'X.app', '--reduce-motion', 'off', '--prediction', 'off'])
         self.assertEqual((a.reduce_motion, a.prediction, a.autocorrect), ('off', 'off', None))
 
     def test_tokens_match_launch_and_run_py(self):

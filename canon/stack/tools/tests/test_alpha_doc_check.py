@@ -23,9 +23,9 @@ class AlphaDocCheck(unittest.TestCase):
 
     def test_rn_words_and_options_are_checked_against_the_go_verbs(self) -> None:
         good = [['up', 'MyApp', '--port', '8081', '--forward', '3000,4000', '--wait-for', 'Home', '--attach'], ['down'], ['status'],
-                ['reload', '--expect=Home'], ['push', 'MyApp', '--stage-only', '--shared']]
+                ['reload', '--expect=Home'], ['_rn-push', 'MyApp', '--stage-only', '--shared']]
         self.assertEqual([DC._rn(words) for words in good], [None] * len(good))
-        for words in (['start'], ['up', '--nope'], ['up', 'MyApp', '--port'], ['down', '--attach'], []):
+        for words in (['start'], ['push', 'MyApp'], ['up', '--nope'], ['up', 'MyApp', '--port'], ['down', '--attach'], []):
             self.assertIsNotNone(DC._rn(words), words)
 
     def test_kit_ships_the_alpha_docs_in_sync(self):
@@ -37,7 +37,7 @@ class AlphaDocCheck(unittest.TestCase):
         d = Path(scratch_dir(self.addCleanup))
         (d / 'ALPHA-QUICKSTART.md').write_text(
             '```sh\nfrostline data --erase MyApp              # erase\nfrostline audio --stats\n'
-            'frostline data clear MyApp\nfrostline up MyApp --minutes 60\nfrostline type --secret < pw.txt\n```\n'
+            'frostline state clear MyApp\nfrostline up MyApp --minutes 60\nfrostline type --secret < pw.txt\n```\n'
             'Inline: `frostline test` and `frostline report --nope`.\n')
         rows = DC.run(d, ('ALPHA-QUICKSTART.md',))
         bad = {r['command'] for r in rows if not r['ok']}
@@ -55,7 +55,7 @@ class AlphaDocCheck(unittest.TestCase):
             ('frostline look PATH', False),
             ('frostline look screen.png', False),
             ('frostline look --image', True),
-            ('frostline screenshot PATH', True),
+            ('frostline screenshot PATH', False),
         ])
 
     def test_an_old_releases_note_may_name_a_removed_command_but_current_text_may_not(self) -> None:

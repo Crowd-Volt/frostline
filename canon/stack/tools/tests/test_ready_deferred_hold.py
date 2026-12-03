@@ -658,12 +658,9 @@ class PresentedDeferredContent(unittest.TestCase):
             self.now += seconds
 
         def write_control(_fd: int, _name: str, body: dict[str, object]) -> None:
-            if body.get("app_only"):
-                (frames / "app-only.done").write_text(
-                    '{"cycle": 1, "old": 42, "new": 43}'
-                )
+            return None
 
-        for relaunch in (lifecycle._relaunch, lifecycle._relaunch_app_only):
+        for relaunch in (lifecycle._relaunch,):
             with self.subTest(relaunch=relaunch.__name__):
                 self.now = 100
                 launch_log.write_text("")
@@ -681,12 +678,13 @@ class PresentedDeferredContent(unittest.TestCase):
                 host.fixture.return_value = False
                 host._generation.return_value = 1
                 host._relaunch_stage.return_value = None
+                host.RELAUNCH_DEFAULT_RESET = []
                 host._new_app.return_value = 43
                 host.app_pid.return_value = 42
                 receipt = relaunch(
                     host,
                     session,
-                    Namespace(timeout=1, keep_all_state=True),
+                    Namespace(timeout=1),
                     folder,
                     frames,
                     lifecycle._RelaunchRun(session, frames),

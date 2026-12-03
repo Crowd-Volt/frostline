@@ -68,13 +68,13 @@ func TestSnapshotAndBundleNames(t *testing.T) {
 func TestTheListingIsTheQuotaAndWhatToDoNext(t *testing.T) {
 	t.Parallel()
 	empty := List(nil, DefaultQuota)
-	if empty.Next != "frostline snapshot save NAME APP   (after frostline down)" || empty.Count != 0 || empty.Snapshots == nil {
+	if empty.Next != "frostline state save NAME --app APP   (after frostline down)" || empty.Count != 0 || empty.Snapshots == nil {
 		t.Errorf("%v", empty)
 	}
 	b := "com.x"
 	rows := []Snapshot{{Name: "a", Bundle: &b, Bytes: 3 << 19}, {Name: "b", Bundle: &b, Bytes: 1 << 20}}
 	got := List(rows, Quota{Count: 4, MiB: 100})
-	if got.Next != "frostline snapshot rm NAME   (frees one)" || got.Bytes != 5<<19 || got.Quota.UsedMiB != 2.5 || got.Quota.MaxCount != 4 {
+	if got.Next != "frostline state rm NAME   (frees one)" || got.Bytes != 5<<19 || got.Quota.UsedMiB != 2.5 || got.Quota.MaxCount != 4 {
 		t.Errorf("%v", got)
 	}
 	raw, _ := json.Marshal(rows[0])
@@ -91,7 +91,7 @@ func TestASaveNeedsForceToReplaceAndStaysUnderTheQuota(t *testing.T) {
 		t.Errorf("new: %+v", d)
 	}
 	if d := Save(rows, "a", "App", false, q); d.Refusal == nil || d.Refusal.Class != "usage" || d.Refusal.Message != "snapshot a already exists" ||
-		d.Refusal.Next != "frostline snapshot save a App --force   (replaces it), or frostline snapshot rm a" {
+		d.Refusal.Next != "frostline state save a --app App --replace   (replaces it), or frostline state rm a" {
 		t.Errorf("exists: %+v", d)
 	}
 	if d := Save(rows, "a", "App", true, q); d.Refusal != nil || !d.Replace || d.Left != 8<<20 {

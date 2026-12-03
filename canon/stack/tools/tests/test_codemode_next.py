@@ -41,18 +41,18 @@ class SafeNext(unittest.TestCase):
             "chmod -R a+rX /home/user/.cache/x",
             "cp -r /var/tmp/x /tmp/y && frostline test x",
             "frostline report --out ~/bundles",
-            "frostline add ../app.app",
-            "frostline add --from=/opt/frostline/x",
-            "frostline add 'C:/x' (/etc/passwd)",
+            "frostline app add ../app.app",
+            "frostline app add --from=/opt/frostline/x",
+            "frostline app add 'C:/x' (/etc/passwd)",
         ):
             with self.subTest(hint=hint):
                 self.assertIsNone(RUN.safe_next(hint, member=False))
 
     def test_ordinary_hints_survive(self) -> None:
         for hint in (
-            "frostline ui-tree --compact (the visible labels), or wait-for LABEL --timeout 10",
+            "frostline look (the visible labels), or wait LABEL --timeout 10",
             "frostline down; frostline up APP --variant framestep",
-            "frostline wait-stable, then repeat the call",
+            "frostline wait --still, then repeat the call",
         ):
             with self.subTest(hint=hint):
                 self.assertEqual(RUN.safe_next(hint, member=False), hint)
@@ -76,8 +76,6 @@ class SafeNext(unittest.TestCase):
             'frostline up APP "--variant=framestep"',
             "frostline up APP `--variant` framestep",
             "frostline up APP \uff0d\uff0dvariant framestep",  # full-width hyphens
-            "frostline up APP --from-limit-mib=64",
-            "frostline doctor --bisect, then --max-launches 3",
             "run SUDO apt install x",
             "run Sudo, then retry",
         ):
@@ -94,7 +92,7 @@ class SafeNext(unittest.TestCase):
             "frostline up APP --variants",
             "frostline up APP --variant-info",
             "frostline pseudo-sudoku --help",
-            "frostline wait-for X --timeout 10",
+            "frostline wait X --timeout 10",
         ):
             with self.subTest(hint=hint):
                 self.assertEqual(RUN.safe_next(hint, member=True), hint)
@@ -176,7 +174,7 @@ class AtTheChokePoint(unittest.TestCase):
             broker = RUN.Broker(Device(), run_id="r-page", device="d1", journal=False)
             for request in (
                 {"op": "artifacts", "args": {"action": "list"}},
-                {"op": "device", "args": {"path": "test.artifacts", "options": {}}},
+                {"op": "device", "args": {"path": "artifacts.list", "options": {}}},
             ):
                 self.assertEqual(
                     broker.handle(request)["next"], "cursor/with/slashes-123"
@@ -197,7 +195,7 @@ class AtTheChokePoint(unittest.TestCase):
     def test_a_members_script_does_not_see_an_admin_only_hint(self) -> None:
         unsupported = {
             "ok": False,
-            "cmd": "frame",
+            "cmd": "motion",
             "error": "unsupported",
             "message": "needs framestep",
             "next": FRAMESTEP,
@@ -216,8 +214,8 @@ class AtTheChokePoint(unittest.TestCase):
         ):
             with self.subTest(scoped=bool(scoped)):
                 code, out, _ = bridge.run_guest(
-                    "try { d.frame.freeze() } catch (e) { return JSON.stringify(e.next ?? null) }",
-                    Device(frame=unsupported),
+                    "try { d.motion.start() } catch (e) { return JSON.stringify(e.next ?? null) }",
+                    Device(motion=unsupported),
                     token_policy=scoped,
                 )
                 self.assertEqual((code, json.loads(out)), (0, want), out)

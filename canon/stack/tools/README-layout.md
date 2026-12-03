@@ -25,7 +25,6 @@ help.
 The [registry](frostline_commands/registry.py) collects typed commands.
 [Schema declarations](frostline_commands/schema.py) define their arguments
 and route metadata. The [host adapter](frostline_commands/host.py) supplies
-shared service operations to those handlers. Update the declaration or
-[manifest template](verbs.template.json) when the command surface changes,
-then run [generate_cli_reference.py](generate_cli_reference.py) to refresh
-[verbs.json](verbs.json).
+shared service operations to those handlers. [verbs.json](verbs.json) is the
+one catalog: edit it when the command surface changes, keep the Python parser
+equal to its `args`, and run the generators ([notes](verbs/README.md)).

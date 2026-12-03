@@ -152,7 +152,7 @@ func TestStutterMatchesPython(t *testing.T) {
 
 func TestRefusals(t *testing.T) {
 	mo := loadOracleExport(t)
-	if _, err := mo.Resolve("Nothing"); err == nil || err.Error() != "no element labelled 'Nothing' in this export (frostline motion list DIR shows what moved)" {
+	if _, err := mo.Resolve("Nothing"); err == nil || err.Error() != "no element labelled 'Nothing' in this export (frostline look shows the labels to name)" {
 		t.Errorf("unknown label: %v", err)
 	}
 	if _, err := mo.Resolve("#99"); err == nil || err.Error() != "no layer 99 in this export" {

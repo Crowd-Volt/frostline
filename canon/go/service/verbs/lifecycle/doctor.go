@@ -3,7 +3,6 @@ package lifecycleverbs
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -14,12 +13,12 @@ import (
 	"frostline/service"
 )
 
-// Doctor serves `frostline doctor` (frostline_commands/host_reads.doctor): check this machine when nothing ran, or explain the
-// last launch or one run from its logs. The device runtime reads the run and the machine for the caller (ports.Reader.Doctor: the
-// service account, with the caller named, as every request runs). The check of the contained worker as the member is not part of it.
+// Doctor serves `frostline doctor` (frostline_commands/host_reads.doctor): the check of this machine, the kit and the namespace
+// service included (what `selftest` was). The device runtime makes it for the caller (ports.Reader.Doctor: the service account, with
+// the caller named, as every request runs). A run is explained by autopsy. The check of the contained worker as the member is not part of it.
 type Doctor struct{ Reads }
 
-// Native is doctor, ready to register: it reads and changes nothing (--bisect launches, and the runtime gates it as a launch).
+// Native is doctor, ready to register: it reads and changes nothing.
 func (h *Doctor) Native() service.Native {
 	return service.Native{Name: "doctor", Handle: h.Handle, Repeat: service.ReadOnly}
 }
@@ -31,18 +30,46 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	if !ok {
 		return h.refuseUsage(c, "doctor", started, "doctor takes no arguments of that kind", "frostline doctor --help"), nil
 	}
-	q := &ports.DoctorQuery{Run: deref0(args.Run), Host: isSet(args.Host), Last: isSet(args.Last), Stdout: isSet(args.Stdout), Bisect: isSet(args.Bisect)}
-	if args.MaxLaunches != nil {
-		q.MaxLaunches = *args.MaxLaunches
-	}
-	res, refused, err := h.answer(ctx, c, started, q)
+	_ = args // doctor takes no arguments: it is this machine's check
+	res, refused, err := h.answer(ctx, c, started, &ports.DoctorQuery{})
 	if refused != nil || err != nil {
 		return replyOr(refused), err
 	}
-	if raw, ok := res["raw"].(string); ok { // the report was not JSON: print it as it was
-		return h.finish(c, "doctor", started, res, func(status.Marks) []string { return []string{strings.TrimRight(raw, "\n")} })
+	h.addLeftover(ctx, res)
+	return h.finish(c, "doctor", started, res, func(m status.Marks) []string { return hostLines(m, res) })
+}
+
+// addLeftover adds ps's leftover-process list to the report (SURFACE-V2 2b, 2d): the device processes that belong to no live session
+// are a host check, a row of checks (warn, with ps's words for what to do) and the `leftover` and `clean` fields `ps` had. A
+// core that cannot read the process table adds nothing; one that could not read it in time says so as a warning.
+func (h *Doctor) addLeftover(ctx context.Context, res map[string]any) {
+	if h.Procs == nil {
+		return
 	}
-	return h.finish(c, "doctor", started, res, func(m status.Marks) []string { return doctorLines(m, res) })
+	row := map[string]any{"name": "leftover processes", "status": "ok", "saw": "none", "fix": nil}
+	leftover, next, err := (&Ps{Reads: h.Reads}).leftover(ctx)
+	switch {
+	case err != nil:
+		row["status"], row["saw"], row["fix"] = "warn", "the process table could not be read", "retry frostline doctor"
+	case len(leftover) > 0:
+		var count int
+		for _, l := range leftover {
+			count += intField(l, "count")
+		}
+		row["status"], row["saw"], row["fix"] = "warn", fmt.Sprintf("%d process(es) of no live session", count), next
+		res["leftover"] = leftover
+	}
+	res["clean"] = row["status"] == "ok"
+	checks, _ := res["checks"].([]any)
+	res["checks"] = append(checks, row)
+	if row["status"] == "warn" && res["status"] == "ok" {
+		res["status"] = "warn"
+	}
+}
+
+func intField(m map[string]any, key string) int {
+	n, _ := m[key].(int)
+	return n
 }
 
 // finish answers a doctor result and exits as the check did: a failed machine check 1, a run report its own status.
@@ -52,7 +79,7 @@ func (h *Doctor) finish(c *service.Request, cmd string, started time.Time, res m
 		exit = int(n)
 	}
 	delete(res, "_exit")
-	if res["mode"] == "host" && res["ok"] == false {
+	if res["ok"] == false {
 		exit = service.ExitFor(service.ClassFindings)
 	}
 	reply, err := h.reply(c, cmd, started, res, human)
@@ -61,71 +88,6 @@ func (h *Doctor) finish(c *service.Request, cmd string, started time.Time, res m
 		reply.Err = service.FailCode(wire.CodeDeviceFailure, "the doctor report has findings").Wire()
 	}
 	return reply, err
-}
-
-// doctorLines is the human words of a doctor answer: the machine check (frostline_hostcheck.render), or the report of a run.
-func doctorLines(m status.Marks, o map[string]any) []string {
-	if o["mode"] == "host" {
-		return hostLines(m, o)
-	}
-	var lines []string
-	if ns, ok := o["launch_namespace"].(map[string]any); ok {
-		lines = append(lines, fmt.Sprintf("%s %s\n  %s", m.Fail, strField(ns, "saw"), strField(ns, "fix")))
-	}
-	runs, _ := o["runs"].([]any)
-	var r map[string]any
-	if len(runs) > 0 {
-		r, _ = runs[0].(map[string]any)
-	}
-	if sc, ok := o["shared_cache"].(map[string]any); ok {
-		lines = append(lines, fmt.Sprintf("%s %s. Next: %s", m.Warn, strField(sc, "note"), strField(sc, "next")))
-	}
-	mark := m.Warn
-	switch strField(r, "outcome") {
-	case "ok", "ready", "pass":
-		mark = m.OK
-	}
-	lines = append(lines, fmt.Sprintf("%s Launch %s: %s", mark, filepath.Base(strField(o, "run_dir")), pyS(r["outcome"])))
-	if hits, ok := r["limits_hit"].([]any); ok {
-		for _, h := range hits {
-			lines = append(lines, fmt.Sprintf("  %s %s", m.Warn, pyS(h)))
-		}
-	}
-	findings, _ := r["findings"].([]any)
-	for _, f := range findings[:min(len(findings), 5)] {
-		lines = append(lines, "  · "+clip(findingTitle(f), 140))
-	}
-	disks, _ := o["disk"].([]any)
-	for _, d := range disks {
-		row, _ := d.(map[string]any)
-		inodes := ""
-		if row["inodes_free_pct"] != nil {
-			inodes = fmt.Sprintf(", %s%% of inodes", pyG(num(row, "inodes_free_pct")))
-		}
-		lines = append(lines, fmt.Sprintf("  Disk    %s %s: %.2f GB free%s", strField(row, "what"), strField(row, "path"), num(row, "free_gb"), inodes))
-	}
-	if report := strField(r, "report"); report != "" {
-		lines = append(lines, "  Report  "+report)
-	}
-	return lines
-}
-
-func findingTitle(f any) string {
-	m, ok := f.(map[string]any)
-	if !ok {
-		return pyS(f)
-	}
-	for _, k := range []string{"title", "summary", "id"} {
-		if s := strField(m, k); s != "" {
-			return s
-		}
-	}
-	return "None"
-}
-
-func clip(s string, n int) string {
-	r := []rune(s)
-	return string(r[:min(len(r), n)])
 }
 
 // hostLines is frostline_hostcheck.render: one line per check, its fix under it when it is not ok, then the verdict.

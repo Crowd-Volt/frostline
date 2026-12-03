@@ -89,7 +89,7 @@ func (h *flowHarness) call(t *testing.T, raw string, edit func(*service.Request)
 
 func flowArgs(t *testing.T, raw string) service.Args {
 	t.Helper()
-	return addArgs0(t, "flow", raw)
+	return addArgs0(t, "test", `{"action":"flow",`+strings.TrimPrefix(raw, "{"))
 }
 
 func TestFlowRunsTheEngineForTheCallerAndPassesItsExitStatus(t *testing.T) {

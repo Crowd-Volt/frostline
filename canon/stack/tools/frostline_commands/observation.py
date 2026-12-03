@@ -9,25 +9,19 @@ from .interactive_specs import BLOB as BLOB
 from .interactive_specs import ENROLL as ENROLL
 from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
-from .interactive_specs import SCREENSHOT as SCREENSHOT
 from .interactive_specs import SESSION as SESSION
 from .interactive_specs import SHOT as SHOT
-from .interactive_specs import STATS as STATS
-from .interactive_specs import UI_TREE as UI_TREE
 from .interactive_specs import EvidenceArgs as EvidenceArgs
 from .interactive_specs import LookArgs as LookArgs
-from .interactive_specs import ScreenshotArgs as ScreenshotArgs
 from .interactive_specs import ShotArgs as ShotArgs
-from .interactive_specs import StatsArgs as StatsArgs
-from .interactive_specs import UiTreeArgs as UiTreeArgs
 from .schema import Result
 
 
 def core_only(a: argparse.Namespace, host: Host) -> Result:
-    """look, screenshot, ui-tree, wait-for, wait-stable, expect, logs and report are served by the Go core; this CLI only declares their arguments."""
+    """look, wait, expect, logs and report are served by the Go core; this CLI only declares their arguments."""
     raise host.Fail(
         "usage",
-        "look, screenshot, ui-tree, wait-for, wait-stable, expect, logs and report run through the Go core",
+        "look, wait, expect, logs and report run through the Go core",
         next="use the installed frostline command",
     )
 

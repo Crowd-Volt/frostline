@@ -374,10 +374,10 @@ class Regions(unittest.TestCase):
         from frostline_run_verbs import watch_action
 
         self.assertEqual(
-            watch_action({"name": "key", "args": {"pos": ["return"], "hold": "500ms"}}),
+            watch_action({"name": "key", "args": {"pos": ["return"], "hold-ms": 500}}),
             'd.key("return",{"holdMs": 500})',
         )
-        for verb in ("tap-label", "type", "key"):
+        for verb in ("tap", "type", "key"):
             with self.subTest(verb=verb):
                 action = watch_action(
                     {"name": verb, "args": {"pos": ["Go"], "expect-timeout": "5s"}}
@@ -385,14 +385,14 @@ class Regions(unittest.TestCase):
                 self.assertIn('"expect": {"timeout": 5.0}', action)
 
     def test_cli_uses_the_same_watch_and_preserves_image(self) -> None:
-        plan = self.path / "actions.json"
-        plan.write_text('[{"name":"tap-label","args":{"pos":["Card"]}}]')
         image = {"type": "image", "mimeType": "image/png", "data": "fixture"}
         output = io.StringIO()
 
-        def execute(argv: list[str], json_out: bool, interactive: bool) -> None:
-            self.assertIn("d.watch", argv[2])
-            self.assertIn('d.tap({"label": "Card"},{})', argv[2])
+        def execute(
+            argv: list[str], json_out: bool, interactive: bool, inline_script: str = ""
+        ) -> None:
+            self.assertIn("d.watch", inline_script)
+            self.assertIn('d.tap({"label": "Card"},{})', inline_script)
             self.assertTrue(json_out)
             print(
                 json.dumps(
@@ -410,12 +410,118 @@ class Regions(unittest.TestCase):
             redirect_stdout(output),
         ):
             self.assertEqual(
-                client.watch_as_caller(
-                    ["--rect=0,0,40,40", "--during", str(plan)], False
-                ),
+                client.watch_as_caller(["0,0,40,40", "--during", "tap Card"], False),
                 0,
             )
         self.assertEqual(json.loads(output.getvalue())["_images"], [image])
+
+    def test_watch_video_needs_an_out_folder(self) -> None:
+        output = io.StringIO()
+        with redirect_stdout(output):
+            rc = client.watch_as_caller(
+                ["0,0,40,40", "--during", "tap Card", "--video"], False
+            )
+        said = json.loads(output.getvalue())
+        self.assertEqual((rc, said["error"]), (2, "usage"))
+        self.assertIn("--out", said["message"])
+
+    def test_watch_refuses_an_out_folder_only_frostline_sees(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        record = tmp / "userns.json"
+        record.write_text("{}")
+        out = tmp / "state" / "w1"
+        output = io.StringIO()
+        with (
+            mock.patch.object(client, "STATE_VIEW", str(tmp / "state")),
+            mock.patch.object(client, "NAMESPACE_RECORD", str(record)),
+            mock.patch.object(client, "run_as_caller") as acted,
+            redirect_stdout(output),
+        ):
+            rc = client.watch_as_caller(
+                ["0,0,40,40", "--during", "tap Card", "--out", str(out)], False
+            )
+            with self.assertRaisesRegex(OSError, "would not be at that path"):
+                client.OutputDirectory(out)
+        said = json.loads(output.getvalue())
+        self.assertEqual((rc, said["error"]), (2, "usage"), said)
+        self.assertFalse(acted.called)
+        self.assertFalse(out.parent.exists())
+
+    def test_watch_video_is_kept_in_out_as_the_caller(self) -> None:
+        image = {
+            "type": "image",
+            "mimeType": "image/png",
+            "data": base64.b64encode(b"\x89PNG fixture").decode(),
+        }
+        output = io.StringIO()
+        seen = {}
+
+        def execute(
+            argv: list[str], json_out: bool, interactive: bool, inline_script: str = ""
+        ) -> None:
+            seen["dir"] = os.environ.get(
+                "FROSTLINE_WATCH_VIDEO"
+            )  # what the broker of this process leaves the video in
+            Path(str(seen["dir"]), "video.mp4").write_bytes(b"mp4 fixture")
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "run_id": "r",
+                        "_images": [image],
+                        "stdout": '{"ok":true,"frames":8,"video":"video.mp4","actions":[{"ok":true}]}',
+                    }
+                )
+            )
+
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "kept"
+            with (
+                mock.patch.object(client, "run_as_caller", side_effect=execute),
+                redirect_stdout(output),
+            ):
+                rc = client.watch_as_caller(
+                    ["0,0,40,40", "--during", "tap Card", "--video", "--out", str(out)],
+                    False,
+                )
+            self.assertEqual(rc, 0, output.getvalue())
+            self.assertEqual((out / "video.mp4").read_bytes(), b"mp4 fixture")
+            self.assertEqual(
+                sorted(path.name for path in out.iterdir()),
+                ["strip.png", "video.mp4", "watch.json"],
+            )
+        self.assertIsNone(
+            os.environ.get("FROSTLINE_WATCH_VIDEO")
+        )  # the broker's folder is not left set
+        self.assertFalse(os.path.exists(seen["dir"]))
+
+    def test_the_broker_keeps_the_recorders_video_as_mp4_or_as_it_is(self) -> None:
+        import frostline_run as RUN
+
+        with tempfile.TemporaryDirectory() as folder:
+            take, kept = Path(folder, "take"), Path(folder, "kept")
+            take.mkdir()
+            kept.mkdir()
+            self.assertIsNone(
+                RUN._keep_watch_video(take, kept)
+            )  # the recorder made none
+            (take / "video.mkv").write_bytes(b"mkv fixture")
+            with mock.patch.object(RUN.shutil, "which", return_value=None):
+                self.assertEqual(RUN._keep_watch_video(take, kept), "video.mkv")
+            self.assertEqual((kept / "video.mkv").read_bytes(), b"mkv fixture")
+
+            def remux(argv: list[str], **_: object) -> mock.Mock:
+                self.assertEqual(
+                    argv[argv.index("-c") + 1], "copy"
+                )  # a remux, not a re-encode
+                Path(argv[-1]).write_bytes(b"mp4 fixture")
+                return mock.Mock(returncode=0)
+
+            with (
+                mock.patch.object(RUN.shutil, "which", return_value="/usr/bin/ffmpeg"),
+                mock.patch.object(RUN.subprocess, "run", remux),
+            ):
+                self.assertEqual(RUN._keep_watch_video(take, kept), "video.mp4")
 
 
 @unittest.skipUnless(_worker(), "requires a built goru worker")
@@ -448,7 +554,7 @@ class WatchBridge(unittest.TestCase):
                 calls.append("stop")
             else:
                 calls.append(verb)
-                if fail_tap and verb == "tap-label":
+                if fail_tap and verb == "tap":
                     return {
                         "ok": False,
                         "error": "not-found",
@@ -469,7 +575,7 @@ class WatchBridge(unittest.TestCase):
             token_policy={"scopes": ["drive"], "devices": ["fake"]},
         )
         self.assertTrue(result["ok"], result)
-        self.assertEqual(calls, ["start-ready", "tap-label", "wait-stable", "stop"])
+        self.assertEqual(calls, ["start-ready", "tap", "wait-stable", "stop"])
         self.assertEqual(
             json.loads(result["stdout"]), {"ok": True, "frames": 8, "attached": True}
         )
@@ -483,7 +589,7 @@ class WatchBridge(unittest.TestCase):
         fail_tap = True
         calls.clear()
         plan = scratch / "actions.json"
-        plan.write_text('[{"name":"tap-label","args":{"pos":["Go"]}}]')
+        plan.write_text('[{"name":"tap","args":{"pos":["Go"]}}]')
         output = io.StringIO()
 
         def execute(argv: list[str], json_out: bool, interactive: bool) -> None:
@@ -517,7 +623,7 @@ class WatchBridge(unittest.TestCase):
             [{"ok": False, "error": "not-found", "message": "Go is not visible"}],
         )
         self.assertEqual(
-            calls, ["start-ready", "tap-label", "wait-stable", "stop"]
+            calls, ["start-ready", "tap", "wait-stable", "stop"]
         )  # a caught miss no longer skips the settle
         self.assertEqual(len(failed["_images"]), 1)
         self.assertTrue(

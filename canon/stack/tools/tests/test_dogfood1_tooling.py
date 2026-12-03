@@ -55,12 +55,12 @@ class Service(unittest.TestCase):
         self.assertEqual(F.flow_failure_tail(rep, "no visible element matches {'text': 'x'} within 10 s; visible: ['Hello']"),
                          '. Screenshot: /home/u/flow-failure-1.png')
 
-    def test_flow_and_ui_tree_options(self):
+    def test_flow_and_look_options(self):
         p = F.parser()
-        a = p.parse_args(['flow', 'x.yaml', '--flow-root', '/home/u', '--failure-as', '/home/u/f.png'])
+        a = p.parse_args(['test', 'flow', 'x.yaml', '--flow-root', '/home/u', '--failure-as', '/home/u/f.png'])
         self.assertEqual((a.flow_root, a.failure_as), ('/home/u', '/home/u/f.png'))
-        self.assertTrue(p.parse_args(['ui-tree', '--text']).text)
-        self.assertFalse(p.parse_args(['ui-tree']).text)
+        self.assertTrue(p.parse_args(['look', '--raw']).raw)
+        self.assertFalse(p.parse_args(['look']).raw)
 
 
 if __name__ == '__main__':

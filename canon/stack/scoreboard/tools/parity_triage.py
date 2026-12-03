@@ -8,7 +8,7 @@ snap-<step>.json). RUNS_DIR holds diffsmoke's Frostline runs (*-flow-<app>/<app>
 For every step that is not "agree" it writes:
   OUT/<app>.sheet.png   one row per step: Apple | Frostline | |difference| x3, at half of 1x points
   OUT/triage.json       per step: the best whole-screen shift (dy, dx within +-12 / +-2 pt) by correlation, the row bands that
-                        differ, mean luminance per side, and the element-frame drift (Apple snap rects vs Frostline ui-tree frames,
+                        differ, mean luminance per side, and the element-frame drift (Apple snap rects vs Frostline look --raw frames,
                         matched by label): per element dy and dh, so a layout that rounds to whole points at 1x shows as a drift
                         that grows down the screen (MEASURED parity d1: Bikeshare rows +0.67 pt each, +4.67 pt by row 8)
 The cause is still a human (or agent) call made by looking at the sheet; this file makes the numbers next to it.
@@ -65,7 +65,7 @@ def bands(diff, top=TOP, thresh=0.05, gap=8):
 
 
 def frame_drift(mac_snap, lin_tree):
-    """[(apple y, dy, dh, label)] for elements both sides name the same (Apple: agent-device snap JSON; Frostline: ui-tree)"""
+    """[(apple y, dy, dh, label)] for elements both sides name the same (Apple: agent-device snap JSON; Frostline: look --raw)"""
     try:
         m = json.loads(Path(mac_snap).read_text())['data']['nodes']
         lin = json.loads(Path(lin_tree).read_text())

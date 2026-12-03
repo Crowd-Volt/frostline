@@ -159,7 +159,7 @@ func TestPushUsesPathsAndOnlyCachesAfterSuccess(t *testing.T) {
 		t.Fatalf("stage-only code %d", code)
 	}
 	args = r.front(t, "4")
-	if len(args) != 5 || args[0] != "add" || args[2] != "--name" || args[3] != "Demo" || args[4] != "--no-warm" {
+	if len(args) != 6 || args[0] != "app" || args[1] != "add" || args[3] != "--name" || args[4] != "Demo" || args[5] != "--no-warm" {
 		t.Fatalf("stage-only args %v", args)
 	}
 	o.Shared = true

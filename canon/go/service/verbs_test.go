@@ -10,15 +10,25 @@ func TestManifestAndAllowlistFromTheCompiledSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Len() < 75 { // 75 top-level verbs; their sub-forms ("data list") are rows of them
+	if m.Len() < 71 { // 71 top-level verbs; their sub-forms ("data list") are rows of them
 		t.Fatalf("%d verbs", m.Len())
 	}
 	tap, ok := m.Lookup("tap")
 	if !ok || tap.Impl != ImplGo || tap.Guard.DeviceGate != "owner" {
 		t.Fatalf("%+v", tap)
 	}
-	if v, ok := m.Lookup("stop"); !ok || v.Name != "down" {
-		t.Fatal("alias stop")
+	if _, ok := m.Lookup("stop"); ok {
+		t.Fatal("stop is an alias of down: there are no aliases")
+	}
+	for _, path := range []string{"state clear", "device rotate", "app add"} {
+		if v, ok := m.Lookup(path); !ok || v.Name != path {
+			t.Fatalf("%s is a verb of its own: %+v", path, v)
+		}
+	}
+	for _, word := range []string{"state", "device", "app"} {
+		if _, ok := m.Lookup(word); ok {
+			t.Fatalf("%s only introduces path verbs, and is no verb", word)
+		}
 	}
 	keep, err := EnvKeepFromSchema(cat.EnvKeep)
 	if err != nil || !keep.Allowed("FROSTLINE_OUTPUT") || keep.Allowed("PATH") {

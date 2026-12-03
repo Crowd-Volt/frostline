@@ -28,7 +28,7 @@ minutes:
    `sudo frostline team add NAME`. Either prints a one-time invite and one install line.
 2. Paste the line on your laptop, as yourself. It installs `frostline` and logs in.
 3. `frostline mcp install --device NAME` adds Frostline to Claude Code, Codex and Cursor. Restart the agent.
-4. `frostline add MyApp.app`, `frostline up MyApp`, `frostline look`, `frostline tap-label "Sign in"` (a label your app
+4. `frostline app add MyApp.app`, `frostline up MyApp`, `frostline look`, `frostline tap "Sign in"` (a label your app
    shows). Without a build: `frostline up settings`.
 
 The full path, agent setup and limits: [canon/docs/ALPHA-QUICKSTART.md](canon/docs/ALPHA-QUICKSTART.md).
@@ -38,9 +38,9 @@ release page, then:
 
 ```sh
 sha256sum -c SHA256SUMS && sudo bash ./install-RELEASE.sh --yes --keep-prev    # add --team for several people
-frostline doctor --host
+frostline doctor
 frostline up settings
-frostline ui-tree
+frostline look --raw
 frostline down --all --wait
 ```
 

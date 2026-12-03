@@ -19,18 +19,19 @@ import stat
 import sys
 from typing import TypedDict
 
-# Keep in sync with frostline.py's top-level parser. Early verbs, aliases and the
+# Keep in sync with frostline.py's top-level parser. Early verbs and the
 # separate serve entry point are reserved by the client too.
 PARSER_VERBS = frozenset("""
-    add appearance apps artifacts audio autopsy back claim data devices
-    doctor down expect find flow forward frame gc help key
-    logs look ls-prep motion multitouch net ocr open-url pinch posture prewarm ps push-file
-    record relaunch remove report rotate run screenshot
-    selftest snapshot stats status swipe take tap tap-label test
-    trust type ui-tree up version wait wait-for wait-stable watch
+ app artifacts autopsy device
+ doctor down expect frame gc gesture help key
+ logs look motion net
+ record relaunch report run state
+ status swipe tap test
+ type up version wait watch
 """.split())
 # removed verbs stay reserved: each still answers with the command that does its job now
-REMOVED_VERBS = frozenset('capture do double-tap explore hold locate session strip use wait-home'.split())
+REMOVED_VERBS = frozenset('''add apps appearance capture claim data devices do double-tap explore hold list locate log ls open-url posture ps push-file remove
+    rotate session snapshot stop strip tree trust ui use wait-home'''.split())
 LAPTOP_VERBS = frozenset('compare context control dev exec flb job project push recipe restart-app svc'.split())
 SHIPPED_WORKFLOWS: frozenset[str] = frozenset()   # compare moved into the Go front; this seam is kept for the next workflow
 NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
@@ -50,9 +51,9 @@ def extension_dir(prefix: str | Path | None = None) -> Path:
 
 
 def is_reserved(name: str) -> bool:
-    from frostline_cliux import ALIASES, EXTRA_VERBS
+    from frostline_cliux import EXTRA_VERBS
 
-    return name in PARSER_VERBS or name in LAPTOP_VERBS or name in REMOVED_VERBS or name in ALIASES or name in EXTRA_VERBS or name == 'serve'
+    return name in PARSER_VERBS or name in LAPTOP_VERBS or name in REMOVED_VERBS or name in EXTRA_VERBS or name == 'serve'
 
 
 def _manifest_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -76,7 +77,7 @@ def parse_manifest(name: str, data: bytes) -> Extension | None:
     if not row['public']:
         return None
     if is_reserved(name):
-        raise ValueError('extension name is reserved by a builtin command or alias')
+        raise ValueError('extension name is reserved by a builtin command')
     description = row.get('description', 'Shipped Frostline extension')
     example = row.get('example', f'frostline {name} --help')
     if not isinstance(description, str) or not isinstance(example, str):

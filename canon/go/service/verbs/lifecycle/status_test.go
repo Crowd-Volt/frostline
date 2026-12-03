@@ -223,6 +223,9 @@ func TestTheStatusHandlerMergesWhatTheDeviceRuntimeReports(t *testing.T) {
 	if _, ok := res["app_pid"]; !ok || res["host_records_error"] != nil {
 		t.Fatalf("the runtime's null is its answer: %v", res)
 	}
+	if _, has := res["capture"]; has {
+		t.Fatalf("no capture source, no capture: %v", res)
+	}
 	res = run(nil)
 	if res["state"] != "ready" || res["host_records_error"] == nil {
 		t.Fatalf("a runtime that cannot be asked: %v", res)
@@ -280,7 +283,7 @@ func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
 	var out statusOut
 	c.Stdout = &out
 	if o, _ := h.Handle(t.Context(), through(&h.Reads, true, c)); o.Err != nil ||
-		out.String() != "No app is running.  Start one: frostline up NAME   (frostline apps lists them)\n" {
+		out.String() != "No app is running.  Start one: frostline up NAME   (frostline app list lists them)\n" {
 		t.Fatalf("%+v %q", o, out.String())
 	}
 	out.Reset()
@@ -401,11 +404,11 @@ func TestAStepsOwnNameIsNeverTheNextStepAUserIsTold(t *testing.T) {
 	t.Parallel()
 	r := &Reads{Now: time.Now}
 	var out statusOut
-	c := &service.Request{Args: decoded(t, "data", `{"action":"list"}`), Stdout: &out, Stderr: &statusOut{}, Output: wire.OutputJSON}
+	c := &service.Request{Args: decoded(t, "state list", `{}`), Stdout: &out, Stderr: &statusOut{}, Output: wire.OutputJSON}
 	failure := &ports.StopFailure{Class: "usage", Message: "the target already has saved data",
 		Fields: map[string]json.RawMessage{"next": json.RawMessage(`"frostline _runtime --help"`)}}
-	reply, err := r.stepFailure(c, "snapshot", time.Now(), failure)
-	if err != nil || reply.Code != 2 || strings.Contains(out.String(), "_runtime") || !strings.Contains(out.String(), "frostline snapshot --help") {
+	reply, err := r.stepFailure(c, "state restore", time.Now(), failure)
+	if err != nil || reply.Code != 2 || strings.Contains(out.String(), "_runtime") || !strings.Contains(out.String(), "frostline state restore --help") {
 		t.Fatalf("%+v %v %q", reply, err, out.String())
 	}
 }
@@ -416,5 +419,37 @@ func TestACodeModeCallCarriesItsMarkIntoTheStep(t *testing.T) {
 	c := &service.Request{Caller: service.Caller{RunOwnerOnly: true}, Device: "d1"}
 	if got := r.asker(c); !got.RunOwnerOnly || got.Device != "d1" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// status carries `capture`, the motion capture state `motion status` told (SURFACE-V2 2a), and nothing when there is none.
+func TestTheStatusHandlerCarriesTheCaptureState(t *testing.T) {
+	t.Parallel()
+	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7,
+		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
+	host := fakeHost{
+		session: func(context.Context, string) (ports.StatusSession, error) {
+			return statusSession(t, ready), nil
+		},
+		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
+	}
+	for _, state := range []json.RawMessage{json.RawMessage(`{"on":true,"frames":12}`), nil} {
+		h := statusHandlerOf(host, nil, func() time.Time { return time.Unix(200, 0) }, nil)
+		h.Capture = func(context.Context, *service.Request) json.RawMessage { return state }
+		var out statusOut
+		c := statusCall(t, "", "")
+		c.Stdout = &out
+		o, err := h.Handle(t.Context(), through(&h.Reads, true, c))
+		if err != nil || o.Err != nil {
+			t.Fatalf("%+v %v", o, err)
+		}
+		var res map[string]any
+		if err := json.Unmarshal([]byte(out.String()), &res); err != nil {
+			t.Fatal(err)
+		}
+		capture, has := res["capture"]
+		if (state == nil) == has || has && !reflect.DeepEqual(capture, map[string]any{"on": true, "frames": 12.0}) {
+			t.Fatalf("capture %v (has %v) for %s", capture, has, state)
+		}
 	}
 }

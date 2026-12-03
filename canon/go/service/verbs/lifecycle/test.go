@@ -42,6 +42,8 @@ type Test struct {
 	Extract  ports.TreeExtractor
 	// Work makes the folders a call stages in: the core's private one, and the one the guarded worker and the device read.
 	Work ports.Workspace
+	// Flow answers `test flow`: the same verb, the same gate.
+	Flow *Flow
 	Reads
 }
 
@@ -56,16 +58,20 @@ func (h *Test) Native() service.Native {
 func (h *Test) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
 	switch args := service.TypedArguments(c.Args).(type) {
-	case *schema.TestArgs:
+	case *schema.TestXctestArgs:
 		if args != nil {
 			return h.run(ctx, c, started, args)
 		}
-	case *schema.TestHeadlessArgs:
+	case *schema.TestXctestHeadlessArgs:
 		if args != nil {
 			return h.headless(ctx, c, started, args)
 		}
+	case *schema.TestFlowArgs:
+		if args != nil && h.Flow != nil {
+			return h.Flow.Handle(ctx, c)
+		}
 	}
-	return service.Reply{}, failure(wire.CodeUsage, "test takes no arguments of that kind")
+	return service.Reply{}, failure(wire.CodeUsage, "test takes xctest PROJECT or flow FILE")
 }
 
 // stage is one call's folders: what the device reads (the products copy and the --same-path folders) and the core's own, where
@@ -403,8 +409,8 @@ func (h *Test) pickDevice(ctx context.Context) (string, *service.Failure) {
 		}
 		return name, nil
 	}
-	return "", cliFail("busy", fmt.Sprintf("All %d test devices are in use by other test runs. Wait for one to finish (`frostline devices`), then try again.", testDeviceMax),
-		map[string]any{"next": "frostline devices   (which test runs are live)"})
+	return "", cliFail("busy", fmt.Sprintf("All %d test devices are in use by other test runs. Wait for one to finish (`frostline device list`), then try again.", testDeviceMax),
+		map[string]any{"next": "frostline device list   (which test runs are live)"})
 }
 
 func (h *Test) refuse(c *service.Request, started time.Time, f *service.Failure) (service.Reply, error) {
@@ -412,7 +418,7 @@ func (h *Test) refuse(c *service.Request, started time.Time, f *service.Failure)
 }
 
 // run answers `test` and `test --list`.
-func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, args *schema.TestArgs) (service.Reply, error) {
+func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, args *schema.TestXctestArgs) (service.Reply, error) {
 	list := isSet(args.List)
 	name := deref(args.Name)
 	if !list {
@@ -609,7 +615,7 @@ func (s *stage) published() map[string]bool {
 
 // answer is the verb's reply once the runner has finished: the counts, where the evidence went, and a failure when the run
 // did not pass.
-func (h *Test) answer(ctx context.Context, c *service.Request, started time.Time, args *schema.TestArgs, st *stage, res map[string]any) (service.Reply, error) {
+func (h *Test) answer(ctx context.Context, c *service.Request, started time.Time, args *schema.TestXctestArgs, st *stage, res map[string]any) (service.Reply, error) {
 	sum, err := st.readSummary()
 	if err != nil {
 		return h.refuse(c, started, cliFail("internal", "the test runner left no summary", map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"}))
@@ -819,9 +825,9 @@ func sendTree(ctx context.Context, c *service.Request, slot string, dir string, 
 	return c.Artifact(wire.Artifact{Name: wire.SlotName(slot), Kind: wire.ArtifactDir, Size: info.Size()}, file)
 }
 
-// headless answers `test --headless`: the logic bundle runs with the device's XCTest agent, the device chosen or started by
+// headless answers `test xctest --headless`: the logic bundle runs with the device's XCTest agent, the device chosen or started by
 // the runner (--up). What the runner said on stderr is the answer, and its exit is the verb's.
-func (h *Test) headless(ctx context.Context, c *service.Request, started time.Time, args *schema.TestHeadlessArgs) (service.Reply, error) {
+func (h *Test) headless(ctx context.Context, c *service.Request, started time.Time, args *schema.TestXctestHeadlessArgs) (service.Reply, error) {
 	tgt := launchTarget(c, c.Args)
 	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
 		return h.refuse(c, started, failureOf(err))

@@ -26,7 +26,7 @@ const (
 	flowWallTime = time.Hour
 )
 
-// Flow serves `frostline flow` (frostline_core.cmd_flow): a Maestro flow, run on the caller's device by the Python flow engine,
+// Flow serves `frostline test flow` (frostline_core.cmd_flow): a Maestro flow, run on the caller's device by the Python flow engine,
 // which is a hidden step behind this verb. Go answers the call: it reads the arguments, holds the caller's files (the flow and the
 // folder it brings along) and environment values in a private run folder the engine reads, and hands back the folder the caller
 // asked for and the failure picture. The engine's own answer (its report, the step that failed) goes out as it prints it, and its
@@ -36,19 +36,16 @@ type Flow struct {
 	Budget Budget
 }
 
-// Native is `flow`, ready to register. A flow acts on the caller's own device (the engine takes its default as the CLI always
-// did) and checks the device itself, as the caller, before it acts: it takes the late write gate. Running the same flow again runs
-// its steps again, as it always did; the engine and the device's own state decide what a second run finds. It shares its device
-// with the calls that look at it and stop it, as every legacy verb did.
-func (h *Flow) Native() service.Native {
-	return service.Native{Name: "flow", Handle: h.Handle, Repeat: service.Converges, Concurrent: true}
-}
+// A flow acts on the caller's own device (the engine takes its default as the CLI always did) and checks the device itself, as the
+// caller, before it acts: it takes the late write gate. Running the same flow again runs its steps again, as it always did; the
+// engine and the device's own state decide what a second run finds. It shares its device with the calls that look at it and stop it.
+// It is the `flow` action of the `test` verb: Test.Handle hands it the call, under Test's registration (the same flags).
 
 func flowUsage(message string) error { return failure(wire.CodeUsage, message) }
 
-// Handle answers one flow call.
+// Handle answers one `test flow` call.
 func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
-	args, ok := typedArgs[schema.FlowArgs](c.Args)
+	args, ok := typedArgs[schema.TestFlowArgs](c.Args)
 	if !ok || args.File == nil {
 		return service.Reply{}, flowUsage("flow takes a flow file")
 	}
@@ -62,7 +59,7 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		return service.Reply{}, failure(wire.CodeUsage, "flow needs its folder: run it through the frostline command")
 	}
 	if c.InputApp != nil {
-		return service.Reply{}, flowUsage("flow --app takes the name of an added app: add " + deref0(args.App) + " first (frostline add PATH), then frostline flow FILE --app NAME")
+		return service.Reply{}, flowUsage("flow --app takes the name of an added app: add " + deref0(args.App) + " first (frostline app add PATH), then frostline test flow FILE --app NAME")
 	}
 	st, err := c.InputFile.Stat()
 	if err != nil || st.Size() < 1 || st.Size() > flowMaxTar {
@@ -127,7 +124,7 @@ func handedOver(message string) service.Reply {
 }
 
 // flowProblem is what is wrong with a flow call's arguments, in the words the caller reads, or "".
-func flowProblem(args *schema.FlowArgs) string {
+func flowProblem(args *schema.TestFlowArgs) string {
 	file, root := deref0(args.File), deref0(args.FlowRoot)
 	switch ext := strings.ToLower(path.Ext(file)); {
 	case ext != ".yaml" && ext != ".yml":

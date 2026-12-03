@@ -80,10 +80,10 @@ func arrived(watched *Watched) {
 // armSettle readies an admitted input that waits for the screen: it reads the screen before the input, sets the settle's
 // windows and takes the baseline observation. The screen is nil when the tree cannot be read; the effect then says
 // "unknown". It returns what the reads cost the device.
-func armSettle(ctx context.Context, device *tapservice.Call, timeout *schema.NumberOrText) (*tapservice.Screen, model.HostDurationNS, error) {
+func armSettle(ctx context.Context, device *tapservice.Call) (*tapservice.Screen, model.HostDurationNS, error) {
 	began := time.Now()
 	before := readScreen(ctx, device)
-	if err := configureSettle(device, timeout); err != nil {
+	if err := configureSettle(device); err != nil {
 		return nil, 0, err
 	}
 	probe := ports.EvidenceRequest{Session: device.Snapshot.Session, AppEpoch: device.Snapshot.AppEpoch,

@@ -257,8 +257,6 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
             rc = client.run_as_caller(
                 [
                     "run",
-                    "-c",
-                    "console.log(1)",
                     "--wait",
                     "7",
                     "--timeout",
@@ -268,6 +266,7 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
                 ],
                 True,
                 False,
+                inline_script="console.log(1)",
             )
         self.assertEqual(rc, 0)
         self.assertEqual(seen["wait"], "7")

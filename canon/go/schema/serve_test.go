@@ -17,7 +17,7 @@ func TestEveryVerbDeclaresAServeScope(t *testing.T) {
 	}
 	known := []string{"drive", "install", "forward", "admin"}
 	top := 0
-	for name, v := range cat.Verbs {
+	for name := range cat.Verbs {
 		if len(name) == 0 || slices.Contains([]rune(name), ' ') {
 			continue
 		}
@@ -31,26 +31,47 @@ func TestEveryVerbDeclaresAServeScope(t *testing.T) {
 				t.Errorf("verb %q names the unknown scope %q", name, s)
 			}
 		}
-		if name[0] == '_' && len(got) != 0 {
+		if name[0] == '_' && len(got) != 0 && name != "_forward-agent" { // the one step serve carries: the box end of a laptop's forward
 			t.Errorf("internal verb %q is served: %v", name, got)
-		}
-		for _, alias := range v.Aliases {
-			if !slices.Equal(scopes[alias], got) {
-				t.Errorf("alias %q of %q has scopes %v, want %v", alias, name, scopes[alias], got)
-			}
 		}
 	}
 	if top < 50 {
 		t.Fatalf("only %d verbs in the catalog", top)
 	}
 	want := map[string][]string{
-		"tap": {"drive"}, "look": {"drive"}, "up": {"drive"}, "add": {"install"}, "push-file": {"install"},
-		"apps": {"drive", "install"}, "forward": {"forward"}, "flow": {"drive"}, "autopsy": {"drive"}, "net": {"drive"}, "run": {"admin"}, "_blob": {}, "gc": {"admin"},
+		"tap": {"drive"}, "look": {"drive"}, "up": {"drive"}, "app add": {"install"}, "state push": {"install"},
+		"app list": {"drive", "install"}, "state list": {"drive"}, "state clear": {"install"}, "state save": {"drive"}, "device list": {"drive"},
+		"device rotate": {"drive"}, "device trust": {"admin"}, "device untrust": {"admin"}, "device claim": {"drive"},
+		"_forward-agent": {"forward"}, "test": {"admin"}, "test flow": {"drive"}, "net status": {"forward"}, "net forward": {"forward"}, "autopsy": {"drive"}, "net": {"drive"}, "run": {"admin"}, "_blob": {}, "gc": {"admin"},
 	}
 	for verb, w := range want {
 		if got := scopes[verb]; !slices.Equal(got, w) {
 			t.Errorf("%s: scopes %v, want %v", verb, got, w)
 		}
+	}
+	// The words that only introduce path verbs are no verbs: serve carries none of them, and a call that names one finds no scope.
+	for _, parent := range []string{"app", "state", "device"} {
+		if got, ok := scopes[parent]; ok && len(got) != 0 {
+			t.Errorf("%s introduces path verbs and is served: %v", parent, got)
+		}
+	}
+}
+
+// A path verb has its own scope: `state` mixes drive (list, save, restore, rm) and install (clear, push), `device` drive and admin.
+func TestPathVerbsAreServedByTheirOwnScope(t *testing.T) {
+	row := func(scope string, path bool) Verb {
+		return Verb{Manifest: json.RawMessage(`{"guard":{"serve_scope":` + scope + `},"path_verb":` + map[bool]string{true: "true", false: "false"}[path] + `}`)}
+	}
+	cat := &Catalog{Verbs: map[string]Verb{"state": row(`[]`, false), "state list": row(`["drive"]`, true), "state clear": row(`["install"]`, true)}}
+	scopes, err := cat.ServeScopes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(scopes["state list"], []string{"drive"}) || !slices.Equal(scopes["state clear"], []string{"install"}) || len(scopes["state"]) != 0 {
+		t.Fatalf("scopes %v", scopes)
+	}
+	if !cat.Callable("state list") || cat.Callable("state") {
+		t.Fatal("a path verb is callable and the word that introduces it is not")
 	}
 }
 
@@ -67,20 +88,25 @@ func TestServeScopesRefuseAVerbWithoutOne(t *testing.T) {
 	}
 }
 
-// A sub-form's scope list is its verb's: serve applies the verb's, so a differing one must fail at startup, not be ignored.
-func TestServeScopesRefuseASubFormThatDiffersFromItsVerb(t *testing.T) {
+// An action sub-form may carry a scope of its own (it is a key of its own); a form that is not an action ("run -") is served
+// as its verb, so a differing one must fail at startup, not be ignored.
+func TestServeScopesActionsMayDifferAndOtherFormsMayNot(t *testing.T) {
 	row := func(scope string) Verb {
 		return Verb{Manifest: json.RawMessage(`{"guard":{"serve_scope":` + scope + `}}`)}
 	}
-	cat := &Catalog{Verbs: map[string]Verb{"trust": row(`["admin"]`), "trust add-root": row(`["admin"]`)}}
-	if _, err := cat.ServeScopes(); err != nil {
-		t.Fatalf("an equal sub-form: %v", err)
+	cat := &Catalog{Verbs: map[string]Verb{"net": row(`["drive"]`), "net probe": row(`["drive"]`), "net status": row(`["forward"]`), "run": row(`["admin"]`), "run -": row(`["admin"]`)}}
+	got, err := cat.ServeScopes()
+	if err != nil {
+		t.Fatalf("an action with another scope: %v", err)
 	}
-	cat.Verbs["trust add-root"] = row(`["drive"]`)
+	if _, keyed := got["net probe"]; keyed || !slices.Equal(got["net status"], []string{"forward"}) || !slices.Equal(got["net"], []string{"drive"}) {
+		t.Fatalf("scopes %v", got)
+	}
+	cat.Verbs["run -"] = row(`["drive"]`)
 	if _, err := cat.ServeScopes(); err == nil {
-		t.Fatal("a sub-form with another scope than its verb was accepted")
+		t.Fatal("a form that is not an action, with another scope than its verb, was accepted")
 	}
-	cat.Verbs["trust add-root"] = Verb{Manifest: json.RawMessage(`{}`)}
+	cat.Verbs["run -"] = Verb{Manifest: json.RawMessage(`{}`)}
 	if _, err := cat.ServeScopes(); err == nil {
 		t.Fatal("a sub-form with no scope was accepted")
 	}

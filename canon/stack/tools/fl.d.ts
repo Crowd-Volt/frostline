@@ -69,27 +69,27 @@ interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown";
 interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moves?: FrostlineMotionMove[]; samples?: number; timeline?: { t: number; [field: string]: number | boolean | null }[]; hitch_count?: number; hitches?: { t_s: number; gap_ms: number; missed: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 interface FrostlineMotionCapture extends FrostlineMotion { capture: string }
 interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }
-interface FrostlineForwardStatus extends FrostlineResult { forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }
+interface FrostlineNetStatus extends FrostlineResult { address?: string; forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }
 interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "off"; entries?: number; served?: number; misses?: number }
 interface FrostlineState extends FrostlineResult { snapshot?: string; snapshots?: { name: string; bundle_id?: string; bytes: number }[]; count?: number; bytes?: number; device?: string; removed?: string }
-interface FrostlineEnvironment extends FrostlineResult { device?: string; interface?: string | number; appearance?: Appearance; posture?: "closed" | "half" | "open"; applied_scenes?: number }
+interface FrostlineEnvironment extends FrostlineResult { device?: string; interface?: string | number; appearance?: Appearance; applied_scenes?: number }
 interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
 interface FrostlineDevice {
   /** Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. Omit this call in saved checks. */
-  up(options: { app: string; minutes?: number; appearance?: Appearance }): FrostlineLifecycle;
-  up(app: string, options?: { minutes?: number; appearance?: Appearance }): FrostlineLifecycle;
+  up(options: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean }): FrostlineLifecycle;
+  up(app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean }): FrostlineLifecycle;
   /** Stop the selected device and release its resources. */
   down(): FrostlineTeardown;
   down(options: Record<string, never>): FrostlineTeardown;
   /** Restart the live app. */
-  relaunch(): FrostlineLifecycle;
-  relaunch(options: Record<string, never>): FrostlineLifecycle;
+  relaunch(options: { clearState?: boolean }): FrostlineLifecycle;
+  relaunch(options?: { clearState?: boolean }): FrostlineLifecycle;
   /** Check the selected device and app lifecycle. */
   status(): FrostlineLifecycle;
-  /** Another device of yours with this same API; d stays the run's device. d.on("b") and d.on({name: "b"}) are the same. It is not started for you: d.on("b").up("App") starts or attaches it, d.on("b").tap(...) drives it, d.on("b").down() stops it. On a shared box NAME is in your own namespace (two members' "b" are two devices), only you can see, drive or stop it, and your devices up at once are capped, 3 unless the box's admin set another ("device cap reached (N)"; frostline devices lists them). d.watch runs only on the run's device. */
+  /** Another device of yours with this same API; d stays the run's device. d.on("b") and d.on({name: "b"}) are the same. It is not started for you: d.on("b").up("App") starts or attaches it, d.on("b").tap(...) drives it, d.on("b").down() stops it. On a shared box NAME is in your own namespace (two members' "b" are two devices), only you can see, drive or stop it, and your devices up at once are capped, 3 unless the box's admin set another ("device cap reached (N)"; frostline device list lists them). d.watch runs only on the run's device. */
   on(options: { name: string }): FrostlineDevice;
   on(name: string): FrostlineDevice;
   /** Read the screen, attach an image or zoom, or inspect a change since the previous observation. The reply has labels (not with labels: 0, which skips the tree read): what a person sees, once each, as {label, role, x, y, frame?, id?}, at most `labels` of them (default 50; labels_total counts them; allLabels: true lifts the limit and keeps the filter). A default look leaves out views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: raw shows it), keyboard keys, text that is only an identifier and repeats of a text already listed; nodes_hidden counts each (covered, keyboard_key, identifier_only, repeated) and labels_note names what was left out (or says N of M labels shown), and no note means nothing was. raw: true turns the filter off and lists every named node with no note. With only the reply also has rows: the same screen with a ref per entry (rows_total) for d.tap({ref}), and labels keeps the entries of that role. A zoom takes a label or a region in points (a big region comes back at a smaller scale). Truncation: the value your script returns is cut to out_tokens (default 3000), so return what you need, such as the labels mapped to strings. */
@@ -97,21 +97,20 @@ interface FrostlineDevice {
   /** Track a region and its motion while the synchronous callback acts. */
   watch(options: { target: RegionTarget; during: () => void; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect }): FrostlineWatch;
   /** Tap a label, accessibility ID, fresh ref, visible text or screen point. */
-  tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
-  tap(target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; settle?: boolean }): FrostlineAction;
+  tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
+  tap(target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean }): FrostlineAction;
   tap(x: number, y: number): FrostlineAction;
   /** Enter text in a field or the current focus. */
   type(text: string, options?: { into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions }): FrostlineAction;
   type(options: { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions }): FrostlineAction;
-  type(text: string, options: { target?: string; replace?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions }): FrostlineAction;
   /** Swipe between points in interface coordinates. */
-  swipe(options: { x1: number; y1: number; x2: number; y2: number; ms?: number; settle?: boolean }): FrostlineAction;
+  swipe(options: { x1: number; y1: number; x2: number; y2: number; ms?: number; curve?: "linear" | "ease" | "pan"; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
   swipe(x1: number, y1: number, x2: number, y2: number, ms?: number): FrostlineAction;
-  /** Press or hold a key or chord. */
+  /** Press or hold a key or chord. d.key("back") goes back one screen: the navigation bar's back button, else the edge swipe. */
   key(options: { name: string; count?: number; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
   key(name: string, options?: { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
   /** Pinch, drag after a hold, or play a caller-owned multi-touch plan. */
-  gesture(options: { kind: "pinch"; center: Point; scale: number; durationMs?: number; distance?: number; angle?: number; expect?: Conditions } | { kind: "drag"; fromPoint: Point; to: Point; holdMs?: number; moveMs?: number; afterMs?: number; expect?: Conditions } | { kind: "multitouch"; plan: string }): FrostlineAction;
+  gesture(options: { kind: "pinch"; center: Point; scale: number; durationMs?: number; expect?: Conditions } | { kind: "drag"; fromPoint: Point; to: Point; holdMs?: number; expect?: Conditions } | { kind: "multitouch"; plan: string }): FrostlineAction;
   /** To wait for anything, use d.wait. A label: d.wait("Home") or d.wait({label, gone, contains, timeout}). A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, nor does an animation that never pauses and stays in place on up to two thirds of the screen (after 3 s), and then the reply says what moves (animating, moving_labels, still_region), so check those before you act. A screen that keeps moving fails with code timeout, and every answer about motion lists each place that keeps changing in changing ({kind: small|area|screen, rect, changes, labels}): wait for the label you need, or leave a rect out. Pass orAfter to go on after that many seconds and learn what moves (still is judged the same way either way). A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout). */
   wait(options: { label: string; gone?: boolean; contains?: boolean; timeout?: number } | { still: true; ms?: number; orAfter?: number; timeout?: number } | { ms: number }): FrostlineWait;
   wait(label: string, options?: { gone?: boolean; contains?: boolean; timeout?: number }): FrostlineWait;
@@ -126,18 +125,18 @@ interface FrostlineDevice {
   readonly frame: FrostlineFrameNamespace;
   readonly motion: FrostlineMotionNamespace;
   readonly net: FrostlineNetNamespace;
-  readonly forward: FrostlineForwardNamespace;
   readonly state: FrostlineStateNamespace;
   readonly device: FrostlineDeviceNamespace;
   readonly test: FrostlineTestNamespace;
+  readonly artifacts: FrostlineArtifactsNamespace;
 }
 declare const d: FrostlineDevice;
 
 interface FrostlineFrameNamespace {
   /** Freeze the device clock. */
-  freeze(options?: { hz?: number; idleTimeout?: number }): FrostlineFrame;
+  freeze(options?: { hz?: number }): FrostlineFrame;
   /** Advance an exact number of frames. */
-  step(options?: { count?: number; hz?: number; idleTimeout?: number; save?: boolean; output?: string }): FrostlineFrame;
+  step(options?: { count?: number; hz?: number; output?: string }): FrostlineFrame;
   /** Resume the device clock. */
   resume(): FrostlineFrame;
   // Advanced
@@ -167,9 +166,9 @@ interface FrostlineMotionNamespace {
   /**
    * Measure missed frames. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned.
    * Example: d.motion.stutter()
-   * Example: d.motion.stutter({"capture": "out/tap-motion", "targetFps": 59.94, "element": "Badge"})
+   * Example: d.motion.stutter({"capture": "out/tap-motion", "element": "Badge"})
    */
-  stutter(options?: { capture?: string; targetFps?: number; element?: string }): FrostlineMotion;
+  stutter(options?: { capture?: string; element?: string }): FrostlineMotion;
   /**
    * Read sampled values for a label or layer ID. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned. Every selects every Nth sample and t is always returned.
    * Example: d.motion.timeline({"element": "Badge", "every": 1, "fields": ["t", "x"]})
@@ -180,30 +179,28 @@ interface FrostlineMotionNamespace {
 }
 
 interface FrostlineNetNamespace {
-  /** Probe an HTTP(S) backend from the selected device. */
+  /** Probe an HTTP(S) backend from the selected device (timeout: seconds, 0.1 to 12). */
   probe(options: { url: string; timeout?: number }): FrostlineProbe;
   probe(url: string, options?: { timeout?: number }): FrostlineProbe;
-}
-
-interface FrostlineForwardNamespace {
-  /** Read the selected device's forwarding health. */
-  status(): FrostlineForwardStatus;
-  /** The address the device uses to reach a backend you forward; read it before you start the server, and give it to the app. */
-  address(): FrostlineResult;
-  /** Carries a development server or backend on YOUR machine to the device. It runs where your agent runs, not in a script: call the MCP tool forward({action: "allow", target: "localhost:8081"}) once, then forward({action: "start", port: 8081}). */
-  start(options: { port: number; to?: string }): FrostlineResult;
+  /** The forwards this machine carries to the selected device and the address the app reaches them at: read it before you start the server, and give the address to the app. */
+  status(): FrostlineNetStatus;
+  /** Carries a development server or backend on YOUR machine to the device. It runs where your agent runs, not in a script: call the MCP tool net({action: "forward", port: 8081}). */
+  forward(options: { port: number; to?: string; end?: boolean }): FrostlineResult;
 }
 
 interface FrostlineStateNamespace {
-  /** Save a stopped app’s data as a named snapshot. */
-  save(options: { name: string; app: string; limitMiB?: number; replace?: boolean }): FrostlineState;
-  /** Restore a named snapshot to the selected device. */
-  restore(options: { name: string; limitMiB?: number }): FrostlineState;
-  restore(name: string, options?: { limitMiB?: number }): FrostlineState;
-  /** List the caller’s saved app-data snapshots. */
+  /** List your apps’ kept data and your named snapshots in one reply. */
   list(): FrostlineState;
+  /** Erase an app’s kept data on the selected device. The app must be stopped. */
+  clear(options: { app: string }): FrostlineState;
+  clear(app: string): FrostlineState;
+  /** Save a stopped app’s data as a named snapshot. */
+  save(options: { name: string; app: string; replace?: boolean }): FrostlineState;
+  /** Restore a named snapshot to the selected device. */
+  restore(options: { name: string }): FrostlineState;
+  restore(name: string): FrostlineState;
   /** Copy a caller-owned file or directory into an app container. */
-  pushFile(options: { app: string; source: string; destination?: string; to?: "documents" | "files" | "home" }): FrostlineState;
+  push(options: { app: string; source: string; destination?: string; to?: "documents" | "files" | "home" }): FrostlineState;
   // Advanced
   /** Remove a named app-data snapshot. */
   rm(options: { name: string }): FrostlineState;
@@ -217,17 +214,12 @@ interface FrostlineDeviceNamespace {
   /** Set the device’s light or dark appearance. */
   appearance(options: { style: Appearance }): FrostlineEnvironment;
   appearance(style: Appearance): FrostlineEnvironment;
-  /** Set the device’s folding posture. */
-  posture(options: { state: "closed" | "half" | "open"; wait?: number }): FrostlineEnvironment;
-  posture(state: "closed" | "half" | "open", options?: { wait?: number }): FrostlineEnvironment;
   /** Open a URL or an app deep link on the selected device: d.device.openUrl("myapp://item/1"). It succeeds once the app accepts the URL; frame is null when no new frame arrived within wait seconds (default 4, up to 20; a download first, say), so check the destination with d.expect or d.wait. */
   openUrl(options: { url: string; wait?: number }): FrostlineOpenUrl;
   openUrl(url: string, options?: { wait?: number }): FrostlineOpenUrl;
-  /** Add a caller-owned CA certificate for subsequent launches. */
-  trustAddRoot(options: { certificate: string }): FrostlineEnvironment;
-  trustAddRoot(certificate: string): FrostlineEnvironment;
   /** List devices available to the caller. */
-  list(): FrostlineDevices;
+  list(options: { all?: boolean }): FrostlineDevices;
+  list(options?: { all?: boolean }): FrostlineDevices;
 }
 
 interface FrostlineTestNamespace {
@@ -237,11 +229,17 @@ interface FrostlineTestNamespace {
   /** Run a staged Maestro YAML flow and retain its results. */
   flow(options: { file: string; output?: string; strict?: boolean }): FrostlineTest;
   flow(file: string, options?: { output?: string; strict?: boolean }): FrostlineTest;
-  /** List retained evidence, or read a bounded byte range by handle. */
-  artifacts(options?: { cursor?: string; limit?: number } | { id: string; range?: { offset?: number; length?: number } }): FrostlineArtifactPage | FrostlineArtifactChunk;
 }
 
-type FrostlineNamespace = "frame" | "motion" | "net" | "forward" | "state" | "device" | "test";
+interface FrostlineArtifactsNamespace {
+  /** List retained evidence: screenshots, recordings, reports and outputs from this caller's runs. */
+  list(options?: { cursor?: string; limit?: number }): FrostlineArtifactPage;
+  /** Read a bounded byte range of one retained file by its id. */
+  read(options?: { id: string; range?: { offset?: number; length?: number } }): FrostlineArtifactChunk;
+  read(id: string, options?: { range?: { offset?: number; length?: number } }): FrostlineArtifactChunk;
+}
+
+type FrostlineNamespace = "frame" | "motion" | "net" | "state" | "device" | "test" | "artifacts";
 interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }
 interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced"; types?: string }
 interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }
@@ -265,19 +263,10 @@ interface FrostlineSnapshot {
 }
 declare const fl: {
   snapshot(): FrostlineSnapshot;
-  visible_text(max?: number): FrostlineSelection<string>;
-  wait_until<T>(predicate: (snapshot: FrostlineSnapshot) => T, timeout: number, interval?: number): NonNullable<T>;
   /** Returns the first truthy match, or null at the swipe limit or on an unchanged screen. Directions refer to the content to reveal. */
   scroll_until<T>(predicate: (snapshot: FrostlineSnapshot) => T, options?: { dir?: "down" | "up" | "left" | "right"; max_swipes?: number; settle_ms?: number }): NonNullable<T> | null;
-  /** Taps, waits for the screen to hold still for settle_ms (0, or 50 to 3000 app ms; default 300) for at most 3 app seconds, then diffs. settled says whether it held still. */
-  tap_and_diff(target: TapTarget, options?: { max?: number; settle_ms?: number }): { changed: boolean; settled: boolean; diff: FrostlineDiff; alerts: FrostlineSelection<FrostlineAlert> };
   /** Dismisses at most max alerts by exact, verified action labels. */
   dismiss_alerts(allow?: readonly string[], max?: number): string[];
   /** Optionally check recent JS and native logs, or new entries when the script already read that source. issues says what was wrong. incomplete says why the check could not be conclusive (a truncated tree, skipped accessibility nodes, truncated logs). It stays within timeout app seconds (default 20): each log read is skipped, and reported, once the budget is spent. */
   assert_clean(options?: { check_logs?: boolean; timeout?: number }): { ok: boolean; issues: string[]; incomplete: string[]; elapsed_ms: number };
-  diff(previous: FrostlineSnapshot, current: FrostlineSnapshot, max?: number): FrostlineDiff;
-  alerts(max?: number): FrostlineSelection<FrostlineAlert>;
-  readonly artifacts: FrostlineArtifacts;
-  first<T>(items: Iterable<T>, required: true): T;
-  first<T>(items: Iterable<T>, required?: boolean): T | null;
 };

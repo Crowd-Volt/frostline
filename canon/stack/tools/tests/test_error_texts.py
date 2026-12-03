@@ -47,7 +47,7 @@ class NoSession(unittest.TestCase):
     def test_failed_and_crashed(self):
         msg, x = ERR.no_session({'id': 's1', 'state': 'failed', 'reason': 'no first UI', 'app': APP}, False)
         self.assertIn('the launch of Hello failed: no first UI', msg)
-        self.assertIn('frostline doctor --last', x['next'])
+        self.assertIn('frostline autopsy', x['next'])
         msg, x = ERR.no_session({'id': 's1', 'state': 'ready', 'app': APP, 'run': '/r/s1'}, False)
         self.assertIn('lost its supervisor', msg)
         self.assertIn('/r/s1', msg)
@@ -124,7 +124,7 @@ class Others(unittest.TestCase):
         self.assertIn('frostline wait --for first-ui --timeout 300', x['next'])
         self.assertIn('frostline down', x['next'])
         msg, x = ERR.home_not_ready(240, {'first-ui': now - 5}, {'state': 'ready'})
-        self.assertIn('wait-stable', x['next'])
+        self.assertIn('wait --still', x['next'])
         msg, x = ERR.home_not_ready(60, {}, None)
         self.assertIn('nothing was logged yet', msg)
 
@@ -156,7 +156,7 @@ class WishlistRound5(unittest.TestCase):
         self.assertEqual(extra['helper_exit'], 32)
         msg, extra = ERR.helper_failed(subprocess.CalledProcessError(2, 'zstd -d x'), 'add')
         self.assertIn('helper `zstd -d x` ended with status 2', msg)
-        self.assertIn('frostline doctor --host', extra['next'])
+        self.assertIn('frostline doctor', extra['next'])
 
     def test_main_uses_it(self):
         src = (HERE / 'frostline_core.py').read_text()
@@ -228,7 +228,7 @@ class WishlistRound5(unittest.TestCase):
     def test_a_used_test_name_says_how_to_go_on(self):   # lab 4: "usage: test directory exists" with next `frostline test --help`
         src = (HERE / 'frostline_core.py').read_text()
         self.assertNotIn("'test directory exists: %s'", src)
-        a = F.parser().parse_args(['test', '/x', '--name', 'n1', '--replace'])
+        a = F.parser().parse_args(['test', 'xctest', '/x', '--name', 'n1', '--replace'])
         self.assertTrue(a.replace)
 
 

@@ -495,14 +495,14 @@ func TestAHostedFieldWithTwoDevicesUpEchoesEveryCharacter(t *testing.T) {
 
 func TestNoCheckAndNoVerifyOnlySendTheKeys(t *testing.T) {
 	f := field("")
-	got := typeBox(t, f).run("one", "type", "abc", "--no-check", "--no-verify", "--no-wait")
+	got := typeBox(t, f).run("one", "type", "abc", "--no-check", "--no-verify", "--no-settle")
 	has(t, got, `"text":"abc","via":"hid","plan":1,"injector":"done","ok":true,"field_secure":false,"cmd":"type"`)
 	holds(t, f, "abc", 0)
 }
 
 func TestReplaceAndSubmitAroundTheText(t *testing.T) {
 	f := field("old name")
-	got := typeBox(t, f).run("one", "type", "new", "--replace", "--submit")
+	got := typeBox(t, f).run("one", "type", "new", "--clear", "--submit")
 	has(t, got, `"replaced":true,"submit":{"key":"return","ok":true,"return_key_on_keyboard":false`)
 	if string(f.text) != "new" {
 		t.Fatalf("the field holds %q", string(f.text))

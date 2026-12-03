@@ -324,7 +324,7 @@ func checkBuild(app string) (*lifecycle.AppInfo, error) {
 	if !simulator {
 		return nil, usage(fmt.Sprintf("%s is a device build (%s), not a simulator build.", base, strings.Join(info.Platforms, ", ")),
 			"Frostline runs iOS simulator builds for arm64.",
-			"xcodebuild -sdk iphonesimulator -arch arm64 ... then frostline add the .app from Build/Products")
+			"xcodebuild -sdk iphonesimulator -arch arm64 ... then frostline app add the .app from Build/Products")
 	}
 	return info, nil
 }

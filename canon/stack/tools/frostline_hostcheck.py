@@ -134,7 +134,7 @@ def procmap_query_check(release=None, maps='/proc/self/maps', ioctl=fcntl.ioctl)
         fd = os.open(maps, os.O_RDONLY | os.O_CLOEXEC)
     except OSError as e:
         return {'status': 'warn', 'saw': 'cannot open %s (%s)' % (maps, e.strerror),
-                'fix': f'check that {maps} is readable, then rerun frostline doctor --host'}
+                'fix': f'check that {maps} is readable, then rerun frostline doctor'}
     try:
         query = bytearray(struct.pack('<QQQ', 104, PROCMAP_QUERY_COVERING_OR_NEXT_VMA, 0) + bytes(80))
         ioctl(fd, PROCMAP_QUERY, query, True)
@@ -144,7 +144,7 @@ def procmap_query_check(release=None, maps='/proc/self/maps', ioctl=fcntl.ioctl)
             return {'status': 'fail', 'saw': '%s has no PROCMAP_QUERY ioctl (%s): no app can start' % (release, errno.errorcode.get(e.errno, e.errno)),
                     'fix': kernel_fix(release)}
         return {'status': 'warn', 'saw': 'PROCMAP_QUERY probe failed: %s' % e.strerror,
-                'fix': 'ask the box admin to check PROCMAP_QUERY access, then rerun frostline doctor --host'}
+                'fix': 'ask the box admin to check PROCMAP_QUERY access, then rerun frostline doctor'}
     finally:
         os.close(fd)
 
@@ -284,7 +284,7 @@ def stop_old_python_serves(proc: str = '/proc', kill: Callable[[int, int], None]
 
 
 def old_serve_check(proc: str = '/proc') -> dict[str, Any] | None:
-    """`frostline doctor --host`: warn about a Python serve still running from an older kit; None when there is none."""
+    """`frostline doctor`: warn about a Python serve still running from an older kit; None when there is none."""
     found = old_python_serves(proc)
     if not found:
         return None
@@ -326,7 +326,7 @@ def codemode_check(cfg: object) -> dict[str, Any]:
     import frostline_run as RUN
     if getattr(cfg, 'installed', False):
         return _check(RUN.SANDBOX_CHECK, 'warn', 'not checked as the service account: code mode runs as each member',
-                      'frostline doctor --host   (as a member: it starts the contained worker as that member)')
+                      'frostline doctor   (as a member: it starts the contained worker as that member)')
     return RUN.sandbox_check()
 
 
@@ -453,7 +453,7 @@ def run(cfg, read_session=None):
     import importlib.util
     miss = [m for m in ('PIL', 'numpy') if importlib.util.find_spec(m) is None]
     out.append(_check('flow pixel checks', 'warn' if miss else 'ok',
-                      'Pillow and numpy present' if not miss else 'missing %s: frostline flow cannot check drawn content' % ' and '.join(miss),
+                      'Pillow and numpy present' if not miss else 'missing %s: frostline test flow cannot check drawn content' % ' and '.join(miss),
                       None if not miss else 'sudo apt install python3-pil python3-numpy'))
     if cfg.installed:
         try:

@@ -516,7 +516,7 @@ def trace(out, stop, seeds):
     seed_files = _seed_files(seeds)
     stats = {'samples': 0, 'max_sample_ms': 0.0}
     # lab 4 L4-0138 (canon4.20 item b): every new process of this user was followed, so work the user ran meanwhile went into the
-    # record: a `frostline add` (no session, so the background pass saw a quiet host) copying other apps while the post-build
+    # record: a `frostline app add` (no session, so the background pass saw a quiet host) copying other apps while the post-build
     # pass recorded one. MEASURED lab 4 turn 39: Bluesky's background recording with five adds alongside, 1.56 GB and 2,815
     # watched files; 1.16-1.25 GB and 1,912-2,062 without. The launch's own processes are its service unit
     # (ios-linux-app-*.service) and the `up` process's descendants (supervisor, monitor, run.sh); a process in a systemd scope

@@ -37,7 +37,7 @@ class RetiredWorkflows(unittest.TestCase):
     def test_down_purge_is_removed_at_the_service_entry_point(self) -> None:
         reply = last_json(run('down', '--purge', '--json')[1])
         self.assertEqual(reply['error'], 'removed')
-        self.assertEqual(reply['message'], 'Build on your machine or build service, then upload the app with `frostline add PATH`.')
+        self.assertEqual(reply['message'], 'Build on your machine or build service, then upload the app with `frostline app add PATH`.')
 
 
 class Minutes(unittest.TestCase):
@@ -46,7 +46,7 @@ class Minutes(unittest.TestCase):
         for v in (1, 5, 30, 45, 90, 1440):
             self.assertEqual(p.parse_args(['up', 'X', '--minutes', str(v)]).minutes, v)
         self.assertIsNone(p.parse_args(['up', 'X']).minutes)   # not said: the app's recipe, else 23 (test_up_launch_settings)
-        self.assertEqual(p.parse_args(['test', 'X', '--minutes', '30']).minutes, 30)
+        self.assertEqual(p.parse_args(['test', 'xctest', 'X', '--minutes', '30']).minutes, 30)
 
     def test_refusal_says_unit_and_range(self):
         for bad in ('0', '1441', '7.5', 'ten'):
@@ -68,13 +68,14 @@ class Minutes(unittest.TestCase):
 
 
 class Guessed(unittest.TestCase):
-    def test_aliases_run_the_verb(self):
-        self.assertEqual(CU.canonical(['list', '--x']), ['apps', '--x'])
-        self.assertEqual(CU.canonical(['ui']), ['ui-tree'])
-        self.assertEqual(CU.canonical(['tap', 'list']), ['tap', 'list'])
+    def test_there_are_no_aliases(self):
+        # one right way: a guessed word is not another name for a verb, it is refused with the command that does the job
+        self.assertFalse(hasattr(CU, 'ALIASES') or hasattr(CU, 'canonical'))
+        code, out, _ = run('list')
+        self.assertEqual((code, last_json(out)['error']), (2, 'removed'))
 
     def test_unknown_verbs_say_what_to_run(self):
-        for word, want in (('tap-text', 'frostline tap --text'), ('location', 'up NAME --location'), ('screnshot', 'screenshot'),
+        for word, want in (('tap-text', 'frostline tap --text'), ('location', 'up NAME --location'), ('lok', 'look'),
                            ('statsu', 'status'), ('launch', 'frostline up')):
             code, out, _ = run(word)
             o = last_json(out)
@@ -84,10 +85,9 @@ class Guessed(unittest.TestCase):
             self.assertLess(len(o['usage']), 120)
 
     def test_unknown_flags_say_what_to_pass(self):
-        cases = ((['tap', '10', '10', '--ms', '400'], '--hold MS'), (['screenshot', '--out', '/tmp/x.png'], 'frostline screenshot PATH'),
-                 (['status', '--session', 'a'], '--device NAME'), (['type', 'x', '--focus', 'Search'], 'tap-label LABEL'),
+        cases = ((['tap', '10', '10', '--ms', '400'], '--hold-ms MS'), (['status', '--session', 'a'], '--device NAME'), (['type', 'x', '--focus', 'Search'], 'tap LABEL'),
                  (['status', '--clear-state'], 'up, relaunch'), (['up', 'X', '--timeuot', '5'], '--timeout'),
-                 (['down', '--native'], '--native is an option of: logs'))   # look, record and screenshot have it too: the list grows with the stack
+                 (['down', '--native'], '--native is an option of: logs'))   # look and record have it too: the list grows with the stack
         for argv, want in cases:
             code, out, _ = run(*argv)
             o = last_json(out)
@@ -96,24 +96,24 @@ class Guessed(unittest.TestCase):
             self.assertEqual(o['cmd'], argv[0])
             self.assertIn('usage: frostline %s' % argv[0], o['usage'])
 
-    def test_look_positional_path_points_to_screenshot(self) -> None:
+    def test_look_positional_path_points_to_out(self) -> None:
         for tail in (['PATH'], ['--image', 'my screen.png'], ['--', '-screen.png']):
             with self.subTest(tail=tail):
                 code, out, _ = run('look', *tail)
                 reply = last_json(out)
                 self.assertEqual((code, reply['error'], reply['cmd']), (2, 'usage', 'look'))
-                self.assertEqual(reply['next'], 'frostline screenshot PATH')
-                self.assertEqual(reply['message'], 'look no longer saves a file; use `frostline screenshot PATH` '
+                self.assertEqual(reply['next'], 'frostline look --out PATH')
+                self.assertEqual(reply['message'], 'look saves a file only with --out: `frostline look --out PATH` '
                                                    '(or `look --image` for inline JSON)')
 
         code, out, _ = run('look', '--unknown')
         self.assertEqual(code, 2)
         self.assertIn('unrecognized arguments: --unknown', last_json(out)['message'])
 
-    def test_exact_is_accepted(self):
+    def test_exact_is_gone(self):   # SURFACE-V2: a whole-label match is wait's default; its flag (census: delete) is not there
         p = F.parser()
-        for verb in ('tap-label', 'find', 'wait-for'):
-            self.assertTrue(p.parse_args([verb, 'Done', '--exact']).exact)
+        with self.assertRaises(SystemExit):
+            p.parse_args(['wait', 'Done', '--exact'])
 
     def test_no_verb(self):
         code, out, _ = run('-v', '--timeout', '3')
@@ -126,8 +126,8 @@ class Help(unittest.TestCase):
         self.assertTrue(CU.help_requested(['-h']))
         self.assertFalse(CU.help_requested(['--', '--help']))
         self.assertFalse(CU.help_requested(['MyApp.app']))
-        for verb in ('add', 'up', 'screenshot', 'record', 'push-file'):
-            code, out, _ = run(verb, '--help')
+        for verb in ('app add', 'up', 'look', 'record', 'state push'):
+            code, out, _ = run(*verb.split(), '--help')
             self.assertEqual(code, 0, verb)
             self.assertIn('usage: frostline %s' % verb, out)
 
@@ -138,12 +138,12 @@ class Help(unittest.TestCase):
             fake = Path(d) / 'frostline'
             fake.write_text('#!/bin/sh\necho "$@"\n')
             fake.chmod(0o755)
-            code = ('import sys, runpy; sys.argv = ["frostline", "trust", "--help"]; import os\n'
+            code = ('import sys, runpy; sys.argv = ["frostline", "device", "trust", "--help"]; import os\n'
                     'sys.path.insert(0, %r); import frostline_client as C; C.BIN = %r; C.main()' % (str(HERE), str(fake)))
             p = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                env=dict(os.environ, FROSTLINE_HOME=str(HERE.parent.parent)), timeout=30)
             self.assertEqual(p.returncode, 0, p.stderr)
-            self.assertTrue(p.stdout.strip().endswith("trust --help"), p.stdout)
+            self.assertTrue(p.stdout.strip().endswith("device trust --help"), p.stdout)
             self.assertNotIn('no file or folder', p.stdout + p.stderr)
 
     def test_help_verb(self):
@@ -158,7 +158,7 @@ class Help(unittest.TestCase):
         self.assertEqual(code, 0)
         o = json.loads(out)
         names = {v['name'] for v in o['verbs']}
-        for must in ('up', 'down', 'tap', 'screenshot', 'logs', 'doctor', 'setup', 'update', 'mcp'):
+        for must in ('up', 'down', 'tap', 'look', 'logs', 'doctor', 'setup', 'update', 'mcp'):
             self.assertIn(must, names)
         self.assertFalse([n for n in names if n.startswith('_')])
         self.assertNotIn('exec', names)
@@ -168,9 +168,9 @@ class Help(unittest.TestCase):
         self.assertEqual((mins['min'], mins['max'], mins['default'], mins['unit']), (1, 1440, 23, 'min (wall)'))
         self.assertTrue(up['examples'])
         tap = next(v for v in o['verbs'] if v['name'] == 'tap')
-        self.assertEqual(next(a for a in tap['args'] if a['name'] == 'hold')['unit'], 'ms (app time)')
+        self.assertEqual(next(a for a in tap['args'] if a['name'] == 'hold_ms')['unit'], 'ms (app time)')
         self.assertEqual(o['exit_codes']['usage'], 2)
-        self.assertEqual(o['aliases']['list'], 'apps')
+        self.assertNotIn('aliases', o)
         self.assertIn('app', o['units']['ms'].lower())
         for v in o['verbs']:   # no provenance, no suppressed option
             for a in v['args']:
@@ -181,7 +181,7 @@ class Help(unittest.TestCase):
     def test_help_all_lists_every_verb(self):   # DOGFOOD-1 #7
         code, out, _ = run('help', '--all')
         self.assertEqual(code, 0)
-        for verb in ('push-file', 'record', 'relaunch', 'devices', 'find', 'down', 'status', 'mcp', 'setup'):
+        for verb in ('state', 'record', 'relaunch', 'device', 'wait', 'down', 'status', 'mcp', 'setup'):
             self.assertRegex(out, r'(?m)^  %s\s+\S' % verb)
         self.assertNotIn('prewarm', out)
         code, out, _ = run('help', '--json')

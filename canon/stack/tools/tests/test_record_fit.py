@@ -47,7 +47,7 @@ def frames_dir(scale=3, w=402, h=874):
 
 class Fit(unittest.TestCase):
     def auto_budget_preflight(self, free_mb: int, *argv: str) -> tuple[int, float]:
-        a = F.parser().parse_args(['record', '/tmp/x', '--raw', *argv])
+        a = F.parser().parse_args(['record', '/tmp/x', *argv])
         session = {'frames': str(frames_dir(1))}
 
         class PreflightDone(Exception):
@@ -118,7 +118,7 @@ class Fit(unittest.TestCase):
                 for automatic in (True, False):
                     with self.subTest(layout=layout, automatic=automatic):
                         out = root / f'{layout}-{automatic}' / 'take'
-                        argv = ['record', str(out), '--native', '--raw', '--scale', '1', '--fps', '30',
+                        argv = ['record', str(out), '--native', '--scale', '1', '--fps', '30',
                                 '--seconds', str(REC.MAX_SECONDS), '--background']
                         if not automatic:
                             argv.extend(['--max-mb', '110000'])
@@ -176,9 +176,9 @@ class Fit(unittest.TestCase):
 
     def test_background_worker_inherits_the_default_native_budget(self) -> None:
         out = Path(scratch_dir(self.addCleanup)) / 'take'
-        argv = ['frostline', 'record', str(out), '--native', '--raw', '--background']
+        argv = ['frostline', 'record', str(out), '--native', '--background']
         a = F.parser().parse_args(argv[1:])
-        a.core_record_words = ['--native', '--raw']
+        a.core_record_words = ['--native']
         session = {'id': 'take-session', 'frames': str(frames_dir(1))}
 
         class WorkerStarted(Exception):
@@ -289,11 +289,10 @@ class Fit(unittest.TestCase):
                 with self.assertRaises(F.Fail):
                     F.record_fit(a, s, n, frames_dir(1), None)
 
-    def test_fps_and_every(self):
+    def test_fps(self):
         self.assertAlmostEqual(F.record_interval_ms(args('--fps', '15')), 66.667, places=2)
-        self.assertEqual(F.record_interval_ms(args('--every', '100')), 100.0)
         self.assertIsNone(F.record_interval_ms(args()))
-        for bad in (['--fps', '15', '--every', '100'], ['--fps', '0'], ['--fps', '500'], ['--every', '0.5'], ['--fps', 'nan']):
+        for bad in (['--fps', '0'], ['--fps', '500'], ['--fps', 'nan']):
             with self.subTest(bad=bad):
                 with self.assertRaises(F.Fail):
                     F.record_interval_ms(args(*bad))

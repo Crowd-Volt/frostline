@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import Any
 
 import frostline_artifacts as artifacts
+import frostline_code_mode as code_mode
 import frostline_run_policy as auth
 
-MANIFEST = Path(__file__).with_name("verbs.json")
 MAX_TEXT = 4096
 MAX_ITEMS = 96
 RESULT_FIELDS = frozenset(
@@ -49,7 +49,7 @@ SENSITIVE = re.compile(
 
 @functools.lru_cache(maxsize=1)
 def routes() -> dict[str, Any]:
-    return json.loads(MANIFEST.read_text(encoding="utf-8"))["code_mode"]["routes"]
+    return code_mode.routes()
 
 
 def artifact_path(root: Path, value: object, *, output: bool = False) -> str:
@@ -642,25 +642,19 @@ DRAG_HOLD_MS = 1000
 
 
 def gesture_args(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """the route and its arguments of one d.gesture({kind, ...}) call"""
     kind = args["kind"]
     if kind == "multitouch":
-        return "multitouch", {"pos": [args["plan"]]}
+        return "gesture-multitouch", {"pos": [args["plan"]]}
     flags = condition_flags(args.get("expect", {}), prefix="expect-")
     if kind == "pinch":
         pos = [args["center"]["x"], args["center"]["y"], args["scale"]]
-        for key in ("distance", "angle"):
-            if key in args:
-                flags[key] = args[key]
         if "durationMs" in args:
-            flags["duration"] = f"{args['durationMs']}ms"
-        return "pinch", {"pos": pos, "flags": flags}
-    flags["hold"] = f"{args.get('holdMs', DRAG_HOLD_MS)}ms"
-    if "afterMs" in args:
-        flags["after"] = f"{args['afterMs']}ms"
+            flags["ms"] = args["durationMs"]
+        return "gesture-pinch", {"pos": pos, "flags": flags}
+    flags["hold-ms"] = args.get("holdMs", DRAG_HOLD_MS)
     pos = [args[end][axis] for end in ("fromPoint", "to") for axis in ("x", "y")]
-    if "moveMs" in args:
-        pos.append(args["moveMs"])
-    return "swipe", {"pos": pos, "flags": flags}
+    return "gesture-drag", {"pos": pos, "flags": flags}
 
 
 def watch_duration(value: object, unit: str) -> float:
@@ -676,6 +670,84 @@ def watch_duration(value: object, unit: str) -> float:
     if not math.isfinite(amount):
         raise ValueError("watch duration must be finite")
     return amount
+
+
+WATCH_STEP_VERBS = ("tap", "type", "key", "swipe", "wait")
+WATCH_MAX_STEPS = 12
+
+
+def watch_steps(text: str) -> list[dict[str, Any]]:
+    """`watch --during "tap Save; wait Done"`: the steps, each a CLI command line without the word frostline, as typed calls.
+    A step is one of tap, type, key, swipe or wait on this device, as the caller; `;` inside quotes belongs to the step."""
+    import shlex
+
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";")
+    lexer.whitespace_split = True
+    try:
+        words = list(lexer)
+    except ValueError as error:
+        raise ValueError(f"--during: {error}") from error
+    steps: list[list[str]] = [[]]
+    for word in words:
+        if word == ";":
+            steps.append([])
+        else:
+            steps[-1].append(word)
+    steps = [step for step in steps if step]
+    if not 1 <= len(steps) <= WATCH_MAX_STEPS:
+        raise ValueError(f"--during needs 1 to {WATCH_MAX_STEPS} steps separated by ;")
+    return [watch_step(step) for step in steps]
+
+
+def watch_step(words: list[str]) -> dict[str, Any]:
+    """one step's words as the {name, args} the typed compiler takes"""
+    verb = words[0]
+    if verb not in WATCH_STEP_VERBS:
+        raise ValueError(
+            f"--during {verb}: a step is {', '.join(WATCH_STEP_VERBS)} (up, down and relaunch would change the session being watched)"
+        )
+    route = routes()[verb]
+    kinds = route["flags"]
+    pos: list[Any] = []
+    flags: dict[str, Any] = {}
+    rest = iter(words[1:])
+    literal = False
+    for word in rest:
+        if literal or not word.startswith("--"):
+            pos.append(word)
+            continue
+        if word == "--":
+            literal = True
+            continue
+        name, equals, value = word.partition("=")
+        kind = kinds.get(name)
+        if kind is None:
+            raise ValueError(f"--during {verb}: no option {name}")
+        key = name[2:]
+        if kind == "F":
+            flags[key] = True
+            continue
+        if not equals:
+            value = next(rest, None)
+            if value is None:
+                raise ValueError(f"--during {verb} {name} needs a value")
+        if kind.endswith("+"):
+            flags.setdefault(key, []).append(value)
+        elif kind.startswith("N"):
+            try:
+                number = float(value)
+            except ValueError as error:
+                raise ValueError(f"--during {verb} {name} takes a number") from error
+            flags[key] = int(number) if number == int(number) else number
+        else:
+            flags[key] = value
+    if (
+        verb in ("swipe", "tap")
+        and len(pos) in (2, 4, 5)
+        and all(re.fullmatch(r"-?[0-9]+(\.[0-9]+)?", str(p)) for p in pos)
+    ):
+        pos = [float(p) for p in pos]
+    return {"name": verb, "args": {"pos": pos, "flags": flags}}
 
 
 def watch_action(step: dict[str, Any]) -> str:
@@ -696,35 +768,43 @@ def watch_action(step: dict[str, Any]) -> str:
         expect["timeout"] = watch_duration(expect["timeout"], "s")
     if expect:
         fields["expect"] = expect
-    if name in ("tap-label", "tap") and 1 <= len(pos) <= 2:
-        target = (
-            {"label": pos[0]}
-            if name == "tap-label"
-            else ({"x": pos[0], "y": pos[1]} if len(pos) == 2 else {"ref": pos[0]})
-        )
+    fields.pop("no-settle", None)  # a script's calls answer once delivered already
+    if name == "tap" and 1 <= len(pos) <= 2:
+        if len(pos) == 2:
+            target = {"x": pos[0], "y": pos[1]}
+        else:
+            from frostline_look import is_ref
+
+            target = {"ref" if is_ref(pos[0]) else "label": pos[0]}
         return (
             "d.tap("
             + json.dumps(target)
             + ","
-            + json.dumps(rename(fields, {"hold": "holdMs"}))
+            + json.dumps(rename(fields, {"hold-ms": "holdMs"}))
             + ")"
         )
-    if name == "wait-for" and len(pos) == 1:
+    if name == "wait" and flags.get("still") and not pos:
+        still = {
+            "still": True,
+            **rename(
+                {k: v for k, v in fields.items() if k != "still"},
+                {"or-after": "orAfter"},
+            ),
+        }
+        return "d.wait(" + json.dumps(still) + ")"
+    if (
+        name == "wait"
+        and len(pos) == 1
+        and not flags.get("still")
+        and "for" not in flags
+    ):
         return "d.wait(" + json.dumps(pos[0]) + "," + json.dumps(fields) + ")"
     if name == "type" and len(pos) == 1:
-        return (
-            "d.type("
-            + json.dumps(pos[0])
-            + ","
-            + json.dumps(rename(fields, {"replace": "clear"}))
-            + ")"
-        )
+        return "d.type(" + json.dumps(pos[0]) + "," + json.dumps(fields) + ")"
     if name == "key" and len(pos) == 1:
-        if "hold" in fields:
-            fields["holdMs"] = round(watch_duration(fields.pop("hold"), "ms"))
+        if "hold-ms" in fields:
+            fields["holdMs"] = fields.pop("hold-ms")
         return "d.key(" + json.dumps(pos[0]) + "," + json.dumps(fields) + ")"
     if name == "swipe" and 4 <= len(pos) <= 5 and not fields:
         return "d.swipe(" + ", ".join(map(json.dumps, pos)) + ")"
-    raise ValueError(
-        "watch plans take tap, tap-label, type, key, swipe and wait-for steps"
-    )
+    raise ValueError("watch plans take tap, type, key, swipe and wait steps")

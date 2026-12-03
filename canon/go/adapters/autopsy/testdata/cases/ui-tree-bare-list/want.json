@@ -76,7 +76,7 @@
     {
      "layer": "unknown",
      "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [],
      "evidence_sources": []
     }
@@ -92,7 +92,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
@@ -100,6 +100,6 @@
   "  UI        nodes=3 alerts=0 focused=none frames=0",
   "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
   "  Next      Re-run with --doctor enabled to capture signal traces and stall snapshots.",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

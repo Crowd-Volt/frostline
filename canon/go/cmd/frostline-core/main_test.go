@@ -160,11 +160,11 @@ func newBoxPark(t *testing.T, drain time.Duration, native, late map[string]servi
 	must(t, os.MkdirAll(filepath.Join(state, "frostline-agent", "devices", "alice"), 0o700))
 	owners := testOwners(t)
 	rows := []service.Verb{
-		{Name: "add", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
+		{Name: "app add", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
 		{Name: "up", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "relaunch", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "flow", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
-		{Name: "push-file", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
+		{Name: "state push", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "forward", Impl: service.ImplLegacy},
 		{Name: "tap", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "look", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
@@ -173,7 +173,7 @@ func newBoxPark(t *testing.T, drain time.Duration, native, late map[string]servi
 		{Name: "mcp", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member", Stdin: true}},
 		{Name: "status", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "doctor", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
-		{Name: "ps", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
+		{Name: "_ps", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
 	}
 	for i := range rows {
 		if native[rows[i].Name] != nil || late[rows[i].Name] != nil {
@@ -194,7 +194,7 @@ func newBoxPark(t *testing.T, drain time.Duration, native, late map[string]servi
 		}
 		rows = append(rows, row)
 	}
-	verbs := service.NewManifest(rows, nil)
+	verbs := service.NewManifest(rows)
 	keep, err := service.ParseEnvKeep([]byte(`["FROSTLINE_DEVICE","FROSTLINE_CHILD_ENV_*","NO_COLOR"]`))
 	must(t, err)
 	runner := &pyruntime.Runner{Wrapper: cli, Home: dir, State: state, Account: name, UserHome: dir, RuntimeDir: "/run/user/0"}
@@ -296,11 +296,11 @@ func roundTrip(t *testing.T, sock string, c wire.Call) reply { //nolint:gocritic
 func TestLegacyTapThroughTheService(t *testing.T) {
 	t.Parallel()
 	b := newBox(t, time.Second)
-	r := roundTrip(t, b.sock, call("tap", "d1", `{"x":10,"y":20.5,"hold":600}`, map[string]string{"NO_COLOR": "1"}))
+	r := roundTrip(t, b.sock, call("tap", "d1", `{"x":10,"y":20.5,"hold_ms":600}`, map[string]string{"NO_COLOR": "1"}))
 	if r.exit == nil || r.exit.Code != 3 || !r.accepted {
 		t.Fatalf("%+v", r)
 	}
-	if r.out != "argv:--device d1 tap --hold=600 10 20.5\nuser:none\n" {
+	if r.out != "argv:--device d1 tap --hold-ms=600 10 20.5\nuser:none\n" {
 		t.Fatalf("%q", r.out)
 	}
 	if r.exit.Timing.DispatchNS <= 0 {
@@ -510,24 +510,24 @@ func decoders(handlers ...map[string]service.Handler) map[string]service.ArgsDec
 	d := service.SchemaDecoders(catalog())
 	// look is a native verb in the catalog, so a box that runs it as a legacy verb (to exercise process draining) needs its decoder.
 	d["look"] = service.SchemaDecoder(catalog(), "look")
-	d["tap"] = service.SchemaDecoder(catalog(), "tap") // likewise: the fake CLI serves the legacy route of tap
-	d["add"] = service.SchemaDecoder(catalog(), "add") // and of add, whose admission rules these boxes exercise
-	d["up"] = service.SchemaDecoder(catalog(), "up")   // and of up and relaunch: their admission of an app folder is the pipeline's
+	d["tap"] = service.SchemaDecoder(catalog(), "tap")         // likewise: the fake CLI serves the legacy route of tap
+	d["app add"] = service.SchemaDecoder(catalog(), "app add") // and of add, whose admission rules these boxes exercise
+	d["up"] = service.SchemaDecoder(catalog(), "up")           // and of up and relaunch: their admission of an app folder is the pipeline's
 	d["relaunch"] = service.SchemaDecoder(catalog(), "relaunch")
 	d["doctor"] = service.SchemaDecoder(catalog(), "doctor") // doctor's call share is the pipeline's
-	d["ps"] = service.SchemaDecoder(catalog(), "ps")         // and ps's
+	d["_ps"] = service.SchemaDecoder(catalog(), "_ps")       // and ps's
 	for _, native := range handlers {
 		for name := range native {
 			d[name] = service.SchemaDecoder(catalog(), name)
 		}
 	}
-	d["push-file"] = service.NativeDecoders(catalog())["push-file"] // with the argument rules the production core adds to it
+	d["state push"] = service.NativeDecoders(catalog())["state push"] // with the argument rules the production core adds to it
 	return d
 }
 
 func TestPushRefusesUnauthorizedDevicesAndInvalidDestinationBeforeAccept(t *testing.T) {
 	t.Parallel()
-	b := newBoxWith(t, time.Second, map[string]service.Handler{"push-file": func(context.Context, *service.Request) (service.Reply, error) {
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"state push": func(context.Context, *service.Request) (service.Reply, error) {
 		t.Error("a call the core refuses reached the handler")
 		return service.Reply{}, nil
 	}})
@@ -544,7 +544,7 @@ func TestPushRefusesUnauthorizedDevicesAndInvalidDestinationBeforeAccept(t *test
 		{"invalid destination", "", "../target", wire.CodeUsage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := call("push-file", tc.device, fmt.Sprintf("{\"app\":\"Demo\",\"source\":\"/caller/file\",\"dest\":%q}", tc.dest), nil)
+			c := call("state push", tc.device, fmt.Sprintf("{\"app\":\"Demo\",\"source\":\"/caller/file\",\"dest\":%q}", tc.dest), nil)
 			c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}
 			w := dial(t, b.sock)
 			must(t, w.Send(c, input))
@@ -558,7 +558,7 @@ func TestPushRefusesUnauthorizedDevicesAndInvalidDestinationBeforeAccept(t *test
 
 func TestPushRejectsMismatchedDescriptorBindingsBeforeAccept(t *testing.T) {
 	t.Parallel()
-	b := newBoxWith(t, time.Second, map[string]service.Handler{"push-file": func(context.Context, *service.Request) (service.Reply, error) {
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"state push": func(context.Context, *service.Request) (service.Reply, error) {
 		t.Error("a call the core refuses reached the handler")
 		return service.Reply{}, nil
 	}})
@@ -577,7 +577,7 @@ func TestPushRejectsMismatchedDescriptorBindingsBeforeAccept(t *testing.T) {
 		{"stdin requires a tar", `{"app":"Foo","source":"-"}`, []wire.FDSpec{source}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := call("push-file", "", tc.arguments, nil)
+			c := call("state push", "", tc.arguments, nil)
 			c.FDs = tc.specs
 			files := []*os.File{input, input}[:len(tc.specs)]
 			w := dial(t, b.sock)

@@ -113,24 +113,6 @@ func TestNamesCannotLeaveTheForwardFolder(t *testing.T) {
 			t.Errorf("device %q passes NameRE", device)
 		}
 	}
-	if p := s.allowPath("../../x"); filepath.Dir(p) != s.Dir() {
-		t.Errorf("allow path %s", p)
-	}
-}
-
-// What is allowed for one box is not allowed for another, and only the forward folder has to be private (nits 6 and 7).
-func TestAllowlistsArePerContextAndTheConfigFolderNeedNotBePrivate(t *testing.T) {
-	root := t.TempDir() // 0755-ish under the umask: the context store does not mind either
-	store := Store{Root: root}
-	if _, err := store.Allow("boxA", "localhost:8081"); err != nil {
-		t.Fatal(err)
-	}
-	if got := store.Allowed("boxB"); len(got) != 0 {
-		t.Fatalf("box B inherited %v", got)
-	}
-	if got := store.Allowed("boxA"); len(got) != 1 {
-		t.Fatalf("box A %v", got)
-	}
 }
 
 // A box that accepts HELLO and drops at once is one long outage, not a new one each time: it backs off and gives up (nit 8).

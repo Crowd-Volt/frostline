@@ -122,7 +122,7 @@ func recordUsage(args service.Args) *service.Failure {
 		return nil
 	}
 	echo := echoSet{}
-	if failed := checkRecord(a, 1, echo); failed != nil {
+	if failed := checkRecord(a, echo); failed != nil {
 		if len(echo) != 0 && failed.Fields["time"] == nil {
 			failed.Set("time", mustRaw(map[string]any{"base": "app", "scale": 1.0, "durations": echo}))
 		}
@@ -345,7 +345,7 @@ func (r *recordCall) start(ctx context.Context) (service.Reply, error) {
 	if err := r.load(ctx); err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, err.Error())
 	}
-	if f := checkRecord(r.args, r.scale, r.echo); f != nil {
+	if f := checkRecord(r.args, r.echo); f != nil {
 		return r.refuse(f), nil
 	}
 	if r.session == nil || str(r.session, "state") != "ready" || !r.alive() {

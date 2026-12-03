@@ -5,8 +5,8 @@ The CLI itself always runs as the service user (it owns the 0700 state directory
 launch prefixes). This client runs as you and hands each command over with sudo (install.sh adds one NOPASSWD rule for
 the installing admin, for exactly /opt/frostline/bin/frostline as the service user). Files stay on your side:
 
-  frostline add PATH        PATH is read with your permissions and streamed over (a .app, .zip or .tar.gz)
-  frostline screenshot [P]  the PNG is written by you: P, or ./frostline-HHMMSS.png
+  frostline app add PATH        PATH is read with your permissions and streamed over (a .app, .zip or .tar.gz)
+  frostline look --out [P]  the PNG is written by you: P, or ./frostline-HHMMSS.png
   frostline up ...          on a terminal, the first screen is saved next to you the same way
 
   frostline up --app P / relaunch --app P / test TARGET [--xctestrun F] [--junit OUT]
@@ -18,7 +18,7 @@ the installing admin, for exactly /opt/frostline/bin/frostline as the service us
                             /var/tmp/frostline-exec-UID/ (the service user cannot read a mode-750 home), the tool runs
                             with umask 000, and what it wrote comes back into your directories as your own files
 
-  frostline flow F.yaml     (L4-0225) a flow folder the service user cannot read is staged as you; --output comes back as
+  frostline test flow F.yaml     (L4-0225) a flow folder the service user cannot read is staged as you; --output comes back as
                             your files; --env-file FILE (yours, mode 600) is read by you and streamed on stdin
   --device NAME / FROSTLINE_DEVICE
                             (L4-0225) passed on as --device on every hand-over (sudo does not keep FROSTLINE_DEVICE on
@@ -31,7 +31,9 @@ Output: JSON when your stdout is not a terminal or with --json, else plain lines
 import argparse
 import contextlib
 import json
+import base64
 import os
+import tempfile
 import re
 import shutil
 import stat
@@ -113,9 +115,9 @@ def take_device(argv):
 
 
 @cache
-def core_dispatch_catalog() -> tuple[frozenset[str], dict[str, str]]:
+def core_dispatch_catalog() -> frozenset[str]:
     catalog = json.loads(Path(__file__).with_name('core-dispatch.json').read_text())
-    return frozenset(name for name, status in catalog['verbs'].items() if status == 'public'), catalog['aliases']
+    return frozenset(name for name, status in catalog['verbs'].items() if status == 'public')
 
 
 def go_served_verbs() -> frozenset[str]:
@@ -123,12 +125,20 @@ def go_served_verbs() -> frozenset[str]:
     return frozenset(json.loads(Path(__file__).with_name('core-dispatch.json').read_text())['go'])
 
 
+PATH_PARENTS = frozenset({'app', 'device', 'state'})
+
+
+def verb_path(words):
+    """the verb a call names: its first word, or the two words of a path verb (`state push`); each is dispatched on its own"""
+    return ' '.join(words[:2]) if len(words) > 1 and words[0] in PATH_PARENTS else (words[0] if words else '')
+
+
 def dispatch_argv(args, interactive, device=None):
     from frostline_human import strip_global_flags
 
-    catalog, aliases = core_dispatch_catalog()
+    catalog = core_dispatch_catalog()
     stripped, _ = strip_global_flags(take_device(args)[0])
-    verb = aliases.get(stripped[0], stripped[0]) if stripped else ''
+    verb = verb_path(stripped)
     dev = device or (None if take_device(args)[1] else (DEVICE_ARG or os.environ.get('FROSTLINE_DEVICE')))
     tail = (['--device', dev] if dev else []) + list(args)
     if verb in catalog:
@@ -143,11 +153,11 @@ def code_mode_command(args):
 
     argv, called = take_device(args)
     argv, _ = H.strip_global_flags(argv)
-    if argv[:1] == ['screenshot']:   # the front's public route writes the PNG as you
+    if argv[:1] == ['look'] and any(x == '--out' or x.startswith('--out=') for x in argv):   # the front's public route writes the PNG as you
         device = None if called else DEVICE_ARG
         return [FRONT, *(['--device', device] if device else []), *args]
     # a Go-served verb has no Python path; only a checked tap keeps its Python verb, which gathers the caller's evidence
-    if argv and argv[0] in go_served_verbs() and not (argv[0] == 'tap' and wants_expectation(argv)):
+    if argv and verb_path(argv) in go_served_verbs() and not (argv[0] == 'tap' and wants_expectation(argv)):
         return dispatch_argv(args, False)
     return [sys.executable, '-B', os.path.abspath(ENTRY), *args]
 
@@ -167,9 +177,9 @@ def local_png(stem):
 
 
 def fetch_png(interactive, dest, device=None, extra=()):
-    # lab 4 t94: the options after PATH (--native, --scale N) go to the service too; they were dropped, so every installed-route
-    # `screenshot PATH --native` since #630 was the 1x presented frame (MEASURED, kit 3f4fdd24a64e: 402x874 from a 3x app)
-    p = subprocess.run(dispatch_argv(['screenshot', '-'] + list(extra), interactive, device), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    # lab 4 t94: the options after PATH (--scale native) go to the service too; they were dropped, so every installed-route
+    # `look --out PATH --scale native` since #630 was the 1x presented frame (MEASURED, kit 3f4fdd24a64e: 402x874 from a 3x app)
+    p = subprocess.run(dispatch_argv(['look', '--out', '-'] + list(extra), interactive, device), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        env=env_for(True))
     return _write_png_result(dest, p.stdout, p.stderr, p.returncode)
 
@@ -837,17 +847,17 @@ def stage_copy(src, keep=False, skip_private=False, app_snapshot=False, motion_e
 
 def stage_member_input_args(raw, argv):
     """Stage the path-valued inputs of commands that do not use staged_paths(): always on a shared box; on a single-user
-    box when the service user cannot read them (lab 4 t100: `trust add-root ~/.cache/.../ca.pem` failed with EACCES and
-    `data clear /run/<0700>/X.app` answered permission, so the scoreboard's conduwuit and labfiles flows could not start an app). An added app's name is never staged."""
+    box when the service user cannot read them (lab 4 t100: `device trust ~/.cache/.../ca.pem` failed with EACCES and
+    `state clear /run/<0700>/X.app` answered permission, so the scoreboard's conduwuit and labfiles flows could not start an app). An added app's name is never staged."""
     if not argv:
         return raw
     index = None
-    if argv[:2] == ['trust', 'add-root'] or argv[:2] == ['data', 'clear']:
+    if argv[:2] == ['device', 'trust'] or argv[:2] == ['state', 'clear']:
         index = 2
     if index is None or len(argv) <= index:
         return raw
     value = argv[index]
-    if argv[0] != 'trust' and not caller_app_exists(value):
+    if argv[:2] != ['device', 'trust'] and not caller_app_exists(value):
         return raw  # an added app name, not an input path
     if not team_member() and not must_stage(Path(value).expanduser()):
         return raw  # single-user box: the service user reads it in place
@@ -988,14 +998,8 @@ def stream_sources(argv2, sources, flags, interactive):
     return p.wait()
 
 
-OUTPUT_OPTS = {'snapshot': {'--timeout', '--out'},
-               'motion': {'--element', '--channel', '--plot', '--every', '--fields', '--top', '--target-fps', '--layers',
+OUTPUT_OPTS = {'motion': {'--element', '--channel', '--plot', '--every', '--fields', '--top', '--layers',
                           '--frames', '--mb', '--max-mb'},
-               'audio': {'--out', '--mux', '--fps', '--window'},
-               # 4.38.8 smoke: take writes a new directory, which the service user cannot make in a member's home
-               'take': {'--step', '--flow', '--until-still', '--max-s', '--tail', '--assert', '--tiles', '--motion', '--fps', '--scale',
-                        '--quality', '--max-mb', '--frame-step', '--frames', '--pause-at', '--save', '--quiet-ms', '--quiet-core',
-                        '--deadline', '--timeout'},
                }
 
 
@@ -1063,6 +1067,21 @@ def _copy_nofollow(src, dst):
         os.close(fd)
 
 
+# Inside the account's mount namespace /var/lib/frostline is its state folder; outside, that path is not this folder, so a
+# file written there is not where the caller named it (REVIEW-1952 F4). The record says that we are inside.
+STATE_VIEW = '/var/lib/frostline'
+NAMESPACE_RECORD = '/etc/frostline/userns.json'
+
+
+def unseen_output(target) -> str | None:
+    """why a folder the caller named would not hold what is written there, or None"""
+    path = Path(os.path.normpath(Path(target).absolute()))
+    if path.is_relative_to(STATE_VIEW) and os.path.exists(NAMESPACE_RECORD):
+        return ('%s is where frostline sees its own state: a file written there would not be at that path for you. '
+                'Name a folder outside it' % STATE_VIEW)
+    return None
+
+
 class OutputDirectory:
     """Pin every destination component before dispatch and keep it through publication.
 
@@ -1078,6 +1097,8 @@ class OutputDirectory:
             path = Path(target).absolute()
             if '..' in path.parts:
                 raise OSError(22, 'output path must not contain ..')
+            if why := unseen_output(path):
+                raise OSError(22, why)
             self.fds.append(os.open('/', flags))
             for name in path.parts[1:]:
                 parent = self.fds[-1]
@@ -1295,28 +1316,14 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     toks = _parse_rest(rest, OUTPUT_OPTS[cmd])
     opts = {o: (k, v) for k, o, v in toks if o}
     pos = [(k, v) for k, o, v in toks if o is None]
-    if cmd == 'audio':
-        return audio_as_caller(head, rest, opts, json_out, interactive)
-    if cmd == 'snapshot' and '--out' not in opts:
+    # lab 4 L4-0196: only `motion stop DIR` writes (the other actions read)
+    if len(pos) >= 2 and pos[0][1] in ('timeline', 'analyze', 'stutter', 'list'):
+        return motion_read_as_caller(head, rest, pos, opts, json_out, interactive)   # L4-0225
+    if len(pos) < 2 or pos[0][1] != 'stop':
         return None
-    if cmd == 'snapshot':
-        idx, val = opts.get('--out', (None, '.'))
-        target = Path(val).expanduser().absolute()
-        nxt = 'frostline artifacts list'
-    elif cmd == 'motion':   # lab 4 L4-0196: only `motion stop DIR` writes (the other actions read)
-        if len(pos) >= 2 and pos[0][1] in ('timeline', 'analyze', 'stutter', 'list'):
-            return motion_read_as_caller(head, rest, pos, opts, json_out, interactive)   # L4-0225
-        if len(pos) < 2 or pos[0][1] != 'stop':
-            return None
-        idx, val = pos[1]
-        target = Path(val).expanduser().absolute()
-        nxt = 'frostline motion stop /tmp/motion'
-    else:
-        if not pos:
-            return None   # the CLI's own usage error
-        idx, val = pos[0]
-        target = Path(val).expanduser().absolute()
-        nxt = 'frostline take /tmp/take1 --step "tap 200 320"'
+    idx, val = pos[1]
+    target = Path(val).expanduser().absolute()
+    nxt = 'frostline motion stop /tmp/motion'
     try:
         destination = OutputDirectory(target)
         resources.callback(destination.close)
@@ -1326,13 +1333,6 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
         what = 'is not a folder you can create' if isinstance(e, (PermissionError, FileNotFoundError)) else (e.strerror or 'is not usable')
         return _out_fail(cmd, json_out, 'cannot use %s as the output folder on the Frostline machine (%s). Paths are on the machine that runs '
                          'frostline, not on yours: pick a folder there (for example /tmp/take), or keep a recording in code mode and read it through frostline artifacts' % (target, what), nxt)
-    if cmd == 'take':   # the CLI sees only the empty stage, so the new-directory rule is checked here
-        try:
-            used = bool(os.listdir(target))
-        except OSError as e:
-            return _out_fail(cmd, json_out, 'cannot read %s as you (%s)' % (target, e.strerror or e), nxt)
-        if used:
-            return _out_fail(cmd, json_out, '%s is not empty: take writes a new directory' % target, nxt, error='usage')
     stage = None
     prep = resources.enter_context(ExitStack())
     probe = target if target.exists() else target.parent
@@ -1345,7 +1345,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
         return _out_fail(cmd, json_out, 'cannot make a staging dir under /var/tmp: %s' % e, nxt, code=125, error='stage')
     stage_stat = stage.lstat()
     stage_identity = (stage_stat.st_dev, stage_stat.st_ino)
-    new_rest = _set_value(rest, idx, '--out' if cmd == 'snapshot' else None, str(stage)) if idx is not None else \
+    new_rest = _set_value(rest, idx, None, str(stage)) if idx is not None else \
         rest + ['--out', str(stage)]
     in_stage = None
     child = subprocess.Popen(dispatch_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
@@ -1456,61 +1456,6 @@ def motion_read_as_caller(head, rest, pos, opts, json_out, interactive):
             shutil.rmtree(stage, ignore_errors=True)
 
 
-def audio_as_caller(head, rest, opts, json_out, interactive):
-    """L4-0189: `audio --out FILE` (the WAV, or with --mux the MP4) is written into a stage and copied to FILE by you;
-    a --mux frame capture the service user cannot read (your home) is staged as you first."""
-    if '--out' not in opts and '--mux' not in opts:
-        return None
-    stage = None
-    new_rest = list(rest)
-    dst = None
-    try:
-        try:
-            if '--mux' in opts:
-                k, mv = opts['--mux']
-                mp = Path(mv).expanduser()
-                if caller_can_see(mp) and must_stage(mp):
-                    staged, d = stage_copy(mp)
-                    stage = d
-                    new_rest = _set_value(new_rest, k, '--mux', str(staged))
-            if '--out' in opts:
-                k, ov = opts['--out']
-                dst = Path(ov).expanduser().absolute()
-                if not os.access(dst.parent, os.W_OK | os.X_OK):
-                    return _out_fail('audio', json_out, 'cannot write into %s as you (permission denied)' % dst.parent,
-                                     'frostline audio --out /tmp/%s' % dst.name)
-                if stage is None:
-                    stage = private_stage()
-                share(stage, True)   # L4-0228 (was 0777)
-                new_rest = _set_value(new_rest, k, '--out', str(stage / dst.name))
-        except OSError as e:
-            return _out_fail('audio', json_out, 'could not stage a path as you: %s' % e, 'frostline audio', code=125, error='stage')
-        p = subprocess.run(dispatch_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
-        data = p.stdout
-        problems = []
-        if dst is not None:
-            src = stage / dst.name
-            data = translate_output(data, src, dst)
-            if os.path.lexists(src):
-                try:
-                    tmp = dst.with_name('.%s.frostline-out' % dst.name)
-                    _copy_nofollow(src, tmp)
-                    os.chmod(tmp, 0o666 & ~CALLER_UMASK)
-                    os.replace(tmp, dst)
-                except OSError as e:
-                    problems.append('%s: %s' % (dst, e.strerror or e))
-        sys.stdout.buffer.write(data)
-        sys.stdout.flush()
-        if problems:
-            sys.stderr.write('frostline audio: could not copy %s (it is still in %s)\n' % (problems[0], stage))
-            stage = None   # the caller was given the recovery path
-            return p.returncode or 125
-        return p.returncode
-    finally:
-        if stage is not None:
-            shutil.rmtree(stage, ignore_errors=True)
-
-
 def secrets_over_stdin(raw, interactive, json_out):
     """canon4.26 goal 2: `up/relaunch --secrets FILE`: FILE (a JSON object of name -> value, e.g. a fixture's 0600 secrets.json)
     is read as you and handed over on stdin (`--secrets -`), never on a command line or in the environment."""
@@ -1601,7 +1546,7 @@ def watch_as_caller(argv, interactive):
     import frostline_region_record as region
     from frostline_run_verbs import watch_action
 
-    parser = _json_usage_parser('watch', description='Observe a region while a JSON plan acts.')
+    parser = _json_usage_parser('watch', description='Observe a region while steps act.')
     region.add_watch_arguments(parser)
     args = parser.parse_args(argv)
 
@@ -1609,24 +1554,20 @@ def watch_as_caller(argv, interactive):
         print(json.dumps(value, ensure_ascii=False, separators=(',', ':')))
         return 0 if value.get('ok') else 2
 
+    if args.video and not args.out:
+        return reply({'ok': False, 'error': 'usage', 'message': '--video keeps the video in --out DIR: name a folder'})
+    if args.out and (why := unseen_output(args.out)):   # before the steps act
+        return reply({'ok': False, 'error': 'usage', 'message': why, 'next': 'frostline watch ... --out /tmp/watch'})
+
     try:
-        if args.during == '-':
-            data = sys.stdin.buffer.read(32769)
-        else:
-            with open(args.during, 'rb') as source:
-                data = source.read(32769)
-        steps = json.loads(data) if len(data) <= 32768 else None
-        if not isinstance(steps, list) or not 1 <= len(steps) <= 12 or any(
-                not isinstance(step, dict) or step.keys() - {'name', 'args'}
-                or not isinstance(step.get('name'), str)
-                or not isinstance(step.get('args', {}), dict) for step in steps):
-            raise ValueError('during needs 1 to 12 declared verb calls in at most 32 KiB')
-        locator = dict(zip(('x', 'y', 'w', 'h'), region.point_rect(args.rect), strict=True)) if args.rect else args.element
+        from frostline_run_verbs import watch_steps
+        actions = ','.join('()=>' + watch_action(step) for step in watch_steps(args.during))
+        locator = (dict(zip(('x', 'y', 'w', 'h'), region.point_rect(args.target), strict=True))
+                   if re.fullmatch(r'-?[0-9.]+(,-?[0-9.]+){3}', args.target) else args.target)
         region.target_args(locator)
-        actions = ','.join('()=>'+watch_action(step) for step in steps)
         options = json.dumps({'target': locator, 'frames': args.frames,
                               'scale': 'native' if args.scale == 'native' else 1})
-    except (ValueError, OSError, UnicodeError) as error:
+    except (ValueError, OSError, UnicodeError, region.RegionError) as error:
         return reply({'ok': False, 'error': 'usage', 'message': str(error)[:200]})
     script = (
         'const actions=[];const result=d.watch({...' + options + ',during:()=>{for (const step of '
@@ -1638,8 +1579,15 @@ def watch_as_caller(argv, interactive):
         'console.log(JSON.stringify({...result,actions}));'
     )
     out = StringIO()
-    with redirect_stdout(out):
-        run_as_caller(['run', '-c', script, '--mcp-images'], True, interactive)
+    video_dir = None
+    with contextlib.ExitStack() as held:
+        if args.video:   # the broker leaves the encoded video here; it is copied into --out below, as you
+            video_dir = held.enter_context(tempfile.TemporaryDirectory(prefix='fl-watch-video-'))
+            held.enter_context(_environment({'FROSTLINE_WATCH_VIDEO': video_dir}))
+        with redirect_stdout(out):
+            run_as_caller(['run', '--mcp-images'], True, interactive, inline_script=script)
+        kept_video = sorted(os.listdir(video_dir)) if video_dir else []
+        kept_bytes = {name: (Path(video_dir) / name).read_bytes() for name in kept_video} if video_dir else {}
     run_receipt: dict[str, Any] = {}
     observation: dict[str, Any] = {'ok': False, 'error': 'capture', 'message': 'watch returned no observation'}
     try:
@@ -1660,7 +1608,44 @@ def watch_as_caller(argv, interactive):
         failed = failed or {}
         observation.update(ok=False, error=failed.get('error') or run_receipt.get('error') or observation.get('error'),
                            message=failed.get('message') or run_receipt.get('message') or observation.get('message'))
+    if args.out and observation.get('ok'):
+        try:
+            with _pinned_folder(Path(args.out)) as fd:
+                kept = {k: v for k, v in observation.items() if k != '_images'}
+                _write_in(fd, 'watch.json', json.dumps(kept, ensure_ascii=False, indent=2).encode() + b'\n')
+                for image in observation.get('_images') or []:
+                    data = image.get('data') if isinstance(image, dict) else image
+                    if isinstance(data, str):
+                        _write_in(fd, 'strip.png', base64.b64decode(data))
+                        break
+                for name, data in kept_bytes.items():
+                    _write_in(fd, name, data)
+            observation['out'] = args.out
+        except (OSError, ValueError) as error:
+            observation.update(ok=False, error='artifact', message='could not write %s: %s' % (args.out, str(error)[:120]))
     return reply(observation)
+
+
+@contextlib.contextmanager
+def _environment(values: dict[str, str]) -> Generator[None]:
+    """VALUES in this process's environment for the block (the broker runs in this process, as the caller)"""
+    before = {key: os.environ.get(key) for key in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for key, old in before.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+
+
+def _write_in(fd, name, data):
+    """one new file in a pinned folder (never through a link, never over a file already there)"""
+    file = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
+    with os.fdopen(file, 'wb') as stream:
+        stream.write(data)
 
 
 @contextlib.contextmanager
@@ -1691,12 +1676,10 @@ def artifacts_as_caller(argv):
     return 0 if reply.get('ok') else 2
 
 
-def run_as_caller(argv, json_out, interactive):
-    """Run a code-mode script as the calling member."""
+def run_as_caller(argv, json_out, interactive, *, inline_script=None):
+    """Run a code-mode script as the calling member: a check file, stdin (-), or inline_script (a caller inside this client)."""
     import frostline_run as RUN
-    if argv[1:] == ['--types']:
-        sys.stdout.write(RUN.typescript_declaration())
-        return 0
+
     rest = argv[1:]
     code_inline, stdin_script, timeout, out_tokens, wait = None, False, RUN.DEFAULT_TIMEOUT_S, RUN.DEFAULT_OUT_TOKENS, 0
     lang, source_path, capture_images, source_name = None, None, False, None
@@ -1711,13 +1694,11 @@ def run_as_caller(argv, json_out, interactive):
             print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
         return result['exit']
 
+    code_inline = inline_script
     k = 0
     while k < len(rest):
         tok = rest[k]
-        if tok == '-c' and k + 1 < len(rest) and code_inline is None and not stdin_script:
-            code_inline = rest[k + 1]
-            k += 2
-        elif tok == '-' and code_inline is None and not stdin_script:
+        if tok == '-' and code_inline is None and not stdin_script:
             stdin_script = True
             k += 1
         elif tok == '--timeout' and k + 1 < len(rest):
@@ -1754,7 +1735,7 @@ def run_as_caller(argv, json_out, interactive):
             source_path = tok
             k += 1
         else:
-            return fail('usage', 'run takes a check file (.ts, .js or a .yaml flow), stdin (-), or an inline script (-c SCRIPT)')
+            return fail('usage', 'run takes a check file (.ts, .js or a .yaml flow) or stdin (-)')
     if lang is not None and lang not in ('js', 'ts', 'flow'):
         return fail('usage', '--lang is js, ts or flow')
     if source_name is not None and (not source_name or len(source_name) > 120 or '/' in source_name or '\0' in source_name):
@@ -1774,7 +1755,7 @@ def run_as_caller(argv, json_out, interactive):
     elif stdin_script:
         script = sys.stdin.read(RUN.MAX_SCRIPT_BYTES + 1)
     else:
-        return fail('usage', 'provide - for stdin, -c SCRIPT, or a .js or .ts file')
+        return fail('usage', 'provide - for stdin or a .js or .ts file')
 
     try:
         run_seconds = float(timeout)
@@ -1831,7 +1812,7 @@ def run_as_caller(argv, json_out, interactive):
 
     def devices_up():   # read only when the run's first slot is taken: a lone run costs no extra call
         try:
-            query = subprocess.run(dispatch_argv(['devices', '--json'], False),
+            query = subprocess.run(dispatch_argv(['device', 'list', '--json'], False),
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                    env=env_for(True), timeout=10)
             seen['rows'] = json.loads(query.stdout.decode(errors='replace').strip().splitlines()[-1]) if not query.returncode else {}
@@ -1867,7 +1848,7 @@ def check_file_fail(record: dict, json_out: bool) -> int:
 def flow_text_as_caller(text: str, source_name: str | None, device: str | None, token_policy: dict | None, run_seconds: float,
                         out_tokens: int | None, json_out: bool, fail: Callable[..., int]) -> int:
     """`run` of a Maestro flow check (a .yaml file, or `--lang flow` text from MCP execute or the laptop client): the text is
-    written as you into a fresh folder of yours and run by `frostline flow` as one call, with the run's deadline. The result
+    written as you into a fresh folder of yours and run by `frostline test flow` as one call, with the run's deadline. The result
     keeps the run envelope (cmd run, kind flow, source) and names your file, never the copy."""
     import tempfile
 
@@ -1880,7 +1861,7 @@ def flow_text_as_caller(text: str, source_name: str | None, device: str | None, 
         return fail('usage', why)
     if token_policy is not None:
         try:
-            SERVE.authorize_code_call(token_policy, device, ['flow', name])
+            SERVE.authorize_code_call(token_policy, device, ['test', 'flow', name])
         except SERVE.Refused as error:
             return fail('scope', error.message, error.next or 'frostline help run')
     if not 0 < run_seconds <= RUN.MAX_TIMEOUT_S:
@@ -1891,7 +1872,7 @@ def flow_text_as_caller(text: str, source_name: str | None, device: str | None, 
     try:
         path.write_text(text)
         os.chmod(path, 0o644)   # a flow holds no secrets; the service account reads the staged copy
-        argv = [sys.executable, '-B', os.path.abspath(ENTRY), *(['--device', device] if device else []), 'flow', str(path), '--json']
+        argv = [sys.executable, '-B', os.path.abspath(ENTRY), *(['--device', device] if device else []), 'test', 'flow', str(path), '--json']
         try:
             stdout, code, status = RUN.run_capped(argv, env=env_for(True), timeout=run_seconds)
         except OSError as error:
@@ -1903,7 +1884,7 @@ def flow_text_as_caller(text: str, source_name: str | None, device: str | None, 
         except (ValueError, IndexError):
             flow = None
         if not isinstance(flow, dict):
-            return fail('cli', 'frostline flow returned no JSON (exit %d)' % code)
+            return fail('cli', 'frostline test flow returned no JSON (exit %d)' % code)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     shown = source_name or 'the flow'
@@ -1922,7 +1903,6 @@ def flow_text_as_caller(text: str, source_name: str | None, device: str | None, 
     return 0 if out['ok'] else (code or 1)
 
 
-RESTRICTED_FORWARD_COMMANDS = frozenset(('forward', action) for action in ('add', 'allow', 'disallow', 'rm', 'agent'))
 RESTRICTED_FORWARD_STEPS = frozenset(('_forward-agent', '_forward-ended'))   # the supervisor's own steps
 
 
@@ -2018,33 +1998,28 @@ def main():
     DEVICE_ARG = explicit_dev or env_dev or (saved_dev if cmd != 'mcp' else None)
     if DEVICE_ARG:
         os.environ['FROSTLINE_DEVICE'] = DEVICE_ARG
-    if problem := NAMES.device_name_error(DEVICE_ARG, allow_auto=cmd != 'add'):
+    if problem := NAMES.device_name_error(DEVICE_ARG, allow_auto=argv[:2] != ['app', 'add']):
         sys.exit(_out_fail(cmd, json_out, problem, 'frostline help ' + cmd, error='usage'))
     interactive = sys.stdin.isatty()
     passthrough = list(sys.argv[1:])
     import frostline_guard as G
     G.detach_stdin(argv)   # tooling lane: sudo (use_pty) and the CLI's children no longer eat the caller's stdin
-    if argv and argv[0] in CU.ALIASES:   # tooling lane (audit row 14): `frostline list` = `frostline apps`
-        k = passthrough.index(argv[0])
-        passthrough[k] = argv[0] = CU.ALIASES[argv[0]]
     if cmd == 'watch':
         sys.exit(watch_as_caller(argv[1:], interactive))
     if cmd == 'artifacts':
         sys.exit(artifacts_as_caller(argv[1:]))
+
     if argv and argv[0] not in ('exec', 'mcp') and CU.help_requested(argv[1:]):
-        # --help wins over positionals: `frostline add --help` was staged as a path ("no file or folder at --help")
+        # --help wins over positionals: `frostline app add --help` was staged as a path ("no file or folder at --help")
         handover(passthrough, interactive, env_for(json_out))
-    if (tuple(argv[:2]) in RESTRICTED_FORWARD_COMMANDS or argv[:1] and argv[0] in RESTRICTED_FORWARD_STEPS) and origin:
+    if argv[:1] and argv[0] in RESTRICTED_FORWARD_STEPS and origin:
         sys.exit(_out_fail(cmd, json_out, 'forward changes require a direct shell as your Unix account',
-                           'frostline forward ls', error='permission'))
-    if argv[:2] == ['forward', 'agent']:   # the box end of a laptop's forward: this account's own agent, which asks the namespace service for its lease
+                           'frostline net status', error='permission'))
+    if argv[:1] == ['_forward-agent']:   # the box end of a laptop's forward: this account's own agent, which asks the namespace service for its lease
         device = ['--device', DEVICE_ARG] if DEVICE_ARG else []
-        os.execv('/usr/bin/python3', ['/usr/bin/python3', '-B', str(Path(__file__).resolve().with_name('frostline.py')), *device, '_forward-agent', *argv[2:]])
+        os.execv('/usr/bin/python3', ['/usr/bin/python3', '-B', str(Path(__file__).resolve().with_name('frostline.py')), *device, '_forward-agent', *argv[1:]])
     if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):
         sys.exit(run_as_caller(argv, json_out, interactive))
-    if argv and argv[0] == 'skill':   # the agent cheat sheet: read from the kit and installed as you, not the service user
-        import frostline_skill
-        sys.exit(frostline_skill.run(argv[1:], json_out=json_out))
     if cmd == 'status':
         sys.exit(status_as_caller(passthrough, json_out, interactive, default_device=saved_dev))
     if argv and argv[0] == 'gc' and '--yes' in argv[1:] and '--dry-run' not in argv[1:]:
@@ -2069,9 +2044,9 @@ def main():
         sys.exit(secrets_over_stdin(passthrough, interactive, json_out))
     if wants_expectation(argv) and not_service_user():   # lab 5 r9: the evidence of an unmet expectation, readable by you
         sys.exit(expect_as_caller(passthrough, argv[0], json_out, interactive, flags['quiet']))
-    if argv and argv[0] in ('status', 'apps'):
+    if argv and (argv[0] == 'status' or argv[:2] == ['app', 'list']):
         handover(passthrough, interactive, env_for(json_out), journal=True)
-    elif not argv or argv[0] not in ('screenshot', 'up'):
+    elif not argv or argv[0] != 'up':
         handover(passthrough, interactive, env_for(json_out))
     cmd = argv[0]
     if cmd == 'up' and not json_out:
@@ -2110,8 +2085,6 @@ def journal_cli(argv, code, t0m: float, t0u: float):
         verb = args[0] if args else ''
         if verb == 'mcp':
             return
-        import frostline_cliux as CU
-        verb = CU.ALIASES.get(verb, verb)
         verb = verb if re.fullmatch(r'[a-z][a-z-]{0,31}', verb) else 'unknown'
         record = {'ok': True} if code == 0 else {'ok': False, 'error': ERR.CLASS_BY_EXIT.get(code, 'other')}
         ERR.journal_write(ERR.journal_entry(verb, 'cli', t0m, t0u, (time.monotonic() - t0m) * 1000.0, record, device=DEVICE_ARG, exit_code=code))

@@ -456,11 +456,11 @@ func TestACoreVerbRunsThroughTheContext(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(app, "Info.plist"), []byte("<plist/>"), 0o644); err != nil { //nolint:gosec // G306: a bundle file is 0644
 		t.Fatal(err)
 	}
-	if code := r.run(t, "add", app); code != 0 {
+	if code := r.run(t, "app", "add", app); code != 0 {
 		t.Fatalf("add: %d %s %s", code, r.stdout, r.stderr)
 	}
 	call := r.got.call
-	if r.got.n != 1 || call.Verb != "add" || call.Cwd != "/" || call.Device != "d1" || r.got.bundles != 1 || *r.local != 0 {
+	if r.got.n != 1 || call.Verb != "app add" || call.Cwd != "/" || call.Device != "d1" || r.got.bundles != 1 || *r.local != 0 {
 		t.Fatalf("calls %d verb %q cwd %q device %q bundles %d local %d", r.got.n, call.Verb, call.Cwd, call.Device, r.got.bundles, *r.local)
 	}
 	if !strings.Contains(r.stdout.String(), "ran on the box") {
@@ -535,19 +535,18 @@ func TestAForwardRunsThroughAContext(t *testing.T) {
 		want string
 		argv []string
 	}{
-		{`"action":"ls"`, []string{"forward", "ls"}},
-		{`"action":"address"`, []string{"forward", "address"}},
-		{`"id":"rn-8081"`, []string{"forward", "agent", "--id", "rn-8081", "--port", "8081"}},
+		{`"action":"status"`, []string{"net", "status"}},
+		{`"id":"rn-8081"`, []string{"_forward-agent", "--id", "rn-8081", "--port", "8081"}},
 	} {
 		if code := r.run(t, c.argv...); code != 0 {
 			t.Fatalf("%v: %d %s", c.argv, code, r.stderr)
 		}
-		if r.got.call.Verb != "forward" || r.got.call.Device != "d1" || !strings.Contains(string(r.got.call.Args), c.want) ||
+		if (r.got.call.Verb != "net" && r.got.call.Verb != "_forward-agent") || r.got.call.Device != "d1" || !strings.Contains(string(r.got.call.Args), c.want) ||
 			r.got.call.Cwd != "/" || len(r.got.call.FDs) != 0 {
 			t.Errorf("%v: sent %+v", c.argv, r.got.call)
 		}
 	}
-	if r.got.n != 3 || *r.local != 0 {
+	if r.got.n != 2 || *r.local != 0 {
 		t.Fatalf("%d remote, %d local calls", r.got.n, *r.local)
 	}
 }

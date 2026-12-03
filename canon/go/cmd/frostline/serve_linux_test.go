@@ -46,7 +46,7 @@ func TestServeRunsTheGoProcess(t *testing.T) {
 	for _, caller := range []struct {
 		uid int
 	}{{0}} {
-		for _, argv := range [][]string{{"serve"}, {"serve", "token", "ls"}, {"token", "ls"}} {
+		for _, argv := range [][]string{{"serve"}, {"token", "ls"}} {
 			app, _, _, _ = serveApp(t, nil, caller.uid)
 			app.serveRun = func(context.Context, *serve.Options) error { t.Fatal("a refused caller started serve"); return nil }
 			if code, handled := app.routeCaller(context.Background(), "/kit", argv, argv, "", false); !handled || code != 2 {
@@ -91,8 +91,8 @@ func TestTokenVerbsThroughTheFront(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if code, _ := app.routeCaller(context.Background(), "/kit", []string{"serve", "token", "ls"}, []string{"serve", "token", "ls"}, "", false); code != 0 || !strings.Contains(out.String(), `"name": "a"`) {
-		t.Fatalf("serve token ls: %d %q", code, out.String())
+	if code, _ := app.routeCaller(context.Background(), "/kit", []string{"token", "ls"}, []string{"token", "ls"}, "", false); code != 0 || !strings.Contains(out.String(), `"name": "a"`) {
+		t.Fatalf("token ls: %d %q", code, out.String())
 	}
 }
 

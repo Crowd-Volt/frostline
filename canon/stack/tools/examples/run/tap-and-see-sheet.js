@@ -1,4 +1,5 @@
-// tap_and_diff waits for the screen to hold still (settle_ms, default 300) before it diffs, so a sheet that slides in
-// is in `added`. `settled` says whether the screen held still within 3 s.
-const result = fl.tap_and_diff("Go");
-return result.diff.added.map(row => row.label).join(",");
+// d.tap(.., {settle: true}) returns once the screen has held still, so a sheet that slides in is in the diff of the next look.
+const before = fl.snapshot();
+d.tap("Go", {settle: true});
+const result = fl.snapshot().diff(before);
+return result.added.map(row => row.label).join(",");

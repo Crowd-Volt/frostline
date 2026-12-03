@@ -156,7 +156,7 @@ class Hostile(HostileBase):
             ("device.trustAddRoot", {"certificate": "out/c.pem"}),
             ("test.xctest", {"project": "out/p"}),
             ("up", {"app": "Demo", "from": "x"}),
-            ("state.pushFile", {"app": "Demo", "source": "out/a"}),
+            ("state.push", {"app": "Demo", "source": "out/a"}),
         ]
         for path, options in cases:
             with self.subTest(path=path):
@@ -291,7 +291,7 @@ class HostileInstall(Hostile):
         ):
             with self.subTest(source=source):
                 self.sent.clear()
-                self.refused(self.call("state.pushFile", app="Demo", source=source))
+                self.refused(self.call("state.push", app="Demo", source=source))
 
     def test_device_list_shows_only_the_pinned_device(self) -> None:
         self.refused(self.call("device.list"))  # devices needs drive

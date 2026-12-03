@@ -167,7 +167,7 @@ func TestPrepareSendsTheFlowFolderAndNamesWhereItWasSentFrom(t *testing.T) {
 					args[k], _ = json.Marshal(v)
 				}
 			}
-			transfer, prepErr := callerio.Prepare(t.Context(), cat.Parser("flow"), args, dir, false)
+			transfer, prepErr := callerio.Prepare(t.Context(), cat.Parser("test flow"), args, dir, false)
 			if prepErr != nil {
 				t.Fatal(prepErr)
 			}
@@ -219,7 +219,7 @@ func TestPrepareRefusesAFlowThatIsNotYAML(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "notes.txt"), "x", 0o644)
 	args := schema.RawArgs{"file": json.RawMessage(`"` + filepath.Join(dir, "notes.txt") + `"`)}
-	if _, err = callerio.Prepare(t.Context(), cat.Parser("flow"), args, dir, false); err == nil || !strings.Contains(err.Error(), ".yaml or .yml") {
+	if _, err = callerio.Prepare(t.Context(), cat.Parser("test flow"), args, dir, false); err == nil || !strings.Contains(err.Error(), ".yaml or .yml") {
 		t.Errorf("error %v", err)
 	}
 }

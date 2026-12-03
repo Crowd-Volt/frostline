@@ -1,6 +1,6 @@
 """lab 4 L4-0123: the simulated device's user trust store (the `xcrun simctl keychain <dev> add-root-cert` equivalent).
 
-`frostline trust add-root CERT` keeps root certificates in the selected device's roots directory (owner-only). Its next launch seeds the
+`frostline device trust CERT` keeps root certificates in the selected device's roots directory (owner-only). Its next launch seeds the
 device's user trust store from them: <application home>/private/var/protected/trustd/private/TrustStore.sqlite3, the file the
 runtime's trustd opens for the user domain (MEASURED lab 4 turn 29: trustd builds that path from "private/var/protected/",
 "trustd/" and "private/%@" under the device home, where its pinningrules.sqlite3 and valid.sqlite3 already live). This is

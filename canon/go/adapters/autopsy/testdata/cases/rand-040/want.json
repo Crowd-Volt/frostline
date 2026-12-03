@@ -156,7 +156,7 @@
     {
      "layer": "runtime",
      "action": "Check the cited ENOSYS / Mach lookup failures immediately before exit.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "a.lldb:1",
       "a.lldb:8",
@@ -199,7 +199,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": true,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [abort / runtime]: app aborted with SIGABRT.",
@@ -208,6 +208,6 @@
   "  UI        nodes=1 alerts=0 focused=none frames=0",
   "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
   "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [a.lldb:1, a.lldb:8, a.lldb:10, a.lldb:14, a.lldb:15]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

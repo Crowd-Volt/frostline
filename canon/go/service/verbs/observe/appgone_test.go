@@ -19,15 +19,15 @@ func TestAScreenReadOfAnExitedAppIsGoneAtOnce(t *testing.T) {
 	o := &fakeObserver{exited: true, clock: &fakeClock{}}
 	verbs := &Verbs{Open: func(context.Context, model.DeviceID) (ports.Observer, error) { return o, nil }, Clock: o.clock.Clock()}
 	var out, errs bytes.Buffer
-	call := &service.Request{Verb: "screenshot", Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON,
+	call := &service.Request{Verb: "look", Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON,
 		Commit: func() error { return nil }}
-	reply, gone := verbs.AppGone(t.Context(), call, "screenshot")
+	reply, gone := verbs.AppGone(t.Context(), call, "look")
 	if !gone || reply.Code != 6 || !strings.Contains(out.String(), `"error": "gone"`) && !strings.Contains(out.String(), `"error":"gone"`) ||
 		!strings.Contains(out.String(), "frostline relaunch") || o.reads != 0 {
 		t.Fatalf("gone=%v code=%d %s", gone, reply.Code, out.String())
 	}
 	o.exited = false
-	if _, gone = verbs.AppGone(t.Context(), call, "screenshot"); gone {
+	if _, gone = verbs.AppGone(t.Context(), call, "look"); gone {
 		t.Fatal("a running app read as gone")
 	}
 }

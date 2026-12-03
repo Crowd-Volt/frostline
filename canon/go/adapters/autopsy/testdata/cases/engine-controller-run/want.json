@@ -88,7 +88,7 @@
     {
      "layer": "resource-limit",
      "action": "Inspect memory growth before the OOM kill and reduce peak allocation or raise device memory budget.",
-     "command": "frostline stats --seconds 5 --json",
+     "command": "frostline frame stats --seconds 5 --json",
      "evidence": [
       "controller/unit-cgroup.json:1"
      ],
@@ -111,7 +111,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline stats --seconds 5 --json"
+  "next": "frostline frame stats --seconds 5 --json"
  },
  "human": [
   "Autopsy r7 [oom / resource-limit]: A process was killed by cgroup OOM (oom_kill=1 at controller/unit-cgroup.json:1).",
@@ -119,6 +119,6 @@
   "  Anomalies 2 total (2 shown): cgroup_oom=1, daemon_crash_loop=1",
   "  Suspect   resource-limit (high): The runner recorded an OOM kill in the launch cgroup.",
   "  Next      Inspect memory growth before the OOM kill and reduce peak allocation or raise device memory budget. [controller/unit-cgroup.json:1]",
-  "  Command   frostline stats --seconds 5 --json"
+  "  Command   frostline frame stats --seconds 5 --json"
  ]
 }

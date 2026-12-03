@@ -255,7 +255,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stdout.log:6",
       "stdout.log:6",
@@ -303,7 +303,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [abort / runtime]: app aborted (SIGABRT) in AttributeGraph+0x28c6e.",
@@ -314,6 +314,6 @@
   "  UI        nodes=4 alerts=2 focused=none frames=3",
   "  Suspect   runtime (medium): Matched known Frostline/Darling runtime signature attributegraph-precondition.",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stdout.log:6, stdout.log:6, stdout.log:6, stdout.log:1, stdout.log:2, stdout.log:3]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

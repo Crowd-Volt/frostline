@@ -66,6 +66,7 @@ type Env struct {
 	Context string
 	CLI     CLI
 	JSON    bool
+	Step    bool // the call is a hidden step (_rn-push, _rn-adapter): only a step may name push or adapter
 }
 
 func (e *Env) getenv(name string) string {
@@ -408,7 +409,7 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 	if alive, _ := state["supervisor_alive"].(bool); alive {
 		return s.fail(&nextError{msg: "the selected device is already up: run frostline down before starting the RN session", next: "frostline down"})
 	}
-	route, err := e.CLI.JSON(ctx, []string{"forward", "address"}, 30*time.Second)
+	route, err := e.CLI.JSON(ctx, []string{"net", "status"}, 30*time.Second)
 	if err != nil {
 		return s.fail(err)
 	}
@@ -503,7 +504,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		return s.fail(err)
 	}
 	if ok(result) && o.WaitFor != "" {
-		ready, rerr := e.CLI.JSON(ctx, []string{"wait-for", o.WaitFor, "--timeout", "60"}, 90*time.Second)
+		ready, rerr := e.CLI.JSON(ctx, []string{"wait", o.WaitFor, "--timeout", "60"}, 90*time.Second)
 		if rerr != nil {
 			ready = map[string]any{"ok": false, "message": rerr.Error()}
 		}

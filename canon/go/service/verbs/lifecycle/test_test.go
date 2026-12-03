@@ -113,6 +113,12 @@ func testArgs(t *testing.T, raw string) service.Args {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(raw, `"headless"`) { // the xctest action, unless the call names --headless (a grammar of its own)
+		raw = `{"action":"xctest",` + strings.TrimPrefix(raw, "{")
+		if raw == `{"action":"xctest",}` {
+			raw = `{"action":"xctest"}`
+		}
+	}
 	args, err := service.NativeDecoders(&cat)["test"](json.RawMessage(raw))
 	if err != nil {
 		t.Fatal(err)

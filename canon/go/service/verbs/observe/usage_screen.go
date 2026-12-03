@@ -8,40 +8,38 @@ import (
 	"frostline/service"
 )
 
-// The usage checks of the screen reads the core serves itself (look, screenshot, ui-tree), which cmd/frostline-core registers: each
+// The usage checks of the screen reads the core serves itself (look), which cmd/frostline-core registers: each
 // refuses what its arguments alone refuse, as no device state may answer for them first (service.Native.Usage).
 
 // LookUsage is what look refuses of its own arguments.
 func LookUsage(a service.Args) *service.Failure {
 	args, ok := service.TypedArguments(a).(*schema.LookArgs)
-	switch {
-	case !ok:
+	if !ok {
 		return nil
+	}
+	usage := func(message string) *service.Failure { return service.FailCode(wire.CodeUsage, message) }
+	switch {
 	case args.Labels != nil && *args.Labels < 0:
-		return service.FailCode(wire.CodeUsage, "--labels takes a nonnegative count")
+		return usage("--labels takes a nonnegative count")
 	case args.Zoom != nil && flag(args.Image):
-		return service.FailCode(wire.CodeUsage, "choose one of --image and --zoom")
+		return usage("choose one of --image and --zoom")
+	case args.Out != nil && (*args.Out == "" || *args.Out != "-" && !filepath.IsAbs(*args.Out)):
+		return usage("look --out needs an absolute caller destination, or - for stdout")
+	case args.Out != nil && (args.Zoom != nil || args.Only != nil || flag(args.Raw) || flag(args.Diff)):
+		return usage("look --out saves the pixels and reads nothing else: leave out --zoom, --only, --raw and --diff")
+	case deref(args.Scale) == "native" && args.Out == nil:
+		return usage("--scale native renders a PNG at the app's own scale: save it with --out PATH")
+	case flag(args.Raw) && (flag(args.Image) || args.Zoom != nil || args.Only != nil):
+		return usage("--raw reads the accessibility tree itself: leave out --image, --zoom and --only")
+	case flag(args.Diff) && (flag(args.Image) || args.Zoom != nil):
+		return usage("choose one of --diff, --image and --zoom")
 	}
 	return nil
 }
 
-// ScreenshotUsage is what screenshot refuses of its own arguments.
-func ScreenshotUsage(a service.Args) *service.Failure {
-	args, ok := service.TypedArguments(a).(*schema.ScreenshotArgs)
-	switch {
-	case !ok:
-		return nil
-	case args.Path != nil && *args.Path != "" && *args.Path != "-" && !filepath.IsAbs(*args.Path):
-		return service.FailCode(wire.CodeUsage, "screenshot needs an absolute caller destination")
-	case args.Scale != nil && (*args.Scale < 1 || *args.Scale > 3):
-		return service.FailCode(wire.CodeUsage, "screenshot scale must be 1, 2 or 3")
-	}
-	return nil
-}
-
-// GiveUsage sets the usage check of the screen reads among verbs (ui-tree has nothing to refuse before the device).
+// GiveUsage sets the usage check of the screen reads among verbs .
 func GiveUsage(verbs []service.Native) {
-	checks := map[string]func(service.Args) *service.Failure{"look": LookUsage, "screenshot": ScreenshotUsage, "ui-tree": service.NoUsage}
+	checks := map[string]func(service.Args) *service.Failure{"look": LookUsage}
 	for i := range verbs {
 		if check, ok := checks[verbs[i].Name]; ok {
 			verbs[i].Usage = check

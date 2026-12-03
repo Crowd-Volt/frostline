@@ -80,14 +80,14 @@ func (v *Verbs) probe(ctx context.Context, c *service.Request, device ports.URLD
 	own, err := v.Probe.OwnTailnet(ctx)
 	if err != nil {
 		// Fail closed: the device is told these addresses to refuse, so a box that cannot name them sends no probe.
-		return nil, fail("tool-failed", "This box's own network addresses could not be read, so no probe was sent.").With("next", encode("frostline doctor --host   (a host tool failed or is missing)"))
+		return nil, fail("tool-failed", "This box's own network addresses could not be read, so no probe was sent.").With("next", encode("frostline doctor   (a host tool failed or is missing)"))
 	}
 	if own == nil {
 		own = []string{}
 	}
 	ip, isAddress := netprobe.Address(endpoint.Host)
 	if isAddress && netprobe.IsOwn(ip, own) {
-		return nil, fail("usage", "A probe never reaches this box's own tailnet address.").With("next", encode("Run the backend where you run the client and use frostline forward PORT."))
+		return nil, fail("usage", "A probe never reaches this box's own tailnet address.").With("next", encode("Run the backend where you run the client and use frostline net forward PORT."))
 	}
 	_, admin := v.Probe.AdminOrigins(ctx)[target]
 	if class == netprobe.Restricted && !admin {
@@ -234,7 +234,7 @@ func openURLLine(o *object) string {
 		parts = append(parts, key+" "+pyText(raw))
 	}
 	if len(parts) == 0 {
-		return "✓ open-url"
+		return "✓ device open-url"
 	}
-	return "✓ open-url · " + strings.Join(parts, ", ")
+	return "✓ device open-url · " + strings.Join(parts, ", ")
 }

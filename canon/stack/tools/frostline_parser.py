@@ -17,6 +17,7 @@ _REGISTERED_NAMES = {
     "ENROLL": "_enroll",
     "CLAIM": "claim",
     "EVIDENCE": "_evidence",
+    "PS": "_ps",
 }
 
 
@@ -27,9 +28,7 @@ NET_PROBE_HELP = """origins the probe reaches:
     (a root-owned file in a root-owned directory, no group or world write). A tailnet host on another machine
     needs the line, e.g. https://laptop.example.ts.net:8447
   never: cloud metadata, 100.100.100.0/24 (Tailscale's services) and this box's own tailnet addresses, even when listed.
-    To reach a backend on the box, run it where you run the client and use frostline forward PORT."""
-
-PNG_HELP = "include the PNG in the JSON result"
+    To reach a backend on the box, run it where you run the client and use frostline net forward PORT."""
 
 
 class Examples(TypedDict):
@@ -52,7 +51,7 @@ def build_parser(
         allow_abbrev=False,
         description=description,
         epilog="also: frostline setup [--status|--verify|--derive|--xctest-platform DIR] (the iOS runtime, once); "
-        "frostline mcp (the tools over MCP stdio); frostline skill (the agent cheat sheet, docs/agent/SKILL.md). See docs/ALPHA-QUICKSTART.md.",
+        "frostline mcp (the tools over MCP stdio); frostline mcp skill (the agent cheat sheet, docs/agent/SKILL.md). See docs/ALPHA-QUICKSTART.md.",
     )
     p.add_argument(
         "--dev-overlay",
@@ -81,17 +80,15 @@ def build_parser(
         ):
             return
         if symbol in (
-            "SCREENSHOT",
             "LOOK",
             "TAP",
-            "STATS",
-            "UI_TREE",
             "SHOT",
             "BLOB",
             "SESSION",
             "ENROLL",
             "CLAIM",
             "EVIDENCE",
+            "PS",
         ):
             from frostline_commands import interactive_specs as specs
         else:
@@ -99,10 +96,10 @@ def build_parser(
         register(sub, getattr(specs, symbol), name=name, examples=examples)
 
     legacy_examples = cast(Callable[..., dict[str, object]], ex)
-    if wanted("prewarm"):
+    if wanted("_prewarm"):
         pw = sub.add_parser(
-            "prewarm", help=argparse.SUPPRESS
-        )  # canon4.12 (lab 4 L4-0060): setup and add call it
+            "_prewarm", help=argparse.SUPPRESS
+        )  # canon4.12 (lab 4 L4-0060) (hidden): setup calls it
         pw.add_argument(
             "--app", action="append", required=True, help="simulator .app; repeatable"
         )
@@ -126,27 +123,44 @@ def build_parser(
             "launch (now), or by the background job after the shared cache is built (later; setup)",
         )
         CU.budget_args(pw)  # lab 4 L4-0100
-    registered("ADD")
-    registered("APPS")
-    registered("REMOVE")
-    registered("DATA")
-    registered("PUSH_FILE")
-    if wanted("trust"):
-        tr = sub.add_parser(
-            "trust",
-            help="root certificates every later launch of the selected device trusts",
+
+    def leaf(group: argparse._SubParsersAction, symbol: str, name: str) -> None:
+        from frostline_commands import interactive_specs, specs
+
+        module = interactive_specs if symbol == "CLAIM" else specs
+        register(group, getattr(module, symbol), name=name)
+
+    if wanted("app"):
+        app = sub.add_parser(
+            "app",
+            help="the simulator builds installed on this box: add, list, remove",
             **ex(
-                "frostline trust add-root lab-ca.pem   trust a local CA (PEM or DER) on this device's later launches",
-                "frostline trust list",
-                "frostline trust remove-root 8ddf7ef4",
+                "frostline app add MyApp.app",
+                "frostline app list",
+                "frostline app remove MyApp",
             ),
         )
-        tr.add_argument("action", choices=["add-root", "remove-root", "list"])
-        tr.add_argument(
-            "target",
-            nargs="?",
-            help="add-root: a certificate file; remove-root: 8+ hex digits of its sha256",
+        group = app.add_subparsers(dest="action", required=True)
+        leaf(group, "ADD", "add")
+        leaf(group, "APPS", "list")
+        leaf(group, "REMOVE", "remove")
+    if wanted("state"):
+        state = sub.add_parser(
+            "state",
+            help="your apps' kept data and named snapshots: list, clear, save, restore, rm, push",
+            **ex(
+                "frostline state list",
+                "frostline state save signed-in --app MyApp",
+                "frostline state push MyApp vault.kdbx",
+            ),
         )
+        group = state.add_subparsers(dest="action", required=True)
+        leaf(group, "STATE_LIST", "list")
+        leaf(group, "STATE_CLEAR", "clear")
+        leaf(group, "STATE_SAVE", "save")
+        leaf(group, "STATE_RESTORE", "restore")
+        leaf(group, "STATE_RM", "rm")
+        leaf(group, "PUSH_FILE", "push")
     if wanted("help"):
         hp = sub.add_parser("help", help="all commands")
         hp.add_argument(
@@ -159,12 +173,15 @@ def build_parser(
     if wanted("net"):
         net = sub.add_parser(
             "net",
-            help="inspect the running device's HTTP(S) connection",
+            help="the device's network: probe a backend from the app, the forwards that carry this machine's backends to it",
             **ex(
                 "frostline net probe 'https://api.example.test/health' --method HEAD",
+                "frostline net status",
+                "on the laptop: frostline net forward 8081",
             ),
         )
-        probe = net.add_subparsers(dest="action", required=True).add_parser(
+        nets = net.add_subparsers(dest="action", required=True)
+        probe = nets.add_parser(
             "probe",
             help="make a read-only HTTP(S) request inside the app",
             formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -176,7 +193,46 @@ def build_parser(
             "--contains",
             help="look for this UTF-8 text in the first 64 KiB of a GET response",
         )
-    registered("TEST")
+        nets.add_parser(
+            "status",
+            help="the forwards this device carries and the address it reaches them at",
+        )
+        fwd = nets.add_parser(
+            "forward",
+            help="on the machine that holds a backend: the device reaches PORT, and each connection leaves from here to localhost:PORT (--to localhost:P for another port). A forward you start is the consent: the box never starts one, and targets stay on this machine's loopback",
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+            epilog="examples:\n  frostline net forward 8081\n  frostline net forward 8081 --to localhost:3000\n  frostline net forward 8081 --end",
+        )
+        fwd.add_argument(
+            "port",
+            metavar="PORT",
+            help="the port the device reaches (NAME:PORT also names the host the app uses)",
+        )
+        fwd.add_argument(
+            "--to",
+            metavar="localhost:P",
+            help="the target on this machine's loopback (default: localhost:PORT)",
+        )
+        fwd.add_argument("--end", action="store_true", help="end the forward of PORT")
+        fwd.add_argument("--as", dest="alias", help=argparse.SUPPRESS)
+        fwd.add_argument("--localhost", action="store_true", help=argparse.SUPPRESS)
+    if wanted("test"):
+        tp = sub.add_parser(
+            "test",
+            help="run an XCTest bundle (test xctest) or a flow file (test flow)",
+            **ex(
+                "frostline test xctest path/to/test-products --list --json",
+                "frostline test flow flows/login.yaml",
+            ),
+        )
+        tests = tp.add_subparsers(
+            dest="action", required=True, parser_class=parser_type
+        )
+        from frostline_commands import specs as test_specs
+
+        register(tests, test_specs.TEST, name="xctest")
+        # `test flow` runs the flow engine: its handler, guard and policy keys are the engine's own, `flow`
+        register(tests, test_specs.FLOW, name="flow").set_defaults(cmd="flow")
 
     if wanted("artifacts"):
         import frostline_artifacts as ART
@@ -187,73 +243,67 @@ def build_parser(
         import frostline_region_record as REGION
 
         REGION.add_parser(sub, legacy_examples)
-    if wanted("selftest"):
-        sub.add_parser(
-            "selftest",
-            help="canon4.10: check the kit, the derived inputs, systemd --user, the CPU set and disk",
-        )
-    if wanted("snapshot"):
-        sn = sub.add_parser(
-            "snapshot",
-            help="capture live threads, or save, restore, list and remove named app-data snapshots",
-        )
-        sn.add_argument("--timeout", type=float, default=20)
-        sn.add_argument("--out", help=argparse.SUPPRESS)
-        sn.add_argument(
-            "--force", action="store_true", help=argparse.SUPPRESS
-        )  # `snapshot save NAME APP --force` (OWN_FORCE: the parser is checked at this level)
-        snap = sn.add_subparsers(dest="action")
-        save = snap.add_parser(
-            "save", help="save a stopped app’s data as a named snapshot"
-        )
-        restore = snap.add_parser(
-            "restore", help="clone a named snapshot into an empty device store"
-        )
-        snap.add_parser(
-            "list", help="your snapshots: name, app, size, when, and your quota"
-        )
-        remove = snap.add_parser("rm", help="delete one of your snapshots")
-        for variant in (save, restore, remove):
-            variant.add_argument("snapshot_name", metavar="NAME")
-        for variant in (save, restore):
-            variant.add_argument(
-                "--limit-mib",
-                type=int,
-                help="refuse a copy above this size (default 2048 MiB)",
-            )
-        save.add_argument("snapshot_app", metavar="APP")
-        save.add_argument(
-            "--force",
-            action="store_true",
-            default=argparse.SUPPRESS,
-            help="replace a snapshot of this name (default: refuse)",
-        )
+
     registered("DOWN")
     registered("PS")
     registered("VERSION")
     registered("STATUS")
-    registered("DEVICES")
-    registered("SCREENSHOT")
-    registered("GC")
-    if wanted("forward"):
-        fwp = sub.add_parser(
-            "forward",
-            help="what this device can reach through its owner's laptop: `forward ls`. A forward is added from the laptop client (frostline forward 8081): the device then reaches ADDRESS:PORT and the connection leaves from the laptop, e.g. to a local dev server or backend only the laptop can reach",
+    if wanted("device"):
+        device = sub.add_parser(
+            "device",
+            help="the devices on this box and their settings: list, types, claim, rotate, appearance, open-url, trust, untrust",
             **ex(
-                "frostline forward ls",
-                "frostline forward address",
-                "on the laptop: frostline forward 8081",
+                "frostline device list",
+                "frostline device rotate landscape-left",
+                "frostline device open-url 'myapp://fixture/list'",
             ),
         )
-        fwp.add_argument(
-            "action",
-            choices=["ls", "address", "agent"],
-            help="ls: this device's live forwards; address: the loopback address this device reaches them at; agent: the box end, started by the laptop client (frames on stdin/stdout)",
+        group = device.add_subparsers(dest="action", required=True)
+        leaf(group, "DEVICES", "list")
+        leaf(group, "DEVICE_TYPES", "types")
+        leaf(group, "CLAIM", "claim")
+        leaf(group, "ROTATE", "rotate")
+        import frostline_posture as POSTURE
+
+        POSTURE.add_appearance_parser(group, legacy_examples, duration)
+        link = group.add_parser(
+            "open-url",
+            help="open a URL on the selected device and capture a fresh presentation",
+            **ex("frostline device open-url 'myapp://fixture/list'"),
         )
-        fwp.add_argument("--id", help=argparse.SUPPRESS)
-        fwp.add_argument("--port", type=int, help=argparse.SUPPRESS)
-        fwp.add_argument("--name", help=argparse.SUPPRESS)
-        fwp.add_argument("--localhost", action="store_true", help=argparse.SUPPRESS)
+        link.add_argument("url")
+        link.add_argument(
+            "--wait",
+            metavar="S",
+            help="wait up to S s (0.1-20; default 4) for a new frame",
+        )
+        link.add_argument("--inline-png", action="store_true", help=argparse.SUPPRESS)
+        trust = group.add_parser(
+            "trust",
+            help="trust a root certificate on every later launch of the selected device (an admin)",
+            **ex(
+                "frostline device trust lab-ca.pem   trust a local CA (PEM or DER) on this device's later launches"
+            ),
+        )
+        trust.add_argument("certificate", help="a certificate file (PEM or DER)")
+        untrust = group.add_parser(
+            "untrust",
+            help="stop trusting a root certificate on later launches of the selected device (an admin)",
+            **ex(
+                "frostline device untrust 8ddf7ef4   the root whose sha256 starts with these hex digits (`frostline status` lists them)",
+                "frostline device untrust lab-ca.pem",
+                "frostline device untrust --all",
+            ),
+        )
+        untrust.add_argument(
+            "certificate",
+            nargs="?",
+            help="a certificate file, or 8+ hex digits of its sha256",
+        )
+        untrust.add_argument(
+            "--all", action="store_true", help="every root added to this device"
+        )
+    registered("GC")
     if wanted("_forward-agent"):
         fa = sub.add_parser(
             "_forward-agent"
@@ -268,90 +318,29 @@ def build_parser(
         )  # (hidden): the forward supervisor's note that an agent ended: its record says why and the device's DNS socket is put back
         fe.add_argument("--id", required=True)
         fe.add_argument("--why", required=True)
-    registered("STATS")
-    if wanted("open-url"):
-        link = sub.add_parser(
-            "open-url",
-            help="open a URL on the selected device and capture a fresh presentation",
-            **ex("frostline open-url 'myapp://fixture/list'"),
-        )
-        link.add_argument("url")
-        link.add_argument(
-            "--wait",
-            metavar="S",
-            help="wait up to S s (0.1-20; default 4) for a new frame",
-        )
-        link.add_argument("--inline-png", action="store_true", help=PNG_HELP)
     registered("LOOK")
     registered("TAP")
-    registered("ROTATE")
-    if wanted("posture", "appearance"):
-        import frostline_posture as POSTURE
-
-        POSTURE.add_display_parsers(sub, legacy_examples, duration, command=command)
-    if wanted("audio"):
-        au = sub.add_parser(
-            "audio",
-            help="the device's sound output, captured on the device clock (16-bit WAV): stats, copy, mux with a frame capture (lab 2 C109)",
-        )
-        au.add_argument("--out", help="copy the WAV here (or, with --mux, the MP4)")
-        au.add_argument(
-            "--mux",
-            metavar="FRAMES_DIR",
-            help="a frame capture (frames.raw + frames.json, CLOCK_MONOTONIC times) to mux with the audio",
-        )
-        au.add_argument(
-            "--fps", type=int, default=60, help="with --mux: the video grid"
-        )
-        au.add_argument(
-            "--window", type=float, default=1.0, help="stats window in seconds"
-        )
-        au.add_argument(
-            "--per-window", action="store_true", help="list RMS/peak for every window"
-        )
-    if wanted("ocr"):
+    if wanted("_ocr"):
         oc = sub.add_parser(
-            "ocr",
-            help="visible text on the current frame: OCR lines with boxes in points (lab 4 L4-0109)",
-        )
+            "_ocr",
+            help=argparse.SUPPRESS,
+        )  # hidden: the scoreboard's ready_text reads visible text with it
         oc.add_argument("--text", help="only the places showing this text")
         oc.add_argument("--contains", action="store_true")
-    registered("PINCH")
-    if wanted("multitouch"):
-        mt = sub.add_parser("multitouch", help="up to 5 fingers from a JSON path list ")
-        mt.add_argument("path")
-        mt.add_argument(
-            "--semantics",
-            choices=("frames", "xctest"),
-            help="frames (default): the samples, linearly interpolated at frame_ms; xctest: play them as XCTest pointer-path "
-            "events, the way Apple's simulator does for XCUITest and agent-device (60 Hz, Recap's curve)",
-        )
+    registered("GESTURE")
     registered("SWIPE")
     registered("RECORD")
-    if wanted("take", "frame"):
+    if wanted("frame"):
         import frostline_frame as FRAME
 
         FRAME.add_parsers(sub, legacy_examples, command=command)
 
     registered("TYPE")
     registered("KEY")
-    registered("WAIT_STABLE")
     registered("LOGS")
     registered("WAIT")
     registered("RUN")
-    registered("UI_TREE")
-    registered("WAIT_FOR")
     registered("MOTION")
-    registered("TAP_LABEL")
-    registered(
-        "TAP_LABEL",
-        name="find",
-        examples=(
-            'frostline find "Settings"',
-            'frostline find "Sign" --contains --wait 5',
-        ),
-    )
-    registered("BACK")
     add_input_options(sub.choices)
     registered("EXPECT")
     registered("DOCTOR")
@@ -361,22 +350,12 @@ def build_parser(
     registered("BLOB")
     registered("SESSION")
     registered("ENROLL")
-    registered("CLAIM")
     registered("EVIDENCE")
     registered("RELAUNCH")
-    registered("FLOW")
     if wanted("_scrub"):
         sub.add_parser(
             "_scrub"
         )  # lab 4 L4-0151 (hidden): the scoreboard's secret scrub of this state's own run dirs
-    if wanted("ls-prep"):
-        lp = sub.add_parser(
-            "ls-prep",
-            help="seed the LaunchServices store and keep an app's registration (one services launch)",
-        )
-        lp.add_argument(
-            "app", help="an app name from frostline apps, or an .app directory"
-        )
     if wanted("_ls-prep"):
         lpb = sub.add_parser(
             "_ls-prep"
@@ -456,7 +435,20 @@ def build_parser(
         sv.add_argument("--resume-sha256", default=None)
         sv.add_argument("overlay_source", nargs="?", help=argparse.SUPPRESS)
         sv.add_argument("--pool-refill", action="store_true", help=argparse.SUPPRESS)
-    G.add_timeouts(sub.choices)  # tooling lane: every verb takes --timeout
+    # tooling lane: every verb takes --timeout. A path verb takes it itself (`device list --deadline 2`), not the word that introduces it.
+    parents = {"app", "state", "device", "net", "artifacts"}
+    G.add_timeouts(
+        {name: parser for name, parser in sub.choices.items() if name not in parents}
+    )
+    for parent in parents & set(sub.choices):
+        group = next(
+            x
+            for x in sub.choices[parent]._actions
+            if isinstance(x, argparse._SubParsersAction)
+        )
+        G.add_timeouts(
+            {f"{parent} {name}": leaf for name, leaf in group.choices.items()}
+        )
     public_help(p)
     CU.fill_examples(
         p

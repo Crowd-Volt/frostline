@@ -345,7 +345,7 @@ func leftAnswer(waited device.Wait) *Failure {
 	switch waited {
 	case device.ForSettle:
 		f := Fail(ClassTimeout, "the call ran out of time waiting for the previous input's screen to settle; nothing was sent")
-		f.Next = "repeat once the screen stops moving (that input's --settle-timeout bounds how long the watch runs), or frostline down"
+		f.Next = "repeat once the screen stops moving (the watch of that input runs for at most 5 app seconds), or frostline down"
 		return f
 	case device.ForLifecycle:
 		return Fail(ClassTimeout, "the call ran out of time waiting for the device's launch, relaunch or teardown to end; nothing was sent")

@@ -300,7 +300,7 @@ func (f runFolder) uiTree(b *report.Bundle, transcript string) string {
 		if !ok {
 			continue
 		}
-		if verb := row.Verb(); verb == "ui-tree" || verb == "find" || verb == "tap-label" {
+		if verb := row.Verb(); verb == "look" || verb == "ui-tree" || verb == "find" { // `look --raw`; the others name older rows
 			if result, has := row.Result(); has && result.Has("nodes") {
 				last = result.Raw()
 			}
@@ -327,7 +327,7 @@ func (f runFolder) flow(b *report.Bundle, transcript string) {
 	var keep []string
 	for _, line := range report.Lines(transcript) {
 		row, ok := report.ParseRow(line)
-		if ok && (row.Verb() == "flow" || strings.Contains(row.ResultCommand(), "flow")) {
+		if ok && strings.Contains(row.ResultCommand(), "flow") {
 			keep = append(keep, line)
 		}
 	}

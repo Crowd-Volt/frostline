@@ -15,10 +15,10 @@ import (
 	"frostline/service"
 )
 
-// statsDefaultSeconds is `stats`' window when none is named (frostline_commands/interactive_specs.StatsArgs).
+// statsDefaultSeconds is `stats`' window when none is named .
 const statsDefaultSeconds = 5.0
 
-// Stats serves `frostline stats` (frostline_commands/observation.stats): one measured window of the app's frame rate, what the
+// Stats serves `frostline frame stats` (the observe family's frame verb hands it the call): one measured window of the app's frame rate, what the
 // screen showed and the memory and CPU of every process of the device. The device runtime measures it (`_runtime state`:
 // it reads the guest's present record and the app's log); the verb checks the window, answers and renders.
 type Stats struct{ Reads }
@@ -27,33 +27,28 @@ type Stats struct{ Reads }
 func (h *Stats) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
 	seconds := statsDefaultSeconds
-	if args, ok := typedArgs[schema.StatsArgs](c.Args); ok && args.Seconds != nil {
+	if args, ok := typedArgs[schema.FrameArgs](c.Args); ok && args.Seconds != nil {
 		seconds = *args.Seconds
 	}
 	if !(seconds >= 0.2 && seconds <= 600) { // a NaN is refused too
-		return h.refuseLaunch(c, "stats", started, cliFail("usage", "--seconds takes 0.2 to 600 (wall seconds)", nil)), nil
+		return h.refuseLaunch(c, "frame", started, cliFail("usage", "--seconds takes 0.2 to 600 (wall seconds)", nil)), nil
 	}
 	if h.State == nil {
-		return h.stepFailure(c, "stats", started, errors.New("no runtime state"))
+		return h.stepFailure(c, "frame", started, errors.New("no runtime state"))
 	}
 	obj, err := h.State.Stats(ctx, h.asker(c), seconds)
 	if err != nil {
-		return h.stepFailure(c, "stats", started, err)
+		return h.stepFailure(c, "frame", started, err)
 	}
 	res, err := stepAnswerOf(obj)
 	if err != nil {
-		return h.stepFailure(c, "stats", started, err)
+		return h.stepFailure(c, "frame", started, err)
 	}
 	scale := 1
 	if n, ok := res["time_scale"].(float64); ok && n >= 1 {
 		scale = int(n)
 	}
-	return h.scaled(c, "stats", started, res, scale, func(status.Marks) []string { return statsLines(res) })
-}
-
-// Native is stats, ready to register: a repeat measures another window.
-func (h *Stats) Native() service.Native {
-	return service.Native{Name: "stats", Handle: h.Handle, Repeat: service.ReadOnly}
+	return h.scaled(c, "frame", started, res, scale, func(status.Marks) []string { return statsLines(res) })
 }
 
 // pyG formats as Python's %g does (six significant digits, no trailing zeros, e or plain by exponent).

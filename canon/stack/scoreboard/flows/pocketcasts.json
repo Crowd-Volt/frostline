@@ -10,7 +10,7 @@
    {
     "src": "fixture:labfiles/www/sample.mp3",
     "to": "files",
-    "note": "lab 4 t50, as canon4.26 does for KeePassium and Delta: frostline push-file --to files (On My iPhone) after the flow's clear, so the picker's 'On My iPhone' holds sample.mp3. NOT RUN on canon4.26 yet (INFERRED); on canon4.25 + L4-0148 the flow reaches the picker and stops there (M, t50-425p-w5)"
+    "note": "lab 4 t50, as canon4.26 does for KeePassium and Delta: frostline state push --to files (On My iPhone) after the flow's clear, so the picker's 'On My iPhone' holds sample.mp3. NOT RUN on canon4.26 yet (INFERRED); on canon4.25 + L4-0148 the flow reaches the picker and stops there (M, t50-425p-w5)"
    }
   ],
   "variant": "hostedtree"

@@ -66,7 +66,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stderr.log:1"
      ],
@@ -89,13 +89,13 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: app fatal error: BUG IN CLIENT OF LIBDISPATCH: Invalid wlh state",
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   runtime (medium): Matched known Frostline/Darling runtime signature libdispatch-invalid-wlh.",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stderr.log:1]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

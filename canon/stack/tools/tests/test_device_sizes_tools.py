@@ -253,12 +253,12 @@ class CliAndStatusContracts(unittest.TestCase):
             F._device_type_variant(dup)
         self.assertEqual(cm.exception.kind, 'usage')
 
-        # Unknown device type points caller to `frostline devices types`
+        # Unknown device type points caller to `frostline device types`
         bad = argparse.Namespace(device_type='iphone-99', variant='', scale=None)
         with self.assertRaises(F.Fail) as cm:
             F._device_type_variant(bad)
         self.assertEqual(cm.exception.kind, 'usage')
-        self.assertIn('devices types', cm.exception.extra.get('next', ''))
+        self.assertIn('device types', cm.exception.extra.get('next', ''))
 
     def test_status_limits_scales_frame_mb_from_device_profile(self):
         # Default 402x874
@@ -274,7 +274,7 @@ class CliAndStatusContracts(unittest.TestCase):
     def test_up_and_test_parsers_accept_device_type(self):
         p = F.parser()
         self.assertEqual(p.parse_args(['up', 'settings', '--device-type', 'iphone-16']).device_type, 'iphone-16')
-        self.assertEqual(p.parse_args(['test', '/tmp/x', '--device-type', '420x912']).device_type, '420x912')
+        self.assertEqual(p.parse_args(['test', 'xctest', '/tmp/x', '--device-type', '420x912']).device_type, '420x912')
 
 
 class CrossToolContracts(unittest.TestCase):

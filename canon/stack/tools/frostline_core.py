@@ -6,28 +6,27 @@
                                                            from its Info.plist; ready at first UI
                                                            (+ stable frame); --doctor = live probes (stall snapshots, signal trace)
                                                            and a doctor report at down
-  frostline snapshot [--timeout S]                         thread snapshot of the session's processes (RUN/stallsnap/)
+  frostline autopsy                                        the live device: thread snapshot of the session's processes (RUN/stallsnap/)
   frostline down                                           end this session: its launch unit by cgroup, then its mounts
   frostline status
-  frostline screenshot [PATH|-]                            402x874 PNG ('-' = PNG bytes on stdout, JSON on stderr)
+  frostline look --out PATH|-                              the screen as a PNG ('-' = PNG bytes on stdout, JSON on stderr)
   frostline tap X Y [--hold MS]                            points (= pixels at 1x)
   frostline swipe X1 Y1 X2 Y2 MS
   frostline type TEXT [--via hid|text]
   frostline key return|backspace|escape|tab|space [--count N]
-  frostline wait-stable [MS] [--timeout S]                 frame content (rows >= 100) unchanged for MS
+  frostline wait --still [--ms MS] [--timeout S]           frame content (rows >= 100) unchanged for MS
   frostline logs [--js|--native|--app-stdout] [--since S] [--cursor N] [--tail N] [--grep RE]
-  frostline ui-tree [--all] [--compact]                    observer view tree (P65): labels, text, frames
-  frostline tap-label LABEL [--contains] [--index K] [--wait S]
-  frostline find LABEL [--contains] [--wait S]             like tap-label without the tap
-  frostline tap --text TEXT [--contains] [--nth K] [--wait S] [--ocr-only]
+  frostline look --raw                                     observer view tree (P65): labels, text, frames
+  frostline tap LABEL [--contains] [--index K] [--wait S] [--scroll N]
+  frostline wait LABEL [--timeout 0]                       the node now (0) or when it appears
+  frostline tap --text TEXT [--contains] [--index K] [--wait S]
                                                            tap visible text: a ui-tree label first, else OCR of the frame (L4-0109)
-  frostline ocr [--text TEXT] [--contains]                 visible text on the frame (OCR lines, boxes in points; L4-0109)
-  frostline back [--timeout S]                             tap the visible back control (+ edge swipe if the pop stalls)
-  frostline flow FILE.yaml [--output DIR] [--dry-run]       run a Maestro-format flow (subset; docs/agent/SKILL.md)
+  frostline key back                                       tap the visible back control (+ edge swipe if the pop stalls)
+  frostline test flow FILE.yaml [--output DIR] [--dry-run]       run a Maestro-format flow (subset; docs/agent/SKILL.md)
   frostline relaunch [--clear-state] [--timeout S]                         native app relaunch: app, DisplayHost chain, darlingserver re-spawned; rest kept
   frostline mcp                                            MCP server on stdio (the Go front; docs/agent/SKILL.md)
-  frostline doctor [RUN] [--stdout]                        compatibility report of a run (tools/frostline_doctor.py)
-  frostline devices                                        every device's session and CPU budget (lab 4 L4-0097/L4-0100)
+  frostline doctor                                         check this machine (the kit, namespace service, systemd --user, CPUs, disk)
+  frostline device list                                        every device's session and CPU budget (lab 4 L4-0097/L4-0100)
 
 lab 4 L4-0097, concurrent devices: --device NAME (anywhere on the command line) or FROSTLINE_DEVICE=NAME runs any command
 against one of several independent devices on this host (own session, state, input and launch lock under
@@ -84,17 +83,23 @@ if TYPE_CHECKING:
 CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 # The installed front: the way to the verbs the Go core answers itself (look, screenshot), which this CLI does not serve.
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
-# The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
-# declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'data', 'devices', 'doctor', 'down', 'expect', 'find', 'flow', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'record', 'push-file', 'relaunch', 'remove', 'report', 'screenshot', 'snapshot', 'stats', 'status', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
-                       'up', 'version', 'wait', 'wait-for', 'wait-stable'})
+# The verbs the Go core serves itself (verbs.json `impl: go`, written to core-dispatch.json by schemagen): this CLI declares their
+# arguments and refuses them, so a caller in this tree reaches them through the installed front.
+GO_SERVED = frozenset(json.loads(Path(__file__).with_name('core-dispatch.json').read_text(encoding='utf-8'))['go'])
+# `app`, `state` and `device` only introduce a leaf: the verb of a call is its path ('device rotate'), as the catalog names it.
+PATH_PARENTS = frozenset({'app', 'device', 'state'})
+
+
+def verb_path(args):
+    """the verb a call names: its first word, or the two words of a path verb ('state push')"""
+    return ' '.join(args[:2]) if len(args) > 1 and args[0] in PATH_PARENTS else (args[0] if args else '')
 
 
 def via_front(me, args):
     """the argv that runs the verb ARGS: the installed front for a verb the Go core serves, else this CLI. ME is
     [python, -B, this CLI, --device NAME] (or just the first three)"""
     args = [str(x) for x in args]
-    if INSTALLED and args and args[0] in GO_SERVED:
+    if INSTALLED and args and verb_path(args) in GO_SERVED:
         return [KIT_FRONT, *me[3:], *args]
     return [*me, *args]
 import frostline_config as FC   # noqa: E402
@@ -265,17 +270,15 @@ if JOURNAL_MINE:
 CALL = {'argv': sys.argv[1:]}
 # devx DX-0004: TTY-aware output. JSON (the agent contract) when stdout is not a terminal or with --json; on a terminal
 # the same objects are rendered as a few plain lines by frostline_human.py. --json/-v/-q are accepted anywhere.
-import frostline_posture as POSTURE  # noqa: E402
 import frostline_open_url as URL  # noqa: E402
 import frostline_markers as MK  # noqa: E402
 import frostline_human as H   # noqa: E402
 H.RECIPE_GATED = GATED
 import frostline_ui as U      # noqa: E402
-import frostline_cliux as CU   # noqa: E402  (tooling lane, audit row 14: aliases, did-you-mean, --minutes, help --json)
+import frostline_cliux as CU   # noqa: E402  (tooling lane, audit row 14: did-you-mean, --minutes, help --json)
 import frostline_guard as G   # noqa: E402  (tooling lane: stdin only for verbs that read it; --timeout on every verb)
 import frostline_errors as ERR   # noqa: E402  (tooling lane, audit section 7: errors that say what to do next)
 ARGV, GFLAGS = H.strip_global_flags(sys.argv[1:])
-ARGV = CU.canonical(ARGV)   # `frostline list` = `frostline apps`, `ui` = `ui-tree`
 HUMAN = not H.wants_json(GFLAGS['json'])
 UIO = U.UI(json_out=not HUMAN, verbose=GFLAGS['verbose'], quiet=GFLAGS['quiet'])
 
@@ -283,7 +286,7 @@ UIO = U.UI(json_out=not HUMAN, verbose=GFLAGS['verbose'], quiet=GFLAGS['quiet'])
 class Fail(Exception):
     def __init__(self, kind, message, **extra):
         if kind in ('busy', 'full') and not extra.get('next'):
-            extra['next'] = 'frostline devices'
+            extra['next'] = 'frostline device list'
         if kind == 'launch-failed' and not extra.get('reason'):
             extra['reason'] = message or 'supervisor ended before readiness'
         super().__init__(message)
@@ -295,35 +298,35 @@ class Fail(Exception):
 NEXT_BY_KIND = {
     'capture-start': 'frostline record --status DIR',
     'cleanup-failed': 'ask the administrator to check cleanup helper permissions and retry down',
-    'no-session': 'frostline up NAME   (frostline apps lists the names; frostline status says what is running)',
+    'no-session': 'frostline up NAME   (frostline app list lists the names; frostline status says what is running)',
     'busy': 'frostline down   (or use another device: --device d2)',
     'expectation': 'open the screenshot named in this error; the step before it did not do what the drive assumed',
-    'timeout': 'frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)',
-    'not-navigated': 'frostline ui-tree --compact   (where you are), then tap the screen\'s own close/back control (tap-label NAME)',
-    'not-found': 'frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10',
+    'timeout': 'frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)',
+    'not-navigated': 'frostline look   (where you are), then tap the screen\'s own close/back control (tap NAME)',
+    'not-found': 'frostline look   (the visible labels), or wait LABEL --timeout 10',
     'session-ended': 'frostline up NAME --minutes N   (a take records one session: start it with more --minutes; frostline status shows the time left)',
-    'gone': 'frostline doctor --last   (why the app exited), then frostline up NAME',
+    'gone': 'frostline autopsy   (why the app exited), then frostline up NAME',
     'usage': 'frostline %s --help',
-    'error': 'frostline doctor --last',
+    'error': 'frostline autopsy',
     'permission': 'write under /tmp, e.g. frostline %s /tmp/out',
     'unsupported': 'frostline update   (a newer kit may have it)',
-    'no-first-frame': 'frostline status, then frostline screenshot PATH to check the device display',
+    'no-first-frame': 'frostline status, then frostline look --out PATH to check the device display',
     'still': 'frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   '
              '(--min-frames 1 keeps a take of a still screen)',
-    'no-effect': 'frostline screenshot and frostline ui-tree --compact   (is the target there and uncovered?), then the action again',
+    'no-effect': 'frostline look --out PATH and frostline look   (is the target there and uncovered?), then the action again',
     'occluded': 'frostline key return (dismiss the keyboard), or --allow-occluded',
-    'mismatch': 'frostline ui-tree --compact   (check what the field holds), then type again',
-    'not-drawn': 'frostline screenshot   (is it on screen?), or tap --text LABEL (OCR)',
-    'launch-failed': 'frostline doctor --last',
+    'mismatch': 'frostline look   (check what the field holds), then type again',
+    'not-drawn': 'frostline look --out PATH   (is it on screen?), or tap --text LABEL (OCR)',
+    'launch-failed': 'frostline autopsy',
     'verify': 'frostline doctor',
-    'flow-failed': 'frostline screenshot and frostline ui-tree --compact at the failing step',
+    'flow-failed': 'frostline look --out PATH and frostline look at the failing step',
     'disk': 'free disk space (frostline doctor lists what Frostline keeps), then retry',
     'ambiguous': 'add --index N or a longer label', 'selection-changed': 'read the current tree and retry',
     'ownership': 'record into a new output directory (the existing take is kept as it is)',
     'publication': 'keep the recording named in the message and ask the administrator to check the outputs directory',
     'session': 'frostline status   (the session changed), then start the recording again',
-    'device-failed': 'frostline status   (is the app still up?), then repeat; frostline doctor --last if it repeats',
-    'tool-failed': 'frostline doctor --host   (a host tool failed or is missing)',
+    'device-failed': 'frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats',
+    'tool-failed': 'frostline doctor   (a host tool failed or is missing)',
     'internal': 'frostline report --out /tmp   (a bundle to attach)',
     'stale-ref': 'frostline look --only buttons   (or use the fresh @eN~sG refs returned in rows)',
 }
@@ -331,7 +334,7 @@ NEXT_BY_KIND = {
 
 def default_next(kind, cmd):
     if kind == 'full':
-        return 'frostline devices'
+        return 'frostline device list'
     n = ('frostline down; frostline up APP   (restart with the Metal renderer)' if kind == 'metal-mismatch' else NEXT_BY_KIND.get(kind))
     return n % (cmd or 'CMD') if n and '%s' in n else n
 
@@ -351,7 +354,7 @@ def session_time_scale(s=None):
 # ------------------------------------------------------------------------------------------------ time units (lab 5 r5)
 # Every duration and timeout an agent gives to a live device is APP time: what the app's own clock measures. On a device
 # started with --time-scale N that lasts N times longer on the host (MEASURED on a lab box, 4.37.2, N=8: swipe 1000 ms = 8.1 s
-# wall, wait-for --timeout 2 = 16.6 s). A value may say so: "app:4s" (the default, same as "4s") or "wall:64s" (host time,
+# wall, wait --timeout 2 = 16.6 s). A value may say so: "app:4s" (the default, same as "4s") or "wall:64s" (host time,
 # divided by N). Limits are checked in app time and the message gives both. Every duration a command resolved is echoed in
 # its result as time.durations.NAME = {app_ms, wall_ms, given} with time.scale and time.base, so nobody converts by hand.
 # Launch-type timeouts (up, relaunch, down, prewarm, snapshot) stay host seconds and say so in their help.
@@ -405,7 +408,7 @@ frostline help time: durations on a --time-scale device
 
     frostline swipe 200 600 200 300 4s          4 s for the app (64 s on the host at --time-scale 16)
     frostline swipe 200 600 200 300 wall:64s    the same swipe, given in host time
-    frostline wait-for "Done" --timeout 10      10 app seconds
+    frostline wait "Done" --timeout 10      10 app seconds
     frostline record /tmp/take --seconds 5      5 app seconds of frames
 
   Spellings: 800 (the argument's own unit: ms for gestures, seconds for timeouts), 800ms, 1.5s, app:4s, wall:64s.
@@ -413,8 +416,8 @@ frostline help time: durations on a --time-scale device
   Every result carries time: {base: "app", scale: N, durations: {NAME: {app_ms, wall_ms, given}}}, and ms / app_ms
   for how long the command itself took.
 
-  App time: tap, swipe, pinch, key --hold, multitouch, wait-for, wait-stable, find --wait,
-  tap-label --wait, tap --text --wait, rotate --wait, record --seconds, and every wait and timeout inside a flow.
+  App time: tap, swipe, gesture, key --hold-ms, wait, wait --still, find --wait,
+  tap --wait, tap --text --wait, rotate --wait, record --seconds, and every wait and timeout inside a flow.
   Host time (the device is not running yet, or is being restarted): up --timeout, relaunch, down, prewarm,
   snapshot.
 """
@@ -535,7 +538,7 @@ def emit(obj, stream=None):
         if obj.get('ok', True) is False and obj.get('error'):
             lines = H.failure(UIO, obj.get('cmd'), obj.get('error'), obj.get('message'), obj)
             print('\n'.join(lines), file=sys.stderr, flush=True)
-        elif not GFLAGS['quiet'] or obj.get('cmd') in ('ui-tree', 'find', 'apps', 'status'):
+        elif not GFLAGS['quiet'] or obj.get('cmd') in ('look', 'app list', 'status'):
             lines = H.render(UIO, obj.get('cmd'), obj, CFG)
             if lines:
                 print('\n'.join(lines), flush=True)
@@ -555,13 +558,13 @@ def transcript(obj):
         if run.is_dir():
             with open(run / 'agent-calls.jsonl', 'a') as f:
                 # tap-label and OCR report raw display points. Record the orientation when the CLI wrote them.
-                orientation = scene_orientation(s) if s.get('frames') and obj.get('cmd') in ('tap', 'tap-label') else None
+                orientation = scene_orientation(s) if s.get('frames') and obj.get('cmd') == 'tap' else None
                 # Keep the execution result, but never persist a flow's raw
                 # argv. Environment values can appear in several argv forms.
-                argv = ['flow'] if obj.get('cmd') == 'flow' else CALL['argv']
+                argv = ['test', 'flow'] if obj.get('cmd') == 'flow' else CALL['argv']
                 result = {k: v for k, v in obj.items() if k != '_surprise'} if '_surprise' in obj else obj
-                if obj.get('cmd') == 'open-url':
-                    argv = ['open-url']
+                if obj.get('cmd') == 'device open-url':
+                    argv = ['device', 'open-url']
                     if isinstance(obj.get('frame'), dict):
                         result = dict(result, frame={k: v for k, v in obj['frame'].items() if k != 'png_b64'})
                 entry = {'t': round(T_START, 3), 'argv': argv, 'result': result}
@@ -1265,7 +1268,7 @@ class ReadyWatch:
             raw = raw or frame_bytes(self.s)
             self.pixel, self.sha, self.by = now, hashlib.sha256(raw).hexdigest() if raw else None, 'system-alert'
             self.reason = ('a system alert is on screen (%s): the app is inactive behind it until it is answered, so it '
-                           'has not reported ui-ready. Answer it: frostline ui-tree --compact, then tap-label a button' % self.alert[1])
+                           'has not reported ui-ready. Answer it: frostline look, then tap a button' % self.alert[1])
             return
         if self.deferred_candidate is not None:
             if sample_deferred:
@@ -1606,8 +1609,8 @@ def plan_text_keys(keys, hold_ms=None, gap_ms=40):
 
 
 INPUT_COMMANDS = {
-    'tap', 'tap-label', 'swipe', 'pinch', 'multitouch',
-    'key', 'type', 'back', 'rotate', 'appearance', 'posture', 'open-url', 'relaunch',
+    'tap', 'swipe', 'gesture',
+    'key', 'type', 'device rotate', 'device appearance', 'device open-url', 'relaunch',
 }
 
 def send_plan(s, steps, timeout=10.0, retry=True, sensitive=False):
@@ -1653,7 +1656,7 @@ def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=
                 # lab 2 wave 1b (H13): a generic app may reach ready before its first uis-initialization row; resolve now
                 ctx = s.get('context') or (context_id(fr, bounded=True) if pinned_frames else context_id(fr))
                 if not ctx:
-                    raise Fail('not-found', 'no CA context id yet (the app has not logged a uis-initialization row with a level-0 context)', next='frostline wait-stable, then repeat the call')
+                    raise Fail('not-found', 'no CA context id yet (the app has not logged a uis-initialization row with a level-0 context)', next='frostline wait --still, then repeat the call')
                 ctx = int(ctx)
             payload = struct.pack('<IIII', PLAN_MAGIC, 2, ctx, len(steps)) + b''.join(steps)
             fd = os.open(fr / ('frostline-input-plan-%d.bin' % n), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1854,22 +1857,22 @@ def text_cmd_stall(fr: 'Path | str', n: int, waited_s: float, timeout: float) ->
     if not taken and started is None:
         state = 'no-pickup'
         why = 'the in-app observer did not pick it up in %gs (it is not running)' % timeout
-        nxt = 'frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)'
+        nxt = 'frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)'
     elif started is not None:
         state = 'walking'
         walked = min(max(0.0, time.time() - started[0]), max(0.0, waited_s))   # a mark with an old mtime cannot out-wait the wait
         lead = ('started after %.1f s in the main-thread queue and ' % (queued_ms / 1000) if queued_ms is not None else '')
         why = "read %shas not finished walking the tree after %.1f s (the app's main thread is busy or blocked)" % (lead, walked)
-        nxt = 'retry with a longer timeout (frostline wait-for LABEL --timeout 20), or ui-tree --compact to read less; ' + relaunch
+        nxt = 'retry with a longer timeout (frostline wait LABEL --timeout 20), or look (it reads less); ' + relaunch
     elif n > 1 and _stuck_before(base, n):
         state = 'blocked'
         why = "the app's main thread has not started this read or the one before it (blocked)"
-        nxt = ('frostline relaunch (restarts the app, keeps its data); a longer wait (frostline wait-for LABEL --timeout 20) '
+        nxt = ('frostline relaunch (restarts the app, keeps its data); a longer wait (frostline wait LABEL --timeout 20) '
                'only helps if the app is busy rather than blocked')
     else:
         state = 'queued'
         why = "the app's main thread has not started the read after %.1f s (busy or blocked)" % waited_s
-        nxt = ('retry with a longer timeout (frostline wait-for LABEL --timeout 20); frostline status shows how busy the host is; '
+        nxt = ('retry with a longer timeout (frostline wait LABEL --timeout 20); frostline status shows how busy the host is; '
                + relaunch)
     return {'state': state, 'taken': taken, 'started': started is not None, 'queued_ms': queued_ms,
             'waited_ms': waited_ms, 'why': why, 'next': nxt}
@@ -2504,8 +2507,9 @@ def preflight():
     return free_gb
 
 
-def cmd_selftest(a):
-    """canon4.10: kit + setup outputs + systemd --user + CPU set + disk, without launching (install.sh step 9)."""
+def selftest_checks():
+    """canon4.10: kit + setup outputs + systemd --user + CPU set + disk, without launching (install.sh step 9). `frostline doctor`
+    adds these to its machine check: (checks by name, warnings)."""
     checks = {}
 
     def check(name, fn):
@@ -2587,18 +2591,15 @@ def cmd_selftest(a):
     for name, fn in (('kit', kit), ('machine', machine), ('systemd_user', systemd_user), ('cpus', cpus), ('cpu_features', cpu_features),
                      ('disk', disk), ('resources', resources), ('indium_metal', indium_metal), ('shared_cache', shared_cache)):
         check(name, fn)
-    ok = all(c.get('ok') for c in checks.values())
-    out = dict(ok=ok, state=str(R), home=str(CANON.parent), checks=checks)
+    warnings = []
     im = checks.get('indium_metal') or {}
     msl = im.get('msl_source_compilation') or {}
     if im.get('provisioned') and msl and not msl.get('usable'):   # lab 4 L4-0197 (ERGONOMICS-PROPOSAL #7, dogfood 4.34)
-        out['warnings'] = [{'check': 'indium_metal.msl_source_compilation', 'detail': msl.get('detail'),
-                            'message': 'run-time shader compilation is unavailable: apps that compile Metal shaders while running '
-                                       '(Skia canvases, some games) come up ready but draw blank',
-                            'next': 'sudo apt install clang-19 llvm-19 llvm-19-dev'}]
-    if not ok:
-        raise Fail('verify', 'selftest failed: ' + ', '.join(k for k, c in checks.items() if not c.get('ok')), next='frostline doctor --host   (each failed check names its fix)', **out)
-    return out
+        warnings = [{'check': 'indium_metal.msl_source_compilation', 'detail': msl.get('detail'),
+                     'message': 'run-time shader compilation is unavailable: apps that compile Metal shaders while running '
+                                '(Skia canvases, some games) come up ready but draw blank',
+                     'next': 'sudo apt install clang-19 llvm-19 llvm-19-dev'}]
+    return checks, warnings
 
 
 READAHEAD_TOOL = Path(CLI_FILE).resolve().parent / 'readahead.py'
@@ -3245,7 +3246,7 @@ def capacity_check(evict=True):
         return b
     held = [h for h in held if not h.get('pool')]   # a standby is the host's: never named as a device to stop
     nxt = [_next_down(h) for h in held][:1]
-    nxt.append('frostline devices   (who holds what)')
+    nxt.append('frostline device list   (who holds what)')
     # lab 4 L4-0254 (4.36 review): `next` is one actionable command, as in every other refusal (human output printed the
     # list's Python repr); the alternatives go in next_options
     raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt[0], next_options=nxt)
@@ -3275,7 +3276,7 @@ def allocate_cpus(want, slots):
         if n + need_rest > len(free):
             raise Fail('full', '--cpus %d: only %d CPUs are free of fixed budgets (%s; fixed: %s)%s' % (
                 n, len(free), cpu_text(free) or '-', cpu_text(fixed) or '-', '; live auto devices keep at least one' if auto else ''),
-                next='frostline devices   (who holds what)')
+                next='frostline device list   (who holds what)')
         cpus = sorted(free[-n:])
         rest = [c for c in free if c not in cpus]
         moved = {}
@@ -3579,7 +3580,7 @@ def frame_rate_status(s, frames_dir=None):
     """lane active-density r3: {'hz', 'mode', 'text', ...}: the supervisor's decision (session) and, while the device runs, the rate
     DisplayHost actually uses (display.present + 128)"""
     import frostline_rate as RATE
-    fr = dict(s.get('frame_rate') or {'hz': RATE.FAST, 'mode': 'fixed' if s.get('frame_rate_mode') == 'fixed' else 'adaptive'})
+    fr = dict(s.get('frame_rate') or {'hz': RATE.FAST, 'mode': 'adaptive'})
     eff = RATE.read_effective(frames_dir) if frames_dir else None
     if eff is not None:
         fr['display_hz'] = eff['hz']
@@ -3792,10 +3793,13 @@ def _snapshot_quota():
     return read('FROSTLINE_SNAPSHOT_MAX_COUNT', SNAPSHOT_MAX_COUNT), read('FROSTLINE_SNAPSHOT_MAX_MIB', SNAPSHOT_MAX_MIB)
 
 
-def _clone_app_data(src, dst, limit_mib, *, snapshot_bundle=None, limit_flag='--from-limit-mib', quota_bytes=None, replace=False):
+CLONE_LIMIT_MIB = 2048   # the most one saved home may carry into a copy (--from, state save) when a caller names no other
+
+
+def _clone_app_data(src, dst, limit_mib=None, *, snapshot_bundle=None, limit_flag=None, quota_bytes=None, replace=False):
     """Clone one saved home. QUOTA_BYTES (snapshot save): what is left of the member's snapshot quota; the clone stops there."""
     import appdata
-    limit = (int(limit_mib) if limit_mib else 2048) << 20   # 0 or absent: the default, as before snapshots
+    limit = (int(limit_mib) if limit_mib else CLONE_LIMIT_MIB) << 20   # 0 or absent: the default
     quota_hit = quota_bytes is not None and quota_bytes < limit
     if quota_hit:
         limit = quota_bytes
@@ -3807,9 +3811,10 @@ def _clone_app_data(src, dst, limit_mib, *, snapshot_bundle=None, limit_flag='--
         if error.kind == 'too-big' and quota_hit:
             count, mib = _snapshot_quota()
             raise Fail('full', 'this snapshot would go over your snapshot quota (%d MiB of saved data in total)' % mib,
-                       next='frostline snapshot list   (what you hold), then frostline snapshot rm NAME', **extra) from None
+                       next='frostline state list   (what you hold), then frostline state rm NAME', **extra) from None
         if error.kind == 'too-big':
-            extra = dict(extra, next='retry with %s N (the data is at least %d bytes)' % (limit_flag, extra['bytes']))
+            extra = dict(extra, next=('retry with %s N (the data is at least %d bytes)' % (limit_flag, extra['bytes'])) if limit_flag
+                         else 'the data is at least %d bytes: over the %d MiB a copy may carry; start without --from' % (extra['bytes'], CLONE_LIMIT_MIB))
         raise Fail(kinds.get(error.kind, 'internal'), error.message, **extra) from None
 
 
@@ -3837,7 +3842,7 @@ def app_data_fork(source, store, bundle_id, limit_mib=None):
                    next='frostline --device %s down   (then this up again)' % source)
     if (store / 'home').is_dir() or (store / 'home.old').is_dir():
         raise Fail('usage', 'device %s already has saved data for %s: --from never overwrites it' % (DEVICE or 'default', bundle_id),
-                   next='frostline data clear %s   (on this device, then this up again), or leave out --from' % bundle_id)
+                   next='frostline state clear %s   (on this device, then this up again), or leave out --from' % bundle_id)
     return dict(_clone_app_data(src, store, limit_mib), device=source)
 
 
@@ -3910,7 +3915,7 @@ def _clear_keychain(a):
 
 
 def app_data_clear(store, keychain=True, force=False):
-    """Wipe one app's saved data on one device (up/relaunch --clear-state, `frostline data clear`). Moved aside first, so a
+    """Wipe one app's saved data on one device (up/relaunch --clear-state, `frostline state clear`). Moved aside first, so a
     launch never sees half a tree. canon4.33 L4-0184: like `simctl uninstall` + install on a Mac, this resets the data
     container, the app-group containers, Library/Preferences (group.* suites included), cookies and HTTP storage, caches and
     tmp. canon4.35: the keychain goes too unless keychain=False (--keep-keychain: the Mac simulator keeps the keychain across
@@ -4190,7 +4195,7 @@ def _device_type_variant(a):
         try:
             prof = DEV.resolve_type(dt, _devices_dir())
         except ValueError as e:
-            raise Fail('usage', str(e), next='frostline devices types') from None
+            raise Fail('usage', str(e), next='frostline device types') from None
         a.variant = '+'.join(x for x in (a.variant, 'devicetype.' + prof['id']) if x)
         return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
     m = re.search(r'(?:^|\+)devicetype\.([a-z0-9][a-z0-9-]{1,40})(?:$|\+)', a.variant or '')
@@ -4199,7 +4204,7 @@ def _device_type_variant(a):
             prof = DEV.resolve_type(m.group(1), _devices_dir())
             return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
         except ValueError as e:
-            raise Fail('usage', str(e), next='frostline devices types') from None
+            raise Fail('usage', str(e), next='frostline device types') from None
     try:
         prof = DEV.resolve_type(DEV.DEFAULT_ID, _devices_dir())
         return DEV.profile_summary(prof, scale=getattr(a, 'scale', None))
@@ -4273,7 +4278,7 @@ def _resolve_caller_app(a, name):
             return name
         hit = H.resolve_registry_app(CFG, name)
         if hit is None and route == 'relaunch':
-            raise Fail('not-found', 'no added app matches --app', next='frostline apps')
+            raise Fail('not-found', 'no added app matches --app', next='frostline app list')
         return hit
     if IN_RUN:
         return H.resolve_registry_app(CFG, name)
@@ -5659,8 +5664,7 @@ def stop_execs(grace=3.0, sid=None):
     return out
 
 
-APP_DATA_INPUT_VERBS = {'tap', 'tap-label', 'swipe', 'pinch', 'multitouch', 'key', 'type',
-                        'back', 'scroll', 'clear-text', 'rotate'}
+APP_DATA_INPUT_VERBS = {'tap', 'swipe', 'gesture', 'key', 'type', 'device rotate'}
 
 
 def saved_data_holder(key, session, now=None):
@@ -6473,11 +6477,11 @@ def native_frame(s, scale=0, timeout=30.0):
     info = json.loads(js.read_text())
     try:
         if not info.get('ok'):
-            raise Fail('device-failed', 'native screenshot failed: the device answered %s' % info.get('error'), next='frostline status   (is the app still up?), then frostline screenshot without --native')
+            raise Fail('device-failed', 'native screenshot failed: the device answered %s' % info.get('error'), next='frostline status   (is the app still up?), then frostline look --out PATH without --native')
         raw = data.read_bytes()
         w, h = int(info['w']), int(info['h'])
         if len(raw) != w * h * 4:
-            raise Fail('device-failed', 'native screenshot is %d bytes, not %dx%d (%d expected)' % (len(raw), w, h, w * h * 4), next='frostline screenshot without --native, then frostline doctor --last')
+            raise Fail('device-failed', 'native screenshot is %d bytes, not %dx%d (%d expected)' % (len(raw), w, h, w * h * 4), next='frostline look --out PATH without --native, then frostline autopsy')
         rgba = bytearray(raw)
         rgba[0::4], rgba[2::4] = raw[2::4], raw[0::4]   # BGRA -> RGBA
         return bytes(rgba), w, h, info
@@ -6559,7 +6563,7 @@ def _forward_session():
 
 def cmd_forward_ended(a):
     """`_forward-ended --id ID --why TEXT`: the root forward supervisor's note, as the service user, that the agent died: the record
-    says why (status / forward ls show it) and the device's DNS socket is put back now, not at the next status (review 10 N5)"""
+    says why (status / net status show it) and the device's DNS socket is put back now, not at the next status (review 10 N5)"""
     import frostline_forward as FWD
     if not a.id or not a.why:
         raise Fail('usage', '_forward-ended --id ID --why TEXT is run by the forward supervisor')
@@ -6570,13 +6574,13 @@ def cmd_forward_ended(a):
 
 
 def cmd_forward_agent(a):
-    """`_forward-agent`: the box end of `frostline forward` (frostline_forward.py), started as the account by its forward broker
-    (`forward agent`). It asks the namespace service for the lease (the address, the marked listener, the rules) and speaks frames on
-    stdin/stdout until the laptop or the device goes. `forward ls` and `forward address` are the Go core's."""
+    """`_forward-agent`: the box end of `frostline net forward` (frostline_forward.py), started as the account by its forward broker
+    (`_forward-agent`). It asks the namespace service for the lease (the address, the marked listener, the rules) and speaks frames on
+    stdin/stdout until the laptop or the device goes. `net status` is the Go core's."""
     import frostline_forward as FWD
     bad = FWD.check_spec({'id': a.id, 'port': a.port, 'name': a.name})
     if bad:
-        raise Fail(bad[0], bad[1], next='frostline forward ls')
+        raise Fail(bad[0], bad[1], next='frostline net status')
     localhost = getattr(a, 'localhost', False)
     sys.stdout.flush()
     rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name, 'localhost': localhost}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE)
@@ -6740,7 +6744,7 @@ def ocr_frame(s):
     except LookupError as e:   # canon4.16: fetched on first use into STATE/ocr (frostline_ocr.fetch)
         raise Fail('unsupported', str(e))
     except (RuntimeError, subprocess.TimeoutExpired) as e:
-        raise Fail('tool-failed', 'ocr failed: %s' % e, next='frostline doctor --host   (the OCR helper), or read the screen with frostline ui-tree --compact')
+        raise Fail('tool-failed', 'ocr failed: %s' % e, next='frostline doctor   (the OCR helper), or read the screen with frostline look')
 
 
 def _ocr_lines(r):
@@ -6757,7 +6761,7 @@ def cmd_ocr(a):
         if not out['matches']:   # r25 T3: the ordinary "not there" answer has a class, a sentence and a next step, as `find` and `tap --text` give
             raise Fail('not-found', 'no visible text %r in the OCR of the current frame (%d lines read)' % (a.text, len(r['lines'])),
                        matches=[], ocr_ms=r['ms'], engine=r['engine'], visible=[ln['text'] for ln in r['lines']][:30],
-                       next='frostline ocr   (every line the OCR read), or frostline ui-tree --compact   (the labels the app declares)')
+                       next='frostline look   (the labels the app declares), or frostline look --raw   (every node)')
     else:
         out['lines'] = _ocr_lines(r)
     return out
@@ -6767,57 +6771,56 @@ TAP_READY_TIMEOUT_S = 2.0   # as the flow's waitToSettleTimeoutMs default
 
 
 def _tap_text_pick(O: ModuleType, nodes: list[dict[str, Any]], a: argparse.Namespace) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """the nodes whose label is a.text and the one `tap --text` taps (exact match first, then a button, the last, or --nth)"""
+    """the nodes whose label is a.text and the one `tap --text` taps (exact match first, then a button, the last, or --index)"""
     hits = match(nodes, a.text, False) or (match(nodes, a.text, True) if a.contains else [])
     if not hits:
         return [], {}
     exact = [n for n in hits if O.tokens(a.text) in [O.tokens(str(n.get(k, ''))) for k in ('label', 'text', 'id')]]
     pool = exact or hits
     pick = [n for n in pool if n.get('button')] or pool
-    return hits, (pick[a.nth] if a.nth is not None and a.nth < len(pick) else pick[-1])
+    return hits, (pick[a.index] if a.index is not None and a.index < len(pick) else pick[-1])
 
 
 def cmd_tap_text(a):
     """lab 4 L4-0109: tap visible text. Label first (the ui-tree, as tap-label), then the frame's text (OCR); the caller's
-    coordinates are the last resort. An OCR match that is not unique is refused unless --nth picks one (0 = top-left first)."""
+    coordinates are the last resort. An OCR match that is not unique is refused unless --index picks one (0 = top-left first)."""
     import frostline_ocr as O
     s = live_session()
     deadline = time.time() + dur(a.wait or 0, '--wait', 's', n=session_time_scale(s)) * session_time_scale(s)   # lab 5 r5: app time
-    hold_ms = 80 if a.hold is None else a.hold
+    hold_ms = 80 if a.hold_ms is None else a.hold_ms
     while True:
-        if not a.ocr_only:
-            nodes = get_tree(s).get('nodes', [])
-            hits, node = _tap_text_pick(O, nodes, a)
-            if hits:
-                ready, gone = None, False
-                if os.environ.get('FROSTLINE_TAP_READY', '1') != '0' and not _transient_target(node, nodes):
-                    # W2-tap lab 4 11-25: a tap sent while the screen is still being presented is lost (MEASURED: the welcome
-                    # screen's Log In, tapped right after `up` returned, did not navigate in 20 % of 74 cycles once the tap
-                    # arrived early; the status bar was still filling in). The flow's tap-ready rule, now for `tap --text`:
-                    # wait for a quiet screen, then read the target again.
-                    ready = _ready_to_tap(s, TAP_READY_TIMEOUT_S)
-                    if ready['waited']:
-                        nodes = get_tree(s).get('nodes', [])
-                        again, picked = _tap_text_pick(O, nodes, a)
-                        if again:
-                            hits, node = again, picked
-                            rebase_armed_settle(s, nodes)   # what the app did during the wait is not the tap's effect
-                        else:
-                            gone = True   # the target left while the screen settled: no tap at the old place; --wait and OCR decide
-                            rebase_armed_settle(s, nodes)   # the OCR fallback's tap is measured from this screen, not the one before the wait
-                if not gone:
-                    x, y = node['c']
-                    set_input_baseline(s, nodes)
-                    n, r = send_plan(s, plan_tap(x, y, hold_ms))
-                    out = {'ok': FRAME.plan_done(r), 'via': 'label',
-                           'text': None if node.get('secure') else node.get('label') or node.get('text'), 'cls': node['cls'],
-                           'tap': [x, y], 'frame': node['f'], 'candidates': len(hits), 'plan': n, 'injector': r.get('status')}
-                    if ready and ready['waited']:
-                        out['ready'] = ready
-                        if not ready.get('quiet'):
-                            out['next'] = ('the screen did not go quiet within %g s (a video, a game or a spinner keeps it moving) and the '
-                                           'tap went anyway: FROSTLINE_TAP_READY=0 taps at once, without this wait' % TAP_READY_TIMEOUT_S)
-                    return out
+        nodes = get_tree(s).get('nodes', [])
+        hits, node = _tap_text_pick(O, nodes, a)
+        if hits:
+            ready, gone = None, False
+            if os.environ.get('FROSTLINE_TAP_READY', '1') != '0' and not _transient_target(node, nodes):
+                # W2-tap lab 4 11-25: a tap sent while the screen is still being presented is lost (MEASURED: the welcome
+                # screen's Log In, tapped right after `up` returned, did not navigate in 20 % of 74 cycles once the tap
+                # arrived early; the status bar was still filling in). The flow's tap-ready rule, now for `tap --text`:
+                # wait for a quiet screen, then read the target again.
+                ready = _ready_to_tap(s, TAP_READY_TIMEOUT_S)
+                if ready['waited']:
+                    nodes = get_tree(s).get('nodes', [])
+                    again, picked = _tap_text_pick(O, nodes, a)
+                    if again:
+                        hits, node = again, picked
+                        rebase_armed_settle(s, nodes)   # what the app did during the wait is not the tap's effect
+                    else:
+                        gone = True   # the target left while the screen settled: no tap at the old place; --wait and OCR decide
+                        rebase_armed_settle(s, nodes)   # the OCR fallback's tap is measured from this screen, not the one before the wait
+            if not gone:
+                x, y = node['c']
+                set_input_baseline(s, nodes)
+                n, r = send_plan(s, plan_tap(x, y, hold_ms))
+                out = {'ok': FRAME.plan_done(r), 'via': 'label',
+                       'text': None if node.get('secure') else node.get('label') or node.get('text'), 'cls': node['cls'],
+                       'tap': [x, y], 'frame': node['f'], 'candidates': len(hits), 'plan': n, 'injector': r.get('status')}
+                if ready and ready['waited']:
+                    out['ready'] = ready
+                    if not ready.get('quiet'):
+                        out['next'] = ('the screen did not go quiet within %g s (a video, a game or a spinner keeps it moving) and the '
+                                       'tap went anyway: FROSTLINE_TAP_READY=0 taps at once, without this wait' % TAP_READY_TIMEOUT_S)
+                return out
         r = ocr_frame(s)
         ms = O.find(r['lines'], a.text, a.contains)
         if ms or time.time() >= deadline:
@@ -6827,12 +6830,12 @@ def cmd_tap_text(a):
         raise Fail('not-found', 'no visible text %r (ui-tree labels and OCR)' % a.text, ocr_ms=r['ms'],
                    visible=[ln['text'] for ln in r['lines']][:60])
     ms.sort(key=lambda m: (m['c'][1], m['c'][0]))
-    if len(ms) > 1 and a.nth is None:
-        raise Fail('ambiguous', '%d places show %r; pick one with --nth K (0 = top-left first)' % (len(ms), a.text),
+    if len(ms) > 1 and a.index is None:
+        raise Fail('ambiguous', '%d places show %r; pick one with --index K (0 = top-left first)' % (len(ms), a.text),
                    matches=ms, ocr_ms=r['ms'])
-    if a.nth is not None and a.nth >= len(ms):
-        raise Fail('usage', '--nth %d but only %d matches' % (a.nth, len(ms)), matches=ms)
-    m = ms[a.nth or 0]
+    if a.index is not None and a.index >= len(ms):
+        raise Fail('usage', '--index %d but only %d matches' % (a.index, len(ms)), matches=ms)
+    m = ms[a.index or 0]
     x, y = m['c']
     n, res = send_plan(s, plan_tap(x, y, hold_ms))
     return {'ok': FRAME.plan_done(res), 'via': 'ocr', 'text': m['text'], 'how': m['how'], 'conf': m['conf'], 'tap': [x, y],
@@ -6860,18 +6863,20 @@ def point_check(iw, ih, *points, verb='tap'):
         if all(0 <= px / 3.0 < iw and 0 <= py / 3.0 < ih for px, py in points):
             fixed = ' '.join('%d %d' % (round(px / 3.0), round(py / 3.0)) for px, py in points)
             raise Fail('usage', msg + ': these look like pixels of a 3x picture; in points they are ' + fixed,
-                       next='frostline %s %s   (pixels / 3; ui-tree and look --labels give points)' % (verb, fixed), screen=[iw, ih])
-        raise Fail('usage', msg, next='frostline ui-tree --compact   (the frames of what is on screen, in points)', screen=[iw, ih])
+                       next='frostline %s %s   (pixels / 3; look gives points)' % (verb, fixed), screen=[iw, ih])
+        raise Fail('usage', msg, next='frostline look   (the frames of what is on screen, in points)', screen=[iw, ih])
 
 
-def coord_or_ref(v):
+def tap_target(v):
+    """tap's first positional: a ref (@e1~s1 from `look --only`), a coordinate, or else the label to tap"""
     import frostline_look as LK
     if LK.is_ref(v):
         return LK.norm_ref(v)
     try:
-        return float(v)
+        number = float(v)
     except ValueError:
-        raise argparse.ArgumentTypeError('invalid coordinate or ref %r (a ref is @e1~s1 from `look --only`)' % v)
+        return v
+    return number if math.isfinite(number) else v
 
 
 def action_point(s, a, verb):
@@ -6888,8 +6893,6 @@ def action_point(s, a, verb):
 DEVICE_ORIENTATIONS = {'portrait': 1, 'upside-down': 2, 'landscape-left': 3, 'landscape-right': 4, 'face-up': 5, 'face-down': 6}
 
 
-def posture(a):
-    return POSTURE.run(a, lambda: frames(live_session()), Fail)
 
 
 def cmd_appearance(a):
@@ -6900,7 +6903,7 @@ def cmd_appearance(a):
     the change). The device keeps the style across `relaunch` (the runner carries FRAMES/appearance)."""
     style = {'light': 1, 'dark': 2}.get(a.style.lower())
     if style is None:
-        raise Fail('usage', 'appearance is light or dark', next='frostline appearance dark')
+        raise Fail('usage', 'appearance is light or dark', next='frostline device appearance dark')
     s = live_session()
     fr = frames(s)
     readback = fr / 'scene-appearance'
@@ -6939,14 +6942,14 @@ def cmd_appearance(a):
     if counts and answered and counts['sent'] and (counts['failed'] or counts['timeout']):
         out['ok'] = False
         out['error'] = 'no-effect'
-        out['next'] = ('frostline appearance %s   (the app did not confirm %d of %d scene update(s) in 2 s; send it again once the screen is still)'
+        out['next'] = ('frostline device appearance %s   (the app did not confirm %d of %d scene update(s) in 2 s; send it again once the screen is still)'
                        % (a.style.lower(), counts['sent'] - counts['completed'], counts['sent']))
     elif not out['ok']:
         out['next'] = ('frostline down, then frostline up APP --appearance %s   (this device\'s host did not apply it: %s)'
                        % (a.style.lower(), 'no answer' if counts is None else 'no app scene took it'))
         out['error'] = 'no-effect'   # canon4.37.10: an ok:false answer names its class (the contract suite found none; the style did not change)
     else:
-        out['next'] = 'frostline screenshot'
+        out['next'] = 'frostline look --image'
     return out
 
 def _frames(plan):
@@ -7036,34 +7039,28 @@ def record_frame_mb(s, a, frames_dir):
 
 
 def record_stream(a):
-    """(config for the native recorder's encode-as-they-arrive stream, a note for the result): None for a take that keeps raw frames
-    (--raw), is not --native, or has no ffmpeg to encode with. fast needs no PNGs; --strip, --slowmo, --trim-idle and --video-format
-    work from the frames, so they make the take full (the note says so)."""
+    """(config for the native recorder's encode-as-they-arrive stream, a note for the result): None for a take that is not --native
+    or has no ffmpeg to encode with. fast needs no PNGs; --strip, --slowmo and --video-format work from the frames, so they make
+    the take full (the note says so)."""
     import frostline_record as REC
-    if not getattr(a, 'native', False) or a.raw:
+    if not getattr(a, 'native', False):
         return None, None
     quality = getattr(a, 'quality', None) or 'fast'
     note = None
-    if quality == 'fast' and (a.strip or a.slowmo or getattr(a, 'trim_idle', None) is not None or getattr(a, 'video_format', None)):
-        quality, note = 'full', '--strip, --slowmo, --trim-idle and --video-format read every frame: this take is --quality full (lossless PNG per frame)'
+    if quality == 'fast' and (a.strip or a.slowmo or getattr(a, 'video_format', None)):
+        quality, note = 'full', '--strip, --slowmo and --video-format read every frame: this take is full (lossless PNG per frame)'
     if not REC.ffmpeg():
         return None, 'ffmpeg is not installed: the frames stay raw until the take ends and are converted then (install ffmpeg for encode-as-they-arrive)'
-    return {'mode': quality, 'release': bool(getattr(a, 'release_raw', False))}, note
+    return {'mode': quality, 'release': False}, note
 
 
 def record_interval_ms(a):
-    """the --fps / --every cap as app milliseconds between kept frames, or None"""
-    fps, every = getattr(a, 'fps', None), getattr(a, 'every', None)
-    if fps is not None and every is not None:
-        raise Fail('usage', '--fps and --every both cap the frame rate: give one')
+    """the --fps cap as app milliseconds between kept frames, or None"""
+    fps = getattr(a, 'fps', None)
     if fps is not None:
         if not math.isfinite(fps) or not (0 < fps <= 240):
             raise Fail('usage', '--fps is a number above 0 and at most 240 (frames per app second)')
         return 1000.0 / fps
-    if every is not None:
-        if not math.isfinite(every) or not every >= 1:
-            raise Fail('usage', '--every is at least 1 (milliseconds of app time between kept frames)')
-        return float(every)
     return None
 
 
@@ -7325,7 +7322,7 @@ def _capture_child(args, timeout, log, shown=None):
     label = [str(x) for x in (shown if shown is not None else args)]   # what is written down: a step's typed text never is
     log.append({'verb': ' '.join(label[:3]), 'rc': rc, 'wall_s': round(time.time() - t0, 2),
                 'error': out.get('error'), 'message': (out.get('message') or '')[:300] or None})
-    print('frostline take: %s -> %s (%.1f s)' % (' '.join(label[:2]), 'ok' if rc == 0 else 'exit %d' % rc,
+    print('frostline watch: %s -> %s (%.1f s)' % (' '.join(label[:2]), 'ok' if rc == 0 else 'exit %d' % rc,
                                                     time.time() - t0), file=sys.stderr, flush=True)
     return rc, out if isinstance(out, dict) else {}
 
@@ -7343,10 +7340,6 @@ def _frame_cli():
     )
 
 
-def cmd_take(a):
-    return FRAME.take(_frame_cli(), a)
-
-
 MOTION_LAST = 'motion-last.json'
 
 
@@ -7361,7 +7354,7 @@ def motion_start(s, layers=2000, frames_cap=36000, mb=64):
         if 'unknown' in str(r.get('status')) or r.get('status') is None or r.get('verb') != 'motion' or 'on' not in r:
             raise Fail('unsupported', "this kit's observer has no motion export (status %r)" % r.get('status'),
                        next='frostline update   (motion needs canon 4.36 or later)')
-        raise Fail('device-failed', 'motion start: the observer answered %s' % r.get('status'), next='frostline motion status')
+        raise Fail('device-failed', 'motion start: the observer answered %s' % r.get('status'), next='frostline status')
     tree = None
     try:
         tree = get_tree(s)
@@ -8939,9 +8932,9 @@ def get_tree(s, all_nodes=False, extra='', forget=False, *, deadline: float | No
 # A drive that assumes ("tap, sleep 5, carry on") records a whole take of nothing when the assumption is wrong (lab 3 ft2: a
 # search result came later than the fixed wait; the drive carried on). A step now says what it expects and the run stops
 # there, with a name, a screenshot and the tree:
-#   frostline tap-label "Search" --expect-visible "Factory Town" --expect-timeout 20 --step search
+#   frostline tap "Search" --expect-visible "Factory Town" --expect-timeout 20 --step search
 #   frostline tap 64 230 --expect-change                 the screen must change after the tap
-#   frostline back --expect-gone "Buy"                   the label must leave the screen
+#   frostline key back --expect-gone "Buy"                   the label must leave the screen
 #   frostline expect --visible "24 events nearby" --timeout 30 --step feed-loaded      (after any other command)
 # Timeouts are app time (frostline help time). A failed expectation exits 16 with error "expectation": step, expected,
 # unmet, waited_app_ms, screenshot and tree (files in RUN/expect/), and what is on screen instead.
@@ -8962,7 +8955,7 @@ def _jaccard(a, b):
 # The screen is compared in tiles (TILE_COLS x TILE_ROWS below the status bar), so a spinner, a blinking caret or a
 # looping banner does not keep a wait from ending: when the same small set of tiles (<= LOOP_SHARE of the screen) keeps
 # changing and everything else has been still for the quiet time, the screen counts as settled and the moving rectangle
-# is returned as `animating` (dogfood 1, item 12: wait-stable timed out on spinners 4 of 4). All times are app time.
+# is returned as `animating` (dogfood 1, item 12: wait --still timed out on spinners 4 of 4). All times are app time.
 TILE_COLS, TILE_ROWS = 6, 12
 SETTLE_QUIET_S = 0.25      # nothing moved this long = still
 SETTLE_NO_CHANGE_S = 0.7   # nothing changed this long after the action = it had no visible effect
@@ -8971,8 +8964,8 @@ SETTLE_PIXEL_HZ = 15       # r7: a pixel settle asks DisplayHost for at most thi
 SETTLE_FRAME_TIMEOUT_S = 0.5   # r7: one requested frame may take this long; 4 misses in a row and the settle falls back to the activity signal
 REGIONAL_SHARE = 0.5      # an unproven loop must stay in one rectangle no larger than half the content
 LOOP_HOLD_S = 1.0          # ... and must have been the only thing moving this long
-SETTLE_ACTIONS = ('tap', 'swipe', 'key', 'type', 'tap-label', 'back')
-ROW_ACTIONS = SETTLE_ACTIONS + ('pinch', 'multitouch')
+SETTLE_ACTIONS = ('tap', 'swipe', 'key', 'type', 'gesture')
+ROW_ACTIONS = SETTLE_ACTIONS
 
 
 def action_rows_requested(a):
@@ -9034,7 +9027,7 @@ class ScreenWatch:
     (time, tiles) samples, so tests drive it with a fake frame source and clock."""
 
     def __init__(self, base, quiet_s=SETTLE_QUIET_S, loops=True, watch=None, loop_share=LOOP_SHARE, early_regions=False, start_row=STATUS_ROWS, size=None):
-        # watch: the tile indexes that count (None: all). lab 5 r9: wait-stable --region / --ignore
+        # watch: the tile indexes that count (None: all). lab 5 r9: wait --still --region / --ignore
         self.base, self.quiet, self.loops, self.watch, self.share = base, quiet_s, loops, watch, loop_share
         self.early_regions = early_regions
         self.start_row = start_row
@@ -9157,7 +9150,7 @@ def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, p
     nothing at all changed in that time (an action with no visible effect). When it does not settle the result says what
     kept changing (`moving`: tiles and share or the last damaged box).
 
-    active-density r7: with pixels=True (a tap's settle, wait-stable) the wait is the pixel-change watch (ScreenWatch over tile
+    active-density r7: with pixels=True (a tap's settle, wait --still) the wait is the pixel-change watch (ScreenWatch over tile
     hashes of display.rgba), as before render on demand: it sees what the eye sees, a spinner included. It asks DisplayHost for
     one frame per poll, at most SETTLE_PIXEL_HZ a second, so nothing is drawn before the wait, between its polls or after it
     ends. When no frame can be had (or FROSTLINE_SETTLE_PIXELS=0, or pixels=False) it is the signal-only wait on the activity
@@ -9272,7 +9265,7 @@ def _watch_screen_activity(s: dict[str, Any], quiet_s: float, limit_s: float, ba
     # watch's first read (a fast one-frame change while the input was still being delivered) is a change, not the baseline.
     w = DEMAND.ActivityWatch(lambda: screen_activity(s), size=sz, status_rows=0 if full_frame else STATUS_ROWS,
                              seed=base if isinstance(base, int) and not isinstance(base, bool) else None)
-    if watch is not None:   # wait-stable --region/--ignore: only damage that touches a watched tile counts
+    if watch is not None:   # wait --still --region/--ignore: only damage that touches a watched tile counts
         w.ignore = lambda box: not (tiles_in(list(box), size=sz) & set(watch))
     if not loops:
         w.loops_allowed = False
@@ -9433,7 +9426,7 @@ class Settle:
     def wanted(a: argparse.Namespace) -> bool:
         """whether this verb waits for the screen to settle after its input (the caller then holds a pixel lease from before
         the input until the settle ends: the settle reads pixels while DisplayHost draws every frame)"""
-        if getattr(a, 'no_wait', False) or os.environ.get('FROSTLINE_NO_WAIT') == '1':
+        if getattr(a, 'no_settle', False) or os.environ.get('FROSTLINE_NO_WAIT') == '1':
             return False
         return a.cmd in SETTLE_ACTIONS or action_rows_requested(a)
 
@@ -9566,8 +9559,6 @@ class Settle:
             pass
         pt = out.get('tap') if isinstance(out.get('tap'), (list, tuple)) else (
             [out['x'], out['y']] if out.get('x') is not None and out.get('y') is not None else out.get('at'))
-        if pt and self.cmd == 'tap-label':
-            pt = to_interface(self.orientation, *pt, size=sz)
         if pt and (out.get('target_animating') or point_in_rect(pt, motion)):
             effect['target_animating'] = True
         if pt and self.nodes:
@@ -9576,14 +9567,6 @@ class Settle:
             effect['covered'] = covered
             if nd is not None:
                 effect['target'] = nd.get('label') or nd.get('text') or nd.get('cls')
-        if self.cmd == 'tap-label':
-            receiver = out.get('occluded_receiver')
-            if receiver:
-                effect.update(target=receiver.get('label') or receiver['cls'], covered=True, target_hittable=False)
-            elif out.get('label'):
-                effect['target'] = out['label']
-                if out.get('selected_hittable'):
-                    effect.update(covered=False, target_hittable=True)
         if screen_changed is False and self.base is not None and w['settled'] and effect['tree_changed'] is True:
             run = Path(self.s.get('run') or 'last').name
             effect.update(screen_may_be_stale=True, note='Screen may be stale. The tree changed while the screen showed no change.',
@@ -9630,7 +9613,7 @@ class Settle:
         if w['animating']:
             out['animating'] = w['animating']   # a region that keeps moving (spinner, caret): the rest is still
         if not w['settled']:
-            out['settle_note'] = 'still changing after %g app s (an animation or a load): wait-for LABEL, or --settle-timeout' % self.limit
+            out['settle_note'] = 'still changing after %g app s (an animation or a load): wait LABEL, or --settle-timeout' % self.limit
         if none and getattr(self.a, 'strict', False):
             raise Fail('no-effect', effect['note'], effect=effect, settle_ms=w['app_ms'],
                        **{k: out[k] for k in ('x', 'y', 'tap', 'label', 'from', 'to') if k in out})
@@ -9675,24 +9658,32 @@ def surprise_config(value):
 
 
 # These are Go and refuse what only the Python verb did (the refusal names the command to run instead): the parser still reads it, so that the refusal is what a caller gets; --help does not list it.
-GO_INPUTS = ('swipe', 'key', 'back', 'type', 'tap-label', 'multitouch')
+GO_INPUTS = ('swipe', 'key', 'type')
+# Flags no one uses (census 11-30, verdict delete), per verb. tap keeps --step and --strict (census: keep-promised).
+NO_SETTLE_TIMEOUT = ('tap', 'swipe', 'key', 'type', 'gesture')
+NO_STRICT = ('swipe', 'key', 'type', 'gesture')
+NO_STEP = ('swipe', 'key', 'type', 'gesture')
+NO_ACKNOWLEDGE = ('tap', 'gesture')   # --surprise-key, --keep-target, --verify-settle
 
 
-def add_settle_args(p, default, go=False, settle=False):
+def add_settle_args(p, default, go=False, settle=False, verb=None):
     from frostline_look import ONLY_ROLES
     def own(text):
         return argparse.SUPPRESS if go else text
-    g = p.add_argument_group('waiting (an input returns once delivered; the next call on the device waits for the screen to settle)' if settle else 'waiting (%s: return when the screen has changed and is still again)' % ('on by default' if default else 'on when using a ref or --only'))
-    g.add_argument('--only', choices=tuple(ONLY_ROLES), help=own('return compact screen rows of the selected roles and what changed'))
-    g.add_argument('--no-wait', action='store_true', help='return as soon as the input is delivered and never watch the screen settle (no effect, no settle_ms, nothing in the next call)')
-    settle and g.add_argument('--settle', action='store_true', help=('wait in this call for the screen to settle and answer with its effect. Without it the call answers after delivery and the settle goes on in the background: the next look, input or wait on the device waits for it and carries the effect as previous_input'))
-    g.add_argument('--settle-timeout', type=dur_syntax, default=None,
-                   help='app seconds to wait for the screen to be still (default %g); wall:S = host seconds' % SETTLE_MAX_S)
-    g.add_argument('--surprise-key', help=own('acknowledge repeated results using this project baseline key'))
-    g.add_argument('--keep-target', action='append', help=own('keep a fresh pin for this exact label in acknowledgements'))
+    g = p.add_argument_group('waiting (an input returns once the screen has changed and is still again; --no-settle returns once it is delivered, and the next call on the device waits for the screen)' if settle else 'waiting (%s: return when the screen has changed and is still again)' % ('on by default' if default else 'on when using a ref or --only'))
+    if verb != 'gesture':
+        g.add_argument('--only', choices=tuple(ONLY_ROLES), help=own('return compact screen rows of the selected roles and what changed'))
+    if verb not in NO_SETTLE_TIMEOUT:
+        g.add_argument('--settle-timeout', type=dur_syntax, default=None,
+                       help='app seconds to wait for the screen to be still (default %g); wall:S = host seconds' % SETTLE_MAX_S)
+    if verb not in NO_ACKNOWLEDGE:
+        g.add_argument('--surprise-key', help=own('acknowledge repeated results using this project baseline key'))
+        g.add_argument('--keep-target', action='append', help=own('keep a fresh pin for this exact label in acknowledgements'))
     g.add_argument('--surprise-config', type=surprise_config, help=argparse.SUPPRESS)
-    g.add_argument('--verify-settle', action='store_true', help=own('also watch the upper screen and recheck the tree and compositor before returning'))
-    g.add_argument('--strict', action='store_true', help='exit 18 (no-effect) when neither the screen nor the tree changed')
+    if verb not in NO_ACKNOWLEDGE:
+        g.add_argument('--verify-settle', action='store_true', help=own('also watch the upper screen and recheck the tree and compositor before returning'))
+    if verb not in NO_STRICT:
+        g.add_argument('--strict', action='store_true', help='exit 18 (no-effect) when neither the screen nor the tree changed')
 
 
 PIXEL_TOL, PIXEL_SHARE = 24, 50.0
@@ -9761,12 +9752,11 @@ class Expect:
     def from_args(cls, a, s=None):
         """the --expect-* options of an action command (None when it has none)"""
         vis, gone = getattr(a, 'expect_visible', None), getattr(a, 'expect_gone', None)
-        change, nav = getattr(a, 'expect_change', False), getattr(a, 'expect_navigated', False)
-        pix = getattr(a, 'expect_pixel', None)
-        if not (vis or gone or change or nav or pix):
+        change = getattr(a, 'expect_change', False)
+        if not (vis or gone or change):
             return None
-        return cls(s or live_session(), vis, gone, change, nav, getattr(a, 'expect_timeout', None), getattr(a, 'step', None),
-                   getattr(a, 'expect_contains', False), pix)
+        return cls(s or live_session(), vis, gone, change, False, getattr(a, 'expect_timeout', None), getattr(a, 'step', None),
+                   getattr(a, 'expect_contains', False), None)
 
     def wanted(self):
         return (['visible %r' % v for v in self.visible] + ['gone %r' % g for g in self.gone] +
@@ -9825,7 +9815,7 @@ class Expect:
                 return dict({'met': self.wanted(), 'step': self.step, 'waited_app_ms': round((time.time() - t0) * 1000 / self.n),
                              'waited_wall_ms': round((time.time() - t0) * 1000)}, **({'pixels': seen} if seen else {}),
                             **({'note': 'the screen was already changing before the action, so "the screen changes" proves '
-                                        'little here: wait-stable first, or expect a label'} if self.busy else {}))
+                                        'little here: wait --still first, or expect a label'} if self.busy else {}))
             if time.time() >= deadline:
                 break
             time.sleep(0.3 if need_tree else 0.05)
@@ -9896,20 +9886,23 @@ class Expect:
         return out
 
 
-EXPECT_ACTIONS = ('tap', 'swipe', 'key', 'type', 'tap-label', 'back', 'pinch')
+EXPECT_ACTIONS = ('tap', 'swipe', 'key', 'type', 'gesture')
+# SURFACE-V2 census: --expect-gone/-change/-contains stay on tap (the verb the evidence is about); --expect-navigated and --expect-pixel
+# are gone everywhere; swipe, key, type and gesture keep the one check their spec rows name (--expect-visible, bounded by
+# --expect-timeout)
+EXPECT_FULL = ('tap',)
 
 
-def add_expect_args(p):
+def add_expect_args(p, verb=None):
     g = p.add_argument_group('expectation (the command fails, exit 16, with a screenshot, unless this happens after it)')
     g.add_argument('--expect-visible', action='append', metavar='LABEL', help='this label is on screen afterwards (repeatable)')
-    g.add_argument('--expect-gone', action='append', metavar='LABEL', help='this label is no longer on screen afterwards (repeatable)')
-    g.add_argument('--expect-pixel', action='append', metavar='COND',
-                   help='X,Y=RRGGBB (that point is that colour) or X,Y,W,H=RRGGBB@P (P %% of the region is); see frostline expect --help')
-    g.add_argument('--expect-change', action='store_true', help='the screen changed (pixels) after the action')
-    g.add_argument('--expect-navigated', action='store_true', help='another screen: most visible labels are different')
-    g.add_argument('--expect-contains', action='store_true', help='labels match as substrings')
+    if verb in EXPECT_FULL:
+        g.add_argument('--expect-gone', action='append', metavar='LABEL', help='this label is no longer on screen afterwards (repeatable)')
+        g.add_argument('--expect-change', action='store_true', help='the screen changed (pixels) after the action')
+        g.add_argument('--expect-contains', action='store_true', help='labels match as substrings')
     g.add_argument('--expect-timeout', type=dur_syntax, default=None, help='app seconds to wait for it (default %g); wall:S = host seconds' % EXPECT_TIMEOUT_S)
-    g.add_argument('--step', help='a name for this step in the failure (default "step")')
+    if verb not in NO_STEP:
+        g.add_argument('--step', help='a name for this step in the failure (default "step")')
 
 
 def compact(nodes):
@@ -10255,7 +10248,7 @@ def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, 
     with open(Path(s['run']) / 'relaunches.jsonl', 'a') as f:
         f.write(json.dumps(rec) + '\n')
     extra = _relaunch_after(s, staged) if staged else {}
-    return dict(rec, ok=True, from_pid=old, **extra, next='frostline wait-stable (the app may still be settling)',
+    return dict(rec, ok=True, from_pid=old, **extra, next='frostline wait --still (the app may still be settling)',
                 kind='native relaunch, returned at the first UI frame')
 
 
@@ -10317,12 +10310,8 @@ def _new_app_metal_on(L, app, recipe):
         shutil.rmtree(probe, ignore_errors=True)
 
 
-def _relaunch_stage(s, a, *, app_only_frames=None) -> dict[str, Any] | None:
+def _relaunch_stage(s, a) -> dict[str, Any] | None:
     with H.app_install_lock(CFG, shared=True) if a.app else contextlib.nullcontext():
-        if app_only_frames is not None and (why := _app_only_refusal(s, a, app_only_frames)):
-            raise Fail('usage', f'app-only refused: {why}',
-                       needs='relaunch without --app-only (or down + up)',
-                       next='frostline relaunch%s --until first-ui' % (f' --app {a.app}' if a.app else ''))
         return _relaunch_stage_locked(s, a) if a.app else None
 
 
@@ -10435,53 +10424,6 @@ def entitlements_digest(exe):
     return hashlib.sha256(b'\0'.join(parts)).hexdigest()
 
 
-def _app_only_refusal(s, a, fr):
-    """lab 4 L4-0141: why this relaunch needs a full generation (DisplayHost, the FrontBoard host and the per-generation jobs
-    restarted), or None. The app process alone can be replaced when the scene setup, the LaunchServices registration and the
-    services the generation started with stay valid: the same bundle id, Info.plist set (the app's and every appex's), and
-    entitlements; the services / WebKit / view-service needs are checked by _relaunch_stage as for every relaunch --app."""
-    import plistlib
-    if not _device_host(s):
-        return 'the session runs without the device host; start it with `frostline up APP --dev`'
-    if not (fr / 'app-only.ready').is_file():
-        return "this generation's DisplayHost cannot replace its app (a kit without L4-0141, or not a device generation)"
-    if getattr(a, 'clear_state', False) or getattr(a, 'state_from', None) or getattr(a, 'reset', None):
-        return '--app-only keeps the app data container as it is; --clear-state, --reset and --state-from need a full relaunch'
-    try:   # MEASURED (50-cycle stress): DisplayHost keeps ~3.5 fds (pipes) per replaced app; a full relaunch starts a fresh one
-        prov = json.loads((fr / 'app-only.ready').read_text())['provider_pid']
-        nfd = len(os.listdir('/proc/%d/fd' % prov))
-        soft = next(int(l.split()[3]) for l in open('/proc/%d/limits' % prov) if l.startswith('Max open files'))
-        if nfd > 0.75 * soft:
-            return 'DisplayHost holds %d of its %d fds after many app-only cycles; a full relaunch starts a fresh one' % (nfd, soft)
-    except (OSError, ValueError, KeyError, StopIteration):
-        pass
-    if not getattr(a, 'app', None):
-        return None   # the same build again
-    cur = s.get('app') or {}
-    if not cur.get('dir') or not cur.get('app_name'):
-        return 'the session does not name its staged app (start it with `frostline up APP --dev`)'
-    old = Path(cur['dir']) / 'expanded' / cur['app_name']
-    new = Path(_resolve_caller_app(a, a.app) or a.app)
-    try:
-        oi, ni = plistlib.loads((old / 'Info.plist').read_bytes()), plistlib.loads((new / 'Info.plist').read_bytes())
-    except (OSError, ValueError) as e:
-        return 'Info.plist could not be read (%s)' % e
-    if oi.get('CFBundleIdentifier') != ni.get('CFBundleIdentifier'):
-        return 'another bundle id (%s -> %s): a new app needs a full relaunch' % (oi.get('CFBundleIdentifier'), ni.get('CFBundleIdentifier'))
-
-    def plist_set(root):
-        return {str(f.relative_to(root)): f.read_bytes() for f in [root / 'Info.plist'] + sorted(root.glob('PlugIns/*.appex/Info.plist'))}
-    a_set, b_set = plist_set(old), plist_set(new)
-    if a_set != b_set:
-        changed = sorted(k for k in set(a_set) | set(b_set) if a_set.get(k) != b_set.get(k))
-        return 'Info.plist changed (%s): scene setup and the LaunchServices registration come from it' % ', '.join(changed[:4])
-    e_old = entitlements_digest(old / oi.get('CFBundleExecutable', ''))
-    e_new = entitlements_digest(new / ni.get('CFBundleExecutable', ''))
-    if e_old != e_new:
-        return 'the entitlements changed: the generation\'s services and containers were set up for the old ones'
-    return None
-
-
 def _relaunch_after(s, staged):
     """lab 4 L4-0140: the session names its new app (status, the next relaunch's step 8), then prune (§4c step 6)"""
     rc = staged['receipt']
@@ -10501,86 +10443,6 @@ def _relaunch_after(s, staged):
             'pruned': prune_staged(rc['bundle_id'], also_keep=(staged['dir'],))}
 
 
-def doctor_disk(run, s):
-    """free space and inodes of every file system the run wrote to (the run record, the device's prefix tmpfs, its frames folder, the state's tmp): lab 4 found a flow
-    that died with ENOSPC while the disk had 60 GB free: it was a tmpfs. One row per file system, tmpfs named as such."""
-    import frostline_errors as E
-    rows, seen = [], set()
-    for what, path in (('run record', run), ('device prefix', (s or {}).get('prefix')), ('device frames', (s or {}).get('frames')), ('state tmp', R / 'tmp')):
-        if not path:
-            continue
-        try:
-            dev = os.stat(str(path)).st_dev
-        except OSError:
-            continue
-        if dev in seen:
-            continue
-        seen.add(dev)
-        space = E.mount_space(path)
-        if space:
-            fstype = ''
-            try:
-                mp = space['path']
-                for line in Path('/proc/mounts').read_text().splitlines():
-                    f = line.split()
-                    if len(f) > 2 and mp.startswith(f[1]) and (not fstype or len(f[1]) >= len(fstype[0])):
-                        fstype = (f[1], f[2])
-            except OSError:
-                pass
-            rows.append(dict(space, what=what, fs=fstype[1] if fstype else None, mount=fstype[0] if fstype else None))
-    return rows
-
-
-def _doctor_bisect(a):
-    """DJ trace audit 2026-11-18 (item T6): after a failed launch, find which option it was by launching: Settings, this app with default
-    options, then one option of the failed launch at a time (ERR.bisect_launch). Each launch is ended again, a kept failed session first."""
-    s = read_session()
-    run = _run_arg(a.run)[1] if a.run else (Path(s['run']) if s and s.get('run') else None)   # a run of this box's runs folder, never any other directory
-    try:
-        import frostline_sessions as SS
-
-        rec = SS.run_session(run.name) if run else None
-    except (OSError, ValueError):
-        rec = None
-    if rec is None and s and run and str(run) == s.get('run'):
-        rec = s
-    if not rec:
-        raise Fail('no-session', 'no launch record to bisect', next='frostline up NAME   (then frostline doctor --bisect when it fails)')
-    failed_ui = rec.get('ui') is False or rec.get('state') == 'failed'
-    if not failed_ui:
-        raise Fail('usage', 'the last launch (%s) reached its first UI: there is nothing to bisect' % Path(rec.get('run') or '?').name,
-                   next='frostline doctor --last')
-    app = (rec.get('app') or {}).get('source')
-    if not app or not os.path.isdir(app):
-        raise Fail('usage', 'the failed launch has no app on this box any more (%s)' % (app or 'none recorded'), next='frostline apps')
-    tokens = [t for t in (rec.get('variant') or '').split('+') if t]
-    failed = {'app': app, 'minutes': round((rec.get('app_seconds') or 0) / 60) or None, 'tokens': tokens}
-    env = dict(os.environ, FROSTLINE_OUTPUT='json')
-    cli = [sys.executable, '-B', str(Path(CLI_FILE).resolve())] + (['--device', DEVICE] if DEVICE else [])
-    live = read_session()
-    if live and live.get('state') not in ('ended', 'failed') and supervisor_alive(live):
-        if live.get('ui') is not False:
-            raise Fail('busy', 'a session is running on this device (%s): bisecting needs the device' % live.get('id'),
-                       next='frostline down; frostline doctor --bisect %s' % (run or ''))
-        subprocess.run(down_own(cli, live['id'], 'doctor --bisect: the failed session that was kept'), capture_output=True, env=env)
-
-    def launch(p):
-        q = _run_up(cli, *([p['app']] if p['app'] == 'settings' else ['--app', p['app']]),
-                    '--minutes', p['minutes'], '--ui-timeout', '150', '--timeout', '240',
-                    *(['--variant', '+'.join(p['tokens'])] if p['tokens'] else []), capture_output=True, env=env)
-        try:
-            r = json.loads(q.stdout.strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            r = {'ok': False, 'message': (q.stderr or q.stdout)[-300:]}
-        own = down_own(cli, own_launch_session(r), 'doctor --bisect: its own launch')   # REVIEW-1286 F8: never after a busy refusal
-        if own:
-            subprocess.run(own, capture_output=True, env=env)
-        return bool(r.get('ok')), r.get('message')
-    res = ERR.bisect_launch(failed, launch, max_launches=max(3, min(int(getattr(a, 'max_launches', None) or 8), 20)))
-    return dict(res, ok=True, cmd='doctor', mode='bisect', run=str(run), failed_launch={k: v for k, v in failed.items() if k != 'app'},
-                launches=len(res['tried']))
-
-
 def forward_failure_indicators(session: str | None = None) -> list[str]:
     import frostline_forward as FWD
 
@@ -10588,7 +10450,7 @@ def forward_failure_indicators(session: str | None = None) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------------ Maestro-compatible flows
-# canon4.5: `frostline flow FILE.yaml` runs a subset of Maestro's flow format on the CLI's primitives, so the same flow
+# canon4.5: `frostline test flow FILE.yaml` runs a subset of Maestro's flow format on the CLI's primitives, so the same flow
 # files also run under real Maestro on a Mac or in CI. Selectors come from the observer's view tree (P65): text matches
 # accessibilityLabel / visible text, id matches accessibilityIdentifier (a test id). The whole file is checked
 # before the first step runs; anything outside the subset fails with exit 12 and names the command or key.
@@ -10652,7 +10514,7 @@ def _selector(cmd, value, where, depth: int = 0):
         raise FlowSpecError('%s: %s needs a text or a selector map' % (where, cmd))
     bad = set(value) - SELECTOR_KEYS
     if bad:
-        raise FlowSpecError('%s: %s selector key(s) %s not supported by frostline flow (supported: %s)'
+        raise FlowSpecError('%s: %s selector key(s) %s not supported by frostline test flow (supported: %s)'
                             % (where, cmd, ', '.join(sorted(bad)), ', '.join(sorted(SELECTOR_KEYS))))
     out = dict(value)
     for rel in MAE.RELATIONS:   # lab 4 L4-0220: below / above / leftOf / rightOf / childOf take a selector
@@ -10786,7 +10648,7 @@ def _flow_load(path, app_id=None, selected=None):
     header, raw = _flow_docs(path)
     bad = set(header) - FLOW_HEADER_KEYS
     if bad:
-        raise FlowSpecError('flow config key(s) %s not supported by frostline flow (supported: %s)'
+        raise FlowSpecError('flow config key(s) %s not supported by frostline test flow (supported: %s)'
                             % (', '.join(sorted(map(str, bad))), ', '.join(sorted(FLOW_HEADER_KEYS))))
     cur = (read_session() or {}).get('app') or {}
     f = fixture(cur)
@@ -10857,7 +10719,7 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
         else:
             raise FlowSpecError('%s: each step is one command (a string or a one-key map), got %r' % (where, item))
         if cmd not in COMMAND_KEYS:
-            raise FlowSpecError('%s: Maestro command %r is not supported by frostline flow (supported: %s)'
+            raise FlowSpecError('%s: Maestro command %r is not supported by frostline test flow (supported: %s)'
                                 % (where, cmd, ', '.join(sorted(COMMAND_KEYS))))
         stats['commands'][cmd] += 1
         if FLOW_BOUNDED and stats['commands'].total() > FLOW_MAX_STEPS:
@@ -10873,7 +10735,7 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
         elif isinstance(arg, dict):
             bad = set(arg) - COMMAND_KEYS[cmd]
             if bad:
-                raise FlowSpecError('%s: %s key(s) %s not supported by frostline flow (supported: %s)'
+                raise FlowSpecError('%s: %s key(s) %s not supported by frostline test flow (supported: %s)'
                                     % (where, cmd, ', '.join(sorted(bad)), ', '.join(sorted(COMMAND_KEYS[cmd]))))
         if cmd in ('launchApp', 'stopApp') and isinstance(arg, dict) and arg.get('appId', header.get('appId')) != header.get('appId'):
             raise FlowSpecError('%s: %s appId %r: one app per session (%s)' % (where, cmd, arg['appId'], header.get('appId')))
@@ -11243,7 +11105,7 @@ class TreeWait:
                               if self.capture_deadline is not None else get_tree(s))
         self._count = count or (lambda: present_count(s))
         # canon4.37.5: looked up at call time, not bound when the class is defined, so a caller (or a test) that replaces
-        # time.sleep is obeyed (#684's wait-for test ran forever on #681's loop: a fake clock, a real sleep)
+        # time.sleep is obeyed (#684's wait test ran forever on #681's loop: a fake clock, a real sleep)
         self._clock = clock or (lambda: time.monotonic())
         self._sleep = sleep or (lambda d: time.sleep(d))
         self._subscribe = read is None and count is None and clock is None and sleep is None
@@ -12904,7 +12766,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                 cur = read_session() or {}
                 if not cur or cur.get('state') in ('ended', 'failed') or not supervisor_alive(cur):
                     raise Fail('usage', 'YAML cold launch requires --app NAME or PATH; appId alone does not select an installed app',
-                               next='frostline flow FILE --app NAME   (an added app: frostline apps; over MCP: the flow tool\'s app argument)')
+                               next='frostline test flow FILE --app NAME   (an added app: frostline app list; over MCP: the flow tool\'s app argument)')
             if st['cmd'] in ('launchApp', 'stopApp') and st.get('flow_app_id') != header.get('appId'):
                 raise Fail('unsupported', 'nested flow appId conflicts with the selected flow')
             check_targets(st.get('sub') or [])
@@ -13032,7 +12894,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                    **{k: v for k, v in report.items() if k != 'ok'},
                    # with nothing seen (no app running) the kind's own next stands
                    **({'next': ('look at %s; ' % report['screenshot'] if report.get('screenshot') else '') +
-                               'frostline find TEXT --contains   (is it there under another label?)'} if failure else
+                               'frostline wait TEXT --contains --timeout 2   (is it there under another label?)'} if failure else
                       {'next': failed['next']} if failed.get('next') else {}))
     return report
 
@@ -13190,7 +13052,7 @@ def _add_registered_parser(sub, command, *, name=None, examples=None):
 
     return command.add_parser(
         sub.add_parser, advanced=ADVANCED, name=name, examples=examples,
-        converters={CommandConverter.COORD_OR_REF: coord_or_ref,
+        converters={CommandConverter.TARGET: tap_target,
                     CommandConverter.DURATION: dur_syntax,
                     CommandConverter.MILLISECONDS: dur_ms,
                     CommandConverter.MINUTES: CU.minutes},
@@ -13202,10 +13064,10 @@ def _add_registered_parser(sub, command, *, name=None, examples=None):
 def _input_options(choices: dict[str, argparse.ArgumentParser]) -> None:
     for name in EXPECT_ACTIONS:
         if name in choices:
-            add_expect_args(choices[name])
+            add_expect_args(choices[name], name)
     for name in ROW_ACTIONS:
         if name in choices:
-            add_settle_args(choices[name], default=name in SETTLE_ACTIONS, go=name in GO_INPUTS, settle=name in SETTLE_ACTIONS and name != 'back')
+            add_settle_args(choices[name], default=True, go=name in GO_INPUTS, settle=True, verb=name)
 
 
 def parser(*, command=None):
@@ -13290,7 +13152,7 @@ def cmd_prewarm(a):
             caches = _launch_caches(s.get('app_run'))
             shot = None
             if up.get('ok') and a.shot and i == 0 and attempt == 1:
-                subprocess.run([KIT_FRONT, 'screenshot', os.path.abspath(a.shot)], capture_output=True, env=env, timeout=60)
+                subprocess.run([KIT_FRONT, 'look', '--out', os.path.abspath(a.shot)], capture_output=True, env=env, timeout=60)
                 shot = a.shot if Path(a.shot).exists() else None
             lsd_wait = _prewarm_lsd_store(s.get('app_run')) if up.get('ok') else None   # canon4.12 r18
             d = subprocess.run(down_own(me, name, 'prewarm: its own launch'), capture_output=True, text=True, env=env, timeout=180)
@@ -13644,7 +13506,7 @@ def _bg_waiting(why):
 def cmd_cache_build(a):
     """canon4.15 (hidden): build the shared cache in the background: one launch of APP on the reserved device `bgcache` with
     generation on (run.py builds and publishes the generation atomically before the app starts, then the app checks that it
-    admits), then down. One build at a time (BG_LOCK); the record says what happened (frostline devices shows the device)."""
+    admits), then down. One build at a time (BG_LOCK); the record says what happened (frostline device list shows the device)."""
     fd = os.open(BG_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -14188,7 +14050,7 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
         except (OSError, KeyError, TypeError):
             prefix = None
         time.sleep(KBD_SETTLE_S)
-        tree_out, _, _, _ = _bg_launch(via_front(me, ['ui-tree']), env, 90)
+        tree_out, _, _, _ = _bg_launch(via_front(me, ['look', '--raw']), env, 90)
         try:
             point = _kbd_field(json.loads(tree_out.strip().splitlines()[-1]).get('nodes'))
         except (ValueError, IndexError, AttributeError):
@@ -14200,10 +14062,10 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
         window = _ra().KeyboardWindow(prefix, roots)
         row['window_start'] = window.start()
         _, _, tap_rc, _ = _bg_launch(via_front(me, ['tap', str(round(point[0], 1)), str(round(point[1], 1))]), env, 60)
-        _, _, key_rc, _ = _bg_launch(via_front(me, ['key', 'a', '--no-wait']), env, 60)
+        _, _, key_rc, _ = _bg_launch(via_front(me, ['key', 'a', '--no-settle']), env, 60)
         echo, until = None, time.monotonic() + KBD_ECHO_S
         while not tap_rc and not key_rc and echo is None and time.monotonic() < until:
-            out, _, _, _ = _bg_launch(via_front(me, ['ui-tree']), env, 30)
+            out, _, _, _ = _bg_launch(via_front(me, ['look', '--raw']), env, 30)
             try:
                 echo = _kbd_echo(json.loads(out.strip().splitlines()[-1]).get('nodes'), 'a') or None
             except (ValueError, IndexError, AttributeError):
@@ -14503,11 +14365,11 @@ def cmd_ls_prep(a):
     registration with it (run.py, lsd-store/app-<key>), then down; the first `up APP --variant services` then neither seeds nor
     registers. One prep at a time (LS_LOCK); on the reserved device `bgls`, at the background build's CPUs."""
     app = Path(a.app).expanduser()
-    if not app.is_dir():   # an app name from `frostline apps`
+    if not app.is_dir():   # an app name from `frostline app list`
         app = Path(next((i['path'] for i in H.list_apps(CFG) if a.app in (i.get('name'), Path(i['path']).stem)), a.app))
     app = app.resolve()
     if not (app / 'Info.plist').is_file():
-        raise Fail('usage', 'not an app: %s' % app, next='frostline ls-prep NAME   (an app from frostline apps)')
+        raise Fail('usage', 'not an app: %s' % app, next='frostline app list   (an app name, or an .app directory)')
     if _ls_kept(app):
         return {'ok': True, 'app': str(app), 'kept': _ls_kept(app), 'skipped': 'already kept'}
     fd = os.open(LS_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
@@ -14793,17 +14655,18 @@ def cmd_evidence(a):
 
 
 def cmd_trust(a):
-    """Manage the selected device's roots. A running session keeps its original trust store."""
+    """`device trust CERT` and `device untrust CERT|HEX|--all`: manage the selected device's development roots. A running session
+    keeps its original trust store. (`frostline status` lists the roots: trusted_roots.)"""
     import trust_roots as trm
     try:
         roots_dir = trm.device_roots(R, _DEV_ARG or DEVICE)
     except (OSError, ValueError) as error:
-        raise Fail('usage', str(error), next='Use frostline --device NAME trust list.') from None
+        raise Fail('usage', str(error), next='Use frostline --device NAME device list.') from None
     s0 = read_session()
     live = s0 if s0 and s0.get('state') not in ('ended', 'failed') and s0.get('prefix') and supervisor_alive(s0) else None
     home = Path(live['prefix']) / 'Users' / 'runner' if live else None
     if live and live.get('device') != DEVICE:
-        raise Fail('permission', 'The live session does not belong to the selected device.', next='Use frostline devices.')
+        raise Fail('permission', 'The live session does not belong to the selected device.', next='Use frostline device list.')
     if home:
         try:
             trm.device_store(home)
@@ -14817,24 +14680,11 @@ def cmd_trust(a):
             return trm.filed(home, Path(path).read_bytes()) if home else None
         except OSError:
             return None
-    if a.action == 'list':
-        roots = trm.listing(roots_dir)
-        for r in roots:
-            if 'error' not in r:
-                r['in_device'] = in_device(r['path'])
-        out = {'ok': True, 'roots': roots, 'dir': str(roots_dir),
-               'in_device': 'yes: filed for the device that is up now; no: added after it started (frostline down, then up); '
-                            'stale: filed by an older kit under a subject the device does not look up (down, then up); null: no device is up'}
-        if any(r.get('in_device') in ('no', 'stale') for r in roots):
-            out['next'] = 'frostline down, then frostline up APP   (a device keeps the trust store it started with)'
-        return out
-    if not a.target:
-        raise Fail('usage', '%s needs %s' % (a.action, 'a certificate file' if a.action == 'add-root' else 'a sha256 prefix'))
     try:
-        if a.action == 'add-root':
-            cert = trm.der_from(Path(a.target).expanduser().read_bytes())
+        if a.cmd == 'device trust':
+            cert = trm.der_from(Path(a.certificate).expanduser().read_bytes())
             info = trm.add(roots_dir, cert)
-            out = {'ok': True, 'added': info, 'next': 'frostline up APP (the next launch trusts it); then frostline trust list shows in_device: yes'}
+            out = {'ok': True, 'added': info, 'next': 'frostline up APP (the next launch trusts it); then frostline status lists it under trusted_roots'}
             odd = trm.unmeasured_types(cert)
             if odd:   # lab 5 r17: never say a plain ok for a subject whose filing was not compared with the device
                 out['warning_subject'] = ('this root\'s subject uses %s, a string type whose handling by the device was never measured: '
@@ -14846,9 +14696,18 @@ def cmd_trust(a):
             if not info['self_issued']:
                 out['warning'] = 'not self-issued: trusted as an anchor anyway (as simctl does)'
             return out
-        return {'ok': True, 'removed': trm.remove(roots_dir, a.target)}
+        if a.all == bool(a.certificate):
+            raise Fail('usage', 'device untrust needs a certificate file or 8+ hex digits of its sha256, or --all',
+                       next='frostline status   (trusted_roots lists them)')
+        if a.all:
+            removed = [trm.remove(roots_dir, r['sha256']) for r in trm.listing(roots_dir) if 'error' not in r]
+            return {'ok': True, 'removed': removed}
+        target = a.certificate
+        if Path(target).expanduser().is_file():
+            target = trm.describe(trm.der_from(Path(target).expanduser().read_bytes()))['sha256']
+        return {'ok': True, 'removed': trm.remove(roots_dir, target)}
     except (OSError, ValueError) as error:
-        raise Fail('usage', 'trust %s: %s' % (a.action, error))
+        raise Fail('usage', '%s: %s' % (a.cmd, error))
 
 
 def kit_version():
@@ -14904,7 +14763,7 @@ def _core_io(a):
         return
     core_io = os.environ.pop('FROSTLINE_CORE_IO_DIR', '')
     if not core_io:   # the flow engine is a step of the core's `flow`: it takes the caller's files from the core's run folder
-        _refuse('flow', ('flow runs through the installed frostline command', 'frostline flow FILE.yaml'))
+        _refuse('flow', ('flow runs through the installed frostline command', 'frostline test flow FILE.yaml'))
     try:
         work = Path(core_io)
         parent = (R / 'core-io').resolve(strict=True)
@@ -14963,7 +14822,7 @@ SETTLE_GRACE_S = 2.0   # how long past its own end a watch's lock is waited for:
 def _screen_verbs():
     """{verb: whether it reads or changes the screen}, from the manifest (guard.screen): the same key the Go core reads"""
     try:
-        verbs = json.loads(Path(__file__).with_name('verbs.json').read_text())['verbs']
+        verbs = json.loads(Path(__file__).with_name('verbs.json').read_text())['operations']
     except (OSError, ValueError, KeyError):
         return {}
     return {name: (row.get('guard') or {}).get('screen') for name, row in verbs.items() if isinstance(row, dict)}
@@ -15018,7 +14877,7 @@ def main(*, headless_tree=None):
     G.detach_stdin(argv)   # tooling lane: stdin is /dev/null unless this command reads it (no `< /dev/null` needed)
     # lab 4 L4-0228 (#438 review C3): the device name is checked before anything uses it (exec and test --headless run
     # before the parser, and --device ../x pointed STATE at a folder the caller made)
-    if problem := NAMES.device_name_error(_DEV_ARG, allow_auto=argv[:1] != ['add']):
+    if problem := NAMES.device_name_error(_DEV_ARG, allow_auto=argv[:2] != ['app', 'add']):
         emit({'ok': False, 'cmd': argv[0] if argv else '', 'error': 'usage', 'message': problem})
         sys.exit(EXIT['usage'])
     if removed := CU.removed_box_command(argv):
@@ -15051,9 +14910,6 @@ def main(*, headless_tree=None):
         emit({'ok': False, 'cmd': 'mcp', 'error': 'usage', 'message': 'run frostline mcp from your own account',
               'next': 'frostline mcp'})
         sys.exit(EXIT['usage'])
-    if argv[:1] == ['skill']:   # the agent cheat sheet shipped in the kit (docs/agent/SKILL.md)
-        import frostline_skill
-        sys.exit(frostline_skill.run(argv[1:], json_out=not HUMAN))
     if not argv:   # devx: a short overview, not a usage error
         if HUMAN:
             print('\n'.join(H.overview(UIO, CFG, read_session)))
@@ -15090,7 +14946,7 @@ def main(*, headless_tree=None):
                 print(text)
             sys.exit(0)
         known = set(CU.public_verbs(parser())) | set(CU.EXTRA_VERBS)
-        if topic and CU.ALIASES.get(topic, topic) not in known:
+        if topic and topic not in known:
             from frostline_ext import shipped_extensions
             if row := next((row for row in shipped_extensions() if row['name'] == topic), None):
                 print(json.dumps({'ok': True, 'cmd': 'help', 'extensions': [row]}) if not HUMAN else row['description'] + '\n' + row['example'])
@@ -15103,30 +14959,29 @@ def main(*, headless_tree=None):
             sys.exit(0)
         if GFLAGS['json']:   # the whole surface (or one verb) for an agent to read once
             doc = CU.help_json(parser(), EXIT, kit_version().get('release'), topic, limit=CU.session_limit(CANON))
-            if topic and SK.guide(CU.ALIASES.get(topic, topic)):
+            if topic and SK.guide(topic):
                 for verb in doc['verbs']:
-                    verb['guide'] = SK.guide(CU.ALIASES.get(topic, topic))
+                    verb['guide'] = SK.guide(topic)
             print(json.dumps(doc), flush=True)
             sys.exit(0)
-        if SK.guide(CU.ALIASES.get(topic, topic)):   # the guide first, then the verb's own options
-            print(SK.guide(CU.ALIASES.get(topic, topic)) + '\n')
+        if SK.guide(topic):   # the guide first, then the verb's own options
+            print(SK.guide(topic) + '\n')
         if topic in CU.EXTRA_VERBS and topic not in ('setup', 'update', 'exec'):
             print('frostline %s: %s' % (topic, CU.EXTRA_VERBS[topic]))
             print('\nexamples:\n' + '\n'.join('  ' + l for l in CU.EXAMPLES.get(topic, [])))
             sys.exit(0)
-        argv = [CU.ALIASES.get(topic, topic), '--help']   # `frostline help up` = `frostline up --help`
+        argv = [topic, '--help']   # `frostline help up` = `frostline up --help`
         if topic in ('setup', 'update', 'exec'):
             sys.argv = sys.argv[:1] + argv
     elif argv[:1] == ['help'] or (argv[:1] in (['-h'], ['--help']) and len(argv) == 1):
         print('\n'.join(H.help_lines(UIO)))
         sys.exit(0)
-    if argv[:1] == ['flow'] and not CU.help_requested(argv[1:]) and H.scoreboard_file(argv):
-        emit({'ok': False, 'cmd': 'flow', 'error': 'removed', 'message': CU.RUN_LOCALLY})
-        sys.exit(EXIT['usage'])
     try:
         a = _parse_dispatch(argv)
     except SystemExit as e:
         sys.exit(EXIT['usage'] if e.code else 0)
+    if a.cmd in PATH_PARENTS:   # the verb of the call is its path: the catalog, the guard tables and the replies name `device rotate`
+        a.cmd = '%s %s' % (a.cmd, a.action)
     if a.dev_overlay is not None and a.cmd != 'up':
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--dev-overlay is only for up'})
         sys.exit(EXIT['usage'])
@@ -15152,7 +15007,7 @@ def main(*, headless_tree=None):
     if _DEV_ARG == 'auto' and gate_cmd != 'up':   # lab 4 L4-0097
         emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': '--device auto is for up; name the device'})
         sys.exit(EXIT['usage'])
-    if a.cmd in ('screenshot', 'tap', 'look'):
+    if a.cmd in ('tap', 'look'):
         from frostline_commands.interactive_specs import COMMANDS
 
         registered = COMMANDS[a.cmd]
@@ -15163,7 +15018,7 @@ def main(*, headless_tree=None):
     disarm = lambda: None   # noqa: E731
     try:
         limit = G.limit_s(a, session_time_scale())
-        given = getattr(a, 'hard_timeout', None) is not None or getattr(a, 'deadline', None) is not None
+        given = getattr(a, 'deadline', None) is not None
         disarm = G.arm(a.cmd, limit, given, G.waits_of(a))
         await_settle(a.cmd)
         _core_io(a)
@@ -15173,7 +15028,7 @@ def main(*, headless_tree=None):
         exp = Expect.from_args(a) if a.cmd in EXPECT_ACTIONS else None   # lab 5 r5: --expect-* (armed before the action)
         if exp and held:
             raise Fail('usage', '--expect reads the screen, and a frame-step take holds the device clock (the app cannot answer until '
-                       'it steps on): check the take\'s frames instead', next='frostline take DIR --frame-step 60 --step "tap X Y"')
+                       'it steps on): check the frames instead', next='frostline frame step 60 --out DIR')
         if exp:
             exp.arm()
         settle = None if held else Settle.from_args(a)   # lab 5 r6: input verbs wait for "changed, then still" and report their effect
@@ -15181,12 +15036,12 @@ def main(*, headless_tree=None):
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
-            fn = {'prewarm': cmd_prewarm, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': core_only_verb, 'multitouch': core_only_verb,
-                  'take': cmd_take, 'frame': core_only_verb,
-                  'find': core_only_verb, 'ocr': cmd_ocr, 'audio': core_only_verb,
-                  'forward': core_only_verb, '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,
-                  'net': core_only_verb, 'snapshot': core_only_verb, 'selftest': cmd_selftest,
-                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_record-capture': cmd_record_capture, '_runtime': cmd_runtime, '_test-step': cmd_test_step}[a.cmd]
+            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': cmd_appearance, 'device open-url': core_only_verb,
+                  'frame': core_only_verb,
+                  '_ocr': cmd_ocr,
+                  '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,
+                  'net': core_only_verb,
+                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_record-capture': cmd_record_capture, '_runtime': cmd_runtime, '_test-step': cmd_test_step}[a.cmd]
             out = fn(a)
         if settle:
             out = settle.finish(out)
@@ -15212,7 +15067,7 @@ def main(*, headless_tree=None):
         sys.exit(0)
     except G.Expired as e:   # tooling lane: the verb's --timeout (or its default) passed
         emit({'ok': False, 'cmd': a.cmd, 'error': 'timeout', 'message': e.message(), 'timeout_s': round(e.limit, 2),
-              'timeout_from': '--timeout' if e.given else 'default', 'next': e.next()})
+              'timeout_from': '--deadline' if e.given else 'default', 'next': e.next()})
         sys.exit(EXIT['timeout'])
     except Fail as f:
         disarm()
@@ -15227,7 +15082,7 @@ def main(*, headless_tree=None):
                 hidden += more
         if hidden:
             extra['admin_only'] = sorted(set(hidden))
-            extra['admin_only_note'] = 'files this account cannot read (the administrator can); what you can read: frostline logs --service list, frostline doctor --last'
+            extra['admin_only_note'] = 'files this account cannot read (the administrator can); what you can read: frostline logs --service list, frostline autopsy'
         emit(dict(extra, ok=False, cmd=a.cmd, error=f.kind, message=message))
         sys.exit(EXIT.get(f.kind, EXIT['error']))   # L4-0189: mismatch/not-drawn/occluded had no code (KeyError after the JSON line)
     except H.AddError as e:
@@ -15248,7 +15103,7 @@ def main(*, headless_tree=None):
     except Exception as e:   # unexpected: still one JSON line, and a sentence an agent can act on
         if isinstance(e, OSError) and getattr(e, 'errno', None) in (28, 122, 30):   # a full disk, a quota, a read-only mount: the file, the operation, the room left
             msg, extra = ERR.oserror_where(e, 'running frostline %s' % a.cmd)   # (lab 4: "[Errno 28] No space left on device" alone)
-            emit(dict(extra, ok=False, cmd=a.cmd, error='disk', message=msg, next='frostline gc --dry-run   (what can go), then frostline doctor --host'))
+            emit(dict(extra, ok=False, cmd=a.cmd, error='disk', message=msg, next='frostline gc --dry-run   (what can go), then frostline doctor'))
             sys.exit(EXIT['disk'])
         msg, extra = ERR.unexpected(e, a.cmd)
         emit(dict(extra, ok=False, cmd=a.cmd, error='internal', message=msg))

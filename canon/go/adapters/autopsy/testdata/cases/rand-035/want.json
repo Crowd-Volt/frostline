@@ -176,7 +176,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stderr.log:15",
       "stderr.log:23",
@@ -224,7 +224,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": true,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: app crashed with signal at AttributeGraph+0x2570.",
@@ -232,6 +232,6 @@
   "  Anomalies 7 total (7 shown): mach_xpc_miss=7",
   "  Suspect   runtime (medium): Matched known Frostline/Darling runtime signature attributegraph-precondition.",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stderr.log:15, stderr.log:23, stderr.log:23, stderr.log:6, stderr.log:8, stderr.log:16]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

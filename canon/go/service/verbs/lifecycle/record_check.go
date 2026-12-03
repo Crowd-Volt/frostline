@@ -15,10 +15,9 @@ import (
 
 // The limits of a take (frostline_record).
 const (
-	recordHostCap          = 1200 // MAX_SECONDS: the host seconds a take may last
-	recordCoreMaxMB        = 3840 // CORE_MAX_MB: leaves room under the 4 GiB archive for the folder's metadata
-	recordMaxMotionTimeout = 600  // MAX_MOTION_TIMEOUT: app seconds
-	recordDefaultSeconds   = 10.0 // a take with no --seconds asks for these (the sizing may shorten it)
+	recordHostCap        = 1200 // MAX_SECONDS: the host seconds a take may last
+	recordCoreMaxMB      = 3840 // CORE_MAX_MB: leaves room under the 4 GiB archive for the folder's metadata
+	recordDefaultSeconds = 10.0 // a take with no --seconds asks for these (the sizing may shorten it)
 )
 
 // durEcho is what a duration the call gave adds to the answer's time block (frostline_core.dur's DUR_ECHO), in the CLI's key order.
@@ -89,10 +88,9 @@ func (e echoSet) seconds(value *schema.NumberOrText, fallback float64, what stri
 // recordWords are the words of a start the host can judge without the device: frostline_commands.capture._record's checks in
 // the order it made them, so the first refusal is the same. echo is filled as the CLI filled DUR_ECHO. Anything that needs the
 // device (the sizing, the disk, the crop's target, the frame rate) is the capture step's own.
-func checkRecord(args *schema.RecordArgs, scale float64, echo echoSet) *service.Failure {
+func checkRecord(args *schema.RecordArgs, echo echoSet) *service.Failure {
 	crop := args.Element != nil || args.Rect != nil
-	raw := isSet(args.Raw)
-	if crop && (raw || deref(args.Region) != "" || (args.Element != nil && args.Rect != nil)) {
+	if crop && (deref(args.Region) != "" || (args.Element != nil && args.Rect != nil)) {
 		return usageFailure("choose one crop target, with PNG frames and without --region", "", nil)
 	}
 	if region := deref(args.Region); region != "" {
@@ -123,24 +121,8 @@ func checkRecord(args *schema.RecordArgs, scale float64, echo echoSet) *service.
 	if s := deref(args.Scale); s != "" && s != "native" && s != "1" && s != "2" && s != "3" {
 		return usageFailure("--scale native|1|2|3", "", nil)
 	}
-	trimIdle := args.TrimIdle != nil
-	if trimIdle {
-		idle, _, err := echo.seconds(&schema.NumberOrText{Text: args.TrimIdle}, 0, "--trim-idle", scale)
-		if err != nil {
-			return err
-		}
-		if idle < 0.001 {
-			return usageFailure("--trim-idle caps frame holds at a duration of at least 1 ms", "", nil)
-		}
-	}
-	if raw && (args.VideoFormat != nil || trimIdle) {
-		return usageFailure("--video-format and --trim-idle encode PNG frames. Drop --raw.", "", nil)
-	}
 	if args.MinFrames != nil && *args.MinFrames < 1 {
 		return usageFailure("--min-frames is 1 or more (1 keeps a take of a still screen; the default 2 fails it)", "", nil)
-	}
-	if args.MotionTimeout != nil && !(*args.MotionTimeout > 0 && *args.MotionTimeout <= recordMaxMotionTimeout) {
-		return usageFailure(fmt.Sprintf("--motion-timeout must be in (0, %d] app seconds", recordMaxMotionTimeout), "", nil)
 	}
 	if args.MaxMb != nil && (*args.MaxMb < 1 || *args.MaxMb > recordCoreMaxMB) {
 		return usageFailure(fmt.Sprintf("--max-mb must be between 1 and %d for core recordings", recordCoreMaxMB), "", nil)
@@ -159,13 +141,6 @@ func checkRecordSession(args *schema.RecordArgs, scale float64, echo echoSet) *s
 	if _, _, failed := echo.seconds(args.Seconds, recordDefaultSeconds, "--seconds", scale); failed != nil {
 		return failed
 	}
-	raw, video := isSet(args.Raw), isSet(args.Video)
-	if raw && video {
-		return usageFailure("--raw writes unencoded frames and --video encodes PNGs: drop --raw (PNG is the default; a 3x raw frame is 12.6 MB)", "", nil)
-	}
-	if (isSet(args.Strip) || (args.Slowmo != nil && *args.Slowmo > 0)) && raw {
-		return usageFailure("--strip reads PNG frames; drop --raw", "frostline record DIR --slowmo N --strip", nil)
-	}
 	if isSet(args.Native) && deref(args.Region) != "" {
 		return usageFailure("--region is not supported with --native", "frostline record DIR --native --seconds 5", nil)
 	}
@@ -177,19 +152,19 @@ func checkRecordSession(args *schema.RecordArgs, scale float64, echo echoSet) *s
 // or a lease take scratch space outside the take's charge on the box (or change the device) and are a person's at the box. An MCP
 // session's Code Mode d.record runs on the box as the member: its crops, native and motion are the run broker's own scope check
 // (frostline_run_policy: a token without the verb's scope never reaches the verb), not this one.
-// --motion-timeout, --strip-count and --strip-every only tune options this refuses, and arrive with their defaults.
+// --strip-count and --strip-every only tune options this refuses, and arrive with their defaults.
 func checkRemote(args *schema.RecordArgs) *service.Failure {
 	var refused []string
 	for _, option := range []struct {
 		name string
 		set  bool
 	}{
-		{"--adaptive-rate", isSet(args.AdaptiveRate)}, {"--element", args.Element != nil}, {"--rect", args.Rect != nil},
+		{"--element", args.Element != nil}, {"--rect", args.Rect != nil},
 		{"--region", deref(args.Region) != ""}, {"--motion", isSet(args.Motion)},
-		{"--native", isSet(args.Native)}, {"--owner", args.Owner != nil}, {"--quality", args.Quality != nil},
-		{"--release-raw", isSet(args.ReleaseRaw)}, {"--slowmo", args.Slowmo != nil}, {"--start-on-motion", isSet(args.StartOnMotion)},
+		{"--native", isSet(args.Native)}, {"--owner", args.Owner != nil},
+		{"--slowmo", args.Slowmo != nil}, {"--start-on-motion", isSet(args.StartOnMotion)},
 		{"--strip", isSet(args.Strip)},
-		{"--trim-idle", args.TrimIdle != nil}, {"--video-format", args.VideoFormat != nil}, {"--watch-window", isSet(args.WatchWindow)},
+		{"--video-format", args.VideoFormat != nil}, {"--watch-window", isSet(args.WatchWindow)},
 	} {
 		if option.set {
 			refused = append(refused, option.name)
@@ -198,7 +173,7 @@ func checkRemote(args *schema.RecordArgs) *service.Failure {
 	if len(refused) == 0 {
 		return nil
 	}
-	return usageFailure("not offered to a remote caller: "+strings.Join(refused, ", ")+" (a recording of a remote caller takes --seconds, --fps, --every, --max-mb, --min-frames, --no-audio, --raw, --scale and --video)",
+	return usageFailure("not offered to a remote caller: "+strings.Join(refused, ", ")+" (a recording of a remote caller takes --seconds, --fps, --max-mb, --min-frames, --scale and --video)",
 		"frostline record DIR --seconds 5 --video", nil)
 }
 
@@ -209,17 +184,14 @@ const (
 )
 
 // TakeAsk is what a record call says about how big its take can get, for the archive budget to size the take's hold from: --max-mb, else
-// --seconds at the frame rate --fps or --every give. A duration it cannot read counts as none, which holds the take at the cap.
+// --seconds at the frame rate --fps gives. A duration it cannot read counts as none, which holds the take at the cap.
 func TakeAsk(args *schema.RecordArgs) room.TakeAsk {
-	ask := room.TakeAsk{Native: isSet(args.Native), Raw: isSet(args.Raw)}
+	ask := room.TakeAsk{Native: isSet(args.Native)}
 	if args.MaxMb != nil {
 		ask.MaxMB = *args.MaxMb
 	}
 	if args.Fps != nil {
 		ask.FPS = *args.Fps
-	}
-	if args.Every != nil {
-		ask.EveryMS = *args.Every
 	}
 	ask.NoLength = ask.Native && args.Seconds == nil
 	if seconds, _, failed := (echoSet{}).seconds(args.Seconds, recordDefaultSeconds, "--seconds", 1); failed == nil {

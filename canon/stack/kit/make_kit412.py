@@ -5,7 +5,7 @@
 
 The kit unpacks into FROSTLINE_HOME (install.sh: /opt/frostline) with stack/ at the top. It contains Frostline code and
 Frostline-made metadata only: no Apple file. Everything Apple comes from the user's own `frostline setup` (the genuine
-23F77 runtime layer) or, for `frostline test`, from the user's Xcode (XCTest platform files); `frostline setup` derives
+23F77 runtime layer) or, for `frostline test xctest`, from the user's Xcode (XCTest platform files); `frostline setup` derives
 the input trees from them (derive/, frostline_derive.py) and checks every file against the pins here.
 """
 import argparse
@@ -296,7 +296,7 @@ put('libexec/frostline/rn/observer/js_console.m', S.parent / 'extensions/rn/obse
 for t in ('kit_verify.py', 'frostline_derive.py'):
     put('stack/tools/' + t, S / 'tools' / t)
 # canon4.17: every canon tool the shipped tools or the runner load by file name must be in the kit (canon4.17 r5 shipped
-# without trust_roots.py: `frostline trust` failed with FileNotFoundError on installed kits, MEASURED)
+# without trust_roots.py: `frostline device trust` failed with FileNotFoundError on installed kits, MEASURED)
 import re as _re
 _shipped = set(TOOLS) | {'kit_verify.py', 'frostline_derive.py'}
 _missing = set()
@@ -378,7 +378,7 @@ for name, dest in (('LICENSE', 'LICENSE'), ('THIRD-PARTY-NOTICES', 'THIRD-PARTY-
 DOCS = S / 'kit/docs'
 for d in sorted(DOCS.glob('*.md')) if DOCS.is_dir() else []:
     put('docs/' + d.name, d)
-# the agent skill (docs/agent/SKILL.md, AGENTS.md; `frostline skill` prints the path) and the alpha known-issues page it links
+# the agent skill (docs/agent/SKILL.md, AGENTS.md; `frostline mcp skill --print` prints it) and the alpha known-issues page it links
 AGENT_DOCS = C / 'docs/agent'
 for d in [AGENT_DOCS / n for n in ('SKILL.md', 'AGENTS.md')] if AGENT_DOCS.is_dir() else []:   # canon4.35: not the internal proposal
     put('docs/agent/' + d.name, d)

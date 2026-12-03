@@ -13,10 +13,9 @@ func TestNativeTapRefusesADoubleTap(t *testing.T) {
 	if _, err := coordinateInput(&aim); err != nil {
 		t.Fatalf("a plain tap: %v", err)
 	}
-	two, gap := int64(2), int64(90)
+	two := int64(2)
 	for name, change := range map[string]func(*schema.TapArgs){
 		"count": func(a *schema.TapArgs) { a.Count = &two },
-		"gap":   func(a *schema.TapArgs) { a.Gap = &gap },
 	} {
 		args := aim
 		change(&args)

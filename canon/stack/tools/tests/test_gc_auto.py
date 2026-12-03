@@ -1137,7 +1137,7 @@ class Wiring(unittest.TestCase):
     """Guard: the default install path runs the pass at launch and at session end, and never fails either over housekeeping."""
 
     def test_preflight_runs_it_before_the_free_space_check(self) -> None:
-        body = CORE[CORE.index("def preflight():") : CORE.index("def cmd_selftest")]
+        body = CORE[CORE.index("def preflight():") : CORE.index("def selftest_checks")]
         self.assertIn("auto_gc(", body)
         self.assertLess(body.index("auto_gc("), body.index("statvfs"))
 

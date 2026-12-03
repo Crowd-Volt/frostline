@@ -77,7 +77,7 @@ class Verbs(unittest.TestCase):
         cls.verbs = {v['name']: v for v in cls.help['verbs']}
 
     def test_every_verb_has_a_description_and_an_example(self):
-        self.assertGreater(len(self.verbs), 45)
+        self.assertGreater(len(self.verbs), 30)
         for name, v in self.verbs.items():
             self.assertTrue((v.get('summary') or '').strip(), '%s: no description (frostline_cliux.SUMMARIES)' % name)
             self.assertTrue(v.get('examples'), '%s: no example (its parser\'s ex(...), or frostline_cliux.EXAMPLES)' % name)
@@ -158,7 +158,7 @@ class ShippedDocs(unittest.TestCase):
         for d, name in ((DC.AGENT_DOCS, 'AGENTS.md'), (DC.KIT_DOCS, 'ALPHA-QUICKSTART.md')):
             text = (d / name).read_text()
             self.assertIn('first hour', text.lower(), name)
-            for verb in ('doctor --host', 'add ', 'up ', 'look', 'wait-for ', 'record ', 'down --all --wait'):
+            for verb in ('doctor', 'app add ', 'up ', 'look', 'wait ', 'record ', 'down --all --wait'):
                 self.assertIn('frostline ' + verb, text, '%s: the first-hour path lacks %s' % (name, verb))
 
     def test_release_marks_match_the_cli(self):

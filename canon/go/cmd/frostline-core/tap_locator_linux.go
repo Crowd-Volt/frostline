@@ -19,9 +19,6 @@ import (
 )
 
 func (e *tapEvidence) resolveTarget(ctx context.Context, args *schema.TapArgs) (model.Point, error) {
-	if args.OcrOnly != nil && *args.OcrOnly {
-		return model.Point{}, missingTapText()
-	}
 	tree, err := e.readTree(ctx)
 	if err != nil {
 		return model.Point{}, err
@@ -138,7 +135,7 @@ func (e *tapEvidence) targetTree(ctx context.Context) (validated.Tree, error) {
 // textTarget picks the node `tap --text` aims at and whether it is transient UI.
 func textTarget(tree *validated.Tree, args *schema.TapArgs) (model.Point, bool, error) {
 	nodes := tree.LocatorNodes()
-	index, ok := locator.Pick(nodes, locator.LabelQuery{Label: *args.Text, Contains: args.Contains != nil && *args.Contains}, args.Nth)
+	index, ok := locator.Pick(nodes, locator.LabelQuery{Label: *args.Text, Contains: args.Contains != nil && *args.Contains}, args.Index)
 	if !ok {
 		return model.Point{}, false, missingTapText()
 	}

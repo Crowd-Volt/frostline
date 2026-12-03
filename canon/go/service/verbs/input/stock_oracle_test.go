@@ -58,11 +58,11 @@ func TestEveryKeyOfTheStockRepliesIsAnsweredWithTheSameType(t *testing.T) {
 	var problems []string
 	b, screen := labelBox(t, []observe.Node{pt(1, "General", "SwiftUI.AccessibilityNode", 201, 319.3)})
 	screen.hits = map[observe.NodeID]ports.Hit{1: {Hit: yes()}}
-	sameShape("tap-label.", stock["tap-label"], b.run("a", "tap-label", "General").reply, &problems)
+	sameShape("tap-label.", stock["tap-label"], b.run("a", "tap", "General").reply, &problems)
 	g := gestureBox(t, pinch)
-	sameShape("multitouch.", stock["multitouch"], g.run("m", "multitouch", "/tmp/pinch.json").reply, &problems)
+	sameShape("multitouch.", stock["multitouch"], g.run("m", "gesture", "multitouch", "/tmp/pinch.json").reply, &problems)
 	l := newBox(t)
-	sameShape("long-press.", stock["long-press"], l.run("p", "tap", "201", "258", "--hold", "11000").reply, &problems)
+	sameShape("long-press.", stock["long-press"], l.run("p", "tap", "201", "258", "--hold-ms", "11000").reply, &problems)
 	for _, p := range problems {
 		t.Error(p)
 	}

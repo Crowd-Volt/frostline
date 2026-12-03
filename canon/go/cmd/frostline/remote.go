@@ -18,6 +18,7 @@ import (
 	"frostline/cli/lforward"
 	"frostline/cli/local"
 	"frostline/cli/remote"
+	"frostline/cli/rn"
 	"frostline/render"
 	"frostline/schema"
 	"frostline/session"
@@ -322,7 +323,7 @@ func (app *frontend) readToken(ctx context.Context, file string) (string, error)
 	default:
 		if in, ok := app.stdin.(*os.File); ok && in != nil {
 			if isTTY, _ := terminal(in); isTTY {
-				_, _ = fmt.Fprint(app.stderr, "Token (from `frostline serve token create`, not shown as you paste it): ")
+				_, _ = fmt.Fprint(app.stderr, "Token (from `frostline token create`, not shown as you paste it): ")
 				line, err := readHidden(in)
 				_, _ = fmt.Fprintln(app.stderr)
 				if err != nil {
@@ -430,7 +431,7 @@ func (app *frontend) remoteFailure(verb string, jsonMode bool, err error) int {
 		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, err.Error(), "frostline update", 2)
 	case errors.Is(err, https.ErrAuth):
 		code := 2
-		if verb == "forward" {
+		if verb == "_forward-agent" {
 			code = lforward.ExitTokenRefused // the laptop's forward daemon tells a refused token from a dropped line by this
 		}
 		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientPermission, "the box refused the token", "ask the box's admin for a new token", code)
@@ -438,7 +439,7 @@ func (app *frontend) remoteFailure(verb string, jsonMode bool, err error) int {
 		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, "the box's key does not match the pin", "check the fingerprint with the box's admin", 2)
 	case errors.As(err, &refused), errors.Is(err, remote.ErrContext):
 		code := 2
-		if verb == "forward" && refused != nil && refused.Kind == https.KindScope {
+		if verb == "_forward-agent" && refused != nil && refused.Kind == https.KindScope {
 			code = lforward.ExitOutsideScope
 		}
 		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, err.Error(), "frostline context ls", code)
@@ -487,18 +488,18 @@ func (app *frontend) resolveRemote(name string) (remoteCaller, remote.Resolved, 
 }
 
 // remoteRefusal says why a command cannot run through a remote context, or "" when it can: only verbs the member's core
-// answers do (registered core or public). The rest still run on the box, and the refusal names why.
-func remoteRefusal(command string) string {
+// answers do (registered core or public). verb is the path a call names (`device rotate`), whose first word is command.
+func remoteRefusal(command, verb string) string {
 	switch command {
 	case "mcp":
 		return "" // a pipe to the box's MCP server (remoteMCP)
-	case "forward":
-		return "" // ls and address are reads the box's core answers; agent is the box end of a tunnel, a stream serve carries
-	case "rn", "skill":
-		return "" // the front answers both itself on this machine: rn drives the box through its own tokened calls (rnCommand)
+	case "_forward-agent":
+		return "" // the box end of a tunnel
+	case "rn", rn.StepAdapter, rn.StepPush:
+		return "" // rn drives the box through its own tokened calls (rnCommand)
 	}
 	// Core and public verbs are registered with the core; the rest still run in Python on the box.
-	if status, known := schema.CoreRoute(command); known && (status == schema.RouteCore || status == schema.RoutePublic) {
+	if status, known := schema.CoreRoute(verb); known && (status == schema.RouteCore || status == schema.RoutePublic) {
 		return ""
 	}
 	return "frostline " + command + " is box-only: " + boxOnlyReason(command)

@@ -12,14 +12,14 @@ import signal
 import time
 
 # verbs with their own argv (or an interactive prompt) keep stdin: the MCP server, exec's tool, the installer flows
-STDIN_VERBS = {'_blob', '_runtime', 'watch', 'mcp', 'run', 'exec', 'setup', 'update', '_scrub', '_forward-agent'}
+STDIN_VERBS = {'_blob', '_runtime', 'mcp', 'run', 'exec', 'setup', 'update', '_scrub', '_forward-agent'}
 
 
 def needs_stdin(argv):
     """whether this command line reads stdin: `type --secret`, `--secrets -`, `--env-file -`, a `-` source (add, push-file,
     photos add), or a verb in STDIN_VERBS. Tokens after `--` are text, never options."""
     words = [x for x in argv if not x.startswith('-')]
-    if words[:2] == ['forward', 'agent']:   # the box end of a laptop's forward: the laptop's frames are its stdin
+    if words[:1] == ['_forward-agent']:   # the box end of a laptop's forward: the laptop's frames are its stdin
         return True
     if not words or words[0] in STDIN_VERBS:
         return bool(words)
@@ -51,14 +51,15 @@ def detach_stdin(argv):
 # ---------------------------------------------------------------------------------------------------- --timeout
 
 # wall seconds a verb may run when the caller gives no --timeout. Only verbs that had no --timeout of their own are listed;
-# up, down, relaunch, wait-*, back, snapshot keep theirs (and their meaning). None = no limit by default: the length of
+# up, down, relaunch, wait-*, snapshot keep theirs (and their meaning). None = no limit by default: the length of
 # these is the caller's (a test run, a flow, an install), and stopping them half-way would leave more behind than waiting.
 DEFAULT_S = {
-    'watch': 90, 'artifacts': 20, 'status': 30, 'devices': 30, 'apps': 30, 'logs': 60, 'ui-tree': 60, 'ocr': 120, 'find': 60, 'screenshot': 60,
-    'audio': 120, 'claim': 30, 'doctor': 300, 'autopsy': 30, 'selftest': 300, 'report': 600, 'remove': 120, 'data': 120, 'trust': 120,
-    'tap': 60, 'tap-label': 60, 'swipe': 60, 'pinch': 60, 'multitouch': 60, 'key': 60,
-    'type': 120, 'rotate': 60, 'motion': 300, 'push-file': 600,
-    'add': None, 'test': None, 'flow': None, 'record': None, 'ls-prep': None, 'forward': None, '_forward-agent': None, '_forward-ended': None, '_warm-app': None, '_runtime': None, '_test-step': None, '_record-capture': None,
+    'watch': 90, 'artifacts': 20, 'status': 30, 'device list': 30, 'device types': 30, 'app list': 30, 'logs': 60, '_ocr': 120,
+    'device claim': 30, 'doctor': 300, 'autopsy': 30, 'report': 600, 'app remove': 120, 'state clear': 120,
+    'state list': 300, 'state save': 300, 'state restore': 300, 'state rm': 300, 'device trust': 120, 'device untrust': 120,
+    'tap': 60, 'swipe': 60, 'gesture': 60, 'key': 60,
+    'type': 120, 'device rotate': 60, 'motion': 300, 'state push': 600,
+    'app add': None, 'test': None, 'flow': None, 'record': None, '_ls-prep': None, '_forward-agent': None, '_forward-ended': None, '_warm-app': None, '_runtime': None, '_test-step': None, '_record-capture': None,
 }
 GENERIC_S = 300
 _DUR = re.compile(r'\s*(?:app:|wall:)?\s*([0-9]*\.?[0-9]+)\s*(ms|s)?\s*')
@@ -79,11 +80,11 @@ def _ms(value, unit='ms'):
 def requested_ms(a):
     """the app-time length this command itself asks for (a 20 s hold, a 4 s swipe, find --wait 10), in ms"""
     total = 0.0
-    for name, unit in (('hold', 'ms'), ('ms', 'ms'), ('duration', 'ms'), ('gap', 'ms'), ('after', 'ms'),
+    for name, unit in (('hold_ms', 'ms'), ('ms', 'ms'), ('duration', 'ms'), ('gap', 'ms'), ('after', 'ms'),
                        ('wait', 's'), ('seconds', 's')):
         v = _ms(getattr(a, name, None), unit)
         total += 60000.0 if v is None else v
-    if getattr(a, 'cmd', '') == 'tap' and getattr(a, 'hold', None) is None:
+    if getattr(a, 'cmd', '') == 'tap' and getattr(a, 'hold_ms', None) is None:
         total += 80.0   # the default press
     total *= max(1, int(getattr(a, 'count', 1) or 1)) if getattr(a, 'cmd', '') == 'key' else 1
     if getattr(a, 'cmd', '') == 'type' and isinstance(getattr(a, 'text', None), str):
@@ -92,39 +93,30 @@ def requested_ms(a):
 
 
 def add_timeouts(verbs):
-    """every public verb takes --deadline S: the command's own wall limit. A verb without a --timeout of its own also takes
-    --timeout as the same thing (dest hard_timeout; None = this verb's default). A verb whose --timeout is the limit of the
-    condition it waits for (wait-for, expect, wait ...) keeps that meaning and gets --deadline beside it (dest deadline).
-    DOGFOOD-2 N7: one name for the hard limit, so `--timeout` next to `--expect-*` is not taken for the expectation's."""
+    """every public verb takes the one hidden global --deadline S: the command's own wall limit, host seconds (SURFACE-V2: census
+    verdict `one-hidden-global`; its per-verb copies and the per-verb --timeout aliases of it are gone). A verb's own --timeout
+    (wait, expect, run, up, down, relaunch) is the limit of the condition it waits for and is not touched. This is the only place
+    --deadline is declared."""
     for name, sp in verbs.items():
+        if name == 'test':   # test xctest and test flow are two commands under one word: each takes its own limit
+            actions = next((x.choices for x in sp._actions if isinstance(x, argparse._SubParsersAction)), {})
+            add_timeouts(dict(actions))
+            continue
         if name.startswith('_') or any('--deadline' in x.option_strings for x in sp._actions):
             continue
-        if any('--timeout' in x.option_strings for x in sp._actions):
-            sp.add_argument('--deadline', dest='deadline', type=float, default=None, metavar='S',
-                            help='stop the command after S wall seconds with error "timeout" (exit 5), whatever it waits '
-                                 'for (--timeout here is the limit of the condition). Default: no limit of its own')
-            continue
-        d = DEFAULT_S.get(name, GENERIC_S)
-        sp.add_argument('--deadline', '--timeout', dest='hard_timeout', type=float, default=None, metavar='S',
-                        help='stop the command after S wall seconds with error "timeout" (exit 5); --timeout is the same '
-                             'option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: %s'
-                        % ('no limit' if d is None else '%d s plus the time the command itself asks for' % d))
+        sp.add_argument('--deadline', dest='deadline', type=float, default=None, metavar='S', help=argparse.SUPPRESS)
 
 
 def limit_s(a, time_scale=1):
-    """the wall-second limit of this parsed command, or None: its --timeout, else the verb's default plus twice what the
-    command asks for (app time, so times the device's time scale)"""
+    """the wall-second limit of this parsed command, or None: its --deadline, else (a verb without a --timeout of its own) the
+    verb's default plus twice what the command asks for (app time, so times the device's time scale)"""
+    deadline = getattr(a, 'deadline', None)
     if getattr(a, 'cmd', None) == 'flow' and getattr(a, 'dry_run', False):
-        limit = getattr(a, 'deadline', None)
-        if limit is None:
-            limit = getattr(a, 'hard_timeout', None)
-        return 30.0 if limit is None else min(30.0, max(0.05, float(limit)))
-    if getattr(a, 'deadline', None) is not None:
-        return max(0.05, float(a.deadline))
-    if not hasattr(a, 'hard_timeout'):
+        return 30.0 if deadline is None else min(30.0, max(0.05, float(deadline)))
+    if deadline is not None:
+        return max(0.05, float(deadline))
+    if hasattr(a, 'timeout'):
         return None   # the verb has its own --timeout and obeys it
-    if a.hard_timeout is not None:
-        return max(0.05, float(a.hard_timeout))
     d = DEFAULT_S.get(a.cmd, GENERIC_S)
     if d is None:
         return None
@@ -142,8 +134,8 @@ class Expired(BaseException):   # not Exception: a verb's broad `except Exceptio
 
     def next(self):
         longer = int(max(self.limit * 4, self.limit + 60))
-        if self.given and self.waits:   # DOGFOOD-2 N7: --timeout 3 next to --expect-visible was meant for the check
-            return ('--deadline / --timeout is the whole command\'s wall limit and it was shorter than what the command waits for '
+        if self.given and self.waits:   # DOGFOOD-2 N7: --deadline 3 next to --expect-visible was meant for the check
+            return ('--deadline is the whole command\'s wall limit and it was shorter than what the command waits for '
                     '(%s): drop it, or give a longer one: frostline %s ... --deadline %d'
                     % (', '.join(self.waits), self.cmd, longer))
         return ('frostline status   (is the app still up?); then retry, or allow longer: frostline %s ... --deadline %d'

@@ -50,7 +50,7 @@ func motionArgs(t *testing.T, action, dir string) schema.RawArgs {
 	return schema.RawArgs{"action": quote(t, action), "dir": quote(t, dir), "element": quote(t, "Box")}
 }
 
-func prepared(t *testing.T, verb string, args schema.RawArgs, home string, remote bool) *callerio.Transfer {
+func prepared(t *testing.T, args schema.RawArgs, home string, remote bool) *callerio.Transfer {
 	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
@@ -59,12 +59,12 @@ func prepared(t *testing.T, verb string, args schema.RawArgs, home string, remot
 	var transfer *callerio.Transfer
 	switch {
 	case remote:
-		transfer, err = callerio.PrepareRemote(t.Context(), cat.Parser(verb), args, home)
+		transfer, err = callerio.PrepareRemote(t.Context(), cat.Parser("motion"), args, home)
 	default:
-		transfer, err = callerio.Prepare(t.Context(), cat.Parser(verb), args, home, true)
+		transfer, err = callerio.Prepare(t.Context(), cat.Parser("motion"), args, home, true)
 	}
 	if err != nil {
-		t.Fatalf("%s: %v", verb, err)
+		t.Fatalf("motion: %v", err)
 	}
 	t.Cleanup(transfer.Close)
 	return transfer
@@ -102,7 +102,7 @@ func TestAnOwnerOnlyMotionExportIsSentToItsReaders(t *testing.T) {
 	for _, action := range []string{"analyze", "timeline", "stutter", "list"} {
 		dir := anExport(t, false)
 		// a call to the front's own core (the snapshot), with the tree rules of a call that leaves the machine
-		local := prepared(t, "motion", motionArgs(t, action, dir), t.TempDir(), false)
+		local := prepared(t, motionArgs(t, action, dir), t.TempDir(), false)
 		if len(local.Files) != 1 || local.Specs[0].Kind != wire.FDInDir {
 			t.Fatalf("%s: want one folder descriptor, got %v", action, local.Specs)
 		}
@@ -117,7 +117,7 @@ func TestAnOwnerOnlyMotionExportIsSentToItsReaders(t *testing.T) {
 			t.Errorf("%s: the folder sent %v, want %v", action, got, want)
 		}
 		// a call over a context (the bundle)
-		remote := prepared(t, "motion", motionArgs(t, action, dir), t.TempDir(), true)
+		remote := prepared(t, motionArgs(t, action, dir), t.TempDir(), true)
 		if got := bundleNames(t, remote); strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("%s over a context: the bundle holds %v, want %v", action, got, want)
 		}
@@ -126,7 +126,7 @@ func TestAnOwnerOnlyMotionExportIsSentToItsReaders(t *testing.T) {
 
 func TestARecordingsMotionFolderIsSentByTheReadersNames(t *testing.T) {
 	dir := anExport(t, true)
-	got := bundleNames(t, prepared(t, "motion", motionArgs(t, "list", dir), t.TempDir(), true))
+	got := bundleNames(t, prepared(t, motionArgs(t, "list", dir), t.TempDir(), true))
 	want := "motion,motion/motion-window.json,motion/motion.jsonl,motion/tree-start.json,motion/tree-stop.json"
 	if strings.Join(got, ",") != want {
 		t.Errorf("the bundle holds %v, want %s", got, want)
@@ -170,23 +170,8 @@ func TestOnlyTheNamedFilesAreSentWhateverTheFolderHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "motion-window.json,motion.jsonl,tree-start.json,tree-stop.json"
-	got := bundleNames(t, prepared(t, "motion", motionArgs(t, "list", dir), t.TempDir(), true))
+	got := bundleNames(t, prepared(t, motionArgs(t, "list", dir), t.TempDir(), true))
 	if strings.Join(got, ",") != want {
 		t.Errorf("the bundle holds %v, want %s", got, want)
-	}
-}
-
-// The rule is the motion reader's alone: audio --mux takes a folder under the general tree rules, owner-only files stay out.
-func TestAnotherVerbStillLeavesOwnerOnlyFilesOut(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "session.json"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "shown.txt"), []byte("x"), 0o644); err != nil { //nolint:gosec // G306: a file anyone may read, as the rule is about owner-only ones
-		t.Fatal(err)
-	}
-	got := bundleNames(t, prepared(t, "audio", schema.RawArgs{"mux": quote(t, dir)}, t.TempDir(), true))
-	if strings.Join(got, ",") != "shown.txt" {
-		t.Errorf("audio --mux sent %v", got)
 	}
 }

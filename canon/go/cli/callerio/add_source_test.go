@@ -19,7 +19,7 @@ func addGrammar(t *testing.T) *schema.Grammar {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grammar := cat.Parser("add")
+	grammar := cat.Parser("app add")
 	if grammar == nil {
 		t.Fatal("no add grammar")
 	}
@@ -205,13 +205,13 @@ func TestUpRefusesARelativeAppPathThatIsNotThere(t *testing.T) {
 	}
 }
 
-// The path `frostline apps` prints is not a file the caller can add: the refusal says to launch the app by its name.
+// The path `frostline app list` prints is not a file the caller can add: the refusal says to launch the app by its name.
 func TestAddOfARegistryPathSaysItNeedsNoAdd(t *testing.T) {
 	cat, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Prepare(t.Context(), cat.Parser("add"), addArgs(t, map[string]any{"source": "/var/lib/frostline/apps/alice/Gone.app"}), "", false)
+	_, err = Prepare(t.Context(), cat.Parser("app add"), addArgs(t, map[string]any{"source": "/var/lib/frostline/apps/alice/Gone.app"}), "", false)
 	if err == nil || !strings.Contains(err.Error(), "needs no add") || !strings.Contains(err.Error(), "frostline up Gone") {
 		t.Fatal(err)
 	}

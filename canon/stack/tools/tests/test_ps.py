@@ -1,4 +1,4 @@
-"""tooling lane (TOOLING-GAP-AUDIT row 7): `frostline ps` and `frostline down --all --wait`.
+"""tooling lane (TOOLING-GAP-AUDIT row 7): `frostline device list` and `frostline down --all --wait`.
 Run: python3 -m unittest canon/stack/tools/tests/test_ps.py"""
 
 import os

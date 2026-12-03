@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -15,32 +16,43 @@ import (
 	"frostline/service"
 )
 
-// Devices serves `frostline devices` and `frostline devices types` (frostline_commands/host_reads.devices).
+// Devices serves `frostline device list` and `frostline device types` (frostline_commands/host_reads.devices). `device list` is
+// what `devices` answered, with what `ps` told of each live device added to its row (age_s, remaining_s, processes, pids,
+// supervisor_pid, forwards) and its status: nothing moved, so what polls the reply keeps working. The leftover processes of ended
+// sessions are no part of it: `doctor` names them.
 type Devices struct{ Reads }
 
-// Handle answers one devices call.
+// ListTypes is `device types`: the supported device types and their screen sizes.
+func (h *Devices) ListTypes(_ context.Context, c *service.Request) (service.Reply, error) {
+	started := h.now()
+	types, err := h.Types()
+	if err != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the kit's device profiles could not be read")
+	}
+	if types == nil {
+		types = []lifecycle.DeviceType{}
+	}
+	res := map[string]any{"ok": true, "default": lifecycle.DefaultDeviceType, "types": types}
+	return h.reply(c, "device types", started, res, func(status.Marks) []string { return typeLines(types) })
+}
+
+// Handle answers one device list call.
 func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
-	args, _ := service.TypedArguments(c.Args).(*schema.DevicesArgs)
-	if args != nil && args.Action != nil && *args.Action == "types" {
-		types, err := h.Types()
-		if err != nil {
-			return service.Reply{}, failure(wire.CodeDeviceFailure, "the kit's device profiles could not be read")
-		}
-		if types == nil {
-			types = []lifecycle.DeviceType{}
-		}
-		res := map[string]any{"ok": true, "default": lifecycle.DefaultDeviceType, "types": types}
-		return h.reply(c, "devices", started, res, func(status.Marks) []string { return typeLines(types) })
-	}
+	args, _ := service.TypedArguments(c.Args).(*schema.DeviceListArgs)
 	all, err := h.load(ctx)
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's session records could not be read; nothing was done")
 	}
 	profiles, _ := h.Profiles()
+	extras := h.processFields(ctx, all)
 	var rows []map[string]any
 	for _, s := range all {
-		rows = append(rows, h.deviceRow(s, profiles))
+		row := h.deviceRow(s, profiles)
+		for k, v := range extras[s.key] {
+			row[k] = v
+		}
+		rows = append(rows, row)
 	}
 	h.pause(rows)
 	live := 0
@@ -62,7 +74,70 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		}
 		res["devices"] = nonNil(shown)
 	}
-	return h.reply(c, "devices", started, res, func(status.Marks) []string { return deviceLines(res) })
+	h.statusFields(c, all, res)
+	return h.reply(c, "device list", started, res, func(status.Marks) []string { return deviceLines(res) })
+}
+
+// processFields is what `ps` showed of each live device, by session key: how old it is, how long it has left, the processes of its
+// prefix and its forwards. A host whose process table cannot be read in time leaves those out (a list is not refused for it).
+func (h *Devices) processFields(ctx context.Context, all []*stored) map[string]map[string]any {
+	ps := &Ps{Reads: h.Reads}
+	var live []*stored
+	for _, s := range all {
+		if !terminal(str(s.doc, "state")) && s.alive {
+			live = append(live, s)
+		}
+	}
+	out := map[string]map[string]any{}
+	if len(live) == 0 {
+		return out
+	}
+	qctx, cancel := context.WithTimeout(ctx, psDeadline)
+	defer cancel()
+	var procs []lifecycle.DeviceProc
+	var err error
+	if h.Procs != nil {
+		procs, err = h.Procs(qctx, ps.scope())
+	} else {
+		err = errors.New("no process table")
+	}
+	if err != nil {
+		procs = nil // the rows keep their other fields
+	}
+	rows, _ := ps.table(live, procs, float64(h.now().UnixNano())/1e9)
+	for i, s := range live {
+		row := map[string]any{"age_s": rows[i]["age_s"], "remaining_s": rows[i]["remaining_s"], "supervisor_pid": rows[i]["supervisor_pid"]}
+		if err == nil {
+			row["processes"], row["pids"] = rows[i]["processes"], rows[i]["pids"]
+		}
+		if h.Forwards != nil {
+			if fw := ps.forwards(rows[i]); len(fw) > 0 {
+				row["forwards"] = fw
+			}
+		}
+		out[s.key] = row
+	}
+	return out
+}
+
+// statusFields adds ps's status of the box: running, empty, or empty because the selected device's last launch failed.
+func (h *Devices) statusFields(c *service.Request, all []*stored, res map[string]any) {
+	live := 0
+	rows, _ := res["devices"].([]map[string]any)
+	for _, r := range rows {
+		if st := r["state"]; st != "ended" && st != "failed" && st != "orphaned" && r["internal"] != true {
+			live++
+		}
+	}
+	res["status"] = "empty"
+	if live > 0 {
+		res["status"] = "running"
+		if res["next"] == nil {
+			res["next"] = "frostline down --all --wait   (stops your devices and checks nothing is left)"
+		}
+		return
+	}
+	(&Ps{Reads: h.Reads}).launchFailed(c, all, res)
 }
 
 func nonNil(r []map[string]any) []map[string]any {
@@ -168,7 +243,7 @@ func cpuText(cpus []int) string {
 	return strings.Join(out, ",")
 }
 
-// typeLines is the `devices types` half of frostline_human.r_devices.
+// typeLines is the `device types` half of frostline_human.r_devices.
 func typeLines(types []lifecycle.DeviceType) []string {
 	if len(types) == 0 {
 		return []string{"No device types found."}
@@ -204,7 +279,7 @@ func typeLines(types []lifecycle.DeviceType) []string {
 func deviceLines(res map[string]any) []string {
 	devs, _ := res["devices"].([]map[string]any)
 	if len(devs) == 0 {
-		return []string{"No live devices.  Start one: frostline up NAME   (types: frostline devices types)"}
+		return []string{"No live devices.  Start one: frostline up NAME   (types: frostline device types)"}
 	}
 	var lines []string
 	for _, d := range devs {

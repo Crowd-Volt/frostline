@@ -57,7 +57,7 @@ func (l *logsCall) broker(ctx context.Context, _ *record, dir model.GuestPath, n
 		return nil, fail("usage", "invalid log cursor")
 	}
 	grep := deref(a.Grep)
-	if a.Tail == nil || *a.Tail < 1 || *a.Tail > brokerLines || a.Cursor != nil || a.Since != nil || a.Level != nil || a.Head != nil ||
+	if a.Tail == nil || *a.Tail < 1 || *a.Tail > brokerLines || a.Cursor != nil || a.Since != nil || a.Head != nil ||
 		a.Grep != nil && (grep == "" || utf8.RuneCountInString(grep) > grepMax) {
 		return nil, fail("usage", "bounded logs need a tail from 1 to 100 and an optional literal filter")
 	}

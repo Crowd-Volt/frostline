@@ -6,28 +6,22 @@ from dataclasses import dataclass
 import frostline_human as H
 
 from .defaults import EXPECT_TIMEOUT_S as EXPECT_TIMEOUT_S
-from .defaults import KICK_MS, KICK_PT, LOOP_SHARE, SCROLL_MAX_PAGES, WAIT_STILL_S
 from .host import Host
 from .interactive_specs import BLOB as BLOB
 from .interactive_specs import CLAIM as CLAIM
 from .interactive_specs import ENROLL as ENROLL
 from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
-from .interactive_specs import SCREENSHOT as SCREENSHOT
+from .interactive_specs import PS as PS
 from .interactive_specs import SESSION as SESSION
 from .interactive_specs import SHOT as SHOT
-from .interactive_specs import STATS as STATS
 from .interactive_specs import TAP as TAP
-from .interactive_specs import UI_TREE as UI_TREE
 from .interactive_specs import EvidenceArgs as EvidenceArgs
 from .interactive_specs import LookArgs as LookArgs
-from .interactive_specs import ScreenshotArgs as ScreenshotArgs
+from .interactive_specs import PsArgs as PsArgs
 from .interactive_specs import ShotArgs as ShotArgs
-from .interactive_specs import StatsArgs as StatsArgs
 from .interactive_specs import TapArgs as TapArgs
-from .interactive_specs import UiTreeArgs as UiTreeArgs
 from .schema import (
-    CodeMode,
     Command,
     Converter,
     LazyHandler,
@@ -84,13 +78,6 @@ class RecordArgs:
         action="store_true",
         help="keep the still first frame, then start the --seconds clock at the first new presented frame",
     )
-    motion_timeout: float = flag(
-        30.0,
-        "--motion-timeout",
-        convert=float,
-        metavar="S",
-        help="with --start-on-motion: give up (exit 17, still) after S app seconds without a new frame (default 30)",
-    )
     min_frames: int = flag(
         2,
         "--min-frames",
@@ -142,31 +129,6 @@ class RecordArgs:
         choices=("mkv", "mp4"),
         help="encode the take as this format (default with --video is mkv)",
     )
-    trim_idle: str | None = flag(
-        None,
-        "--trim-idle",
-        help="cap still holds in the encoded video at this many app seconds, preserving the original frames",
-    )
-    no_audio: bool = flag(
-        False,
-        "--no-audio",
-        action="store_true",
-        help="--video without the device audio track (muxed by default when the session captures audio)",
-    )
-    raw: bool = flag(
-        False,
-        "--raw",
-        action="store_true",
-        help="frames.raw (RGBA back to back) instead of PNGs: fastest, largest (a 3x frame is 12.6 MB), "
-        "and no video: leave it off for a take you want to watch (PNG is the default)",
-    )
-    adaptive_rate: bool = flag(
-        False,
-        "--adaptive-rate",
-        action="store_true",
-        help="let the adaptive frame rate drop the display to 30 Hz during the take when the CPUs "
-        "are oversubscribed (default: the take holds 60 Hz; summary.json frame_rate says which)",
-    )
     native: bool = flag(
         False,
         "--native",
@@ -185,21 +147,6 @@ class RecordArgs:
         "in about 5 app seconds, 40000 MB in 53. Native preflight budgets the raw writes even with --release-raw. "
         "--fps reduces kept frames and video.",
     )
-    quality: str | None = flag(
-        None,
-        "--quality",
-        choices=("fast", "full"),
-        help="--native takes: fast (default) encodes video.mkv as the frames arrive (x264 ultrafast crf 23, "
-        "about 22 KB a frame; the raw frames the device writes meanwhile are removed when the take ends); full keeps every frame lossless as a PNG (about 200 KB a frame at 3x, "
-        "also made as they arrive) for strips, motion and a clip people will watch. --raw keeps the unencoded frames (12.6 MB each at 3x)",
-    )
-    release_raw: bool = flag(
-        False,
-        "--release-raw",
-        action="store_true",
-        help="advanced, --native: free the disk behind each raw frame once it is encoded (fallocate). "
-        "MEASURED to stall the device frame writer on one kit, so off by default: the raw file keeps its size and --max-mb counts it",
-    )
     fps: float | None = flag(
         None,
         "--fps",
@@ -207,13 +154,6 @@ class RecordArgs:
         metavar="N",
         help="keep at most N presented frames per APP second (one per 1000/N ms of app time, "
         "whatever the time scale): 15 fps for 95 s is 1425 frames. The rest are not written or encoded. With --native the device still writes every present raw, so --fps thins the video, not the raw file that --max-mb counts. Not with --every",
-    )
-    every: float | None = flag(
-        None,
-        "--every",
-        convert=float,
-        metavar="MS",
-        help="keep at most one presented frame per MS milliseconds of APP time (--fps 10 = --every 100)",
     )
     slowmo: int | None = flag(
         None,
@@ -257,35 +197,6 @@ RECORD = Command[RecordArgs, Host, Result](
         "frostline record /tmp/take --background ... frostline record --stop /tmp/take",
         "frostline record /tmp/game --seconds 5 --region 0,120,402,600 --video",
     ),
-    manifest_verbs={
-        "record": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": None,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["record", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
@@ -294,7 +205,7 @@ class MotionArgs:
     action: str | None = flag(
         None,
         "action",
-        choices=("start", "stop", "status", "list", "timeline", "analyze", "stutter"),
+        choices=("start", "stop", "timeline", "analyze", "stutter"),
     )
     dir: str | None = flag(
         None,
@@ -305,7 +216,7 @@ class MotionArgs:
     element: str | None = flag(
         None,
         "--element",
-        help="a label (accessibility label, text or identifier) or a layer id from motion list",
+        help="a label (accessibility label, text or identifier) or a layer id from motion analyze",
     )
     channel: str | None = flag(
         None,
@@ -320,13 +231,6 @@ class MotionArgs:
     every: int = flag(1, "--every", convert=int, help="timeline: every Kth sample")
     fields: str | None = flag(
         None, "--fields", help="timeline: only these fields (comma separated)"
-    )
-    top: int = flag(15, "--top", convert=int, help="list: how many elements")
-    target_fps: float | None = flag(
-        None,
-        "--target-fps",
-        convert=float,
-        help="stutter: the frame rate the app should hold (default: its median tick)",
     )
     layers: int = flag(
         2000,
@@ -362,232 +266,6 @@ MOTION = Command[MotionArgs, Host, Result](
         'frostline motion timeline /tmp/motion --element "Card" --fields cx,cy,opacity',
         "frostline motion stutter /tmp/motion",
     ),
-    manifest_verbs={
-        "motion": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["motion", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        },
-        "motion analyze": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["motion", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-        "motion list": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["motion", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-        "motion start": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["motion", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-        "motion status": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["motion", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-        "motion stop": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["motion", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-        "motion stutter": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["motion", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-        "motion timeline": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["motion", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-    },
 )
 
 
@@ -598,185 +276,6 @@ CAPTURE_COMMANDS = (
 
 
 # Conditions
-
-
-@dataclass(frozen=True, slots=True)
-class WaitArgs:
-    cond: tuple[str, ...] | None = flag(
-        None,
-        "--for",
-        dest="cond",
-        nargs="+",
-        required=True,
-        metavar="CONDITION",
-        help="first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH",
-    )
-    timeout: float = flag(
-        300.0,
-        "--timeout",
-        convert=float,
-        help="wall seconds (default 300); on timeout: exit 5 and the last thing seen",
-    )
-    hold: float | None = flag(
-        None,
-        "--hold",
-        convert=float,
-        help="with --for quiet: the box must stay quiet this many seconds in a row (the timeout covers the hold)",
-    )
-
-
-WAIT = Command[WaitArgs, Host, Result](
-    name="wait",
-    args_type=WaitArgs,
-    handler=LazyHandler("host_reads", "served_by_core"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="block until something is true: first-ui, ready, device-gone, cache-ready, background-idle, quiet, run-done NAME, file PATH",
-    examples=(
-        "frostline wait --for ready --timeout 120",
-        "frostline wait --for device-gone",
-        "frostline wait --for cache-ready --timeout 1800",
-        "frostline wait --for quiet --hold 180 --timeout 1200",
-        "frostline wait --for run-done agent-20261117T224057-961439950",
-        "frostline wait --for file /var/tmp/out/done.json --timeout 600",
-    ),
-    manifest_verbs={
-        "wait": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-                "serve_pinned": {
-                    "values": {"--for": ["run-done"]},
-                    "unprivileged_values": {"--for": ["file"]},
-                },
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["wait", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class WaitForArgs:
-    label: str | None = flag(None, "label")
-    gone: bool = flag(
-        False,
-        "--gone",
-        action="store_true",
-        help="wait until no visible node has the label",
-    )
-    contains: bool = flag(False, "--contains", action="store_true")
-    exact: bool = flag(
-        False,
-        "--exact",
-        action="store_true",
-        help="match the whole label (the default; the opposite of --contains)",
-    )
-    timeout: float | str = flag(
-        10.0,
-        "--timeout",
-        convert=Converter.DURATION,
-        help="app seconds (default 10); wall:S = host seconds",
-    )
-    fail_if: tuple[str, ...] | None = flag(
-        None,
-        "--fail-if",
-        action="append",
-        metavar="LABEL",
-        help="stop at once (exit 16) when a visible label contains this, "
-        "e.g. the app's error text; repeat for more",
-    )
-    new: bool = flag(
-        False,
-        "--new",
-        action="store_true",
-        help="match only labels added since the last action, excluding typed text",
-    )
-    include_typed: bool = flag(
-        False,
-        "--include-typed",
-        action="store_true",
-        help="allow the input field to match the text just typed",
-    )
-    appear_within: str | None = flag(
-        None,
-        "--appear-within",
-        help="with --gone, first require the label to appear within this app-time duration",
-    )
-    ignore_alerts: bool = flag(
-        False,
-        "--ignore-alerts",
-        action="store_true",
-        help="keep waiting through alerts and built-in error labels",
-    )
-    still_for: float | str = flag(
-        WAIT_STILL_S,
-        "--still-for",
-        convert=Converter.DURATION,
-        help="opt in: stop after this many app seconds of a still screen with the label absent (default off: wait the timeout)",
-    )
-
-
-WAIT_FOR = Command[WaitForArgs, Host, Result](
-    name="wait-for",
-    args_type=WaitForArgs,
-    handler=LazyHandler("observation", "core_only"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="wait until a label is on screen (or --gone); returns its node",
-    examples=(
-        'frostline wait-for "Done" --timeout 10',
-        'frostline wait-for "Loading" --gone',
-    ),
-    manifest_verbs={
-        "wait-for": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["wait-for", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
 
 
 def _rect_arg(v: str) -> list[int]:
@@ -793,32 +292,55 @@ def _rect_arg(v: str) -> list[int]:
 
 
 @dataclass(frozen=True, slots=True)
-class WaitStableArgs:
+class WaitArgs:
+    label: str | None = flag(
+        None,
+        "label",
+        nargs="?",
+        help="wait until a visible node has this label (or, with --gone, until none does); the answer carries its node",
+    )
+    gone: bool = flag(
+        False,
+        "--gone",
+        action="store_true",
+        help="with LABEL: wait until no visible node has the label",
+    )
+    contains: bool = flag(
+        False,
+        "--contains",
+        action="store_true",
+        help="with LABEL: the label may be part of a longer one",
+    )
+    new: bool = flag(
+        False,
+        "--new",
+        action="store_true",
+        help="with LABEL: match only labels added since the last action, excluding typed text",
+    )
+    still: bool = flag(
+        False,
+        "--still",
+        action="store_true",
+        help="wait until the screen stops changing (see --ms)",
+    )
     ms: float | str = flag(
         1000,
-        "ms",
+        "--ms",
         convert=Converter.MILLISECONDS,
-        nargs="?",
-        help="the frame must stay the same this long: ms of app time (default 1000)",
-    )
-    timeout: float | str = flag(
-        15,
-        "--timeout",
-        convert=Converter.DURATION,
-        help="app seconds (default 15); wall:S = host seconds",
+        help="with --still: the frame must stay the same this long, ms of app time (default 1000)",
     )
     whole: bool = flag(
         False,
         "--whole",
         action="store_true",
-        help="require every pixel, including the status bar, to stay unchanged for MS (unless limited by a region or mask)",
+        help="with --still: require every pixel, including the status bar, to stay unchanged for MS (unless limited by a region or mask)",
     )
     or_after: float | str | None = flag(
         None,
         "--or-after",
         convert=Converter.DURATION,
         metavar="S",
-        help="stop waiting after S app seconds and answer ok with still: false and what is moving (where, how "
+        help="with --still: stop waiting after S app seconds and answer ok with still: false and what is moving (where, how "
         "much of the screen, which labels), instead of failing at --timeout",
     )
     region: tuple[list[int], ...] | None = flag(
@@ -827,7 +349,7 @@ class WaitStableArgs:
         convert=_rect_arg,
         action="append",
         metavar="X,Y,W,H",
-        help="watch only this rectangle, in points (repeatable; counted in screen tiles of about 67 x 64 points)",
+        help="with --still: watch only this rectangle, in points (repeatable; counted in screen tiles of about 67 x 64 points)",
     )
     ignore: tuple[list[int], ...] | None = flag(
         None,
@@ -835,52 +357,49 @@ class WaitStableArgs:
         convert=_rect_arg,
         action="append",
         metavar="X,Y,W,H",
-        help="do not watch this rectangle: a video, a map, a looping animation (repeatable)",
+        help="with --still: do not watch this rectangle: a video, a map, a looping animation (repeatable)",
     )
-    allow_moving: float | None = flag(
+    cond: tuple[str, ...] | None = flag(
         None,
-        "--allow-moving",
+        "--for",
+        dest="cond",
+        nargs="+",
+        metavar="CONDITION",
+        help="a host condition instead of the screen: first-ui | ready | device-gone | cache-ready | background-idle | quiet | run-done NAME | file PATH",
+    )
+    timeout: float | str | None = flag(
+        None,
+        "--timeout",
+        convert=Converter.DURATION,
+        help="seconds. LABEL: app time (default 10; 0 answers from the screen now); --still: app time (default 15); "
+        "--for: wall seconds (default 300), on timeout exit 5 and the last thing seen; wall:S = host seconds",
+    )
+    hold: float | None = flag(
+        None,
+        "--hold",
         convert=float,
-        metavar="PCT",
-        help="this share of the screen may keep moving while the rest is still (default %g)"
-        % (LOOP_SHARE * 100),
+        help="with --for quiet: the box must stay quiet this many seconds in a row (the timeout covers the hold)",
     )
 
 
-WAIT_STABLE = Command[WaitStableArgs, Host, Result](
-    name="wait-stable",
-    args_type=WaitStableArgs,
-    handler=LazyHandler("observation", "core_only"),
+WAIT = Command[WaitArgs, Host, Result](
+    name="wait",
+    args_type=WaitArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs={
-        "wait-stable": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["wait-stable", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
+    summary="block until something is true: a label is on screen (or gone), the screen is still, or a host condition holds (--for)",
+    examples=(
+        'frostline wait "Done" --timeout 10',
+        'frostline wait "Loading" --gone',
+        'frostline wait "Settings" --timeout 0   (the node now, or not-found)',
+        "frostline wait --still --ms 500",
+        "frostline wait --for ready --timeout 120",
+        "frostline wait --for device-gone",
+        "frostline wait --for cache-ready --timeout 1800",
+        "frostline wait --for quiet --hold 180 --timeout 1200",
+        "frostline wait --for run-done agent-20261117T224057-961439950",
+        "frostline wait --for file /var/tmp/out/done.json --timeout 600",
+    ),
 )
 
 
@@ -944,42 +463,11 @@ EXPECT = Command[ExpectArgs, Host, Result](
         'frostline expect --gone "Loading" --timeout 20',
         "frostline tap 64 230 --expect-change --step open-result   (the same check on an action)",
     ),
-    manifest_verbs={
-        "expect": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["expect", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
 CONDITIONS_COMMANDS = (
     WAIT,
-    WAIT_FOR,
-    WAIT_STABLE,
     EXPECT,
 )
 
@@ -997,13 +485,6 @@ class RunArgs:
     )
     name: str = flag(
         "last", "name", nargs="?", help="show: last (default) or a run name"
-    )
-    code: str | None = flag(None, "-c", dest="code", help="inline script for code mode")
-    types: bool = flag(
-        False,
-        "--types",
-        action="store_true",
-        help="print the code-mode TypeScript declaration",
     )
     lang: str | None = flag(
         None,
@@ -1045,226 +526,14 @@ RUN = Command[RunArgs, Host, Result](
     args_type=RunArgs,
     handler=LazyHandler("flows", "run"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="run sandboxed JavaScript or TypeScript next to the device (`run -c SCRIPT | -`), or inspect past runs (`run show|list`)",
+    summary="run sandboxed JavaScript or TypeScript next to the device (`run FILE | -`), or inspect past runs (`run show|list`)",
     description="In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit d.up, d.down, and d.relaunch.",
     examples=(
         "frostline run show --json            the last run of this device",
         "frostline run list",
-        "frostline run -c 'console.log(d.look({only: \"buttons\"}))'",
+        "frostline run checks/look.ts",
         "frostline run - --timeout 600 --out-tokens 6000 < long-check.ts",
     ),
-    manifest_verbs={
-        "run": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {"execute": "core"},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": True,
-                "default_deadline_s": 300,
-                "run_owner_check": "_run_arg / list_runs(owner=...)",
-                "serve_scope": ["admin"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/flows.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_scrub.py",
-            ],
-            "policy": ["run", "free"],
-            "skill": True,
-        },
-        "run -": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_run.format_run_human",
-            "mcp": {"execute": "core"},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": True,
-                "default_deadline_s": 300,
-                "caller_handler": "run_as_caller",
-                "serve_scope": ["admin"],
-            },
-            "kit": [
-                "fl.js",
-                "frostline-goru",
-                "frostline.py",
-                "frostline_artifacts.py",
-                "frostline_client_main.py",
-                "frostline_code_mode.py",
-                "frostline_commands/flows.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_config.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_look.py",
-                "frostline_lookdiff.py",
-                "frostline_mcpimg.py",
-                "frostline_names.py",
-                "frostline_parser.py",
-                "frostline_region_record.py",
-                "frostline_run.py",
-                "frostline_run_policy.py",
-                "frostline_run_verbs.py",
-                "frostline_scrub.py",
-                "prelude.js",
-            ],
-            "policy": ["run", "free"],
-            "skill": False,
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-        "run --types": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_client_main.run_as_caller",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": True,
-                "default_deadline_s": 300,
-                "caller_handler": "run_as_caller",
-                "serve_scope": ["admin"],
-            },
-            "kit": [
-                "fl.d.ts",
-                "frostline.py",
-                "frostline_client_main.py",
-                "frostline_commands/flows.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_run.py",
-                "frostline_run_policy.py",
-                "frostline_scrub.py",
-            ],
-            "policy": ["run", "free"],
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-        "run -c": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_run.format_run_human",
-            "mcp": {"execute": "core"},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": True,
-                "default_deadline_s": 300,
-                "caller_handler": "run_as_caller",
-                "serve_scope": ["admin"],
-            },
-            "kit": [
-                "fl.js",
-                "frostline-goru",
-                "frostline.py",
-                "frostline_artifacts.py",
-                "frostline_client_main.py",
-                "frostline_code_mode.py",
-                "frostline_commands/flows.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_config.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_look.py",
-                "frostline_lookdiff.py",
-                "frostline_mcpimg.py",
-                "frostline_names.py",
-                "frostline_parser.py",
-                "frostline_region_record.py",
-                "frostline_run.py",
-                "frostline_run_policy.py",
-                "frostline_run_verbs.py",
-                "frostline_scrub.py",
-                "prelude.js",
-            ],
-            "policy": ["run", "free"],
-            "skill": False,
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-        "run list": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": True,
-                "default_deadline_s": 300,
-                "run_owner_check": "_run_arg / list_runs(owner=...)",
-                "serve_scope": ["admin"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/flows.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_scrub.py",
-            ],
-            "policy": ["run", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-        "run show": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:run app_exit/fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": True,
-                "default_deadline_s": 300,
-                "run_owner_check": "_run_arg / list_runs(owner=...)",
-                "serve_scope": ["admin"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/flows.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_scrub.py",
-            ],
-            "policy": ["run", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        },
-    },
 )
 
 
@@ -1281,36 +550,6 @@ READ_RUN = Command[ReadRunArgs, Host, Result](
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary=argparse.SUPPRESS,
     examples=(),
-    manifest_verbs={
-        "_read-run": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": [],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/flows.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": None,
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        }
-    },
 )
 
 
@@ -1410,42 +649,12 @@ FLOW = Command[FlowArgs, Host, Result](
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="run a flow: a scoreboard flow (.json, the canonical format) or a Maestro subset (.yaml)",
     examples=(
-        'frostline flow flows/enteauth.json --app "Ente Auth"     its fixtures up, the app up, steps, down',
-        "frostline flow flows/enteauth.json --live            the app that is up now (no up/down)",
-        'frostline flow flows/x.json --app X --secrets s.json   values for {"secret": "FIXTURE.KEY"} steps (stdin: -)',
-        "frostline flow flows/x.json --dry-run                check the file only",
-        "frostline flow login.yaml                            a Maestro subset flow on the live session",
+        'frostline test flow flows/enteauth.json --app "Ente Auth"     its fixtures up, the app up, steps, down',
+        "frostline test flow flows/enteauth.json --live            the app that is up now (no up/down)",
+        'frostline test flow flows/x.json --app X --secrets s.json   values for {"secret": "FIXTURE.KEY"} steps (stdin: -)',
+        "frostline test flow flows/x.json --dry-run                check the file only",
+        "frostline test flow login.yaml                            a Maestro subset flow on the live session",
     ),
-    manifest_verbs={
-        "flow": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": None,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/flows.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_maestro.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["flow", "busy"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
@@ -1461,95 +670,12 @@ class AppsArgs:
 
 
 APPS = Command[AppsArgs, Host, Result](
-    name="apps",
+    name="app list",
     args_type=AppsArgs,
     handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="list installed apps",
-    examples=("frostline apps", "frostline apps --json"),
-    manifest_routes={
-        "apps": {"cli": ["apps"], "scope": ["drive", "install"], "pos": [], "flags": {}}
-    },
-    manifest_verbs={
-        "apps": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 30,
-                "serve_scope": ["drive", "install"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["apps", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class PsArgs:
-    """This command has no command-specific options."""
-
-
-PS = Command[PsArgs, Host, Result](
-    name="ps",
-    args_type=PsArgs,
-    handler=LazyHandler("host_reads", "served_by_core"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="what is up on this box: devices, whose, how old, time left, and processes left over from ended sessions",
-    examples=(
-        "frostline ps --json",
-        "frostline down --all --wait   (stop your devices and check nothing is left)",
-    ),
-    manifest_routes={"ps": {"cli": ["ps"], "scope": "drive", "pos": [], "flags": {}}},
-    manifest_verbs={
-        "ps": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-                "serve_pinned": {"refuse": True},
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["ps", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
+    examples=("frostline app list", "frostline app list --json"),
 )
 
 
@@ -1558,7 +684,6 @@ class VersionArgs:
     """This command has no command-specific options."""
 
 
-_VR = {"cli": ["version"], "scope": ["drive", "install"], "pos": [], "flags": {}}
 VERSION = Command[VersionArgs, Host, Result](
     name="version",
     args_type=VersionArgs,
@@ -1566,49 +691,11 @@ VERSION = Command[VersionArgs, Host, Result](
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="the kit's release, its pins, and where the source of its GPL-licensed parts is",
     examples=("frostline version --json",),
-    manifest_routes={"version": _VR},
-    manifest_verbs={
-        "version": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive", "install"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["version", "free"],
-            "skill": False,
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-        }
-    },
 )
 
 
 @dataclass(frozen=True, slots=True)
 class DevicesArgs:
-    action: str | None = flag(
-        None,
-        "action",
-        nargs="?",
-        choices=("types",),
-        help="types: list the supported device types and screen sizes",
-    )
     all: bool = flag(
         False,
         "--all",
@@ -1618,50 +705,31 @@ class DevicesArgs:
 
 
 DEVICES = Command[DevicesArgs, Host, Result](
-    name="devices",
+    name="device list",
     args_type=DevicesArgs,
     handler=LazyHandler("host_reads", "served_by_core"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
-    summary="the devices on this host in use: session, state, CPU budget (lab 4 L4-0097); --all adds ended ones; `devices types` lists screen sizes",
-    code_mode=CodeMode(
-        ((),),
-        "FrostlineResult & { devices: { device?: string | null; state?: string; app?: string; profile?: string }[]; truncated: boolean }",
-        doc="List up to 64 devices visible to this account.",
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="the devices on this host: session, state, whose, how old, time left, CPU budget (lab 4 L4-0097); --all adds ended ones",
+    examples=(
+        "frostline device list --json",
+        "frostline device list --all",
+        "frostline down --all --wait   (stop your devices and check nothing is left)",
     ),
-    manifest_routes={
-        "devices": {"cli": ["devices"], "scope": "drive", "pos": [], "flags": {}}
-    },
-    manifest_verbs={
-        "devices": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 30,
-                "serve_scope": ["drive"],
-                "serve_pinned": {"refuse": True},
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["devices", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
+)
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceTypesArgs:
+    """This command has no command-specific options."""
+
+
+DEVICE_TYPES = Command[DeviceTypesArgs, Host, Result](
+    name="device types",
+    args_type=DeviceTypesArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="the supported device types and their screen sizes",
+    examples=("frostline device types --json",),
 )
 
 
@@ -1728,69 +796,12 @@ GC = Command[GcArgs, Host, Result](
         "frostline gc --dry-run --free-to 60   (the oldest records first until 60 GB are free)",
         "touch RUN/PINNED   (keep a run for good; names also in STATE/gc-pins.json or FROSTLINE_GC_PIN)",
     ),
-    manifest_verbs={
-        "gc": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.gc.r_gc",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["admin"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_config.py",
-                "frostline_core.py",
-                "frostline_gc.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["gc", "plan"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
 @dataclass(frozen=True, slots=True)
 class DoctorArgs:
-    run: str | None = flag(None, "run", nargs="?")
-    host: bool = flag(
-        False,
-        "--host",
-        action="store_true",
-        help="check this machine even when a launch could be explained",
-    )
-    last: bool = flag(
-        False,
-        "--last",
-        action="store_true",
-        help="explain the last launch even if it ended normally",
-    )
-    bisect: bool = flag(
-        False,
-        "--bisect",
-        action="store_true",
-        help="after a failed launch: find which option it was by launching Settings, the app with default options, then one option at a time (each launch is ended again; needs the device free)",
-    )
-    max_launches: int = flag(
-        8,
-        "--max-launches",
-        help="with --bisect: stop after this many launches (default 8)",
-        convert=int,
-    )
-    stdout: bool = flag(False, "--stdout", action="store_true")
+    """`doctor` checks this machine and takes no arguments."""
 
 
 DOCTOR = Command[DoctorArgs, Host, Result](
@@ -1799,54 +810,12 @@ DOCTOR = Command[DoctorArgs, Host, Result](
     handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
-        "frostline doctor            check this machine (no app running) or explain the last launch",
-        "frostline doctor RUN",
+        "frostline doctor            check this machine: the kit, the namespace service, systemd --user, CPUs, disk",
     ),
-    manifest_routes={
-        "doctor": {
-            "cli": ["doctor", "--stdout"],
-            "scope": "drive",
-            "pos": ["RUN"],
-            "flags": {"--last": "F", "--out": "PO", "--host": "F", "--bundle": "F"},
-            "writes": False,
-            "admin_flags": {"--bisect": "F", "--max-launches": "N:8"},
-            "writes_flags": ["--bundle"],
-        }
-    },
-    manifest_verbs={
-        "doctor": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-                "serve_pinned": {"refuse": True},
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["doctor", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
-HOST_READS_COMMANDS = (APPS, PS, VERSION, DEVICES, GC, DOCTOR)
+HOST_READS_COMMANDS = (APPS, VERSION, DEVICES, DEVICE_TYPES, PS, GC, DOCTOR)
 
 
 # Input
@@ -1862,165 +831,19 @@ class RotateArgs:
         "orientation",
         help="portrait, landscape-left, landscape-right, upside-down, face-up, face-down, or 1..6",
     )
-    wait: int | float | str = flag(
-        3.0,
-        "--wait",
-        help="app seconds to wait for the interface to turn (default 3)",
-        convert=Converter.DURATION,
-    )
 
 
 ROTATE = Command[RotateArgs, Host, Result](
-    name="rotate",
+    name="device rotate",
     args_type=RotateArgs,
     handler=LazyHandler("input", "rotate"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="turn the device; the app's interface follows if the app supports it (lab 2 C170)",
     examples=(
-        "frostline rotate landscape-left",
-        "frostline rotate portrait",
-        "frostline rotate 4   (UIDeviceOrientation)",
+        "frostline device rotate landscape-left",
+        "frostline device rotate portrait",
+        "frostline device rotate 4   (UIDeviceOrientation)",
     ),
-    code_mode=CodeMode(
-        (
-            (
-                (
-                    "orientation",
-                    '"portrait" | "upside-down" | "landscape-left" | "landscape-right" | "face-up" | "face-down"',
-                ),
-            ),
-        ),
-        "FrostlineResult & { interface?: string | number; followed?: boolean | null }",
-        doc="Turn the selected device and check whether its app followed.",
-    ),
-    manifest_routes={
-        "rotate": {
-            "cli": ["rotate"],
-            "scope": "drive",
-            "pos": ["W"],
-            "flags": {"--wait": "N"},
-            "min_pos": 1,
-        }
-    },
-    manifest_verbs={
-        "rotate": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/input.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["rotate", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class PinchArgs:
-    x: float | None = flag(None, "x", nargs="?", convert=float)
-    y: float | None = flag(None, "y", nargs="?", convert=float)
-    scale: float | None = flag(None, "scale", convert=float)
-    ms: int | float | str = flag(
-        600,
-        "ms",
-        nargs="?",
-        help="duration: ms of app time (600), 1.5s, wall:8s",
-        convert=Converter.MILLISECONDS,
-    )
-    ref: str | None = flag(
-        None, "--ref", help="pinch around the centre of a current screen ref"
-    )
-    duration: int | float | str | None = flag(
-        None, "--duration", help="duration with --ref", convert=Converter.MILLISECONDS
-    )
-    distance: float | None = flag(
-        None,
-        "--distance",
-        help="start separation in points (default 60, or 160 for scale < 1)",
-        convert=float,
-    )
-    angle: float = flag(
-        0.0, "--angle", help="finger axis, degrees (0 = horizontal)", convert=float
-    )
-
-
-PINCH = Command[PinchArgs, Host, Result](
-    name="pinch",
-    args_type=PinchArgs,
-    handler=LazyHandler("input", "pinch"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="two-finger pinch at (x, y): scale > 1 zooms in, < 1 out ",
-    manifest_routes={
-        "pinch": {
-            "cli": ["pinch"],
-            "scope": "drive",
-            "pos": ["N", "N", "N", "N"],
-            "flags": {
-                "--distance": "N",
-                "--angle": "N",
-                "--expect-visible": "T+",
-                "--expect-gone": "T+",
-                "--expect-change": "F",
-                "--expect-navigated": "F",
-                "--expect-contains": "F",
-                "--expect-timeout": "W",
-                "--step": "W",
-                "--ref": "W",
-                "--duration": "W",
-            },
-            "min_pos": 1,
-        }
-    },
-    manifest_verbs={
-        "pinch": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/input.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["pinch", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        }
-    },
 )
 
 
@@ -2030,13 +853,6 @@ class SwipeArgs:
     y1: float | None = flag(None, "y1", convert=float, nargs="?")
     x2: float | None = flag(None, "x2", convert=float, nargs="?")
     y2: float | None = flag(None, "y2", convert=float, nargs="?")
-    between: tuple[str, ...] | None = flag(
-        None,
-        "--between",
-        nargs=2,
-        metavar=("FROM_REF", "TO_REF"),
-        help="swipe from one screen ref to another",
-    )
     ms: int | float | str = flag(
         300,
         "ms",
@@ -2044,41 +860,30 @@ class SwipeArgs:
         convert=Converter.MILLISECONDS,
         help="duration: ms of APP time (default 300), or 4s, app:4s, wall:64s (host time on a --time-scale device); 16 ms to 60 s of app time",
     )
-    duration: int | float | str | None = flag(
-        None,
-        "--duration",
-        convert=Converter.MILLISECONDS,
-        help="the same as the positional ms",
-    )
-    ease: str | None = flag(
-        None,
-        "--ease",
-        help="linear (default: constant speed), ease, ease-in, ease-out, ease-in-out or cubic-bezier(x1,y1,x2,y2)",
-    )
     curve: str | None = flag(
         None,
         "--curve",
         choices=tuple(sorted(CURVES)),
-        help="linear | ease (in and out) | pan (slows to a stop: no fling); the short form of --ease",
+        help="linear (constant speed, the default) | ease (in and out) | pan (slows to a stop: no fling)",
     )
-    no_kick: bool = flag(
-        False,
-        "--no-kick",
-        action="store_true",
-        help=f"a slow or eased drag normally covers its first {int(KICK_PT)} pt in {int(KICK_MS)} ms of app time, so iOS reads a pan and not a "
-        "long press; this keeps the resting start (for a long press then drag use --hold)",
-    )
-    hold: str | None = flag(
+    hold_ms: int | None = flag(
         None,
-        "--hold",
-        metavar="DUR",
-        help="drag after a hold: keep the finger still at X1 Y1 this long first (800ms, 20s of app time), then move over the swipe's duration",
+        "--hold-ms",
+        metavar="N",
+        help="drag after a hold: keep the finger still at X1 Y1 this many ms of app time first, then move over the swipe's duration",
+        convert=int,
     )
     after: str | None = flag(
         None,
         "--after",
         metavar="DUR",
-        help="with --hold: keep the finger at X2 Y2 this long before lifting",
+        help="with --hold-ms: keep the finger at X2 Y2 this long before lifting",
+    )
+    no_settle: bool = flag(
+        False,
+        "--no-settle",
+        action="store_true",
+        help="answer once the swipe is delivered; the next call on the device waits for the screen to settle",
     )
 
 
@@ -2086,80 +891,11 @@ SWIPE = Command[SwipeArgs, Host, Result](
     name="swipe",
     args_type=SwipeArgs,
     handler=LazyHandler("input", "core_only"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
         "frostline swipe 200 700 200 200   (scroll down)",
-        "frostline swipe 105 165 186 110 500 --hold 300ms --after 15s   (hold, drag, then keep it there)",
+        "frostline swipe 105 165 186 110 500 --hold-ms 300 --after 15s   (hold, drag, then keep it there)",
     ),
-    code_mode=CodeMode(
-        (
-            (
-                ("x1", "number"),
-                ("y1", "number"),
-                ("x2", "number"),
-                ("y2", "number"),
-                ("ms?", "number"),
-            ),
-        ),
-        "FrostlineResult",
-        doc="Swipe from x1,y1 to x2,y2 in points over ms milliseconds (default 300). To scroll a list down, swipe upward.",
-    ),
-    manifest_routes={
-        "swipe": {
-            "cli": ["swipe"],
-            "scope": "drive",
-            "pos": ["N", "N", "N", "N", "N"],
-            "flags": {
-                "--duration": "N",
-                "--ease": "W",
-                "--expect-visible": "T+",
-                "--expect-gone": "T+",
-                "--expect-change": "F",
-                "--expect-navigated": "F",
-                "--expect-contains": "F",
-                "--expect-timeout": "W",
-                "--step": "W",
-                "--no-wait": "F",
-                "--settle-timeout": "W",
-                "--strict": "F",
-                "--curve": "W",
-                "--no-kick": "F",
-                "--hold": "W",
-                "--after": "W",
-            },
-        }
-    },
-    manifest_verbs={
-        "swipe": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/input.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_tapjudge.py",
-            ],
-            "policy": ["swipe", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
@@ -2181,13 +917,6 @@ class TypeArgs:
         metavar="LABEL",
         help='the field to type into, by the label look prints ("<secure field>" for a password field): it is tapped first unless it has focus',
     )
-    index: int | None = flag(
-        None,
-        "--index",
-        metavar="N",
-        help="with --into: the Nth match (0 is the first)",
-        convert=int,
-    )
     into_wait: float = flag(
         5.0,
         "--into-wait",
@@ -2203,11 +932,17 @@ class TypeArgs:
         metavar="KEY",
         help="press KEY (default return) after the text",
     )
-    replace: bool = flag(
+    clear: bool = flag(
         False,
-        "--replace",
+        "--clear",
         action="store_true",
         help="select all in the field and delete it first, so the text replaces what was there (type otherwise follows it)",
+    )
+    no_settle: bool = flag(
+        False,
+        "--no-settle",
+        action="store_true",
+        help="answer once the text is delivered; the next call on the device waits for the screen to settle",
     )
     check: bool = flag(
         True,
@@ -2221,89 +956,16 @@ TYPE = Command[TypeArgs, Host, Result](
     name="type",
     args_type=TypeArgs,
     handler=LazyHandler("input", "core_only"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
         'frostline type "hello"',
         'frostline type "hello" --via hid',
         'frostline type "hello" --into "Message" --submit   (tap the field if it has no focus, type, press return)',
-        'frostline type "new" --into "Name" --replace   (what was in the field is replaced)',
+        'frostline type "new" --into "Name" --clear   (what was in the field is replaced)',
         'frostline type @e3~s1 "hello"   (@e3~s1 is a field ref from look --only or the last action)',
         "frostline type --secret --into Password --submit < password.txt",
         "frostline type --secret < password.txt   (from stdin; never echoed or logged)",
     ),
-    code_mode=CodeMode(
-        (
-            (
-                ("text", "string"),
-                ("target?", "string"),
-                ("submit?", "string"),
-                ("replace?", "boolean"),
-                ("via?", '"hid" | "text"'),
-            ),
-        ),
-        "FrostlineResult",
-        doc='Type text into the focused field, or into target (a field label or placeholder; tapped first unless it has focus). submit presses a key after typing ("return"); replace clears the field first. Short form: d.type("hello", {target: "Name"}).',
-    ),
-    manifest_routes={
-        "type": {
-            "cli": ["type"],
-            "scope": "drive",
-            "pos": ["T", "T"],
-            "flags": {
-                "--via": "W",
-                "--no-verify": "F",
-                "--no-check": "F",
-                "--expect-visible": "T+",
-                "--expect-gone": "T+",
-                "--expect-change": "F",
-                "--expect-navigated": "F",
-                "--expect-contains": "F",
-                "--expect-timeout": "W",
-                "--step": "W",
-                "--no-wait": "F",
-                "--settle-timeout": "W",
-                "--strict": "F",
-                "--submit": "W",
-                "--replace": "F",
-                "--into": "T",
-                "--index": "N",
-                "--into-wait": "W",
-            },
-            "min_pos": 1,
-        }
-    },
-    manifest_verbs={
-        "type": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "stdin_when": {"secret": True},
-                "default_deadline_s": 120,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/input.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_tapjudge.py",
-            ],
-            "policy": ["type", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
@@ -2313,17 +975,15 @@ class KeyArgs:
         None,
         "name",
         nargs="?",
-        help="a key or a chord: return, space, escape, left/right/up/down, shift, ctrl, alt, cmd, f1-f12, home, end, pageup, pagedown, a-z, 0-9; chords join with + (ctrl+left)",
+        help="a key or a chord: return, space, escape, left/right/up/down, shift, ctrl, alt, cmd, f1-f12, home, end, pageup, pagedown, a-z, 0-9; chords join with + (ctrl+left); back goes back one screen (the navigation bar's back button, else the edge swipe)",
     )
     count: int = flag(1, "--count", convert=int)
-    hold: str | None = flag(
+    hold_ms: int | None = flag(
         None,
-        "--hold",
-        metavar="DUR",
-        help="keep the key (or chord) down this long: 800ms, 1.5s (app time)",
-    )
-    gap: str | None = flag(
-        None, "--gap", metavar="DUR", help="between repeats (default 40ms)"
+        "--hold-ms",
+        metavar="N",
+        help="keep the key (or chord) down this many ms of app time",
+        convert=int,
     )
     down: bool = flag(False, "--down", action="store_true", help="press and leave down")
     up: bool = flag(
@@ -2338,289 +998,81 @@ class KeyArgs:
         metavar="SPEC",
         help="KEY@START-END[,...] in ms or s, one schedule (overlapping holds)",
     )
+    no_settle: bool = flag(
+        False,
+        "--no-settle",
+        action="store_true",
+        help="answer once the key is delivered; the next call on the device waits for the screen to settle",
+    )
 
 
 KEY = Command[KeyArgs, Host, Result](
     name="key",
     args_type=KeyArgs,
     handler=LazyHandler("input", "core_only"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
         "frostline key return",
-        "frostline key left --hold 800ms",
+        "frostline key left --hold-ms 800",
+        "frostline key back   (the navigation bar's back button, else the left-edge swipe)",
         "frostline key ctrl+left",
         "frostline key --down up   (stays down until: frostline key --up up | --up all)",
         "frostline key --timeline 'up@0-3000,left@1000-1800'   (accelerate, steer left for 0.8 s)",
     ),
-    code_mode=CodeMode(
-        ((("name", "string"), ("count?", "number"), ("hold?", "string")),),
-        "FrostlineResult",
-        doc='Press a keyboard key by name (return, backspace, escape, tab, space, up, down, left, right, a letter or digit). count repeats it; hold keeps it down ("500ms"). Short form: d.key("return").',
-    ),
-    manifest_routes={
-        "key": {
-            "cli": ["key"],
-            "scope": "drive",
-            "pos": ["W"],
-            "flags": {
-                "--count": "N",
-                "--hold": "W",
-                "--gap": "W",
-                "--down": "F",
-                "--up": "F",
-                "--timeline": "W",
-                "--expect-visible": "T+",
-                "--expect-gone": "T+",
-                "--expect-change": "F",
-                "--expect-navigated": "F",
-                "--expect-contains": "F",
-                "--expect-timeout": "W",
-                "--step": "W",
-                "--no-wait": "F",
-                "--settle-timeout": "W",
-                "--strict": "F",
-            },
-        }
-    },
-    manifest_verbs={
-        "key": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/input.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["key", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
 @dataclass(frozen=True, slots=True)
-class TapLabelArgs:
-    label: str | None = flag(None, "label")
-    contains: bool = flag(False, "--contains", action="store_true")
-    exact: bool = flag(
-        False,
-        "--exact",
-        action="store_true",
-        help="match the whole label (the default; the opposite of --contains)",
+class GestureArgs:
+    kind: str | None = flag(
+        None,
+        "kind",
+        choices=("pinch", "drag", "multitouch"),
+        help="pinch X Y SCALE [--ms N]: two fingers around (X, Y), scale > 1 zooms in, < 1 out; drag X1 Y1 X2 Y2 [--hold-ms N]: hold at X1 Y1, then drag to X2 Y2; multitouch PATHS.json: up to 5 fingers from a list of [t_ms, x, y] samples",
     )
-    index: int | None = flag(None, "--index", convert=int, group="selection")
-    unique: bool = flag(
-        False,
-        "--unique",
-        action="store_true",
-        help="require exactly one visible match without scrolling or ranking candidates",
-        group="selection",
+    values: tuple[str, ...] = flag(
+        (),
+        "values",
+        nargs="*",
+        help="the kind's coordinates (points), or the paths file of multitouch",
     )
-    wait: int | float | str = flag(
-        0,
-        "--wait",
-        help="keep looking up to S app seconds (wall:S = host seconds)",
-        convert=Converter.DURATION,
+    ms: int | float | str = flag(
+        600,
+        "--ms",
+        convert=Converter.MILLISECONDS,
+        help="pinch: duration in ms of app time (default 600), or 1.5s, wall:8s",
     )
-    hold: int = flag(80, "--hold", convert=int)
+    hold_ms: int | None = flag(
+        None,
+        "--hold-ms",
+        metavar="N",
+        help="drag: keep the finger still at X1 Y1 this many ms of app time before it moves (default 1000)",
+        convert=int,
+    )
     no_settle: bool = flag(
         False,
         "--no-settle",
         action="store_true",
-        help="lab 2 C60: tap the first read (no wait for the screen to settle)",
-    )
-    drawn: bool = flag(
-        False,
-        "--drawn",
-        action="store_true",
-        help="lab 4 L4-0138: only matches drawn on screen (ink in the frame, or OCR)",
-    )
-    allow_occluded: bool = flag(
-        False,
-        "--allow-occluded",
-        action="store_true",
-        help="canon4.24: also tap a match the keyboard covers (as before)",
-    )
-    strict_hit: bool = flag(
-        False,
-        "--strict-hit",
-        action="store_true",
-        help="lab 2 t115: fail (occluded) when every match is covered by another view (hit false), as XCUITest refuses; default: wait, then tap and warn (occluded_tap)",
-    )
-    scroll: int = flag(
-        0,
-        "--scroll",
-        metavar="N",
-        help=f"perf(ax): when no match is on screen, scroll up to N pages (at most {SCROLL_MAX_PAGES}) and look again after each. A default read lists only the visible part of a long list. The largest visible scroll view moves, the way its own content offset says (right in any orientation); the search ends at the end of that view's content or when a page does not move it, not when labels repeat. The view stays where the search stops, found or not; the result's scroll says where (pages, stopped, offset). Default 0: look at the screen as it is",
-        convert=int,
-    )
-    scroll_dir: str = flag(
-        "down",
-        "--scroll-dir",
-        choices=("down", "up"),
-        help="with --scroll: down = later content (the default), up = earlier content, along the scroll view's own axis",
+        help="answer once the gesture is delivered; the next call on the device waits for the screen to settle",
     )
 
 
-TAP_LABEL = Command[TapLabelArgs, Host, Result](
-    name="tap-label",
-    args_type=TapLabelArgs,
-    handler=LazyHandler("input", "core_only"),
+GESTURE = Command[GestureArgs, Host, Result](
+    name="gesture",
+    args_type=GestureArgs,
+    handler=LazyHandler("input", "gesture"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="a two-finger pinch, a drag after a hold, or fingers from a paths file",
     examples=(
-        'frostline tap-label "Settings"',
-        'frostline tap-label "Sign" --contains --wait 5',
+        "frostline gesture pinch 201 437 1.5   (zoom in at the point)",
+        "frostline gesture pinch 201 437 0.5 --ms 800",
+        "frostline gesture drag 105 165 186 110 --hold-ms 800",
+        "frostline gesture multitouch paths.json",
     ),
-    manifest_routes={
-        "tap-label": {
-            "cli": ["tap-label"],
-            "scope": "drive",
-            "pos": ["T"],
-            "flags": {
-                "--contains": "F",
-                "--index": "N",
-                "--unique": "F",
-                "--wait": "N",
-                "--hold": "N",
-                "--no-settle": "F",
-                "--drawn": "F",
-                "--expect-visible": "T+",
-                "--expect-gone": "T+",
-                "--expect-change": "F",
-                "--expect-navigated": "F",
-                "--expect-contains": "F",
-                "--expect-timeout": "W",
-                "--step": "W",
-                "--no-wait": "F",
-                "--settle-timeout": "W",
-                "--strict": "F",
-                "--scroll": "N:50",
-                "--scroll-dir": "W",
-                "--exact": "F",
-                "--allow-occluded": "F",
-                "--strict-hit": "F",
-            },
-            "min_pos": 1,
-        }
-    },
-    manifest_verbs={
-        "tap-label": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/input.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_tapjudge.py",
-            ],
-            "policy": ["tap-label", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
-@dataclass(frozen=True, slots=True)
-class BackArgs:
-    timeout: int | float = flag(15, "--timeout", convert=float)
-
-
-BACK = Command[BackArgs, Host, Result](
-    name="back",
-    args_type=BackArgs,
-    handler=LazyHandler("input", "core_only"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
-    code_mode=CodeMode(
-        ((("timeout?", "number"),),),
-        "FrostlineResult",
-        doc="Go back one screen (the navigation back button or the edge swipe). timeout bounds the wait for the change, in seconds.",
-    ),
-    manifest_routes={
-        "back": {
-            "cli": ["back"],
-            "scope": "drive",
-            "pos": [],
-            "flags": {
-                "--timeout": "N",
-                "--expect-visible": "T+",
-                "--expect-gone": "T+",
-                "--expect-change": "F",
-                "--expect-navigated": "F",
-                "--expect-contains": "F",
-                "--expect-timeout": "W",
-                "--step": "W",
-                "--no-wait": "F",
-                "--settle-timeout": "W",
-                "--strict": "F",
-            },
-        }
-    },
-    manifest_verbs={
-        "back": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/input.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["back", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-INPUT_COMMANDS = (ROTATE, PINCH, SWIPE, TYPE, KEY, TAP_LABEL, BACK)
+INPUT_COMMANDS = (ROTATE, GESTURE, SWIPE, TYPE, KEY)
 
 
 # Lifecycle
@@ -2663,46 +1115,17 @@ class AddArgs:
 
 
 ADD = Command[AddArgs, Host, Result](
-    name="add",
+    name="app add",
     args_type=AddArgs,
     handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="install a simulator build (once per build)",
     examples=(
-        "frostline add MyApp.app",
-        "frostline add ~/Downloads/MyApp.zip",
-        "frostline add build.tar.gz --name MyApp",
-        "frostline add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)",
+        "frostline app add MyApp.app",
+        "frostline app add ~/Downloads/MyApp.zip",
+        "frostline app add build.tar.gz --name MyApp",
+        "frostline app add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)",
     ),
-    manifest_verbs={
-        "add": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": None,
-                "serve_scope": ["install"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["add", "plan"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
@@ -2723,45 +1146,15 @@ class RemoveArgs:
 
 
 REMOVE = Command[RemoveArgs, Host, Result](
-    name="remove",
+    name="app remove",
     args_type=RemoveArgs,
     handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="remove an added app (its copy; its saved data stays: frostline data clear)",
+    summary="remove an added app (its copy; its saved data stays: frostline state clear APP)",
     examples=(
-        "frostline remove MyApp",
-        "frostline remove alice/MyApp --force   (an admin, another member's app)",
+        "frostline app remove MyApp",
+        "frostline app remove alice/MyApp --force   (an admin, another member's app)",
     ),
-    manifest_verbs={
-        "remove": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 120,
-                "serve_scope": ["install"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["remove", "plan"],
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        }
-    },
 )
 
 
@@ -2795,181 +1188,128 @@ class PushFileArgs:
 
 
 PUSH_FILE = Command[PushFileArgs, Host, Result](
-    name="push-file",
+    name="state push",
     args_type=PushFileArgs,
     handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="put a file or folder into an app's home on this device (its Documents by default)",
     examples=(
-        "frostline push-file KeePassium vault.kdbx                Documents/vault.kdbx (On My iPhone > KeePassium)",
-        "frostline push-file Delta game.nes --to files             On My iPhone (the document picker lists it)",
-        'frostline push-file MyApp seed.json "Library/Application Support/seed.json" --to home',
+        "frostline state push KeePassium vault.kdbx                Documents/vault.kdbx (On My iPhone > KeePassium)",
+        "frostline state push Delta game.nes --to files             On My iPhone (the document picker lists it)",
+        'frostline state push MyApp seed.json "Library/Application Support/seed.json" --to home',
     ),
-    manifest_verbs={
-        "push-file": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 600,
-                "serve_scope": ["install"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["push-file", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
 @dataclass(frozen=True, slots=True)
-class DataArgs:
-    action: str | None = flag(None, "action", choices=["list", "clear"])
-    target: str | None = flag(
+class StateListArgs:
+    """This command has no command-specific options."""
+
+
+STATE_LIST = Command[StateListArgs, Host, Result](
+    name="state list",
+    args_type=StateListArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="your apps' kept data (kept across down/up, as on the simulator) and your named snapshots, in one list",
+    examples=("frostline state list", "frostline state list --json"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class StateClearArgs:
+    app: str | None = flag(
         None,
-        "target",
+        "app",
         nargs="?",
-        help="clear: the app (added name, bundle id or .app path)",
+        help="the app (added name, bundle id or .app path)",
     )
     all: bool = flag(
         False,
         "--all",
         action="store_true",
-        help="clear: every app's data on this device",
-    )
-    keychain: bool = flag(
-        False,
-        "--keychain",
-        action="store_true",
-        help="clear: also delete the app's keychain items (the default)",
+        help="every app's data on this device",
     )
     keep_keychain: bool = flag(
         False,
         "--keep-keychain",
         action="store_true",
-        help="clear: keep the app's keychain items (as a Mac simulator reinstall does)",
-    )
-    force: bool = flag(
-        False,
-        "--force",
-        action="store_true",
-        help="clear: also delete a group container another installed app on this "
-        "device uses (default: keep it, warn)",
+        help="keep the app's keychain items (as a Mac simulator reinstall does)",
     )
 
 
-DATA = Command[DataArgs, Host, Result](
-    name="data",
-    args_type=DataArgs,
+STATE_CLEAR = Command[StateClearArgs, Host, Result](
+    name="state clear",
+    args_type=StateClearArgs,
     handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="the apps' saved data (kept across down/up, as on the simulator): list or erase",
+    summary="erase an app's kept data on this device (the app must be stopped)",
     examples=(
-        "frostline data list",
-        'frostline data clear "Ice Cubes"     erase one app\'s data on this device',
-        "frostline --device d2 data clear --all",
+        'frostline state clear "Ice Cubes"     erase one app\'s data on this device',
+        "frostline --device d2 state clear --all",
     ),
-    manifest_verbs={
-        "data": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 120,
-                "serve_scope": ["install"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["data", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-        },
-        "data clear": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 120,
-                "serve_scope": ["install"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["data", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-        },
-        "data list": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 120,
-                "serve_scope": ["install"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["data", "free"],
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-    },
+)
+
+
+@dataclass(frozen=True, slots=True)
+class StateSaveArgs:
+    name: str | None = flag(
+        None,
+        "name",
+        metavar="NAME",
+        help="the snapshot's name (letters, digits, hyphens)",
+    )
+    app: str | None = flag(
+        None,
+        "--app",
+        metavar="APP",
+        help="the stopped app whose data is saved (added name or bundle id)",
+    )
+    replace: bool = flag(
+        False,
+        "--replace",
+        action="store_true",
+        help="replace a snapshot of this name (default: refuse)",
+    )
+
+
+STATE_SAVE = Command[StateSaveArgs, Host, Result](
+    name="state save",
+    args_type=StateSaveArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="save a stopped app's data as a named snapshot",
+    examples=("frostline state save signed-in --app MyApp   (after frostline down)",),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class StateRestoreArgs:
+    name: str | None = flag(None, "name", metavar="NAME", help="the snapshot's name")
+
+
+STATE_RESTORE = Command[StateRestoreArgs, Host, Result](
+    name="state restore",
+    args_type=StateRestoreArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="clone a named snapshot into this device's empty store of that app",
+    examples=("frostline state restore signed-in",),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class StateRmArgs:
+    name: str | None = flag(None, "name", metavar="NAME", help="the snapshot's name")
+
+
+STATE_RM = Command[StateRmArgs, Host, Result](
+    name="state rm",
+    args_type=StateRmArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="delete one of your snapshots",
+    examples=("frostline state rm signed-in",),
 )
 
 
@@ -3025,37 +1365,6 @@ DOWN = Command[DownArgs, Host, Result](
         "frostline down",
         "frostline down --all --wait   (every device of yours, and check that nothing is left)",
     ),
-    manifest_verbs={
-        "down": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-                "serve_pinned": {"flags": ["--all", "--session"]},
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["down", "late"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
@@ -3067,43 +1376,6 @@ class RelaunchArgs:
         "--clear-state",
         action="store_true",
         help="start from the launch-time app data (Maestro clearState)",
-    )
-    keychain: bool = flag(
-        False,
-        "--keychain",
-        action="store_true",
-        help="with --clear-state: also delete the app's keychain items (the default)",
-    )
-    keep_keychain: bool = flag(
-        False,
-        "--keep-keychain",
-        action="store_true",
-        help="with --clear-state: keep the app's keychain items",
-    )
-    force: bool = flag(
-        False,
-        "--force",
-        action="store_true",
-        help="with --clear-state: also delete a group container another installed app "
-        "on this device uses (default: keep it, warn)",
-    )
-    reset: tuple[str, ...] | None = flag(
-        None,
-        "--reset",
-        action="append",
-        help="canon4.8: reset this application-home path (relative to /Users/runner) "
-        "to the launch-time seed; repeatable",
-    )
-    state_from: str | None = flag(
-        None,
-        "--state-from",
-        help="canon4.8 lab bisect: start the next generation from this tree (a directory under the run)",
-    )
-    keep_all_state: bool = flag(
-        False,
-        "--keep-all-state",
-        action="store_true",
-        help="canon4.8: do not apply the default resets",
     )
     app: str | None = flag(
         None,
@@ -3117,13 +1389,6 @@ class RelaunchArgs:
         choices=("first-ui", "ready"),
         help="return at the first UI frame, or when ready (default)",
     )
-    app_only: bool = flag(
-        False,
-        "--app-only",
-        action="store_true",
-        help="keep the device's display and system services running; restart only the app process (same bundle id, Info.plist and entitlements; refused, with the reason, when the "
-        "build needs a full relaunch)",
-    )
     _member_app_snapshot: str | None = None
     _installed_apps: tuple[str, ...] = ()
     _core_registry_app: str | None = None
@@ -3136,37 +1401,6 @@ RELAUNCH = Command[RelaunchArgs, Host, Result](
     args_type=RelaunchArgs,
     handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs={
-        "relaunch": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-                "serve_pinned": {"flags": ["--state-from"]},
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["relaunch", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
@@ -3255,12 +1489,6 @@ class TestArgs:
         help=H.STATUS_BAR_TIME_HELP,
         convert=H.status_bar_time,
     )
-    test_timeout: int = flag(
-        0,
-        "--test-timeout",
-        convert=int,
-        help="XCTest per-test execution allowance (FROSTLINE_XCT_TIMEOUT; 0 = off)",
-    )
     stall: int = flag(
         240,
         "--stall",
@@ -3325,7 +1553,7 @@ class TestArgs:
         None,
         "--device-type",
         metavar="NAME",
-        help="device screen size and identity (as frostline up --device-type; list: frostline devices types)",
+        help="device screen size and identity (as frostline up --device-type; list: frostline device types)",
     )
     same_path: tuple[str, ...] = flag(
         (),
@@ -3404,65 +1632,6 @@ TEST = Command[TestArgs, Host, Result](
     handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="canon4.9: run an XCTest bundle (JUnit XML + summary)",
-    manifest_verbs={
-        "test": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": None,
-                "serve_scope": ["admin"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["test", "busy"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        },
-        "test --headless": {
-            "parser": "frostline_exec.test_main",
-            "json": "local",
-            "human": "frostline_exec.test_main",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": None,
-                "serve_scope": ["admin"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_exec.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["test", "busy"],
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        },
-    },
 )
 
 
@@ -3470,7 +1639,11 @@ LIFECYCLE_COMMANDS = (
     ADD,
     REMOVE,
     PUSH_FILE,
-    DATA,
+    STATE_LIST,
+    STATE_CLEAR,
+    STATE_SAVE,
+    STATE_RESTORE,
+    STATE_RM,
     DOWN,
     RELAUNCH,
     TEST,
@@ -3550,12 +1723,6 @@ class LogsArgs:
         help='a Python regular expression (a|b for "a or b"). With --run the whole file is searched and the answer '
         "says how many lines matched (matches) and how many it does not show (not_shown)",
     )
-    level: str | None = flag(
-        None,
-        "--level",
-        choices=["trace", "info", "warn", "error", "fatal"],
-        help="js only: this level and above (L4-0170; errors an app error boundary caught are error)",
-    )
 
 
 LOGS = Command[LogsArgs, Host, Result](
@@ -3564,38 +1731,6 @@ LOGS = Command[LogsArgs, Host, Result](
     handler=LazyHandler("observation", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=("frostline logs --native --tail 40", "frostline logs --grep Error"),
-    manifest_verbs={
-        "logs": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-                "serve_scope": ["drive"],
-                "serve_pinned": {
-                    "flags": ["--all", "--run", "--launcher", "--service"]
-                },
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["logs", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
@@ -3625,36 +1760,6 @@ AUTOPSY = Command[AutopsyArgs, Host, Result](
         "frostline autopsy --run last --json",
         "frostline --device d2 autopsy --json",
     ),
-    manifest_verbs={
-        "autopsy": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 30,
-                "serve_scope": ["drive"],
-                "serve_pinned": {"flags": ["--run"]},
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["autopsy", "free"],
-            "skill": True,
-            "cli_only": "The CLI reads a retained run and returns forensic evidence.",
-        }
-    },
 )
 
 
@@ -3694,36 +1799,6 @@ REPORT = Command[ReportArgs, Host, Result](
         "frostline report --run DIR",
         "frostline report --run SID --out /tmp --max-mb 25",
     ),
-    manifest_verbs={
-        "report": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 600,
-                "serve_scope": ["drive"],
-                "serve_pinned": {"refuse": True},
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["report", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
@@ -3734,10 +1809,7 @@ REPORT_COMMANDS = (REPORT,)
 
 
 OBSERVATION_COMMANDS = (
-    SCREENSHOT,
-    STATS,
     LOOK,
-    UI_TREE,
     SHOT,
     BLOB,
     SESSION,
@@ -3760,38 +1832,6 @@ STATUS = Command[StatusArgs, Host, Result](
     args_type=StatusArgs,
     handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_routes={
-        "status": {"cli": ["status"], "scope": "drive", "pos": [], "flags": {}}
-    },
-    manifest_verbs={
-        "status": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 30,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["status", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
@@ -3804,7 +1844,7 @@ class UpArgs:
         None,
         "target",
         nargs="?",
-        help='an added app by name (frostline apps), "settings", or a .app path',
+        help='an added app by name (frostline app list), "settings", or a .app path',
     )
     name: str | None = flag(
         None,
@@ -3823,7 +1863,7 @@ class UpArgs:
         False,
         "--no-recipe",
         action="store_true",
-        help="do not replay the options of this app's last launch that worked (frostline apps shows them)",
+        help="do not replay the options of this app's last launch that worked (frostline app list shows them)",
         visibility=Visibility.ADVANCED,
     )
     variant: str | None = flag(
@@ -3854,12 +1894,6 @@ class UpArgs:
         help="run the device clocks at 1/N (2..1000): a slow renderer completes every frame; timings report wall and app time",
         convert=int,
     )
-    frame_rate: str | None = flag(
-        None,
-        "--frame-rate",
-        choices=("adaptive", "fixed"),
-        help="adaptive: the display drops to 30 Hz while this device's CPUs are oversubscribed and returns to 60 Hz when they are not (`status` shows it; `record` holds 60 Hz); fixed: always 60 Hz. Default: fixed unless FROSTLINE_ADAPTIVE_RATE=1",
-    )
     scale: int | None = flag(
         None,
         "--scale",
@@ -3871,7 +1905,7 @@ class UpArgs:
         None,
         "--device-type",
         metavar="NAME",
-        help='device screen size and identity: an id (iphone-16, iphone-17, iphone-air, iphone-16-plus, iphone-17-pro-max), a model name ("iPhone 16 Pro"), or WxH (393x852); default: iphone-17 (402x874). List: frostline devices types',
+        help='device screen size and identity: an id (iphone-16, iphone-17, iphone-air, iphone-16-plus, iphone-17-pro-max), a model name ("iPhone 16 Pro"), or WxH (393x852); default: iphone-17 (402x874). List: frostline device types',
     )
     no_wait: bool = flag(
         False,
@@ -3928,7 +1962,7 @@ class UpArgs:
         None,
         "--posture",
         choices=("closed", "half", "open"),
-        help="foldable posture at launch (iOS 27.1+ runtimes): half grants a division scene region (UIView reservedRegions(kind: .division)); change it live with `frostline posture`",
+        help="foldable posture at launch (iOS 27.1+ runtimes): half grants a division scene region (UIView reservedRegions(kind: .division)); change it live with `frostline up --posture`",
     )
     language: str | None = flag(
         None,
@@ -3958,38 +1992,6 @@ class UpArgs:
         metavar="H:MM",
         help=H.STATUS_BAR_TIME_HELP,
         convert=H.status_bar_time,
-    )
-    reduce_motion: str | None = flag(
-        None,
-        "--reduce-motion",
-        nargs="?",
-        const="on",
-        choices=("on", "off"),
-        help="Settings > Accessibility > Motion > Reduce Motion for this device; kept for later launches until set again, as on a simulator",
-    )
-    non_blinking_cursor: str | None = flag(
-        None,
-        "--non-blinking-cursor",
-        nargs="?",
-        const="on",
-        choices=("on", "off"),
-        help="Settings > Accessibility > Motion > Prefer Non-Blinking Cursor for this device; kept for later launches until set again, as on a simulator",
-    )
-    autocorrect: str | None = flag(
-        None,
-        "--autocorrect",
-        nargs="?",
-        const="on",
-        choices=("on", "off"),
-        help="Settings > General > Keyboard > Auto-Correction (on by default; --autocorrect off turns it off) for this device; kept for later launches until set again, as on a simulator",
-    )
-    prediction: str | None = flag(
-        None,
-        "--prediction",
-        nargs="?",
-        const="on",
-        choices=("on", "off"),
-        help="Settings > General > Keyboard > Predictive Text (on by default; --prediction off turns it off) for this device; kept for later launches until set again, as on a simulator",
     )
     auto_allow_alerts: bool = flag(
         False,
@@ -4030,13 +2032,6 @@ class UpArgs:
         dest="from_device",
         metavar="SNAPSHOT_OR_DEVICE",
         help="start with a named app-data snapshot or clone the app data from another stopped device of yours",
-    )
-    from_limit_mib: int | None = flag(
-        None,
-        "--from-limit-mib",
-        metavar="N",
-        help="with --from: refuse a copy above N MiB (default 2048)",
-        convert=int,
     )
     label: str | None = flag(
         None,
@@ -4131,7 +2126,7 @@ UP = Command[UpArgs, Host, Result](
     name="up",
     args_type=UpArgs,
     handler=LazyHandler("up", "run"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary='launch an app and wait for its first screen. Each agent passes its own --device NAME: agents that omit it share the device "default"',
     description="Launch an app. The result includes wall seconds for preparation, device boot, app install, launch, first frame and settling, plus this launch’s cache admission. Unknown phases are null.",
     examples=(
@@ -4141,95 +2136,5 @@ UP = Command[UpArgs, Host, Result](
         "frostline up MyApp --appearance dark",
         "frostline up MyApp --json    (agents: one JSON object)",
         "frostline up --help-all           every option, including diagnostics",
-    ),
-    manifest_routes={
-        "up": {
-            "cli": ["up"],
-            "scope": "drive",
-            "pos": ["APP"],
-            "flags": {
-                "--no-recipe": "F",
-                "--name": "W",
-                "--minutes": "N",
-                "--timeout": "N",
-                "--time-scale": "N",
-                "--ui-timeout": "N",
-                "--appearance": "W",
-                "--language": "W",
-                "--locale": "W",
-                "--status-bar-941": "F",
-                "--status-bar-time": "W",
-                "--auto-allow-alerts": "F",
-                "--doctor": "F",
-                "--clear-state": "F",
-                "--keychain": "F",
-                "--keep-keychain": "F",
-                "--location": "W",
-                "--dev": "F",
-                "--no-wait": "F",
-                "--app": "PI",
-                "--app-arg": "L+",
-                "--scale": "N:3",
-                "--slots": "N:64",
-                "--cpus": "N:64",
-                "--timezone": "W",
-                "--secrets": "PI",
-                "--secret-env": "T+",
-                "--secret-arg": "W+",
-            },
-            "writes": True,
-            "admin_flags": {
-                "--from": "W",
-                "--take-over-data": "F",
-                "--variant": "W",
-                "--from-limit-mib": "N:2048",
-            },
-        }
-    },
-    manifest_verbs={
-        "up": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-                "serve_pinned": {"flags": ["--from", "--take-over-data"]},
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_commands/up.py",
-                "frostline_commands/up_effects.py",
-                "frostline_commands/up_plan.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_labels.py",
-                "frostline_overlay.py",
-                "frostline_parser.py",
-                "frostline_stats.py",
-            ],
-            "policy": ["up", "busy"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-    code_mode=CodeMode(
-        args=(
-            (
-                ("app", "string"),
-                ("minutes?", "number"),
-                ("appearance?", '"light" | "dark"'),
-            ),
-        ),
-        reply="FrostlineResult & { state?: string; session?: string; ready_by?: string }",
-        doc="Launch an added app on the selected device. Minutes must be an integer between 1 and 1440.",
     ),
 )

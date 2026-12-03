@@ -19,15 +19,15 @@ import (
 
 // Pager is what find --scroll swipes with: the swipe verb itself, called with the find's own call (its caller, its device, its
 // deadline), so a page is journaled and sent once like any swipe, and a device that is not the caller's refuses it as it would refuse
-// the swipe. A page drags to rest: no start kick, no waiting for the screen to settle (find reads it after its own pause).
+// the swipe. A page drags to rest: no start kick, no waiting for the screen to settle (find reads it after its own pause); pageSwipe sends it so.
 func (v *Verbs) Pager(catalog *schema.Catalog) service.Pager {
-	return pagerOver(v.Serve(v.Swipe()), catalog)
+	return pagerOver(v.Serve(&pageSwipe{swipe: v.Swipe()}), catalog)
 }
 
 func pagerOver(swipe service.Handler, catalog *schema.Catalog) service.Pager {
 	decode := service.SchemaDecoder(catalog, "swipe")
 	return func(ctx context.Context, c *service.Request, n int, x0, y0, x1, y1 float64, ms int64) error {
-		body, err := json.Marshal(map[string]any{"x1": x0, "y1": y0, "x2": x1, "y2": y1, "ms": ms, "ease": "ease-out", "no_kick": true, "no_wait": true})
+		body, err := json.Marshal(map[string]any{"x1": x0, "y1": y0, "x2": x1, "y2": y1, "ms": ms, "curve": "pan"})
 		if err != nil {
 			return fmt.Errorf("plan a page: %w", err)
 		}

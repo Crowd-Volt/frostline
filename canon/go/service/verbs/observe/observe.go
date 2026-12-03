@@ -1,4 +1,4 @@
-// Package observeverbs holds the verbs that wait for the screen and look for things on it: wait-for, wait-stable, find and expect.
+// Package observeverbs holds the verbs that wait for the screen and look for things on it: wait, wait --still, find and expect.
 // They read the app's whole screen through a ports.Observer and wake on the display's own presentation signal, never on a timer's
 // guess; a flag that has no answer here is refused in words.
 package observeverbs
@@ -50,6 +50,8 @@ type Verbs struct {
 	Report ports.ReportHost
 	// Autopsy reads a retained run and says what killed it (nil: this box has no autopsy tool).
 	Autopsy ports.AutopsyEngine
+	// Threads is the runtime's read of a live session's threads: an autopsy of a running device carries them (nil: it carries none).
+	Threads ports.Reader
 	// Text reads the text on a frame, for find --drawn's OCR when no match has ink (nil: none).
 	Text  ports.TextReader
 	Clock Clock
@@ -58,13 +60,17 @@ type Verbs struct {
 	Pages *service.Lent
 	// URL opens a device for `open-url` and `net probe` (nil: this core serves neither). Probe is what a probe reads of the box and
 	// Browser what open-url asks of the lifecycle verbs when a web link needs Safari.
-	URL     ports.URLOpener
-	Probe   ports.ProbeFacts
-	Browser Browser
+	URL ports.URLOpener
+	// Forwards is what `net status` reads: the records the box's forward agents keep for a device (nil: this core serves none).
+	Forwards ports.ForwardHost
+	Probe    ports.ProbeFacts
+	Browser  Browser
 	// Media reaches a live device's observer for motion start, stop and status (nil: this core cannot).
 	Media ports.MediaOpener
 	// Frame reaches a device's frame-step control folder for the frame verb (nil: this core cannot).
 	Frame ports.ClockOpener
+	// Stats answers `frame stats` (the lifecycle family's handler; nil: this core cannot).
+	Stats service.Handler
 	// live and last are the capture verbs' own memory (media_motion_store.go): a started export's record, and each caller's last stop.
 	live    map[string]liveRecord
 	last    map[string]*lastStop
@@ -76,11 +82,9 @@ func (v *Verbs) Family() service.Family {
 	read := func(name string, handle service.Handler, usage func(service.Args) *service.Failure) service.Native {
 		return service.Native{Name: name, Handle: handle, Usage: usage, Repeat: service.ReadOnly}
 	}
-	verbs := append([]service.Native{read("wait-for", v.waitFor, usageOf(v, "wait-for", waitForUsage)),
-		read("wait-stable", v.waitStable, usageOf(v, "wait-stable", waitStableUsage)),
-		read("find", v.find, usageOf(v, "find", v.findUsage)),
+	verbs := append([]service.Native{
 		read("expect", v.expect, usageOf(v, "expect", expectUsage)), read("logs", v.serveLogs, nil),
-		read("audio", v.serveAudio, usageOf(v, "audio", audioUsage)), read("report", v.serveReport, nil), read("autopsy", v.serveAutopsy, nil),
+		read("report", v.serveReport, nil), read("autopsy", v.serveAutopsy, nil),
 		v.motionNative(), v.frameNative()}, v.NetNatives()...)
 	return service.Family{Name: "observe", Verbs: verbs}
 }
@@ -296,17 +300,17 @@ func defaultNext(kind, verb string) string {
 	case "expectation":
 		return "open the screenshot named in this error; the step before it did not do what the drive assumed"
 	case "timeout":
-		return "frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)"
+		return "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)"
 	case "not-found":
-		return "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10"
+		return "frostline look   (the visible labels), or wait LABEL --timeout 10"
 	case "usage":
 		return "frostline " + verb + " --help"
 	case "gone":
-		return "frostline doctor --last   (why the app exited), then frostline up NAME"
+		return "frostline autopsy   (why the app exited), then frostline up NAME"
 	case "ambiguous":
 		return "add --index N or a longer label"
 	case "device-failed":
-		return "frostline status   (is the app still up?), then repeat; frostline doctor --last if it repeats"
+		return "frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats"
 	case "permission":
 		return "write under /tmp, e.g. frostline " + verb + " /tmp/out"
 	}
@@ -353,8 +357,8 @@ func (r *run) human(reply *object) service.Reply {
 		return service.Reply{Started: true}
 	}
 	var text string
-	switch r.verb {
-	case "wait-stable":
+	switch {
+	case r.verb == "wait" && reply.has("still"):
 		var still bool
 		_ = json.Unmarshal(reply.values["still"], &still)
 		text = "✓ Screen is still"
@@ -363,19 +367,19 @@ func (r *run) human(reply *object) service.Reply {
 			_ = json.Unmarshal(reply.values["note"], &note)
 			text = "✓ " + sentence(note, "still animating")
 		}
-	case "find":
-		text = findLines(reply)
-	case "logs":
+	case r.verb == "logs":
 		text = logsHuman(reply)
-	case "forward":
-		text = forwardHuman(reply)
-	case "net":
-		text = strings.Join(netLines(reply), "\n")
-	case "open-url":
+	case r.verb == "net":
+		if _, status := reply.values["forwards"]; status {
+			text = forwardHuman(reply)
+		} else {
+			text = strings.Join(netLines(reply), "\n")
+		}
+	case r.verb == "device open-url":
 		text = openURLLine(reply)
-	case "report":
+	case r.verb == "report":
 		text = reportHuman(reply)
-	case "autopsy":
+	case r.verb == "autopsy":
 		text = strings.Join(r.lines, "\n")
 	default:
 		text = "✓ " + r.verb
@@ -427,18 +431,18 @@ func readFailure(err error) *service.Failure {
 	case ports.ReadNoSocket:
 		return fail("evidence-unavailable", "nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)").With("why", encode("evidence-unavailable")).With("next", encode("frostline relaunch   (restarts the app and keeps its data)"))
 	case ports.ReadRelaunching:
-		return fail("no-session", "the device is relaunching").With("next", encode("frostline wait-stable   (then try again)"))
+		return fail("no-session", "the device is relaunching").With("next", encode("frostline wait --still   (then try again)"))
 	case ports.ReadNoSession:
-		return fail("no-session", "no current device session").With("next", encode("frostline up NAME   (frostline apps lists the names; frostline status says what is running)"))
+		return fail("no-session", "no current device session").With("next", encode("frostline up NAME   (frostline app list lists the names; frostline status says what is running)"))
 	case ports.ReadStale:
 		return fail("stale-session", "the device session changed while observing").With("next", encode("frostline status   (the session changed), then repeat"))
 	case ports.ReadStalled:
 		return stallFailure(read)
 	case ports.ReadTimedOut:
-		return fail("timeout", "the observation timed out").With("next", encode("frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)"))
+		return fail("timeout", "the observation timed out").With("next", encode("frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)"))
 	case ports.ReadFailed:
 	}
-	return fail("device-failed", "the resident could not observe the device").With("next", encode("frostline status   (is the app still up?), then repeat; frostline doctor --last if it repeats"))
+	return fail("device-failed", "the resident could not observe the device").With("next", encode("frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats"))
 }
 
 const relaunchAdvice = "if reads keep timing out, frostline relaunch restarts the app and keeps its data"
@@ -450,13 +454,13 @@ func stallFailure(read *ports.ReadError) *service.Failure {
 	switch read.State {
 	case "no-pickup":
 		f.Message = fmt.Sprintf("the in-app observer did not pick the read up in %.1f s (it is not running)", waited)
-		f.Set("next", encode("frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)"))
+		f.Set("next", encode("frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)"))
 	case "blocked":
 		f.Message = "the app's main thread has not started this read or the one before it (blocked)"
 		f.Set("next", encode("frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked"))
 	case "queued":
 		f.Message = fmt.Sprintf("the app's main thread has not started the read after %.1f s (busy or blocked)", waited)
-		f.Set("next", encode("retry in a moment (frostline status shows how busy the host is), or frostline wait-for LABEL --timeout 20, which waits longer; "+relaunchAdvice))
+		f.Set("next", encode("retry in a moment (frostline status shows how busy the host is), or frostline wait LABEL --timeout 20, which waits longer; "+relaunchAdvice))
 	default:
 		f.Message = fmt.Sprintf("the app's main thread has not finished the read after %.1f s (busy or blocked)", waited)
 		if read.HasQueued {
@@ -464,7 +468,7 @@ func stallFailure(read *ports.ReadError) *service.Failure {
 			f.Set("queued_ms", encode(queued))
 			f.Message = fmt.Sprintf("the read started after %.1f s in the app's main-thread queue and has not finished after %.1f s (busy or blocked)", float64(queued)/1000, waited)
 		}
-		f.Set("next", encode("retry in a moment, or frostline ui-tree --compact to read less; "+relaunchAdvice))
+		f.Set("next", encode("retry in a moment, or frostline look to read less; "+relaunchAdvice))
 	}
 	return f
 }

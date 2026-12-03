@@ -494,7 +494,7 @@ func ensureHome(parent int, bundle string) error {
 func (st *pushStaged) Publish(ctx context.Context, homes ports.PushHomes, targets []ports.PushTarget) ([]ports.PushWrote, error) {
 	wrote, err := st.publish(ctx, homes, targets)
 	if err != nil && ctx.Err() == nil {
-		return nil, &ports.AppError{Class: "usage", What: "cannot write push-file destination: " + detail(err), Next: "frostline help push-file"}
+		return nil, &ports.AppError{Class: "usage", What: "cannot write push-file destination: " + detail(err), Next: "frostline state push --help"}
 	}
 	return wrote, err
 }

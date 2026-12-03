@@ -10,6 +10,13 @@ type VerbRole struct {
 	DeviceGate string
 	// SharedBox is "member" (a member may call it) or "runtime/admin" (on a shared box only an admin, or the core, may).
 	SharedBox string
+	// ReadsOpen, ReadsDevice and ReadsResolved are the read sets (authz.reads): a verb that reads no one device's session, one that
+	// reads the device it names, one whose device is resolved by the core. A verb in none of them is not a read: it fails closed.
+	ReadsOpen, ReadsDevice, ReadsResolved bool
+	// Diagnostic verbs say what the box is doing (`doctor`, `_ps`) and get call slots of their own.
+	Diagnostic bool
+	// CarriesPrevious verbs reply with what the last input did; StopsSettle verbs end a device's settle watch.
+	CarriesPrevious, StopsSettle bool
 }
 
 // RoleOf is the declared role of a top-level verb, by its canonical name (aliases already resolved).
@@ -24,6 +31,10 @@ func CoreStep(verb string) bool { return verbRoles[verb].CoreRole == "step" }
 // StoreVerb reports the core's own session and owner stores.
 func StoreVerb(verb string) bool { return verbRoles[verb].CoreRole == "store" }
 
+// Declared is the declared role of a verb by name: the zero role (no read set, nothing declared) for a name the catalog does not know,
+// so a missing entry fails closed.
+func Declared(verb string) VerbRole { return verbRoles[verb] }
+
 // Roles is every top-level verb's declared role, by canonical name (a copy).
 func Roles() map[string]VerbRole {
 	out := make(map[string]VerbRole, len(verbRoles))
@@ -32,3 +43,6 @@ func Roles() map[string]VerbRole {
 	}
 	return out
 }
+
+// IsOperationWord reports the first word of an operation (`state` for `state push`): a word the front answers as its own.
+func IsOperationWord(word string) bool { return operationWords[word] }

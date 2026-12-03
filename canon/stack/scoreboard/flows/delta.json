@@ -6,7 +6,7 @@
       {
         "src": "fixture:labfiles/www/wave5.nes",
         "to": "files",
-        "note": "canon4.26 goal 2: frostline push-file --to files (On My iPhone), after the flow's clear"
+        "note": "canon4.26 goal 2: frostline state push --to files (On My iPhone), after the flow's clear"
       }
     ],
     "variant": "hostedtree"

@@ -67,11 +67,11 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 		case len(ev.oomHits) > 0:
 			rationale = "The runner recorded an OOM kill in the launch cgroup."
 			next = append(next, action("resource-limit", "Inspect memory growth before the OOM kill and reduce peak allocation or raise device memory budget.",
-				"frostline stats --seconds 5 --json", cgroupRefs(ev.oomHits, citations)))
+				"frostline frame stats --seconds 5 --json", cgroupRefs(ev.oomHits, citations)))
 		case len(ev.pidsHits) > 0:
 			rationale = "cgroup pids.max / TasksMax ceiling was reached, blocking thread or process creation."
 			next = append(next, action("resource-limit", "Audit thread/process leaks or raise the device TasksMax/pids.max budget.",
-				"frostline ps --json", cgroupRefs(ev.pidsHits, citations)))
+				"frostline device list --json", cgroupRefs(ev.pidsHits, citations)))
 		default:
 			lim := ev.limitHits[0].row
 			rationale = fmt.Sprintf("Frostline fixed bound %s was hit (%s/%s, action=%s).", lim.Name, pyInt(lim.Value), pyInt(lim.Limit), lim.Action)
@@ -104,12 +104,12 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 		layer, confidence = "timeout", "medium"
 		rationale = "The app or render loop stopped making progress before the timeout/watchdog bound."
 		next = append(next, action("timeout", "Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces.",
-			"frostline doctor --last --json", citations))
+			"frostline autopsy --json", citations))
 
 	case (signal.Get("name") == "SIGSEGV" || signal.Get("number") == int64(11)) && !attributable:
 		layer, confidence = "unknown", "low"
 		rationale = "SIGSEGV was recorded without an attributable faulting frame."
-		next = append(next, action("unknown", "Re-run with --doctor enabled to capture symbolizable fault frames.", "frostline doctor --last --json", citations))
+		next = append(next, action("unknown", "Re-run with --doctor enabled to capture symbolizable fault frames.", "frostline autopsy --json", citations))
 
 	case isRuntimeSignature(sigID) || runtimeImage(topImg) && !isAppException(verdict):
 		layer, confidence = "runtime", "medium"
@@ -118,13 +118,13 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 		} else {
 			rationale = fmt.Sprintf("Top faulting frame is inside runtime library %s (%s).", pyStr(topImg), pyStr(firstTruthy(topSym, "unsymbolized")))
 		}
-		next = append(next, action("runtime", "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.", "frostline doctor --last --json", citations))
+		next = append(next, action("runtime", "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.", "frostline autopsy --json", citations))
 
 	case kind == "crash" || kind == "abort" || kind == "exit-nonzero":
 		if len(frames) == 0 && (counts["enosys_syscall"] > 0 || counts["mach_xpc_miss"] >= 3) && !isAppException(verdict) {
 			layer, confidence = "runtime", "medium"
 			rationale = "Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception."
-			next = append(next, action("runtime", "Check the cited ENOSYS / Mach lookup failures immediately before exit.", "frostline doctor --last --json", citations))
+			next = append(next, action("runtime", "Check the cited ENOSYS / Mach lookup failures immediately before exit.", "frostline autopsy --json", citations))
 		} else {
 			layer = "app"
 			confidence = "low"
@@ -144,7 +144,7 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 	default:
 		layer, confidence = "unknown", "low"
 		rationale = "Insufficient crash or timeout artifacts in the run directory to classify a root cause."
-		next = append(next, action("unknown", "Re-run with --doctor enabled to capture signal traces and stall snapshots.", "frostline doctor --last --json", citations))
+		next = append(next, action("unknown", "Re-run with --doctor enabled to capture signal traces and stall snapshots.", "frostline autopsy --json", citations))
 	}
 
 	if layer != "runtime" && (counts["enosys_syscall"] > 0 || counts["mach_xpc_miss"] > 0) {
@@ -159,7 +159,7 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 		}
 		if len(cites) > 0 {
 			next = append(next, action("runtime", fmt.Sprintf("Review %d Mach/XPC miss(es) and %d ENOSYS syscall(s) recorded before failure.",
-				counts["mach_xpc_miss"], counts["enosys_syscall"]), "frostline doctor --last --json", cites))
+				counts["mach_xpc_miss"], counts["enosys_syscall"]), "frostline autopsy --json", cites))
 		}
 	}
 

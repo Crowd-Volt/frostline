@@ -106,7 +106,7 @@ Host packages: `clang-19`, `llvm-19` (opt, llvm-link, llvm-as); the kit build ho
 
 | # | item | days |
 |---|---|---|
-| 1 | ship form: done in lab 3 v46 (L3-0268, `flmsl_service.py`): with `--variant indiummetal` an installed kit's launch worker runs `flmslc serve` on `$FROSTLINE_STATE/flmsl/<receipt>` for the session and run.py passes `FROSTLINE_INDIUM_MSL_CACHE`; the plugin comes from the kit; `frostline selftest` reports `indium_metal.msl_source_compilation` | done |
+| 1 | ship form: done in lab 3 v46 (L3-0268, `flmsl_service.py`): with `--variant indiummetal` an installed kit's launch worker runs `flmslc serve` on `$FROSTLINE_STATE/flmsl/<receipt>` for the session and run.py passes `FROSTLINE_INDIUM_MSL_CACHE`; the plugin comes from the kit; `frostline doctor` reports `indium_metal.msl_source_compilation` | done |
 | 2 | a real-style test: MapProbe43 covers background/fill/line/circle; symbols (text, icons), raster, hillshade, fill-extrusion, heatmap need a style with glyphs/sprites/raster tiles served locally, then fix what draws wrong | 2–3 |
 | 3 | the two coverage failures (byte-sliced locals in Iridium; nothing for the `half(float4)` variant unless seen) | 0.5 |
 | 4 | `half` in buffers (a storage type distinct from the compute type), `packed_*` types, bool vectors, `texture2d_array`/cube/depth methods, `read`/`write` access textures, threadgroup memory and kernel builtins beyond `thread_position_in_grid` | 2–3 |
@@ -123,7 +123,7 @@ Host packages: `clang-19`, `llvm-19` (opt, llvm-link, llvm-as); the kit build ho
   (`ensure_cache`), the plan carries `flmsl` and run.py `--msl-cache` grants `req/` and gives the app child
   `FROSTLINE_INDIUM_MSL_CACHE` (a host path); the launch worker starts the service before the runner and stops it
   when the runner ends, whatever happened. Missing tools: one line on stderr, and the layer refuses `newLibraryWithSource:` as in v43.
-- `frostline selftest`: `indium_metal.msl_source_compilation` = the `check` result. Opt-in only; nothing changes without the variant.
+- `frostline doctor`: `indium_metal.msl_source_compilation` = the `check` result. Opt-in only; nothing changes without the variant.
 - Lab 3 v46 (M): `flmsl_service.py serve-once` built the plugin and compiled a probe library (16.7 s cold, 552 ms for the library);
   the worker template from launch.py started the service, a runner's request compiled in 0.15 s, and no service process was left.
 

@@ -58,9 +58,11 @@ class OwnField(unittest.TestCase):
 class Manifest(unittest.TestCase):
     def test_settling_verbs_ship_the_rejudge_module(self) -> None:
         manifest = json.loads((HERE / "verbs.json").read_text())
-        for name in ("tap", "tap-label", "swipe", "type"):
+        for name in ("tap", "swipe", "type"):
             with self.subTest(name=name):
-                self.assertIn("frostline_tapjudge.py", manifest["verbs"][name]["kit"])
+                self.assertIn(
+                    "frostline_tapjudge.py", manifest["operations"][name]["kit"]
+                )
 
 
 class Fin:

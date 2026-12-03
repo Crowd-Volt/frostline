@@ -36,13 +36,13 @@
    },
    "version": {
     "count": 3,
-    "digest": "1cd261b5f3c5bdd71f0a25eb8b9d77d580f3d0881f15ffe86c1b14e3ac372702"
+    "digest": "1a9ccd5b01a0ed747143d053dc194bf1168f7241b470ddfa0e164d579b32bc35"
    }
   },
   "canon/stack/kit/make_kit412.py": {
    "version": {
     "count": 6,
-    "digest": "84f5d96be3bf0368ec595ae0c390f1766078037a4b4adeb6d9d86cf9126c3ab7"
+    "digest": "3a91dad32a57fa8a4ccaac41fcd48a1d952b577e901fc7a737f85f860e927109"
    }
   },
   "canon/stack/runner/launch.py": {

@@ -57,7 +57,7 @@ func TestSearchAnswersTheWordsAnAgentUses(t *testing.T) {
 		{"back", []string{"d.key", "d.tap"}, 2},
 		{"rotate", []string{"d.device.rotate"}, 1},
 		{"dark mode", []string{"d.device.appearance"}, 1},
-		{"scrol", []string{"d.swipe"}, 1},                 // a dropped letter
+		{"scrol", []string{"d.swipe"}, 2},                 // a dropped letter (d.tap takes a scroll option too)
 		{"apperance", []string{"d.device.appearance"}, 2}, // a typo of a name
 	} {
 		got := searchPaths(t, surface, Quote(c.query, false))
@@ -71,16 +71,16 @@ func TestSearchAnswersTheWordsAnAgentUses(t *testing.T) {
 }
 
 // The DJ team's setup (Metro and backends on the agent's machine): its words find the entries that say which tool does it.
-func TestSearchFindsForwardAndRNAndTheToolsThatDoThem(t *testing.T) {
+func TestSearchFindsNetForwardAndRNAndTheToolsThatDoThem(t *testing.T) {
 	surface := loadSurface(t)
 	for query, want := range map[string]string{
-		"forward":      "forward",
+		"forward":      "net",
 		"metro":        "rn",
 		"react native": "rn",
 		"expo":         "rn",
-		"backend":      "d.forward.address",
+		"backend":      "d.net.status",
 		"rn up":        "rn",
-		"development server": "d.forward.start",
+		"development server": "d.net.forward",
 	} {
 		got := searchPaths(t, surface, Quote(query, false))
 		if !slices.Contains(got[:min(4, len(got))], want) {
@@ -92,7 +92,7 @@ func TestSearchFindsForwardAndRNAndTheToolsThatDoThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, item := range page.Items {
-		if (item.Path == "d.forward.start" || item.Path == "forward") && !strings.Contains(item.Description, `forward({action: "allow"`) {
+		if (item.Path == "d.net.forward" || item.Path == "net") && !strings.Contains(item.Description, `net({action: "forward"`) {
 			t.Errorf("the entry does not say which tool carries a forward: %q", item.Description)
 		}
 	}

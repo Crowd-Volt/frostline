@@ -239,7 +239,7 @@
     {
      "layer": "unknown",
      "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "server.log:5",
       "server.log:5",
@@ -278,7 +278,7 @@
     {
      "layer": "runtime",
      "action": "Review 1 Mach/XPC miss(es) and 2 ENOSYS syscall(s) recorded before failure.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "server.log:23",
       "b.gdb:2",
@@ -311,7 +311,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / unknown]: darlingserver crashed with SIGSEGV at 0x1988c2e0.",
@@ -323,6 +323,6 @@
   "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
   "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [server.log:5, server.log:5, server.log:5, server.log:23, b.gdb:2, b.gdb:3]",
   "  Next      Review 1 Mach/XPC miss(es) and 2 ENOSYS syscall(s) recorded before failure. [server.log:23, b.gdb:2, b.gdb:3]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

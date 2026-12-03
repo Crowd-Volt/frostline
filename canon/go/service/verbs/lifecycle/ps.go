@@ -18,7 +18,7 @@ import (
 // psDeadline bounds the device-process query (frostline_commands/host_reads.ps: 5 s).
 const psDeadline = 5 * time.Second
 
-// Ps serves `frostline ps` (frostline_commands/host_reads.ps and frostline_ps.table): what is up, whose, how old, and which
+// Ps serves `frostline device list` (frostline_commands/host_reads.ps and frostline_ps.table): what is up, whose, how old, and which
 // device processes belong to no live session. Processes are found through the cgroup tree (the device units and the served
 // slices), never by walking /proc (root ruling 4, 11-28).
 type Ps struct{ Reads }
@@ -38,7 +38,9 @@ func (h *Ps) scope() lifecycle.ProcScope {
 	return lifecycle.ProcScope{UIDs: []uint32{h.ServiceUID}, AllServed: true}
 }
 
-// Handle answers one ps call.
+// Handle answers one `_ps` call: the core's own process query. The Python runtime asks it, after a device stops, for the processes that
+// are left over and the live devices' prefixes (frostline_sessions.scan and live); no person types it. `device list` carries the
+// devices of it, and `doctor` is where a person reads the leftovers (Leftover).
 func (h *Ps) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
 	all, err := h.load(ctx)
@@ -55,7 +57,7 @@ func (h *Ps) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	defer cancel()
 	procs, err := h.Procs(qctx, h.scope())
 	if errors.Is(err, lifecycle.ErrProcDeadline) || qctx.Err() != nil {
-		return psFailure(c, service.ClassTimeout, "process inspection did not finish within 5 seconds", "retry frostline ps"), nil
+		return psFailure(c, service.ClassTimeout, "process inspection did not finish within 5 seconds", "retry frostline doctor"), nil
 	}
 	if err != nil {
 		return psFailure(c, service.ClassInternal, "cannot inspect the host process table", "frostline doctor"), nil
@@ -94,7 +96,7 @@ func (h *Ps) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	} else if len(devices) > 0 && res["next"] == nil {
 		res["next"] = "frostline down --all --wait   (stops your devices and checks nothing is left)"
 	}
-	return h.reply(c, "ps", started, res, func(m status.Marks) []string {
+	return h.reply(c, "_ps", started, res, func(m status.Marks) []string {
 		return []string{fmt.Sprintf("%s ps · live %d, clean %s", m.OK, liveCount, pyBool(len(leftover) == 0))}
 	})
 }
@@ -104,6 +106,42 @@ func pyBool(b bool) string {
 		return "True"
 	}
 	return "False"
+}
+
+// leftover is what `ps` told of the device processes that belong to no live session, by prefix, with the words that say what to do
+// about them (`next`, empty when nothing is left). `frostline device list` no longer lists them: they are a host check, and
+// `frostline doctor` is where they belong (SURFACE-V2 section 2d). It reads the live sessions and the cgroup tree, as `ps` did,
+// and answers ErrProcDeadline when the process table could not be read in time.
+func (h *Ps) leftover(ctx context.Context) (leftover []map[string]any, next string, err error) {
+	all, err := h.load(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	var live []*stored
+	for _, s := range all {
+		if !terminal(str(s.doc, "state")) && s.alive {
+			live = append(live, s)
+		}
+	}
+	qctx, cancel := context.WithTimeout(ctx, psDeadline)
+	defer cancel()
+	procs, err := h.Procs(qctx, h.scope())
+	if errors.Is(err, lifecycle.ErrProcDeadline) || qctx.Err() != nil {
+		return nil, "", lifecycle.ErrProcDeadline
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	_, leftover = h.table(live, procs, float64(h.now().UnixNano())/1e9)
+	if len(leftover) == 0 {
+		return leftover, "", nil
+	}
+	var pids []int
+	for _, l := range leftover {
+		p, _ := l["pids"].([]int)
+		pids = append(pids, p[:min(len(p), 6)]...)
+	}
+	return leftover, leftoverNext(pids), nil
 }
 
 // launchFailed is `ps`'s answer for an empty box whose selected device's last launch failed (not orphaned, readable).
@@ -124,7 +162,7 @@ func (h *Ps) launchFailed(c *service.Request, all []*stored, res map[string]any)
 		if failed && !orphaned {
 			res["status"] = "launch-failed"
 			res["launch_failure"] = map[string]any{"session": nilIfEmpty(str(s.doc, "id")), "device": nilIfEmpty(s.device())}
-			res["next"] = "frostline doctor --last"
+			res["next"] = "frostline autopsy"
 		}
 		return
 	}

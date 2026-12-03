@@ -259,7 +259,7 @@ func TestASaveNeedsForceToReplaceAndAFailedReplaceKeepsTheOld(t *testing.T) {
 	}
 	r.write(filepath.Join(r.store("@bob", bundle), "home", "Documents", "login.json"), `{"token": "second"}`)
 	_, err := r.save("login", false)
-	if e := savedKind(t, err); e.Kind != "usage" || !strings.Contains(e.Next, "--force") {
+	if e := savedKind(t, err); e.Kind != "usage" || !strings.Contains(e.Next, "--replace") {
 		t.Fatalf("%+v", e)
 	}
 	snap := filepath.Join(r.state, "appdata-snapshots", "@bob", "login", "home", "Documents", "login.json")

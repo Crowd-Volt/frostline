@@ -26,7 +26,7 @@
     "removed": [],
     "scratch": "/tmp/fl-corpus-ej56m5pg",
     "stderr": "",
-    "stdout": "eyJ3aHkiOiJuZXZlci1zdGFydGVkIiwibmV4dCI6ImZyb3N0bGluZSAtLWRldmljZSB3MS1jb3JwdXMtYWJzZW50IHVwIE5BTUUgICAoZnJvc3RsaW5lIGFwcHMgbGlzdHMgdGhlIG5hbWVzKSIsInN0YXRlIjpudWxsLCJvayI6ZmFsc2UsImNtZCI6InRhcC1sYWJlbCIsImVycm9yIjoibm8tc2Vzc2lvbiIsIm1lc3NhZ2UiOiJubyBhcHAgaXMgcnVubmluZzogbm90aGluZyBoYXMgYmVlbiBzdGFydGVkIG9uIGRldmljZSB3MS1jb3JwdXMtYWJzZW50IiwibXMiOjUyLjR9Cg=="
+    "stdout": "eyJ3aHkiOiJuZXZlci1zdGFydGVkIiwibmV4dCI6ImZyb3N0bGluZSAtLWRldmljZSB3MS1jb3JwdXMtYWJzZW50IHVwIE5BTUUgICAoZnJvc3RsaW5lIGFwcCBsaXN0IGxpc3RzIHRoZSBuYW1lcykiLCJzdGF0ZSI6bnVsbCwib2siOmZhbHNlLCJjbWQiOiJ0YXAtbGFiZWwiLCJlcnJvciI6Im5vLXNlc3Npb24iLCJtZXNzYWdlIjoibm8gYXBwIGlzIHJ1bm5pbmc6IG5vdGhpbmcgaGFzIGJlZW4gc3RhcnRlZCBvbiBkZXZpY2UgdzEtY29ycHVzLWFic2VudCIsIm1zIjo1Mi40fQo="
   },
   "verb": "tap-label"
 }

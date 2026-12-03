@@ -19,13 +19,13 @@ var errTwoApps = errors.New("name the app once: pass NAME or --app PATH, not bot
 // after authorization, before the Python process can read any bytes.
 func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 	var expected wire.FDSpec
-	if verb.Name == "add" { // Go's: the caller's app folder as a tar, or one archive file (.zip, .tar, .tar.gz, .tgz)
+	if verb.Name == "app add" { // Go's: the caller's app folder as a tar, or one archive file (.zip, .tar, .tar.gz, .tgz)
 		if len(files) != 1 || len(specs) != 1 || specs[0].Name != "source" || (specs[0].Kind != wire.FDInDir && specs[0].Kind != wire.FDInFile) {
 			return errFileSlot
 		}
 		return wire.CheckFD(specs[0].Kind, files[0])
 	}
-	if verb.Name == "flow" { // Go's: the flow's folder as a tar, and an app folder when --app names a path (the verb refuses it in words)
+	if verb.Name == "test flow" { // Go's: the flow's folder as a tar, and an app folder when --app names a path (the verb refuses it in words)
 		if len(files) < 1 || len(files) > 2 || len(specs) != len(files) || specs[0] != (wire.FDSpec{Name: "file", Kind: wire.FDInDir}) ||
 			len(specs) == 2 && specs[1] != (wire.FDSpec{Name: "app", Kind: wire.FDInDir}) {
 			return errFileSlot
@@ -46,7 +46,7 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		return wire.CheckFD(wire.FDInDir, files[0])
 	}
-	if verb.Name == "test" { // Go's: the products as one tar (a static list too), then a tar for each --same-path folder, in order
+	if verb.Name == "test" { // Go's (xctest): the products as one tar (a static list too), then a tar for each --same-path folder, in order
 		if len(files) < 1 || len(specs) != len(files) || specs[0] != (wire.FDSpec{Name: "target", Kind: wire.FDInDir}) {
 			return errFileSlot
 		}
@@ -62,21 +62,20 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		return nil
 	}
-	if (verb.Name == "audio" && len(files) > 0) || (verb.Name == "motion" && len(files) > 0) { // Go's: the take or export folder the caller names, as a tar
-		slot := wire.SlotName("dir")
-		if verb.Name == "audio" {
-			slot = "mux"
-		}
-		if len(files) != 1 || len(specs) != 1 || specs[0] != (wire.FDSpec{Name: slot, Kind: wire.FDInDir}) {
+	if verb.Name == "motion" && len(files) > 0 { // Go's: the export folder the caller names, as a tar
+		if len(files) != 1 || len(specs) != 1 || specs[0] != (wire.FDSpec{Name: "dir", Kind: wire.FDInDir}) {
 			return errFileSlot
 		}
 		return wire.CheckFD(wire.FDInDir, files[0])
 	}
-	if verb.Name == "push-file" { // Go's: the file, or the tar of the folder or of stdin, and the app's Info.plist when the app is given by path
+	if verb.Name == "state push" { // Go's: the file, or the tar of the folder or of stdin, and the app's Info.plist when the app is given by path
 		return checkPushSlots(specs, files)
 	}
-	if verb.Name == "multitouch" {
-		expected = wire.FDSpec{Name: "path", Kind: wire.FDInFile}
+	if verb.Name == "gesture" { // Go's: the paths file of `gesture multitouch` (the list's first value); pinch and drag take no file
+		if len(files) == 0 && len(specs) == 0 {
+			return nil
+		}
+		expected = wire.FDSpec{Name: "values-0", Kind: wire.FDInFile}
 	}
 	if expected.Name == "" {
 		if len(files) != 0 {

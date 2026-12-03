@@ -153,7 +153,7 @@
     {
      "layer": "unknown",
      "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [],
      "evidence_sources": []
     }
@@ -169,6 +169,6 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  }
 }

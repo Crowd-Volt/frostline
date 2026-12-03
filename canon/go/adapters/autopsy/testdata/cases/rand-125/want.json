@@ -197,7 +197,7 @@
     {
      "layer": "unknown",
      "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stderr.log:7",
       "stderr.log:7",
@@ -221,7 +221,7 @@
     {
      "layer": "runtime",
      "action": "Review 1 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stderr.log:5"
      ],
@@ -244,7 +244,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / unknown]: app exited with SIGSEGV.",
@@ -255,6 +255,6 @@
   "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
   "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [stderr.log:7, stderr.log:7, stderr.log:5]",
   "  Next      Review 1 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [stderr.log:5]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

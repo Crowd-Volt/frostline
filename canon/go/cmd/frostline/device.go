@@ -27,9 +27,9 @@ func namedDevice(value string, limit int) bool {
 	return true
 }
 
-func deviceProblem(device wire.DeviceID, command string) string {
+func deviceProblem(device wire.DeviceID, verb string) string {
 	switch {
-	case device == "auto" && command == "add":
+	case device == "auto" && verb == "app add":
 		return "--device auto is for up; name the device"
 	case device != "" && !namedDevice(string(device), 16):
 		return fmt.Sprintf("device must match [0-9A-Za-z][0-9A-Za-z-]{0,15}: at most 16 characters (got %d), starting with an ASCII letter or digit; the rest may also include hyphens", utf8.RuneCountInString(string(device)))

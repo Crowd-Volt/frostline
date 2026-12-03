@@ -19,7 +19,7 @@ pace120
 webkit
 # canon4.13: opt-in hosted services (lab 2 C22..C48): their compile steps (ls-register, xpc-service-role) are prebuilt
 services
-# canon4.26: lab 2 C96 hosted sheets in ui-tree, opt-in (hostedtree): its hosted-tree compile/link are prebuilt
+# canon4.26: lab 2 C96 hosted sheets in look --raw, opt-in (hostedtree): its hosted-tree compile/link are prebuilt
 hostedtree
 # canon4.37.1: the documented switch that turns the hosted tree off (ALPHA-KNOWN-ISSUES: `--variant nohostedtree`). It has
 # its own hosted-tree link, which the 4.26-4.37 kits never recorded, so the installed route refused it (build stream, 11-16)

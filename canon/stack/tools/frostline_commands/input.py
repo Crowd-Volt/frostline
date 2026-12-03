@@ -2,31 +2,29 @@
 
 import argparse
 import time
-from dataclasses import asdict
 
 from .defaults import SCROLL_MAX_PAGES as SCROLL_MAX_PAGES
 from .host import Host
 from .schema import Result
-from .specs import BACK as BACK
+from .specs import GESTURE as GESTURE
 from .specs import KEY as KEY
-from .specs import PINCH as PINCH
 from .specs import ROTATE as ROTATE
 from .specs import SWIPE as SWIPE
-from .specs import TAP_LABEL as TAP_LABEL
 from .specs import TYPE as TYPE
-from .specs import BackArgs as BackArgs
-from .specs import PinchArgs as PinchArgs
+from .specs import GestureArgs as GestureArgs
 from .specs import RotateArgs as RotateArgs
-from .specs import TapLabelArgs as TapLabelArgs
 from .specs import TypeArgs as TypeArgs
 
+# How long `device rotate` waits for the app to follow, in app seconds (its --wait had no user: census delete).
+ROTATE_WAIT_S = 3.0
 
-def core_only(a: argparse.Namespace, host: Host) -> Result:
-    """swipe, key, back, type, tap-label and multitouch are served by the Go core (canon/go/service/verbs/input); this CLI only
-    declares their arguments."""
+
+def core_only(a: object, host: Host) -> Result:
+    """swipe, key, type, find, gesture drag|multitouch and tap with a label are served by the Go core
+    (canon/go/service/verbs/input); this CLI only declares their arguments."""
     raise host.Fail(
         "usage",
-        "swipe, key, back, type, tap-label and multitouch run through the Go core",
+        "swipe, key, type, find, tap LABEL, gesture drag and gesture multitouch run through the Go core",
         next="use the installed frostline command",
     )
 
@@ -53,7 +51,7 @@ def rotate(a: RotateArgs | argparse.Namespace, host: Host) -> Result:
     ts = host.session_time_scale(s)
     after, deadline = (
         before,
-        time.time() + (host.dur(a.wait, "--wait", "s", n=ts) if expect else 0.5) * ts,
+        time.time() + (ROTATE_WAIT_S if expect else 0.5) * ts,
     )  # face up/down keep the interface
     while True:
         after = host.scene_orientation(s)
@@ -75,10 +73,8 @@ def rotate(a: RotateArgs | argparse.Namespace, host: Host) -> Result:
     }
 
 
-def pinch(a: PinchArgs | argparse.Namespace, host: Host) -> Result:
+def pinch(a: argparse.Namespace, host: Host) -> Result:
     """lab 2 glass phase N: two-finger pinch centred at (x, y); scale > 1 spreads the fingers (zoom in), < 1 pinches (zoom out)"""
-    if isinstance(a, PinchArgs):
-        a = argparse.Namespace(**asdict(a))
     s = host.live_session()
     if not (0.05 <= a.scale <= 20):
         raise host.Fail("usage", "scale must be in 0.05..20")
@@ -89,7 +85,7 @@ def pinch(a: PinchArgs | argparse.Namespace, host: Host) -> Result:
     a.ms = int(
         round(
             host.dur(
-                getattr(a, "duration", None) or a.ms,
+                a.ms,
                 "pinch duration",
                 "ms",
                 16,
@@ -98,17 +94,13 @@ def pinch(a: PinchArgs | argparse.Namespace, host: Host) -> Result:
             )
         )
     )
-    if getattr(a, "ref", None) is not None:
-        if a.x is not None or a.y is not None:
-            raise host.Fail("usage", "pinch takes X Y or --ref REF")
-        a.x = a.ref
     x, y, target = host.action_point(s, a, "pinch")
     plan = host.plan_pinch(
         *host.to_display(o, x, y, size=sz),
         a.scale,
         a.ms,
-        a.distance,
-        a.angle + {1: 0, 2: 180, 3: 90, 4: -90}[o],
+        None,
+        {1: 0, 2: 180, 3: 90, 4: -90}[o],
         size=sz,
     )
     n, r = host.send_plan(
@@ -126,7 +118,25 @@ def pinch(a: PinchArgs | argparse.Namespace, host: Host) -> Result:
     }
 
 
-def back(a: BackArgs | argparse.Namespace, host: Host) -> Result:
+def gesture(a: GestureArgs, host: Host) -> Result:
+    """`gesture pinch X Y SCALE [--ms N]` runs here; `gesture drag` and `gesture multitouch` are the Go core's."""
+    if a.kind != "pinch":
+        return core_only(a, host)
+    try:
+        values = tuple(a.values)
+        if len(values) != 3:
+            raise ValueError
+        x, y, scale = (float(value) for value in values)
+    except ValueError:
+        raise host.Fail(
+            "usage",
+            "gesture pinch takes X Y SCALE",
+            next="frostline gesture pinch 201 437 1.5",
+        ) from None
+    return pinch(argparse.Namespace(x=x, y=y, scale=scale, ms=a.ms), host)
+
+
+def back(a: argparse.Namespace, host: Host) -> Result:
     """One navigation step back, never two. Tap the navigation bar's back item (else a visible "Back"/"Go back"
     control); with none on screen, send one left-edge swipe instead. Then wait for the NAVIGATION to change in the UI tree
     (nav_changed: the back controls or the nav-bar title, or the labels with Jaccard < 0.6). lab 4 t95: pixels alone are no
@@ -252,7 +262,7 @@ def back(a: BackArgs | argparse.Namespace, host: Host) -> Result:
             "not-navigated",
             "nothing to go back to: this screen has no back control and one edge swipe did not change it",
             screen_changed=False,
-            next="frostline ui-tree --compact   (what is on this screen)",
+            next="frostline look   (what is on this screen)",
             **out,
         )
     if not by:

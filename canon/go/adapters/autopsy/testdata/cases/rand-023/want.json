@@ -204,7 +204,7 @@
     {
      "layer": "runtime",
      "action": "Check the cited ENOSYS / Mach lookup failures immediately before exit.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "b.gdb:20",
       "b.gdb:34",
@@ -247,7 +247,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: notifyd crashed with SIGTRAP.",
@@ -256,6 +256,6 @@
   "  UI        nodes=0 alerts=0 focused=none frames=3",
   "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
   "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [b.gdb:20, b.gdb:34, b.gdb:49, b.gdb:52, c.crash:2]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

@@ -145,7 +145,7 @@ func reportWorld() *oracleWorld {
 		"runs/r-live/agent-calls.jsonl": `{"t":1,"argv":["up","Hello","--app-arg","pin-4711"],"result":{"ok":true}}` + "\n" +
 			`{"t":2,"argv":["type","my password text"],"result":{"ok":true}}` + "\n" +
 			`{"t":3,"argv":["ui-tree","--all"],"result":{"cmd":"ui-tree","nodes":[{"secure":true,"value":"hunter2"}]}}` + "\n" +
-			`{"t":4,"argv":["flow","a.yaml"],"result":{"ok":false}}` + "\n",
+			`{"t":4,"argv":["test","flow","a.yaml"],"result":{"ok":false,"cmd":"flow"}}` + "\n",
 		"runs/r-live/supervisor.log": "line one\ntoken=" + secretToken + "\nmail bob@corp.io from 8.8.8.8\n",
 		"runs/r-live/run-sh.log":     "demoapp-launch started\n",
 		"runs/r-live/run/extra.log":  "extra\n",

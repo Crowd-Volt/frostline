@@ -30,8 +30,8 @@ func (app *frontend) serveError(jsonMode bool, kind render.ClientErrorKind, mess
 	return writeCommandError(app.stdout, app.stderr, "serve", jsonMode, kind, message, next, code)
 }
 
-// runServe is `frostline serve [--listen IP:PORT] [--i-understand-public]` and `frostline serve token ...`, run by a member
-// (the caller already refused root). tokens starts at "serve". Its exit code is the process's.
+// runServe is `frostline serve [--listen IP:PORT] [--i-understand-public]` and `frostline token create|ls|revoke`, run by a
+// member (the caller already refused root). tokens starts at "serve" or "token". Its exit code is the process's.
 func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, jsonMode bool) int {
 	home, err := app.serveHome()
 	if err != nil || home == "" {
@@ -39,8 +39,8 @@ func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, 
 	}
 	dirs := serve.DefaultDirs(home)
 	rest := tokens[1:]
-	if len(rest) > 0 && rest[0] == "token" {
-		return serve.TokenCommand(ctx, rest[1:], dirs, time.Now, sqlite.OpenServeTokens, app.stdout, app.stderr)
+	if tokens[0] == "token" {
+		return serve.TokenCommand(ctx, rest, dirs, time.Now, sqlite.OpenServeTokens, app.stdout, app.stderr)
 	}
 	var in serve.ListenInput
 	for i := 0; i < len(rest); i++ {

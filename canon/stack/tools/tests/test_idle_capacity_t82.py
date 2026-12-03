@@ -194,7 +194,7 @@ class CapacityRefusal(_Fl):
         self.assertEqual(len(f.extra['holders']), 5)
         self.assertIsInstance(f.extra['next'], str)   # L4-0254: one command; the alternatives in next_options
         self.assertEqual(f.extra['next'], f.extra['next_options'][0])
-        self.assertTrue(any('frostline devices' in n for n in f.extra['next_options']))
+        self.assertTrue(any('frostline device list' in n for n in f.extra['next_options']))
         self.assertIn('takes 5 devices', f.message)
 
     def test_full_box_human_output_has_one_next_line(self):
@@ -209,7 +209,7 @@ class CapacityRefusal(_Fl):
         text = '\n'.join(lines)
         self.assertNotIn("['", text)
         self.assertEqual(sum('Next:' in x for x in lines), 1)
-        self.assertTrue(any(('Or:' in x or 'Next:' in x) and 'frostline devices' in x for x in lines), text)
+        self.assertTrue(any(('Or:' in x or 'Next:' in x) and 'frostline device list' in x for x in lines), text)
 
 
     def test_low_memory_refused(self):

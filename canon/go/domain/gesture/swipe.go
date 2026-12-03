@@ -143,7 +143,7 @@ const (
 	PathMaxMS = MaxSteps / 2 * holdFrameMS
 )
 
-// DragPath is `swipe --hold`: down at the start, held there, moved to the end over moveMS, held there afterMS, then up.
+// DragPath is `swipe --hold-ms` (`gesture drag`): down at the start, held there, moved to the end over moveMS, held there afterMS, then up.
 func DragPath(x0, y0, x1, y1 float64, holdMS, moveMS, afterMS int64) []Sample {
 	path := []Sample{{0, x0, y0}, {float64(holdMS), x0, y0}, {float64(holdMS + moveMS), x1, y1}}
 	if afterMS != 0 {

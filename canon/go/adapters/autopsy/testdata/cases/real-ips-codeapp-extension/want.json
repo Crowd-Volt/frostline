@@ -418,7 +418,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "crash.ips:1",
       "crash.ips:1",
@@ -466,7 +466,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: extension crashed with SIGTRAP at _dispatch_assert_queue_fail (libdispatch.dylib).",
@@ -480,6 +480,6 @@
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library libdispatch.dylib (_dispatch_assert_queue_fail).",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1, crash.ips:1]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

@@ -389,7 +389,7 @@
     {
      "layer": "runtime",
      "action": "Review 17 Mach/XPC miss(es) and 3 ENOSYS syscall(s) recorded before failure.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "sigtrace.txt:36",
       "sigtrace.txt:56",

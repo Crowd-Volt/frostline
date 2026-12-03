@@ -73,7 +73,7 @@
     {
      "layer": "timeout",
      "action": "Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "timeline.jsonl:2"
      ],
@@ -100,6 +100,6 @@
    "ui-tree.json": "JSON nesting exceeds limit"
   },
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  }
 }

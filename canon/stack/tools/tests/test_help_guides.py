@@ -73,7 +73,7 @@ class SetupAndTroubleshootingGuides(unittest.TestCase):
     def test_check_and_trouble_have_detailed_examples(self):
         rc, out, _ = cli('help', 'check')
         self.assertEqual(rc, 0)
-        for word in ('doctor --host', 'selftest', 'ffmpeg'):
+        for word in ('doctor', 'ffmpeg'):
             self.assertIn(word, out)
         rc, out, _ = cli('help', 'trouble', '--json')
         self.assertEqual(rc, 0)
@@ -87,17 +87,17 @@ class MediaTopic(unittest.TestCase):
         for topic in ('media', 'photos', 'videos', 'contacts', 'fixtures'):
             rc, out, err = cli('help', topic)
             self.assertEqual(rc, 0, (topic, out, err))
-            self.assertIn('frostline push-file', out, topic)
+            self.assertIn('frostline state push', out, topic)
             rc, out, _ = cli('help', topic, '--json')
             doc = json.loads(out.strip().splitlines()[-1])
             self.assertEqual((rc, doc['ok']), (0, True), topic)
-            self.assertIn('push-file', doc['guide'], topic)
+            self.assertIn('state push', doc['guide'], topic)
         self.assertIn('frostline help media', (KIT / 'docs/agent/SKILL.md').read_text())
 
-    def test_a_guessed_media_verb_names_push_file(self) -> None:
+    def test_a_guessed_media_verb_names_state_push(self) -> None:
         import frostline_cliux as CU
         for word in ('photos', 'videos', 'contacts', 'media'):
-            self.assertIn('push-file', CU.VERB_HINTS[word], word)
+            self.assertIn('state push', CU.VERB_HINTS[word], word)
 
 
 if __name__ == '__main__':

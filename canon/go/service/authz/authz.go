@@ -10,42 +10,23 @@ import (
 	"frostline/schema"
 )
 
-// readOnly reports the verbs that read no one device's session (frostline_users.READ_ONLY).
-func readOnly(v string) bool {
-	switch v {
-	case "devices", "wait", "ps", "apps", "help", "selftest", "version", "skill", "_shot", "receipt":
-		return true
-	}
-	return false
-}
+// readOnly reports the verbs that read no one device's session (authz.reads "open" in the catalog).
+func readOnly(v string) bool { return schema.Declared(v).ReadsOpen }
 
-// deviceReads reports frostline_users.DEVICE_READS.
-func deviceReads(v string) bool {
-	switch v {
-	case "status", "screenshot", "ui-tree", "ocr", "find", "wait-for", "wait-stable", "look", "stats", "logs",
-		"record", "audio", "snapshot", "_evidence", "expect":
-		return true
-	}
-	return false
-}
+// deviceReads reports the verbs that read the device they name (authz.reads "device").
+func deviceReads(v string) bool { return schema.Declared(v).ReadsDevice }
 
-// resolvedReads reports frostline_users.RESOLVED_READS.
-func resolvedReads(v string) bool {
-	switch v {
-	case "devices", "ps", "run", "wait", "doctor", "report", "autopsy", "_read-run", "_shot":
-		return true
-	}
-	return false
-}
+// resolvedReads reports the verbs whose device the core resolves (authz.reads "resolved").
+func resolvedReads(v string) bool { return schema.Declared(v).ReadsResolved }
 
 // IsRead reports a verb of any read set: a verb that changes state cannot register as read-only, and a read cannot declare it
 // changes state (service.NewNatives).
 func IsRead(v string) bool { return readOnly(v) || deviceReads(v) || resolvedReads(v) }
 
-// Diagnostic reports the verbs that say what the box is doing (`doctor`, `ps`): they get call slots of their own (the server's
-// MaxDiagCalls), so an account that holds its whole share of calls can still run them. `ps` is also what the runtime steps of a
+// Diagnostic reports the verbs that say what the box is doing (`doctor`, `_ps`): they get call slots of their own (the server's
+// MaxDiagCalls), so an account that holds its whole share of calls can still run them. `device list` is also what the runtime steps of a
 // running call ask for the account's processes: refused for those calls' own share, the call that made it failed.
-func Diagnostic(v string) bool { return v == "doctor" || v == "ps" }
+func Diagnostic(v string) bool { return schema.Declared(v).Diagnostic }
 
 // StoreVerb reports the internal verbs that read and write the core's own database (the session and ownership stores).
 // The CLI's tools call them while a call of the same account runs, so the service gives them a lane and connection slots of

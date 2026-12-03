@@ -8,7 +8,7 @@
     "500",
     "--only",
     "buttons",
-    "--no-wait"
+    "--no-settle"
   ],
   "env": {
     "HOME": "{home}",

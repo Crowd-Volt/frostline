@@ -12,8 +12,47 @@ MANIFEST = Path(__file__).with_name("verbs.json")
 
 
 @functools.lru_cache(maxsize=1)
+def catalog() -> dict[str, Any]:
+    """verbs.json: the one catalog (operations, the root grammar and the Code Mode conventions)."""
+    return json.loads(MANIFEST.read_text(encoding="utf-8"))
+
+
+def contract(manifest: dict[str, Any]) -> dict[str, Any]:
+    """code_mode with `surface.methods` assembled from the operations' agent blocks, in catalog order."""
+    methods = {}
+    meant = []
+    for operation in manifest["operations"].values():
+        agent = operation.get("agent")
+        for guess in operation.get("guesses", ()):
+            if "call" in guess:
+                meant.append([" ".join(guess["words"]), guess["call"], agent["path"]])
+        if agent is None:
+            continue
+        method = {"exposure": operation["exposure"]}
+        for key, value in agent.items():
+            if key != "path":
+                method["description" if key == "doc" else key] = value
+        methods[agent["path"]] = method
+    code = manifest["code_mode"]
+    return {
+        **code,
+        "surface": {**code["surface"], "methods": methods, "guesses": meant},
+    }
+
+
+def routes(manifest: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The broker's JSON-step routes, declared on the operations they run; one without a scope takes serve's."""
+    manifest = catalog() if manifest is None else manifest
+    return {
+        name: {"scope": operation["guard"]["serve_scope"], **route}
+        for operation in manifest["operations"].values()
+        for name, route in operation.get("routes", {}).items()
+    }
+
+
+@functools.lru_cache(maxsize=1)
 def surface() -> dict[str, Any]:
-    return json.loads(MANIFEST.read_text(encoding="utf-8"))["code_mode"]["surface"]
+    return contract(catalog())["surface"]
 
 
 def methods() -> dict[str, Any]:
@@ -218,8 +257,8 @@ interface FrostlineArtifacts {
 
 
 def render_types(manifest: dict[str, Any], capabilities: tuple[str, ...] = ()) -> str:
-    contract = manifest["code_mode"]
-    catalog = contract["surface"]
+    shared = contract(manifest)
+    catalog = shared["surface"]
     namespaces = catalog["namespaces"]
     methods = documented_methods(catalog, capabilities)
     lines = [
@@ -230,7 +269,7 @@ def render_types(manifest: dict[str, Any], capabilities: tuple[str, ...] = ()) -
             f"type {name} = {typescript(shape)};"
             for name, shape in catalog["types"].items()
         ),
-        *contract["types"],
+        *shared["types"],
         *ARTIFACT_TYPES.splitlines(),
         *catalog["replies"],
         "",
@@ -284,6 +323,6 @@ def render_types(manifest: dict[str, Any], capabilities: tuple[str, ...] = ()) -
         "interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }",
         "declare function search(query?: string | FrostlineSearchOptions): FrostlineSearchPage;",
         "",
-        *contract["reducers"],
+        *shared["reducers"],
     ]
     return "\n".join(lines) + "\n"

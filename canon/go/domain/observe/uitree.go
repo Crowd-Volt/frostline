@@ -144,7 +144,7 @@ func Rows(nodes []Node, cutNote, cutNext string) []string {
 		}
 		rows = append(rows, fmt.Sprintf("  %-34s %-6s %d,%d", shown, mark, x, y))
 	}
-	lines := []string{fmt.Sprintf("%d labelled elements on screen  (tap one: frostline tap-label \"NAME\"; all: --json)", len(rows))}
+	lines := []string{fmt.Sprintf("%d labelled elements on screen  (tap one: frostline tap \"NAME\"; all: --json)", len(rows))}
 	if cutNote != "" {
 		lines = append(lines, "  "+cutNote)
 		if cutNext != "" {

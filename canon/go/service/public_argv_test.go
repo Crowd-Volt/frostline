@@ -3,6 +3,7 @@ package service
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"frostline/cli/argparse"
@@ -15,14 +16,12 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 	cat := catalog(t)
 	// Grammars that need a positional, a required option, or a subcommand.
 	custom := map[string][]string{
-		"appearance": {"dark"},
-		"artifacts":  {"list", "--cursor=--device=foreign"},
-		"pinch":      {"1.5"},
-		"posture":    {"portrait"},
-		"rotate":     {"left"},
-		"take":       {"/out"},
-		"trust":      {"list"},
-		"watch":      {"--during", "steps.json", "--element", "Card"},
+		"artifacts":         {"list", "--cursor=--device=foreign"},
+		"device appearance": {"dark"},
+		"device rotate":     {"left"},
+		"device trust":      {"/ca.pem"},
+		"device untrust":    {"--all"},
+		"watch":             {"Card", "--during", "tap Go; wait Done"},
 	}
 	registered := SchemaDecoders(cat)
 	count := 0
@@ -39,7 +38,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 				}
 				return
 			}
-			parsed, err := argparse.Parse(cat, append([]string{name}, custom[name]...), argparse.Options{})
+			parsed, err := argparse.Parse(cat, append(strings.Fields(name), custom[name]...), argparse.Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -47,7 +46,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			again, err := argparse.Parse(cat, append([]string{name}, args.Argv()...), argparse.Options{})
+			again, err := argparse.Parse(cat, append(strings.Fields(name), args.Argv()...), argparse.Options{})
 			if err != nil {
 				t.Fatalf("canonical argv %q: %v", args.Argv(), err)
 			}
@@ -57,7 +56,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		})
 		delete(custom, name)
 	}
-	if count != 17 || len(custom) != 0 {
+	if count != 13 || len(custom) != 0 {
 		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
 	}
 }
@@ -99,7 +98,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("audited dispatch set %v, want %v", got, want)
 	}
-	for _, name := range []string{"forward", "run", "mcp", "setup", "exec", "serve"} {
+	for _, name := range []string{"run", "mcp", "setup", "exec", "serve"} {
 		if !legacyNever(name) {
 			t.Errorf("%s must never be registered for legacy dispatch", name)
 		}
@@ -108,7 +107,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 
 func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
 	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
-	if want := []string{"_blob", "_enroll", "_session", "add", "apps", "audio", "autopsy", "back", "claim", "data", "devices", "doctor", "down", "expect", "find", "flow", "forward", "frame", "key", "logs", "look", "motion", "multitouch", "net", "open-url", "ps", "push-file", "record", "relaunch", "remove", "report", "screenshot", "snapshot", "stats", "status", "swipe", "tap", "tap-label", "test", "type", "ui-tree", "up", "version", "wait", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
+	if want := []string{"_blob", "_enroll", "_ps", "_session", "app add", "app list", "app remove", "autopsy", "device claim", "device list", "device open-url", "device types", "doctor", "down", "expect", "frame", "gesture", "key", "logs", "look", "motion", "net", "record", "relaunch", "report", "state clear", "state list", "state push", "state restore", "state rm", "state save", "status", "swipe", "tap", "test", "type", "up", "version", "wait"}; !slices.Equal(got, want) {
 		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

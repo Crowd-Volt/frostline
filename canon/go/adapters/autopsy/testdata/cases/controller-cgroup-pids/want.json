@@ -75,7 +75,7 @@
     {
      "layer": "resource-limit",
      "action": "Audit thread/process leaks or raise the device TasksMax/pids.max budget.",
-     "command": "frostline ps --json",
+     "command": "frostline device list --json",
      "evidence": [
       "controller/unit-cgroup.json:1"
      ],
@@ -98,13 +98,13 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline ps --json"
+  "next": "frostline device list --json"
  },
  "human": [
   "Autopsy run-001 [resource-limit / resource-limit]: Run hit cgroup pids.max / task budget limit (controller/unit-cgroup.json:1).",
   "  Anomalies 1 total (1 shown): cgroup_pids_max=1",
   "  Suspect   resource-limit (high): cgroup pids.max / TasksMax ceiling was reached, blocking thread or process creation.",
   "  Next      Audit thread/process leaks or raise the device TasksMax/pids.max budget. [controller/unit-cgroup.json:1]",
-  "  Command   frostline ps --json"
+  "  Command   frostline device list --json"
  ]
 }

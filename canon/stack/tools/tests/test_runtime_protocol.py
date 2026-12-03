@@ -10,7 +10,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -209,11 +209,11 @@ class Boots(unittest.TestCase):
             ask(
                 "relaunch",
                 "boot.relaunch",
-                {"words": ["--clear-state", "--reset=a", "--until=ready"]},
+                {"words": ["--clear-state", "--app=a", "--until=ready"]},
             )
         self.assertEqual(
             json.loads(step.call_args.args[0].argv),
-            ["--clear-state", "--reset=a", "--until=ready"],
+            ["--clear-state", "--app=a", "--until=ready"],
         )
         self.assertEqual(step.call_args.args[0].phase, None)
 
@@ -221,8 +221,8 @@ class Boots(unittest.TestCase):
         """Go (adapters/pyruntime launchWords) writes `--` + the field name with dashes, `--from` for from_device, and flags a
         switch only when true: every option of `up` and `relaunch` has the flag that rule gives"""
         for verb in ("up", "relaunch"):
-            doc = json.loads((TOOLS / "verbs" / f"{verb}.json").read_text())
-            for arg in doc["grammar"]["arguments"]:
+            doc = json.loads((TOOLS / "verbs.json").read_text())["operations"][verb]
+            for arg in doc["args"]:
                 if not arg["flags"] or arg["name"] in ("help", "app_arg"):
                     continue
                 expected = (
@@ -339,30 +339,9 @@ class State(unittest.TestCase):
             with self.subTest(method=method, spec=spec), self.assertRaises(F.Fail):
                 ask("state", method, spec)
 
-    def test_doctor_names_a_run_of_the_runs_folder_never_any_directory(self) -> None:
-        """doctor RUN_DIR read any directory on a single-user box, and `doctor --bisect RUN` skipped the run-name check"""
-        from frostline_commands import host_reads
-
-        seen: list[str] = []
-
-        def run_arg(name: str) -> NoReturn:
-            seen.append(name)
-            raise F.Fail("not-found", f"no run named {name}")
-
-        with (
-            mock.patch.object(F, "read_session", return_value=None),
-            mock.patch.object(F, "_run_arg", run_arg),
-        ):
-            with self.assertRaises(F.Fail):
-                host_reads.doctor(
-                    argparse.Namespace(
-                        run="/etc", host=False, last=False, stdout=True, bisect=False
-                    ),
-                    host(read_session=lambda: None, _run_arg=run_arg),
-                )
-            with self.assertRaises(F.Fail):
-                F._doctor_bisect(argparse.Namespace(run="/etc", max_launches=None))
-        self.assertEqual(seen, ["/etc", "/etc"])
+    def test_doctor_takes_no_words(self) -> None:
+        with self.assertRaises(F.Fail):
+            ask("state", "state.doctor", {"run": "/etc"})
 
     def test_up_down_and_relaunch_refuse_a_state_question(self) -> None:
         for serves in ("up", "relaunch", "down"):

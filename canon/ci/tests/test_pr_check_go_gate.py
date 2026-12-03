@@ -53,7 +53,7 @@ class Plan(Tree):
             self.assertEqual(env['FROSTLINE_GO_PINS'], '1', path)
 
     def test_a_gate_input_that_no_binary_holds_runs_the_gate_without_the_pins(self):
-        for path in ('canon/stack/tools/verbs/update.json', 'canon/ci/pr_check.py') + PC.GO_CODE_MODE_INPUTS:
+        for path in ('canon/ci/pr_check.py',) + PC.GO_CODE_MODE_INPUTS:
             _argv, env = self.plan([path])
             self.assertEqual(env['FROSTLINE_GO_PINS'], '0', path)
 
@@ -76,7 +76,7 @@ class Plan(Tree):
                      'canon/stack/tools/frostline_run_verbs.py', 'canon/stack/tools/frostline_client_main.py'):
             argv, env = self.plan([path])
             self.assertEqual((argv[-1], env['FROSTLINE_GORU_TESTS']), ('all', '1'), path)
-        for path in ('canon/go/domain/x.go', 'canon/stack/tools/verbs/update.json', 'canon/ci/pr_check.py'):
+        for path in ('canon/go/domain/x.go', 'canon/stack/tools/verbs.json', 'canon/ci/pr_check.py'):
             argv, env = self.plan([path])
             self.assertEqual(env['FROSTLINE_GORU_TESTS'], '0', path)
         for path in ('canon/stack/tools/frostline_runtimes.py', 'canon/stack/tools/tests/frostline_run_x.py',

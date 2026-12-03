@@ -1,4 +1,4 @@
-"""lab 4 t90: a clean box without Pillow/numpy: doctor --host warns with the apt line, and `frostline flow` on a scoreboard
+"""lab 4 t90: a clean box without Pillow/numpy: doctor warns with the apt line, and `frostline flow` on a scoreboard
 .json flow stops before launching with the same line (it used to fail every step's ready wait with "No module named 'PIL'")."""
 import importlib.util
 import json

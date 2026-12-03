@@ -30,11 +30,11 @@ func TestALaunchIsTheWordsOfItsUp(t *testing.T) {
 
 func TestARelaunchIsTheWordsOfItsRelaunch(t *testing.T) {
 	yes := true
-	got, err := launchWords(&ports.RelaunchSpec{ClearState: &yes, Reset: []string{"a", "b"}, Until: text("ready"), AppOnly: &yes, AppPath: "/x"}, "app_path")
+	got, err := launchWords(&ports.RelaunchSpec{ClearState: &yes, Until: text("ready"), AppPath: "/x"}, "app_path")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"--app-only", "--clear-state", "--reset=a", "--reset=b", "--until=ready"}
+	want := []string{"--clear-state", "--until=ready"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("words %q, want %q", got, want)
 	}

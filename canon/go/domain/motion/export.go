@@ -625,7 +625,7 @@ func (mo *Export) Resolve(element string) (int64, error) {
 			return id, nil
 		}
 	}
-	return 0, fail("no element labelled %s in this export (frostline motion list DIR shows what moved)", observe.PyRepr(element))
+	return 0, fail("no element labelled %s in this export (frostline look shows the labels to name)", observe.PyRepr(element))
 }
 
 func isDigits(s string) bool {

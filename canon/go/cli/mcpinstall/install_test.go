@@ -424,7 +424,7 @@ func TestASkillsFolderThatLeadsOutIsSkippedNotFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := l.ok(t, "--client", "claude")
-	if !isOurs(server(t, l.get(t, ".claude.json"))) || !strings.Contains(out, "SKILL.md skipped") || !strings.Contains(out, "frostline skill --install --dir ") {
+	if !isOurs(server(t, l.get(t, ".claude.json"))) || !strings.Contains(out, "SKILL.md skipped") || !strings.Contains(out, "frostline mcp skill --install --dir ") {
 		t.Fatalf("%s", out)
 	}
 	if left, err := os.ReadDir(outside); err != nil || len(left) != 0 {

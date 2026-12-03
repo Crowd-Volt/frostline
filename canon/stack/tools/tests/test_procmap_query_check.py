@@ -1,4 +1,4 @@
-"""lab 3 v161: the installer and `frostline doctor --host` refuse a kernel without PROCMAP_QUERY, with the package that fixes it.
+"""lab 3 v161: the installer and `frostline doctor` refuse a kernel without PROCMAP_QUERY, with the package that fixes it.
 Releases are the ones measured: 6.8.0-1073-azure (no app ever drew, lab 3 v160 VM) and the lab kernel 7.0.0-1017-azure."""
 import errno
 import os
@@ -49,7 +49,7 @@ class ProcmapQueryCheck(unittest.TestCase):
             with self.subTest(args=args):
                 row = HC.procmap_query_check('7.0.0', **args)
                 self.assertEqual(row['status'], 'warn')
-                self.assertIn('frostline doctor --host', row['fix'])
+                self.assertIn('frostline doctor', row['fix'])
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux procfs')
     def test_this_kernel(self):

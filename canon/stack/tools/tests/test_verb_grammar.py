@@ -9,58 +9,85 @@ import unittest
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
-VERBS = TOOLS / "verbs"
+
+
+CATALOG = json.loads((TOOLS / "verbs.json").read_text(encoding="utf-8"))
+IO_KINDS = {
+    "in-file",
+    "in-dir",
+    "out-file",
+    "out-dir",
+    "env-file",
+    "app-or-path",
+    "test-bundle",
+    "flow-tree",
+    "deferred-out-dir",
+}
+
+
+def python_grammar() -> dict:
+    """The live Python parsers (normal and advanced) in the catalog's shape, keyed by path."""
+    with tempfile.TemporaryDirectory() as state:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "import json, catalog_grammar; print(json.dumps(catalog_grammar.collect()))",
+            ],
+            cwd=Path(__file__).resolve().parent,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(TOOLS),
+                "FROSTLINE_HOME": str(TOOLS.parent),
+                "FROSTLINE_STATE": state,
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    return json.loads(result.stdout)
 
 
 class VerbGrammar(unittest.TestCase):
-    def test_export_matches_live_normal_and_advanced_parsers(self) -> None:
-        with tempfile.TemporaryDirectory() as state:
-            subprocess.run(
-                [sys.executable, str(VERBS / "export_grammar.py"), "--check"],
-                env={
-                    **os.environ,
-                    "FROSTLINE_HOME": str(TOOLS.parent),
-                    "FROSTLINE_STATE": state,
-                },
-                check=True,
-            )
+    def test_python_tree_equals_the_catalog(self) -> None:
+        """Every Python subparser is an operation, and each operation's args are the parser's (the subparser names ARE the paths)."""
+        live = python_grammar()
+        operations = CATALOG["operations"]
+        uncatalogued = set(CATALOG["uncatalogued"])
+        self.assertEqual(
+            sorted(set(live) - {"frostline"} - uncatalogued - set(operations)), []
+        )
+        for path, operation in operations.items():
+            with self.subTest(path=path):
+                if "cli" in operation:
+                    self.assertIn(path, live)
+                    self.assertEqual(
+                        {**operation["cli"], "arguments": operation["args"]}, live[path]
+                    )
+                elif operation["impl"] == "python":
+                    self.assertNotIn("args", operation)
+        for path in uncatalogued:
+            self.assertEqual(CATALOG["uncatalogued"][path], live[path])
+        root = {**CATALOG["root"]}
+        self.assertEqual(root, live["frostline"])
 
-    def test_catalog_is_generated_from_per_verb_sources(self) -> None:
+    def test_skill_reference_is_generated_from_the_catalog(self) -> None:
         subprocess.run(
             [sys.executable, str(TOOLS / "generate_cli_reference.py"), "--check"],
             check=True,
         )
 
     def test_io_kinds_and_env_boundary(self) -> None:
-        for path in VERBS.glob("*.json"):
-            data = json.loads(path.read_text())
-            if not isinstance(data, dict):
-                continue
-            grammars = [data.get("grammar")] + list(
-                data.get("uncatalogued", {}).values()
-            )
-            if path.name == "root.json":
-                grammars.append(data)
-            for argument in (
-                argument
-                for grammar in grammars
-                for argument in (grammar or {}).get("arguments", [])
-            ):
+        grammars = [
+            op.get("cli") and {"arguments": op["args"]}
+            for op in CATALOG["operations"].values()
+        ]
+        grammars += list(CATALOG["uncatalogued"].values()) + [CATALOG["root"]]
+        for grammar in grammars:
+            for argument in (grammar or {}).get("arguments", []):
                 if kind := argument.get("io_kind"):
-                    self.assertIn(
-                        kind,
-                        {
-                            "in-file",
-                            "in-dir",
-                            "out-file",
-                            "out-dir",
-                            "env-file",
-                            "app-or-path",
-                            "test-bundle",
-                            "flow-tree",
-                            "deferred-out-dir",
-                        },
-                    )
-        allowlist = json.loads((VERBS / "env_keep.json").read_text())
+                    self.assertIn(kind, IO_KINDS)
+        allowlist = CATALOG["env_keep"]
         self.assertEqual(len(allowlist), len(set(allowlist)))
         self.assertNotIn("FROSTLINE_GATED", allowlist)

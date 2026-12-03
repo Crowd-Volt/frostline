@@ -42,10 +42,3 @@ func openStateStore(ctx context.Context, state string, uid uint32) (*sqlite.Stor
 	}
 	return store, nil
 }
-
-func deref(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}

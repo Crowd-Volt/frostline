@@ -161,7 +161,7 @@ func coveredNote(effect *tapEffect, unchanged bool) string {
 // unsettledNote is what a reply says when the screen was still changing after app seconds (Python's settle note).
 func unsettledNote(appSeconds float64) string {
 	return "still changing after " + strconv.FormatFloat(appSeconds, 'g', 6, 64) +
-		" app s (an animation or a load): wait-for LABEL, or --settle-timeout"
+		" app s (an animation or a load): wait LABEL"
 }
 
 func is(value *bool) bool { return value != nil && *value }

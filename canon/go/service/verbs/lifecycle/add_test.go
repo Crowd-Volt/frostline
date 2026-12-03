@@ -139,7 +139,7 @@ func addArgs(t *testing.T, raw string) service.Args {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := service.NativeDecoders(&cat)["add"](json.RawMessage(raw))
+	args, err := service.NativeDecoders(&cat)["app add"](json.RawMessage(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,14 +186,14 @@ func TestAddRefusalsAreStocks(t *testing.T) {
 		message  string
 		next     string
 	}{
-		"bad alias":  {admin, `{"source":"/x/Probe.app","name":".hidden"}`, nil, 2, "usage", "app alias must be nonempty and cannot start with a dot or contain a NUL", "frostline help add"},
-		"three part": {admin, `{"source":"/x/Probe.app","name":"a/b/c"}`, nil, 2, "usage", "--name takes an app alias or MEMBER/ALIAS", "frostline help add"},
+		"bad alias":  {admin, `{"source":"/x/Probe.app","name":".hidden"}`, nil, 2, "usage", "app alias must be nonempty and cannot start with a dot or contain a NUL", "frostline app add --help"},
+		"three part": {admin, `{"source":"/x/Probe.app","name":"a/b/c"}`, nil, 2, "usage", "--name takes an app alias or MEMBER/ALIAS", "frostline app add --help"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := &addHarness{store: &fakeStore{existing: c.existing}}
 			reply, out, _ := h.call(t, c.who, c.args, wire.OutputJSON)
 			o := decode(t, out)
-			if reply.Code != c.exit || o["error"] != c.class || o["message"] != c.message || o["next"] != c.next || o["ok"] != false || o["cmd"] != "add" {
+			if reply.Code != c.exit || o["error"] != c.class || o["message"] != c.message || o["next"] != c.next || o["ok"] != false || o["cmd"] != "app add" {
 				t.Fatalf("exit %d, reply %v", reply.Code, o)
 			}
 			if h.store.plan != nil || len(h.warmed) != 0 || h.held != 0 {
@@ -208,7 +208,7 @@ func TestANewAppIsAnsweredAsStockAnswers(t *testing.T) {
 	reply, out, _ := h.call(t, admin, `{"source":"/x/Probe.app","name":"W2lcProbe","no_warm":true,"source_sig":"tree:abc"}`, wire.OutputJSON)
 	o := decode(t, out)
 	want := map[string]any{"name": "W2lcProbe", "path": "/state/apps/W2lcProbe.app", "bundle_id": "dev.test.probe", "version": "1.0", "display": "SheetProbe",
-		"platforms": []any{"iPhoneSimulator"}, "executable": "Probe", "bytes": 51438.0, "ok": true, "cmd": "add"}
+		"platforms": []any{"iPhoneSimulator"}, "executable": "Probe", "bytes": 51438.0, "ok": true, "cmd": "app add"}
 	for k, v := range want {
 		if got, _ := json.Marshal(o[k]); string(got) != mustJSON(t, v) {
 			t.Errorf("%s = %s, want %s", k, got, mustJSON(t, v))
@@ -278,14 +278,14 @@ func TestARefusedBundleIsTheCallersToFixAndNothingStaysStaged(t *testing.T) {
 	h := &addHarness{store: &fakeStore{installErr: &ports.AppError{Class: "usage", What: "NoExec.app doesn't look like a complete app.", Why: "Its Info.plist needs CFBundleIdentifier and CFBundleExecutable, and the executable must be inside."}}}
 	reply, out, errOut := h.call(t, member, `{"source":"/x/NoExec.app","name":"X"}`, wire.OutputJSON)
 	o := decode(t, out)
-	if reply.Code != 2 || o["error"] != "usage" || o["next"] != "frostline add --help" || o["why"] == nil || o["message"] != "NoExec.app doesn't look like a complete app." {
+	if reply.Code != 2 || o["error"] != "usage" || o["next"] != "frostline app add --help" || o["why"] == nil || o["message"] != "NoExec.app doesn't look like a complete app." {
 		t.Fatalf("exit %d reply %v", reply.Code, o)
 	}
 	if errOut != "" || !h.store.closed || h.held != 0 {
 		t.Fatalf("stderr %q closed %v held %d", errOut, h.store.closed, h.held)
 	}
 	_, _, errOut = h.call(t, member, `{"source":"/x/NoExec.app","name":"X"}`, wire.OutputHuman)
-	want := "✗ NoExec.app doesn't look like a complete app.\n  Its Info.plist needs CFBundleIdentifier and CFBundleExecutable, and the executable must be inside.\n  Next:  frostline add --help\n"
+	want := "✗ NoExec.app doesn't look like a complete app.\n  Its Info.plist needs CFBundleIdentifier and CFBundleExecutable, and the executable must be inside.\n  Next:  frostline app add --help\n"
 	if errOut != want {
 		t.Fatalf("human error %q, want %q", errOut, want)
 	}
@@ -326,7 +326,7 @@ func TestHumanLines(t *testing.T) {
 	if !strings.Contains(got, "! The warm-up launch did not reach a first screen: no first frame") || !strings.HasSuffix(got, `  Launch it:  frostline up "my app"`) {
 		t.Fatalf("lines:\n%s", got)
 	}
-	if got := addLines(status.UnicodeMarks, map[string]any{"name": "Probe", "display": "SheetProbe", "unchanged": true}); got[0] != "✓ SheetProbe is already added from this build; kept as it is  (frostline add --force copies it again)" {
+	if got := addLines(status.UnicodeMarks, map[string]any{"name": "Probe", "display": "SheetProbe", "unchanged": true}); got[0] != "✓ SheetProbe is already added from this build; kept as it is  (frostline app add --force copies it again)" {
 		t.Fatalf("unchanged: %q", got)
 	}
 }
@@ -334,7 +334,7 @@ func TestHumanLines(t *testing.T) {
 func TestAddIsRegisteredAsAVerbThatConverges(t *testing.T) {
 	var found bool
 	for _, n := range testFamily().Verbs {
-		if n.Name == "add" {
+		if n.Name == "app add" {
 			found = n.Repeat == service.Converges
 		}
 	}

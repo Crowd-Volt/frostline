@@ -45,7 +45,7 @@
 # >= 45 GB free for a first install: the floors are one block, FLOOR_MEM_MIB .. FLOOR_DISK_GB, below), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
 # binutils; in the background, optional: mesa-vulkan-drivers libllvm19 for Metal; after the install: clang-19/llvm-19 for
 # Metal shaders, ffmpeg for record --video, build-essential for the DNS-SD fallback build), raises fs.inotify.max_user_watches and max_user_instances, turns lingering on for the account,
-# unpacks the kit, adds the `frostline` command, the core's user units and the account's daily cleanup timer, then runs `frostline setup` and `frostline selftest`.
+# unpacks the kit, adds the `frostline` command, the core's user units and the account's daily cleanup timer, then runs `frostline setup` and `frostline doctor`.
 # A 4.38 team box updates through the updater it has: `frostline update --from` there looks in the installer it is given for the
 # function warm_team_update() before it runs it. This installer has none (a member's own shared cache is built by `team add`, in the
 # member's manager, in the background: nothing here waits for a shared cache), so the name is written here, in this comment, for
@@ -877,7 +877,7 @@ kv=$(uname -r); kmaj=${kv%%.*}; krest=${kv#*.}; kmin=${krest%%.*}
 { [ "$kmaj" -gt 6 ] || { [ "$kmaj" -eq 6 ] && [ "$kmin" -ge 8 ]; }; } && ok "kernel" "$kv" || bad "kernel" "$kv (needs 6.8 or newer)"
 # lab 3 v161 (MEASURED on Ubuntu 24.04 6.8.0-1073-azure): without the PROCMAP_QUERY ioctl (Linux 6.11+) no app ever draws:
 # mldr's VM guard and the TPIDRRO emulation fail closed. Ask the running kernel (a backport passes); frostline_hostcheck.py
-# procmap_query_check is the same probe for `frostline doctor --host`.
+# procmap_query_check is the same probe for `frostline doctor`.
 pq=$(python3 -c 'import errno,fcntl,os,struct
 try:
     fd=os.open("/proc/self/maps",os.O_RDONLY)
@@ -943,18 +943,18 @@ fi
 [ "$free_gb" -ge "$need_gb" ] && ok "disk" "${free_gb} GB free for $STATE" || bad "disk" "${free_gb} GB free for $STATE (needs $need_gb: $why_gb)"
 command -v systemctl >/dev/null && [ -d /run/systemd/system ] && ok "systemd" "$(systemctl --version | head -1)" || bad "systemd" "systemd must be PID 1 (launches are systemd --user units)"
 # lab 4 L4-0246 (review #5 N5): with user_allow_other, a FUSE mount in a launch folder can make the root helpers wait forever
-if grep -qs '^[[:space:]]*user_allow_other' /etc/fuse.conf; then warn "fuse" "/etc/fuse.conf has user_allow_other: a FUSE mount in a launch folder can hang frostline snapshot and the image helper; remove it unless you need it"; fi
+if grep -qs '^[[:space:]]*user_allow_other' /etc/fuse.conf; then warn "fuse" "/etc/fuse.conf has user_allow_other: a FUSE mount in a launch folder can hang frostline autopsy and the image helper; remove it unless you need it"; fi
 
 # ---- 2. packages -----------------------------------------------------------------------------------------------------
 # canon4.15 (lab 3 v34 0223): the kit carries prebuilt DNS-SD and LZFSE helpers, so a C compiler is optional (local fallbacks only)
-# lab 4 t90 (clean-box dogfood: `frostline flow` on a scoreboard .json flow failed "drawn check failed: No module named 'PIL'"):
+# lab 4 t90 (clean-box dogfood: `frostline test flow` on a scoreboard .json flow failed "drawn check failed: No module named 'PIL'"):
 # flows check pixels (drawn content, colour, frame motion) with Pillow and numpy; they install with binutils in the background.
 PKGS=(python3 git xz-utils zstd curl ca-certificates iproute2 util-linux binutils python3-pil python3-numpy)
 OPT=(gdb strace bpftrace)   # canon4.35.1: build-essential installs after the install (below)
 missing=(); for p in "${PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
 pyv=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0); python3 -c 'import sys;sys.exit(sys.version_info<(3,10))' 2>/dev/null && ok "python" "$pyv" || bad "python" "$pyv (needs 3.10+)"
 mo=(); for p in "${OPT[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mo+=("$p"); done
-[ ${#mo[@]} -eq 0 ] && ok "diagnostics (optional)" "${OPT[*]}" || say INFO "diagnostics (optional)" "not installed: ${mo[*]} (frostline snapshot / doctor --sigtrace)"
+[ ${#mo[@]} -eq 0 ] && ok "diagnostics (optional)" "${OPT[*]}" || say INFO "diagnostics (optional)" "not installed: ${mo[*]} (frostline autopsy / doctor --sigtrace)"
 
 # ---- 3. kernel settings ----------------------------------------------------------------------------------------------
 SYSCTL_FILE=/etc/sysctl.d/60-frostline.conf; want=(); floors=()
@@ -1190,7 +1190,7 @@ elif [ ${#mm[@]} -gt 0 ]; then say INFO "Metal libraries (optional)" "not instal
 # clang-19" took the Metal libraries down with it when they shared one apt call), so the lists are refreshed first when needed.
 # FROSTLINE_NO_SHADER_COMPILER=1 skips it.
 # canon4.35 r8 (MEASURED r5 VMs: with these apt steps running during the runtime unpack, "Unpack and check" took 6m32s instead
-# of about 5m and the install 693-716 s): they run AFTER the install, detached (frostline selftest warns until they land).
+# of about 5m and the install 693-716 s): they run AFTER the install, detached (frostline doctor warns until they land).
 LLVM_PIN="1:19.1.1-1ubuntu1~24.04.2"
 SHADER_PKGS=(clang-19 llvm-19 llvm-19-dev); sm=(); for p in "${SHADER_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || sm+=("$p"); done
 [ "${FROSTLINE_NO_SHADER_COMPILER:-0}" = 1 ] && sm=()
@@ -1685,7 +1685,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
   if [ -n "${METAL_PID:-}" ]; then wait "$METAL_PID"; cat "$LOG.metal" >> "$LOG" 2>/dev/null; rm -f "$LOG.metal"   # canon4.22 (optional)
     [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
-  doit "Self-test" as_account "$WRAP" selftest --json
+  doit "Self-test" as_account "$WRAP" doctor --json
   # the views and shared caches the account's first launches built move into the store (root's, read-only to it)
   # `publish` moves a key only when nothing uses it (a mount would follow the rename and show root's 0700 files). This install's
   # own users end first, in order: the background pass setup started (by the pid in its holder file; it must go before its
@@ -1717,7 +1717,7 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   doit "The account's own views in the store" publish_views
   if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then optional_after_install   # canon4.35 r8: detached, after everything above
     printf '  %s%s%s %-30s %sstarted (%s); log: %s%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "${sm[*]} ${vm[*]} ${bm[*]}" "$LOG.optional" "$N"; fi
-elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5, about 12 min) + selftest"
+elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5, about 12 min) + doctor"
 else
   say INFO "runtime" "skipped (--no-setup); later: frostline setup"
   if [ "$PHASE" = apply ] && [ -f "$STATE/machine.json" ] && [ -f "$PREFIX/stack/tools/frostline_setup.py" ]; then
@@ -1775,7 +1775,7 @@ echo "  ${D}$ACCOUNT runs frostline directly; the core is $ACCOUNT's own user se
 cat <<EOF
 
   Next:
-    frostline add MyApp.app      ${D}install your iOS simulator build (.app, .zip or .tar.gz)${N}
+    frostline app add MyApp.app ${D}install your iOS simulator build (.app, .zip or .tar.gz)${N}
     frostline up MyApp           ${D}launch it and wait for its first screen${N}
     frostline up settings        ${D}no app handy? open iOS Settings${N}
 

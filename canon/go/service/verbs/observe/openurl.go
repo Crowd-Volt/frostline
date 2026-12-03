@@ -46,15 +46,15 @@ const (
 	inlinePNGLimit = 512 * 1024
 )
 
-// NetNatives are `open-url` and `net`, ready to register: each acts on the caller's live device and sends the app's observer one
-// command. open-url waits for the next frame; a repeat opens the link again, which leaves the app where the first did, and a repeat of a probe asks again and changes nothing.
+// NetNatives are `open-url` and `net`, ready to register: open-url and `net probe` act on the caller's live device and send the
+// app's observer one command; `net status` reads the box's forward records and answers for a device nobody has started. open-url waits for the next frame; a repeat opens the link again, which leaves the app where the first did, and a repeat of a probe asks again and changes nothing.
 func (v *Verbs) NetNatives() []service.Native {
 	if v.URL == nil {
 		return nil
 	}
 	return []service.Native{
-		{Name: "open-url", Handle: v.openURL, Repeat: service.Converges},
-		{Name: "net", Handle: v.netProbe, Repeat: service.Converges},
+		{Name: "device open-url", Handle: v.openURL, Repeat: service.Converges},
+		v.netNative(),
 	}
 }
 
@@ -165,13 +165,13 @@ func durationWords(ms float64) string {
 // openURL opens a link in the app on the caller's device (a web link in Safari when the app takes none) and answers with the
 // presentation that followed it.
 func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply, error) {
-	r := v.begin(c, "open-url")
-	args, ok := service.TypedArguments(c.Args).(*schema.OpenUrlArgs)
+	r := v.begin(c, "device open-url")
+	args, ok := service.TypedArguments(c.Args).(*schema.DeviceOpenUrlArgs)
 	if !ok || args.Url == nil {
-		return r.failed(fail("usage", "invalid open-url arguments")), nil
+		return r.failed(fail("usage", "invalid device open-url arguments")), nil
 	}
 	url := *args.Url
-	device, refused, ok := v.openedURL(ctx, c, r, "open-url")
+	device, refused, ok := v.openedURL(ctx, c, r, "device open-url")
 	if !ok {
 		return refused, nil
 	}
@@ -292,7 +292,7 @@ func urlAppGone(session *ports.URLSession) *service.Failure {
 	if session.Run != "" {
 		run, runText = session.Run, session.Run
 	}
-	return fail("gone", fmt.Sprintf("%s is not running: its process exited while the session stayed up (run record %s)", name, runText)).With("why", encode("app-exited")).With("run", encode(run)).With("next", encode("frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"))
+	return fail("gone", fmt.Sprintf("%s is not running: its process exited while the session stayed up (run record %s)", name, runText)).With("why", encode("app-exited")).With("run", encode(run)).With("next", encode("frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"))
 }
 
 // frameAfter waits up to wait host seconds for the display to present a frame after the link was handed over, and describes it.
@@ -331,4 +331,22 @@ func (v *Verbs) frameAfter(ctx context.Context, device ports.URLDevice, before p
 		}
 		_ = device.AwaitPresent(ctx, max(before.Count, now.Count), min(left, 250*time.Millisecond))
 	}
+}
+
+// netNative is `net`: probe acts on the caller's live device, status reads the box's forward records. Each action reads its own
+// arguments; the scope of each is the catalog's.
+func (v *Verbs) netNative() service.Native {
+	forward := &Forward{Host: v.Forwards, Clock: v.Clock}
+	handle := func(ctx context.Context, c *service.Request) (service.Reply, error) {
+		switch service.TypedArguments(c.Args).(type) {
+		case *schema.NetProbeArgs:
+			return v.netProbe(ctx, c)
+		case *schema.NetStatusArgs:
+			if v.Forwards != nil {
+				return forward.Status(ctx, c)
+			}
+		}
+		return v.begin(c, "net").failed(fail("usage", "net takes probe URL or status; net forward runs on the machine that holds the backend")), nil
+	}
+	return service.Native{Name: "net", Handle: handle, Repeat: service.Converges}
 }

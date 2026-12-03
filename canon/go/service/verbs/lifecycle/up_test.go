@@ -55,8 +55,8 @@ func TestForceIsTheOwnerGatesUnlessClearStateTakesIt(t *testing.T) {
 	if spec := bootSpec(keychain); spec.Force == nil || !*spec.Force {
 		t.Fatal("the keychain's own --force was lost")
 	}
-	if spec := relaunchSpec(&schema.RelaunchArgs{Force: &yes}); spec.Force != nil {
-		t.Fatal("a relaunch's owner gate reached its words")
+	if spec := relaunchSpec(&schema.RelaunchArgs{ClearState: &yes}); spec.ClearState == nil || !*spec.ClearState {
+		t.Fatal("relaunch --clear-state was lost")
 	}
 }
 
@@ -201,7 +201,7 @@ func TestALaunchRefusalSaysWhyTheOtherWaysOutAndTheLog(t *testing.T) {
 	if got := launchFailureLines(m, cliFail("busy", "Another launch.", nil), "frostline devices"); len(got) != 3 || got[1] != "  Another launch is using this box or device." {
 		t.Fatalf("a class's own why: %q", got)
 	}
-	if got := launchFailureLines(m, cliFail("launch-failed", "app exited", nil), "frostline doctor --last"); len(got) != 2 {
+	if got := launchFailureLines(m, cliFail("launch-failed", "app exited", nil), "frostline autopsy"); len(got) != 2 {
 		t.Fatalf("a class with no why says none: %q", got)
 	}
 	if got := launchFailureLines(m, cliFail("busy", "Another launch is using this box or device", nil), "x"); len(got) != 2 {

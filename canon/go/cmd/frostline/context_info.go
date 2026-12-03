@@ -132,14 +132,10 @@ func (app *frontend) contextHelp(rc *remote.Resolved, words []string, jsonMode b
 		return say("usage: " + loginUsage)
 	case "context":
 		return say("usage: " + contextUsage)
-	case "forward":
-		return say(forwardUsage)
 	case "compare":
 		return say(compare.Help)
 	case "rn":
 		return say(rn.Usage)
-	case "skill":
-		return say("usage: " + frontdocs.SkillUsage)
 	case "mcp":
 		return say(frontdocs.MCPHelp)
 	}
@@ -149,8 +145,8 @@ func (app *frontend) contextHelp(rc *remote.Resolved, words []string, jsonMode b
 			"ssh YOU@"+host+" frostline help "+words[0], 2)
 	}
 	if words[0] != "version" && words[0] != "update" {
-		if refusal := remoteRefusal(words[0]); refusal != "" {
-			return writeCommandError(app.stdout, app.stderr, "help", jsonMode, render.ClientUsage, refusal, "ssh YOU@"+host+" frostline help "+words[0], 2)
+		if r := remoteRefusal(words[0], words[0]); r != "" {
+			return writeCommandError(app.stdout, app.stderr, "help", jsonMode, render.ClientUsage, r, "ssh YOU@"+host+" frostline help "+words[0], 2)
 		}
 	}
 	parsed, err := argparse.Parse(&catalog, append(slices.Clone(words), "--help"), opts)
@@ -186,7 +182,7 @@ func (app *frontend) laptopHelp(catalog *schema.Catalog, rc *remote.Resolved, ho
 			Local   []string `json:"this_machine"`
 			Box     []string `json:"box"`
 			OK      bool     `json:"ok"`
-		}{"help", rc.Name, []string{"login", "context", "update", "compare", "forward", "rn", "mcp", "skill", "version", "help"}, verbs, true})
+		}{"help", rc.Name, []string{"login", "context", "update", "compare", "rn", "mcp", "version", "help"}, verbs, true})
 		if encodeErr != nil {
 			return writeFailure(app.stderr, encodeErr)
 		}

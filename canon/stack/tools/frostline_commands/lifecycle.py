@@ -21,11 +21,9 @@ from typing import Any, Never, TextIO, cast
 from . import up_effects
 from .host import Host
 from .schema import Result
-from .specs import DATA as DATA
 from .specs import DOWN as DOWN
 from .specs import RELAUNCH as RELAUNCH
 from .specs import TEST as TEST
-from .specs import DataArgs as DataArgs
 from .specs import DownArgs as DownArgs
 from .specs import RelaunchArgs as RelaunchArgs
 from .specs import TestArgs as TestArgs
@@ -34,7 +32,7 @@ from .specs import TestArgs as TestArgs
 def _ls_prep(host: Host, path: str, bundle_id: str | None) -> Result:
     """lab 2 C58, canon4.19 goal 4: the LaunchServices store and this app's registration, in the background, on the background-build
     device (bgcache), queued behind the cache build: it never holds LAUNCH.lock. On by default for an app that needs the services
-    (FROSTLINE_LS_PREP=off); for a later `up --variant services`, run `frostline ls-prep APP` first. The path is the app the
+    (FROSTLINE_LS_PREP=off); for a later `up --variant services`, run `frostline _ls-prep APP` first. The path is the app the
     core's own step just filed (nobody types `_warm-app`), so it needs no read check of a member's."""
     if not (host.INSTALLED and os.environ.get("FROSTLINE_LS_PREP", "on") != "off"):
         return {}
@@ -75,7 +73,9 @@ def _launch_args(
     if a.app_path:
         if not host.H.is_registry_path(host.CFG, a.app_path):
             raise host.Fail(
-                "usage", "the app is not one of the registry's", next="frostline apps"
+                "usage",
+                "the app is not one of the registry's",
+                next="frostline app list",
             )
         ua.app = ua._member_app_snapshot = a.app_path
         if verb == "up":
@@ -371,7 +371,7 @@ def _teardown_result(out: Result) -> Result:
             if remaining
             else "resource cleanup could not be verified"
         )
-        out["next"] = "frostline down --wait (retry cleanup), or frostline ps"
+        out["next"] = "frostline down --wait (retry cleanup), or frostline device list"
     return out
 
 
@@ -677,14 +677,6 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
     and the caches stay up; the runner kills the app by its exact PID, then starts darlingserver and the DisplayHost chain
     (FrontBoard host, daemons, app) again on a fresh frames/ (the previous one is kept as frames.g<N>). The app data container is kept,
     as when an app is relaunched on a device. Also works within 60 s after the app died on its own."""
-    if (
-        getattr(a, "keychain", False)
-        or getattr(a, "keep_keychain", False)
-        or getattr(a, "force", False)
-    ) and not getattr(a, "clear_state", False):
-        raise host.Fail(
-            "usage", "--keychain / --keep-keychain / --force go with --clear-state"
-        )
     s = host.live_session(need_ready=False)
     if s.get("dev_overlay"):
         raise host.Fail(
@@ -722,13 +714,11 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
         raise host.Fail(
             "busy",
             "Another relaunch of this app is in progress. Wait for it to finish (a few seconds), then try again.",
-            next="frostline wait-stable",
+            next="frostline wait --still",
         ) from None  # L4-0247
     run = _RelaunchRun(s=s, fr=fr)
     try:
         with _relaunch_state_restored(host, run):
-            if getattr(a, "app_only", False):  # lab 4 L4-0141
-                return _relaunch_app_only(host, s, a, app_run, fr, run)
             return _relaunch(host, s, a, app_run, fr, run)
     finally:
         _relaunch_over(host, app_run, fr)
@@ -763,7 +753,6 @@ class _RelaunchRun:
         self.req: Path | None = None
         self.old: int | None = None
         self.gen: int | None = None
-        self.app_only = False
         self.phase: dict = {}
         self.taken: bool | None = (
             None  # the first withdraw-or-take verdict; a settle retry reuses it
@@ -805,9 +794,8 @@ def _settle_relaunch(host: Host, run: _RelaunchRun) -> str | None:
     new = host.app_pid(run.s)
     if new not in (None, run.old):
         fields = {"state": "ready"}
-        if not run.app_only:
-            fields["generation"] = host._generation(run.fr)
-        for name in RELAUNCH_COUNTERS if not run.app_only else ("text", "context"):
+        fields["generation"] = host._generation(run.fr)
+        for name in RELAUNCH_COUNTERS:
             with contextlib.suppress(OSError):
                 host.counter_path(run.s, name).unlink()
         host.write_session(dict(cur, **fields), fields=tuple(fields), expect=expect)
@@ -982,19 +970,9 @@ def _relaunch(
             app_dir=staged["dir"],
             receipt_sha256=staged["receipt_sha256"],
         )
-    # canon4.8 H10 (P79): reset only some application-home paths to the launch-time seed, or start from a prepared tree
-    reset = list(getattr(a, "reset", None) or [])
-    if (
-        not body["clear_state"]
-        and not getattr(a, "state_from", None)
-        and not getattr(a, "keep_all_state", False)
-    ):
-        reset = sorted(set(reset) | set(host.RELAUNCH_DEFAULT_RESET))
-    if reset:
-        body["reset"] = reset
-    state_from = getattr(a, "state_from", None)
-    if state_from:
-        body["state_from"] = str(Path(state_from).resolve())
+    # canon4.8 H10 (P79): a relaunch that keeps the data resets the application-home paths of the default set to the launch-time seed
+    if not body["clear_state"] and host.RELAUNCH_DEFAULT_RESET:
+        body["reset"] = sorted(host.RELAUNCH_DEFAULT_RESET)
     cleared_data = None
     if body["clear_state"] and (s.get("app_data") or {}).get(
         "store"
@@ -1002,7 +980,7 @@ def _relaunch(
         cleared_data = host.app_data_clear(
             Path(s["app_data"]["store"]),
             keychain=host._clear_keychain(a),
-            force=bool(getattr(a, "force", False)),
+            force=False,
         )
     phase: dict = run.phase
     cfd, ctl = host.control_dir(app_run)
@@ -1016,7 +994,6 @@ def _relaunch(
         "from_pid": old,
         "clear_state": bool(getattr(a, "clear_state", False)),
         "reset": body.get("reset", []),
-        "state_from": body.get("state_from"),
     }
     if cleared_data is not None:
         out["app_data"] = cleared_data
@@ -1136,7 +1113,7 @@ def _relaunch(
         )
     if (
         until_first and watch.ready() is None
-    ):  # L4-0140: return at the first UI frame; `frostline wait-stable` for the rest
+    ):  # L4-0140: return at the first UI frame; `frostline wait --still` for the rest
         return host._relaunch_done(
             s,
             a,
@@ -1213,185 +1190,6 @@ def _relaunch(
     )
 
 
-def _relaunch_app_only(
-    host: Host,
-    s: dict,
-    a: RelaunchArgs | argparse.Namespace,
-    app_run: Path,
-    fr: Path,
-    run: _RelaunchRun,
-) -> Result:
-    """lab 4 L4-0141 (build stream ask 3): `relaunch [--app PATH] --app-only`. The runner verifies the restaged build, writes
-    frames/app-only.req and kills the app by its exact PID; DisplayHost retires the old scene and leases and spawns the app again
-    in the same generation (a new scene client for the same bundle id). No frames archive, no new darlingserver, DisplayHost or
-    jobs. Refused (the reason, and `next`) when the build needs a full relaunch."""
-    gen, old, t0 = host._generation(fr), host.app_pid(s), host.time.time()
-    end = _relaunch_budget_end(host, a)
-    staged = host._relaunch_stage(s, a, app_only_frames=fr)
-    old_done = None
-    try:
-        old_done = json.loads((fr / "app-only.done").read_text()).get("cycle")
-    except (OSError, ValueError):
-        pass
-    watch = host.ReadyWatch(
-        s, grace=30.0, from_end=True, previous_context=host.context_id(fr)
-    )
-    watch._find()  # the milestone offset before the new app writes any
-    cfd, ctl = host.control_dir(
-        app_run
-    )  # lab 3 v163: the host-owned control folder (refused before the session changes)
-    cur = host.read_session() or s
-    run.t0, run.old, run.gen = (
-        t0,
-        old,
-        gen,
-    )  # before the mark: a stop right after it still settles it
-    cur.update(state="relaunching", relaunch_t0=t0, relaunch_abandoned=None)
-    host.write_session(cur, fields=("state", "relaunch_t0", "relaunch_abandoned"))
-    n = 1 + sum(1 for _ in ctl.glob(f"frostline-relaunch-{int(gen):d}-ao*"))
-    req = ctl / (f"frostline-relaunch-{int(gen):d}-ao{int(n):04d}.req")
-    body = {"t": t0, "from_pid": old, "generation": gen, "app_only": True}
-    if staged:
-        body.update(
-            app=staged["app"],
-            app_dir=staged["dir"],
-            receipt_sha256=staged["receipt_sha256"],
-        )
-    run.req, run.app_only = req, True
-    try:
-        host.control_write(cfd, req.name, body)
-    finally:
-        os.close(cfd)
-    phase: dict = run.phase
-    if staged:
-        phase["stage_s"] = staged["stats"]["seconds"]
-    out = {"generation": gen, "from_pid": old, "app_only": True, "request": req.name}
-    if staged:
-        out["stage"] = staged["stats"]
-
-    def fail(kind: str, msg: str) -> Never:
-        _settled_fail(host, run, kind, msg, phase, out)
-
-    new, deadline = None, _until(end, t0 + 30)
-    while host.time.time() < deadline and new is None:
-        if "request_taken" not in phase and req.with_suffix(".taken").exists():
-            phase["request_taken"] = round(host.time.time() - t0, 3)
-        if (
-            old
-            and "app_exit" not in phase
-            and not os.path.exists(f"/proc/{int(old):d}")
-        ):
-            phase["app_exit"] = round(host.time.time() - t0, 3)
-        try:
-            done = json.loads((fr / "app-only.done").read_text())
-        except (OSError, ValueError):
-            done = {}
-        if done.get("cycle") != old_done and done.get("old") == old and done.get("new"):
-            new = int(done["new"])
-            phase["app_spawn"] = round(host.time.time() - t0, 3)
-            phase["replace_us"] = done.get("replace_us")
-            out["cycle"] = done.get("cycle")
-            break
-        if host._generation(fr) != gen:
-            fail(
-                "error",
-                "the runner ran a full relaunch instead (its reason is in the app stderr: frostline-app-only); see status",
-            )
-        if not host.supervisor_alive(s):
-            fail("gone", "the session ended during the relaunch")
-        host.time.sleep(0.01)
-    if new is None:
-        fail(
-            "timeout",
-            BUDGET_MSG
-            if _past(host, end)
-            else "DisplayHost did not replace the app within 30 s",
-        )
-    out["pid"] = new
-    for name in (
-        "text",
-        "context",
-    ):  # the new observer's text channel starts at 1; the new scene has another context id
-        try:
-            host.counter_path(s, name).unlink()
-        except OSError:
-            pass
-    until_first = getattr(a, "until", None) == "first-ui"
-    deadline = _until(end, host.time.time() + a.timeout)
-    while (
-        (
-            host.time.time() < deadline
-            or watch.deferred_candidate is not None
-            and not _past(host, end)
-        )
-        and watch.ready() is None
-        and not (until_first and watch.first_ui)
-    ):
-        if until_first:
-            if watch.poll_first():
-                break
-        else:
-            watch.poll()
-        if not host.app_pid(s):
-            fail("gone", "the replaced app exited")
-        host.time.sleep(
-            0.02 if until_first else watch.interval()
-        )  # flow-speed r1: as `up` polls
-    if watch.first_ui is None and watch.ready() is None:
-        fail(
-            "timeout",
-            BUDGET_MSG
-            if _past(host, end)
-            else f"no first UI within {a.timeout:.0f} s of the app-only relaunch",
-        )
-    phase["first_ui_s"] = round(watch.first_ui - t0, 3) if watch.first_ui else None
-    if not until_first:
-        phase.update(
-            ready_by=watch.by,
-            stable_ready_s=round(watch.ready() - t0, 3) if watch.ready() else None,
-            ready_frame=watch.frame_wait,
-        )
-        if watch.ready_wait_ms is not None:
-            phase["ready_wait_ms"] = watch.ready_wait_ms
-            if watch.reason:
-                phase["ready_reason"] = watch.reason
-    rec = {
-        "generation": gen,
-        "t0": t0,
-        "app_only": True,
-        "phases": phase,
-        "pid": new,
-        "cycle": out.get("cycle"),
-        "relaunch_s": phase["first_ui_s"]
-        if until_first
-        else phase.get("stable_ready_s"),
-        "until": "first-ui" if until_first else "ready",
-    }
-    rec.update(
-        {key: phase[key] for key in ("ready_wait_ms", "ready_reason") if key in phase}
-    )
-    cur = host.read_session() or s
-    cur.update(state="ready", generation=gen)
-    ctx = host.context_id(fr)
-    if ctx:
-        cur["context"] = ctx
-    cur["relaunches"] = [*cur.get("relaunches", []), rec][-20:]
-    _record_relaunch(host, cur, ("state", "generation", "context", "relaunches"), t0)
-    if ctx:
-        host.counter_set(cur, "context", ctx)
-    with open(Path(s["run"]) / "relaunches.jsonl", "a") as f:
-        f.write(json.dumps(rec) + "\n")
-    extra = host._relaunch_after(s, staged) if staged else {}
-    return dict(
-        rec,
-        ok=True,
-        from_pid=old,
-        context=ctx,
-        **extra,
-        kind="app-only relaunch (the app process replaced; DisplayHost, the FrontBoard host, the generation's jobs and darlingserver kept)",
-    )
-
-
 class TestPixels:
     """active-density r7: XCTest UI tests take screenshots and compare pixels inside the device (testmanagerd reads
     /frames/display.rgba), so DisplayHost must draw every frame while this iteration's own device runs. The lease is taken by
@@ -1431,7 +1229,7 @@ def test_step(a: argparse.Namespace, host: Host) -> Result:
     argv = json.loads(a.argv)
     if a.phase == "headless":
         return _headless_step(argv, host)
-    ta = host.parser().parse_args(["test", *argv])
+    ta = host.parser().parse_args(["test", "xctest", *argv])
     if a.phase == "list":
         return _cmd_test(host, ta, None, ft, None)
     import frostline_exec as FX
@@ -1634,9 +1432,7 @@ def _cmd_test(
             chunk = host._test_session_chunk(plan, skip, note)
             if not chunk:
                 break
-        c = ft.configure(
-            dict(cfg, only_identifiers=chunk) if chunk else cfg, skip, a.test_timeout
-        )
+        c = ft.configure(dict(cfg, only_identifiers=chunk) if chunk else cfg, skip)
         if getattr(a, "same_path_rw", False):  # run.py grants writes in these
             c["writable"] = [x.split("=", 1)[0] for x in a.same_path]
         cpath = out / (f"config-{int(i):d}.json")

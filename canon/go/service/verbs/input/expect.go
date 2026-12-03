@@ -36,7 +36,7 @@ const heldExpect = "--expect reads the screen, and a frame-step take holds the d
 // arm checks the conditions and keeps what the screen is before the input. A non-nil outcome ends the call with nothing sent.
 func (v *Verbs) arm(ctx context.Context, request Request, want *service.Conditions, device *Device) (*service.Reply, error) {
 	if device.Held != nil {
-		return nil, refusal(`frostline take DIR --frame-step 60 --step "tap X Y"`, "%s", heldExpect)
+		return nil, refusal(`frostline frame resume`, "%s", heldExpect)
 	}
 	if v.judge == nil {
 		return nil, errors.New("this service cannot judge --expect-*")
@@ -114,9 +114,9 @@ func metLine(raw json.RawMessage) string {
 
 // conditionsOf are a call's --expect-*, nil without a condition: --step, --expect-timeout and --expect-contains alone ask
 // for nothing, as in Python.
-func conditionsOf(visible, gone, pixel []string, change, navigated, contains *bool, timeout *schema.NumberOrText,
+func conditionsOf(visible, gone []string, change, contains *bool, timeout *schema.NumberOrText,
 	step *string) *service.Conditions {
-	want := &service.Conditions{Visible: visible, Gone: gone, Pixel: pixel, Change: set(change), Navigated: set(navigated),
+	want := &service.Conditions{Visible: visible, Gone: gone, Change: set(change),
 		Contains: set(contains), Timeout: timeout, Step: step}
 	if !want.Asked() {
 		return nil

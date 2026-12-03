@@ -214,3 +214,19 @@ func (s *Surface) ExecuteDescription() string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// PathOf is the Code Mode path of a catalog path: the words joined by dots, a multiword leaf camelCased
+// (`device open-url` is `device.openUrl`, `state push` is `state.push`).
+func PathOf(path string) string {
+	words := strings.Fields(path)
+	for i, word := range words {
+		parts := strings.Split(word, "-")
+		for j := 1; j < len(parts); j++ {
+			if parts[j] != "" {
+				parts[j] = strings.ToUpper(parts[j][:1]) + parts[j][1:]
+			}
+		}
+		words[i] = strings.Join(parts, "")
+	}
+	return strings.Join(words, ".")
+}

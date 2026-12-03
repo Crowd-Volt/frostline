@@ -5,7 +5,7 @@
 #   build.sh --record-prebuilt APP.app [--record DIR] [--record-xct PRODUCTS[:TARGET] ...] [--record-ui PRODUCTS[:TARGET] ...]
 #                                                     (on a host with the toolchain + SDK: record the prebuilt store for
 #                                                      every variant in kit/variants.txt, one pbrec launch each; lab 3 0232:
-#                                                      each --record-xct is one `frostline test --variant pbrec` launch, the
+#                                                      each --record-xct is one `frostline test xctest --variant pbrec` launch, the
 #                                                      xct.logic / xct.hosted entries of variants.txt; canon's inputs:
 #                                                      inputs/xct-products/icecubes (logic) and
 #                                                      inputs/xct-products/kickstarter:Library-Keychain-iOSTests (hosted))
@@ -84,7 +84,7 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     rec_test "$1" ${2:+--target "$2"} --name "kitrec-xct-$(date +%s)" --variant pbrec --max-iterations 1 --minutes 10 < /dev/null | cut -c1-160
   }
   # lab 3 0232: XCTest launches run without the hosted services (launch.py: no services/share sheet for xct), so their observer
-  # link differs from every `up` variant; an installed kit without these entries refuses every `frostline test` at observer-link
+  # link differs from every `up` variant; an installed kit without these entries refuses every `frostline test xctest` at observer-link
   # (MEASURED lab 3 v37 on canon4.15, logic and hosted bundles alike). launch.py labels the entries xct.logic / xct.hosted.
   for x in ${RECXCT[@]+"${RECXCT[@]}"}; do
     d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}

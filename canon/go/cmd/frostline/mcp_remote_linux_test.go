@@ -222,7 +222,7 @@ func waitFor(t *testing.T, out *syncBuffer, want string) {
 }
 
 // REVIEW-1818 B1, end to end: a context with no device, so the box gives the session its own device (a-s1) and says so in its
-// first answer. rn and forward then run on that device, never on the context's default; and when the agent's input ends,
+// first answer. rn and net then run on that device, never on the context's default; and when the agent's input ends,
 // the forwards and the RN session it started are ended on that device.
 func TestRemoteMCPMachineToolsRunOnTheSessionsDeviceAndEndWithIt(t *testing.T) {
 	box := t.TempDir()
@@ -246,8 +246,8 @@ done
 	machineFront := `#!/bin/sh
 echo "$* [$FROSTLINE_DEVICE|$FROSTLINE_FORWARD_ADDED_BY]" >> ` + log + `
 case "$*" in
-*"forward 8081"*) echo '{"ok":true,"forward":{"id":"8081","pid":4242,"since":1.5}}';;
-*"forward status"*) echo '{"ok":true,"forwards":[{"id":"8081","pid":4242,"since":1.5}]}';;
+*"net forward 8081"*) echo '{"ok":true,"forward":{"id":"8081","pid":4242,"since":1.5}}';;
+*"net status"*) echo '{"ok":true,"carried":[{"id":"8081","pid":4242,"since":1.5}]}';;
 *"rn up"*) echo '{"ok":true,"keeper_pid":777}';;
 *"rn status"*) echo '{"ok":true,"keeper_pid":777}';;
 *) echo '{"ok":true}';;
@@ -276,8 +276,8 @@ esac
 	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}` + "\n")
 	waitFor(t, out, "uses device a-s1")
 	send(call(2, "rn", `{"action":"up","app":"RnShell"}`))
-	send(call(3, "forward", `{"action":"start","port":8081}`))
-	send(call(4, "forward", `{"action":"allow","target":"localhost:8081"}`))
+	send(call(3, "net", `{"action":"forward","port":8081}`))
+	send(call(4, "net", `{"action":"status"}`))
 	waitFor(t, out, `"id":4`)
 	_ = input.Close() // the agent goes away
 	select {
@@ -293,12 +293,12 @@ esac
 		t.Fatal(err)
 	}
 	want := []string{
-		"--context box --device a-s1 claim s1 --json [|]",
+		"--context box --device a-s1 device claim s1 --json [|]",
 		"--context box --device a-s1 rn up RnShell --json [|]",
-		"--context box --device a-s1 forward 8081 --json [|]",
-		"--context box --device a-s1 forward allow localhost:8081 --json [|agent:s1]",
-		"--context box --device a-s1 forward status --json [|]",
-		"--context box --device a-s1 forward rm 8081 --json [|]",
+		"--context box --device a-s1 net forward 8081 --json [|]",
+		"--context box --device a-s1 net status --json [|]",
+		"--context box --device a-s1 net status --json [|]",
+		"--context box --device a-s1 net forward 8081 --end --json [|]",
 		"--context box --device a-s1 rn status --json [|]",
 		"--context box --device a-s1 rn down --json [|]",
 	}

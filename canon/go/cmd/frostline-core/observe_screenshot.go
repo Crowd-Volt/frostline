@@ -15,9 +15,7 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/api/wire"
 	"frostline/domain/model"
-	"frostline/schema"
 	"frostline/service"
-	observeverbs "frostline/service/verbs/observe"
 )
 
 type screenshotReply struct {
@@ -34,31 +32,18 @@ type screenshotReply struct {
 	OK          bool              `json:"ok"`
 }
 
-// screenshotToCaller encodes a checked resident capture under the active host session.
-func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Request, uid uint32) (answered service.Reply) {
-	args, ok := service.TypedArguments(c.Args).(*schema.ScreenshotArgs)
-	if !ok {
-		return observeError(wire.CodeUsage, "invalid screenshot arguments")
-	}
-	if refused := observeverbs.ScreenshotUsage(c.Args); refused != nil {
-		return refused.Outcome()
-	}
-	path := deref(args.Path)
-	opts := ctrl.CaptureOptions{TimeoutMS: 5000}
-	opts.Native = args.Native != nil && *args.Native
-	if args.Scale != nil {
-		opts.Scale = uint8(*args.Scale) //nolint:gosec // ScreenshotUsage bounds it to 1..3
-		opts.Native = true
-	}
+// screenshotToCaller encodes a checked resident capture under the active host session and returns it to the caller (`look --out`).
+func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Request, uid uint32, path string, native bool) (answered service.Reply) {
+	opts := ctrl.CaptureOptions{TimeoutMS: 5000, Native: native}
 	if commitErr := c.Commit(); commitErr != nil {
-		return observeError(wire.CodeDenied, "screenshot authorization changed")
+		return observeError(wire.CodeDenied, "look authorization changed")
 	}
 	session, err := hostfacts.OpenObservation(ctx, b.r.State, uid, model.DeviceID(c.Device), b.owners)
 	if err != nil {
 		return captureFailure(err)
 	}
 	started := time.Now()
-	sample, err := session.CapturePNG(ctx, opts, args.Alpha != nil && *args.Alpha)
+	sample, err := session.CapturePNG(ctx, opts, false)
 	if err != nil {
 		return captureFailure(err)
 	}
@@ -67,7 +52,7 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 		return captureFailure(errScreenshotArtifact)
 	}
 	if commitErr := c.Commit(); commitErr != nil {
-		return observeError(wire.CodeDenied, "screenshot authorization changed")
+		return observeError(wire.CodeDenied, "look authorization changed")
 	}
 	if checkErr := session.Check(ctx); checkErr != nil {
 		return captureFailure(checkErr)
@@ -83,7 +68,7 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 		return artifactFailure(c, true, publishErr)
 	}
 	out := screenshotReply{
-		OK: true, Command: "screenshot", Path: path, Width: png.Size().X, Height: png.Size().Y, PNGBytes: png.Source().Size,
+		OK: true, Command: "look", Path: path, Width: png.Size().X, Height: png.Size().Y, PNGBytes: png.Source().Size,
 	}
 	if sample.Orientation != model.Portrait {
 		out.Orientation = sample.Orientation
@@ -117,7 +102,7 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 		if marshalErr != nil {
 			return captureFailure(marshalErr)
 		}
-		if _, writeErr := fmt.Fprintf(c.Stdout, `{"ok": true, "cmd": "screenshot", "path": %s, "message": null}`+"\n", quoted); writeErr != nil {
+		if _, writeErr := fmt.Fprintf(c.Stdout, `{"ok": true, "cmd": "look", "path": %s, "message": null}`+"\n", quoted); writeErr != nil {
 			return artifactFailure(c, true, writeErr)
 		}
 		return service.Reply{Started: true}
@@ -153,7 +138,7 @@ func captureFailure(err error) service.Reply {
 		return observeNext(wire.CodeNoSession, "the device relaunch was abandoned; nothing is finishing it",
 			"relaunch-abandoned", "frostline relaunch   (or frostline down)")
 	case errors.As(err, &relaunch):
-		return observeNext(wire.CodeNoSession, "the device is relaunching", "no-session", "frostline wait-stable   (then try again)")
+		return observeNext(wire.CodeNoSession, "the device is relaunching", "no-session", "frostline wait --still   (then try again)")
 	case errors.Is(err, hostfacts.ErrNoControlSession), code == "no-session":
 		return observeError(wire.CodeNoSession, "no current device session")
 	case errors.Is(err, ctrl.ErrStale), code == "stale-session", code == "stale":
@@ -245,13 +230,13 @@ func observerStallOutcome(report *stallReport) service.Reply {
 	switch report.ReadState {
 	case "no-pickup":
 		message = fmt.Sprintf("the in-app observer did not pick the read up in %.1f s (it is not running)", waited)
-		fields.Next = "frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)"
+		fields.Next = "frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)"
 	case "blocked":
 		message = "the app's main thread has not started this read or the one before it (blocked)"
 		fields.Next = "frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked"
 	case "queued":
 		message = fmt.Sprintf("the app's main thread has not started the read after %.1f s (busy or blocked)", waited)
-		fields.Next = "retry in a moment (frostline status shows how busy the host is), or frostline wait-for LABEL --timeout 20, which waits longer; " + relaunch
+		fields.Next = "retry in a moment (frostline status shows how busy the host is), or frostline wait LABEL --timeout 20, which waits longer; " + relaunch
 	default:
 		message = fmt.Sprintf("the app's main thread has not finished the read after %.1f s (busy or blocked)", waited)
 		if report.QueuedMS != nil {
@@ -259,7 +244,7 @@ func observerStallOutcome(report *stallReport) service.Reply {
 			fields.SetInt("queued_ms", queuedMS)
 			message = fmt.Sprintf("the read started after %.1f s in the app's main-thread queue and has not finished after %.1f s (busy or blocked)", float64(queuedMS)/1000, waited)
 		}
-		fields.Next = "retry in a moment, or frostline ui-tree --compact to read less; " + relaunch
+		fields.Next = "retry in a moment, or frostline look to read less; " + relaunch
 	}
 	fields.Message = message
 	return fields.Outcome()

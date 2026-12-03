@@ -13,8 +13,8 @@ import (
 	"frostline/schema"
 )
 
-// SkillUsage is the usage line of `frostline skill` through a context.
-const SkillUsage = "frostline skill --install [--dir DIR]   |   frostline skill --print"
+// SkillUsage is the usage line of `frostline mcp skill`.
+const SkillUsage = "frostline mcp skill --install [--dir DIR]   |   frostline mcp skill --print"
 
 // Refusal is a command the front refuses: what the caller reads, and what to run instead.
 type Refusal struct {
@@ -24,7 +24,7 @@ type Refusal struct {
 
 func (r *Refusal) Error() string { return r.Message }
 
-// Machine is where `frostline skill` runs: the caller's own, which reaches a box through the context it names.
+// Machine is where `frostline mcp skill` runs: the caller's own, which reaches a box through the context it names, if any.
 type Machine struct {
 	Out     io.Writer
 	Home    string
@@ -32,8 +32,8 @@ type Machine struct {
 	JSON    bool
 }
 
-// Skill answers `frostline skill ARGS` through a context, on the machine that asked: --install writes there and --print prints
-// there. A laptop has no kit, so the text is the one this front was built with; a laptop's front is the build its box pins
+// Skill answers `frostline mcp skill ARGS` on the machine that asked, with or without a context: --install writes there and
+// --print prints there. The text is the one this front was built with; a laptop's front is the build its box pins
 // (frostline update), so it describes that box's verbs. Nothing is sent to the box.
 func (m *Machine) Skill(args []string) error {
 	install, show, dir, err := skillArguments(args)
@@ -45,14 +45,14 @@ func (m *Machine) Skill(args []string) error {
 	case show:
 		return m.say(schema.AgentSkill())
 	case dir != "" && !install:
-		return &Refusal{Kind: render.ClientUsage, Message: "--dir goes with --install", Next: "frostline skill --install --dir " + dir}
+		return &Refusal{Kind: render.ClientUsage, Message: "--dir goes with --install", Next: "frostline mcp skill --install --dir " + dir}
 	case !install:
 		return m.report("")
 	}
 	path, err := installSkill([]byte(schema.AgentSkill()), dir, m.Home)
 	if err != nil {
 		return &Refusal{Kind: render.ClientPublication, Message: "could not install the skill on this machine: " + err.Error(),
-			Next: "frostline skill --install --dir A_WRITABLE_DIR"}
+			Next: "frostline mcp skill --install --dir A_WRITABLE_DIR"}
 	}
 	return m.report(path)
 }
@@ -62,7 +62,7 @@ func skillArguments(args []string) (install, show bool, dir string, err error) {
 		flag, value, inline := strings.Cut(args[i], "=")
 		switch {
 		case args[i] == "-h" || args[i] == "--help":
-			return false, false, "", &Refusal{Kind: render.ClientUsage, Message: "usage: " + SkillUsage, Next: "frostline skill --install"}
+			return false, false, "", &Refusal{Kind: render.ClientUsage, Message: "usage: " + SkillUsage, Next: "frostline mcp skill --install"}
 		case args[i] == "--install":
 			install = true
 		case args[i] == "--print":
@@ -77,7 +77,7 @@ func skillArguments(args []string) (install, show bool, dir string, err error) {
 			}
 			dir = value
 		default:
-			return false, false, "", &Refusal{Kind: render.ClientUsage, Message: "skill takes --install [--dir DIR] or --print, not " + args[i], Next: SkillUsage}
+			return false, false, "", &Refusal{Kind: render.ClientUsage, Message: "mcp skill takes --install [--dir DIR] or --print, not " + args[i], Next: SkillUsage}
 		}
 	}
 	return install, show, dir, nil
@@ -124,16 +124,16 @@ func installSkill(text []byte, dir, home string) (string, error) {
 func (m *Machine) report(installed string) error {
 	next := ""
 	if installed == "" {
-		next = "frostline skill --install   (into ~/.claude/skills/frostline on this machine) or frostline skill --print"
+		next = "frostline mcp skill --install   (into ~/.claude/skills/frostline on this machine) or frostline mcp skill --print"
 	}
 	if m.JSON {
 		err := json.NewEncoder(m.Out).Encode(struct {
 			Command   string `json:"cmd"`
-			Context   string `json:"context"`
+			Context   string `json:"context,omitempty"`
 			Installed string `json:"installed,omitempty"`
 			Next      string `json:"next,omitempty"`
 			OK        bool   `json:"ok"`
-		}{"skill", m.Context, installed, next, true})
+		}{"mcp skill", m.Context, installed, next, true})
 		if err != nil {
 			return fmt.Errorf("print the result: %w", err)
 		}
@@ -141,6 +141,9 @@ func (m *Machine) report(installed string) error {
 	}
 	if installed != "" {
 		return m.say("Installed " + installed + " on this machine\n")
+	}
+	if m.Context == "" {
+		return m.say("This front carries the agent skill.\n  Next:  " + next + "\n")
 	}
 	return m.say("This front carries the agent skill for the box in context " + m.Context + ".\n  Next:  " + next + "\n")
 }

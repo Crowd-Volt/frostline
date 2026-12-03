@@ -71,54 +71,48 @@ type BootSpec struct {
 	AppArg       []BootArg `json:"app_arg,omitempty"`
 	FixtureRoute []string  `json:"fixture_route,omitempty"`
 	// AppPath is the registry app a member's uploaded folder was installed as (the verb filed it under the caller's name).
-	AppPath           string   `json:"app_path,omitempty"`
-	App               *string  `json:"app,omitempty"`
-	Appearance        *string  `json:"appearance,omitempty"`
-	AutoAllowAlerts   *bool    `json:"auto_allow_alerts,omitempty"`
-	Autocorrect       *string  `json:"autocorrect,omitempty"`
-	ClearState        *bool    `json:"clear_state,omitempty"`
-	Cpus              *string  `json:"cpus,omitempty"`
-	Deadline          *float64 `json:"deadline,omitempty"`
-	Dev               *bool    `json:"dev,omitempty"`
-	DeviceType        *string  `json:"device_type,omitempty"`
-	Doctor            *bool    `json:"doctor,omitempty"`
-	Ephemeral         *bool    `json:"ephemeral,omitempty"`
-	ExecHost          *bool    `json:"exec_host,omitempty"`
-	Force             *bool    `json:"force,omitempty"` // the keychain words' own --force (with ClearState); never the owner gate (RunAs.Force)
-	FrameRate         *string  `json:"frame_rate,omitempty"`
-	FromDevice        *string  `json:"from_device,omitempty"`
-	FromLimitMib      *int64   `json:"from_limit_mib,omitempty"`
-	Idle              *string  `json:"idle,omitempty"`
-	KeepKeychain      *bool    `json:"keep_keychain,omitempty"`
-	Keychain          *bool    `json:"keychain,omitempty"`
-	Label             *string  `json:"label,omitempty"`
-	Language          *string  `json:"language,omitempty"`
-	Locale            *string  `json:"locale,omitempty"`
-	Location          *string  `json:"location,omitempty"`
-	Minutes           *int64   `json:"minutes,omitempty"`
-	Name              *string  `json:"name,omitempty"`
-	NoRecipe          *bool    `json:"no_recipe,omitempty"`
-	NoWait            *bool    `json:"no_wait,omitempty"`
-	NoWarm            *bool    `json:"no_warm,omitempty"`
-	NonBlinkingCursor *string  `json:"non_blinking_cursor,omitempty"`
-	Posture           *string  `json:"posture,omitempty"`
-	Prediction        *string  `json:"prediction,omitempty"`
-	Profile           *string  `json:"profile,omitempty"`
-	ReduceMotion      *string  `json:"reduce_motion,omitempty"`
-	Scale             *int64   `json:"scale,omitempty"`
-	Sigtrace          *bool    `json:"sigtrace,omitempty"`
-	Slots             *int64   `json:"slots,omitempty"`
-	Standby           *bool    `json:"standby,omitempty"`
-	StandbyIdle       *string  `json:"standby_idle,omitempty"`
-	StatusBar941      *bool    `json:"status_bar_941,omitempty"`
-	StatusBarTime     *string  `json:"status_bar_time,omitempty"`
-	TakeOverData      *string  `json:"take_over_data,omitempty"`
-	Target            *string  `json:"target,omitempty"`
-	TimeScale         *int64   `json:"time_scale,omitempty"`
-	Timeout           *float64 `json:"timeout,omitempty"`
-	Timezone          *string  `json:"timezone,omitempty"`
-	UITimeout         *float64 `json:"ui_timeout,omitempty"`
-	Variant           *string  `json:"variant,omitempty"`
+	AppPath         string   `json:"app_path,omitempty"`
+	App             *string  `json:"app,omitempty"`
+	Appearance      *string  `json:"appearance,omitempty"`
+	AutoAllowAlerts *bool    `json:"auto_allow_alerts,omitempty"`
+	ClearState      *bool    `json:"clear_state,omitempty"`
+	Cpus            *string  `json:"cpus,omitempty"`
+	Deadline        *float64 `json:"deadline,omitempty"`
+	Dev             *bool    `json:"dev,omitempty"`
+	DeviceType      *string  `json:"device_type,omitempty"`
+	Doctor          *bool    `json:"doctor,omitempty"`
+	Ephemeral       *bool    `json:"ephemeral,omitempty"`
+	ExecHost        *bool    `json:"exec_host,omitempty"`
+	Force           *bool    `json:"force,omitempty"` // the keychain words' own --force (with ClearState); never the owner gate (RunAs.Force)
+	FromDevice      *string  `json:"from_device,omitempty"`
+	Idle            *string  `json:"idle,omitempty"`
+	KeepKeychain    *bool    `json:"keep_keychain,omitempty"`
+	Keychain        *bool    `json:"keychain,omitempty"`
+	Label           *string  `json:"label,omitempty"`
+	Language        *string  `json:"language,omitempty"`
+	Locale          *string  `json:"locale,omitempty"`
+	Location        *string  `json:"location,omitempty"`
+	Minutes         *int64   `json:"minutes,omitempty"`
+	Name            *string  `json:"name,omitempty"`
+	NoRecipe        *bool    `json:"no_recipe,omitempty"`
+	NoWait          *bool    `json:"no_wait,omitempty"`
+	NoWarm          *bool    `json:"no_warm,omitempty"`
+	Posture         *string  `json:"posture,omitempty"`
+	Profile         *string  `json:"profile,omitempty"`
+	Scale           *int64   `json:"scale,omitempty"`
+	Sigtrace        *bool    `json:"sigtrace,omitempty"`
+	Slots           *int64   `json:"slots,omitempty"`
+	Standby         *bool    `json:"standby,omitempty"`
+	StandbyIdle     *string  `json:"standby_idle,omitempty"`
+	StatusBar941    *bool    `json:"status_bar_941,omitempty"`
+	StatusBarTime   *string  `json:"status_bar_time,omitempty"`
+	TakeOverData    *string  `json:"take_over_data,omitempty"`
+	Target          *string  `json:"target,omitempty"`
+	TimeScale       *int64   `json:"time_scale,omitempty"`
+	Timeout         *float64 `json:"timeout,omitempty"`
+	Timezone        *string  `json:"timezone,omitempty"`
+	UITimeout       *float64 `json:"ui_timeout,omitempty"`
+	Variant         *string  `json:"variant,omitempty"`
 	// Secrets are the launch secrets by name, handed to the runtime once for the launch's --secret-env and --secret-arg. They are
 	// never a command line and never logged.
 	Secrets   map[string]string `json:"secrets,omitempty"`
@@ -127,19 +121,12 @@ type BootSpec struct {
 
 // RelaunchSpec is one `relaunch`.
 type RelaunchSpec struct {
-	App          *string  `json:"app,omitempty"`
-	AppOnly      *bool    `json:"app_only,omitempty"`
-	ClearState   *bool    `json:"clear_state,omitempty"`
-	Deadline     *float64 `json:"deadline,omitempty"`
-	Force        *bool    `json:"force,omitempty"`
-	KeepAllState *bool    `json:"keep_all_state,omitempty"`
-	KeepKeychain *bool    `json:"keep_keychain,omitempty"`
-	Keychain     *bool    `json:"keychain,omitempty"`
-	StateFrom    *string  `json:"state_from,omitempty"`
-	Timeout      *float64 `json:"timeout,omitempty"`
-	Until        *string  `json:"until,omitempty"`
-	AppPath      string   `json:"app_path,omitempty"`
-	Reset        []string `json:"reset,omitempty"`
+	App        *string  `json:"app,omitempty"`
+	ClearState *bool    `json:"clear_state,omitempty"`
+	Deadline   *float64 `json:"deadline,omitempty"`
+	Timeout    *float64 `json:"timeout,omitempty"`
+	Until      *string  `json:"until,omitempty"`
+	AppPath    string   `json:"app_path,omitempty"`
 }
 
 // Launch is a started launch, or the whole answer of one that ended there (a standby claimed, the app already running, a launch

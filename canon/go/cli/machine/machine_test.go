@@ -34,14 +34,13 @@ func TestArgvIsTheCommandAPersonWouldType(t *testing.T) {
 		{codemode.ToolRN, map[string]any{"action": "up"}, []string{"rn", "up", "--json"}, ""},
 		{codemode.ToolRN, map[string]any{"action": "down", "device": "d2"}, []string{"rn", "down", "--json"}, "d2"},
 		{codemode.ToolRN, map[string]any{"action": "status"}, []string{"rn", "status", "--json"}, ""},
-		{codemode.ToolForward, map[string]any{"action": "address"}, []string{"forward", "address", "--json"}, ""},
-		{codemode.ToolForward, map[string]any{"action": "status"}, []string{"forward", "status", "--json"}, ""},
-		{codemode.ToolForward, map[string]any{"action": "allow", "target": "LocalHost:8081"}, []string{"forward", "allow", "localhost:8081", "--json"}, ""},
-		{codemode.ToolForward, map[string]any{"action": "allow", "target": "127.0.0.1:3000"}, []string{"forward", "allow", "127.0.0.1:3000", "--json"}, ""},
-		{codemode.ToolForward, map[string]any{"action": "allow", "target": "[::1]:3000"}, []string{"forward", "allow", "[::1]:3000", "--json"}, ""},
-		{codemode.ToolForward, map[string]any{"action": "start", "port": number("8081")}, []string{"forward", "8081", "--json"}, ""},
-		{codemode.ToolForward, map[string]any{"action": "start", "port": number("18080"), "to": "localhost:8081"}, []string{"forward", "18080", "--to", "localhost:8081", "--json"}, ""},
-		{codemode.ToolForward, map[string]any{"action": "rm", "port": number("8081")}, []string{"forward", "rm", "8081", "--json"}, ""},
+		{codemode.ToolNet, map[string]any{"action": "status"}, []string{"net", "status", "--json"}, ""},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081")}, []string{"net", "forward", "8081", "--json"}, ""},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("18080"), "to": "LocalHost:8081"}, []string{"net", "forward", "18080", "--to", "localhost:8081", "--json"}, ""},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("18080"), "to": "127.0.0.1:3000"}, []string{"net", "forward", "18080", "--to", "127.0.0.1:3000", "--json"}, ""},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("18080"), "to": "[::1]:3000"}, []string{"net", "forward", "18080", "--to", "[::1]:3000", "--json"}, ""},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "end": true}, []string{"net", "forward", "8081", "--end", "--json"}, ""},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "end": false}, []string{"net", "forward", "8081", "--json"}, ""},
 	} {
 		got, device, refusal := argvOf(c.name, c.args)
 		if refusal != nil || !slices.Equal(got, c.want) || device != c.dev {
@@ -50,25 +49,26 @@ func TestArgvIsTheCommandAPersonWouldType(t *testing.T) {
 	}
 }
 
-// What the agent may not do from here: the allowlist is the person's, so only this machine's own loopback goes on it; an
-// argument the action does not take, an out-of-range port or an option-shaped word is refused before any command is built.
+// What the agent may not do from here: a forward carries only to this machine's own loopback; an argument the action does not
+// take, an out-of-range port or an option-shaped word is refused before any command is built.
 func TestArgvRefusesWhatOnlyThePersonMayDo(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		args   map[string]any
 		reason string
 	}{
-		{codemode.ToolForward, map[string]any{"action": "allow", "target": "192.0.2.5:5432"}, "not on this machine's own loopback"},
-		{codemode.ToolForward, map[string]any{"action": "allow", "target": "internal.example.com:443"}, "not on this machine's own loopback"},
-		{codemode.ToolForward, map[string]any{"action": "allow", "target": "localhost:0"}, "port"},
-		{codemode.ToolForward, map[string]any{"action": "allow", "target": "localhost"}, "localhost:PORT"},
-		{codemode.ToolForward, map[string]any{"action": "allow"}, "needs target"},
-		{codemode.ToolForward, map[string]any{"action": "start", "port": number("8081"), "to": "169.254.169.254:80"}, "not on this machine's own loopback"},
-		{codemode.ToolForward, map[string]any{"action": "start", "port": number("70000")}, "port number"},
-		{codemode.ToolForward, map[string]any{"action": "start", "port": "8081"}, "port number"},
-		{codemode.ToolForward, map[string]any{"action": "start", "port": number("8081"), "--all": true}, `does not take "--all"`},
-		{codemode.ToolForward, map[string]any{"action": "status", "port": number("8081")}, `does not take "port"`},
-		{codemode.ToolForward, map[string]any{"action": "agent"}, "forward action is"},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "to": "192.0.2.5:5432"}, "not on this machine's own loopback"},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "to": "internal.example.com:443"}, "not on this machine's own loopback"},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "to": "localhost:0"}, "localhost:PORT"},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "to": "localhost"}, "localhost:PORT"},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "to": "169.254.169.254:80"}, "not on this machine's own loopback"},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("70000")}, "port number"},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": "8081"}, "port number"},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "end": "yes"}, "true or false"},
+		{codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "--all": true}, `does not take "--all"`},
+		{codemode.ToolNet, map[string]any{"action": "status", "port": number("8081")}, `does not take "port"`},
+		{codemode.ToolNet, map[string]any{"action": "allow"}, "net action is forward or status"},
+		{codemode.ToolNet, map[string]any{"action": "agent"}, "net action is forward or status"},
 		{codemode.ToolRN, map[string]any{"action": "up", "app": "--forward=22"}, "name of an added app"},
 		{codemode.ToolRN, map[string]any{"action": "up", "app": "A", "forward": []any{number("1"), number("2"), number("3"), number("4"), number("5"), number("6"), number("7"), number("8")}}, "up to 7"},
 		{codemode.ToolRN, map[string]any{"action": "up", "forward": []any{number("0")}}, "port number"},
@@ -98,8 +98,8 @@ func TestCallRunsThisFrontWithTheContextAndANormalisedEnvironment(t *testing.T) 
 		t.Fatal(err)
 	}
 	run := &Runner{Executable: front, Context: "evalbox", ConfigDir: "/conf", Environ: []string{"FROSTLINE_SECRET=1", "PATH=/usr/bin:/bin"}, device: "d1"}
-	answer := run.Call(context.Background(), codemode.ToolForward, raw(map[string]any{"action": "status", "device": "d2"}))
-	if !answer.IsTrue("ok") || answer.Text("words") != "--context evalbox --device d2 forward status --json" || answer.Text("config") != "/conf" {
+	answer := run.Call(context.Background(), codemode.ToolNet, raw(map[string]any{"action": "status", "device": "d2"}))
+	if !answer.IsTrue("ok") || answer.Text("words") != "--context evalbox --device d2 net status --json" || answer.Text("config") != "/conf" {
 		t.Fatalf("%s", answer.JSON(codemode.JSONStyle{Compact: true}))
 	}
 	if got := run.Call(context.Background(), codemode.ToolRN, raw(map[string]any{"action": "down"})); !got.IsTrue("ok") || !strings.Contains(got.Text("words"), "--device d1 rn down") {
@@ -109,7 +109,7 @@ func TestCallRunsThisFrontWithTheContextAndANormalisedEnvironment(t *testing.T) 
 	if failed.IsTrue("ok") || failed.Text("error") != "cli" || !strings.Contains(failed.Text("message"), "it broke") {
 		t.Fatalf("%s", failed.JSON(codemode.JSONStyle{Compact: true}))
 	}
-	refused := run.Call(context.Background(), codemode.ToolForward, raw(map[string]any{"action": "allow", "target": "10.1.1.1:22"}))
+	refused := run.Call(context.Background(), codemode.ToolNet, raw(map[string]any{"action": "forward", "port": number("8081"), "to": "10.1.1.1:22"}))
 	if refused.IsTrue("ok") || refused.Text("error") != "usage" || !strings.Contains(refused.Text("next"), "in your terminal") {
 		t.Fatalf("%s", refused.JSON(codemode.JSONStyle{Compact: true}))
 	}
@@ -118,7 +118,7 @@ func TestCallRunsThisFrontWithTheContextAndANormalisedEnvironment(t *testing.T) 
 // A front that records its words and the allowlist mark, and keeps what a real one keeps: the forwards (a daemon's pid and start
 // time each) and the RN session (its keeper's pid), so the tests can see whose is whose. It answers as the real front does:
 // `forward PORT` the new forward, `forward status` the live ones, `rn up` the keeper's pid, `rn status` the live keeper's, and
-// ok to the rest. `claim ID` answers ok, or a refusal while a file `refuse-claim` exists. A file `slow-up` makes `rn up` take a second and end early (as an interrupted front does) on SIGTERM; a file
+// ok to the rest. `device claim ID` answers ok, or a refusal while a file `refuse-claim` exists. A file `slow-up` makes `rn up` take a second and end early (as an interrupted front does) on SIGTERM; a file
 // `deaf-up` makes it take a second and ignore SIGTERM.
 func recordingFront(t *testing.T) (front, log string) {
 	t.Helper()
@@ -130,15 +130,16 @@ echo "$* [$FROSTLINE_DEVICE|$FROSTLINE_FORWARD_ADDED_BY]" >> $S/log
 shift 4
 next() { n=$(cat $S/counter 2>/dev/null || echo 100); n=$((n+1)); echo $n > $S/counter; }
 case "$1 $2" in
-"forward status")
+"net status")
   rows=""
   for f in $S/fwd-*; do
     [ -e "$f" ] || continue
     read pid since < $f
     rows="$rows{\"id\":\"${f##*/fwd-}\",\"pid\":$pid,\"since\":$since},"
   done
-  echo "{\"ok\":true,\"forwards\":[${rows%,}]}";;
-"forward rm") rm -f $S/fwd-$3; echo '{"ok":true}';;
+  echo "{\"ok\":true,\"carried\":[${rows%,}]}";;
+"net forward")
+  case "$4" in --end) rm -f $S/fwd-$3; echo '{"ok":true}';; *) next; echo "$n $n.5" > $S/fwd-$3; echo "{\"ok\":true,\"forward\":{\"id\":\"$3\",\"pid\":$n,\"since\":$n.5}}";; esac;;
 "rn up")
   if [ -e $S/slow-up ]; then trap 'echo "{\"ok\":false,\"error\":\"rn\",\"message\":\"interrupted while the RN session started\"}"; exit 130' TERM; sleep 1 & wait $!; fi
   if [ -e $S/deaf-up ]; then trap '' TERM; sleep 1; fi
@@ -147,10 +148,9 @@ case "$1 $2" in
 "rn status")
   if [ -e $S/keeper ]; then echo "{\"ok\":true,\"keeper_pid\":$(cat $S/keeper)}"; else echo '{"ok":false,"error":"rn","message":"no RN session"}'; exit 1; fi;;
 "rn down") rm -f $S/keeper; echo '{"ok":true}';;
-claim\ *)
+"device claim")
   if [ -e $S/refuse-claim ]; then echo '{"ok":false,"error":"permission","message":"device a-s1 belongs to another account, so it cannot be claimed"}'; exit 1; fi
-  echo "{\"ok\":true,\"device\":\"a-$2\",\"owner\":\"alice\"}";;
-forward\ [0-9]*) next; echo "$n $n.5" > $S/fwd-$2; echo "{\"ok\":true,\"forward\":{\"id\":\"$2\",\"pid\":$n,\"since\":$n.5}}";;
+  echo "{\"ok\":true,\"device\":\"a-$3\",\"owner\":\"alice\"}";;
 *) echo '{"ok":true}';;
 esac
 `
@@ -193,13 +193,13 @@ func TestACallThatNamesNoDeviceRunsOnTheSessionsDevice(t *testing.T) {
 	}
 	// The box names a device too: the one the session was given stays.
 	session.Learn("s1", "a-s1")
-	session.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "status"}))
-	if got := lines(t, log); got[1] != "--context box --device rowan-2 forward status --json [|]" {
+	session.Call(t.Context(), codemode.ToolNet, raw(map[string]any{"action": "status"}))
+	if got := lines(t, log); got[1] != "--context box --device rowan-2 net status --json [|]" {
 		t.Fatalf("a learned device replaced the given one: %q", got)
 	}
 	// A device the call names is that device.
-	session.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "status", "device": "other"}))
-	if got := lines(t, log); got[2] != "--context box --device other forward status --json [|]" {
+	session.Call(t.Context(), codemode.ToolNet, raw(map[string]any{"action": "status", "device": "other"}))
+	if got := lines(t, log); got[2] != "--context box --device other net status --json [|]" {
 		t.Fatalf("%q", got)
 	}
 }
@@ -223,7 +223,7 @@ func TestAnAnonymousSessionLearnsItsDeviceFromTheBox(t *testing.T) {
 	if got := session.Call(t.Context(), codemode.ToolRN, upCall()); !got.IsTrue("ok") {
 		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
 	}
-	if got := lines(t, log); len(got) != 2 || got[0] != "--context box --device a-s1 claim s1 --json [|]" || got[1] != "--context box --device a-s1 rn up RnShell --json [|]" {
+	if got := lines(t, log); len(got) != 2 || got[0] != "--context box --device a-s1 device claim s1 --json [|]" || got[1] != "--context box --device a-s1 rn up RnShell --json [|]" {
 		t.Fatalf("the front ran %q", got)
 	}
 	// Once named, a later line cannot rename it.
@@ -247,22 +247,22 @@ func TestWhatTheAgentStartedEndsWithTheSession(t *testing.T) {
 		}
 	}
 	call(codemode.ToolRN, map[string]any{"action": "up", "app": "RnShell", "forward": []any{number("18990")}})
-	call(codemode.ToolForward, map[string]any{"action": "start", "port": number("8081")})
-	call(codemode.ToolForward, map[string]any{"action": "start", "port": number("9090")})
-	call(codemode.ToolForward, map[string]any{"action": "start", "port": number("9090")}) // started again: ended once
-	call(codemode.ToolForward, map[string]any{"action": "start", "port": number("7070"), "device": "other"})
-	call(codemode.ToolForward, map[string]any{"action": "rm", "port": number("8081")}) // the agent ended it itself
-	call(codemode.ToolForward, map[string]any{"action": "status"})
+	call(codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081")})
+	call(codemode.ToolNet, map[string]any{"action": "forward", "port": number("9090")})
+	call(codemode.ToolNet, map[string]any{"action": "forward", "port": number("9090")}) // started again: ended once
+	call(codemode.ToolNet, map[string]any{"action": "forward", "port": number("7070"), "device": "other"})
+	call(codemode.ToolNet, map[string]any{"action": "forward", "port": number("8081"), "end": true}) // the agent ended it itself
+	call(codemode.ToolNet, map[string]any{"action": "status"})
 	before := len(lines(t, log))
 	session.End(t.Context())
 	got := lines(t, log)[before:]
 	want := []string{
-		"--context box --device a-s1 forward status --json [|]",
-		"--context box --device a-s1 forward rm 9090 --json [|]",
+		"--context box --device a-s1 net status --json [|]",
+		"--context box --device a-s1 net forward 9090 --end --json [|]",
 		"--context box --device a-s1 rn status --json [|]",
 		"--context box --device a-s1 rn down --json [|]",
-		"--context box --device other forward status --json [|]",
-		"--context box --device other forward rm 7070 --json [|]",
+		"--context box --device other net status --json [|]",
+		"--context box --device other net forward 7070 --end --json [|]",
 	}
 	slices.Sort(got)
 	slices.Sort(want)
@@ -287,22 +287,9 @@ func TestWhatTheAgentStartedEndsWithTheSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	broken := New(failing, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s2")
-	broken.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "start", "port": number("8081")}))
+	broken.Call(t.Context(), codemode.ToolNet, raw(map[string]any{"action": "forward", "port": number("8081")}))
 	if len(broken.started) != 0 {
 		t.Fatalf("a forward that did not start is ended later: %v", broken.started)
-	}
-}
-
-// An allowlist entry the agent adds is the agent's and says so: the front is told, for that one command, which session.
-func TestAnAgentsAllowIsMarkedAsTheAgents(t *testing.T) {
-	front, log := recordingFront(t)
-	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
-	session.Learn("s1", "a-s1")
-	session.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "allow", "target": "localhost:8081"}))
-	session.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "status"}))
-	got := lines(t, log)
-	if got[0] != "--context box --device a-s1 forward allow localhost:8081 --json [|agent:s1]" || got[1] != "--context box --device a-s1 forward status --json [|]" {
-		t.Fatalf("%q", got)
 	}
 }
 
@@ -317,12 +304,12 @@ func TestTheEndLeavesWhatThePersonPutInThePlaceOfTheAgents(t *testing.T) {
 			t.Fatalf("%s %v: %s", tool, args, got.JSON(codemode.JSONStyle{Compact: true}))
 		}
 	}
-	call(codemode.ToolForward, map[string]any{"action": "start", "port": number("9090")})
-	call(codemode.ToolForward, map[string]any{"action": "start", "port": number("9091")})
+	call(codemode.ToolNet, map[string]any{"action": "forward", "port": number("9090")})
+	call(codemode.ToolNet, map[string]any{"action": "forward", "port": number("9091")})
 	call(codemode.ToolRN, map[string]any{"action": "up", "app": "RnShell"})
 	// The person ends the agent's 9090 and RN session and starts their own in the same places.
-	person(t, front, "forward", "rm", "9090")
-	person(t, front, "forward", "9090", "--json")
+	person(t, front, "net", "forward", "9090", "--end")
+	person(t, front, "net", "forward", "9090", "--json")
 	person(t, front, "rn", "down")
 	person(t, front, "rn", "up", "Theirs", "--json")
 	before := len(lines(t, log))
@@ -331,7 +318,7 @@ func TestTheEndLeavesWhatThePersonPutInThePlaceOfTheAgents(t *testing.T) {
 	for _, line := range lines(t, log)[before:] {
 		ran = append(ran, strings.TrimSuffix(strings.TrimPrefix(line, "--context box --device a-s1 "), " --json [|]"))
 	}
-	if want := []string{"forward status", "forward rm 9091", "rn status"}; !slices.Equal(ran, want) {
+	if want := []string{"net status", "net forward 9091 --end", "rn status"}; !slices.Equal(ran, want) {
 		t.Fatalf("the end ran %q, want %q: the person's forward on 9090 and their RN session stay", ran, want)
 	}
 	if data, err := os.ReadFile(filepath.Join(filepath.Dir(front), "keeper")); err != nil || len(data) == 0 {
@@ -380,7 +367,7 @@ func TestTheEndWaitsForACallStillRunning(t *testing.T) {
 				t.Fatalf("the keeper of the call's RN session still holds the device after the session ended")
 			}
 			n := len(lines(t, log))
-			if again := session.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "status"})); again.IsTrue("ok") || len(lines(t, log)) != n {
+			if again := session.Call(t.Context(), codemode.ToolNet, raw(map[string]any{"action": "status"})); again.IsTrue("ok") || len(lines(t, log)) != n {
 				t.Fatalf("a call after the end ran: %s", again.JSON(codemode.JSONStyle{Compact: true}))
 			}
 		})
@@ -406,7 +393,7 @@ func TestACallThatStartedNothingLeavesNothingToEnd(t *testing.T) {
 	}
 }
 
-// The first rn up (or forward start) on the session's own fresh device claims it first, once: the box arms a forward only for a
+// The first rn up (or net forward) on the session's own fresh device claims it first, once: the box arms a forward only for a
 // device's owner, and a session's device is owned after its first up, which an agent's first rn up cannot wait for.
 func TestTheFirstRNOnTheSessionsOwnDeviceClaimsItFirst(t *testing.T) {
 	front, log := recordingFront(t)
@@ -415,13 +402,13 @@ func TestTheFirstRNOnTheSessionsOwnDeviceClaimsItFirst(t *testing.T) {
 	if got := session.Call(t.Context(), codemode.ToolRN, upCall()); !got.IsTrue("ok") {
 		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
 	}
-	session.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "start", "port": number("18992")}))
-	session.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "status"}))
+	session.Call(t.Context(), codemode.ToolNet, raw(map[string]any{"action": "forward", "port": number("18992")}))
+	session.Call(t.Context(), codemode.ToolNet, raw(map[string]any{"action": "status"}))
 	want := []string{
-		"--context box --device a-s1 claim s1 --json [|]",
+		"--context box --device a-s1 device claim s1 --json [|]",
 		"--context box --device a-s1 rn up RnShell --json [|]",
-		"--context box --device a-s1 forward 18992 --json [|]",
-		"--context box --device a-s1 forward status --json [|]",
+		"--context box --device a-s1 net forward 18992 --json [|]",
+		"--context box --device a-s1 net status --json [|]",
 	}
 	if got := lines(t, log); !slices.Equal(got, want) {
 		t.Fatalf("the front ran %q, want %q", got, want)
@@ -429,7 +416,7 @@ func TestTheFirstRNOnTheSessionsOwnDeviceClaimsItFirst(t *testing.T) {
 }
 
 // Only the session's own device is claimed: a device the session was given, another session's device named in a call, and calls
-// that arm nothing (status, allow, rm) never run `claim`.
+// that arm nothing (status, an ended forward) never run `claim`.
 func TestOnlyTheSessionsOwnDeviceIsClaimed(t *testing.T) {
 	front, log := recordingFront(t)
 	given := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "rowan-2")
@@ -440,7 +427,7 @@ func TestOnlyTheSessionsOwnDeviceIsClaimed(t *testing.T) {
 	own.Call(t.Context(), codemode.ToolRN, raw(map[string]any{"action": "up", "app": "RnShell", "device": "a-s2"}))
 	own.Call(t.Context(), codemode.ToolRN, raw(map[string]any{"action": "up", "app": "RnShell", "device": "a-s1x"}))
 	own.Call(t.Context(), codemode.ToolRN, raw(map[string]any{"action": "status"}))
-	own.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "rm", "port": number("1")}))
+	own.Call(t.Context(), codemode.ToolNet, raw(map[string]any{"action": "forward", "port": number("1"), "end": true}))
 	for _, line := range lines(t, log) {
 		if strings.Contains(line, "claim") {
 			t.Fatalf("a claim was asked for: %q", lines(t, log))
@@ -468,7 +455,7 @@ func TestARefusedClaimIsTheAnswerAndArmsNothing(t *testing.T) {
 	if again := session.Call(t.Context(), codemode.ToolRN, upCall()); !again.IsTrue("ok") {
 		t.Fatalf("%s", again.JSON(codemode.JSONStyle{Compact: true}))
 	}
-	want := []string{"--context box --device a-s1 claim s1 --json [|]", "--context box --device a-s1 claim s1 --json [|]", "--context box --device a-s1 rn up RnShell --json [|]"}
+	want := []string{"--context box --device a-s1 device claim s1 --json [|]", "--context box --device a-s1 device claim s1 --json [|]", "--context box --device a-s1 rn up RnShell --json [|]"}
 	if all := lines(t, log); !slices.Equal(all, want) {
 		t.Fatalf("the front ran %q, want %q", all, want)
 	}

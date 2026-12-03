@@ -48,9 +48,12 @@ class BrokerRoutes(unittest.TestCase):
             ),
             "down": ({}, ["down"]),
             "relaunch": ({}, ["relaunch"]),
-            "devices": ({}, ["devices"]),
-            "rotate": ({"orientation": "face-up"}, ["rotate", "face-up"]),
-            "appearance": ({"style": "dark"}, ["appearance", "dark"]),
+            "device_list": ({}, ["device", "list"]),
+            "device_rotate": (
+                {"orientation": "face-up"},
+                ["device", "rotate", "face-up"],
+            ),
+            "device_appearance": ({"style": "dark"}, ["device", "appearance", "dark"]),
             "inspect": ({}, ["status"]),
         }
         rows = [
@@ -79,7 +82,7 @@ class BrokerRoutes(unittest.TestCase):
                 invoke.assert_called_with(["--json", "--device", "d2", *argv], "script")
                 self.assertTrue(result["ok"])
                 self.assertNotIn("secret", json.dumps(result))
-                if op == "devices":
+                if op == "device_list":
                     self.assertTrue(result["truncated"])
                     self.assertEqual(len(result["devices"]), 64)
 
@@ -125,17 +128,22 @@ class ScopeBroker(unittest.TestCase):
             journal=False,
             token_policy={"scopes": ["drive"], "devices": ["d2"], **TOKEN},
         )
-        for op, args in [
-            ("take", {}),
-            ("tap", {"label": "--force"}),
+        for path, options in [
+            ("tap", {"target": "--force"}),
         ]:
-            with self.subTest(op=op):
-                result = broker.handle({"op": op, "args": args})
+            with self.subTest(path=path, options=options):
+                result = broker.handle(
+                    {"op": "device", "args": {"path": path, "options": options}}
+                )
                 self.assertEqual(result["error"], "scope", result)
                 self.assertIn("permission", result["message"])
         invoke.assert_not_called()
         self.assertIsNone(broker.first_failure)
-        self.assertTrue(broker.handle({"op": "down"})["ok"])
+        self.assertTrue(
+            broker.handle({"op": "device", "args": {"path": "down", "options": {}}})[
+                "ok"
+            ]
+        )
 
     def test_device_binding_and_admin_policy(self) -> None:
         invoke = mock.Mock(return_value={"ok": True})

@@ -127,7 +127,7 @@
     {
      "layer": "unknown",
      "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "a/b/c/d/e/ok.log:1",
       "n.out:1",
@@ -156,7 +156,7 @@
     {
      "layer": "runtime",
      "action": "Review 0 Mach/XPC miss(es) and 4 ENOSYS syscall(s) recorded before failure.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "a/b/c/d/e/ok.log:1",
       "n.out:1",
@@ -194,7 +194,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
@@ -202,6 +202,6 @@
   "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
   "  Next      Re-run with --doctor enabled to capture signal traces and stall snapshots. [a/b/c/d/e/ok.log:1, n.out:1, x.stderr:1, noext:1]",
   "  Next      Review 0 Mach/XPC miss(es) and 4 ENOSYS syscall(s) recorded before failure. [a/b/c/d/e/ok.log:1, n.out:1, x.stderr:1, noext:1]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

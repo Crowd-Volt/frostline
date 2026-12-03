@@ -113,12 +113,12 @@
  },
  {
   "name": "refusal/screen/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -127,12 +127,12 @@
  },
  {
   "name": "refusal/screen/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 7 3 3\",\"ms\":0,\"next\":\"frostline swipe 300 7 3 3   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -141,12 +141,12 @@
  },
  {
   "name": "refusal/pixels/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -155,12 +155,12 @@
  },
  {
   "name": "refusal/pixels/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200 333 233\",\"ms\":0,\"next\":\"frostline swipe 300 200 333 233   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -169,12 +169,12 @@
  },
  {
   "name": "outside/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -183,12 +183,12 @@
  },
  {
   "name": "outside/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 500,20 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 167 7\",\"ms\":0,\"next\":\"frostline tap 167 7   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -197,12 +197,12 @@
  },
  {
   "name": "outside-pixels/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -211,12 +211,12 @@
  },
  {
   "name": "outside-pixels/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}\n",
   "stderr": "",
   "wire_code": "usage",
   "wire_message": "point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; ui-tree and look --labels give points)\",\"ok\":false,\"screen\":[402,874]}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"point 900,600 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 300 200\",\"ms\":0,\"next\":\"frostline tap 300 200   (pixels / 3; look gives points)\",\"ok\":false,\"screen\":[402,874]}",
   "wire_data": {
    "id": "r1"
   },
@@ -280,41 +280,13 @@
   "started": false
  },
  {
-  "name": "pixel/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \\\"not\\\"): got 'oops'\",\"ms\":0,\"next\":\"frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2\",\"ok\":false}\n",
-  "stderr": "",
-  "wire_code": "usage",
-  "wire_message": "a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \"not\"): got 'oops'",
-  "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \\\"not\\\"): got 'oops'\",\"ms\":0,\"next\":\"frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2\",\"ok\":false}",
-  "wire_data": {
-   "id": "r1"
-  },
-  "exit": 2,
-  "started": false
- },
- {
-  "name": "pixel/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \\\"not\\\"): got 'oops'\",\"ms\":0,\"next\":\"frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2\",\"ok\":false}\n",
-  "stderr": "",
-  "wire_code": "usage",
-  "wire_message": "a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \"not\"): got 'oops'",
-  "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"usage\",\"message\":\"a pixel condition is X,Y=RRGGBB or X,Y,W,H=RRGGBB@SHARE (points; ~T tolerance, != for \\\"not\\\"): got 'oops'\",\"ms\":0,\"next\":\"frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2\",\"ok\":false}",
-  "wire_data": {
-   "id": "r1"
-  },
-  "exit": 2,
-  "started": false
- },
- {
   "name": "no-session/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
   "stderr": "",
   "wire_code": "stale_session",
   "wire_message": "no app is running: nothing has been started",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
   "wire_data": {
    "id": "r1"
   },
@@ -323,12 +295,12 @@
  },
  {
   "name": "no-session/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
   "stderr": "",
   "wire_code": "stale_session",
   "wire_message": "no app is running: nothing has been started",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started\",\"ms\":0,\"next\":\"frostline up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
   "wire_data": {
    "id": "r1"
   },
@@ -337,12 +309,12 @@
  },
  {
   "name": "no-session-device/json",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
   "stderr": "",
   "wire_code": "stale_session",
   "wire_message": "no app is running: nothing has been started on device d2",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
   "wire_data": {
    "id": "r1"
   },
@@ -351,12 +323,12 @@
  },
  {
   "name": "no-session-device/human",
-  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
+  "stdout": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}\n",
   "stderr": "",
   "wire_code": "stale_session",
   "wire_message": "no app is running: nothing has been started on device d2",
   "wire_effect": "none",
-  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline apps lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
+  "row": "{\"cmd\":\"tap\",\"error\":\"no-session\",\"message\":\"no app is running: nothing has been started on device d2\",\"ms\":0,\"next\":\"frostline --device d2 up NAME   (frostline app list lists the names)\",\"ok\":false,\"state\":null,\"why\":\"never-started\"}",
   "wire_data": {
    "id": "r1"
   },

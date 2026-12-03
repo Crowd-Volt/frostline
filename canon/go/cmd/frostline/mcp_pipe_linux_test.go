@@ -75,7 +75,7 @@ func testPipeFront(core string) int {
 			return app.callCore(context.Background(), &catalog, parsed, callTarget{device: wire.DeviceID(device)}, wire.TTY{},
 				callOrigin(app.lookupEnv), true)
 		}
-		codes := []int{inner("screenshot", shot), inner("record", "--stop", take)}
+		codes := []int{inner("look", "--out", shot), inner("record", "--stop", take)}
 		result, _ := json.Marshal(map[string]any{"ok": codes[0] == 0 && codes[1] == 0, "output": fmt.Sprint(codes, report.String())})
 		_, _ = fmt.Fprintln(os.Stdout, string(result))
 		return 0
@@ -111,7 +111,7 @@ func newTestCore(t *testing.T) *testCore {
 		return service.Reply{Code: 1, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: err.Error()}}
 	}
 	handlers := map[string]service.Handler{
-		"screenshot": func(_ context.Context, c *service.Request) (service.Reply, error) {
+		"look": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			seen(c)
 			path := filepath.Join(t.TempDir(), "path.png")
 			if err := os.WriteFile(path, big, 0o600); err != nil {
@@ -122,7 +122,7 @@ func newTestCore(t *testing.T) *testCore {
 				return failed(err), nil
 			}
 			defer func() { _ = f.Close() }()
-			if err = c.Artifact(wire.Artifact{Name: "path", Kind: wire.ArtifactFile, Size: int64(len(big)), Mode: 0o600}, f); err != nil {
+			if err = c.Artifact(wire.Artifact{Name: "out", Kind: wire.ArtifactFile, Size: int64(len(big)), Mode: 0o600}, f); err != nil {
 				return failed(err), nil
 			}
 			return service.Reply{}, nil
@@ -181,7 +181,7 @@ func newTestCore(t *testing.T) *testCore {
 	}
 	srv, err := service.NewServer(&service.Config{
 		Admission: local.NewAdmission(uint32(os.Getuid()), "test"), //nolint:gosec // a uid
-		Verbs:     service.NewManifest(rows, nil), Decoders: decoders, Natives: natives,
+		Verbs:     service.NewManifest(rows), Decoders: decoders, Natives: natives,
 		Park: func(context.Context, principal.Principal, int64, *os.File) (string, error) {
 			core.mu.Lock()
 			defer core.mu.Unlock()

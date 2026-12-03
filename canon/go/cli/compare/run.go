@@ -151,7 +151,7 @@ func Run(ctx context.Context, o *Options, env Env) (int, *Result, *Error) {
 		switch failure.Kind {
 		case "recipe-failed":
 			result.Verdict, result.Error = RecipeFailed, failure.Message
-			result.Next = "frostline flow " + flowTarget + ", then compare again"
+			result.Next = "frostline test flow " + flowTarget + ", then compare again"
 		case "infra":
 			result.Verdict, result.Error = InfraFailed, failure.Message
 		default:
@@ -331,7 +331,7 @@ func (p *passRunner) run(ctx context.Context, baseApp, headApp string) (map[stri
 		}
 		timing := Timing{Pass: step.label, App: step.app, LaunchS: seconds(launched)}
 		flowBegan := time.Now()
-		rc, res := p.cli(ctx, "flow", p.flow, "--output", dir, "--observe")
+		rc, res := p.cli(ctx, "test", "flow", p.flow, "--output", dir, "--observe")
 		if rc != 0 && ctx.Err() != nil {
 			return nil, nil, p.interrupted()
 		}
@@ -383,7 +383,7 @@ func (p *passRunner) launch(ctx context.Context, label, app string) *Error {
 			return infra("relaunch --app %s failed: %s", app, reasonOf(rc, &res, 200))
 		}
 		if p.o.HeadReady != "" {
-			if rcWait, resWait := p.cli(ctx, "wait-for", p.o.HeadReady, "--timeout", "30"); failed(rcWait, &resWait) {
+			if rcWait, resWait := p.cli(ctx, "wait", p.o.HeadReady, "--timeout", "30"); failed(rcWait, &resWait) {
 				return infra("head-ready label %s did not appear: %s", pyRepr(p.o.HeadReady), messageOf(rcWait, &resWait, 200))
 			}
 		}

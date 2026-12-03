@@ -90,7 +90,7 @@ func TestKeeperTearsDownAfterTheGrace(t *testing.T) {
 	calls, _ := os.ReadFile(log) // #nosec G304 -- test file
 	lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[0], "--device "+record.Device+" down --json --why session keeper: agent session "+string(record.ID)+" left") ||
-		!strings.Contains(lines[0], "--started-before ") || !strings.Contains(lines[1], "data clear --all --json") {
+		!strings.Contains(lines[0], "--started-before ") || !strings.Contains(lines[1], "state clear --all --json") {
 		t.Fatalf("teardown calls %q", lines)
 	}
 }
@@ -234,8 +234,8 @@ func TestKeeperProtectsANewerSession(t *testing.T) {
 		if len(calls) == 0 || !strings.HasSuffix(calls[0], " --started-before 1799999000.123") {
 			t.Fatalf("%s: down call %q", c.answer, calls)
 		}
-		if cleared := len(calls) == 2 && strings.Contains(calls[1], "data clear --all"); cleared != c.clears || len(calls) > 2 {
-			t.Errorf("%s: calls %q, want data clear %t", c.answer, calls, c.clears)
+		if cleared := len(calls) == 2 && strings.Contains(calls[1], "state clear --all"); cleared != c.clears || len(calls) > 2 {
+			t.Errorf("%s: calls %q, want state clear %t", c.answer, calls, c.clears)
 		}
 		if c.said != "" && (len(said) != 1 || !strings.Contains(said[0], c.said)) {
 			t.Errorf("%s: said %q", c.answer, said)

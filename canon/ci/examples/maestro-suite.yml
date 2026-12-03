@@ -4,8 +4,8 @@
 #
 # Shape of a job (one ARM runner, up to 4 Frostline devices):
 #   1. fixtures reset by a script that lives in the runner image, in the background
-#   2. the app's simulator build, from a trusted producer run, then `frostline add`
-#   3. `frostline flow --devices N` over the app's .maestro tree (its config.yaml flow globs), or a matrix of runners
+#   2. the app's simulator build, from a trusted producer run, then `frostline app add`
+#   3. `frostline test flow --devices N` over the app's .maestro tree (its config.yaml flow globs), or a matrix of runners
 #   4. JUnit and screenshots as artifacts
 #
 # Trust model (read README.md "Trust model" before changing any of this):
@@ -68,7 +68,7 @@ jobs:
           python3 -c "import sys; sys.exit(0 if tuple(map(int,'$kernel'.split('.'))) >= (6,11) else 1)" ||
             { echo "::error::kernel $kernel: Frostline devices need 6.11 or newer"; exit 1; }
           frostline version | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["release"], d["recipe"])'
-          frostline devices --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["live"], d'
+          frostline device list --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["live"], d'
 
       - uses: actions/checkout@v4      # pin to a commit SHA in your repository
         with:
@@ -99,7 +99,7 @@ jobs:
           find "$app" -type f -size +4k -exec sh -c 'for f; do
             case "$(head -c 4 "$f" | od -An -tx1 | tr -d " \n")" in cffaedfe|cafebabe) chmod 755 "$f";; esac
           done' sh {} +
-          frostline add "$app" --shared
+          frostline app add "$app" --shared
 
       - name: Wait for the fixtures
         run: |
@@ -114,7 +114,7 @@ jobs:
         run: |
           matrix=(); [ "$SHARDS" -gt 1 ] && matrix=(--shards "$SHARDS" --shard-index "${{ matrix.shard }}")
           timings=(); [ -f .github/frostline/timings.json ] && timings=(--timings .github/frostline/timings.json)
-          frostline flow app/.maestro --config .github/frostline/maestro-config.yaml --pin 'payments/*=1' \
+          frostline test flow app/.maestro --config .github/frostline/maestro-config.yaml --pin 'payments/*=1' \
             --devices "$DEVICES" "${matrix[@]}" "${timings[@]}" --deadline 360 \
             --env-file "$RUNNER_TEMP/flow.env" --out "$OUT" --json > "$RUNNER_TEMP/flow.json"
 
@@ -132,5 +132,5 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          frostline devices --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("live devices:", d["live"])'
+          frostline device list --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("live devices:", d["live"])'
           rm -rf "$RUNNER_TEMP/$APP_NAME.app" "$RUNNER_TEMP/flow.env"

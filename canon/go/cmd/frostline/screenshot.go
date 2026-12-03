@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"frostline/schema"
 )
@@ -21,26 +20,17 @@ type screenshotReply struct {
 	published bool
 }
 
-func screenshotResult(args schema.RawArgs, cwd, home string) *screenshotReply {
+// lookOutResult is the caller's side of `look --out PATH`: the destination as the core will write it (~ expanded; - is the PNG on
+// stdout and needs none). It is nil for a look that saves nothing.
+func lookOutResult(args schema.RawArgs, home string) *screenshotReply {
 	var path string
-	_ = json.Unmarshal(args["path"], &path)
-	if path == "-" {
+	if json.Unmarshal(args["out"], &path) != nil || path == "" || path == "-" {
 		return nil
 	}
-	if path == "" {
-		const tempDir = "/tmp"
-		name := "frostline-" + time.Now().Format("150405") + ".png"
-		path = filepath.Join(tempDir, name)
-		for _, dir := range []string{cwd, home, tempDir} {
-			if syscall.Access(dir, 2) == nil {
-				path = filepath.Join(dir, name)
-				break
-			}
-		}
-	} else if home != "" && (path == "~" || strings.HasPrefix(path, "~/")) {
+	if home != "" && (path == "~" || strings.HasPrefix(path, "~/")) {
 		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
 	}
-	args["path"], _ = json.Marshal(path)
+	args["out"], _ = json.Marshal(path)
 	return &screenshotReply{path: path}
 }
 
@@ -48,7 +38,7 @@ func (s *screenshotReply) write(app *frontend, code int, jsonMode bool) {
 	if code == 0 {
 		path, _ := json.Marshal(s.path)
 		if jsonMode {
-			_, _ = fmt.Fprintf(app.stdout, `{"ok": true, "cmd": "screenshot", "path": %s, "message": null}`+"\n", path)
+			_, _ = fmt.Fprintf(app.stdout, `{"ok": true, "cmd": "look", "path": %s, "message": null}`+"\n", path)
 		} else {
 			_, _ = fmt.Fprintln(app.stdout, "✓ Saved", s.path)
 		}
@@ -77,11 +67,11 @@ func writeScreenshotFailure(app *frontend, jsonMode bool, kind, message, next st
 	if jsonMode {
 		writeScreenshotError(app, kind, message, next, code)
 	} else {
-		_, _ = fmt.Fprintf(app.stderr, "x No screenshot: %s\n  Next:  %s\n", message, next)
+		_, _ = fmt.Fprintf(app.stderr, "x No look: %s\n  Next:  %s\n", message, next)
 	}
 }
 
-const screenshotDestinationNext = "frostline screenshot PATH (choose a writable PNG path), or use - for stdout"
+const screenshotDestinationNext = "frostline look --out PATH (choose a writable PNG path), or use - for stdout"
 
 // screenshotDestination checks, before anything is captured, that the caller can write the PNG to path. It returns the
 // failure class and message, or "" when the path will do.
@@ -112,5 +102,5 @@ func writeScreenshotError(app *frontend, kind, message, next string, code int) {
 	kindJSON, _ := json.Marshal(kind)
 	messageJSON, _ := json.Marshal(message)
 	nextJSON, _ := json.Marshal(next)
-	_, _ = fmt.Fprintf(app.stdout, `{"ok": false, "cmd": "screenshot", "path": null, "error": %s, "message": %s, "next": %s, "exit": %d}`+"\n", kindJSON, messageJSON, nextJSON, code)
+	_, _ = fmt.Fprintf(app.stdout, `{"ok": false, "cmd": "look", "path": null, "error": %s, "message": %s, "next": %s, "exit": %d}`+"\n", kindJSON, messageJSON, nextJSON, code)
 }

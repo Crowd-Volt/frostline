@@ -25,7 +25,7 @@ const (
 	pushMaxPlist = 1 << 20
 )
 
-// Push serves `frostline push-file` (frostline_core.cmd_push_file): a file, or a folder, the caller sends goes into an app's home
+// Push serves `frostline state push` (frostline_core.cmd_push_file): a file, or a folder, the caller sends goes into an app's home
 // as `xcrun simctl` does it: the saved data of the app on this device, which the next launch restores, and the running app's
 // home at once when the app is up on the device. It needs the owner of the device; the same push twice leaves the same files.
 type Push struct {
@@ -44,21 +44,21 @@ type PushBudget struct {
 // for a device nobody has started, or one that runs a session from before accounts, depends on the device's live state, which
 // the handler asks first (frostline_users.device_check), so it takes the late write gate.
 func (h *Push) Native() service.Native {
-	return service.Native{Name: "push-file", Handle: h.Handle, Repeat: service.Converges}
+	return service.Native{Name: "state push", Handle: h.Handle, Repeat: service.Converges}
 }
 
-const pushNext = "frostline help push-file"
+const pushNext = "frostline state push --help"
 
 func (h *Push) refuse(c *service.Request, started time.Time, class, what, next string) (service.Reply, error) {
-	return h.refuseApp(c, "push-file", started, &ports.AppError{Class: class, What: what, Next: next}, nil)
+	return h.refuseApp(c, "state push", started, &ports.AppError{Class: class, What: what, Next: next}, nil)
 }
 
 // Handle answers one push-file call.
 func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
-	args, ok := typedArgs[schema.PushFileArgs](c.Args)
+	args, ok := typedArgs[schema.StatePushArgs](c.Args)
 	if !ok || args.App == nil || args.Source == nil {
-		return service.Reply{}, failure(wire.CodeUsage, "push-file takes an app and something to push")
+		return service.Reply{}, failure(wire.CodeUsage, "state push takes an app and something to push")
 	}
 	to := "documents"
 	if args.To != nil {
@@ -69,7 +69,7 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	case err != nil:
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the app registry could not be read")
 	case refusal != nil:
-		return h.refuseApp(c, "push-file", started, refusal, nil)
+		return h.refuseApp(c, "state push", started, refusal, nil)
 	}
 	key := dataKey(string(c.Device))
 	store := h.Files.Store(key, bundle)
@@ -79,14 +79,14 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	dest := deref0(args.Dest)
 	in, hold, refusal := h.input(ctx, c, *args.Source, dest, to)
 	if refusal != nil {
-		return h.refuseApp(c, "push-file", started, refusal, nil)
+		return h.refuseApp(c, "state push", started, refusal, nil)
 	}
 	defer h.Budget.Release(hold)
 	staged, err := h.Files.Stage(ctx, in)
 	if err != nil {
 		var refused *ports.AppError
 		if errors.As(err, &refused) {
-			return h.refuseApp(c, "push-file", started, refused, nil)
+			return h.refuseApp(c, "state push", started, refused, nil)
 		}
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the source could not be staged")
 	}
@@ -114,7 +114,7 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if err != nil {
 		var refused *ports.AppError
 		if errors.As(err, &refused) {
-			return h.refuseApp(c, "push-file", started, refused, nil)
+			return h.refuseApp(c, "state push", started, refused, nil)
 		}
 		if ctx.Err() != nil {
 			return service.Reply{}, failure(wire.CodeDeviceFailure, "the push was cancelled")
@@ -133,7 +133,7 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if live == "" {
 		res["next"] = fmt.Sprintf("frostline up %s (it finds the files in its home)", lifecycle.ShellQuote(strings.TrimSuffix(filepath.Base(shown), ".app")))
 	}
-	return h.reply(c, "push-file", started, res, func(m status.Marks) []string { return pushLines(m, res, rows) })
+	return h.reply(c, "state push", started, res, func(m status.Marks) []string { return pushLines(m, res, rows) })
 }
 
 // target is the app the caller names and its bundle id: the Info.plist the front sent for an app given by path, else the
@@ -161,11 +161,11 @@ func (h *Push) target(c *service.Request, name string) (app, bundle, shown strin
 			}
 		}
 		return "", "", "", &ports.AppError{Class: "permission", What: "that path is in the installed-app folder but does not name an app of yours or a shared one",
-			Next: "frostline apps   (your apps and the shared ones, by name)"}, nil
+			Next: "frostline app list   (your apps and the shared ones, by name)"}, nil
 	}
 	hit, found := lifecycle.ResolveApp(listed, name, "", true)
 	if !found {
-		return "", "", "", &ports.AppError{Class: "usage", What: "no added app " + observe.PyRepr(name), Next: "frostline apps"}, nil
+		return "", "", "", &ports.AppError{Class: "usage", What: "no added app " + observe.PyRepr(name), Next: "frostline app list"}, nil
 	}
 	return pickBundle(&hit, hit.Path)
 }
@@ -206,7 +206,7 @@ func (h *Push) input(ctx context.Context, c *service.Request, source, dest, to s
 		depth++ // the caller's basename is appended
 	}
 	if st.Size() > pushMaxBytes {
-		return ports.PushInput{}, 0, &ports.AppError{Class: "usage", What: "push-file takes at most 64 MiB at a time", Next: pushNext}
+		return ports.PushInput{}, 0, &ports.AppError{Class: "usage", What: "state push takes at most 64 MiB at a time", Next: pushNext}
 	}
 	hold, err := h.Budget.Reserve(ctx, c.Principal.Account, c.Principal.UID, st.Size(), min(depth, 37), in.Tree)
 	if err != nil {

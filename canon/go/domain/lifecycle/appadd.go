@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-// The rules of `frostline add` that need no host: what a registry name may be, whose an app is, and the fingerprints the
+// The rules of `frostline app add` that need no host: what a registry name may be, whose an app is, and the fingerprints the
 // registry keeps beside a copy. They are frostline_users.app_name_error / namespaced / app_check and frostline_human's
 // check_archive_entry, _tree_rows and _digest, kept byte for byte where an older record is compared with a new one.
 

@@ -248,7 +248,7 @@
     {
      "layer": "runtime",
      "action": "Review 10 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "a.lldb:29",
       "a.lldb:37",

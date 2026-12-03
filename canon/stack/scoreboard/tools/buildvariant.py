@@ -16,7 +16,7 @@ launch flags on the twin; `"linux_variant": V` adds a launch variant for the twi
 import hashlib, json, os, shutil, subprocess, tarfile, zipfile
 from pathlib import Path
 
-SUFFIX = '.linux'   # `frostline add --name` takes [0-9A-Za-z.-]+
+SUFFIX = '.linux'   # `frostline app add --name` takes [0-9A-Za-z.-]+
 DASH = '—'
 
 
@@ -78,7 +78,7 @@ def _safe_members(tf, dest):
 
 def unpack(src, cache):
     """src (archive or .app dir) -> (app_path, info). Archives unpack once into cache/<sha12>/ (kept between runs, so an
-    unchanged bundle keeps its path and `frostline add` keeps the added copy)."""
+    unchanged bundle keeps its path and `frostline app add` keeps the added copy)."""
     src = Path(src)
     info = {'bundle': str(src)}
     if src.is_dir():

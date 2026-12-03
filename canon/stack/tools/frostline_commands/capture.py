@@ -142,19 +142,14 @@ def _record(
     default_duration = a.seconds is None
     duration = 10.0 if default_duration else a.seconds
     video_format = getattr(a, "video_format", None)
-    trim_idle = getattr(a, "trim_idle", None)
-    if trim_idle is not None:
-        trim_idle = host.dur(
-            trim_idle, "--trim-idle", "s", n=host.session_time_scale(session)
-        )
-    a.video = a.video or bool(video_format or trim_idle is not None)
+    a.video = a.video or bool(video_format)
     video_format = video_format or "mkv"
     min_frames = getattr(
         a, "min_frames", 1
     )  # the CLI default is 2; a caller that builds its own arguments keeps every take
     start_on_motion, motion_timeout = (
         getattr(a, "start_on_motion", False),
-        getattr(a, "motion_timeout", REC.MOTION_TIMEOUT),
+        REC.MOTION_TIMEOUT,
     )
     owner_gone = None
     if getattr(
@@ -263,7 +258,7 @@ def _record(
                 next=next_hint,
             )
     if (
-        a.video and not a.raw and not REC.ffmpeg()
+        a.video and not REC.ffmpeg()
     ):  # lab 4 L4-0189 (dogfood 4.34 #5): say so before recording
         print(
             f"frostline record: --video needs ffmpeg, which is not installed: {host.FFMPEG_INSTALL} (recording the frames only)",
@@ -364,12 +359,6 @@ def _record(
     motion_on = motion_required or (
         rect is not None and getattr(a, "watch_window", False)
     )
-    if (a.strip or a.slowmo) and a.raw:
-        raise host.Fail(
-            "usage",
-            "--strip reads PNG frames; drop --raw",
-            next="frostline record DIR --slowmo N --strip",
-        )
     if crop and motion_on and host._motion_state(s).exists():
         if motion_required:
             raise host.Fail(
@@ -417,7 +406,7 @@ def _record(
             raise host.Fail(
                 "permission",
                 f"cannot use the state tmp dir for the native take: {e}",
-                next="frostline doctor --host",
+                next="frostline doctor",
             ) from e
         nscale = 0 if a.scale == "native" else int(a.scale)
 
@@ -434,7 +423,6 @@ def _record(
             frame_out,
             a.seconds,
             scale=nscale,
-            raw=a.raw,
             max_mb=a.max_mb,
             time_scale=host._record_time_scale(s),
             clock=lambda: host._record_clock(s),
@@ -456,7 +444,6 @@ def _record(
             frame_out,
             a.seconds,
             region=region,
-            raw=a.raw,
             max_mb=a.max_mb,
             size=host.screen_size(s),
             time_scale=host._record_time_scale(s),
@@ -475,9 +462,7 @@ def _record(
     old_int = host.signal.signal(
         host.signal.SIGINT, lambda *x: setattr(rec, "stop", True)
     )
-    rate_hold = host._record_rate_hold(
-        s, getattr(a, "adaptive_rate", False)
-    )  # lane active-density r3
+    rate_hold = host._record_rate_hold(s, False)  # lane active-density r3
     try:
         authorize(wait=True)
         # active-density r7: a recording consumes every frame, so DisplayHost draws them while it runs. The lease is taken here,
@@ -602,12 +587,10 @@ def _record(
         (out / "summary.json").write_text(json.dumps(redact(summ), indent=1))
     if quality_note:
         summ["quality_note"] = quality_note
-    if a.video and not a.raw and not failure and not summ.get("video_live"):
-        ad = None
-        if not a.no_audio:  # lab 4 L4-0155: the device audio capture (lab 2 C109), when the session has one
-            import frostline_audio as FA
+    if a.video and not failure and not summ.get("video_live"):
+        import frostline_audio as FA  # lab 4 L4-0155: the device audio capture (lab 2 C109), when the session has one
 
-            ad = FA.find(s.get("frames"), s.get("run"))
+        ad = FA.find(s.get("frames"), s.get("run"))
         summ.update(
             REC.encode(
                 out,
@@ -616,7 +599,6 @@ def _record(
                 audio_dir=ad,
                 redact=redact,
                 video_format=video_format,
-                trim_idle=trim_idle,
             )
         )
         summ["video_wanted"] = True

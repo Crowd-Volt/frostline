@@ -219,7 +219,7 @@ class Command(unittest.TestCase):
         with self.assertRaises(F.Fail) as caught:
             F.app_data_fork('default', self.store, BUNDLE, 0.0001)   # 104 bytes
         self.assertEqual(caught.exception.kind, 'usage')
-        self.assertIn('--from-limit-mib', caught.exception.extra['next'])
+        self.assertIn('a copy may carry', caught.exception.extra['next'])
         self.assertFalse((self.store / 'home').exists())
 
     def test_a_device_keeps_its_own_name_as_its_data_key(self):
@@ -228,8 +228,10 @@ class Command(unittest.TestCase):
         self.assertEqual(F.app_data_device(), 'a-s1')
 
     def test_the_options_exist_for_the_cli_and_for_mcp(self):
-        args = F.parser().parse_args(['up', 'Hello', '--from', 'a-s1', '--from-limit-mib', '64'])
-        self.assertEqual((args.from_device, args.from_limit_mib), ('a-s1', 64))
+        args = F.parser().parse_args(['up', 'Hello', '--from', 'a-s1'])
+        self.assertEqual(args.from_device, 'a-s1')
+        with self.assertRaises(SystemExit):   # SURFACE-V2 census: the copy limit is not an option
+            F.parser().parse_args(['up', 'Hello', '--from', 'a-s1', '--from-limit-mib', '64'])
 
 
 if __name__ == '__main__':

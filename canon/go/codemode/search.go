@@ -111,7 +111,7 @@ func (s *Surface) ranked(terms []string, namespace string) []Entry {
 		}
 	}
 	if namespace == "" {
-		for _, tool := range machineSearchEntries() {
+		for _, tool := range s.machineSearchEntries() {
 			pool = append(pool, candidate{tool.Entry, tool.keywords})
 		}
 	}

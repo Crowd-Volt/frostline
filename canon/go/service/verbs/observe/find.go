@@ -5,18 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/observe"
 	"frostline/ports"
-	"frostline/schema"
 	"frostline/service"
 )
-
-// hitLimit is how many matches the app's hit test is asked about.
-const hitLimit = 64
 
 // searched is what one search of the screen found.
 type searched struct {
@@ -28,87 +23,13 @@ type searched struct {
 	byOCR bool
 }
 
-// find lists the visible nodes that carry a label, in interface points, waiting for one when --wait says so, and scrolling to one
-// when --scroll says so.
-func (v *Verbs) find(ctx context.Context, c *service.Request) (service.Reply, error) {
-	r := v.begin(c, "find")
-	args, ok := service.TypedArguments(c.Args).(*schema.FindArgs)
-	if !ok {
-		return r.failed(fail("usage", "invalid find arguments")), nil
-	}
-	if f := v.findUsage(r, args); f != nil {
-		return r.failed(f), nil
-	}
-	obs, refused, ok := v.opened(ctx, c, r, "find")
-	if !ok {
-		return refused, nil
-	}
-	label := deref(args.Label)
-	unique := flag(args.Unique)
-	wait, f := r.duration(args.Wait, 0, "--wait", true, true)
-	if f != nil {
-		return r.failed(f), nil
-	}
-	found, report, f := v.seek(ctx, c, r, obs, args, wait)
-	if f != nil {
-		return r.failed(f), nil
-	}
-	screen, hits, drawn, byOCR := found.screen, found.hits, found.drawn, found.byOCR
-	if len(hits) == 0 {
-		return r.failed(noMatch(label, &screen, report)), nil
-	}
-	if unique && len(hits) != 1 {
-		return r.failed(ambiguous(&screen, hits)), nil
-	}
-	annotated := v.annotate(ctx, obs, screen.Nodes, hits)
-	picked := make([]observe.Node, len(hits))
-	for i, index := range hits {
-		picked[i] = screen.Nodes[index]
-	}
-	picked = observe.ToInterface(picked, &screen.Geometry, screen.Orientation)
-	matches := make([]*object, len(picked))
-	for i := range picked {
-		n := &picked[i]
-		var name any
-		if text := firstNonEmpty(n.Label, n.Text); text != "" {
-			name = text
-		}
-		match := newObject().set("i", n.ID).set("label", name).set("c", pyList(n.Center)).set("f", pyList(n.Frame)).set("cls", n.Class).
-			set("button", n.Button)
-		if hit, found := annotated[n.ID]; found && hit.Hit != nil && !*hit.Hit {
-			match.set("hit", false)
-			if hit.By != nil {
-				match.set("hit_by", *hit.By)
-			}
-			if hit.ByCls != "" {
-				match.set("hit_by_cls", hit.ByCls)
-			}
-		}
-		switch {
-		case byOCR:
-			match.set("drawn", "ocr")
-		case flag(args.Drawn):
-			match.set("drawn", drawn[n.ID])
-		}
-		matches[i] = match
-	}
-	if err := obs.Check(ctx); err != nil {
-		return r.failed(readFailure(err)), nil
-	}
-	reply := newObject().set("ok", true).set("matches", matches)
-	if report != nil {
-		reply.set("scroll", report)
-	}
-	return r.finish(reply), nil
-}
-
 // noMatch is the failure of a search that found nothing.
 func noMatch(label string, screen *ports.Screen, report *observe.ScrollReport) *service.Failure {
 	failed := fail("not-found", fmt.Sprintf("no visible node labelled %s%s", observe.PyRepr(label), report.Note())).With("visible", encode(observe.VisibleNames(screen.Nodes, 60)))
 	if report != nil {
 		failed.Set("scroll", encode(report))
 	}
-	return failed.With("next", encode("frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10"))
+	return failed.With("next", encode("frostline look   (the visible labels), or wait LABEL --timeout 10"))
 }
 
 // ambiguous is the failure of --unique over more than one match.
@@ -117,7 +38,7 @@ func ambiguous(screen *ports.Screen, hits []int) *service.Failure {
 }
 
 // seek looks for the label, waiting for it up to wait app seconds and scrolling to it when --scroll says so.
-func (v *Verbs) seek(ctx context.Context, c *service.Request, r *run, obs ports.Observer, args *schema.FindArgs, wait float64) (searched, *observe.ScrollReport, *service.Failure) {
+func (v *Verbs) seek(ctx context.Context, c *service.Request, r *run, obs ports.Observer, args *findArgs, wait float64) (searched, *observe.ScrollReport, *service.Failure) {
 	deadline := r.clock.Now().Add(time.Duration(wait * float64(r.scale) * float64(time.Second)))
 	found, f := v.search(ctx, r, obs, args, deadline)
 	if f != nil {
@@ -130,7 +51,7 @@ func (v *Verbs) seek(ctx context.Context, c *service.Request, r *run, obs ports.
 }
 
 // search reads the screen until a label matches or the deadline passes, and with --drawn until a match holds ink.
-func (v *Verbs) search(ctx context.Context, r *run, obs ports.Observer, args *schema.FindArgs, deadline time.Time) (searched, *service.Failure) {
+func (v *Verbs) search(ctx context.Context, r *run, obs ports.Observer, args *findArgs, deadline time.Time) (searched, *service.Failure) {
 	label, contains := deref(args.Label), flag(args.Contains)
 	tw := newTreeWait(obs, r.clock, 300*time.Millisecond)
 	out := searched{drawn: map[observe.NodeID]bool{}}
@@ -222,32 +143,7 @@ func notDrawn(label string, inks []*observe.Ink, nodes []observe.Node, hits []in
 		frames = append(frames, pyList(nodes[index].Frame))
 	}
 	return fail("not-drawn", fmt.Sprintf("%s is in the ui-tree but not drawn: no ink in its frame%s and OCR does not show it",
-		observe.PyRepr(label), plural)).With("ink", encode(shares)).With("frames", encode(frames)).With("next", encode("frostline screenshot   (is it on screen?), or tap --text LABEL (OCR)"))
-}
-
-// annotate asks the app's hit test about the matches a selector may tap (visible, centred, not a hosted node), at most 64. The hit
-// test never fails a find: without an answer the matches are left as they are.
-func (v *Verbs) annotate(ctx context.Context, obs ports.Observer, nodes []observe.Node, hits []int) map[observe.NodeID]ports.Hit {
-	var ids []observe.NodeID
-	seen := map[observe.NodeID]bool{}
-	for _, index := range hits {
-		n := &nodes[index]
-		if n.Synthetic == "" && n.Hit == nil && !seen[n.ID] {
-			seen[n.ID] = true
-			ids = append(ids, n.ID)
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	if len(ids) > hitLimit {
-		ids = ids[:hitLimit]
-	}
-	got, err := obs.Hits(ctx, ids)
-	if err != nil {
-		return nil
-	}
-	return got
+		observe.PyRepr(label), plural)).With("ink", encode(shares)).With("frames", encode(frames)).With("next", encode("frostline look --out PATH   (is it on screen?), or tap --text LABEL (OCR)"))
 }
 
 // candidates are the first eight matches, as a failed selection names them: no secure field's label.
@@ -270,31 +166,4 @@ func truncateText(s string, n int) string {
 		return s
 	}
 	return string(runes[:n])
-}
-
-// findLines is the readable answer of find: how many, and the first five with where they are.
-func findLines(reply *object) string {
-	if reply == nil {
-		return ""
-	}
-	var matches []struct {
-		Label *string   `json:"label"`
-		C     []float64 `json:"c"`
-	}
-	_ = json.Unmarshal(reply.values["matches"], &matches)
-	total := len(matches)
-	parts := make([]string, 0, 5)
-	if len(matches) > 5 {
-		matches = matches[:5]
-	}
-	for _, m := range matches {
-		name := "None"
-		if m.Label != nil {
-			name = *m.Label
-		}
-		if len(m.C) == 2 {
-			parts = append(parts, fmt.Sprintf("%s at %d,%d", name, int(m.C[0]), int(m.C[1])))
-		}
-	}
-	return fmt.Sprintf("✓ Found %d: %s", total, strings.Join(parts, ", "))
 }

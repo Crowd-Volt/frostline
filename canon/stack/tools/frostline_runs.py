@@ -269,8 +269,8 @@ def take_end_for_dead_app(cur: dict) -> dict | None:
             **({'killed_by': gone['killed_by']} if gone.get('killed_by') else {})}
 
 
-WATCHDOG_NEXT = ('frostline ps   (fewer devices, takes or builds at once on this host), then frostline relaunch; '
-                 'frostline doctor --last shows the evidence')
+WATCHDOG_NEXT = ('frostline device list   (fewer devices, takes or builds at once on this host), then frostline relaunch; '
+                 'frostline autopsy shows the evidence')
 
 
 def launch_unit(s):
@@ -389,7 +389,7 @@ def app_gone(s, alive=None, scrub=None):
                 'next': WATCHDOG_NEXT}
     return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited while the session stayed up%s' % (pid, detail),
             'app_exit': exit_,
-            'next': 'frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), '
+            'next': 'frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), '
                     'then frostline relaunch'}
 
 

@@ -70,21 +70,21 @@ class FlowRedaction(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
             SSF.STORE.put('@solo', {'run': str(run)})
-            args = ['flow', '--env=KEY=inline-fixture', '--env', 'OTHER=separate-fixture',
+            args = ['test', 'flow', '--env=KEY=inline-fixture', '--env', 'OTHER=separate-fixture',
                     '-eSHORT=short-fixture', 'plan.yaml']
             result = {'cmd': 'flow', 'ok': True}
             with mock.patch.dict(F.CALL, {'argv': args}):
                 F.transcript(result)
                 self.assertEqual(F.CALL['argv'], args)
             entry = json.loads((run / 'agent-calls.jsonl').read_text())
-            self.assertEqual(entry['argv'], ['flow'])
+            self.assertEqual(entry['argv'], ['test', 'flow'])
             self.assertEqual(entry['result'], result)
 
     def test_dry_run_does_not_create_session_transcript(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
             SSF.STORE.put('@solo', {'run': str(run)})
-            args = ['flow', '--dry-run', '--env=KEY=secret-fixture', 'plan.yaml']
+            args = ['test', 'flow', '--dry-run', '--env=KEY=secret-fixture', 'plan.yaml']
             with mock.patch.dict(F.CALL, {'argv': args}):
                 F.transcript({'cmd': 'flow', 'dry_run': True})
             self.assertFalse((run / 'agent-calls.jsonl').exists())
@@ -225,7 +225,7 @@ else:
             M.names_used([None] * 50_001)
 
     def test_dry_run_never_reads_the_live_session_for_evidence(self) -> None:
-        words = ['flow', '--dry-run', '/fixture.yml']
+        words = ['test', 'flow', '--dry-run', '/fixture.yml']
         bounds = []
         with mock.patch.object(F, 'ARGV', words), \
                 mock.patch.object(F, 'RUN_OWNER_ONLY', False), \

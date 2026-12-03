@@ -18,7 +18,7 @@ func claimArgs(t *testing.T, raw string) service.Args {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := service.NativeDecoders(&cat)["claim"](json.RawMessage(raw))
+	args, err := service.NativeDecoders(&cat)["device claim"](json.RawMessage(raw))
 	if err != nil {
 		t.Fatal(err)
 	}

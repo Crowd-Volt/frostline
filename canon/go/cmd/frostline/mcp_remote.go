@@ -35,9 +35,6 @@ func (app *frontend) remoteMCP(ctx context.Context, tokens []string, device wire
 		return 0
 	}
 	options, problem := parseMCP(words)
-	if problem == "" && options.listTools {
-		problem = "--list-tools reports this machine's kit; run it on the box"
-	}
 	if problem != "" {
 		return writeCommandError(app.stdout, app.stderr, "mcp", jsonMode, render.ClientUsage,
 			"through a context, frostline mcp takes --device, --session, --name, --keep and --grace ("+problem+")", "frostline mcp --help", 2)

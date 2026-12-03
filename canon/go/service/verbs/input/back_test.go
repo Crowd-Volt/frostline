@@ -98,17 +98,17 @@ func (b *box) points(i int) []string {
 func TestBackTapsTheNavigationBarsBackItemOnceAndAnswersAsPythonDid(t *testing.T) {
 	b := newBox(t)
 	b.app = &appScreen{screens: [][]locator.Node{aboutScreen(), generalScreen()}}
-	got := b.run("one", "back")
+	got := b.run("one", "key", "back")
 	if got.outcome.Code != 0 || len(b.sent) != 1 {
 		t.Fatalf("%+v %s, %d plans", got.outcome, got.raw, len(b.sent))
 	}
 	has(t, got, `"ok":true,"how":"nav-back","changed_by":"navigation","navigated":true,"changed_share":0.0,"navigation_inputs":1,"back_s":`)
 	has(t, got, `"plan":7,"tap":[38,84.2],"label":"Back","cls":null,"settled_s":`)
-	has(t, got, `"cmd":"back"`)
+	has(t, got, `"cmd":"key"`)
 	if points := strings.Join(b.points(0), " "); points != "1@38,84.2 3@38,84.2" {
 		t.Fatalf("sent %s", points)
 	}
-	if len(b.records.kept) != 1 || !strings.Contains(string(b.records.kept[0]), `"back"`) {
+	if len(b.records.kept) != 1 || !strings.Contains(string(b.records.kept[0]), `"kind": "key"`) {
 		t.Fatalf("last action %s", b.records.kept)
 	}
 }
@@ -116,7 +116,7 @@ func TestBackTapsTheNavigationBarsBackItemOnceAndAnswersAsPythonDid(t *testing.T
 func TestABackThatCompletesOnTheNextInputGetsOneTapOnTheStatusBar(t *testing.T) {
 	b := newBox(t)
 	b.app = &appScreen{screens: [][]locator.Node{aboutScreen(), aboutScreen(), generalScreen()}}
-	got := b.run("one", "back")
+	got := b.run("one", "key", "back")
 	if got.outcome.Code != 0 || len(b.sent) != 2 {
 		t.Fatalf("%+v %s, %d plans", got.outcome, got.raw, len(b.sent))
 	}
@@ -141,15 +141,15 @@ func TestABackThatDoesNotNavigateSaysWhetherTheScreenChanged(t *testing.T) {
 			[]string{`"error":"not-navigated"`, `"screen_changed":true`, `"how":"nav-back+nudge"`, `"changed_share":0.153`}},
 		// An app's only screen: one edge swipe, never a second one, and no nudge.
 		"no back control": {generalScreen(), 0, 15, 1, []string{`"error":"not-navigated"`, `"screen_changed":false`, `"how":"edge-swipe"`,
-			`"swipe":[2,437,276,437]`, `"orientation":1`, `nothing to go back to`, `"next":"frostline ui-tree --compact   (what is on this screen)"`}},
+			`"swipe":[2,437,276,437]`, `"orientation":1`, `nothing to go back to`, `"next":"frostline look   (what is on this screen)"`}},
 	} {
 		b := newBox(t)
 		b.app = &appScreen{screens: [][]locator.Node{tc.screen}, repaint: tc.repaint}
-		got := b.run("one", "back", "--timeout", "1")
+		got := b.run("one", "key", "back")
 		if got.outcome.Code != tc.code || len(b.sent) != tc.plans || !got.outcome.Started || got.outcome.Err.Effect != "applied" {
 			t.Fatalf("%s: %+v %+v, %d plans, %s", name, got.outcome, got.outcome.Err, len(b.sent), got.raw)
 		}
-		for _, want := range append(tc.want, `"ok":false`, `"cmd":"back"`, `"navigated":false`, `"changed_by":null`) {
+		for _, want := range append(tc.want, `"ok":false`, `"cmd":"key"`, `"navigated":false`, `"changed_by":null`) {
 			has(t, got, want)
 		}
 	}
@@ -158,11 +158,11 @@ func TestABackThatDoesNotNavigateSaysWhetherTheScreenChanged(t *testing.T) {
 func TestARepeatedBackNeverStepsBackAgain(t *testing.T) {
 	b := newBox(t)
 	b.app = &appScreen{screens: [][]locator.Node{aboutScreen(), generalScreen()}}
-	if got := b.run("one", "back"); got.outcome.Code != 0 {
+	if got := b.run("one", "key", "back"); got.outcome.Code != 0 {
 		t.Fatal(got.raw)
 	}
 	// The same request again, on the screen the first one reached: another plan under that id, which the journal refuses.
-	got := b.run("one", "back", "--timeout", "1")
+	got := b.run("one", "key", "back")
 	if got.outcome.Code == 0 || len(b.sent) != 2 && len(b.sent) != 1 {
 		t.Fatalf("%+v %s, %d plans", got.outcome, got.raw, len(b.sent))
 	}
@@ -174,24 +174,24 @@ func TestARepeatedBackNeverStepsBackAgain(t *testing.T) {
 func TestAScreenThatCannotBeReadAfterTheStepSaysTheInputWasSent(t *testing.T) {
 	b := newBox(t)
 	b.app = &appScreen{screens: [][]locator.Node{aboutScreen()}, fail: &ports.ReadError{Kind: ports.ReadNoSession}}
-	got := b.run("one", "back")
+	got := b.run("one", "key", "back")
 	if got.outcome.Code != 3 || !got.outcome.Started || got.outcome.Err.Effect != "applied" || len(b.sent) != 1 {
 		t.Fatalf("%+v %+v %s", got.outcome, got.outcome.Err, got.raw)
 	}
 	has(t, got, `"error":"no-session"`)
 }
 
-func TestBackSendsNothingWhileAFrameStepHoldsTheClockOrOnABadTimeout(t *testing.T) {
+func TestBackSendsNothingWhileAFrameStepHoldsTheClockOrWithAnOptionItDoesNotTake(t *testing.T) {
 	b := newBox(t)
 	b.app = &appScreen{screens: [][]locator.Node{aboutScreen()}}
-	if got := b.run("one", "back", "--timeout", "601"); got.outcome.Code != 2 || b.opened != 0 {
+	if got := b.run("one", "key", "back", "--count", "2"); got.outcome.Code != 2 || b.opened != 0 {
 		t.Fatalf("%+v %s", got.outcome, got.raw)
 	}
-	if got := b.run("two", "back", "--only", "buttons"); got.outcome.Code != 2 || b.opened != 0 {
+	if got := b.run("two", "key", "back", "--only", "buttons"); got.outcome.Code != 2 || b.opened != 0 {
 		t.Fatalf("%+v %s", got.outcome, got.raw)
 	}
 	b.held = heldClock()
-	if got := b.run("three", "back"); got.outcome.Code != 2 || len(b.sent) != 0 {
+	if got := b.run("three", "key", "back"); got.outcome.Code != 2 || len(b.sent) != 0 {
 		t.Fatalf("%+v %s", got.outcome, got.raw)
 	}
 }
@@ -217,7 +217,7 @@ func TestBackAnswersANavigationOnlyOnceTheDisplayIsQuiet(t *testing.T) {
 	} {
 		b := newBox(t)
 		b.app = &appScreen{screens: [][]locator.Node{aboutScreen(), generalScreen()}, presents: tc.presents, changed: tc.changed}
-		if got := b.run("one", "back", "--no-wait"); got.outcome.Code != 0 {
+		if got := b.run("one", "key", "back", "--no-settle"); got.outcome.Code != 0 {
 			t.Fatalf("%s: %s", name, got.raw)
 		}
 		if name == "long still" {

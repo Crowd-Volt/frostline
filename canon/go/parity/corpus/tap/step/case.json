@@ -8,7 +8,7 @@
     "500",
     "--step",
     "100",
-    "--no-wait"
+    "--no-settle"
   ],
   "env": {
     "HOME": "{home}",

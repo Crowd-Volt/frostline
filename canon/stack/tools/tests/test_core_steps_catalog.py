@@ -16,12 +16,12 @@ sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 import frostline_names as NAMES  # noqa: E402
 
-VERBS = json.loads((TOOLS / "verbs.json").read_text())["verbs"]
+VERBS = json.loads((TOOLS / "verbs.json").read_text())["operations"]
 
 
 def _minimal_words(step: str) -> list[str]:
     """the words the step's parser needs to get as far as the core-only check: every required argument, with a value"""
-    grammar = json.loads((TOOLS / "verbs" / f"{step}.json").read_text())["grammar"]
+    grammar = {"arguments": VERBS[step]["args"]}
     words: list[str] = []
     for arg in grammar["arguments"]:
         if not arg["required"] or arg["action"] == "help":

@@ -1,5 +1,6 @@
 """Declaration and handler for frostline tap."""
 
+from dataclasses import replace
 from enum import Enum
 from typing import Any
 
@@ -18,8 +19,14 @@ class Target(Enum):
     POINT = "point"
 
 
+def is_ref(value: object) -> bool:
+    from frostline_look import is_ref as ref
+
+    return isinstance(value, str) and ref(value)
+
+
 def plan(args: TapArgs) -> Target:
-    if args.text is not None:
+    if args.text is not None or (isinstance(args.x, str) and not is_ref(args.x)):
         return Target.TEXT
     if (isinstance(args.x, str) and args.y is not None) or (
         not isinstance(args.x, str) and (args.x is None or args.y is None)
@@ -33,18 +40,20 @@ def run(args: TapArgs, host: Host) -> Result:
         target = plan(args)
     except ValueError as error:
         raise host.Fail("usage", str(error)) from error
-    count, gap = getattr(args, "count", 1), getattr(args, "gap", None)
+    if isinstance(args.x, str) and not is_ref(args.x):
+        if args.text is not None or args.y is not None:
+            raise host.Fail("usage", "tap takes a LABEL, --text TEXT, X Y or REF")
+        args = replace(args, text=args.x, x=None)
+    count = getattr(args, "count", 1)
     if count == 2 and target is Target.TEXT:
         raise host.Fail("usage", "tap --count 2 takes X Y or REF, not --text")
-    if gap is not None and count != 2:
-        raise host.Fail("usage", "--gap goes with --count 2")
     if target is Target.TEXT:
         return host.cmd_tap_text(args)
     return tap_point(args, host)
 
 
 def tap_point(args: TapArgs, host: Host) -> Result:
-    hold = args.hold
+    hold = args.hold_ms
     if hold is None:
         hold = DOUBLE_HOLD_MS if args.count == 2 else TAP_HOLD_MS
     session = host.live_session()
@@ -75,7 +84,7 @@ def tap_point(args: TapArgs, host: Host) -> Result:
             raise host.Fail(
                 "usage",
                 "a hold over 10 s is a long press, which the Go core sends: use the installed frostline command",
-                next="frostline tap X Y --hold 20000",
+                next="frostline tap X Y --hold-ms 20000",
             )
         number, reply = host.send_plan(session, host.plan_tap(dx, dy, hold))
         state = reply.get("status")
@@ -93,7 +102,7 @@ def double_tap(
     hold: int,
 ) -> Result:
     """lab 2 P111: two taps in one injector plan (down, up, gap, down, up), so UIKit sees a double tap."""
-    gap = DOUBLE_GAP_MS if args.gap is None else args.gap
+    gap = DOUBLE_GAP_MS
     dx, dy = point
     taps = [
         host.step(host.STEP_DOWN, dx, dy, hold),

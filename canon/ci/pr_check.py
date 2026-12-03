@@ -1384,7 +1384,7 @@ def go_plan(env, *, do_lint, do_tests):
     root = REPO / 'canon/go'
     release = bool(env.get('FROSTLINE_KIT_RELEASE'))
     paths = None if release else changed_paths()
-    if paths is not None and not any(path.startswith(GO_PIN_INPUTS + ('canon/stack/tools/verbs/',))
+    if paths is not None and not any(path.startswith(GO_PIN_INPUTS)
             or path in ('canon/ci/pr_check.py', GO_PIN_SCRIPT) + GO_CODE_MODE_INPUTS or goru_input(path) for path in paths):
         return None
     if not root.is_dir():

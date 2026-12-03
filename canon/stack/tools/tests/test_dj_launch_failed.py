@@ -187,49 +187,5 @@ class Doctor(unittest.TestCase):
 
 
 
-class Bisect(unittest.TestCase):
-    """item T6: what the agent did by hand (HelloFrostline at 5 minutes ok, the Release app ok, 180 fails, 60 works)"""
-    FAILED = {'app': '/apps/DJ.app', 'minutes': 180, 'tokens': ['indiummetal', 'tz.America.New_York'], 'metro_url': None}
-
-    def run_with(self, rule, failed=None, **kw):
-        calls = []
-
-        def launch(p):
-            calls.append(p)
-            ok = rule(p)
-            return ok, None if ok else "actual private DNS-SD socket startup failed"
-        return ERR.bisect_launch(failed or self.FAILED, launch, **kw), calls
-
-    def test_the_trace_sessions_over_60_minutes_fail_and_doctor_finds_it_is_the_minutes(self):
-        r, calls = self.run_with(lambda p: p['minutes'] <= 60)
-        self.assertEqual(r['verdict'], 'option')
-        self.assertEqual(r['culprits'], ['minutes 180'])
-        self.assertLessEqual(r['ok_up_to'], 60)
-        self.assertGreater(r['fails_from'], 60)
-        self.assertIn('session length', r['sentence'])
-        self.assertIn('--minutes %d' % r['ok_up_to'], r['next'])
-        self.assertEqual(calls[0]['app'], 'settings')                        # the plain-app control first
-        self.assertEqual((calls[1]['minutes'], calls[1]['tokens']), (23, []))   # then this app with defaults
-        self.assertLessEqual(len(calls), 8)
-        self.assertTrue(all(len(c['tokens']) <= 1 for c in calls))          # one option at a time
-
-    def test_host_app_token_and_not_reproduced(self):
-        self.assertEqual(self.run_with(lambda p: False)[0]['verdict'], 'host')
-        self.assertEqual(self.run_with(lambda p: p['app'] == 'settings')[0]['verdict'], 'app')
-        r, _ = self.run_with(lambda p: 'indiummetal' not in p['tokens'])
-        self.assertEqual((r['verdict'], r['culprits']), ('option', ['variant token indiummetal']))
-        r, calls = self.run_with(lambda p: True)
-        self.assertEqual(r['verdict'], 'not-reproduced')
-        self.assertEqual(calls[-1]['tokens'], ['indiummetal', 'tz.America.New_York'])   # the last try is the failed launch itself
-        r, _ = self.run_with(lambda p: not (p['minutes'] == 180 and len(p['tokens']) == 2))
-        self.assertEqual(r['verdict'], 'combination')
-
-    def test_it_stops_at_the_launch_budget_and_says_what_it_tried(self):
-        r, calls = self.run_with(lambda p: True, max_launches=3)
-        self.assertEqual((r['verdict'], len(calls)), ('budget', 3))
-        self.assertIn('stopped after 3 launches', r['sentence'])
-
-
-
 if __name__ == '__main__':
     unittest.main()

@@ -25,7 +25,7 @@ const (
 var errScreenshotArtifact = errors.New("invalid private screenshot output")
 
 func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiveLimit int64) (string, error) {
-	if c.Verb != "add" {
+	if c.Verb != "app add" {
 		return "", nil
 	}
 	if c.InputFile == nil {
@@ -41,7 +41,7 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiv
 	return work, nil
 }
 
-// work is the core's private workspace: the one maker of the folders it stages a call's files in.
+// work is the core's private workspace: the one maker of the folders it stages call files in.
 func (b *legacyBridge) work() *workspace.Space {
 	return &workspace.Space{State: b.r.State, Proc: b.procRoot}
 }
@@ -105,7 +105,7 @@ func sendScreenshot(c *service.Request, dir string) error {
 	if c.Artifact == nil {
 		return errScreenshotArtifact
 	}
-	return c.Artifact(wire.Artifact{Name: "path", Kind: wire.ArtifactFile, Size: st.Size(), Mode: uint32(st.Mode().Perm() & 0o111)}, file)
+	return c.Artifact(wire.Artifact{Name: "out", Kind: wire.ArtifactFile, Size: st.Size(), Mode: uint32(st.Mode().Perm() & 0o111)}, file)
 }
 
 func artifactFailure(c *service.Request, started bool, err error) service.Reply {

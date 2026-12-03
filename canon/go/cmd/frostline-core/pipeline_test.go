@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -157,21 +158,21 @@ func callNative(t *testing.T, sock, name string) reply {
 		device = ""
 	}
 	body, given := map[string]string{"tap": `{"x":10,"y":20}`, "swipe": `{"x1":200,"y1":700,"x2":200,"y2":300,"ms":300}`,
-		"key": `{"name":"return","count":1}`, "type": `{"text":"hello","check":true,"verify":true}`, "tap-label": `{"label":"Next"}`,
-		"record": `{"out":"/caller/take"}`, "expect": `{"visible":["Done"]}`}[name]
+		"key": `{"name":"return","count":1}`, "type": `{"text":"hello","check":true,"verify":true}`, "gesture": `{"kind":"drag","values":["1","2","3","4"]}`,
+		"record": `{"out":"/caller/take"}`, "expect": `{"visible":["Done"]}`, "wait": `{"label":"Done"}`, "look": `{"out":"/caller/shot.png"}`}[name]
 	if !given {
 		body = `{}`
 	}
 	c := call(name, device, body, nil)
 	w := dial(t, sock)
 	switch name {
-	case "add", "test": // an app folder's or the test products' tar comes in a descriptor
+	case "app add", "test": // an app folder's or the test products' tar comes in a descriptor
 		input, err := os.CreateTemp(t.TempDir(), "app-*.tar")
 		must(t, err)
 		c.Args = json.RawMessage(`{"source":"/caller/Demo.app"}`)
 		c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}
 		if name == "test" {
-			c.Args = json.RawMessage(`{"target":"/caller/Products/run.xctestrun"}`)
+			c.Args = json.RawMessage(`{"action":"xctest","target":"/caller/Products/run.xctestrun"}`)
 			c.FDs = []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}
 		}
 		ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
@@ -179,17 +180,7 @@ func callNative(t *testing.T, sock, name string) reply {
 		must(t, w.Send(c, ro))
 		_ = ro.Close()
 		_ = input.Close()
-	case "flow": // the flow's folder comes in a descriptor
-		input, err := os.CreateTemp(t.TempDir(), "flow-*.tar")
-		must(t, err)
-		c.Args = json.RawMessage(`{"file":"/caller/flow.yaml","flow_root":"/caller"}`)
-		c.FDs = []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}}
-		ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
-		must(t, err)
-		must(t, w.Send(c, ro))
-		_ = ro.Close()
-		_ = input.Close()
-	case "push-file": // a file comes in a descriptor
+	case "state push": // a file comes in a descriptor
 		input, err := os.CreateTemp(t.TempDir(), "push-*.bin")
 		must(t, err)
 		c.Args = json.RawMessage(`{"app":"Demo","source":"/caller/f"}`)
@@ -199,13 +190,13 @@ func callNative(t *testing.T, sock, name string) reply {
 		must(t, w.Send(c, ro))
 		_ = ro.Close()
 		_ = input.Close()
-	case "multitouch": // a gesture file comes in a descriptor
+	case "gesture": // the paths file of a multitouch comes in a descriptor
 		input, err := os.CreateTemp(t.TempDir(), "gesture-*.json")
 		must(t, err)
 		_, err = input.WriteString(`[[[0,10,10],[300,20,20]]]`)
 		must(t, err)
-		c.Args = json.RawMessage(`{"path":"/caller/gesture.json"}`)
-		c.FDs = []wire.FDSpec{{Name: "path", Kind: wire.FDInFile}}
+		c.Args = json.RawMessage(`{"kind":"multitouch","values":["/caller/gesture.json"]}`)
+		c.FDs = []wire.FDSpec{{Name: "values-0", Kind: wire.FDInFile}}
 		ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
 		must(t, err)
 		must(t, w.Send(c, ro))
@@ -243,7 +234,7 @@ func TestEveryRegisteredVerbRunsThePipeline(t *testing.T) {
 		if strings.HasPrefix(native.Name, "_") || native.Name == "status" {
 			wantRows = 0 // the core's own verbs and status are not call records (calllog)
 		}
-		if len(rows) != wantRows || wantRows == 1 && !strings.Contains(rows[0], `"argv":["`+native.Name) {
+		if len(rows) != wantRows || wantRows == 1 && !strings.Contains(rows[0], `"argv":["`+strings.ReplaceAll(native.Name, " ", `","`)) {
 			t.Errorf("%s: call-log rows %q, want %d", native.Name, rows, wantRows)
 		}
 		served := logs.lines()[linesBefore:]
@@ -256,7 +247,7 @@ func TestEveryRegisteredVerbRunsThePipeline(t *testing.T) {
 				line = candidate
 			}
 		}
-		for _, want := range []string{"verb=" + native.Name, "by=go", "repeat=" + native.Repeat.String(), "exit=0"} {
+		for _, want := range []string{"verb=" + logValue(native.Name), "by=go", "repeat=" + native.Repeat.String(), "exit=0"} {
 			if !strings.Contains(line, want) {
 				t.Errorf("%s: served line %q misses %s", native.Name, line, want)
 			}
@@ -272,10 +263,10 @@ func TestAHandlerThatFailsIsAnsweredByThePipeline(t *testing.T) {
 		"look": func(context.Context, *service.Request) (service.Reply, error) {
 			return service.Reply{Code: 99, Result: json.RawMessage(`{"ok":true}`)}, errors.New("secret detail at /var/lib/frostline")
 		},
-		"screenshot": func(context.Context, *service.Request) (service.Reply, error) {
+		"expect": func(context.Context, *service.Request) (service.Reply, error) {
 			return service.Reply{}, &wire.Error{Code: wire.CodeBusy, Message: "the device is busy", Effect: wire.EffectNone}
 		},
-		"ui-tree": func(context.Context, *service.Request) (service.Reply, error) { panic("boom") },
+		"report": func(context.Context, *service.Request) (service.Reply, error) { panic("boom") },
 	}
 	var verbs []service.Native
 	for name, handle := range failures {
@@ -291,9 +282,9 @@ func TestAHandlerThatFailsIsAnsweredByThePipeline(t *testing.T) {
 		message string
 		code    int
 	}{
-		"look":       {wire.CodeDeviceFailure, "the service failed while it served look", 20},
-		"screenshot": {wire.CodeBusy, "the device is busy", 4},
-		"ui-tree":    {wire.CodeDeviceFailure, "the service failed while it served ui-tree", 20},
+		"look":   {wire.CodeDeviceFailure, "the service failed while it served look", 20},
+		"expect": {wire.CodeBusy, "the device is busy", 4},
+		"report": {wire.CodeDeviceFailure, "the service failed while it served report", 20},
 	} {
 		r := roundTrip(t, sock, call(name, "d1", `{}`, nil))
 		if r.exit == nil || r.exit.Code != want.code || r.exit.Error == nil || r.exit.Error.Code != want.errCode ||
@@ -348,4 +339,12 @@ func TestOnlyStatusAsksTheReadStageForTheSession(t *testing.T) {
 			t.Errorf("%s: ReadsSession %v", native.Name, native.ReadsSession)
 		}
 	}
+}
+
+// logValue is a name as slog prints a field's value: quoted when it has a space (a path verb).
+func logValue(name string) string {
+	if strings.ContainsAny(name, " \t\"=") {
+		return strconv.Quote(name)
+	}
+	return name
 }

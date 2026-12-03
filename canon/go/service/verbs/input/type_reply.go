@@ -137,7 +137,7 @@ func unreadType(err error) *typeFailure {
 			out.kind, out.class, out.next = "stale-session", service.ClassFailed, nextLook
 			out.message = "the session changed while type ran"
 		case ports.ReadStalled, ports.ReadTimedOut:
-			out.kind, out.class, out.next = "timeout", service.ClassTimeout, "frostline screenshot, then frostline wait-stable --timeout 20"
+			out.kind, out.class, out.next = "timeout", service.ClassTimeout, "frostline look --out PATH, then frostline wait --still --timeout 20"
 		case ports.ReadFailed, ports.ReadNoSocket, ports.ReadRelaunching:
 		}
 	}

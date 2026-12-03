@@ -3,7 +3,6 @@ package rn
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -27,7 +26,7 @@ const (
 )
 
 // Forward carries one device-scoped forward: into the Metro front through socket pairs, or (a backend) to the same port on
-// this machine's loopback. The box end is `forward agent`, run through this front; its frames travel on its standard streams.
+// this machine's loopback. The box end is `_forward-agent`, run through this front; its frames travel on its standard streams.
 type Forward struct {
 	process  *exec.Cmd
 	stdin    io.WriteCloser
@@ -52,7 +51,7 @@ type Forward struct {
 	helloSet bool
 }
 
-// StartForward starts `forward agent` for PORT. A backend forward dials 127.0.0.1:PORT for each device connection; the
+// StartForward starts `_forward-agent` for PORT. A backend forward dials 127.0.0.1:PORT for each device connection; the
 // Metro forward gives each connection to handler.
 func StartForward(ctx context.Context, cli CLI, port int, stderr io.Writer, backend bool, handler func(net.Conn)) (*Forward, error) {
 	f := &Forward{
@@ -61,7 +60,7 @@ func StartForward(ctx context.Context, cli CLI, port int, stderr io.Writer, back
 		hello:  make(chan Answer, 1), closed: make(chan struct{}), waited: make(chan struct{}),
 		pipes: map[uint32]*lforward.Pipe{}, dialing: map[uint32]bool{},
 	}
-	f.process = cli.Command(ctx, "forward", "agent", "--id", f.id, "--port", fmt.Sprint(port))
+	f.process = cli.Command(ctx, "_forward-agent", "--id", f.id, "--port", fmt.Sprint(port))
 	f.process.Cancel = func() error { return nil } // the forward ends by its input closing, in Close
 	f.said = &agentSaid{}
 	f.process.Stderr = io.MultiWriter(stderr, f.said.stderr()) // the log keeps all of it; the answer needs the last words
@@ -333,17 +332,16 @@ func socketPair() (net.Conn, net.Conn, error) {
 	return conns[0], conns[1], nil
 }
 
-var errBackendOwner = errors.New("the listener belongs to another Unix account")
+var errBackendOwner = lforward.ErrOwner
 
-// backendConnect dials the caller's backend on loopback. On Linux the listener must be this account's or root's, so a
-// process another unprivileged account put on the port never receives the app's requests; backendOwnerAllowed says why
-// root's is accepted and what that does not cover.
+// backendConnect dials the caller's backend on loopback and judges the listener by lforward.CheckOwner, the rule of
+// `net forward`: the app's requests never reach another account's server or a system one (sshd).
 func backendConnect(ctx context.Context, port int, timeout time.Duration) (net.Conn, error) {
 	conn, err := dialTimeout(ctx, "tcp", net.JoinHostPort("127.0.0.1", fmt.Sprint(port)), timeout)
 	if err != nil {
 		return nil, fmt.Errorf("rn: %w", err)
 	}
-	if err = checkListenerOwner(conn, port); err != nil {
+	if err = lforward.CheckOwner(ctx, conn); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}

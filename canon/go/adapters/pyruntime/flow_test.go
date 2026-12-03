@@ -234,7 +234,7 @@ func TestFlowPictureIsTheEnginesOwnPlainFile(t *testing.T) {
 func TestFlowsRunTheEngineInARunFolder(t *testing.T) {
 	r := wrapper(t, `
 set -e
-test "$1 $2 $3 $4" = "--run-owner-only --device d1 flow" || { echo "argv: $*" >&2; exit 90; }
+test "$1 $2 $3 $4 $5" = "--run-owner-only --device d1 test flow" || { echo "argv: $*" >&2; exit 90; }
 test "$(cat "$FROSTLINE_CORE_IO_DIR/flow/sub/a.yaml")" = "- back"
 test "$(cat "$FROSTLINE_CORE_IO_DIR/flow/login.yaml")" = "appId: x"
 test "$(head -c 8 | tr -d '"')" = "TOKEN=s" || exit 91
@@ -246,7 +246,7 @@ exit 11`)
 	made := fake.Workspace{Dir: t.TempDir()}
 	flows := Flows{CLI: r, Work: &made}
 	var stdout bytes.Buffer
-	step := &ports.FlowStep{Stdout: &stdout, Stderr: io.Discard, Device: "d1", RunOwnerOnly: true, Output: "json", Args: []string{"/home/u/login.yaml"},
+	step := &ports.FlowStep{Stdout: &stdout, Stderr: io.Discard, Device: "d1", RunOwnerOnly: true, Output: "json", Args: []string{"flow", "/home/u/login.yaml"},
 		Stdin: strings.NewReader("TOKEN=\"secret\"\n"), WantOutput: true, WantPicture: true,
 		Tree: func(dst io.Writer, _ int64) (int64, error) {
 			file := tarOf(t, entry{name: "login.yaml", body: "appId: x"}, entry{name: "sub/a.yaml", body: "- back"})

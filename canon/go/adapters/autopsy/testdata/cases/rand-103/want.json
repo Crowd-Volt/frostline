@@ -449,7 +449,7 @@
     {
      "layer": "unknown",
      "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "c.crash:16",
       "c.crash:19",
@@ -488,7 +488,7 @@
     {
      "layer": "runtime",
      "action": "Review 0 Mach/XPC miss(es) and 6 ENOSYS syscall(s) recorded before failure.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "server.log:16",
       "b.gdb:3",
@@ -526,7 +526,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / unknown]: DisplayHost exited with SIGSEGV.",
@@ -536,6 +536,6 @@
   "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
   "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [c.crash:16, c.crash:19, c.crash:9, c.crash:25, c.crash:27, c.crash:28]",
   "  Next      Review 0 Mach/XPC miss(es) and 6 ENOSYS syscall(s) recorded before failure. [server.log:16, b.gdb:3, b.gdb:13, c.crash:5]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

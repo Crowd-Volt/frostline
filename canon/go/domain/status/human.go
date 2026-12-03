@@ -221,7 +221,7 @@ func appExitLines(ev object) []string {
 func statusLines(m Marks, o object) []string {
 	st := o.str("state")
 	if !o.has("state") || st == "none" || !o.truthy("session") {
-		return []string{"No app is running.  Start one: frostline up NAME   (frostline apps lists them)"}
+		return []string{"No app is running.  Start one: frostline up NAME   (frostline app list lists them)"}
 	}
 	session := o.str("session")
 	if st == "ready" {

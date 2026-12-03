@@ -204,17 +204,13 @@ func TestStartRefusesWhatTheTakeCannotBeAsTheCLIDid(t *testing.T) {
 	}{
 		{`{"out":"/caller/x","seconds":5000}`, "--seconds 5000.0 exceeds the 1200 host seconds a take may last", "host_cap_s", true},
 		{`{"out":"/caller/x","seconds":"wall:1201s"}`, "--seconds wall:1201s exceeds the 1200 host seconds a take may last", "host_cap_s", true},
-		{`{"out":"/caller/x","raw":true,"video":true,"seconds":1}`, "--raw writes unencoded frames and --video encodes PNGs: drop --raw (PNG is the default; a 3x raw frame is 12.6 MB)", "", true},
 		{`{"out":"/caller/x","region":"1,2","seconds":1}`, "--region x,y,w,h (points)", "", false},
 		{`{"out":"/caller/x","region":"nan,0,10,10","seconds":1}`, "--region x,y,w,h (points)", "", false},
 		{`{"out":"/caller/x","min_frames":0,"seconds":1}`, "--min-frames is 1 or more (1 keeps a take of a still screen; the default 2 fails it)", "", true},
 		{`{"out":"/caller/x","max_mb":4000,"seconds":1}`, "--max-mb must be between 1 and 3840 for core recordings", "", true},
-		{`{"out":"/caller/x","raw":true,"trim_idle":"1s","seconds":1}`, "--video-format and --trim-idle encode PNG frames. Drop --raw.", "", true},
 		{`{"out":"/caller/x","owner":"abc","seconds":1}`, "--owner is PID:START_TICKS (field 22 of /proc/PID/stat)", "", true},
 		{`{"out":"/caller/x","element":"A","rect":"1,2,3,4","seconds":1}`, "choose one crop target, with PNG frames and without --region", "", false},
 		{`{"out":"/caller/x","scale":"4","seconds":1}`, "--scale native|1|2|3", "", true},
-		{`{"out":"/caller/x","start_on_motion":true,"motion_timeout":601,"seconds":1}`, "--motion-timeout must be in (0, 600] app seconds", "", true},
-		{`{"out":"/caller/x","raw":true,"strip":true,"seconds":1}`, "--strip reads PNG frames; drop --raw", "", true},
 		{`{"out":"/caller/x","native":true,"region":"1,2,3,4","seconds":1}`, "--region is not supported with --native", "", true},
 	}
 	for _, tc := range cases {
@@ -637,7 +633,7 @@ func TestARemoteCallerIsOfferedTheBoundedRecorder(t *testing.T) {
 	h := newRecord(t, liveDocs())
 	h.remote = true
 	h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 4, "out": h.output()})
-	for _, raw := range []string{`{"out":"` + callerPath + `","seconds":2,"video":true,"motion_timeout":10,"strip_count":6,"strip_every":0.5}`, `{"out":"` + callerPath + `","background":true,"fps":5,"max_mb":100}`} {
+	for _, raw := range []string{`{"out":"` + callerPath + `","seconds":2,"video":true,"strip_count":6,"strip_every":0.5}`, `{"out":"` + callerPath + `","background":true,"fps":5,"max_mb":100}`} {
 		if reply, _, _, obj := h.call(raw, wire.OutputJSON); reply.Code != 0 || obj["error"] != nil {
 			t.Fatalf("%s: exit %d %v", raw, reply.Code, obj)
 		}
@@ -645,7 +641,7 @@ func TestARemoteCallerIsOfferedTheBoundedRecorder(t *testing.T) {
 	for flag, raw := range map[string]string{
 		"--native": `{"out":"/caller/x","native":true}`, "--rect": `{"out":"/caller/x","rect":"1,2,3,4"}`, "--element": `{"out":"/caller/x","element":"Go"}`,
 		"--owner": `{"out":"/caller/x","background":true,"owner":"1:2"}`, "--motion": `{"out":"/caller/x","motion":true}`,
-		"--watch-window": `{"out":"/caller/x","background":true,"watch_window":true}`, "--release-raw": `{"out":"/caller/x","release_raw":true}`,
+		"--watch-window": `{"out":"/caller/x","background":true,"watch_window":true}`,
 	} {
 		before := h.takes.began
 		reply, _, _, obj := h.call(raw, wire.OutputJSON)

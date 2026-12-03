@@ -31,16 +31,8 @@ type Reader interface {
 	Doctor(ctx context.Context, as RunAs, q *DoctorQuery) (Report, error)
 }
 
-// DoctorQuery is one `doctor` call: the run it explains (Run, as the core resolved it; "" for the machine or the device's last run),
-// and which of its forms it is. MaxLaunches bounds a bisect's launches (0: the default).
-type DoctorQuery struct {
-	Run         string `json:"run,omitempty"`
-	MaxLaunches int64  `json:"max_launches,omitempty"`
-	Host        bool   `json:"host"`
-	Last        bool   `json:"last"`
-	Stdout      bool   `json:"stdout"`
-	Bisect      bool   `json:"bisect"`
-}
+// DoctorQuery is one `doctor` call: the check of this machine takes no words.
+type DoctorQuery struct{}
 
 // Background is what the runtime knows of the box's shared-cache job: the job and the shared cache as documents the runtime names
 // (`wait` reads them field by field and `status` shows them), whether the cache is admitted (nil on the lab route, which has none)

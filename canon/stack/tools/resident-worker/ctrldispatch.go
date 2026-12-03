@@ -732,7 +732,7 @@ func textStall(fr string, n int64, waited, timeout time.Duration) textStallInfo 
 	case !taken && !started:
 		info.state = "no-pickup"
 		info.why = "the in-app observer did not pick it up in " + strconv.FormatFloat(timeout.Seconds(), 'g', -1, 64) + "s (it is not running)"
-		info.next = "frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)"
+		info.next = "frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)"
 	case started:
 		info.state = "walking"
 		lead := ""
@@ -741,15 +741,15 @@ func textStall(fr string, n int64, waited, timeout time.Duration) textStallInfo 
 		}
 		walked := min(max(0, time.Since(modified).Seconds()), max(0, waited.Seconds())) // an old mtime cannot out-wait the wait
 		info.why = fmt.Sprintf("read %shas not finished walking the tree after %.1f s (the app's main thread is busy or blocked)", lead, walked)
-		info.next = "retry with a longer timeout (frostline wait-for LABEL --timeout 20), or ui-tree --compact to read less; " + relaunch
+		info.next = "retry with a longer timeout (frostline wait LABEL --timeout 20), or look (it reads less); " + relaunch
 	case n > 1 && stuckBefore(fr, n):
 		info.state = "blocked"
 		info.why = "the app's main thread has not started this read or the one before it (blocked)"
-		info.next = "frostline relaunch (restarts the app, keeps its data); a longer wait (frostline wait-for LABEL --timeout 20) only helps if the app is busy rather than blocked"
+		info.next = "frostline relaunch (restarts the app, keeps its data); a longer wait (frostline wait LABEL --timeout 20) only helps if the app is busy rather than blocked"
 	default:
 		info.state = "queued"
 		info.why = fmt.Sprintf("the app's main thread has not started the read after %.1f s (busy or blocked)", waited.Seconds())
-		info.next = "retry with a longer timeout (frostline wait-for LABEL --timeout 20); frostline status shows how busy the host is; " + relaunch
+		info.next = "retry with a longer timeout (frostline wait LABEL --timeout 20); frostline status shows how busy the host is; " + relaunch
 	}
 	return info
 }
@@ -918,7 +918,7 @@ func (d *ctrlDevice) contextID(cur map[string]any, fr string, deadline time.Time
 		return c, nil
 	}
 	return 0, cfail("not-found", "no CA context id yet (the app has not logged a uis-initialization row with a level-0 context)",
-		map[string]any{"next": "frostline wait-stable, then repeat the call"})
+		map[string]any{"next": "frostline wait --still, then repeat the call"})
 }
 
 // contextFromFrames is frostline_framelogs.context_id in its bounded mode: the 512 first uis-initialization rows, newest
@@ -1054,9 +1054,9 @@ func pointCheck(w, h, x, y float64) error {
 	if x/3 >= 0 && x/3 < w && y/3 >= 0 && y/3 < h {
 		fixed := fmt.Sprintf("%d %d", roundEven(x/3), roundEven(y/3))
 		return cfail("usage", msg+": these look like pixels of a 3x picture; in points they are "+fixed,
-			map[string]any{"next": "frostline tap " + fixed + "   (pixels / 3; ui-tree and look --labels give points)", "screen": screen})
+			map[string]any{"next": "frostline tap " + fixed + "   (pixels / 3; look gives points)", "screen": screen})
 	}
-	return cfail("usage", msg, map[string]any{"next": "frostline ui-tree --compact   (the frames of what is on screen, in points)", "screen": screen})
+	return cfail("usage", msg, map[string]any{"next": "frostline look   (the frames of what is on screen, in points)", "screen": screen})
 }
 
 // pyG is Python's '%g'.

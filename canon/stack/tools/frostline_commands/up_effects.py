@@ -197,7 +197,7 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
 
 
 def launch(a: argparse.Namespace, host: Host) -> Launched | Result:
-    # The Metal layer logs its present-to-present statistics every N frames, in every launch: `frostline stats` reads them as the
+    # The Metal layer logs its present-to-present statistics every N frames, in every launch: `frostline frame stats` reads them as the
     # app's frame rate, with no relaunch (measured: no cost in first UI, CPU or memory, w2-observe r14). It reaches the app as every
     # FROSTLINE_CHILD_ENV_* variable does; a caller's own value of the variable (0 = off) is kept. Set before the standby claim
     # compares this launch's FROSTLINE_* environment with the standby's, which the same default made (canary 11-30).
@@ -509,7 +509,7 @@ def reserve_launch(
                 "busy",
                 f"All {host.DEVICE_MAX:d} devices are in use. End one you no longer need (`frostline --device dN down`), then try again.",
                 holders=held,
-                next="frostline devices   (who holds which device)",
+                next="frostline device list   (who holds which device)",
             )
     trace_stop = (
         host.readahead_start(a) if overlay_expected is None else None
@@ -731,10 +731,6 @@ def stage_launch(
         "doctor": bool(getattr(a, "doctor", False)),
         "ui_timeout": float(getattr(a, "ui_timeout", None) or 300),
     }
-    if getattr(
-        a, "frame_rate", None
-    ):  # lane active-density r3: per-device choice of the adaptive frame rate
-        s["frame_rate_mode"] = a.frame_rate
     if device_type_info:
         s["device_type"] = device_type_info
     s["framestats"] = (
@@ -787,7 +783,7 @@ def stage_launch(
         raise host.Fail(
             "usage",
             f"no app at {a.app}",
-            next="frostline apps   (or: frostline add PATH.app)",
+            next="frostline app list   (or: frostline app add PATH.app)",
         )
     if getattr(
         a, "xct", None
@@ -901,7 +897,7 @@ def stage_launch(
             )
         if source:
             s["app_data"]["forked_from"] = host.app_data_fork(
-                source, store, s["app"]["bundle_id"], getattr(a, "from_limit_mib", None)
+                source, store, s["app"]["bundle_id"]
             )
         s["app_data"]["restore"] = (
             "saved data"
@@ -1264,7 +1260,7 @@ def finish_launch(
             lo,
         )
         h = re.search(
-            r"frostline: this (?:Flutter|Metal) app launches without Metal and may draw blank \(([^\n]*)\); `frostline selftest`",
+            r"frostline: this (?:Flutter|Metal) app launches without Metal and may draw blank \(([^\n]*)\); `frostline doctor`",
             le,
         )
         if m:  # canon4.24: 'flutter-auto' (Flutter.framework) or 'metal-auto' (the app imports MTLCreateSystemDefaultDevice)
@@ -1279,7 +1275,7 @@ def finish_launch(
             out["metal"] = {
                 "on": False,
                 "by": "flutter-auto",
-                "hint": h.group(1)[:200] + "; `frostline selftest` checks indium_metal",
+                "hint": h.group(1)[:200] + "; `frostline doctor` checks indium_metal",
             }
         elif re.search(r"(?:^|[+ ])indiummetal(?:$|[+ ])", s.get("variant") or ""):
             out["metal"] = {"on": True, "by": "variant"}
@@ -1305,7 +1301,7 @@ def finish_launch(
         ):  # a helper of the launch failed: its own log, by name, through the product
             out.setdefault(
                 "next",
-                "frostline doctor --last   (why), frostline logs --service list   (the launch helpers' own logs); then frostline down",
+                "frostline autopsy   (why), frostline logs --service list   (the launch helpers' own logs); then frostline down",
             )
         raise host.Fail(
             "launch-failed",
@@ -1372,7 +1368,7 @@ def finish_launch(
         if s.get("failure_kind"):
             out.update(
                 why=s["failure_kind"],
-                next=s.get("failure_next") or "frostline doctor --last",
+                next=s.get("failure_next") or "frostline autopsy",
             )
         raise host.Fail(
             "launch-failed", host.launch_failed_reason(s, None, run), **out

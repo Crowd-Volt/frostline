@@ -35,9 +35,9 @@ class UpNotFound(unittest.TestCase):
         self.assertIn('frostline up "Ice Cubes"', ERR.up_not_found_next('icecubes', names))
         n = ERR.up_not_found_next('MyCounter', names)                 # F18: built by flb, was "frostline up Hello"
         self.assertNotIn('up Hello', n)
-        self.assertIn('frostline apps', n)
+        self.assertIn('frostline app list', n)
         self.assertIn('flb run MyCounter', n)
-        self.assertEqual(ERR.up_not_found_next('MyCounter', []), 'frostline add MyCounter.app   (no apps are added yet)')
+        self.assertEqual(ERR.up_not_found_next('MyCounter', []), 'frostline app add MyCounter.app   (no apps are added yet)')
 
     def test_the_command(self):
         with tempfile.TemporaryDirectory() as d:
@@ -50,18 +50,18 @@ class Flow(unittest.TestCase):
     def test_no_launch_step_and_nothing_running(self):
         n = ERR.flow_no_app_next('hello.yaml', 'Hello')
         self.assertIn('`- launchApp`', n)
-        self.assertIn('frostline flow hello.yaml --app Hello', n)
+        self.assertIn('frostline test flow hello.yaml --app Hello', n)
         self.assertIn('launchApp', ERR.flow_no_app_next('f.yaml', None, 'dev.x.app'))
         self.assertIn('dev.x.app', ERR.flow_no_app_next('f.yaml', None, 'dev.x.app'))
 
     def test_the_hint_names_the_flows_own_app_not_the_last_one(self):
         n = ERR.flow_no_app_next('/home/u/hello.yaml', 'Hello')
-        self.assertIn('frostline flow /home/u/hello.yaml --app Hello', n)
+        self.assertIn('frostline test flow /home/u/hello.yaml --app Hello', n)
         self.assertNotIn('up Preferences', n)
 
     def test_an_unsupported_key_does_not_send_you_to_update(self):
         self.assertNotIn('frostline update', ERR.FLOW_UNSUPPORTED_NEXT)           # F19: said on the newest kit
-        self.assertIn('frostline flow --help', ERR.FLOW_UNSUPPORTED_NEXT)
+        self.assertIn('frostline test flow --help', ERR.FLOW_UNSUPPORTED_NEXT)
 
 
 class Points(unittest.TestCase):
@@ -93,7 +93,7 @@ class Points(unittest.TestCase):
 
     def test_far_outside_points_at_the_tree(self):
         f = self.refusal((5000, 5000))
-        self.assertIn('frostline ui-tree', f.extra['next'])
+        self.assertIn('frostline look', f.extra['next'])
         self.assertEqual(f.extra['screen'], [402, 874])
 
 

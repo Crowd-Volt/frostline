@@ -65,7 +65,7 @@ Every frame is an object with a string member `t`. The tables list the other mem
 | --- | --- | --- |
 | `v` | int | `1` (a server accepts N and N−1 for one release) |
 | `id` | string | `[A-Za-z0-9_-]{1,64}`, chosen by the client; receipts are looked up by it (Go type `CallID`) |
-| `verb` | string | `[a-z_][a-z0-9_-]{0,39}`; the service refuses a verb outside the public schema, internal names included |
+| `verb` | string | `[a-z_][a-z0-9_-]{0,39}`, or two such words with one space for a path verb (`state clear`, `device rotate`); the service refuses a verb outside the public schema, internal names included |
 | `args` | object | typed per verb by the generated schema; the wire checks only that it is a strict object |
 | `device` | string | `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` |
 | `deadline_ms` | int | `1..86400000`; absent means the verb's `guard.default_deadline_s` |

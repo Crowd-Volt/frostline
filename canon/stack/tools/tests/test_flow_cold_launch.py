@@ -88,7 +88,7 @@ class PublicSelection(unittest.TestCase):
         self.relaunch = self.stack.enter_context(patch.object(F, 'cmd_relaunch', return_value={}))
 
     def run_flow(self, *flags):
-        return F.cmd_flow(F.parser().parse_args(['flow', str(self.flow), '--output', str(self.root / 'out'), *flags]))
+        return F.cmd_flow(F.parser().parse_args(['test', 'flow', str(self.flow), '--output', str(self.root / 'out'), *flags]))
 
     def test_public_registered_and_path_selection_all_cold_states(self):
         for target in ('Example', str(self.app)):
@@ -262,7 +262,7 @@ class PublicSelection(unittest.TestCase):
 
     def test_registry_name_and_configured_default(self):
         # a registry result is admitted, as for `up NAME`
-        named = F.flow_selection(F.parser().parse_args(['flow', str(self.flow), '--app', 'Example']))
+        named = F.flow_selection(F.parser().parse_args(['test', 'flow', str(self.flow), '--app', 'Example']))
         self.assertEqual(named, {'app': str(self.app), 'bundle_id': 'test.example'})
         from types import SimpleNamespace
         with patch.object(F, 'fixture', return_value=SimpleNamespace(BUNDLE_ID='test.example')):

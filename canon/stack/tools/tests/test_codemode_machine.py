@@ -1,5 +1,5 @@
-"""What a forward carries is on the agent's machine, so forward (and rn up) are MCP tools its front runs (agent-ax r3 F2).
-A script on the box cannot carry it: d.forward.start is declared, found by search, and says which tool to call.
+"""What a forward carries is on the agent's machine, so net forward (and rn up) are MCP tools its front runs (agent-ax r3 F2).
+A script on the box cannot carry it: d.net.forward is declared, found by search, and says which tool to call.
 
 The guest is node running the real prelude against a real Broker (codemode_bridge.py)."""
 
@@ -26,37 +26,49 @@ class MachineMethods(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"XDG_STATE_HOME": state}))
 
     def test_a_script_is_told_which_tool_runs_on_the_machine(self) -> None:
-        for call, tool in (("d.forward.start({port: 8081})", "forward"),):
+        for call, tool in (
+            ("d.net.forward({port: 8081})", "net"),
+            ("d.rn.up({app: 'A'})", "rn"),
+            ("d.rn.reload()", "rn"),
+        ):
             with self.subTest(call=call):
                 device = Device()
                 code, out, _ = bridge.run_guest(
-                    f"try {{ {call} }} catch (e) {{ return {{code: e.code, text: e.message}} }}",
+                    f"try {{ {call} }} catch (e) {{ return {{code: e.code, text: e.message, type: e.constructor.name}} }}",
                     device,
                 )
                 self.assertEqual(code, 0, out)
                 said = json.loads(out)
-                self.assertEqual(said["code"], "unsupported")
+                self.assertEqual(
+                    said["code"], "usage"
+                )  # a TypeError: the prelude refuses it, nothing is sent
+                self.assertTrue(said["type"] == "TypeError", said)
                 self.assertIn(
                     f"runs on your machine, not in a script: call the MCP tool {tool}",
                     said["text"],
                 )
                 self.assertEqual(device.verbs, [])  # nothing was sent to the box
 
-    def test_d_forward_address_asks_the_box(self) -> None:
+    def test_d_net_status_asks_the_box(self) -> None:
         device = Device(
-            forward=lambda argv: {"ok": True, "cmd": "forward", "address": "10.0.2.2"}
+            net=lambda argv: {
+                "ok": True,
+                "cmd": "net",
+                "address": "10.0.2.2",
+                "forwards": [],
+            }
         )
         code, out, _ = bridge.run_guest(
-            "return {address: d.forward.address().address}", device
+            "return {address: d.net.status().address}", device
         )
         self.assertEqual((code, json.loads(out)), (0, {"address": "10.0.2.2"}), out)
-        self.assertEqual(device.verbs, ["forward"])
+        self.assertEqual(device.verbs, ["net"])
 
     def test_the_catalog_declares_them(self) -> None:
         types = (HERE.parent / "fl.d.ts").read_text()
         for declared in (
-            "start(options: { port: number; to?: string })",
-            "address(): FrostlineResult;",
+            "forward(options: { port: number; to?: string; end?: boolean })",
+            "status(): FrostlineNetStatus;",
         ):
             self.assertIn(declared, types)
 

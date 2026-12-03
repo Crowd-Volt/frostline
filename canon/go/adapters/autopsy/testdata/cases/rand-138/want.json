@@ -226,7 +226,7 @@
     {
      "layer": "unknown",
      "action": "Re-run with --doctor enabled to capture symbolizable fault frames.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "b.gdb:6",
       "b.gdb:6",
@@ -265,7 +265,7 @@
     {
      "layer": "runtime",
      "action": "Review 0 Mach/XPC miss(es) and 7 ENOSYS syscall(s) recorded before failure.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "b.gdb:17",
       "b.gdb:19",
@@ -303,7 +303,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / unknown]: app crashed with SIGSEGV at 0x5ebf3636.",
@@ -315,6 +315,6 @@
   "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
   "  Next      Re-run with --doctor enabled to capture symbolizable fault frames. [b.gdb:6, b.gdb:6, b.gdb:6, b.gdb:17, b.gdb:19, b.gdb:20]",
   "  Next      Review 0 Mach/XPC miss(es) and 7 ENOSYS syscall(s) recorded before failure. [b.gdb:17, b.gdb:19, b.gdb:20, c.crash:4]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

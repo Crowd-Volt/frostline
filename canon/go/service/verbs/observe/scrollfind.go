@@ -8,7 +8,6 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/ports"
-	"frostline/schema"
 	"frostline/service"
 )
 
@@ -34,7 +33,7 @@ func interfaceScrollers(screen *ports.Screen) []observe.Scroller {
 // and when to stop come from the scroll view itself (its offset, its range and the direction the offset grows along), not from the
 // labels: the search ends when a page moves the offset by less than a point (the end of the content), however often a label repeats.
 // Only the largest visible scroll view moves, and the viewport stays where the search stopped, found or not.
-func (v *Verbs) scrollFind(ctx context.Context, c *service.Request, r *run, obs ports.Observer, args *schema.FindArgs,
+func (v *Verbs) scrollFind(ctx context.Context, c *service.Request, r *run, obs ports.Observer, args *findArgs,
 	pages int64) (searched, *observe.ScrollReport, *service.Failure) {
 	later := deref(args.ScrollDir) != "up"
 	report := &observe.ScrollReport{Pages: 0, Stopped: "none", Requested: deref64(args.Scroll)}

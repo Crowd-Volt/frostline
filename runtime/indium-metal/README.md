@@ -116,7 +116,7 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
   launcher's existing child step (lab 3 0166; no DisplayHost change) and passes `FROSTLINE_INDIUM_VULKAN_DIR`.
 - The layer (`fl_vulkan_bind`) points the host Vulkan loader at that manifest (`VK_DRIVER_FILES`, set through `_elfcalls`)
   and loads that loader before Indium does.
-- `frostline selftest` reports `indium_metal`: provisioned, usable, and the host libraries lavapipe or Iridium lack
+- `frostline doctor` reports `indium_metal`: provisioned, usable, and the host libraries lavapipe or Iridium lack
   (LLVM 20, libdrm, xcb, wayland-client; LLVM 19). It never fails the selftest.
 - Lab 3 v42 (M): LocalSend first present 9–13 s after `up` (23 runs), Habo 12–17 s, Open Food Facts 12–16 s, 0 faults;
   Wikipedia, Ice Cubes and DuckDuckGo ready with the variant on. The kit form is built by two scripts of the private

@@ -1,6 +1,6 @@
-# Running your XCTest and Swift Testing bundles (`frostline test`)
+# Running your XCTest and Swift Testing bundles (`frostline test xctest`)
 
-`frostline test` runs the test bundles Xcode (or `flb test`) built for the iOS simulator, on Linux, the way
+`frostline test xctest` runs the test bundles Xcode (or `flb test`) built for the iOS simulator, on Linux, the way
 `xcodebuild test-without-building` runs them on a Mac. It writes JUnit XML and a JSON summary with every test.
 
 ## Once per machine: your Xcode's XCTest files
@@ -29,14 +29,14 @@ target is iOS 27 cannot run on this runtime at all (dyld refuses it).
 ## Hosted bundles (a test host app) and logic bundles
 
 ```bash
-frostline test Products/                     # the folder with the .xctestrun (hosted or logic)
-frostline test --headless Products/          # a logic bundle on an up device (--up starts one)
+frostline test xctest Products/                     # the folder with the .xctestrun (hosted or logic)
+frostline test xctest --headless Products/          # a logic bundle on an up device (--up starts one)
 ```
 
 Both read the `.xctestrun`, apply its environment, arguments and skipped tests, and relaunch after a crash or a hang
 with the tests not yet run (`--max-iterations`, default 6):
 
-| What happens | What `frostline test` does |
+| What happens | What `frostline test xctest` does |
 |---|---|
 | a test crashes the process | the next launch skips every test that already started; the crashed one counts as `crashed` |
 | a test prints nothing for `--test-hang` seconds (default 150) | it is stopped (hosted: the session; headless: the tool's processes by PID), counts as `crashed`, and the run goes on (headless since v58) |
@@ -59,7 +59,7 @@ SwiftPM's `Bundle.module` looks for `<build dir>/<Package>_<Target>.bundle` at t
 some tests read the project's source folder. Inside a Frostline device the host is under `/Volumes/SystemRoot`, so
 these reads failed ("could not load resource bundle").
 
-Since v58 `frostline test` (both modes) shows, read-only, at their own absolute path inside the device:
+Since v58 `frostline test xctest` (both modes) shows, read-only, at their own absolute path inside the device:
 
 - the products folder (where the `.xctestrun` is) and the bundle's folder;
 - every directory path ending in `.bundle`, `.xctest`, `.framework`, `.app` or `.resources` that is compiled into the
@@ -85,7 +85,7 @@ be copied back are left out and listed in `same_path_skipped`. Files the test de
 
 ## Devices
 
-`frostline devices --json` marks the runtime's own device (the background shared-cache build, `bgcache`) with
+`frostline device list --json` marks the runtime's own device (the background shared-cache build, `bgcache`) with
 `"internal": true` (v62); every other device has `false`.
 
 A hosted run takes a device. With no `--device`, it runs on the default device, or on a device of its own (`t1`, `t2`, ...)
@@ -120,16 +120,16 @@ printed quoted; they were not counted before v58) and parameterized tests (one r
 **Status (canon4.26 + lab 2 C101–C106): not passing yet.** A UI test target now finishes XCTest's initialization
 (the runner is sent to the background by a Home press) and runs its test methods. A test fails at its first
 `XCUIApplication().launch()`: the host runs one app per device, so the app under test is not started
-(`Failed to launch <bundle id>: Timed out attempting to launch app`). `frostline test` exits 1 with `"finished": true`
+(`Failed to launch <bundle id>: Timed out attempting to launch app`). `frostline test xctest` exits 1 with `"finished": true`
 and each UI test method failed. Logic tests and app-hosted unit tests are unaffected.
 
 ### How to run one
 
-Build the test products on any machine (Xcode, or the build stream's `flb build-for-testing`), then point `frostline test`
+Build the test products on any machine (Xcode, or the build stream's `flb build-for-testing`), then point `frostline test xctest`
 at the products directory and its `.xctestrun`:
 
 ```
-frostline test path/to/Products --xctestrun path/to/Products/MyApp_UITests.xctestrun --json
+frostline test xctest path/to/Products --xctestrun path/to/Products/MyApp_UITests.xctestrun --json
 ```
 
 No extra flag is needed. A target is a UI test target when its `.xctestrun` entry has `IsUITestBundle` and

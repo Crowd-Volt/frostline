@@ -41,7 +41,7 @@ func TestALookSaysWhenItsTreeWasCut(t *testing.T) {
 	}
 	note, _ := fields["tree_note"].(string)
 	next, _ := fields["tree_next"].(string)
-	if !strings.Contains(note, "at most 5000 nodes listed or 30000 views read") || !strings.Contains(note, "its 43 nodes are here") || !strings.Contains(note, "search this same cut list") || !strings.Contains(next, "take a screenshot") {
+	if !strings.Contains(note, "at most 5000 nodes listed or 30000 views read") || !strings.Contains(note, "its 43 nodes are here") || !strings.Contains(note, "search this same cut list") || !strings.Contains(next, "take a look --out PATH") {
 		t.Errorf("note %q next %q", note, next)
 	}
 }

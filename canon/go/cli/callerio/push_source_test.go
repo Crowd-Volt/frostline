@@ -21,7 +21,7 @@ func pushTransfer(t *testing.T, stdin io.Reader, args schema.RawArgs) (*callerio
 	if err != nil {
 		t.Fatal(err)
 	}
-	return callerio.Prepare(callerio.WithStdin(t.Context(), stdin), cat.Parser("push-file"), args, "", true)
+	return callerio.Prepare(callerio.WithStdin(t.Context(), stdin), cat.Parser("state push"), args, "", true)
 }
 
 func quote(t *testing.T, s string) json.RawMessage {

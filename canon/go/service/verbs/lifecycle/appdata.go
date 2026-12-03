@@ -11,7 +11,6 @@ import (
 
 	"frostline/domain/status"
 	"frostline/ports"
-	"frostline/schema"
 	"frostline/service"
 )
 
@@ -58,58 +57,14 @@ func replyOr(r *service.Reply) service.Reply {
 	return *r
 }
 
-// dataLines is frostline_human.r_data.
-func dataLines(m status.Marks, o map[string]any) []string {
-	if cleared, ok := o["cleared"].([]any); ok {
-		var lines []string
-		for _, row := range cleared {
-			r, _ := row.(map[string]any)
-			if r["cleared"] != nil && r["cleared"] != false {
-				lines = append(lines, fmt.Sprintf("%s Erased %s on device %s", m.OK, strField(r, "bundle_id"), strField(r, "device")))
-			}
-		}
-		if len(lines) == 0 {
-			note := strField(o, "note")
-			if note == "" {
-				note = "Nothing to erase"
-			}
-			lines = []string{note}
-		}
-		return lines
+// stateLines is the human words of a state answer: what the apps keep and the caller's snapshots (list), an erase (clear), or one
+// snapshot saved, restored or removed.
+func stateLines(m status.Marks, o map[string]any) []string {
+	if _, ok := o["cleared"]; ok {
+		return clearedLines(m, o)
 	}
-	rows, _ := o["data"].([]any)
-	if len(rows) == 0 {
-		return []string{"No saved app data yet. An app keeps its data from one `frostline up` to the next."}
-	}
-	width := 0
-	for _, row := range rows {
-		r, _ := row.(map[string]any)
-		width = max(width, len([]rune(strField(r, "bundle_id"))))
-	}
-	var lines []string
-	for _, row := range rows {
-		r, _ := row.(map[string]any)
-		lines = append(lines, fmt.Sprintf("%-10s %-*s  %7.1f MB  %s", strField(r, "device"), width, strField(r, "bundle_id"), num(r, "bytes")/1e6, strField(r, "saved_at")))
-	}
-	return append(lines, "Erase one: frostline data clear NAME   (or: frostline up NAME --clear-state)")
-}
-
-// snapshotLines is the human words of a snapshot answer: the caller's snapshots, one saved, one restored or removed, or the thread
-// snapshot of the running session.
-func snapshotLines(m status.Marks, o map[string]any) []string {
 	name, bundle := strField(o, "snapshot"), strField(o, "bundle_id")
 	switch strField(o, "action") {
-	case "list":
-		rows, _ := o["snapshots"].([]any)
-		if len(rows) == 0 {
-			return []string{"No snapshots yet.", "  Next  " + strField(o, "next")}
-		}
-		var lines []string
-		for _, row := range rows {
-			r, _ := row.(map[string]any)
-			lines = append(lines, fmt.Sprintf("%-24s %-32s %7.1f MB  %s", strField(r, "name"), strField(r, "bundle_id"), num(r, "bytes")/1e6, strField(r, "saved_at")))
-		}
-		return append(lines, "  Next  "+strField(o, "next"))
 	case "rm":
 		return []string{fmt.Sprintf("%s Removed snapshot %s", m.OK, strField(o, "removed"))}
 	case "save":
@@ -117,32 +72,55 @@ func snapshotLines(m status.Marks, o map[string]any) []string {
 	case "restore":
 		return []string{fmt.Sprintf("%s Restored snapshot %s into %s on device %s", m.OK, name, bundle, strField(o, "device"))}
 	}
-	return []string{fmt.Sprintf("%s Snapshot of the running session in %s", m.OK, strField(o, "snapshot"))}
+	return listLines(o)
 }
 
-// snapshotOut is the --out of a snapshot call, whichever form it was decoded as.
-func snapshotOut(c *service.Request) *string {
-	switch args := service.TypedArguments(c.Args).(type) {
-	case *schema.SnapshotArgs:
-		if args != nil {
-			return args.Out
-		}
-	case *schema.SnapshotListArgs:
-		if args != nil {
-			return args.Out
-		}
-	case *schema.SnapshotSaveArgs:
-		if args != nil {
-			return args.Out
-		}
-	case *schema.SnapshotRestoreArgs:
-		if args != nil {
-			return args.Out
-		}
-	case *schema.SnapshotRmArgs:
-		if args != nil {
-			return args.Out
+// clearedLines is frostline_human.r_data's erase half.
+func clearedLines(m status.Marks, o map[string]any) []string {
+	var lines []string
+	cleared, _ := o["cleared"].([]any)
+	for _, row := range cleared {
+		r, _ := row.(map[string]any)
+		if r["cleared"] != nil && r["cleared"] != false {
+			lines = append(lines, fmt.Sprintf("%s Erased %s on device %s", m.OK, strField(r, "bundle_id"), strField(r, "device")))
 		}
 	}
-	return nil
+	if len(lines) == 0 {
+		note := strField(o, "note")
+		if note == "" {
+			note = "Nothing to erase"
+		}
+		lines = []string{note}
+	}
+	return lines
+}
+
+// listLines is `state list`: the apps' kept data, then the snapshots, then what to do next.
+func listLines(o map[string]any) []string {
+	var lines []string
+	rows, _ := o["data"].([]any)
+	if len(rows) == 0 {
+		lines = append(lines, "No saved app data yet. An app keeps its data from one `frostline up` to the next.")
+	} else {
+		width := 0
+		for _, row := range rows {
+			r, _ := row.(map[string]any)
+			width = max(width, len([]rune(strField(r, "bundle_id"))))
+		}
+		for _, row := range rows {
+			r, _ := row.(map[string]any)
+			lines = append(lines, fmt.Sprintf("%-10s %-*s  %7.1f MB  %s", strField(r, "device"), width, strField(r, "bundle_id"), num(r, "bytes")/1e6, strField(r, "saved_at")))
+		}
+		lines = append(lines, "Erase one: frostline state clear NAME   (or: frostline up NAME --clear-state)")
+	}
+	snaps, _ := o["snapshots"].([]any)
+	if len(snaps) == 0 {
+		return append(lines, "No snapshots yet.", "  Next  "+strField(o, "next"))
+	}
+	lines = append(lines, "Snapshots:")
+	for _, row := range snaps {
+		r, _ := row.(map[string]any)
+		lines = append(lines, fmt.Sprintf("%-24s %-32s %7.1f MB  %s", strField(r, "name"), strField(r, "bundle_id"), num(r, "bytes")/1e6, strField(r, "saved_at")))
+	}
+	return append(lines, "  Next  "+strField(o, "next"))
 }

@@ -58,8 +58,8 @@ class BrokerPaths(unittest.TestCase):
 
     def test_every_path_kind_of_every_route_stays_in_the_area(self) -> None:
         checked = list(self.slots())
-        self.assertIn(("push-file", "PI"), checked)
-        self.assertIn(("flow", "PI"), checked)
+        self.assertIn(("state-push", "PI"), checked)
+        self.assertIn(("test-flow", "PI"), checked)
         for name, kind in checked:
             for value in OUTSIDE:
                 with self.subTest(verb=name, kind=kind, value=value):
@@ -83,7 +83,7 @@ class BrokerPaths(unittest.TestCase):
 
     def test_push_file_never_reads_the_members_home(self) -> None:
         _, argv = verbs.translate(
-            "push-file",
+            "state-push",
             {"pos": ["Demo", "/home/alice/.ssh/id_ed25519"]},
             self.root,
             None,

@@ -89,7 +89,7 @@ class LoopText(unittest.TestCase):
         text = subprocess.run([sys.executable, '-B', str(TOOLS_DIR / 'frostline.py'), 'help', 'loop'], capture_output=True, text=True,
                               env=dict(env, FROSTLINE_OUTPUT='human'), timeout=60)
         self.assertEqual(text.returncode, 0, text.stderr[-300:])
-        self.assertIn('frostline flow open-dev.yaml -e DEV_URL=', text.stdout)
+        self.assertIn('frostline test flow open-dev.yaml -e DEV_URL=', text.stdout)
         for st in CU.LOOP:
             self.assertIn(st['cli'], text.stdout)
         for form in CU.LOOP_FORMS:
@@ -100,7 +100,7 @@ class LoopText(unittest.TestCase):
     def test_the_agent_skill_shows_the_check_loop_and_links_to_examples(self):
         skill = (DC.AGENT_DOCS / 'SKILL.md').read_text()
         loop = skill.split('## The loop\n', 1)[1].split('## Flows\n', 1)[0]
-        for example in ('frostline add PATH', 'frostline up APP', 'frostline flow PATH',
+        for example in ('frostline app add PATH', 'frostline up APP', 'frostline test flow PATH',
                         'd.tap("Open", {expect: {visible: "Details"}})', 'frostline look'):
             self.assertIn(example, loop)
         self.assertIn('frostline help loop', skill)

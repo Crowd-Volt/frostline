@@ -165,9 +165,9 @@ func List(rows []Snapshot, q Quota) Listing {
 	for i := range rows {
 		used += rows[i].Bytes
 	}
-	next := "frostline snapshot save NAME APP   (after frostline down)"
+	next := "frostline state save NAME --app APP   (after frostline down)"
 	if len(rows) > 0 {
-		next = "frostline snapshot rm NAME   (frees one)"
+		next = "frostline state rm NAME   (frees one)"
 	}
 	if rows == nil {
 		rows = []Snapshot{}
@@ -207,7 +207,7 @@ func Save(rows []Snapshot, name, app string, force bool, q Quota) Decision {
 	}
 	if exists && !force {
 		return Decision{Refusal: &Refusal{"usage", "snapshot " + name + " already exists",
-			fmt.Sprintf("frostline snapshot save %s %s --force   (replaces it), or frostline snapshot rm %s", name, app, name)}}
+			fmt.Sprintf("frostline state save %s --app %s --replace   (replaces it), or frostline state rm %s", name, app, name)}}
 	}
 	var held int64
 	for i := range others {
@@ -216,7 +216,7 @@ func Save(rows []Snapshot, name, app string, force bool, q Quota) Decision {
 	left := int64(q.MiB)<<20 - held
 	if len(others) >= q.Count || left <= 0 {
 		return Decision{Refusal: &Refusal{"full", fmt.Sprintf("you hold %d snapshots (%.0f MiB): the quota is %d snapshots and %d MiB of saved data",
-			len(others), float64(held)/(1<<20), q.Count, q.MiB), "frostline snapshot list   (what you hold), then frostline snapshot rm NAME"}}
+			len(others), float64(held)/(1<<20), q.Count, q.MiB), "frostline state list   (what you hold), then frostline state rm NAME"}}
 	}
 	return Decision{Left: left, Replace: exists}
 }

@@ -208,7 +208,8 @@ class RunFlowKind(unittest.TestCase):
         self.assertEqual(seen["text"], "- back\n")
         self.assertEqual(seen["mode"], 0o644)
         self.assertEqual(
-            seen["argv"][-5:], ["--device", "d2", "flow", seen["argv"][-2], "--json"]
+            seen["argv"][-6:],
+            ["--device", "d2", "test", "flow", seen["argv"][-2], "--json"],
         )
         self.assertEqual(seen["timeout"], 30.0)
         self.assertFalse(

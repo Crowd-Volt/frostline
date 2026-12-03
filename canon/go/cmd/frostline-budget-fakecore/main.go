@@ -96,7 +96,7 @@ func main() {
 	verbs := service.NewManifest([]service.Verb{
 		{Name: "tap", Impl: service.ImplGo, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "look", Impl: service.ImplGo, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
-	}, nil)
+	})
 	ctx := context.Background()
 	store, err := sqlite.Open(ctx, *socket+".sqlite", sqlite.Options{})
 	if err != nil {

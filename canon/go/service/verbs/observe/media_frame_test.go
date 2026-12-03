@@ -253,16 +253,16 @@ func TestFrameFreezeAsksTheRunnerAndSaysItIsFrozen(t *testing.T) {
 	t.Parallel()
 	f := newFakeFrame()
 	f.cooperative(false)
-	code, got, _ := f.serve(t, &mediaCase{}, `{"action":"freeze","hz":30,"idle_timeout":60}`)
-	if code != 0 || string(got["frozen"]) != "true" || string(got["hz"]) != "30" || string(got["index"]) != "-1" || string(got["b0_ns"]) != "1000" || string(got["idle_timeout_s"]) != "60" ||
-		!strings.Contains(text(t, got["note"]), "resumes by itself after 60s") && !strings.Contains(text(t, got["note"]), "after 60s without a command") || text(t, got["next"]) != "frostline frame step" {
+	code, got, _ := f.serve(t, &mediaCase{}, `{"action":"freeze","hz":30}`)
+	if code != 0 || string(got["frozen"]) != "true" || string(got["hz"]) != "30" || string(got["index"]) != "-1" || string(got["b0_ns"]) != "1000" || string(got["idle_timeout_s"]) != "300" ||
+		!strings.Contains(text(t, got["note"]), "resumes by itself after 300s") && !strings.Contains(text(t, got["note"]), "after 300s without a command") || text(t, got["next"]) != "frostline frame step" {
 		t.Errorf("freeze: %v (exit %d)", got, code)
 	}
 	code, got, _ = f.serve(t, &mediaCase{}, `{"action":"freeze"}`)
 	if code != 0 || string(got["already"]) != "true" || text(t, got["next"]) != "frostline frame step" {
 		t.Errorf("a second freeze is a no-op: %v", got)
 	}
-	for _, args := range []string{`{"action":"freeze","hz":0}`, `{"action":"freeze","hz":241}`, `{"action":"freeze","idle_timeout":0}`} {
+	for _, args := range []string{`{"action":"freeze","hz":0}`, `{"action":"freeze","hz":241}`} {
 		g := newFakeFrame()
 		if code, got, _ = g.serve(t, &mediaCase{}, args); text(t, got["error"]) != "usage" || code != 2 || len(g.files) != 0 {
 			t.Errorf("%s: %v", args, got)
@@ -368,7 +368,7 @@ func TestFrameStepFreezesFirstAndKeepsTheFramesForTheCaller(t *testing.T) {
 		t.Errorf("id %s", got["id"])
 	}
 	// the freeze holds: the next step does not freeze again and the keys of a first step are gone
-	_, got, _ = f.serve(t, &mediaCase{}, `{"action":"step","no_save":true}`)
+	_, got, _ = f.serve(t, &mediaCase{}, `{"action":"step"}`)
 	if got["froze_first"] != nil || string(got["index"]) != "0" {
 		t.Errorf("a step on a frozen device: %v", got)
 	}

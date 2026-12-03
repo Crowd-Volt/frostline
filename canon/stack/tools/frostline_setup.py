@@ -2020,7 +2020,7 @@ def prewarm(a, ui, layer):
         order = os.environ.get('FROSTLINE_SETUP_ORDER', 'later')
         # lab 4 t95: FROSTLINE_SETUP_CACHE=now builds the shared cache in this launch, so setup returns with it in place
         cache = 'now' if os.environ.get('FROSTLINE_SETUP_CACHE', 'later') == 'now' else 'later'
-        argv = cli + ['prewarm', '--shot', str(shot), '--cache', cache, '--order', order] + sum((['--app', x] for x in apps), [])
+        argv = cli + ['_prewarm', '--shot', str(shot), '--cache', cache, '--order', order] + sum((['--app', x] for x in apps), [])
         argv += ['--variant', a.prewarm_variant] if getattr(a, 'prewarm_variant', '') else []
         p = subprocess.run(argv, capture_output=True, text=True, env=env)
         try:
@@ -3116,13 +3116,13 @@ def main(argv=None):
         shot = (res['prewarm'] or {}).get('screenshot')
         if prov.get('already'):
             human = ['%s iOS %s is already set up. Nothing to do.' % (ui.mark('ok'), row['version']),
-                     '  Next: frostline add MyApp.app     (no app handy? frostline up settings)']
+                     '  Next: frostline app add MyApp.app     (no app handy? frostline up settings)']
         else:
             human = ['', '%s iOS %s is ready  %s' % (ui.mark('ok'), row['version'], ui.c('2', '(%s)' % U.human_time(res['seconds']))),
                      '  {:,} files from Apple, every one checked.'.format(prov.get('files') or 0)]
             if shot:
                 human.append('  First screen: %s' % shot)
-            human += ['', '  Next:  frostline add MyApp.app      %s' % ui.c('2', 'install your simulator build'),
+            human += ['', '  Next:  frostline app add MyApp.app      %s' % ui.c('2', 'install your simulator build'),
                       '         frostline up settings        %s' % ui.c('2', 'no app handy? open iOS Settings')]
         ui.result(res, human)
         return 0

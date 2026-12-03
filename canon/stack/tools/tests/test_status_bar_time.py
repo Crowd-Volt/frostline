@@ -49,6 +49,7 @@ class StatusBarTime(unittest.TestCase):
             (Path(root) / "run.py").touch()
             (Path(root) / "flows").mkdir()
             call = [
+                "test",
                 "flow",
                 "--status-bar-time",
                 "09:41",
@@ -64,7 +65,8 @@ class StatusBarTime(unittest.TestCase):
             )
             self.assertEqual(
                 H.scoreboard_flow(
-                    ["flow", "screen.json", "--status-bar-time=24:00"], "frostline"
+                    ["test", "flow", "screen.json", "--status-bar-time=24:00"],
+                    "frostline",
                 )["error"],
                 "usage",
             )

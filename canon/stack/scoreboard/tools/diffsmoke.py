@@ -4,7 +4,7 @@
 One generic smoke flow per app (apps/wave6/PLAN.md "Smoke flow"), run untuned on Frostline; every screenshot step is compared
 with the Mac's screenshot and tree of the same step. A step counts only if both match:
   image  layout-level SSIM >= IMG_T (grey, 1x points, status bar and home indicator masked, half scale, blurred)
-  tree   recall of the Mac's on-screen labels in Frostline's ui-tree >= TREE_T (n/a when the Mac step has < 3 labels)
+  tree   recall of the Mac's on-screen labels in Frostline's look --raw >= TREE_T (n/a when the Mac step has < 3 labels)
 Each app gets one primary failure signature (the first failure in pipeline order: build -> install/launch -> first frame ->
 flow -> diff) and at most one secondary; signatures cluster across apps.
 
@@ -78,7 +78,7 @@ CANVAS_STEPS = [   # PLAN variant "games and engine canvases": centre, then lowe
     {"alive": True}]
 RULES = ('v7: image AND tree; tree = chrome labels always, content labels unless the image is near-identical (>= 0.85); keyboard and its intro sheet '
          'excluded; replay waits for the Mac-appeared control; a Mac press replays the point the Mac logged (t54); v7: a Mac back replays '
-         'agent-device\'s literal back (the tap it made on the Mac\'s screen), the mac-back caveat only for runs that used frostline back (t55); '
+         'agent-device\'s literal back (the tap it made on the Mac\'s screen), the mac-back caveat only for runs that used frostline key back (t55); '
          'v7.1: a Mac swipe replays agent-device\'s path, 100 ms move + hold (default 100 ms) + lift, as multitouch at 8 ms frames (t92); '
          'v7.2: that path is played with XCTest semantics (one eased move over the whole time, 60 Hz; lab 2 #643, t93)')
 TEMPLATE_NOS = {'00', '01', '02', '03', '04', '05'}
@@ -279,7 +279,7 @@ FOLD = str.maketrans({'‘': "'", '’': "'", '“': '"', '”': '"', ' ': ' ',
 
 # lab 2 t61 (C166): calendar dates compare in one order. A simulator takes its region from the host Mac, so a Mac on a day-first
 # region labels a date "Sunday, 1 November" where Frostline's en_US device says "Sunday, November 1" (MEASURED W1 Logseq, lab 4
-# t67: the calendar popover's 30 date buttons are all in Frostline's ui-tree, yet 04-back/05-tab-1 scored recall 0.147 and
+# t67: the calendar popover's 30 date buttons are all in Frostline's look --raw, yet 04-back/05-tab-1 scored recall 0.147 and
 # ax:missing:sunday-1-november). Folded labels put the day after the month and drop the comma before a year.
 _MONTHS = r'(january|february|march|april|may|june|july|august|september|october|november|december|' \
           r'jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)'
@@ -599,7 +599,7 @@ def appeared(block):
 
 # agent-device (callstack, iOS runner `tapInAppBackControl`, read in 0.21.36): `back` = backInApp. It taps (1) the first hittable
 # button of any navigation bar, else (2) the top-region button whose label/identifier contains back/close/cancel (that order),
-# else (3) a fixed top-leading point. Root's decision (t55): `frostline back` keeps its meaning; diffsmoke replays the Mac's
+# else (3) a fixed top-leading point. Root's decision (t55): `frostline key back` keeps its meaning; diffsmoke replays the Mac's
 # literal back, a tap where agent-device tapped.
 BACK_WORDS = ('back', 'close', 'cancel')
 NAV_KIDS = {'text', 'button', 'image', 'other', 'static-text'}
@@ -651,8 +651,8 @@ def mac_back_target(snap_nodes, xtrees, nav_titles):
                     return {'tap': [round(f[0] + f[2] / 2), round(f[1] + f[3] / 2)], 'wait': 1, 'label_on_mac': lab}, \
                         {'how': 'first nav-bar button', 'label': lab}
                 if real_back:
-                    # a real back button (it names the screen before; no Mac frame): frostline back presses that same button
-                    return {'back': True}, {'how': 'nav-bar back button (frostline back presses it)', 'label': lab}
+                    # a real back button (it names the screen before; no Mac frame): frostline key back presses that same button
+                    return {'back': True}, {'how': 'nav-bar back button (frostline key back presses it)', 'label': lab}
                 # a nav-bar menu/settings toggle (not a back button): tap it by label so it lands where Frostline
                 # draws it now (landscape and sheet layouts move nav-bar buttons; the Mac's first-screen frame does not)
                 return {'tap_label': lab, 'exact': True, 'wait': 4}, {'how': 'first nav-bar button (by label)', 'label': lab}
@@ -780,11 +780,11 @@ def replay_mac_log(text, ax_nodes=None, mac_dir=None):
                     backs.append(dict(bh, after=last_shot))
                 else:   # no Mac tree for the screen the back started on: Frostline's own back (and the caveat below)
                     st = {'back': True}
-                    backs.append({'how': 'no Mac snapshot before the back: frostline back', 'after': last_shot})
+                    backs.append({'how': 'no Mac snapshot before the back: frostline key back', 'after': last_shot})
                 new = [l for r_, l in re.findall(r'^\+ @e\d+(?:~\S+)?\s+\[([\w-]+)\]\s+"([^"\n]{1,60})"', b, re.M)
                        if l.casefold() not in known and not NOISE.match(l)]
                 if len(new) >= 2 and st.get('back'):   # the Mac's back revealed labels never seen before and the replay is
-                    caveat = 'mac-back-not-navigation'   # frostline back, not the Mac's literal tap (no Mac snapshot)
+                    caveat = 'mac-back-not-navigation'   # frostline key back, not the Mac's literal tap (no Mac snapshot)
             elif cmd == 'swipe' and len(args) >= 4 and all(re.fullmatch(r'-?\d+(\.\d+)?', x) for x in args[:4]):
                 # lab 4 t92 (lab 2 t117/t118): agent-device's own swipe path (0.21.38 RunnerSynthesizedGesture.m RunnerSwipePointerPath):
                 # down at X1,Y1, move to X2,Y2 in 100 ms (RunnerSwipeMovementDurationSeconds), hold there for the command's duration
@@ -1059,7 +1059,7 @@ def signatures(row, steps, log, mac_fail):
                         'orientation:%s' % s.get('why', '').split(',')[0].replace('Mac ', 'mac-'))
         elif v == 'tree' and s.get('replay'):
             sigs.append('replay:%s' % s['replay'])
-        elif v == 'tree' and (s.get('ssim') or 0) >= AX_IMG_T:   # drawn like the Mac, but the labels are not in the ui-tree
+        elif v == 'tree' and (s.get('ssim') or 0) >= AX_IMG_T:   # drawn like the Mac, but the labels are not in the look --raw
             sigs.append('ax:missing:%s' % norm(s['missing'][0], 40))
         elif v == 'tree':
             sigs.append('tree:missing:%s' % norm(s['missing'][0], 40))
@@ -1278,7 +1278,7 @@ def rescore(a):
         row = json.loads((lin.parent / 'report.json').read_text()).get('row') or {}
         how = stamp(app_dir)[1]   # the replay caveats under the current rules
         if 'back_replay' not in (res.get('flow') or {}) and how.get('back_replay'):
-            # the kept run predates the literal back replay (t55): its back was frostline back; keep the old caveat rule
+            # the kept run predates the literal back replay (t55): its back was frostline key back; keep the old caveat rule
             how['caveats'] = legacy_back_caveats(app_dir)
         res.setdefault('flow', {})['caveats'] = how.get('caveats')
         back_how = next((x.get('how') for x in row.get('steps') or [] if x.get('step') == 'back'), None)
@@ -1302,7 +1302,7 @@ def rescore(a):
 
 
 def legacy_back_caveats(app_dir):
-    """the t54 caveats: replay with no Mac snapshots, so every back is frostline back"""
+    """the t54 caveats: replay with no Mac snapshots, so every back is frostline key back"""
     log = Path(app_dir) / 'mac' / 'flow.log'
     return replay_mac_log(log.read_text(errors='replace'), None, None)[2] if log.exists() else {}
 

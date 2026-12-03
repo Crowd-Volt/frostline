@@ -438,7 +438,7 @@ func plan(chosen []agent, want *entry) ([]result, []write, error) {
 func planSkill(client string, to file) (result, *write) {
 	r := result{Agent: client, Kind: "skill", Path: to.path(), Change: "unchanged"}
 	skip := func(why string) (result, *write) {
-		r.Change, r.Note = "skipped", why+"; install it there yourself with frostline skill --install --dir "+filepath.Dir(to.path())
+		r.Change, r.Note = "skipped", why+"; install it there yourself with frostline mcp skill --install --dir "+filepath.Dir(to.path())
 		return r, nil
 	}
 	old, err := to.read()
@@ -456,7 +456,7 @@ func planSkill(client string, to file) (result, *write) {
 	if old.exists {
 		r.Change = "updated"
 	} else {
-		old.mode = 0o644 // not a secret, and `skill --install` writes it so
+		old.mode = 0o644 // not a secret, and `mcp skill --install` writes it so
 	}
 	return r, &write{to: to, old: old, data: text}
 }

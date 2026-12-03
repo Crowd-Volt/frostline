@@ -59,7 +59,7 @@ func TestSavedAppDataCountsOnlyAgainstThePushThatWritesIt(t *testing.T) {
 	if strings.Contains(full.What, "com.example.other") {
 		t.Errorf("another account's data is named: %q", full.What)
 	}
-	if !strings.HasPrefix(full.Next, "frostline data clear com.example.big --device t3 ") || !strings.Contains(full.Next, "frostline data list") {
+	if !strings.HasPrefix(full.Next, "frostline state clear com.example.big --device t3 ") || !strings.Contains(full.Next, "frostline state list") {
 		t.Errorf("next %q", full.Next)
 	}
 }
@@ -77,7 +77,7 @@ func TestAShareRefusalNamesWhatHoldsTheRoomAndTheCommandForTheBiggestPart(t *tes
 	_, err := budget().reservePush(t.Context(), state, "alice", 1000, 3*4096, 1, false)
 	full := roomOf(t, err)
 	if !strings.Contains(full.What, "your account would hold more than its") || !strings.Contains(full.What, "saved app data") ||
-		!strings.Contains(full.What, "this call") || !strings.HasPrefix(full.Next, "frostline data clear com.example.mid   (") {
+		!strings.Contains(full.What, "this call") || !strings.HasPrefix(full.Next, "frostline state clear com.example.mid   (") {
 		t.Errorf("what %q next %q", full.What, full.Next)
 	}
 
@@ -88,7 +88,7 @@ func TestAShareRefusalNamesWhatHoldsTheRoomAndTheCommandForTheBiggestPart(t *tes
 	must(t, os.Truncate(filepath.Join(dir, "large"), testUIDBytes-4096*4))
 	_, err = budget().reserve(t.Context(), apps, "alice", 1000, 4096, -1)
 	full = roomOf(t, err)
-	if !strings.Contains(full.What, "installed apps") || !strings.Contains(full.Next, "frostline remove NAME") {
+	if !strings.Contains(full.What, "installed apps") || !strings.Contains(full.Next, "frostline app remove NAME") {
 		t.Errorf("what %q next %q", full.What, full.Next)
 	}
 

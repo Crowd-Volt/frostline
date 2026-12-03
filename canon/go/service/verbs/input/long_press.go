@@ -17,7 +17,7 @@ import (
 // A tap held longer than the control socket presses for (domaintap.ControlMaxHoldMS) is one finger's path with keep-alive frames,
 // sent as a plan: the finger goes down at the point, rests there for the hold and lifts. The tap handler serves every other tap.
 
-// LongPress serves `tap` for a call whose --hold is a long press, and hands every other tap to next.
+// LongPress serves `tap` for a call whose --hold-ms is a long press, and hands every other tap to next.
 func (v *Verbs) LongPress(next service.Handler) service.Handler {
 	press := v.Serve(&Press{verbs: v})
 	return func(ctx context.Context, call *service.Request) (service.Reply, error) {
@@ -30,7 +30,7 @@ func (v *Verbs) LongPress(next service.Handler) service.Handler {
 
 // IsLongPress reports whether a tap's hold is longer than the control socket presses for.
 func IsLongPress(args *schema.TapArgs) bool {
-	return args.Hold != nil && *args.Hold > domaintap.ControlMaxHoldMS
+	return args.HoldMs != nil && *args.HoldMs > domaintap.ControlMaxHoldMS
 }
 
 // Press is a long press.
@@ -55,17 +55,13 @@ func (h *Press) Handle(ctx context.Context, request Request) (Reply, error) {
 	if !ok {
 		return Reply{}, &model.InvalidValue{Field: "tap arguments"}
 	}
-	if err := supported("tap", request.Call.Args.Flags(), "--hold", "--text", "--contains", "--nth", "--count", "--gap"); err != nil {
+	if err := supported("tap", request.Call.Args.Flags(), "--hold-ms", "--text", "--contains", "--index", "--count"); err != nil {
 		return Reply{}, err
 	}
-	options := common{settle: args.SettleTimeout, hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict), inCall: set(args.Settle),
-		expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectPixel, args.ExpectChange, args.ExpectNavigated,
-			args.ExpectContains, args.ExpectTimeout, args.Step)}
-	if err := options.check(); err != nil {
-		return Reply{}, err
-	}
-	if args.Count != nil && *args.Count != 1 || args.Gap != nil {
-		return Reply{}, refusal("", "a long press is one press: --count and --gap do not go with --hold over %d ms", domaintap.ControlMaxHoldMS)
+	options := common{hard: args.Deadline, noSettle: set(args.NoSettle), strict: set(args.Strict),
+		expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectChange, args.ExpectContains, args.ExpectTimeout, args.Step)}
+	if args.Count != nil && *args.Count != 1 {
+		return Reply{}, refusal("", "a long press is one press: --count does not go with --hold-ms over %d", domaintap.ControlMaxHoldMS)
 	}
 	ctx, cancel := deadline(ctx, options)
 	defer cancel()
@@ -84,7 +80,7 @@ func (h *Press) Handle(ctx context.Context, request Request) (Reply, error) {
 		return Reply{}, &domaintap.OutsideScreen{Point: model.Point{X: aim.x, Y: aim.y, Space: model.SpaceInterface}, Width: width, Height: height}
 	}
 	x, y := display.DisplayPoint(display.Orientation, aim.x, aim.y)
-	hold := *args.Hold
+	hold := *args.HoldMs
 	path := []gesture.Sample{{TMS: 0, X: x, Y: y}, {TMS: float64(hold), X: x, Y: y}}
 	steps, _, err := gesture.FitFingers([][]gesture.Sample{path}, gesture.DefaultFrameMS, float64(display.Width), float64(display.Height))
 	if err != nil {
@@ -139,7 +135,7 @@ func (o *opened) aimPress(ctx context.Context, args *schema.TapArgs, aim *pressA
 		if args.Text != nil {
 			text = *args.Text
 		}
-		return notTyped("not-found", service.ClassNotFound, "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10",
+		return notTyped("not-found", service.ClassNotFound, "frostline look   (the visible labels), or wait LABEL --timeout 10",
 			"no visible text %s", observe.PyRepr(text))
 	}
 	if err != nil {

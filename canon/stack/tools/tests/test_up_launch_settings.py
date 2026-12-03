@@ -100,7 +100,7 @@ class LaunchSettings(unittest.TestCase):
         for dest, _ in up_effects.plan.UP_DEFAULTS:
             self.assertIsNone(getattr(ua, dest), dest)
         for dest, _ in F.H.OPTION_TOKENS:
-            self.assertIn(getattr(ua, dest), (None, False), dest)
+            self.assertIn(getattr(ua, dest, None), (None, False), dest)
 
 
 if __name__ == "__main__":

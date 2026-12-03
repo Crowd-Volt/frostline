@@ -133,11 +133,11 @@ func failureOf(err error) *service.Failure {
 // defaultNext is frostline_core.NEXT_BY_KIND for the classes `down` answers with: the next step of an error that names none.
 var defaultNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
 	"usage":          "frostline down --help",
-	"busy":           "frostline devices",
-	"no-session":     "frostline up NAME   (frostline apps lists the names; frostline status says what is running)",
-	"timeout":        "frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)",
+	"busy":           "frostline device list",
+	"no-session":     "frostline up NAME   (frostline app list lists the names; frostline status says what is running)",
+	"timeout":        "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)",
 	"cleanup-failed": "ask the administrator to check cleanup helper permissions and retry down",
-	"error":          "frostline doctor --last",
+	"error":          "frostline autopsy",
 	"internal":       "frostline report --out /tmp   (a bundle to attach)",
 }
 
@@ -595,7 +595,7 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 // allFailure is the cleanup-failed refusal of a `down --all` that left something: it carries the whole answer.
 func allFailure(out map[string]any, stopped []map[string]any, left []map[string]any, live []string, waited float64) *service.Failure {
 	what := "a down failed"
-	next := "frostline ps   (what is still up)"
+	next := "frostline device list   (what is still up)"
 	switch {
 	case len(left) > 0:
 		what = fmt.Sprintf("%d process(es) are left after %.0f s", len(left), waited)

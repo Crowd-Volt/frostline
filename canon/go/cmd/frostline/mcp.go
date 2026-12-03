@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,33 +31,11 @@ const (
 	maxInvokeStdout   = 64 << 20
 )
 
-var releasePattern = regexp.MustCompile(`canon(\d+\.\d+(?:\.\d+){0,2})`)
-
-// kitRelease is frostline_config.kit_release's version number, or "dev".
-func kitRelease(kit string) string {
-	for _, source := range []string{"KIT-FILES.json", "core.json"} {
-		data, err := os.ReadFile(filepath.Join(kit, "stack", source)) // #nosec G304 -- the installed kit's own files
-		if err != nil {
-			continue
-		}
-		var record map[string]json.RawMessage
-		var release string
-		if json.Unmarshal(data, &record) != nil || json.Unmarshal(record["release"], &release) != nil {
-			continue
-		}
-		if match := releasePattern.FindStringSubmatch(release); match != nil {
-			return match[1]
-		}
-	}
-	return "dev"
-}
-
 // mcpOptions are the words `frostline mcp` takes.
 type mcpOptions struct {
 	sessionID  string
 	grace      string
 	keep       bool
-	listTools  bool
 	clientFile bool
 	graceGiven bool
 }
@@ -89,8 +66,6 @@ func parseMCP(words []string) (mcpOptions, string) {
 			}
 		case word == "--keep":
 			o.keep = true
-		case word == "--list-tools":
-			o.listTools = true
 		case word == "--client-files":
 			o.clientFile = true
 		default:
@@ -105,7 +80,7 @@ func parseMCP(words []string) (mcpOptions, string) {
 }
 
 // routeMCP serves `frostline mcp` and its subcommands in the front.
-func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.DeviceID, kit string) (int, bool) {
+func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.DeviceID, kit string, jsonMode bool) (int, bool) {
 	if len(tokens) == 0 || tokens[0] != "mcp" {
 		return 0, false
 	}
@@ -122,19 +97,17 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 		return 0, true
 	case len(words) > 0 && words[0] == "call":
 		return app.mcpCall(ctx, words[1:], device, nil), true
+	case len(words) > 0 && words[0] == "skill":
+		return app.mcpSkill(words[1:], "", jsonMode), true
 	}
 	options, problem := parseMCP(words)
 	if problem != "" {
-		_, _ = fmt.Fprintf(app.stderr, "usage: frostline mcp [-h] [--device DEVICE] [--list-tools] [--client-files]\nfrostline mcp: error: %s\n", problem)
+		_, _ = fmt.Fprintf(app.stderr, "usage: frostline mcp [-h] [--device DEVICE] [--client-files]\nfrostline mcp: error: %s\n", problem)
 		return 2, true
 	}
 	surface, err := codemode.Load(codemode.KitCapabilities(kit))
 	if err != nil {
 		return writeFailure(app.stderr, err), true
-	}
-	if options.listTools {
-		_, _ = fmt.Fprintln(app.stdout, mcp.ListToolsReport(surface, kitRelease(kit)))
-		return 0, true
 	}
 	return app.serveMCP(ctx, surface, options, device, kit), true
 }
@@ -144,6 +117,9 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 func (app *frontend) contextMCP(ctx context.Context, tokens []string, rc *remote.Resolved, device, named wire.DeviceID, jsonMode bool) int {
 	if len(tokens) >= 2 && tokens[1] == "call" && !helpRequested(tokens[2:]) {
 		return app.mcpCall(ctx, tokens[2:], device, rc) // one tool call, through the same context's pipe to the box's server
+	}
+	if len(tokens) >= 2 && tokens[1] == "skill" {
+		return app.mcpSkill(tokens[2:], rc.Name, jsonMode)
 	}
 	if len(tokens) < 2 || tokens[1] != "install" || helpRequested(tokens[2:]) {
 		return app.remoteMCP(ctx, tokens, device, jsonMode)
@@ -157,6 +133,12 @@ func (app *frontend) contextMCP(ctx context.Context, tokens []string, rc *remote
 	}
 	here := mcpinstall.Machine{Out: app.stdout, Getenv: app.getenv, Executable: app.self(), Context: rc.Name, ContextDir: dir, Device: string(named), JSON: jsonMode}
 	return app.answered("mcp install", jsonMode, here.Install(tokens[2:]))
+}
+
+// mcpSkill is `frostline mcp skill`: the agent skill this front carries, printed or installed on this machine.
+func (app *frontend) mcpSkill(args []string, contextName string, jsonMode bool) int {
+	here := frontdocs.Machine{Out: app.stdout, Home: app.getenv("HOME"), Context: contextName, JSON: jsonMode}
+	return app.answered("mcp skill", jsonMode, here.Skill(args))
 }
 
 // selfInvoker runs the front itself as the caller for one execute or artifact read.
@@ -314,7 +296,7 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 	server := &mcp.Server{
 		Report:  report,
 		Surface: surface, Invoker: selfInvoker{path: app.self(), env: env}, Journal: mcp.NewJournal(app.getenv),
-		Device: currentDevice, Version: kitRelease(kit), ClientFiles: options.clientFile,
+		Device: currentDevice, Version: codemode.KitRelease(kit), ClientFiles: options.clientFile,
 		Instructions: mcp.Instructions + "\n" + session.DeviceNote(record.ID, currentDevice()),
 	}
 	serveErr := server.Serve(ctx, app.stdin, app.stdout)

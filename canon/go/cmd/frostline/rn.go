@@ -19,9 +19,9 @@ import (
 	"frostline/render"
 )
 
-// rnCommand answers `frostline rn ...` itself, on the box and on a laptop with a context. Metro and the app's backends live on
-// the machine this runs on, and the device is driven only through this same front, so the box sees ordinary tokened calls.
-// rc is nil on the box. words start with "rn".
+// rnCommand answers `frostline rn ...` on the box and on a laptop with a context. Metro and the app's backends live on
+// the machine this runs on, and the device is driven through this same front, as ordinary tokened calls.
+// rc is nil on the box. words start with "rn" or a hidden step.
 func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.Resolved, device wire.DeviceID, jsonMode bool) int {
 	fail := func(kind render.ClientErrorKind, message, next string) int {
 		return writeCommandError(app.stdout, app.stderr, "rn", jsonMode, kind, message, next, 2)
@@ -29,8 +29,9 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 	if restrictedOrigin(app.lookupEnv) {
 		return fail(render.ClientPermission, "frostline rn runs from a direct shell as your Unix account", "frostline help")
 	}
-	if len(words) < 2 {
-		return fail(render.ClientUsage, "frostline rn needs a subcommand: up, down, push, status, reload or adapter", "frostline help rn")
+	args, step := rn.Args(words)
+	if len(args) == 0 && !step {
+		return fail(render.ClientUsage, "frostline rn needs a subcommand: up, down, status or reload", "frostline help rn")
 	}
 	home, err := app.rnHome()
 	if err != nil {
@@ -40,7 +41,7 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 	if err != nil {
 		return writeFailure(app.stderr, err)
 	}
-	env := rn.Env{IO: rn.IO{Stdin: app.stdin, Stdout: app.stdout, Stderr: app.stderr}, Cwd: cwd, Home: home, Device: string(device), JSON: jsonMode}
+	env := rn.Env{IO: rn.IO{Stdin: app.stdin, Stdout: app.stdout, Stderr: app.stderr}, Cwd: cwd, Home: home, Device: string(device), JSON: jsonMode, Step: step}
 	if rc != nil {
 		executable := app.executable
 		if executable == "" {
@@ -50,7 +51,7 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 		if cerr != nil {
 			return writeFailure(app.stderr, cerr)
 		}
-		if words[1] == "up" || words[1] == "adapter" {
+		if rn.Adapter(words) || (!step && rn.First(args) == "up") {
 			if message := app.rnForwardRefusal(ctx, executable, confDir, rc.Name, string(device)); message != "" {
 				return fail(render.ClientPermission, message, "ask the box's admin for a token with the forward permission")
 			}
@@ -69,10 +70,10 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 	if device != "" {
 		env.CLI.Argv = append(env.CLI.Argv, "--device", string(device))
 	}
-	// Ctrl-C and a plain kill reach the session, which closes its forwards before it leaves.
+	// Ctrl-C and a plain kill reach the session, which closes its forwards.
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	code, err := rn.Run(ctx, &env, words[1:])
+	code, err := rn.Run(ctx, &env, args)
 	switch {
 	case errors.Is(err, rn.ErrUsage):
 		return fail(render.ClientUsage, strings.TrimPrefix(err.Error(), "usage: "), "frostline help rn")
@@ -94,15 +95,15 @@ func rnWithDevice(environ []string, device wire.DeviceID, jsonMode bool) []strin
 	return environ
 }
 
-// rnForwardRefusal asks the box a read only a token with the forward permission may make (`forward ls`) and returns why the
-// token may not carry a forward, or "" when it may. A box that cannot be reached is a refusal too: nothing was started.
+// rnForwardRefusal asks the box `net status`, a read only a forward-permitted token may make, and returns why the token may not
+// carry a forward, or "" when it may. A box that cannot be reached is a refusal: nothing was started.
 func (*frontend) rnForwardRefusal(ctx context.Context, executable, confDir, contextName, device string) string {
 	argv := []string{"--context", contextName}
 	if device != "" {
 		argv = append(argv, "--device", device)
 	}
 	var out limitedBuffer
-	cmd := exec.CommandContext(ctx, executable, append(argv, "forward", "ls", "--json")...) // #nosec G204 -- this front, with a fixed read
+	cmd := exec.CommandContext(ctx, executable, append(argv, "net", "status", "--json")...) // #nosec G204 -- this front, with a fixed read
 	cmd.Stdout, cmd.Stderr = &out, nil
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "FROSTLINE_") }), "FROSTLINE_CONFIG="+confDir)
 	runErr := cmd.Run()
@@ -119,7 +120,7 @@ func (*frontend) rnForwardRefusal(ctx context.Context, executable, confDir, cont
 	if decoded && answer.Message != "" {
 		return fmt.Sprintf("this context's token may not carry a forward, so rn up did not start: %s", answer.Message)
 	}
-	return "the box did not allow `forward ls` for this context's token, so rn up did not start"
+	return "the box did not allow `net status` for this token, so rn up did not start"
 }
 
 func (app *frontend) rnHome() (string, error) {

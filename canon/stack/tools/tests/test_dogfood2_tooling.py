@@ -2,6 +2,7 @@
 N6 a flow says it left its device up and the busy error names `frostline down`; N7 --deadline is the command's wall limit;
 N10 report packs the caller's last run, not one of the kit's own launches; run-1 21 a slow launch says where it is.
 Run: python3 -m unittest canon/stack/tools/tests/test_dogfood2_tooling.py"""
+import argparse
 import json
 import os
 import sys
@@ -53,22 +54,23 @@ class Deadline(unittest.TestCase):
     def setUp(self):
         self.p = F.parser()
 
-    def test_deadline_and_timeout_are_one_option_where_timeout_was_the_hard_limit(self):
-        a = self.p.parse_args(['tap-label', 'Add one', '--deadline', '3'])
-        b = self.p.parse_args(['tap-label', 'Add one', '--timeout', '3'])
-        self.assertEqual((a.hard_timeout, b.hard_timeout), (3.0, 3.0))
+    def test_deadline_is_the_one_hard_limit_and_timeout_is_not_its_alias(self):
+        a = self.p.parse_args(['tap', 'Add one', '--deadline', '3'])
+        self.assertEqual(a.deadline, 3.0)
         self.assertEqual(G.limit_s(a), 3.0)
+        with self.assertRaises(SystemExit):   # SURFACE-V2: the per-verb --timeout alias of --deadline is gone
+            self.p.parse_args(['tap', 'Add one', '--timeout', '3'])
 
     def test_a_verb_with_a_condition_timeout_keeps_it_and_gets_deadline(self):
-        a = self.p.parse_args(['wait-for', 'Welcome', '--timeout', '20', '--deadline', '90'])
+        a = self.p.parse_args(['wait', 'Welcome', '--timeout', '20', '--deadline', '90'])
         self.assertEqual(a.deadline, 90.0)
         self.assertEqual(G.limit_s(a), 90.0)
-        self.assertIsNone(G.limit_s(self.p.parse_args(['wait-for', 'Welcome', '--timeout', '20'])))   # as before: no limit of its own
+        self.assertIsNone(G.limit_s(self.p.parse_args(['wait', 'Welcome', '--timeout', '20'])))   # as before: no limit of its own
         self.assertIsNone(G.limit_s(self.p.parse_args(['wait', '--for', 'ready', '--timeout', '900'])))
 
     def test_a_short_deadline_beside_an_expectation_says_which_option_bounds_the_check(self):
-        a = self.p.parse_args(['tap-label', 'Add one', '--wait', '5', '--expect-visible', 'Count: 1', '--timeout', '3'])
-        e = G.Expired('tap-label', 3.0, True, G.waits_of(a))
+        a = self.p.parse_args(['tap', 'Add one', '--wait', '5', '--expect-visible', 'Count: 1', '--deadline', '3'])
+        e = G.Expired('tap', 3.0, True, G.waits_of(a))
         self.assertIn('--expect-timeout', e.next())
         self.assertIn('--wait 5', e.next())
         self.assertIn('--deadline', e.next())
@@ -78,7 +80,10 @@ class Deadline(unittest.TestCase):
         import frostline_cliux as CU
         sub = CU._sub(self.p)
         for name in CU.public_verbs(self.p):
-            self.assertTrue(any('--deadline' in x.option_strings for x in sub.choices[name]._actions), name)
+            parser = sub.choices[name]
+            leaves = next((a.choices.items() for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)   # app, state, device: their leaves
+            for leaf, leaf_parser in leaves or [(None, parser)]:
+                self.assertTrue(any('--deadline' in x.option_strings for x in leaf_parser._actions), (name, leaf))
 
 
 class ReportPacksTheCallersRun(unittest.TestCase):

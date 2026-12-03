@@ -36,7 +36,7 @@ func TestEveryLifecycleRefusalAnswersAsItAlwaysDid(t *testing.T) {
 			"log": "/var/lib/frostline/runs/r1/launch.log", "next": "frostline down", "device": "a1"}))
 	})
 	g.Both("down/fields", func(c *service.Request) service.Reply {
-		return (&Down{Reads: reads}).refuse(c, fixed, cliFail("busy", "Still stopping.", map[string]any{"why": "x", "log": "/l", "next": "frostline ps", "teardown": "partial"}))
+		return (&Down{Reads: reads}).refuse(c, fixed, cliFail("busy", "Still stopping.", map[string]any{"why": "x", "log": "/l", "next": "frostline device list", "teardown": "partial"}))
 	})
 	g.Both("down/no-session", func(c *service.Request) service.Reply { return (&Down{Reads: reads}).refuse(c, fixed, noSession()) })
 	g.Both("down/all-failure", func(c *service.Request) service.Reply {
@@ -59,7 +59,7 @@ func TestEveryLifecycleRefusalAnswersAsItAlwaysDid(t *testing.T) {
 	})
 	for _, class := range []string{"usage", "permission", "stage", "busy", "not-found", "weird"} {
 		g.Both("app/"+class, func(c *service.Request) service.Reply {
-			reply, err := reads.refuseApp(c, "remove", fixed, &ports.AppError{Class: class, What: "no such app", Next: "frostline apps", Why: "why"}, map[string]any{"names": []string{"A"}})
+			reply, err := reads.refuseApp(c, "remove", fixed, &ports.AppError{Class: class, What: "no such app", Next: "frostline app list", Why: "why"}, map[string]any{"names": []string{"A"}})
 			if err != nil {
 				t.Fatal(err)
 			}

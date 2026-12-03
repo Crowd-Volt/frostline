@@ -1,0 +1,305 @@
+package lifecycleverbs
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/domain/appdata"
+	"frostline/domain/status"
+	"frostline/ports"
+	"frostline/schema"
+	"frostline/service"
+)
+
+// State serves the verbs of `frostline state`: an app's kept data (STATE/appdata/KEY/BUNDLE) and the caller's named snapshots of it.
+// `state list` is the one reply of what was `data list` and `snapshot list`; `state clear` erases an app's data as `xcrun simctl
+// erase` or deleting the app does on the simulator; `state save`, `restore` and `rm` are the snapshots. A snapshot is a folder of the
+// caller's own: list and rm only ever see theirs, and a list that names a device shows that device's data only. The files are the
+// saved data's own (ports.SavedData).
+type State struct {
+	Saved ports.SavedData
+	Reads
+}
+
+// Natives are the state verbs, ready to register. A change of the saved data acts on the device the caller owns and never follows
+// the one device they have up. save, restore, list and rm keep the classes `snapshot` had (device reads for authz: they read the
+// caller's own folders and a stopped device's store); clear keeps data's (it changes a device's data, so it takes the late write
+// gate).
+func (h *State) Natives() []service.Native {
+	own := func(name string, handle service.Handler) service.Native {
+		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly}
+	}
+	return []service.Native{
+		own("state list", h.list), own("state save", h.save), own("state restore", h.restore), own("state rm", h.rm),
+		{Name: "state clear", Handle: h.clear, Repeat: service.Converges},
+	}
+}
+
+// list is `state list`: what the caller's apps keep, and the caller's snapshots, in one reply. It shows the stores of the call's
+// own device when the call names one (a token pinned to a device names it), else every store of the core's user, and the
+// snapshots of the caller only.
+func (h *State) list(ctx context.Context, c *service.Request) (service.Reply, error) {
+	started := h.now()
+	if h.Saved == nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
+	}
+	stores, err := h.Saved.Stores(ctx)
+	if err != nil {
+		return h.saved(c, "state list", started, err)
+	}
+	mine := appdata.VisibleTo(stores, "", true)
+	rows := make([]any, 0, len(mine))
+	for i := range mine {
+		if c.Device != "" && mine[i].Key != dataKey(string(c.Device)) {
+			continue
+		}
+		rows = append(rows, storeRow(&mine[i]))
+	}
+	snaps, err := h.Saved.Snapshots(ctx, snapshotMember)
+	if err != nil {
+		return h.saved(c, "state list", started, err)
+	}
+	res := objectOf(appdata.List(snaps, h.Saved.Quota()))
+	delete(res, "action")
+	res["dir"], res["data"] = h.Saved.Root(), rows
+	return h.reply(c, "state list", started, res, func(m status.Marks) []string { return stateLines(m, res) })
+}
+
+func storeRow(s *appdata.Store) map[string]any {
+	return map[string]any{"store": s.Path, "saved": s.Saved, "saved_at": anyOf(s.SavedAt), "files": anyOf(s.Files), "bytes": anyOf(s.Bytes),
+		"device": s.Key, "bundle_id": s.Bundle}
+}
+
+// clear is `state clear`: erase what an app keeps on the call's device (every app's with --all).
+func (h *State) clear(ctx context.Context, c *service.Request) (service.Reply, error) {
+	started := h.now()
+	args, ok := typedArgs[schema.StateClearArgs](c.Args)
+	if !ok {
+		return h.refuseUsage(c, "state clear", started, "state clear takes an app", "frostline state clear --help"), nil
+	}
+	app := deref0(args.App)
+	switch {
+	case isSet(args.All) && app != "":
+		return h.refuseUsage(c, "state clear", started, "name the app or give --all, not both", "frostline state clear --help"), nil
+	case !isSet(args.All) && app == "":
+		return h.refuseUsage(c, "state clear", started, "name the app (its name or bundle id), or --all", "frostline state list"), nil
+	case pathish(app):
+		return h.refuseUsage(c, "state clear", started, "name the app (its name or bundle id): a path is not taken here", "frostline app list"), nil
+	}
+	if h.Saved == nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
+	}
+	key := dataKey(string(c.Device))
+	stores, err := h.Saved.Stores(ctx)
+	if err != nil {
+		return h.saved(c, "state clear", started, err)
+	}
+	var targets []appdata.Store
+	if isSet(args.All) {
+		for i := range stores {
+			if stores[i].Key == key {
+				targets = append(targets, stores[i])
+			}
+		}
+	} else {
+		bundle, refusal, err := h.bundleOf(app)
+		switch {
+		case err != nil:
+			return service.Reply{}, failure(wire.CodeDeviceFailure, "the app registry could not be read")
+		case refusal != nil:
+			return h.refuseApp(c, "state clear", started, refusal, nil)
+		}
+		for i := range stores {
+			if stores[i].Key == key && stores[i].Bundle == bundle {
+				targets = append(targets, stores[i])
+			}
+		}
+		if len(targets) == 0 {
+			res := map[string]any{"ok": true, "cleared": []any{}, "note": fmt.Sprintf("no saved data for %s on device %s", bundle, key)}
+			return h.reply(c, "state clear", started, res, func(m status.Marks) []string { return stateLines(m, res) })
+		}
+	}
+	out := make([]any, 0, len(targets))
+	for i := range targets {
+		t := &targets[i]
+		if t.Key == key && (c.Device != "" || key == "default") {
+			if running, err := h.inUse(ctx, t.Path); err != nil {
+				return service.Reply{}, failure(wire.CodeDeviceFailure, "the session records could not be read")
+			} else if running {
+				return h.refuseLaunch(c, "state clear", started, cliFail("busy", fmt.Sprintf("%s is running on device %s; end it first (frostline down)", t.Bundle, key), nil)), nil
+			}
+		}
+		cleared, err := h.Saved.Clear(ctx, ports.StoreRef{Key: t.Key, Bundle: t.Bundle}, isSet(args.KeepKeychain), false)
+		if err != nil {
+			return h.saved(c, "state clear", started, err)
+		}
+		row := objectOf(cleared)
+		row["bundle_id"], row["device"] = t.Bundle, key
+		out = append(out, row)
+	}
+	res := map[string]any{"ok": true, "cleared": out}
+	return h.reply(c, "state clear", started, res, func(m status.Marks) []string { return stateLines(m, res) })
+}
+
+// refused is a refusal the handler made itself, carried out of a step of the call.
+type refused struct{ f *service.Failure }
+
+func (r *refused) Error() string { return r.f.Error() }
+
+// refusalOf is the refusal an error carries, nil when it is not one.
+func refusalOf(err error) *service.Failure {
+	if r, ok := err.(*refused); ok && r != nil { //nolint:errorlint // a value this file made and returned unwrapped
+		return r.f
+	}
+	return nil
+}
+
+func refuse(class, message, next string) *refused {
+	fields := map[string]any{}
+	if next != "" {
+		fields["next"] = next
+	}
+	return &refused{f: cliFail(class, message, fields)}
+}
+
+// snapshotName checks the name a snapshot verb names: nil when it may name a snapshot, else the usage refusal.
+func (h *State) snapshotName(c *service.Request, cmd string, started time.Time, name string) *service.Reply {
+	if appdata.ValidSnapshotName(name) {
+		return nil
+	}
+	reply := h.refuseUsage(c, cmd, started, appdata.NameProblem, "frostline state list")
+	return &reply
+}
+
+// done answers a snapshot verb with its result, or its refusal.
+func (h *State) done(c *service.Request, cmd string, started time.Time, res map[string]any, err error) (service.Reply, error) {
+	if err != nil {
+		if f := refusalOf(err); f != nil {
+			return h.refuseLaunch(c, cmd, started, f), nil
+		}
+		return h.saved(c, cmd, started, err)
+	}
+	if res == nil {
+		res = map[string]any{}
+	}
+	return h.reply(c, cmd, started, res, func(m status.Marks) []string { return stateLines(m, res) })
+}
+
+// rm is `state rm`: delete one of the caller's snapshots.
+func (h *State) rm(ctx context.Context, c *service.Request) (service.Reply, error) {
+	started := h.now()
+	args, ok := typedArgs[schema.StateRmArgs](c.Args)
+	if !ok || deref0(args.Name) == "" {
+		return h.refuseUsage(c, "state rm", started, "state rm takes a snapshot name", "frostline state list"), nil
+	}
+	name := *args.Name
+	if bad := h.snapshotName(c, "state rm", started, name); bad != nil {
+		return *bad, nil
+	}
+	if h.Saved == nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
+	}
+	res, err := h.remove(ctx, snapshotMember, name)
+	return h.done(c, "state rm", started, res, err)
+}
+
+func (h *State) remove(ctx context.Context, member, name string) (map[string]any, error) {
+	if _, found, err := h.Saved.SnapshotBundle(ctx, member, name); err != nil {
+		return nil, err
+	} else if !found {
+		return nil, refuse("not-found", "no snapshot called "+name, "frostline state list")
+	}
+	if err := h.Saved.Remove(ctx, member, name); err != nil {
+		if _, ok := err.(*ports.SavedError); !ok { //nolint:errorlint // the adapter's own value
+			return nil, refuse("internal", fmt.Sprintf("could not remove snapshot %s: %v", name, err), "")
+		}
+		return nil, err
+	}
+	rows, err := h.Saved.Snapshots(ctx, member)
+	if err != nil {
+		return nil, err
+	}
+	listing := appdata.List(rows, h.Saved.Quota())
+	listing.Action, listing.Removed = "rm", name
+	return objectOf(listing), nil
+}
+
+// save is `state save`: the data of a stopped app, kept under a name.
+func (h *State) save(ctx context.Context, c *service.Request) (service.Reply, error) {
+	started := h.now()
+	args, ok := typedArgs[schema.StateSaveArgs](c.Args)
+	if !ok || deref0(args.Name) == "" {
+		return h.refuseUsage(c, "state save", started, "state save takes a snapshot name and --app APP", "frostline state save --help"), nil
+	}
+	name, app := *args.Name, deref0(args.App)
+	if bad := h.snapshotName(c, "state save", started, name); bad != nil {
+		return *bad, nil
+	}
+	if app == "" || pathish(app) {
+		return h.refuseUsage(c, "state save", started, "give an added app name or a valid bundle ID", "frostline app list"), nil
+	}
+	if h.Saved == nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
+	}
+	bundle, refusal, err := h.bundleOf(app)
+	switch {
+	case err != nil:
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the app registry could not be read")
+	case refusal != nil:
+		return h.done(c, "state save", started, nil, refuse(refusal.Class, refusal.What, refusal.Next))
+	}
+	key := dataKey(string(c.Device))
+	store := h.Saved.Store(ports.StoreRef{Key: key, Bundle: bundle})
+	if store == "" {
+		return h.done(c, "state save", started, nil, refuse("usage", "give an added app name or a valid bundle ID", ""))
+	}
+	if busy, berr := h.inUse(ctx, store); berr != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the session records could not be read")
+	} else if busy {
+		return h.done(c, "state save", started, nil, refuse("busy", "stop the app before saving its data snapshot", "frostline down"))
+	}
+	report, err := h.Saved.Save(ctx, &ports.SnapshotSave{Member: snapshotMember, Name: name, App: app, From: ports.StoreRef{Key: key, Bundle: bundle},
+		Replace: isSet(args.Replace)})
+	if err != nil {
+		return h.done(c, "state save", started, nil, err)
+	}
+	res := objectOf(report)
+	res["ok"], res["action"], res["snapshot"], res["bundle_id"], res["device"] = true, "save", name, bundle, key
+	return h.done(c, "state save", started, res, nil)
+}
+
+// restore is `state restore`: a snapshot cloned into the call's device's empty store of its app.
+func (h *State) restore(ctx context.Context, c *service.Request) (service.Reply, error) {
+	started := h.now()
+	args, ok := typedArgs[schema.StateRestoreArgs](c.Args)
+	if !ok || deref0(args.Name) == "" {
+		return h.refuseUsage(c, "state restore", started, "state restore takes a snapshot name", "frostline state list"), nil
+	}
+	name := *args.Name
+	if bad := h.snapshotName(c, "state restore", started, name); bad != nil {
+		return *bad, nil
+	}
+	if h.Saved == nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
+	}
+	bundle, found, err := h.Saved.SnapshotBundle(ctx, snapshotMember, name)
+	if err != nil {
+		return h.done(c, "state restore", started, nil, err)
+	}
+	if !found {
+		return h.done(c, "state restore", started, nil, refuse("not-found", "no snapshot called "+name, "frostline state list"))
+	}
+	device := string(c.Device)
+	key := dataKey(device)
+	into := ports.StoreRef{Key: key, Bundle: bundle}
+	report, err := h.Saved.Restore(ctx, &ports.SnapshotRestore{Member: snapshotMember, Name: name, Device: device, Into: into,
+		InUse: func(ctx context.Context) (bool, error) { return h.inUse(ctx, h.Saved.Store(into)) }})
+	if err != nil {
+		return h.done(c, "state restore", started, nil, err)
+	}
+	res := objectOf(report)
+	res["ok"], res["action"], res["snapshot"], res["bundle_id"], res["device"] = true, "restore", name, bundle, key
+	return h.done(c, "state restore", started, res, nil)
+}

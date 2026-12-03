@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
 	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/service"
@@ -16,9 +17,9 @@ import (
 
 // asked is one question the verb asked of the device runtime, and as whom.
 type asked struct {
-	target ports.RunAs
-	phase  string
 	query  ports.DoctorQuery
+	phase  string
+	target ports.RunAs
 }
 
 // recorder answers the doctor from a table and remembers what it was asked: a ports.Reader that serves only that question.
@@ -75,7 +76,7 @@ func TestDoctorChecksTheMachineForTheMemberAndExitsOneWhenItFails(t *testing.T) 
 	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "fail")}}
 	h := &Doctor{Reads: readsWith(rec)}
 	var out statusOut
-	c := memberCall(t, "doctor", `{"host":true}`, "alice", &out, wire.OutputJSON)
+	c := memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)
 	c.RunOwnerOnly = true
 	reply, err := h.Handle(t.Context(), c)
 	if err != nil || reply.Code != 1 || reply.Err == nil {
@@ -88,13 +89,13 @@ func TestDoctorChecksTheMachineForTheMemberAndExitsOneWhenItFails(t *testing.T) 
 		t.Fatalf("%v", obj)
 	}
 	out.Reset()
-	c = memberCall(t, "doctor", `{"host":true}`, "alice", &out, wire.OutputHuman)
+	c = memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputHuman)
 	if _, err := h.Handle(t.Context(), c); err != nil || !strings.Contains(out.String(), "Fix the items marked") || !strings.Contains(out.String(), "do x") {
 		t.Fatalf("%v %q", err, out.String())
 	}
 }
 
-func TestDoctorAsTheServiceReadsTheMachineAndExplainsARun(t *testing.T) {
+func TestDoctorAsTheServiceReadsTheMachine(t *testing.T) {
 	t.Parallel()
 	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "warn")}}
 	h := &Doctor{Reads: readsWith(rec)}
@@ -104,33 +105,38 @@ func TestDoctorAsTheServiceReadsTheMachineAndExplainsARun(t *testing.T) {
 	if err != nil || reply.Code != 0 || len(rec.got) != 1 || !strings.Contains(out.String(), "Ready, with the warnings above.") {
 		t.Fatalf("%+v %v %d %q", reply, err, len(rec.got), out.String())
 	}
-	rec.answers["doctor"] = rawObject(t, `{"tool":"frostline-doctor","runs":[{"outcome":"crashed","findings":[{"title":"the app aborted"}],"limits_hit":["frames cap"],"report":"/r/doctor.md"}],`+
-		`"run_dir":"/runs/r1","disk":[{"what":"state tmp","path":"/s/tmp","free_gb":3.5,"inodes_free_pct":90}],"_exit":1}`)
-	out.Reset()
-	reply, err = h.Handle(t.Context(), memberCall(t, "doctor", `{"run":"r1"}`, "", &out, wire.OutputHuman))
-	got := out.String()
-	if err != nil || reply.Code != 1 || !strings.Contains(got, "Launch r1: crashed") || !strings.Contains(got, "· the app aborted") ||
-		!strings.Contains(got, "Disk    state tmp /s/tmp: 3.50 GB free, 90% of inodes") || !strings.Contains(got, "Report  /r/doctor.md") {
-		t.Fatalf("%+v %v %q", reply, err, got)
-	}
 }
 
-// The words of a doctor call reach the runtime as typed values: the run it names, and which form it is.
-func TestDoctorAsksTheRuntimeWithTheCallsOwnWords(t *testing.T) {
-	t.Parallel()
+// doctor carries ps's leftover processes as a host check (SURFACE-V2 2b, 2d): a warning row, and the fields ps had.
+func TestDoctorNamesTheLeftoverProcesses(t *testing.T) {
 	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}
-	h := &Doctor{Reads: readsWith(rec)}
+	reads := psReads(t, nil)
+	reads.State = rec
+	h := &Doctor{Reads: reads}
 	var out statusOut
-	c := memberCall(t, "doctor", `{"run":"agent-1","stdout":true,"bisect":true,"max_launches":5}`, "", &out, wire.OutputJSON)
-	if _, err := h.Handle(t.Context(), c); err != nil {
+	if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)); err != nil {
 		t.Fatal(err)
 	}
-	want := ports.DoctorQuery{Run: "agent-1", Stdout: true, Bisect: true, MaxLaunches: 5}
-	if len(rec.got) != 1 || rec.got[0].query != want {
-		t.Fatalf("%+v", rec.got)
+	obj := jsonOut(t, &out)
+	left, _ := obj["leftover"].([]any)
+	if obj["status"] != "warn" || obj["clean"] != false || len(left) != 2 {
+		t.Fatalf("%v", obj)
 	}
+	var found bool
+	checks, _ := obj["checks"].([]any)
+	for _, check := range checks {
+		row, _ := check.(map[string]any)
+		found = found || row["name"] == "leftover processes" && row["status"] == "warn" && strings.Contains(fmt.Sprint(row["fix"]), "kill")
+	}
+	if !found {
+		t.Fatalf("no leftover row in %v", obj["checks"])
+	}
+	reads.Procs = func(context.Context, lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) { return nil, nil }
 	out.Reset()
-	if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{"last":true}`, "", &out, wire.OutputJSON)); err != nil || !rec.got[1].query.Last || rec.got[1].query.Host {
-		t.Fatalf("%v %+v", err, rec.got)
+	if _, err := (&Doctor{Reads: reads}).Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if obj = jsonOut(t, &out); obj["status"] != "ok" || obj["clean"] != true || obj["leftover"] != nil {
+		t.Fatalf("a clean box: %v", obj)
 	}
 }

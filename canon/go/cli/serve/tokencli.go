@@ -21,7 +21,7 @@ type stringList []string
 func (s *stringList) String() string     { return strings.Join(*s, ",") }
 func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 
-// TokenCommand runs `frostline serve token create|ls|revoke` on the box, as the member, against the member's own token
+// TokenCommand runs `frostline token create|ls|revoke` on the box, as the member, against the member's own token
 // store (a running serve picks the change up within seconds; a revoke cuts live streams within 5 s). It returns the exit
 // code: 0 done, 1 the store refused, 2 a bad request.
 //
@@ -104,7 +104,7 @@ func tokenCreate(ctx context.Context, args []string, store *Tokens, stdout, stde
 		return fail(stderr, 1, err)
 	}
 	_, _ = fmt.Fprintln(stdout, secret)
-	_, _ = fmt.Fprintf(stderr, "token %s: scopes %s, expires %s (shown once; revoke with: frostline serve token revoke %s)\n", info.Name,
+	_, _ = fmt.Fprintf(stderr, "token %s: scopes %s, expires %s (shown once; revoke with: frostline token revoke %s)\n", info.Name,
 		joinScopes(info.Scopes), time.Unix(info.Expires, 0).UTC().Format(time.RFC3339), info.Name)
 	return 0
 }

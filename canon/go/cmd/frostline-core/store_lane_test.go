@@ -107,8 +107,8 @@ func TestDoctorIsNotRefusedWhileTheAccountHoldsItsCallShare(t *testing.T) {
 		t.Fatalf("the account's %dth call was not refused: %+v", service.MaxPerUID+1, r)
 	}
 	// the process query, which the tools of those calls make, is answered (12-02: the 8-device typing proof)
-	if r := roundTrip(t, b.sock, call("ps", "dp", `{}`, nil)); r.exit == nil || r.exit.Error != nil {
-		t.Fatalf("ps was refused while the account held %d calls: %+v", service.MaxPerUID, r)
+	if r := roundTrip(t, b.sock, call("_ps", "dp", `{}`, nil)); r.exit == nil || r.exit.Error != nil {
+		t.Fatalf("_ps was refused while the account held %d calls: %+v", service.MaxPerUID, r)
 	}
 	// doctor is admitted, up to its own share, and no further
 	for i := range service.MaxDiagCalls {

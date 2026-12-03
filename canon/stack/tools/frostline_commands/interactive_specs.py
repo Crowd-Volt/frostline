@@ -2,10 +2,9 @@
 
 from dataclasses import dataclass
 
-from .defaults import DEFAULT_LABEL_LIMIT
+from .defaults import DEFAULT_LABEL_LIMIT, SCROLL_MAX_PAGES
 from .host import Host
 from .schema import (
-    CodeMode,
     Command,
     Converter,
     LazyHandler,
@@ -23,96 +22,31 @@ RELAUNCH_ABANDONED = (
 
 
 @dataclass(frozen=True, slots=True)
-class ScreenshotArgs:
-    path: str | None = flag(None, "path", nargs="?")
-    native: bool = flag(
-        False,
-        "--native",
-        action="store_true",
-        help="render the screen at the scale the app sees (3x: 1206x2622, Apple's @3x screenshot size) instead of the presented 402x874 frame; ~0.1-0.5 s",
-    )
-    alpha: bool = flag(
-        False,
-        "--alpha",
-        action="store_true",
-        help="keep the captured alpha channel in the PNG",
-    )
-    scale: int | None = flag(
-        None,
-        "--scale",
-        choices=(1, 2, 3),
-        help="with --native: render at this scale",
-        convert=int,
-    )
-
-
-SCREENSHOT = Command[ScreenshotArgs, Host, Result | None](
-    name="screenshot",
-    args_type=ScreenshotArgs,
-    handler=LazyHandler("observation", "core_only"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
-    examples=(
-        "frostline screenshot",
-        "frostline screenshot /var/lib/frostline/shots/home.png",
-        "frostline screenshot - > s.png   (PNG on stdout)",
-    ),
-    code_mode=CodeMode(
-        ((("path", "string"), ("native?", "boolean"), ("scale?", "1 | 2 | 3")),),
-        "FrostlineResult & { artifact: FrostlineArtifact }",
-        doc="Save a PNG to out/ in the caller artifact area for sharing or comparison.",
-    ),
-    manifest_routes={
-        "screenshot": {
-            "cli": ["screenshot"],
-            "scope": "drive",
-            "pos": ["PO"],
-            "min_pos": 1,
-            "flags": {"--native": "F", "--scale": "W"},
-            "writes": True,
-        }
-    },
-    manifest_verbs={
-        "screenshot": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.screenshot.r_screenshot",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-                "serve_scope": ["drive"],
-            },
-            "errors": {
-                "relaunch-abandoned": RELAUNCH_ABANDONED,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["screenshot", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
 class LookArgs:
     image: bool = flag(
         False,
         "--image",
         action="store_true",
         help="include the presented 1x image inline in JSON",
+    )
+    out: str | None = flag(
+        None,
+        "--out",
+        metavar="PATH",
+        help="save the screen as a PNG here and read nothing else (a pixels-only read: implies --image and --labels 0); - writes the PNG to stdout. "
+        "At --scale native the PNG is rendered at the scale the app sees (3x: 1206x2622, Apple's @3x screenshot size), about 0.1-0.5 s",
+    )
+    scale: str | None = flag(
+        None,
+        "--scale",
+        choices=("1", "native"),
+        help="the image's scale: 1 (the presented 402x874 frame, default) or native (the app's own, 3x)",
+    )
+    diff: bool = flag(
+        False,
+        "--diff",
+        action="store_true",
+        help="also say which labels were added and removed since the previous look of this session",
     )
     zoom: str | None = flag(
         None,
@@ -137,7 +71,7 @@ class LookArgs:
         False,
         "--raw",
         action="store_true",
-        help="turn the filter off: list every named node as the tree has it, with no note. By default a look lists what a person sees once: it leaves out views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: --raw shows it), keyboard keys, text that is only an identifier, and repeats of a text already listed (nodes_hidden counts each; labels_note says what was left out). The limit of 50 labels still applies: add --all-labels to lift it",
+        help="the accessibility tree itself instead of the labels: every view with its class, frame and hit-test, every element of a long list or table, unbanded (still bounded: lists over 4000 elements are not read, a slow container is cut, and one read stops after 1.5 s; a long table costs about 1 s of the app's main thread). The default look lists what a person sees once; the limit of 50 labels applies there (--all-labels lifts it)",
     )
     only: str | None = flag(
         None,
@@ -163,83 +97,31 @@ LOOK = Command[LookArgs, Host, Result](
     name="look",
     args_type=LookArgs,
     handler=LazyHandler("observation", "core_only"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="read labels, roles, frames and the screen verdict. Request an image or detail crop",
     examples=(
         "frostline look --json",
         "frostline look --image --json",
         'frostline look --zoom "Continue" --json',
-        "frostline screenshot evidence.png --native",
+        "frostline look --out evidence.png --scale native",
+        "frostline look --raw --json   (every node with its class and frame)",
     ),
-    code_mode=CodeMode(
-        (
-            (
-                ("image?", "boolean"),
-                ("labels?", "number"),
-                ("only?", '"buttons" | "fields" | "text" | "all"'),
-                ("zoom?", "string | FrostlineRect"),
-                ("diff?", "boolean"),
-            ),
-        ),
-        "FrostlineLook",
-        doc="Perceive the screen. Zoom takes an exact label, accessibility id or region in points. Choose one image, zoom or diff mode.",
-    ),
-    manifest_routes={
-        "look": {
-            "cli": ["look"],
-            "scope": "drive",
-            "pos": [],
-            "flags": {
-                "--zoom": "T",
-                "--labels": "N:200",
-                "--all-labels": "F",
-                "--only": "W",
-            },
-            "screen": True,
-        }
-    },
-    manifest_verbs={
-        "look": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.look.r_look",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "errors": {
-                "relaunch-abandoned": RELAUNCH_ABANDONED,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["look", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
 @dataclass(frozen=True, slots=True)
 class TapArgs:
-    x: float | str | None = flag(None, "x", nargs="?", convert=Converter.COORD_OR_REF)
-    y: float | None = flag(None, "y", nargs="?", convert=float)
-    hold: int | None = flag(
+    x: float | str | None = flag(
         None,
-        "--hold",
+        "x",
+        nargs="?",
+        help="the label to tap, a ref (@e2~s1), or the point's X",
+        convert=Converter.TARGET,
+    )
+    y: float | None = flag(None, "y", nargs="?", convert=float)
+    hold_ms: int | None = flag(
+        None,
+        "--hold-ms",
         help="press length in ms of app time (default 80; 40 with --count 2)",
         convert=int,
     )
@@ -250,40 +132,41 @@ class TapArgs:
         choices=(1, 2),
         convert=int,
     )
-    gap: int | None = flag(
-        None,
-        "--gap",
-        help="with --count 2: ms of app time between the taps (default 90)",
-        convert=int,
-    )
     text: str | None = flag(
         None,
         "--text",
-        help="tap this visible text: a ui-tree label first, else OCR of the current frame (lab 4 L4-0109)",
+        help="tap this visible text: a ui-tree label first, else OCR of the current frame (a label that reads as a number goes here)",
     )
     contains: bool = flag(
         False,
         "--contains",
         action="store_true",
-        help="with --text: the text may be part of a longer label or line",
+        help="with a label or --text: it may be part of a longer label or line",
     )
-    nth: int | None = flag(
+    index: int | None = flag(
         None,
-        "--nth",
-        help="with --text: which match when several places show it (0 = top-left first)",
+        "--index",
+        help="with a label or --text: which match when several places show it (0 = the first)",
         convert=int,
     )
     wait: float | str = flag(
         0,
         "--wait",
-        help="with --text: keep looking up to S app seconds (wall:S = host seconds)",
+        help="with a label or --text: keep looking up to S app seconds (wall:S = host seconds)",
         convert=Converter.DURATION,
     )
-    ocr_only: bool = flag(
+    scroll: int = flag(
+        0,
+        "--scroll",
+        metavar="N",
+        help=f"with a label: when no match is on screen, scroll up to N pages (at most {SCROLL_MAX_PAGES}) and look again after each. A default read lists only the visible part of a long list. The largest visible scroll view moves, the way its own content offset says; the search ends at the end of that view's content or when a page does not move it. The view stays where the search stops, found or not; the result's scroll says where (pages, stopped, offset). Default 0: look at the screen as it is",
+        convert=int,
+    )
+    no_settle: bool = flag(
         False,
-        "--ocr-only",
+        "--no-settle",
         action="store_true",
-        help="with --text: skip the ui-tree, read the frame only",
+        help="answer once the tap is delivered, and with a label tap the first read (no wait for the screen to settle); the next call on the device waits for it",
     )
 
 
@@ -291,263 +174,15 @@ TAP = Command[TapArgs, Host, Result](
     name="tap",
     args_type=TapArgs,
     handler=LazyHandler("tap", "run"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
+        'frostline tap "Settings"   (the element with that label)',
+        'frostline tap "Sign" --contains --wait 5',
         "frostline tap 200 400",
-        "frostline tap 200 400 --hold 600   (long press)",
-        'frostline tap --text "Continue"   (a ui-tree label, else OCR of the frame; L4-0109)',
+        "frostline tap 200 400 --hold-ms 600   (long press)",
+        'frostline tap --text "Continue"   (a ui-tree label first, else OCR of the frame)',
         "frostline tap @e2~s1   (a ref from look --only or the last action; fails closed when stale)",
     ),
-    code_mode=CodeMode(
-        args=(
-            (("x", "number"), ("y", "number"), ("hold_ms?", "number")),
-            (("ref", "string"), ("hold_ms?", "number")),
-            (
-                ("label", "string"),
-                ("contains?", "boolean"),
-                ("index?", "number"),
-                ("wait?", "number"),
-                ("hold_ms?", "number"),
-            ),
-        ),
-        reply="FrostlineResult",
-        doc='Tap an element by its exact accessibility label (contains: true matches a substring, index picks the Nth match, wait is seconds to wait for it to appear), by ref from d.look({only: "all"}), or at x, y in points. hold_ms makes a long press. Short forms: d.tap("Save"), d.tap(120, 300).',
-    ),
-    manifest_routes={
-        "tap": {
-            "cli": ["tap"],
-            "scope": "drive",
-            "pos": ["C", "N"],
-            "flags": {
-                "--hold": "N",
-                "--count": "N",
-                "--gap": "N",
-                "--text": "T",
-                "--contains": "F",
-                "--nth": "N",
-                "--wait": "N",
-                "--ocr-only": "F",
-                "--expect-visible": "T+",
-                "--expect-gone": "T+",
-                "--expect-change": "F",
-                "--expect-navigated": "F",
-                "--expect-contains": "F",
-                "--expect-timeout": "W",
-                "--step": "W",
-                "--no-wait": "F",
-                "--settle-timeout": "W",
-                "--strict": "F",
-            },
-        },
-        "tap-text": {
-            "cli": ["tap", "--ocr-only"],
-            "scope": "drive",
-            "pos": [],
-            "flags": {
-                "--hold": "N",
-                "--text": "T",
-                "--contains": "F",
-                "--nth": "N",
-                "--wait": "N",
-                "--ocr-only": "F",
-                "--expect-visible": "T+",
-                "--expect-gone": "T+",
-                "--expect-change": "F",
-                "--expect-navigated": "F",
-                "--expect-contains": "F",
-                "--expect-timeout": "W",
-                "--step": "W",
-                "--no-wait": "F",
-                "--settle-timeout": "W",
-                "--strict": "F",
-            },
-            "required_flags": ["--text"],
-        },
-    },
-    manifest_verbs={
-        "tap": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.tap.r_point",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_commands/tap.py",
-                "frostline_core.py",
-                "frostline_domain/__init__.py",
-                "frostline_domain/budget.py",
-                "frostline_domain/lifecycle.py",
-                "frostline_domain/machine.py",
-                "frostline_domain/model.py",
-                "frostline_domain/settle.py",
-                "frostline_domain/tap.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-                "frostline_tapjudge.py",
-            ],
-            "policy": ["tap", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class StatsArgs:
-    seconds: float = flag(
-        5.0,
-        "--seconds",
-        metavar="N",
-        help="the window, in wall seconds (default 5; 0.2 to 600)",
-        convert=float,
-    )
-
-
-STATS = Command[StatsArgs, Host, Result](
-    name="stats",
-    args_type=StatsArgs,
-    handler=LazyHandler("host_reads", "served_by_core"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="is it smooth, is it leaking: one measured window with the app's frame rate (apps that draw with Metal), what the screen showed (labelled: not the app's rate), and memory and CPU of every process of the device",
-    examples=(
-        "frostline stats --seconds 5 --json",
-        "frostline up Game; frostline stats --seconds 10   (the app's own frame rate, for an app that draws with Metal)",
-    ),
-    manifest_routes={
-        "stats": {
-            "cli": ["stats"],
-            "scope": "drive",
-            "pos": [],
-            "flags": {"--seconds": "N:600"},
-        }
-    },
-    manifest_verbs={
-        "stats": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/host_reads.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["stats", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class UiTreeArgs:
-    all: bool = flag(
-        False,
-        "--all",
-        action="store_true",
-        help="every view, not only labelled ones, and every element of a long list or table, unbanded (the default reads only the visible rows of a long table). Still bounded: lists over 4000 elements are not read, a slow container is cut, and one read stops after 1.5 s. Slow on a long list (a 3000-row table: about 1 s of the app's main thread)",
-    )
-    compact: bool = flag(
-        False,
-        "--compact",
-        action="store_true",
-        help="JSON: short rows in screen order (label, centre, frame, button)",
-    )
-    text: bool = flag(
-        False,
-        "--text",
-        action="store_true",
-        help="readable rows (label, button, tap centre) even when stdout is not a terminal",
-    )
-    hit: bool = flag(
-        False,
-        "--hit",
-        action="store_true",
-        help="lab 2 t115: every visible node also gets hit (XCUITest isHittable) and hit_by / hit_by_cls (what receives a touch at its centre); costs a hit test per node",
-    )
-    diff: bool = flag(
-        False,
-        "--diff",
-        action="store_true",
-        help="only what changed since the previous ui-tree read: added, removed, moved",
-    )
-
-
-UI_TREE = Command[UiTreeArgs, Host, Result](
-    name="ui-tree",
-    args_type=UiTreeArgs,
-    handler=LazyHandler("observation", "core_only"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="what is on screen: labelled elements with their tap centres (readable rows in a terminal or with --text; JSON in a pipe or with --json)",
-    examples=(
-        "frostline ui-tree",
-        "frostline ui-tree --text   (readable rows also in a pipe: an agent's shell)",
-        "frostline ui-tree --json | jq '.nodes[] | .label'",
-    ),
-    manifest_routes={
-        "ui-tree": {
-            "cli": ["ui-tree"],
-            "scope": "drive",
-            "pos": [],
-            "flags": {"--all": "F", "--compact": "F", "--diff": "F"},
-        }
-    },
-    manifest_verbs={
-        "ui-tree": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-                "serve_scope": ["drive"],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["ui-tree", "free"],
-            "skill": True,
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
 )
 
 
@@ -561,36 +196,6 @@ SHOT = Command[ShotArgs, Host, Result | None](
     args_type=ShotArgs,
     handler=LazyHandler("observation", "shot"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs={
-        "_shot": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": True,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": [],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": None,
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Internal entry point.",
-        }
-    },
 )
 
 
@@ -605,6 +210,7 @@ def _internal_manifest(
     policy: tuple[str, str] | None = None,
     module: str = "observation",
     core_role: str | None = None,
+    path_verb: bool = False,
 ) -> dict[str, dict[str, object]]:
     """The manifest row of a verb the core serves for the box's own tools: no MCP tool, no skill text. core_role is the
     verb's declared place in the core's own machinery (verbs/README.md "Core roles"): `store` for the session and owner stores."""
@@ -638,6 +244,8 @@ def _internal_manifest(
     }
     if core_role:
         row["core_role"] = core_role
+    if path_verb:
+        row["path_verb"] = True
     return {name: row}
 
 
@@ -658,7 +266,6 @@ BLOB = Command[BlobArgs, Host, Result | None](
     args_type=BlobArgs,
     handler=LazyHandler("observation", "blob"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs=_internal_manifest("_blob", stdin=True),
 )
 
 
@@ -684,9 +291,6 @@ SESSION = Command[SessionArgs, Host, Result | None](
     args_type=SessionArgs,
     handler=LazyHandler("observation", "session"),
     routes=frozenset((Route.LOCAL,)),
-    manifest_verbs=_internal_manifest(
-        "_session", shared_box="runtime/admin", core_role="store"
-    ),
 )
 
 
@@ -708,7 +312,6 @@ ENROLL = Command[EnrollArgs, Host, Result | None](
     args_type=EnrollArgs,
     handler=LazyHandler("observation", "enroll"),
     routes=frozenset((Route.LOCAL, Route.MEMBER)),
-    manifest_verbs=_internal_manifest("_enroll"),
 )
 
 
@@ -719,21 +322,30 @@ class ClaimArgs:
     )  # frostline-core's handler checks it
 
 
-# An agent claims its own fresh session device (a-ID) before its first `up`, so the box arms its forwards for it. Served natively by
+# An agent claims its own fresh session device (a-ID) before its first `up` (`device claim ID`), so the box arms its forwards for it. Served natively by
 # frostline-core (service/verbs/lifecycle claim.go); the Python CLI never executes it.
 CLAIM = Command[ClaimArgs, Host, Result | None](
-    name="claim",
-    examples=("frostline claim 9f48225f",),
+    name="device claim",
+    examples=("frostline device claim 9f48225f",),
     args_type=ClaimArgs,
     handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER)),
-    manifest_verbs=_internal_manifest(
-        "claim",
-        deadline=30,
-        scope=("drive",),
-        policy=("claim", "help"),
-        module="host_reads",
-    ),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PsArgs:
+    """This command has no command-specific options."""
+
+
+# The core's own process query (the verb `ps` was): devices with their processes, and the processes no live session owns. The Python
+# runtime asks it after a device stops (frostline_sessions.scan, live); `device list` carries the devices of it and `doctor` names the
+# leftovers. Served natively by frostline-core (service/verbs/lifecycle ps.go); no person types it.
+PS = Command[PsArgs, Host, Result | None](
+    name="_ps",
+    args_type=PsArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER)),
 )
 
 
@@ -747,21 +359,18 @@ EVIDENCE = Command[EvidenceArgs, Host, Result | None](
     args_type=EvidenceArgs,
     handler=LazyHandler("observation", "evidence"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs=_internal_manifest("_evidence", device_gate="owner"),
 )
 
 
 COMMANDS = {
     command.name: command
     for command in (
-        SCREENSHOT,
         LOOK,
         TAP,
-        STATS,
-        UI_TREE,
         SHOT,
         BLOB,
         SESSION,
         EVIDENCE,
+        PS,
     )
 }

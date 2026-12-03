@@ -656,7 +656,7 @@ class SyncBoundTests(Base):
 
 
 class PngTests(unittest.TestCase):
-    """lab 3 v186: display.rgba is RGBA (frostline screenshot reads it so); a take frame keeps the channel order"""
+    """lab 3 v186: display.rgba is RGBA (frostline look reads it so); a take frame keeps the channel order"""
 
     def test_take_png_is_rgb_in_display_order(self):
         import zlib

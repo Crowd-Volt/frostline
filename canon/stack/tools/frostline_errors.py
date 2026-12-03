@@ -48,7 +48,7 @@ def no_session(s, alive, device=None, limit=None):
     """why nothing is running: never started, stopped by down, ended by --minutes, failed, or its supervisor died"""
     if not s:
         return ('no app is running: nothing has been started on %s' % ('device %s' % device if device else 'this box'),
-                {'why': 'never-started', 'next': 'frostline %sup NAME   (frostline apps lists the names)' % ('--device %s ' % device if device else '')})
+                {'why': 'never-started', 'next': 'frostline %sup NAME   (frostline app list lists the names)' % ('--device %s ' % device if device else '')})
     state, reason, app = s.get('state'), s.get('reason') or '', _app_name(s) or 'the app'
     last = {k: v for k, v in (('session', s.get('id')), ('app', _app_name(s) or None), ('state', state), ('reason', reason or None),
                               ('ended', _clock(s.get('ended'))), ('run', s.get('run'))) if v}
@@ -64,10 +64,10 @@ def no_session(s, alive, device=None, limit=None):
                 dict(extra, why='minutes', next=_up_line(s, device, _longer(mins, limit)) + '   (a longer session)'))
     if state == 'failed':
         return ('no app is running: the launch of %s failed%s' % (app, ': ' + reason if reason else ''),
-                dict(extra, why='launch-failed', next='frostline doctor --last   (explains it from the run record), then ' + _up_line(s, device)))
+                dict(extra, why='launch-failed', next='frostline autopsy   (explains it from the run record), then ' + _up_line(s, device)))
     if state == 'ended':
         return ('no app is running: the session of %s ended%s%s' % (app, when, ' (%s)' % reason if reason else ''),
-                dict(extra, why='ended', next='frostline doctor --last   (why it ended), then ' + _up_line(s, device)))
+                dict(extra, why='ended', next='frostline autopsy   (why it ended), then ' + _up_line(s, device)))
     if not alive:
         return ('no app is running: the session of %s (state %s) lost its supervisor, so the launch crashed or was killed; '
                 'its run record is %s' % (app, state, s.get('run')),
@@ -80,13 +80,13 @@ def up_not_found_next(target, names):
     close to it, else the list (the old hint was the first app by name, whatever was asked for)."""
     import difflib
     if not names:
-        return 'frostline add %s.app   (no apps are added yet)' % target
+        return 'frostline app add %s.app   (no apps are added yet)' % target
     low = {n.lower(): n for n in names}
     close = difflib.get_close_matches(str(target).lower(), list(low), 1, 0.6)
     if close:
         n = low[close[0]]
         return 'frostline up %s   (the added app with the closest name)' % (n if ' ' not in n else '"%s"' % n)
-    return ('frostline apps   (the added apps; none is called %s). An app built with flb is not added: flb run %s starts it'
+    return ('frostline app list   (the added apps; none is called %s). An app built with flb is not added: flb run %s starts it'
             % (target, target))
 
 
@@ -94,11 +94,11 @@ def flow_no_app_next(flow_file, app=None, app_id=None):
     """DOGFOOD-3 F10: a flow whose first device step found nothing running and that never ran launchApp. The hint names
     the flow's own app (--app, else its appId), never the app of an earlier session."""
     what = ' --app %s' % app if app else ''
-    return ('add `- launchApp` as the first step of %s (a flow starts its own app%s), then: frostline flow %s%s'
+    return ('add `- launchApp` as the first step of %s (a flow starts its own app%s), then: frostline test flow %s%s'
             % (flow_file, ': %s' % (app or app_id) if (app or app_id) else '', flow_file, what))
 
 
-FLOW_UNSUPPORTED_NEXT = ('frostline flow --help   (the commands and keys this kit runs; the message above lists the supported '
+FLOW_UNSUPPORTED_NEXT = ('frostline test flow --help   (the commands and keys this kit runs; the message above lists the supported '
                          'ones for this step)')   # DOGFOOD-3 F19: was `frostline update`, also on the newest kit
 
 
@@ -115,7 +115,7 @@ def app_gone(s, device=None):
                 {'why': 'app-exited', 'killed_by': gone['killed_by'], 'run': (s or {}).get('run'), 'next': gone['next']})
     return ('%s is not running: its process exited while the session stayed up (run record %s)' % (app, (s or {}).get('run')),
             {'why': 'app-exited', 'run': (s or {}).get('run'),
-             'next': 'frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), '
+             'next': 'frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), '
                      'then frostline relaunch'})
 
 
@@ -163,13 +163,13 @@ def helper_failed(e, cmd):
     if 'permission denied' in low or 'operation not permitted' in low:
         src = next((str(x) for x in argv[1:] if str(x).startswith('/') and not str(x).startswith(('/var/lib/frostline', '/opt/frostline'))), None)
         extra['next'] = ('chmod -R a+rX %s   (the service user must be able to read it), then run it again' % src) if src and words[0] in ('cp', 'rsync', 'tar') \
-            else 'frostline doctor --host   (the service user could not read or write a path the helper needs: the line above names it)'
+            else 'frostline doctor   (the service user could not read or write a path the helper needs: the line above names it)'
     elif 'no space left' in low:
         extra['next'] = 'frostline gc --dry-run   (what can be removed), then run it again'
     elif words[0] in ('mount', 'umount', 'frostline_mount.py') or 'mount' in low:
-        extra['next'] = 'frostline down   (a device left over from a killed run can hold the mount), then run it again; frostline ps shows what is left'
+        extra['next'] = 'frostline down   (a device left over from a killed run can hold the mount), then run it again; frostline device list shows what is left'
     else:
-        extra['next'] = 'frostline doctor --host   (checks the host tools this helper needs); run it again after fixing what it names'
+        extra['next'] = 'frostline doctor   (checks the host tools this helper needs); run it again after fixing what it names'
     return msg, extra
 
 
@@ -241,13 +241,13 @@ def home_not_ready(budget, ph, cache, state=None):
     if cache_state:
         msg += '; shared cache: %s%s' % (cache_state, ' (a launch without it is several times slower)' if slow else '')
     if name in ('first-ui', 'home'):
-        nxt = 'frostline wait-stable --timeout 60   (the app is drawing; then frostline screenshot)'
+        nxt = 'frostline wait --still --timeout 60   (the app is drawing; then frostline look --image)'
     elif slow or name in ('app-main', 'app-spawn'):
         nxt = 'frostline wait --for first-ui --timeout 300   (still starting: wait), or frostline down to stop it'
     else:
         nxt = 'frostline status   (state and stage); frostline wait --for first-ui --timeout 300 to keep waiting, frostline down to stop it'
     return (msg, {'stage': name, 'stage_age_s': age, 'shared_cache_state': cache_state, 'session_state': state, 'next': nxt,
-                  'next_options': ['frostline down   (stop this launch)', 'frostline doctor --last   (if it never gets there)']})
+                  'next_options': ['frostline down   (stop this launch)', 'frostline autopsy   (if it never gets there)']})
 
 
 def copy_back(cmd, n, target, first, stage):
@@ -261,7 +261,7 @@ def copy_back(cmd, n, target, first, stage):
 
 LOADER_NEXT = (
     ('code signature invalid', 'the app copy is damaged or was changed after it was signed: export the build again and '
-                               'frostline add --force it (a file longer or shorter than its signature never loads)'),
+                               'frostline app add --force it (a file longer or shorter than its signature never loads)'),
     ('image not found', 'the build lacks a library it links: add the complete .app from Build/Products'),
     ('no such file', 'the build lacks a library it links: add the complete .app from Build/Products'),
     ('Symbol not found', 'the build expects a newer or different SDK than this runtime: frostline version names the runtime; '
@@ -415,77 +415,6 @@ def launch_failed_state(s):
     return 'no-ui' if s.get('ui') is False else (s.get('state') or 'failed')
 
 
-# DJ trace audit 2026-11-18 (item T6): the agent isolated "180 minutes fails, 60 works" by hand: a plain app, the Release app,
-# a plist variant, another app record, then minutes (5.25 minutes, five failed launches). `frostline doctor --bisect` runs
-# that isolation itself: a plain app, this app with default options, then one option of the failed launch at a time.
-BISECT_DEFAULT_MINUTES = 23
-
-
-def bisect_launch(failed, launch, max_launches=8, default_minutes=BISECT_DEFAULT_MINUTES):
-    """failed = {'app': path, 'minutes': N, 'tokens': [variant tokens]}; launch(params) ->
-    (ok, message) starts a device with those params and ends it. -> {'verdict', 'sentence', 'tried': [...], 'culprits': [...],
-    'next'}. verdict: host | app | option | combination | not-reproduced | budget."""
-    tried = []
-
-    def go(label, params):
-        ok, msg = launch(params)
-        tried.append({'what': label, 'ok': bool(ok), **({} if ok else {'message': (msg or '')[:300]}),
-                      'minutes': params['minutes'], 'variant': '+'.join(params['tokens'])})
-        return bool(ok)
-
-    def left():
-        return max_launches - len(tried)
-    base = {'app': failed['app'], 'minutes': default_minutes, 'tokens': []}
-    out = {'tried': tried, 'culprits': []}
-    if not go('a plain app (settings) with default options', dict(base, app='settings')):
-        return dict(out, verdict='host', sentence='nothing launches on this box now, not even Settings with default options: '
-                    'this is the machine, not the app or its options', next='frostline doctor --host')
-    if not go('this app with default options', base):
-        return dict(out, verdict='app', sentence='Settings launches; this app fails with default options too: it is the build, '
-                    'not an option of the launch', next='frostline logs --native --tail 40   (what the app said), frostline doctor --last')
-    suspects = []
-    if failed.get('minutes') and failed['minutes'] != default_minutes:
-        suspects.append(('minutes %s' % failed['minutes'], dict(base, minutes=failed['minutes'])))
-    for t in failed.get('tokens') or []:
-        suspects.append(('variant token %s' % t, dict(base, tokens=[t])))
-    if not suspects:
-        return dict(out, verdict='not-reproduced', sentence='the failed launch used default options and the same launch works now: '
-                    'not reproduced (it was the state of the box at that time, or it is intermittent)', next='frostline up NAME')
-    for label, params in suspects:
-        if left() <= 0:
-            return dict(out, verdict='budget', sentence=_bisect_sentence(tried) + '; stopped after %d launches' % max_launches,
-                        next='frostline doctor --bisect --max-launches %d' % (max_launches * 2))
-        if not go('default options plus ' + label, params):
-            out['culprits'].append(label)
-    if out['culprits'] == ['minutes %s' % failed.get('minutes')]:
-        lo, hi = default_minutes, failed['minutes']   # ok at lo, fails at hi: two midpoints narrow it
-        while left() > 0 and hi - lo > 1 and len([t for t in tried if t['what'].startswith('minutes between')]) < 2:
-            mid = (lo + hi) // 2
-            if go('minutes between: %d' % mid, dict(base, minutes=mid)):
-                lo = mid
-            else:
-                hi = mid
-        return dict(out, verdict='option', fails_from=hi, ok_up_to=lo,
-                    sentence='it is the session length: failed at %d minutes, ok at %d (same app, every other option default; '
-                             'the variant and time zone options launch fine)' % (hi, lo),
-                    next='frostline up NAME --minutes %d   (with your other options)' % lo)
-    if out['culprits']:
-        return dict(out, verdict='option', sentence='it is %s: %s fail%s with every other option default; %s' % (
-            'one option' if len(out['culprits']) == 1 else 'these options', ', '.join(out['culprits']),
-            's' if len(out['culprits']) == 1 else '', _bisect_sentence(tried)),
-            next='frostline up NAME   without %s' % ', '.join(out['culprits']))
-    if left() > 0 and go('the failed launch again, all its options', dict(base, minutes=failed.get('minutes') or default_minutes,
-                                                                             tokens=list(failed.get('tokens') or []))):
-        return dict(out, verdict='not-reproduced', sentence='every option launches alone and the same launch works now: not '
-                    'reproduced (the state of the box at that time, or intermittent)', next='frostline up NAME   (as before)')
-    return dict(out, verdict='combination', sentence='every option launches alone; the failure needs them together: ' + _bisect_sentence(tried),
-                next='frostline report   (attach the bundle: a combination is a Frostline bug)')
-
-
-def _bisect_sentence(tried):
-    return '; '.join('%s: %s' % (t['what'], 'ok' if t['ok'] else 'failed') for t in tried)
-
-
 def unexpected(exc, cmd):
     """(message, extra) for an exception no one expected: never the bare repr (`KeyError('still_region')` told an agent nothing: eval run
     1, S4). Says which command, what went wrong in words, that it is a Frostline fault and not the caller's input, and how to report it."""
@@ -614,7 +543,7 @@ class FlowHeaderMissing(FlowSpecError):
         super().__init__(f'{name} has no header: a flow starts with appId: {bundle or "<bundle id of the app>"} and a --- line, '
                          'then its steps')
         self.fix = f'appId: {shown}\n---\n'
-        hint = '' if bundle else ' (frostline apps lists bundle ids)'
+        hint = '' if bundle else ' (frostline app list lists bundle ids)'
         self.extra = {'fix': self.fix, 'next': f'add these two lines at the top of {name}: appId: {shown}, then ---{hint}'}
 
 

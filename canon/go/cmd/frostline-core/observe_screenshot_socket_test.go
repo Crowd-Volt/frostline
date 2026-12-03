@@ -87,7 +87,7 @@ func TestLookAndScreenshotRefuseAnotherSessionsResident(t *testing.T) {
 		}
 	}()
 	bridge := &legacyBridge{procRoot: workspacetest.HostProc(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/false"}}
-	for _, verb := range []string{"look", "screenshot"} {
+	for _, verb := range []string{"look"} {
 		t.Run(verb, func(t *testing.T) {
 			args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))
 			must(t, decodeErr)
@@ -138,7 +138,7 @@ func TestLookAndScreenshotWithoutAControlSocketSayRelaunch(t *testing.T) {
 			}
 		}
 		bridge := &legacyBridge{procRoot: workspacetest.HostProc(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/false"}}
-		for _, verb := range []string{"look", "screenshot"} {
+		for _, verb := range []string{"look"} {
 			t.Run(shape+" "+verb, func(t *testing.T) {
 				args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))
 				must(t, decodeErr)

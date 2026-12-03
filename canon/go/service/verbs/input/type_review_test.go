@@ -34,8 +34,8 @@ func into(t *testing.T, got *answer) string {
 // second argv is what Code Mode's d.type(text, {into, clear: true}) sends.
 func TestIntoTwoFieldsWithOneLabelTakesTheLastAsTapLabelDid(t *testing.T) {
 	for _, argv := range [][]string{
-		{"type", "1 Main St", "--into", "Address", "--replace"},
-		{"type", "--into=Address", "--replace", "--", "1 Main St"},
+		{"type", "1 Main St", "--into", "Address", "--clear"},
+		{"type", "--into=Address", "--clear", "--", "1 Main St"},
 	} {
 		f := field("")
 		f.unfocusedUntilTap = true
@@ -51,9 +51,6 @@ func TestIntoTwoFieldsWithOneLabelTakesTheLastAsTapLabelDid(t *testing.T) {
 		covered []observe.NodeID
 		want    string
 	}{
-		{"--index names one", []string{"--index", "1"}, nil, `"c":[170,300]`},
-		{"--index 0", []string{"--index", "0"}, nil, `"c":[170,120]`},
-		{"an --index past the end is the last", []string{"--index", "7"}, nil, `"c":[170,400]`},
 		{"a covered field is passed over, as tap-label did", nil, []observe.NodeID{9}, `"c":[170,300]`},
 		{"all covered: the last", nil, []observe.NodeID{3, 8, 9}, `"c":[170,400]`},
 	} {
@@ -73,7 +70,7 @@ func TestIntoTapsWhenAnotherFieldHoldsTheTargetsText(t *testing.T) {
 	for _, value := range []string{"John", ""} {
 		f := field(value)
 		f.extra = []observe.Node{otherField("Billing", value, 9, 400)}
-		got := typeBox(t, f).run("one", "type", "Jane", "--into", "Billing", "--replace")
+		got := typeBox(t, f).run("one", "type", "Jane", "--into", "Billing", "--clear")
 		if sent := into(t, got); !strings.Contains(sent, `"c":[170,400]`) || !strings.Contains(sent, `"tapped":true`) {
 			t.Fatalf("holding %q: not tapped: %s", value, sent)
 		}

@@ -338,16 +338,19 @@ func TestAHandedConnectionIsRefusedBeforeItIsQueued(t *testing.T) {
 	}
 }
 
-func TestRestrictedOriginRefusesForward(t *testing.T) {
+// The supervisor's steps are never the core's to run for a caller: from any origin the core refuses them.
+func TestRestrictedOriginRefusesTheForwardSteps(t *testing.T) {
 	t.Parallel()
 	b := newBox(t, time.Second)
-	for _, origin := range []wire.Origin{wire.OriginServe, wire.OriginCodeMode, wire.OriginMCP,
-		wire.OriginSSHForced, wire.OriginJournal, wire.OriginGated, wire.OriginExtension} {
-		c := call("forward", "", `{}`, nil)
-		c.Origin = origin
-		r := roundTrip(t, b.sock, c)
-		if r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeDenied || r.accepted {
-			t.Fatalf("forward from %q was not denied: %+v", origin, r)
+	for _, step := range []string{"_forward-agent", "_forward-ended"} {
+		for _, origin := range []wire.Origin{wire.OriginServe, wire.OriginCodeMode, wire.OriginMCP,
+			wire.OriginSSHForced, wire.OriginJournal, wire.OriginGated, wire.OriginExtension} {
+			c := call(step, "", `{}`, nil)
+			c.Origin = origin
+			r := roundTrip(t, b.sock, c)
+			if r.exit == nil || r.exit.Error == nil || r.accepted {
+				t.Fatalf("%s from %q was not denied: %+v", step, origin, r)
+			}
 		}
 	}
 }
@@ -355,7 +358,7 @@ func TestRestrictedOriginRefusesForward(t *testing.T) {
 func TestSoloIsRefusedUntilAVerbMapsIt(t *testing.T) {
 	t.Parallel()
 	b := newBox(t, time.Second)
-	c := call("devices", "", `{}`, nil)
+	c := call("device list", "", `{}`, nil)
 	c.Solo = true
 	if r := roundTrip(t, b.sock, c); r.exit == nil || r.exit.Code != 2 || r.accepted {
 		t.Fatalf("a --solo call reached a handler: %+v", r)

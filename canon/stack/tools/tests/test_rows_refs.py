@@ -231,18 +231,16 @@ class ResolveAndVerbs(unittest.TestCase):
             diff.assert_not_called()
         self.assertFalse(F.rows_path(self.s).exists())
 
-    def test_pinch_and_multitouch_only_settle_when_opted_in(self):
+    def test_gestures_settle_unless_no_settle(self):
         parser = F.parser()
-        gestures = (['pinch', '201', '310', '2'], ['multitouch', '-'])
+        gestures = (['gesture', 'pinch', '201', '310', '2'], ['gesture', 'multitouch', '-'])
         with mock.patch.object(F, 'live_session', return_value=self.s), \
              mock.patch.object(F, 'session_time_scale', return_value=1), \
              mock.patch.object(F.Settle, 'arm', autospec=True, side_effect=lambda settle: settle):
             for argv in gestures:
                 with self.subTest(argv=argv):
-                    self.assertIsNone(F.Settle.from_args(parser.parse_args(argv)))
-                    self.assertIsNotNone(F.Settle.from_args(parser.parse_args(argv + ['--only', 'all'])))
-            self.assertIsNotNone(F.Settle.from_args(parser.parse_args(['pinch', '2', '--ref', '@e3~s1'])))
-            self.assertIsNone(F.Settle.from_args(parser.parse_args(['pinch', '2', '--ref', '@e3~s1', '--no-wait'])))
+                    self.assertIsNotNone(F.Settle.from_args(parser.parse_args(argv)))
+                    self.assertIsNone(F.Settle.from_args(parser.parse_args(argv + ['--no-settle'])))
 
     def test_action_only_filters_changes_and_saves_dense_refs_for_that_filter(self):
         w = {'settled': True, 'changed': True, 'changes': 1, 'app_ms': 300, 'wall_ms': 300, 'animating': None}

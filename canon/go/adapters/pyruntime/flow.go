@@ -60,7 +60,7 @@ func (f Flows) Run(ctx context.Context, s *ports.FlowStep) (ports.FlowRan, error
 	if s.Device != "" {
 		argv = append(argv, "--device", s.Device)
 	}
-	argv = append(append(argv, "flow"), s.Args...)
+	argv = append(append(argv, "test"), s.Args...) // the canonical words start with the action: flow
 	res, runErr := f.CLI.Run(ctx, &Request{Stdin: s.Stdin, Stdout: s.Stdout, Stderr: s.Stderr, Env: s.Env, Argv: argv,
 		IODir: work, Output: s.Output, Cols: s.Cols, Commit: s.Commit})
 	if errors.Is(runErr, ErrNotCommitted) {

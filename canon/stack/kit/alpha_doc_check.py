@@ -31,7 +31,7 @@ KIT_DOCS = STACK / 'kit/docs'
 CANON_DOCS = STACK.parent / 'docs'
 DOCS = ('ALPHA-QUICKSTART.md', 'ALPHA-UPDATE.md', 'ALPHA-KNOWN-ISSUES.md')
 COMMAND_DOCS = tuple(path.name for path in sorted(KIT_DOCS.glob('*.md')))
-AGENT_DOCS = CANON_DOCS / 'agent'           # the kit ships these two as docs/agent/ (frostline skill prints the path)
+AGENT_DOCS = CANON_DOCS / 'agent'           # the kit ships these two as docs/agent/ (frostline mcp skill --print prints it)
 AGENT_NAMES = ('SKILL.md', 'AGENTS.md')
 
 # Words an outside reader cannot know: who wrote a change, its ticket, our release train's name, the processes inside a
@@ -68,8 +68,9 @@ RN_VERBS = {
     'push': ({'--project', '--shell', '--cache-dir', '--exporter', '--entry-file', '--hermesc', '--bundle-path', '--assets-path',
               '--native-input'}, {'--stage-only', '--shared'}),
     'reload': ({'--expect', '--settle'}, set()),
-    'down': (set(), set()), 'status': (set(), set()), 'adapter': (set(), set()),
+    'down': (set(), set()), 'status': (set(), set()), '_rn-adapter': (set(), set()),
 }
+RN_VERBS['_rn-push'] = RN_VERBS.pop('push')
 
 
 def _rn(args):
@@ -98,6 +99,8 @@ FRONT_ONLY = {
     'context': _words('ls', 'use', 'rm'),
     'token': _words('ls', 'create', 'revoke'),
     'rn': _rn,
+    '_rn-push': lambda args: _rn(['_rn-push', *args]),   # the hidden steps of the rn front
+    '_rn-adapter': lambda args: _rn(['_rn-adapter', *args]),
 }
 
 GLOBAL_FLAGS = {'--json', '-q', '--quiet', '-v', '--verbose'}
@@ -219,12 +222,12 @@ class CLI:
             return FRONT_ONLY[cmd](toks[1:])
         if set(toks[1:]) & {'--help', '-h', '--help-all'}:   # help after any verb, anywhere on the line
             toks = [cmd]
-            return None if cmd in set(self.parser._subparsers._group_actions[0].choices) | {'setup', 'update', 'exec', 'view', 'mcp', 'skill'} \
+            return None if cmd in set(self.parser._subparsers._group_actions[0].choices) | {'setup', 'update', 'exec', 'view', 'mcp'} \
                 else 'no such verb: %s' % cmd
         if cmd == 'help':   # answered before the parser: a verb (or alias), time, --all, --json
             import frostline_cliux as CU
             import frostline_skill as SK
-            known = set(CU.public_verbs(self.parser)) | set(CU.EXTRA_VERBS) | set(CU.ALIASES) | {'time', 'first-hour', 'loop', '--all', '--json'} | set(SK.GUIDE_TOPICS) | set(SK.GUIDE_ALIASES)
+            known = set(CU.public_verbs(self.parser)) | set(CU.EXTRA_VERBS) | {'time', 'first-hour', 'loop', '--all', '--json'} | set(SK.GUIDE_TOPICS) | set(SK.GUIDE_ALIASES)
             known.add('team')   # the Go front answers `help team` itself (go/cmd/frostline/helpteam.go)
             bad = [t for t in toks[1:] if t not in known and not t.isupper()]   # VERB is a placeholder
             return 'help does not know %s' % ' '.join(bad) if bad else None
@@ -237,32 +240,32 @@ class CLI:
         if cmd == 'exec':
             m = _load('frostline_exec_doccheck', TOOLS / 'frostline_exec.py')
             return self._guarded(lambda: m.parse(toks[1:]))
-        if cmd == 'forward':
-            # The laptop transport creates and removes listeners; the box parser
-            # owns address and listing. Check the documented laptop forms
+        if cmd == 'net' and toks[1:2] == ['forward']:
+            # The laptop transport creates and removes listeners: check the documented laptop forms
             # (go/cmd/frostline/forward_context.go forwardUsage).
-            if toks[1:] == ['status']:
-                return None
-            if toks[1:2] in (['allow'], ['disallow']) and toks[2:] \
-                    and all(re.fullmatch(r'[A-Za-z0-9._\[\]:-]+:[0-9]{1,5}', t) for t in toks[2:]):
-                return None
-            port = toks[2:] if toks[1:2] == ['rm'] else toks[1:]
-            if len(port) == 1 and re.fullmatch(r'[0-9]{1,5}', port[0]):
-                return None if 1 <= int(port[0]) <= 65535 else 'forward needs a port from 1 to 65535'
-        if cmd == 'test' and '--headless' in toks:   # a logic bundle through exec: its own parser
+            words = toks[2:]
+            if '--end' in words:
+                words = [w for w in words if w != '--end']
+            while '--to' in words:
+                i = words.index('--to')
+                if not (i + 1 < len(words) and re.fullmatch(r'[A-Za-z0-9._\[\]:-]+:[0-9]{1,5}', words[i + 1])):
+                    return '--to takes localhost:PORT'
+                del words[i:i + 2]
+            if len(words) == 1 and re.fullmatch(r'([A-Za-z0-9.-]+:)?[0-9]{1,5}', words[0]):
+                return None if 1 <= int(words[0].rsplit(':', 1)[-1]) <= 65535 else 'net forward needs a port from 1 to 65535'
+            return 'net forward PORT [--to localhost:PORT] [--end]'
+        if cmd == 'test' and toks[1:2] == ['xctest'] and '--headless' in toks:   # a logic bundle through exec: its own parser
             m = _load('frostline_exec_doccheck', TOOLS / 'frostline_exec.py')
-            return self._guarded(lambda: m.test_main(toks[1:], self.fl))
-        if cmd == 'skill':
-            m = _load('frostline_skill_doccheck', TOOLS / 'frostline_skill.py')
-            return self._guarded(lambda: m.run(toks[1:] + ['--dir', self.tmp.name] if '--install' in toks and '--dir' not in toks
-                                               else toks[1:]))
+            return self._guarded(lambda: m.test_main(toks[2:], self.fl))
         if cmd == 'mcp':
             if toks[1:] in ([], ['--connect']):
                 return None
             if toks[1:2] == ['install'] and re.fullmatch(
                     r'( --client (claude|codex|cursor)| --device [A-Za-z0-9][A-Za-z0-9-]*| --dry-run)*', ''.join(' ' + t for t in toks[2:])):
                 return None   # go/cli/mcpinstall parses it
-            return 'use mcp --connect or mcp install [--client claude|codex|cursor] [--device NAME] [--dry-run]'
+            if toks[1:2] == ['skill'] and re.fullmatch(r'( --install| --print| --dir \S+)*', ''.join(' ' + t for t in toks[2:])):
+                return None   # go/cli/frontdocs parses it
+            return 'use mcp --connect, mcp install [--client claude|codex|cursor] [--device NAME] [--dry-run] or mcp skill [--install|--print] [--dir D]'
         if cmd != 'add':   # lab 4 L4-0224: --force is the CLI's global owner override (add keeps its own --force)
             toks = [t for t in toks if t != '--force']
         toks = [t for t in toks if t != '--solo']   # lab 4 L4-0232: the CLI's global whole-box flag (taken before the parser)
@@ -323,7 +326,7 @@ def run(docs_dir=KIT_DOCS, names=COMMAND_DOCS):
             if why and inline and n in history and cmd.split()[1:2] and cmd.split()[1] in removed:
                 why = None   # an old release's note names a command removed since (stack/tools/removed_verbs.json)
             if inline and why and why.startswith('the following arguments are required'):
-                why = None   # a command named in prose (`frostline test`), not a command line
+                why = None   # a command named in prose (`frostline test xctest`), not a command line
             rows.append({'doc': name, 'line': n, 'command': cmd, 'ok': why is None, 'why': why})
     return rows
 

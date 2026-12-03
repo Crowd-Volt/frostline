@@ -1,6 +1,6 @@
 """frostline_project.py (agent-loop lane): the project an agent works in, and the recipes it keeps there.
 
-A recipe is a Maestro-subset flow (`frostline flow`) kept as `.frostline/recipes/NAME.yaml` in the app's repository, so it
+A recipe is a Maestro-subset flow (`frostline test flow`) kept as `.frostline/recipes/NAME.yaml` in the app's repository, so it
 travels with the code and is reviewed in pull requests. The first comment line of the file is its description. A box-local
 folder, `~/.frostline/recipes/`, holds scratch recipes of one account that no repository owns.
 

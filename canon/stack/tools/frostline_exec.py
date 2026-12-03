@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The headless tool runner behind `frostline test --headless`: one simulator-runtime Mach-O run to completion on an up device
+"""The headless tool runner behind `frostline test xctest --headless`: one simulator-runtime Mach-O run to completion on an up device
 (lab 3 v48, L3-0273). `frostline exec` itself is no verb any more: the box refuses it (cliux.RUN_LOCALLY), and nothing here
 parses a command line of its own.
 
@@ -644,7 +644,7 @@ def children_of(root):
 
 
 def tee(src, dst, path):
-    """copy the tool's output to our own stream and to a file, byte for byte (frostline test --headless parses the file)"""
+    """copy the tool's output to our own stream and to a file, byte for byte (frostline test xctest --headless parses the file)"""
     import threading
 
     def pump():
@@ -985,7 +985,7 @@ def same_path_specs(root, testroot, aliases, extra, scan=None):
 
 
 def test_args(argv: list[str]) -> argparse.Namespace:
-    ap = argparse.ArgumentParser(prog='frostline test --headless')
+    ap = argparse.ArgumentParser(prog='frostline test xctest --headless')
     ap.add_argument('--headless', action='store_true', required=True)
     ap.add_argument('target')
     ap.add_argument('--xctestrun')

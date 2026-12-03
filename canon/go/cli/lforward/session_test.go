@@ -43,12 +43,11 @@ func TestBytesAndEndOfStreamGoBothWays(t *testing.T) {
 	}
 }
 
-// The box names a forward, never a target: an OPEN for another id is refused, and a target that is not on the allowlist (or
-// no longer is) is never dialled.
-func TestOnlyTheAllowlistedTargetIsDialled(t *testing.T) {
+// The box names a forward, never a target: an OPEN for another id is refused.
+func TestTheBoxNamesAForwardNeverATarget(t *testing.T) {
 	target := echoTarget(t)
 	f := newFakeChan("")
-	h := startDaemon(t, target, fastTiming(), once(f))
+	startDaemon(t, target, fastTiming(), once(f))
 	f.hello(t, "s1")
 	_ = f.box.Send(FrameOpen, 1, []byte(`{"id":"9999"}`))
 	if got := string(f.next(t, FrameFail).Payload); got != "unknown forward" {
@@ -56,9 +55,13 @@ func TestOnlyTheAllowlistedTargetIsDialled(t *testing.T) {
 	}
 	_ = f.box.Send(FrameOpen, 2, []byte(`not json`))
 	f.next(t, FrameFail)
-	if _, err := h.store.Disallow("c", target); err != nil { // takes effect at once, on the next connection
-		t.Fatal(err)
-	}
+}
+
+// A target that is not on this machine's loopback is never dialled, whatever the box asks for.
+func TestATargetOffTheLoopbackIsNeverDialled(t *testing.T) {
+	f := newFakeChan("")
+	h := startDaemon(t, "metro.example.test:8081", fastTiming(), once(f))
+	f.hello(t, "s1")
 	_ = f.box.Send(FrameOpen, 3, []byte(`{"id":"8081"}`))
 	if got := string(f.next(t, FrameFail).Payload); got != "not allowed" {
 		t.Fatalf("refusal %q", got)

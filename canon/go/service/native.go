@@ -75,6 +75,16 @@ type Native struct {
 	Concurrent bool
 }
 
+// Part is the share of one verb that another family serves: the calls Is says yes to go to Handle, and Usage is that share's check of
+// its own arguments (nil: none). It is how a verb whose forms live in different families is one verb to the caller (wait: the
+// host conditions are the lifecycle family's, the label and --still forms the observe family's). Is must fail closed: a call it
+// cannot classify is the part's, whose handler words the refusal.
+type Part struct {
+	Is     func(Args) bool
+	Handle Handler
+	Usage  func(Args) *Failure
+}
+
 // NoUsage is the Usage of a verb whose arguments are all judged against the device (nothing to refuse before the read stage).
 func NoUsage(Args) *Failure { return nil }
 

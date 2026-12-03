@@ -109,6 +109,12 @@ func (v *verbFlags) number(name string, low, high int) (int, bool, error) {
 	return n, true, nil
 }
 
+// The hidden steps lanes and the project reload adapter run: `frostline _rn-push ...` and `frostline _rn-adapter`.
+const (
+	StepPush    = "_rn-push"
+	StepAdapter = "_rn-adapter"
+)
+
 // Run answers `frostline rn ARGS` and returns the exit code. A usage mistake is returned as an error wrapping ErrUsage with
 // nothing printed: the front prints it in its own style.
 func Run(ctx context.Context, e *Env, args []string) (int, error) {
@@ -116,13 +122,16 @@ func Run(ctx context.Context, e *Env, args []string) (int, error) {
 		args = args[1:]
 	}
 	if len(args) == 0 {
-		return 0, fmt.Errorf("%w: frostline rn needs a subcommand: up, down, push, status, reload or adapter", ErrUsage)
+		return 0, fmt.Errorf("%w: frostline rn needs a subcommand: up, down, status or reload", ErrUsage)
 	}
 	verb, rest := args[0], args[1:]
 	switch verb {
 	case "up":
 		return e.runUp(ctx, rest)
-	case "push":
+	case StepPush:
+		if !e.Step {
+			break
+		}
 		return e.runPush(ctx, rest)
 	case "down":
 		if err := noArguments(verb, rest); err != nil {
@@ -136,13 +145,16 @@ func Run(ctx context.Context, e *Env, args []string) (int, error) {
 		return e.runControl(ctx, "status"), nil
 	case "reload":
 		return e.runReload(ctx, rest)
-	case "adapter":
+	case StepAdapter:
+		if !e.Step {
+			break
+		}
 		if err := noArguments(verb, rest); err != nil {
 			return 0, err
 		}
 		return e.runAdapter(ctx), nil
 	}
-	return 0, fmt.Errorf("%w: unknown rn subcommand %.40s (up, down, push, status, reload, adapter)", ErrUsage, verb)
+	return 0, fmt.Errorf("%w: unknown rn subcommand %.40s (up, down, status, reload)", ErrUsage, verb)
 }
 
 func (e *Env) runControl(ctx context.Context, verb string) int {
@@ -258,7 +270,7 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 	out["bundle_ok_s"] = round(started+seconds-t0, 3)
 	if expect != "" {
 		left := max(5, int(time.Until(deadline).Seconds()))
-		seen, serr := e.CLI.JSON(ctx, []string{"wait-for", expect, "--timeout", strconv.Itoa(left)}, 180*time.Second)
+		seen, serr := e.CLI.JSON(ctx, []string{"wait", expect, "--timeout", strconv.Itoa(left)}, 180*time.Second)
 		if serr != nil || !ok(seen) {
 			out["ok"], out["message"] = false, fmt.Sprintf("the expected label %q is not on screen after the reload", expect)
 			return out, nil //nolint:nilerr // the reload's answer says what failed; this is not the call's own error
@@ -375,7 +387,7 @@ func (e *Env) resolveUp(o *Options, hasPort, forwardGiven bool) error {
 		o.App = cfg.App
 	}
 	if o.App == "" {
-		return fmt.Errorf("name the app: frostline rn up APP (frostline apps lists them), or set app: in %s", ConfigName)
+		return fmt.Errorf("name the app: frostline rn up APP (frostline app list lists them), or set app: in %s", ConfigName)
 	}
 	if !hasPort {
 		o.Port = 8081
@@ -687,4 +699,29 @@ func (e *Env) runPush(ctx context.Context, args []string) (int, error) {
 		return 0, fmt.Errorf("%w: --exporter is expo or react-native", ErrUsage)
 	}
 	return Push(ctx, e.CLI, &o, e.IO.Stdout, e.IO.Stderr), nil
+}
+
+// IsStep is a hidden step of the rn front: the project reload adapter and the push the lanes run.
+func IsStep(command string) bool { return command == StepAdapter || command == StepPush }
+
+// First is the first word, or "" for none.
+func First(words []string) string {
+	if len(words) == 0 {
+		return ""
+	}
+	return words[0]
+}
+
+// Adapter reports words that are the hidden adapter step.
+func Adapter(words []string) bool { return First(words) == StepAdapter }
+
+// Args splits a front's words into rn's own arguments and whether they are a hidden step, whose words are all rn's.
+func Args(words []string) ([]string, bool) {
+	if len(words) == 0 {
+		return nil, false
+	}
+	if words[0] == "rn" {
+		return words[1:], false
+	}
+	return words, true
 }

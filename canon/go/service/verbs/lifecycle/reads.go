@@ -19,7 +19,7 @@ import (
 
 // Reads are the host facts the read verbs of the family (apps, devices, ps) answer from. The core wires them (adapters/
 // hostfacts and the state store); tests replace them.
-type Reads struct {
+type Reads struct { //nolint:govet // fields grouped by what they read, not by pointer alignment
 	BgFrozen    func() *lifecycle.BgPause
 	Procs       func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
 	Profiles    func() ([]status.Profile, error)
@@ -39,6 +39,10 @@ type Reads struct {
 	Marks      func(c *service.Request) status.Marks
 	AgentRoot  string
 	AppsDir    string
+	// TrustedRoots lists the development roots a device trusts on its later launches (`device trust`), as status shows them.
+	TrustedRoots func(device string) []lifecycle.TrustedRoot
+	// Capture is the device's motion capture state (the observe family's: `motion status` was its verb), as status shows it; nil: none.
+	Capture    func(ctx context.Context, c *service.Request) json.RawMessage
 	ServiceUID uint32
 }
 
@@ -145,11 +149,11 @@ func (s *stored) device() string {
 
 func terminal(state string) bool { return state == "ended" || state == "failed" }
 
-// psFailure answers as frostline_core's Fail(error, message, phase=, next=) does for `ps`: the JSON refusal on stdout (the human line on
+// psFailure answers as frostline_core's Fail(error, message, phase=, next=) does for `_ps`: the JSON refusal on stdout (the human line on
 // stderr), the exit code of its class, and the same refusal as the wire error's data.
 func psFailure(c *service.Request, class service.Class, message, next string) service.Reply {
 	f := service.Fail(class, message).WithText("phase", "process-inspection")
-	f.Cmd, f.Next = "ps", next
+	f.Cmd, f.Next = "_ps", next
 	f.Human = func(status.Marks) []string { return []string{"frostline: " + message, "  Next:  " + next} }
 	return f.Reply(c, status.UnicodeMarks)
 }

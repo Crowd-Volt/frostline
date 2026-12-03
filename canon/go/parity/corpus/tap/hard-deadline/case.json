@@ -8,7 +8,7 @@
     "500",
     "--deadline",
     "3",
-    "--no-wait"
+    "--no-settle"
   ],
   "env": {
     "HOME": "{home}",

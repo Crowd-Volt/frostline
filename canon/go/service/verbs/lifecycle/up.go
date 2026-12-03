@@ -54,13 +54,13 @@ func (h *Relaunch) Native() service.Native {
 
 // launchNext is frostline_core.NEXT_BY_KIND for the classes a launch answers with: the next step of an error that names none.
 var launchNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
-	"no-session":     "frostline up NAME   (frostline apps lists the names; frostline status says what is running)",
+	"no-session":     "frostline up NAME   (frostline app list lists the names; frostline status says what is running)",
 	"busy":           "frostline down   (or use another device: --device d2)",
-	"timeout":        "frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)",
-	"not-found":      "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10",
-	"launch-failed":  "frostline doctor --last",
+	"timeout":        "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)",
+	"not-found":      "frostline look   (the visible labels), or wait LABEL --timeout 10",
+	"launch-failed":  "frostline autopsy",
 	"verify":         "frostline doctor",
-	"error":          "frostline doctor --last",
+	"error":          "frostline autopsy",
 	"internal":       "frostline report --out /tmp   (a bundle to attach)",
 	"unsupported":    "frostline update   (a newer kit may have it)",
 	"disk":           "free disk space (frostline doctor lists what Frostline keeps), then retry",
@@ -69,7 +69,7 @@ var launchNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
 	// the classes a take answers with beyond a launch's (frostline_core.NEXT_BY_KIND)
 	"capture-start":  "frostline record --status DIR",
 	"session-ended":  "frostline up NAME --minutes N   (a take records one session: start it with more --minutes; frostline status shows the time left)",
-	"no-first-frame": "frostline status, then frostline screenshot PATH to check the device display",
+	"no-first-frame": "frostline status, then frostline look --out PATH to check the device display",
 	"still":          "frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)",
 	"ownership":      "record into a new output directory (the existing take is kept as it is)",
 	"publication":    "keep the recording named in the message and ask the administrator to check the outputs directory",
@@ -181,13 +181,13 @@ func launchSecrets(values map[string]string) (map[string]string, error) {
 // bootSpec is the call's typed arguments as the runtime's launch: `--force` stays only where it is the verb's own (with
 // --clear-state, beside the keychain words), else it is the owner gate's and went with the target.
 func bootSpec(a *schema.UpArgs) ports.BootSpec {
-	spec := ports.BootSpec{App: a.App, Appearance: a.Appearance, AutoAllowAlerts: a.AutoAllowAlerts, Autocorrect: a.Autocorrect,
+	spec := ports.BootSpec{App: a.App, Appearance: a.Appearance, AutoAllowAlerts: a.AutoAllowAlerts,
 		ClearState: a.ClearState, Cpus: a.Cpus, Deadline: a.Deadline, Dev: a.Dev, DeviceType: a.DeviceType, Doctor: a.Doctor,
-		Ephemeral: a.Ephemeral, ExecHost: a.ExecHost, FrameRate: a.FrameRate, FromDevice: a.FromDevice, FromLimitMib: a.FromLimitMib,
+		Ephemeral: a.Ephemeral, ExecHost: a.ExecHost, FromDevice: a.FromDevice,
 		Idle: a.Idle, KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, Label: a.Label, Language: a.Language, Locale: a.Locale,
 		Location: a.Location, Minutes: a.Minutes, Name: a.Name, NoRecipe: a.NoRecipe, NoWait: a.NoWait, NoWarm: a.NoWarm,
-		NonBlinkingCursor: a.NonBlinkingCursor, Posture: a.Posture, Prediction: a.Prediction, Profile: a.Profile,
-		ReduceMotion: a.ReduceMotion, Scale: a.Scale, Sigtrace: a.Sigtrace, Slots: a.Slots, Standby: a.Standby,
+		Posture: a.Posture, Profile: a.Profile,
+		Scale: a.Scale, Sigtrace: a.Sigtrace, Slots: a.Slots, Standby: a.Standby,
 		StandbyIdle: a.StandbyIdle, StatusBar941: a.StatusBar941, StatusBarTime: a.StatusBarTime, TakeOverData: a.TakeOverData,
 		Target: a.Target, TimeScale: a.TimeScale, Timeout: a.Timeout, Timezone: a.Timezone, UITimeout: a.UiTimeout, Variant: a.Variant,
 		FixtureRoute: a.FixtureRoute, SecretEnv: a.SecretEnv}
@@ -200,14 +200,9 @@ func bootSpec(a *schema.UpArgs) ports.BootSpec {
 	return spec
 }
 
-// relaunchSpec is the call's typed arguments as the runtime's relaunch (see bootSpec for --force).
+// relaunchSpec is the call's typed arguments as the runtime's relaunch.
 func relaunchSpec(a *schema.RelaunchArgs) ports.RelaunchSpec {
-	spec := ports.RelaunchSpec{App: a.App, AppOnly: a.AppOnly, ClearState: a.ClearState, Deadline: a.Deadline, KeepAllState: a.KeepAllState,
-		KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, StateFrom: a.StateFrom, Timeout: a.Timeout, Until: a.Until, Reset: a.Reset}
-	if isSet(a.ClearState) {
-		spec.Force = a.Force
-	}
-	return spec
+	return ports.RelaunchSpec{App: a.App, ClearState: a.ClearState, Deadline: a.Deadline, Timeout: a.Timeout, Until: a.Until}
 }
 
 // Handle answers one up call.
@@ -439,7 +434,7 @@ func upLines(m status.Marks, o map[string]any) []string {
 	if mcp == "" {
 		mcp = "frostline mcp"
 	}
-	return append(lines, `  Drive it    frostline tap 200 400 · frostline tap-label "Settings" · frostline ui-tree`, "  Agents      "+mcp, "  Stop        frostline down")
+	return append(lines, `  Drive it    frostline tap 200 400 · frostline tap "Settings" · frostline look`, "  Agents      "+mcp, "  Stop        frostline down")
 }
 
 // Handle answers one relaunch call.
@@ -517,7 +512,7 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	}
 	if exists && h.Store.AddedVia(rel) != "upload" { // REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload
 		return "", cliFail("usage", "could not install the selected app: an app named "+rel+" was added with different files, and a launch does not replace an added app; nothing was launched",
-			map[string]any{"next": "frostline add " + selected + "   (replace it with this build), then the same up again; or rename the .app bundle"})
+			map[string]any{"next": "frostline app add " + selected + "   (replace it with this build), then the same up again; or rename the .app bundle"})
 	}
 	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload"})
 	if err != nil {

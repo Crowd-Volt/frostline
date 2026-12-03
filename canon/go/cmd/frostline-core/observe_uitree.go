@@ -15,11 +15,10 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/domain/observe"
-	"frostline/schema"
 	"frostline/service"
 )
 
-// ui-tree prints the whole screen's tree: the resident's nodes with the view services' above them (the same read look
+// look --raw prints the whole screen's tree: the resident's nodes with the view services' above them (the same read look
 // takes), each node as the observer wrote it, and the counts and limits the observer reported with it. The nodes keep
 // every field the observer sent; a hosted node adds where it comes from and the alert's nodes are the topmost.
 
@@ -61,15 +60,11 @@ var optionalTreeKeys = []string{"ax_ms", "ax_skipped", "ax_budget_hit", "ax_slow
 	"system_alert", "hosted", "hosted_placed", "hosted_occlusion", "hit_ms", "unhittable", "cap_nodes", "cap_visited",
 	"frontmost_nodes", "pruned"}
 
-// uiTreeRead serves ui-tree from the device's resident control socket.
+// uiTreeRead serves `look --raw` from the device's resident control socket: the whole screen's tree.
 func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint32, owners hostfacts.StateBook,
-	history *treeHistory) (answered service.Reply) {
-	args, ok := service.TypedArguments(c.Args).(*schema.UiTreeArgs)
-	if !ok {
-		return observeError(wire.CodeUsage, "invalid ui-tree arguments")
-	}
+	history *treeHistory, diff bool) (answered service.Reply) {
 	if err := c.Commit(); err != nil {
-		return observeError(wire.CodeDenied, "ui-tree authorization changed")
+		return observeError(wire.CodeDenied, "look authorization changed")
 	}
 	started := time.Now()
 	device, sessionErr := hostfacts.OpenObservation(ctx, state, uid, model.DeviceID(c.Device), owners)
@@ -80,7 +75,7 @@ func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint3
 	if err != nil {
 		return captureFailure(err)
 	}
-	tree, err := device.FullTree(ctx, lookFlag(args.All), lookFlag(args.Hit))
+	tree, err := device.FullTree(ctx, true, false)
 	if err != nil {
 		return captureFailure(err)
 	}
@@ -95,33 +90,30 @@ func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint3
 		note, next := cut.Words()
 		reply["truncated_note"], reply["truncated_next"] = quoted(note), quoted(next)
 	}
-	if lookFlag(args.Text) {
-		return uiTreeText(c, nodes, reply)
-	}
 	key := treeHistoryKey{uid: c.Principal.UID, session: device.LookHistoryKey()}
 	previous, hadPrevious := history.swap(key, nodes)
 	var listed []observe.Node
 	switch {
-	case lookFlag(args.Diff) && hadPrevious:
+	case diff && hadPrevious:
 		reply["diff"] = marshalOrNull(observe.Diff(previous, nodes))
 		reply["nodes_total"] = marshalOrNull(len(nodes))
-	case lookFlag(args.Diff):
+	case diff:
 		reply["diff"] = json.RawMessage("null")
-		reply["note"] = quoted("no earlier ui-tree read in this session: this read is the baseline (all nodes below)")
+		reply["note"] = quoted("no earlier raw look in this session: this read is the baseline (all nodes below)")
 		fallthrough
 	default:
-		reply["nodes"], listed = uiTreeNodes(nodes, orientation, lookFlag(args.Compact))
+		reply["nodes"], listed = uiTreeNodes(nodes, orientation, false)
 	}
 	if commitErr := c.Commit(); commitErr != nil {
-		return observeError(wire.CodeDenied, "ui-tree authorization changed")
+		return observeError(wire.CodeDenied, "look authorization changed")
 	}
 	if checkErr := device.Check(ctx); checkErr != nil {
-		return observeError(wire.CodeStaleSession, "the device session changed during ui-tree")
+		return observeError(wire.CodeStaleSession, "the device session changed during look")
 	}
 	reply["ms"] = marshalOrNull(float64(time.Since(started).Microseconds()) / 1_000)
 	body, marshalErr := json.Marshal(reply)
 	if marshalErr != nil {
-		return observeError(wire.CodeDeviceFailure, "could not encode ui-tree")
+		return observeError(wire.CodeDeviceFailure, "could not encode look")
 	}
 	defer func() { answered.Row = body }() // the call log keeps what the CLI prints, a later failure too
 	switch {
@@ -129,12 +121,12 @@ func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint3
 		return uiTreeText(c, listed, reply)
 	case c.Reply == wire.ReplyTyped:
 		if len(body) > wire.MaxFrame-4096 {
-			return observeError(wire.CodeEvidenceUnavailable, "the ui-tree result exceeds the typed reply limit")
+			return observeError(wire.CodeEvidenceUnavailable, "the look result exceeds the typed reply limit")
 		}
 		return service.Reply{Started: true, Result: body}
 	}
 	if _, writeErr := fmt.Fprintln(c.Stdout, string(body)); writeErr != nil {
-		return observeError(wire.CodeDeviceFailure, "could not write ui-tree")
+		return observeError(wire.CodeDeviceFailure, "could not write look")
 	}
 	return service.Reply{Started: true}
 }
@@ -145,7 +137,7 @@ func uiTreeText(c *service.Request, nodes []observe.Node, reply map[string]json.
 	_ = json.Unmarshal(reply["truncated_note"], &note)
 	_ = json.Unmarshal(reply["truncated_next"], &next)
 	if _, err := fmt.Fprintln(c.Stdout, strings.Join(observe.Rows(nodes, note, next), "\n")); err != nil {
-		return observeError(wire.CodeDeviceFailure, "could not write ui-tree")
+		return observeError(wire.CodeDeviceFailure, "could not write look")
 	}
 	return service.Reply{Started: true}
 }
@@ -155,7 +147,7 @@ func uiTreeReply(tree *validated.Tree, geometry model.Geometry, report *observe.
 	resident := map[string]json.RawMessage{}
 	_ = json.Unmarshal(tree.Reply(), &resident)
 	nodes := tree.Nodes()
-	reply := map[string]json.RawMessage{"ok": json.RawMessage("true"), "cmd": quoted("ui-tree"), "count": marshalOrNull(len(nodes))}
+	reply := map[string]json.RawMessage{"ok": json.RawMessage("true"), "cmd": quoted("look"), "count": marshalOrNull(len(nodes))}
 	for _, key := range []string{"visited", "run_ms", "queued_ms", "truncated", "windows"} {
 		reply[key] = nullIfAbsent(resident[key])
 	}

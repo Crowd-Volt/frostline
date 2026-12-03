@@ -842,7 +842,7 @@ def prepare(xctestrun, target=None, platform=None):
     return d, cfg
 
 
-def configure(cfg, skip_file, test_timeout=0):
+def configure(cfg, skip_file):
     """lab 3 0174 xct_hostcfg + loop4 env: the configuration helper (sha-pinned) and the relaunch skip list."""
     helper = json.loads(HELPER_JSON.read_text())
     path = STACK / 'xct' / helper['dylib']
@@ -865,8 +865,6 @@ def configure(cfg, skip_file, test_timeout=0):
         only_file.write_text('\n'.join(identifiers) + '\n')
         e['FROSTLINE_XCT_ONLY_FILE'] = DARWIN + str(only_file)
 
-    if test_timeout:
-        e['FROSTLINE_XCT_TIMEOUT'] = str(int(test_timeout))
     cfg['overrides'] = {'xctconfig_helper': {'path': str(path), 'sha256': helper['sha256']}, 'skip_file': str(skip_file)}
     return cfg
 

@@ -94,9 +94,9 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 		if device != "" {
 			where = "device " + device
 		}
-		hint := "frostline up NAME   (frostline apps lists the names)"
+		hint := "frostline up NAME   (frostline app list lists the names)"
 		if device != "" {
-			hint = "frostline --device " + device + " up NAME   (frostline apps lists the names)"
+			hint = "frostline --device " + device + " up NAME   (frostline app list lists the names)"
 		}
 		add("why", "never-started")
 		add("next", hint)
@@ -145,7 +145,7 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 			detail = ": " + reason
 		}
 		add("why", "launch-failed")
-		add("next", "frostline doctor --last   (explains it from the run record), then "+upLine(app, device, 0))
+		add("next", "frostline autopsy   (explains it from the run record), then "+upLine(app, device, 0))
 		return fmt.Sprintf("no app is running: the launch of %s failed%s", named, detail), fields
 	case state == "ended":
 		detail := ""
@@ -153,7 +153,7 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 			detail = " (" + reason + ")"
 		}
 		add("why", "ended")
-		add("next", "frostline doctor --last   (why it ended), then "+upLine(app, device, 0))
+		add("next", "frostline autopsy   (why it ended), then "+upLine(app, device, 0))
 		return fmt.Sprintf("no app is running: the session of %s ended%s%s", named, when, detail), fields
 	case !alive:
 		add("why", "supervisor-gone")

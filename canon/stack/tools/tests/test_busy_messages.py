@@ -206,4 +206,4 @@ class NextContract(unittest.TestCase):
         for kind in ('busy', 'full'):
             refusal = F.Fail(kind, 'try later')
             self.assertIsInstance(refusal.extra['next'], str)
-            self.assertEqual(refusal.extra['next'], 'frostline devices')
+            self.assertEqual(refusal.extra['next'], 'frostline device list')

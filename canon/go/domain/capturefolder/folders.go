@@ -1,4 +1,4 @@
-// Package capturefolder names what the core reads of a capture folder the caller hands over (`motion list|timeline|analyze|stutter
+// Package capturefolder names what the core reads of a capture folder the caller hands over (`motion timeline|analyze|stutter
 // DIR`). The front sends exactly these files and the core keeps exactly these, so the two cannot disagree about a folder: a capture
 // is the caller's own, written with the caller's umask (a Code Mode run's is 077, which leaves every file owner-only), and what a
 // reader never opens is not sent at all, whoever may read it.

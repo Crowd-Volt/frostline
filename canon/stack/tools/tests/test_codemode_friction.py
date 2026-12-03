@@ -78,8 +78,7 @@ class Friction2ClockAndTimers(unittest.TestCase):
     """root 11-25 (correction): d.wait is the one way to wait (label, still, predicate, {ms}); timers throw with the d.wait to use"""
 
     def test_friction_2_the_docs_say_d_wait_is_the_one_way_to_wait(self) -> None:
-        manifest = json.loads((TOOLS / "verbs.json").read_text())
-        surface = manifest["code_mode"]["surface"]
+        surface = RUN.CODE.surface()
         self.assertNotIn("sleep", surface["methods"])
         self.assertNotIn("until", surface["methods"])
         wait = surface["methods"]["wait"]["description"]
@@ -152,8 +151,7 @@ class Friction2ClockAndTimers(unittest.TestCase):
     def test_friction_2_the_four_forms_of_d_wait(self) -> None:
         device = Device(
             **{
-                "wait-for": {"ok": True, "cmd": "wait-for", "label": "Home"},
-                "wait-stable": {"ok": True, "cmd": "wait-stable"},
+                "wait": {"ok": True, "cmd": "wait", "label": "Home"},
             }
         )
         code, out, broker = bridge.run_guest(
@@ -186,8 +184,7 @@ class Friction2ClockAndTimers(unittest.TestCase):
             r"^d\.wait gave up after 0\.2 app s and \d+ poll\(s\); the predicate last returned false",
         )
         self.assertIn("pass a plain function, not an async one", result["bad"])
-        self.assertIn("wait-for", device.verbs)
-        self.assertIn("wait-stable", device.verbs)
+        self.assertIn("wait", device.verbs)
         self.assertIsNone(broker.first_failure)
 
     @unittest.skipUnless(bridge.NODE, "node runs the guest prelude here")

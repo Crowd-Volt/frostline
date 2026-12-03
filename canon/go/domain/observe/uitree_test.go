@@ -50,7 +50,7 @@ func TestRowsReadInOrderOnceAndSayTheCut(t *testing.T) {
 	hostile := named(5, "a\x1b[31mred", 10, 500)
 	got := observe.Rows([]observe.Node{hostile, long, button, twin, left}, "the read was cut", "take a screenshot")
 	want := []string{
-		`4 labelled elements on screen  (tap one: frostline tap-label "NAME"; all: --json)`,
+		`4 labelled elements on screen  (tap one: frostline tap "NAME"; all: --json)`,
 		"  the read was cut", "  next: take a screenshot",
 		"  Cancel                                    20,103",
 		"  Done                               button 300,101",

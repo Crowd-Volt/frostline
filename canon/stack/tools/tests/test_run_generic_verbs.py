@@ -58,11 +58,7 @@ class GenericVerbs(unittest.TestCase):
                 (
                     folder / ("snapshot.tar" if name == "snapshot" else "report.tar.gz")
                 ).write_bytes(b"fixture")
-            elif (
-                name in ("screenshot", "take", "record")
-                and options
-                and options.get("pos")
-            ):
+            elif name in ("record",) and options and options.get("pos"):
                 target = (
                     auth.area(self.token(scope))
                     / "out"
@@ -115,26 +111,26 @@ class GenericVerbs(unittest.TestCase):
         for value in ("-x", "-", "-rf"):
             with self.subTest(value=value):
                 result, cli, _ = self.execute(
-                    "push-file", {"pos": ["Demo", "out/a", value]}, scope="install"
+                    "state-push", {"pos": ["Demo", "out/a", value]}, scope="install"
                 )
                 self.assertEqual(result["error"], "usage", result)
                 cli.assert_not_called()
         result, cli, _ = self.execute(
-            "push-file", {"pos": ["Demo", "out/a", "docs/x"]}, scope="install"
+            "state-push", {"pos": ["Demo", "out/a", "docs/x"]}, scope="install"
         )
         self.assertTrue(result["ok"], result)
-        self.assertEqual(cli.call_args.args[0][3:5], ["push-file", "Demo"])
+        self.assertEqual(cli.call_args.args[0][3:6], ["state", "push", "Demo"])
         self.assertEqual(cli.call_args.args[0][-1], "docs/x")
 
     def test_catalog_and_artifact_install(self) -> None:
-        self.assertEqual(self.entry("apps")[0], "apps")
-        add = self.entry("add", "install", ["input/My.app"], name="Wallet")
-        self.assertTrue(add[1].endswith("/input/My.app"))
+        add = self.entry("app-add", "install", ["input/My.app"], name="Wallet")
+        self.assertEqual(add[:2], ["app", "add"])
+        self.assertTrue(add[2].endswith("/input/My.app"))
         self.assertIn("--name=Wallet", add)
         push = self.entry(
-            "push-file", "install", ["Wallet", "input/proof.txt", "proof.txt"]
+            "state-push", "install", ["Wallet", "input/proof.txt", "proof.txt"]
         )
-        self.assertEqual(push[0], "push-file")
+        self.assertEqual(push[:2], ["state", "push"])
         self.assertTrue(push[-2].endswith("/input/proof.txt"))
 
     def test_launch_readiness_clear_state_and_reset(self) -> None:
@@ -166,61 +162,68 @@ class GenericVerbs(unittest.TestCase):
         self.assertIn("--wait", self.entry("down", wait=True))
         self.assertIn("--all", self.entry("down-all", "admin"))
 
-    def test_forward_routes(self) -> None:
-        self.assertEqual(self.entry("forward"), ["forward", "ls"])
-        self.assertEqual(self.entry("forward", pos=["address"]), ["forward", "address"])
-
     def test_device_inventory_and_stats(self) -> None:
-        for name in ("status", "devices", "ps", "stats", "snapshot"):
-            with self.subTest(name=name):
-                self.assertEqual(self.entry(name)[0], name)
+        self.assertEqual(self.entry("status")[0], "status")
+        self.assertEqual(
+            self.entry("device-list", all=True), ["device", "list", "--all"]
+        )
 
     def test_frames_and_tree(self) -> None:
-        argv = self.entry("screenshot", pos=["out/shot.png"], scale="2")
-        self.assertEqual(argv[:2], ["screenshot", "--scale=2"])
-        self.assertEqual(Path(argv[-1]).name, "shot.png")
-        self.assertEqual(self.entry("ui-tree", diff=True), ["ui-tree", "--diff"])
+        self.assertEqual(
+            self.entry("look", raw=True), ["look", "--raw", "--broker-frame"]
+        )
+        self.assertEqual(
+            self.entry("look", only="buttons"),
+            ["look", "--only=buttons", "--broker-frame"],
+        )
 
     def test_ocr_match_and_gestures(self) -> None:
         self.assertEqual(
-            self.entry("tap-text", text="Continue"),
-            ["tap", "--ocr-only", "--text=Continue"],
+            self.entry("tap", text="Continue"),
+            ["tap", "--text=Continue"],
         )
-        self.assertIn("--text=Continue", self.entry("ocr", text="Continue"))
-        self.assertEqual(self.entry("find", pos=["Continue"])[-1], "Continue")
-        self.assertEqual(self.entry("pinch", pos=[1, 2, 40, 50])[0], "pinch")
+        self.assertEqual(self.entry("wait", pos=["Continue"])[-1], "Continue")
+        self.assertEqual(
+            self.entry("gesture-pinch", pos=[1, 2, "1.5"])[:2], ["gesture", "pinch"]
+        )
         self.assertTrue(
-            self.entry("multitouch", pos=["input/touches.json"])[-1].endswith(
+            self.entry("gesture-multitouch", pos=["input/touches.json"])[-1].endswith(
                 "/input/touches.json"
             )
         )
-        drag = self.entry("swipe", pos=[1, 2, 30, 40, 300], hold="500ms", after="1s")
-        self.assertTrue({"--hold=500ms", "--after=1s"} <= set(drag), drag)
+        drag = self.entry("swipe", pos=[1, 2, 30, 40, 300], hold_ms=500, after="1s")
+        self.assertTrue({"--hold-ms=500", "--after=1s"} <= set(drag), drag)
         double = self.entry("tap", pos=[30, 40], count=2)
         self.assertIn("--count=2", double)
 
     def test_basic_actions_accept_their_declared_options(self) -> None:
         for name, opts in {
             "tap": {"pos": [1, 2], "flags": {"expect-visible": ["Page"]}},
-            "tap-label": {"pos": ["Page"], "flags": {"index": 1}},
-            "type": {"pos": ["hello"], "flags": {"replace": True}},
+            "type": {"pos": ["hello"], "flags": {"clear": True}},
             "swipe": {"pos": [1, 2, 3, 4, 5], "flags": {}},
             "key": {"pos": ["return"], "flags": {"timeline": "0:down,50:up"}},
-            "back": {"pos": [], "flags": {"no-wait": True}},
-            "rotate": {"pos": ["portrait"], "flags": {"wait": 2}},
-            "appearance": {"pos": ["dark"], "flags": {"wait": 1}},
+            "device-rotate": {"pos": ["portrait"], "flags": {}},
+            "device-appearance": {"pos": ["dark"], "flags": {"wait": 1}},
         }.items():
             with self.subTest(name=name):
                 result, proxy, _ = self.execute(name, opts, scope="drive")
                 self.assertTrue(result["ok"], result)
-                self.assertEqual(proxy.call_args.args[0][3], name)
+                words = name.split("-") if name.startswith("device-") else [name]
+                self.assertEqual(proxy.call_args.args[0][3 : 3 + len(words)], words)
+        result, proxy, _ = self.execute(
+            "tap", {"pos": ["Page"], "flags": {"index": 1}}, scope="drive"
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(proxy.call_args.args[0][3:], ["tap", "--index=1", "Page"])
 
     def test_wait_assertions_and_batch(self) -> None:
         self.assertEqual(
             self.entry("wait", **{"for": ["file", "input/ready"]})[-2], "file"
         )
-        self.assertIn("--gone", self.entry("wait-for", pos=["Loading"], gone=True))
-        self.assertEqual(self.entry("wait-stable", pos=[300])[-1], "300")
+        self.assertIn("--gone", self.entry("wait", pos=["Loading"], gone=True))
+        self.assertEqual(
+            self.entry("wait", still=True, ms=300)[-2:], ["--still", "--ms=300"]
+        )
         self.assertIn("--visible=Page", self.entry("expect", visible=["Page"]))
 
     def test_recording_operations(self) -> None:
@@ -228,7 +231,6 @@ class GenericVerbs(unittest.TestCase):
             "--max-mb=20",
             self.entry("record", "admin", ["out/movie"], **{"max-mb": 20}),
         )
-        self.assertIn("--video", self.entry("take", "admin", ["out/take"], video=True))
         self.assertEqual(
             self.entry("motion", pos=["stutter", "input/motion"])[0], "motion"
         )
@@ -241,22 +243,21 @@ class GenericVerbs(unittest.TestCase):
 
     def test_flows_tests_and_manual(self) -> None:
         for name, pos in (
-            ("test", ["input/tests.xctestrun"]),
+            ("test-xctest", ["input/tests.xctestrun"]),
             ("help", ["up"]),
             ("first-hour", []),
-            ("skill", []),
         ):
             with self.subTest(name=name):
                 self.assertTrue(self.entry(name, "admin", pos))
 
     def test_scope_paths_projection_and_recovery(self) -> None:
         for name, options, expected in (
-            ("add", {"pos": ["input/My.app"]}, "scope"),
+            ("app-add", {"pos": ["input/My.app"]}, "scope"),
             ("up", {"flags": {"from": "d3"}}, "scope"),
             ("up", {"flags": {"device": "d3"}}, "usage"),
             ("up", {"pos": ["../../Fixture.app"]}, "usage"),
             ("up", {"pos": ["--force"]}, "usage"),
-            ("push-file", {"pos": ["Fixture", "../escape"]}, "scope"),
+            ("state-push", {"pos": ["Fixture", "../escape"]}, "scope"),
             ("cli", {"pos": ["exec"]}, "usage"),
         ):
             with self.subTest(name=name):
@@ -281,6 +282,21 @@ class GenericVerbs(unittest.TestCase):
         self.assertEqual(result["device"], "d2")
         with self.assertRaises(auth.Refused):
             verbs.translate("status", {}, self.root, self.token("drive"), "d3")
+
+    def test_frame_is_admitted_alike_by_serve_and_code_mode(self) -> None:
+        operations = json.loads(Path(verbs.code_mode.MANIFEST).read_text())[
+            "operations"
+        ]
+        route = operations["frame"]["routes"]["frame"]
+        self.assertNotIn("scope", route)
+        for action in route["choices"][
+            0
+        ]:  # serve keys an action that differs by its full path
+            served = operations["frame " + action]["guard"]["serve_scope"]
+            self.assertEqual(verbs.routes()["frame"]["scope"], served, action)
+        with self.assertRaises(auth.Refused):
+            verbs.checked_route("frame", self.token("drive"), None)
+        self.assertTrue(verbs.checked_route("frame", self.token("admin"), None))
 
     def test_manifest_scope_for_every_shared_public_verb(self) -> None:
         for name, spec in verbs.routes().items():

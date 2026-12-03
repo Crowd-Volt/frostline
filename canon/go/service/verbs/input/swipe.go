@@ -15,24 +15,27 @@ import (
 	"frostline/service"
 )
 
-// Swipe serves `swipe X1 Y1 X2 Y2 [MS]`, `swipe --between REF REF` and the held drag `swipe --hold DUR [--after DUR]`.
+// Swipe serves `swipe X1 Y1 X2 Y2 [MS]` and the held drag `swipe ... --hold-ms N [--after DUR]`; `gesture drag` is the same drag.
 type Swipe struct{ verbs *Verbs }
 
 // Swipe returns the swipe handler.
 func (v *Verbs) Swipe() *Swipe { return &Swipe{verbs: v} }
 
 const (
-	swipeUsage     = "swipe takes X1 Y1 X2 Y2 or --between REF REF"
+	swipeUsage     = "swipe takes X1 Y1 X2 Y2"
 	swipeMinMS     = 16
 	defaultSwipeMS = "300"
+	// dragHoldMS is how long `gesture drag` keeps the finger still at the start when --hold-ms does not say.
+	dragHoldMS = 1000
 )
 
 // swipeCall is a swipe's arguments after every check that needs no device.
 type swipeCall struct { //nolint:govet // read order
-	args     *schema.SwipeArgs
+	hold     *int64 // --hold-ms: a drag after a hold
+	noKick   bool   // a page of find --scroll drags to rest (Pager)
+	after    *string
 	raw      string // the duration as given
 	ease     string
-	refs     []string
 	from, to [2]float64
 	options  common
 }
@@ -42,74 +45,63 @@ func parseSwipe(call *service.Request) (swipeCall, error) {
 	if !ok {
 		return swipeCall{}, &model.InvalidValue{Field: "swipe arguments"}
 	}
-	if err := supported("swipe", call.Args.Flags(), "--between", "--duration", "--ease", "--curve", "--no-kick", "--hold", "--after"); err != nil {
+	if err := supported("swipe", call.Args.Flags(), "--curve", "--hold-ms", "--after"); err != nil {
 		return swipeCall{}, err
 	}
-	out := swipeCall{args: args, refs: args.Between, options: common{settle: args.SettleTimeout, hard: args.HardTimeout,
-		noWait: set(args.NoWait), strict: set(args.Strict), inCall: set(args.Settle),
-		expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectPixel, args.ExpectChange, args.ExpectNavigated,
-			args.ExpectContains, args.ExpectTimeout, args.Step)}}
-	if err := out.options.check(); err != nil {
-		return out, err
-	}
+	out := swipeCall{hold: args.HoldMs, after: args.After, options: common{hard: args.Deadline, noSettle: set(args.NoSettle),
+		expect: conditionsOf(args.ExpectVisible, nil, nil, nil, args.ExpectTimeout, nil)}}
 	points := []*float64{args.X1, args.Y1, args.X2, args.Y2}
-	given := 0
 	for _, value := range points {
-		if value != nil {
-			given++
+		if value == nil {
+			return out, refusal("", swipeUsage)
 		}
 	}
-	switch {
-	case len(out.refs) != 0 && (len(out.refs) != 2 || given != 0), len(out.refs) == 0 && given != len(points):
-		return out, refusal("", swipeUsage)
-	case len(out.refs) == 0:
-		out.from, out.to = [2]float64{*args.X1, *args.Y1}, [2]float64{*args.X2, *args.Y2}
-		for _, value := range points {
-			if math.IsNaN(*value) || math.IsInf(*value, 0) || math.Abs(*value) > 1<<20 {
-				return out, refusal("", swipeUsage)
-			}
-		}
-	}
-	out.raw = text(args.Duration)
-	if args.Duration == nil {
-		out.raw = text(args.Ms)
-	}
+	out.from, out.to = [2]float64{*args.X1, *args.Y1}, [2]float64{*args.X2, *args.Y2}
+	out.raw = text(args.Ms)
 	if out.raw == "" {
 		out.raw = defaultSwipeMS
-	}
-	if args.Ease != nil {
-		out.ease = *args.Ease
 	}
 	curve := ""
 	if args.Curve != nil {
 		curve = *args.Curve
 	}
+	err := out.finish(curve)
+	return out, err
+}
+
+// finish checks what needs no device: the points, the curve against the hold, and the duration.
+func (out *swipeCall) finish(curve string) error {
+	for _, point := range [][2]float64{out.from, out.to} {
+		for _, value := range point {
+			if math.IsNaN(value) || math.IsInf(value, 0) || math.Abs(value) > 1<<20 {
+				return refusal("", swipeUsage)
+			}
+		}
+	}
 	switch {
-	case args.After != nil && args.Hold == nil:
-		return out, refusal("", "--after goes with --hold (a drag after a hold)")
-	case args.Hold != nil && (curve != "" || out.ease != ""):
-		return out, refusal("", "a drag after --hold moves at constant speed: no --ease or --curve")
-	case curve != "" && out.ease != "":
-		return out, refusal("", "--curve and --ease both shape the swipe: give one (--curve linear|ease|pan, or --ease NAME)")
+	case out.after != nil && out.hold == nil:
+		return refusal("", "--after goes with --hold-ms (a drag after a hold)")
+	case out.hold != nil && curve != "":
+		return refusal("", "a drag after --hold-ms moves at constant speed: no --curve")
 	case curve != "":
 		ease, known := gesture.CurveNamed(curve)
 		if !known {
-			return out, refusal("", "--curve is linear, ease or pan")
+			return refusal("", "--curve is linear, ease or pan")
 		}
 		out.ease = ease
 	}
 	if _, err := gesture.Ease(out.ease); err != nil {
-		return out, asRefusal(err)
+		return asRefusal(err)
 	}
 	// An app-time duration is checked before the device; a wall-time one needs the device's time scale.
 	if parsed, err := gesture.ParseTime(out.raw, "swipe duration", "ms", 1); err != nil {
-		return out, asRefusal(err)
+		return asRefusal(err)
 	} else if !strings.Contains(out.raw, "wall") {
 		if err := swipeLimit(parsed, 1); err != nil {
-			return out, err
+			return err
 		}
 	}
-	return out, nil
+	return nil
 }
 
 func durationText(ms float64) string {
@@ -151,7 +143,7 @@ type swipeReply struct { //nolint:govet // wire key order
 	footer
 }
 
-// dragReply is `swipe --hold`'s.
+// dragReply is `swipe --hold-ms`'s and `gesture drag`'s.
 type dragReply struct { //nolint:govet // wire key order
 	OK       bool           `json:"ok"`
 	From     [2]json.Number `json:"from"`
@@ -180,23 +172,6 @@ func numbers(point [2]float64) [2]json.Number {
 	return [2]json.Number{number(point[0]), number(point[1])}
 }
 
-// aim resolves --between's two refs against the saved screen and the live one.
-func (o *opened) aim(ctx context.Context, refs []string) (from, to [2]float64, err error) {
-	resolve := o.device.Call.Resolve
-	if resolve == nil {
-		return from, to, &model.InvalidValue{Field: "swipe references"}
-	}
-	var out [2][2]float64
-	for i, ref := range refs {
-		point, resolveErr := resolve(ctx, &schema.TapArgs{X: &schema.NumberOrText{Text: &ref}})
-		if resolveErr != nil {
-			return from, to, resolveErr
-		}
-		out[i] = [2]float64{point.X, point.Y}
-	}
-	return out[0], out[1], nil
-}
-
 // onScreen requires the finger to go down on the screen; where it ends is left to the device.
 func onScreen(display model.Geometry, from, to [2]float64) error {
 	width, height := display.Bounds(model.SpaceInterface)
@@ -209,7 +184,7 @@ func onScreen(display model.Geometry, from, to [2]float64) error {
 	both := []([2]float64){from, to}
 	message := fmt.Sprintf("point %.6g,%.6g is outside the %dx%d screen (points, not pixels)", from[0], from[1], width, height)
 	out := service.Fail(service.ClassUsage, message).WithInts("screen", []int64{width, height})
-	out.Next = "frostline ui-tree --compact   (the frames of what is on screen, in points)"
+	out.Next = "frostline look   (the frames of what is on screen, in points)"
 	pixels := !slices.ContainsFunc(both, func(p [2]float64) bool { return !inside([2]float64{p[0] / 3, p[1] / 3}) })
 	if pixels {
 		fixed := make([]string, len(both))
@@ -218,7 +193,7 @@ func onScreen(display model.Geometry, from, to [2]float64) error {
 		}
 		joined := strings.Join(fixed, " ")
 		out.Message += ": these look like pixels of a 3x picture; in points they are " + joined
-		out.Next = "frostline swipe " + joined + "   (pixels / 3; ui-tree and look --labels give points)"
+		out.Next = "frostline swipe " + joined + "   (pixels / 3; look gives points)"
 	}
 	return out
 }
@@ -229,6 +204,11 @@ func (h *Swipe) Handle(ctx context.Context, request Request) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
+	return h.serve(ctx, request, &parsed)
+}
+
+// serve plans the parsed swipe or drag and sends it once.
+func (h *Swipe) serve(ctx context.Context, request Request, parsed *swipeCall) (Reply, error) {
 	ctx, cancel := deadline(ctx, parsed.options)
 	defer cancel()
 	device, early, err := h.verbs.open(ctx, request, parsed.options)
@@ -237,11 +217,6 @@ func (h *Swipe) Handle(ctx context.Context, request Request) (Reply, error) {
 	}
 	o := &device
 	from, to := parsed.from, parsed.to
-	if len(parsed.refs) != 0 {
-		if from, to, err = o.aim(ctx, parsed.refs); err != nil {
-			return Reply{}, err
-		}
-	}
 	display := o.device.Call.Geometry
 	if refused := onScreen(display, from, to); refused != nil {
 		return Reply{}, refused
@@ -261,10 +236,10 @@ func (h *Swipe) Handle(ctx context.Context, request Request) (Reply, error) {
 	x0, y0 := onDisplay(from)
 	x1, y1 := onDisplay(to)
 	target := [2]float64{x1, y1}
-	if parsed.args.Hold != nil {
-		return h.drag(ctx, o, &parsed, from, to, [4]float64{x0, y0, x1, y1}, moveMS)
+	if parsed.hold != nil {
+		return h.drag(ctx, o, parsed, from, to, [4]float64{x0, y0, x1, y1}, moveMS)
 	}
-	plan := gesture.Swipe{X0: x0, Y0: y0, X1: x1, Y1: y1, MS: moveMS, Ease: parsed.ease, NoKick: set(parsed.args.NoKick)}
+	plan := gesture.Swipe{X0: x0, Y0: y0, X1: x1, Y1: y1, MS: moveMS, Ease: parsed.ease, NoKick: parsed.noKick}
 	steps, err := plan.Plan()
 	if err != nil {
 		return Reply{}, asRefusal(err)
@@ -312,16 +287,16 @@ func noMovement(watched *Watched, kicked bool) {
 	setEffectNote(watched, note)
 }
 
-// drag is one finger down at the start, held --hold (app time), moved to the end over the swipe's duration, held there
+// drag is one finger down at the start, held --hold-ms (app time), moved to the end over the swipe's duration, held there
 // --after, then up. points are the start and end on the display.
 func (h *Swipe) drag(ctx context.Context, o *opened, parsed *swipeCall, from, to [2]float64, points [4]float64, moveMS int64) (Reply, error) {
-	holdMS, err := o.millis(*parsed.args.Hold, "--hold", "hold")
+	holdMS, err := o.millis(strconv.FormatInt(*parsed.hold, 10)+"ms", "--hold-ms", "hold")
 	if err != nil {
 		return Reply{}, err
 	}
 	var afterMS int64
-	if parsed.args.After != nil {
-		if afterMS, err = o.millis(*parsed.args.After, "--after", "after"); err != nil {
+	if parsed.after != nil {
+		if afterMS, err = o.millis(*parsed.after, "--after", "after"); err != nil {
 			return Reply{}, err
 		}
 	}
@@ -357,4 +332,18 @@ func (h *Swipe) drag(ctx context.Context, o *opened, parsed *swipeCall, from, to
 	}
 	body.end(o.footer(&out))
 	return reply, nil
+}
+
+// pageSwipe is a swipe that find --scroll sends for a page: a drag to rest, with no start kick and no wait for the screen to settle
+// (find reads it after its own pause).
+type pageSwipe struct{ swipe *Swipe }
+
+// Handle plans the page as the swipe's own parse has it, then sends it without watching the screen.
+func (h *pageSwipe) Handle(ctx context.Context, request Request) (Reply, error) {
+	parsed, err := parseSwipe(request.Call)
+	if err != nil {
+		return Reply{}, err
+	}
+	parsed.noKick, parsed.options.immediate = true, true
+	return h.swipe.serve(ctx, request, &parsed)
 }

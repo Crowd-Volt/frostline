@@ -1,4 +1,4 @@
-"""frostline_maestro.py (lab 4 t77, L4-0220): the parts of Maestro's flow semantics that need no device, for `frostline flow`.
+"""frostline_maestro.py (lab 4 t77, L4-0220): the parts of Maestro's flow semantics that need no device, for `frostline test flow`.
 
 - Variables: `${NAME}` and `${expression}`. Lookup order (Maestro's documented precedence): the CLI's -e KEY=VAL / --env-file
   (external parameters override the flow), then the innermost runFlow `env`, outward, then the flow header's `env`, then

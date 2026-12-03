@@ -41,7 +41,7 @@ func (a *fwdAudit) outcomes() []string {
 	return out
 }
 
-// fwdBox is a box whose `forward agent` goes to a broker (in this process, for the account's own cgroup) that runs script as the
+// fwdBox is a box whose `_forward-agent` goes to a broker (in this process, for the account's own cgroup) that runs script as the
 // member's own agent; the script prints its arguments as the agent would receive them.
 func fwdBox(t *testing.T, script string, with ...func(*ForwardPipe, *Broker)) (*box, *ForwardPipe) {
 	t.Helper()
@@ -72,11 +72,11 @@ func fwdBox(t *testing.T, script string, with ...func(*ForwardPipe, *Broker)) (*
 	served := make(chan struct{})
 	go func() { _ = broker.Serve(ctx, listener); close(served) }()
 	t.Cleanup(func() { pipe.Wait(); stop(); <-served })
-	return newBox(t, false, func(c *https.Config) { c.Pipes = map[wire.VerbName]https.Pipe{"forward agent": pipe} }), pipe
+	return newBox(t, false, func(c *https.Config) { c.Pipes = map[wire.VerbName]https.Pipe{"_forward-agent": pipe} }), pipe
 }
 
 func fwdCall(args string, device wire.DeviceID) *wire.Call {
-	call := e2eCall("forward", device)
+	call := e2eCall("_forward-agent", device)
 	call.Args = []byte(args)
 	return call
 }
@@ -89,7 +89,7 @@ exit 3
 `)
 	pinned := b.token(t, "laptop", []wire.DeviceID{"d1"}, ScopeForward)
 	var stdout, stderr syncBuffer
-	exit, err := pinned.Call(context.Background(), fwdCall(`{"action":"agent","id":"rn-8081","port":8081,"name":"api.test","localhost":true,"why":null,"hard_timeout":null}`, ""), nil,
+	exit, err := pinned.Call(context.Background(), fwdCall(`{"id":"rn-8081","port":8081,"name":"api.test","localhost":true,"why":null,"hard_timeout":null}`, ""), nil,
 		https.Streams{Stdin: strings.NewReader("one\ntwo\n"), Stdout: &stdout, Stderr: &stderr}, nil, nil)
 	if err != nil || exit.Code != 3 {
 		t.Fatalf("forward: %v %+v %s", err, exit, stderr.String())
@@ -97,9 +97,9 @@ exit 3
 	if stdout.String() != "got one\ngot two\n" {
 		t.Fatalf("stdout %q", stdout.String())
 	}
-	// the pin forced the device, which is the front's own option before `forward agent`; no SSH_ORIGINAL_COMMAND or other variable
+	// the pin forced the device, which is the front's own option before `_forward-agent`; no SSH_ORIGINAL_COMMAND or other variable
 	// reaches the agent, and the kit's own variables and the runtime directory do
-	want := "argv: --device d1 forward agent --id rn-8081 --port 8081 --name api.test --localhost\nFROSTLINE_HOME=/kit\nFROSTLINE_STATE=/state\nXDG_RUNTIME_DIR=/run/user/1\n"
+	want := "argv: --device d1 _forward-agent --id rn-8081 --port 8081 --name api.test --localhost\nFROSTLINE_HOME=/kit\nFROSTLINE_STATE=/state\nXDG_RUNTIME_DIR=/run/user/1\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr:\n%s", stderr.String())
 	}
@@ -113,9 +113,9 @@ func TestForwardPipeRefusals(t *testing.T) {
 		args   string
 		device wire.DeviceID
 	}{
-		"a drive token":         {b.token(t, "driver", nil, ScopeDrive), `{"action":"agent","id":"a","port":1}`, ""},
-		"another device":        {b.token(t, "pinned", []wire.DeviceID{"d1"}, ScopeForward), `{"action":"agent","id":"a","port":1}`, "d2"},
-		"a pinned install only": {b.token(t, "inst", []wire.DeviceID{"d1"}, ScopeInstall), `{"action":"agent","id":"a","port":1}`, ""},
+		"a drive token":         {b.token(t, "driver", nil, ScopeDrive), `{"id":"a","port":1}`, ""},
+		"another device":        {b.token(t, "pinned", []wire.DeviceID{"d1"}, ScopeForward), `{"id":"a","port":1}`, "d2"},
+		"a pinned install only": {b.token(t, "inst", []wire.DeviceID{"d1"}, ScopeInstall), `{"id":"a","port":1}`, ""},
 	} {
 		_, err := run(c.client, fwdCall(c.args, c.device))
 		var refused *https.RemoteError
@@ -124,9 +124,9 @@ func TestForwardPipeRefusals(t *testing.T) {
 		}
 	}
 	member := b.token(t, "member", nil, ScopeForward)
-	for _, args := range []string{`{"action":"agent","id":"A","port":1}`, `{"action":"agent","id":"a","port":0}`, `{"action":"agent","id":"a","port":70000}`,
-		`{"action":"agent"}`, `{"action":"agent","id":"a","port":1,"name":"bad name"}`, `{"action":"agent","id":"a","port":1,"deadline":5}`,
-		`{"action":"agent","id":"a","port":1,"name":"a;b"}`, `{"action":"agent","id":"--device","port":1}`} {
+	for _, args := range []string{`{"id":"A","port":1}`, `{"id":"a","port":0}`, `{"id":"a","port":70000}`,
+		`{}`, `{"id":"a","port":1,"name":"bad name"}`, `{"id":"a","port":1,"deadline":5}`,
+		`{"id":"a","port":1,"name":"a;b"}`, `{"id":"--device","port":1}`} {
 		var stderr syncBuffer
 		exit, err := member.Call(context.Background(), fwdCall(args, ""), nil, https.Streams{Stdout: os.Stdout, Stderr: &stderr}, nil, nil)
 		if err != nil || exit.Code != 2 {
@@ -149,7 +149,7 @@ while :; do sleep 0.1; done
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := member.Call(ctx, fwdCall(`{"action":"agent","id":"a","port":1}`, ""), nil, https.Streams{Stdin: strings.NewReader(""), Stdout: os.Stdout, Stderr: os.Stderr}, nil, nil)
+		_, err := member.Call(ctx, fwdCall(`{"id":"a","port":1}`, ""), nil, https.Streams{Stdin: strings.NewReader(""), Stdout: os.Stdout, Stderr: os.Stderr}, nil, nil)
 		done <- err
 	}()
 	var pid int
@@ -161,7 +161,7 @@ while :; do sleep 0.1; done
 	if pid == 0 {
 		t.Fatal("the agent never started")
 	}
-	_, err := run(member, fwdCall(`{"action":"agent","id":"b","port":2}`, ""))
+	_, err := run(member, fwdCall(`{"id":"b","port":2}`, ""))
 	var refused *https.RemoteError
 	if !errors.As(err, &refused) || refused.Kind != https.KindLimit {
 		t.Fatalf("a second forward of one token: %v, want a limit refusal", err)
@@ -202,7 +202,7 @@ touch `+done+`
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan error, 1)
 	go func() {
-		_, err := member.Call(ctx, fwdCall(`{"action":"agent","id":"a","port":1}`, ""), nil, https.Streams{Stdin: strings.NewReader(""), Stdout: os.Stdout, Stderr: os.Stderr}, nil, nil)
+		_, err := member.Call(ctx, fwdCall(`{"id":"a","port":1}`, ""), nil, https.Streams{Stdin: strings.NewReader(""), Stdout: os.Stdout, Stderr: os.Stderr}, nil, nil)
 		finished <- err
 	}()
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
@@ -225,7 +225,7 @@ touch `+done+`
 func TestForwardPipeAuditsStartAndEnd(t *testing.T) {
 	b, pipe := fwdBox(t, "exit 0\n")
 	member := b.token(t, "member", nil, ScopeForward)
-	if _, err := run(member, fwdCall(`{"action":"agent","id":"a","port":1}`, "")); err != nil {
+	if _, err := run(member, fwdCall(`{"id":"a","port":1}`, "")); err != nil {
 		t.Fatal(err)
 	}
 	pipe.Wait()
@@ -246,7 +246,7 @@ func TestForwardBrokerRefusesAStrangerAndBadWords(t *testing.T) {
 	b, _ := fwdBox(t, "touch "+mark+"\n", func(_ *ForwardPipe, br *Broker) { br.Cgroup = "0::/somewhere/else" })
 	member := b.token(t, "member", nil, ScopeForward)
 	var stderr syncBuffer
-	exit, err := member.Call(context.Background(), fwdCall(`{"action":"agent","id":"a","port":1}`, ""), nil, https.Streams{Stdout: os.Stdout, Stderr: &stderr}, nil, nil)
+	exit, err := member.Call(context.Background(), fwdCall(`{"id":"a","port":1}`, ""), nil, https.Streams{Stdout: os.Stdout, Stderr: &stderr}, nil, nil)
 	if err != nil || exit.Code != 1 || !strings.Contains(stderr.String(), "without an answer from its broker") {
 		t.Fatalf("a stranger's forward: %v %+v %q", err, exit, stderr.String())
 	}
@@ -270,16 +270,16 @@ func peerCgroup(pid int) string {
 	return strings.TrimSuffix(string(data), "\n")
 }
 
-// The agent's argv is the front's own: the device is the front's global option, then `forward agent` and its flags. No device, no option.
+// The agent's argv is the front's own: the device is the front's global option, then `_forward-agent` and its flags. No device, no option.
 func TestForwardWordsMakeTheFrontsArgv(t *testing.T) {
 	w := ForwardWords{Device: "d1", ID: "rn-8081", Port: 8081, Name: "api.test", Localhost: true}
-	if got, want := strings.Join(w.AgentArgv(), " "), "--device d1 forward agent --id rn-8081 --port 8081 --name api.test --localhost"; got != want {
+	if got, want := strings.Join(w.AgentArgv(), " "), "--device d1 _forward-agent --id rn-8081 --port 8081 --name api.test --localhost"; got != want {
 		t.Fatalf("AgentArgv %q, want %q", got, want)
 	}
 	if got, want := strings.Join(w.Argv(), " "), "--device d1 --id rn-8081 --port 8081 --name api.test --localhost"; got != want {
 		t.Fatalf("Argv %q, want %q", got, want)
 	}
-	if got, want := strings.Join((ForwardWords{ID: "a", Port: 1}).AgentArgv(), " "), "forward agent --id a --port 1"; got != want {
+	if got, want := strings.Join((ForwardWords{ID: "a", Port: 1}).AgentArgv(), " "), "_forward-agent --id a --port 1"; got != want {
 		t.Fatalf("AgentArgv without a device %q, want %q", got, want)
 	}
 	back, err := ParseForwardWords(w.Argv())

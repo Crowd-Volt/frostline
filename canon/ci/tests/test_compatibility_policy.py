@@ -30,8 +30,6 @@ PATTERNS = {
 # Exact B8 shims that already have removals in flight. A cap on the old
 # matches lets those branches land independently without permitting new rows.
 PENDING_REMOVAL = {
-    ('canon/stack/tools/frostline_cliux.py', 'alias table',
-     "ALIASES = {'list': 'apps', 'ls': 'apps', 'ui': 'ui-tree', 'tree': 'ui-tree', 'log': 'logs', 'stop': 'down'}"): 1,
     ('canon/stack/tools/frostline_wait.py', 'alias table',
      "ALIASES = {'home': 'ready', 'up': 'ready', 'down': 'device-gone', 'gone': 'device-gone', 'cache': 'cache-ready', "
      "'idle': 'background-idle', 'job': 'run-done', 'run': 'run-done', 'first-frame': 'first-ui'}"): 1,

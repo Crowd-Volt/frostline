@@ -137,6 +137,15 @@ func TestAdapterRefusesAnAppOrMinutesTheCommandLineWouldNot(t *testing.T) {
 	}
 }
 
+// push and adapter are hidden steps: `frostline rn push` and `rn adapter` are unknown subcommands.
+func TestPushAndAdapterAreOnlyHiddenSteps(t *testing.T) {
+	for _, verb := range []string{"push", "adapter", StepPush, StepAdapter} {
+		if _, err := Run(t.Context(), &Env{}, []string{verb}); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), "unknown rn subcommand") {
+			t.Errorf("%s: %v", verb, err)
+		}
+	}
+}
+
 // Every rn subcommand answers JSON, so each takes the front's global switches, before or after its own words: 4.38.7 refused
 // `rn status --json` with "rn status takes no arguments".
 func TestEverySubcommandTakesTheGlobalSwitches(t *testing.T) {
@@ -146,7 +155,7 @@ func TestEverySubcommandTakesTheGlobalSwitches(t *testing.T) {
 		var out bytes.Buffer
 		// the front `down` calls is this test binary as the fake front; stdin is the adapter's request
 		e := &Env{Home: t.TempDir(), Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader("{}"), Stdout: &out, Stderr: io.Discard},
-			CLI: CLI{Argv: []string{os.Args[0]}, Env: append(os.Environ(), "RN_FAKE_FRONT=1", "RN_FAKE_DIR="+t.TempDir())}}
+			CLI: CLI{Argv: []string{os.Args[0]}, Env: append(os.Environ(), "RN_FAKE_FRONT=1", "RN_FAKE_DIR="+t.TempDir())}, Step: true}
 		if _, err := Run(t.Context(), e, args); err != nil {
 			t.Fatalf("%v: %v", args, err)
 		}
@@ -156,7 +165,7 @@ func TestEverySubcommandTakesTheGlobalSwitches(t *testing.T) {
 		}
 	}
 	for _, global := range []string{"--json", "--quiet", "--verbose", "-q", "-v"} {
-		for _, verb := range []string{"status", "down", "reload", "adapter"} {
+		for _, verb := range []string{"status", "down", "reload", StepAdapter} {
 			answered(verb, global)
 			answered(global, verb)
 		}
@@ -168,15 +177,15 @@ func TestEverySubcommandTakesTheGlobalSwitches(t *testing.T) {
 		}{
 			{"--port takes a whole number", []string{"up", "MyApp", global, "--port", "x"}},
 			{"rn up takes one app name", []string{"up", global, "One", "Two"}},
-			{"rn push takes the registered app name", []string{"push", global, "--stage-only"}},
+			{"rn push takes the registered app name", []string{StepPush, global, "--stage-only"}},
 		} {
-			if _, err := Run(t.Context(), &Env{}, tc.args); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), tc.want) {
+			if _, err := Run(t.Context(), &Env{Step: true}, tc.args); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%v: %v", tc.args, err)
 			}
 		}
 		// A word that is not a global switch is still refused.
-		for _, verb := range []string{"status", "down", "adapter"} {
-			if _, err := Run(t.Context(), &Env{}, []string{verb, global, "extra"}); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), "takes no arguments") {
+		for _, verb := range []string{"status", "down", StepAdapter} {
+			if _, err := Run(t.Context(), &Env{Step: true}, []string{verb, global, "extra"}); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), "takes no arguments") {
 				t.Errorf("%s %s extra: %v", verb, global, err)
 			}
 		}

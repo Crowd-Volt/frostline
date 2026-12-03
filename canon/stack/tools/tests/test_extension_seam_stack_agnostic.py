@@ -48,7 +48,7 @@ class StackAgnosticHelpSurface(unittest.TestCase):
             return p.returncode, p.stdout, p.stderr
 
     def test_default_help_has_zero_rn_metro_jargon_and_no_suppress_leak(self):
-        for argv in (('--help',), ('up', '--help'), ('add', '--help')):
+        for argv in (('--help',), ('up', '--help'), ('app', 'add', '--help')):
             with self.subTest(argv=argv):
                 rc, out, err = self._run_cli(*argv)
                 self.assertEqual(rc, 0, err)
@@ -66,7 +66,7 @@ class StackAgnosticHelpSurface(unittest.TestCase):
         self.assertEqual(rc, 2, err)
         error = json.loads(out)
         self.assertEqual(error['error'], 'usage')
-        self.assertIn('frostline forward ls', error['next'])
+        self.assertIn('frostline net status', error['next'])
         self.assertIsNone(self.JARGON_RE.search(out))
 
     def test_first_hour_is_framework_agnostic(self) -> None:
@@ -91,7 +91,7 @@ class StackAgnosticHelpSurface(unittest.TestCase):
         self.assertEqual(rc, 2, err)
 
     def test_add_refuses_retired_packager_options(self) -> None:
-        rc, out, err = self._run_cli('add', 'MyApp.app', '--metro-url', '127.0.0.1:8081')
+        rc, out, err = self._run_cli('app', 'add', 'MyApp.app', '--metro-url', '127.0.0.1:8081')
         self.assertEqual(rc, 2, err)
         self.assertEqual(json.loads(out)['error'], 'usage')
 

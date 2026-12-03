@@ -90,7 +90,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "c.crash:3",
       "c.crash:7",
@@ -123,13 +123,13 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: app fatal error: Disconnect with invalid receive port",
   "  Anomalies 1 total (1 shown): mach_xpc_miss=1",
   "  Suspect   runtime (medium): Matched known Frostline/Darling runtime signature libxpc-invalid-recv-port.",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [c.crash:3, c.crash:7, c.crash:15]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

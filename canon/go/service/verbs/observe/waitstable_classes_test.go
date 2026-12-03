@@ -111,7 +111,7 @@ func TestWaitStableSettlesOnSmallMotionInSeveralPlaces(t *testing.T) {
 
 func TestWaitStableKeepsEveryPixelWithWholeAndAnExplicitShare(t *testing.T) {
 	t.Parallel()
-	for _, args := range []string{`{"ms":1000,"timeout":4,"whole":true}`, `{"ms":1000,"timeout":4,"allow_moving":0}`} {
+	for _, args := range []string{`{"ms":1000,"timeout":4,"whole":true}`} {
 		if got := serve(t, waiting(300, spinning), "wait-stable", args); got.str("error") != "timeout" || len(got.places(t)) == 0 {
 			t.Errorf("%s: %s", args, got.stdout)
 		}
@@ -190,7 +190,7 @@ func TestWaitStableTimeoutNamesAShimmeringFeed(t *testing.T) {
 		t.Errorf("it never paused: %s", got.stdout)
 	}
 	if !strings.Contains(got.str("message"), "changing: screen ") || strings.Contains(got.str("next"), "--ignore") ||
-		!strings.Contains(got.str("next"), "wait-for LABEL") {
+		!strings.Contains(got.str("next"), "wait LABEL") {
 		t.Errorf("message %q, next %q", got.str("message"), got.str("next"))
 	}
 }
@@ -201,7 +201,7 @@ func TestWaitStableTimeoutOffersToLeaveOutWhatKeepsMoving(t *testing.T) {
 	players := func(i int) []painted {
 		return []painted{{[4]int{0, 164, 190, 130}, uint32(i)}, {[4]int{220, 560, 180, 140}, uint32(i)}} //nolint:gosec // small index
 	}
-	got := serve(t, waiting(300, players), "wait-stable", `{"ms":1000,"timeout":4,"allow_moving":5}`)
+	got := serve(t, waiting(300, players), "wait-stable", `{"ms":1000,"timeout":4,"whole":true}`)
 	if got.str("error") != "timeout" || len(got.places(t)) != 2 || strings.Count(got.str("next"), "--ignore ") != 2 {
 		t.Fatalf("answer %s", got.stdout)
 	}
@@ -233,7 +233,7 @@ func TestWaitStableTimeoutAfterTheScreenStoppedSaysSo(t *testing.T) {
 	}
 	got := serve(t, waiting(300, late), "wait-stable", `{"ms":2000,"timeout":3}`)
 	if got.str("error") != "timeout" || !strings.Contains(got.str("message"), "it had been still for only") ||
-		!strings.Contains(got.str("next"), "wait-stable 2000 --timeout 6") {
+		!strings.Contains(got.str("next"), "wait --still --ms 2000 --timeout 6") {
 		t.Fatalf("answer %s", got.stdout)
 	}
 	if still := got.number("still_for_ms"); still < 1300 || still > 1700 {
@@ -270,10 +270,6 @@ func TestWaitStableStillRegionLeavesOutEveryMovingPlace(t *testing.T) {
 				t.Errorf("still_region %v holds the spinner at %v: %s", s, r, got.stdout)
 			}
 		}
-	}
-	got = serve(t, waiting(300, eight), "wait-stable", `{"ms":1000,"timeout":4,"allow_moving":0}`)
-	if !strings.Contains(got.str("message"), "5 more") || strings.Contains(got.str("next"), "--ignore") {
-		t.Errorf("message %q, next %q", got.str("message"), got.str("next"))
 	}
 }
 

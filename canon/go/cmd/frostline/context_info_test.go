@@ -77,7 +77,7 @@ func TestHelpThroughAContextListsWhatRunsFromTheLaptop(t *testing.T) {
 			t.Fatalf("%v: %d %s", argv, code, r.stderr)
 		}
 		words := strings.Fields(r.stdout.String())
-		for _, verb := range []string{"login", "context", "update", "forward", "rn", "mcp", "version", "up", "down", "ps", "look", "tap", "screenshot", "add", "doctor", "data", "snapshot"} {
+		for _, verb := range []string{"login", "context", "update", "forward", "rn", "mcp", "version", "up", "down", "device", "look", "tap", "app", "doctor", "state"} {
 			if !slices.Contains(words, verb) {
 				t.Errorf("%v: help does not list %s:\n%s", argv, verb, r.stdout)
 			}
@@ -100,11 +100,11 @@ func TestEveryListedVerbIsOneAContextCarries(t *testing.T) {
 	if code := r.run(t, "help", "--json"); code != 0 {
 		t.Fatalf("%d %s", code, r.stderr)
 	}
-	for _, verb := range []string{"ps", "up", "wait-for"} {
-		if !strings.Contains(r.stdout.String(), `"`+verb+`"`) {
+	for _, verb := range []string{"device list", "state clear", "app add", "up", "wait"} {
+		if !strings.Contains(r.stdout.String(), `"`+strings.Fields(verb)[0]+`"`) {
 			t.Errorf("no %s in %s", verb, r.stdout)
 		}
-		if refusal := remoteRefusal(verb); refusal != "" {
+		if refusal := remoteRefusal(strings.Fields(verb)[0], verb); refusal != "" {
 			t.Errorf("%s: %s", verb, refusal)
 		}
 	}
@@ -115,9 +115,9 @@ func TestHelpForAVerbAndForWhatIsBoxOnly(t *testing.T) {
 	r.save(t, "one", "")
 	for want, argv := range map[string][]string{
 		"usage: frostline tap":         {"help", "tap"},
-		"usage: frostline ps":          {"help", "ps"},
+		"usage: frostline device":      {"help", "device"},
 		"usage: frostline doctor":      {"help", "doctor"},
-		"frostline forward allow":      {"help", "forward"},
+		"usage: frostline net":         {"help", "net"},
 		"usage: frostline login":       {"help", "login"},
 		"sudo frostline team add NAME": {"help", "team"},
 	} {
@@ -138,10 +138,10 @@ func TestHelpForAVerbAndForWhatIsBoxOnly(t *testing.T) {
 }
 
 // ps goes to the box, which lists the caller's own devices (frostline_users.read_denial).
-func TestPsRunsThroughAContext(t *testing.T) {
+func TestDeviceListRunsThroughAContext(t *testing.T) {
 	r := newRig(t, "")
 	r.save(t, "one", "d1")
-	if code := r.run(t, "ps"); code != 0 || r.got.n != 1 || r.got.call.Verb != "ps" || *r.local != 0 {
+	if code := r.run(t, "device", "list"); code != 0 || r.got.n != 1 || r.got.call.Verb != "device list" || *r.local != 0 {
 		t.Fatalf("%d, sent %+v: %s", code, r.got.call, r.stderr)
 	}
 }

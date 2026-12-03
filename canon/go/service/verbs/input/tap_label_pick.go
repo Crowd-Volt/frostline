@@ -11,7 +11,7 @@ import (
 	"frostline/ports"
 )
 
-// What tap-label takes of one read of the app's whole screen: which matches a touch reaches, which the keyboard covers, and which
+// What a tap by label takes of one read of the app's whole screen: which matches a touch reaches, which the keyboard covers, and which
 // of them it taps.
 
 const (
@@ -221,18 +221,15 @@ func (t *labelCall) candidates(ctx context.Context, obs ports.Observer, w *label
 	if len(pool) == 0 {
 		pool = slices.Clone(hits)
 	}
-	if !t.allowCovered {
-		w.annotate(ctx, obs, pool)
-		for _, i := range pool {
-			if hit := w.hitOf(i); hit != nil && !*hit {
-				keep.skipped[nodeKey(&w.up[i])] = true
-				keep.addReceiver(w.receiverOf(i))
-			}
+	w.annotate(ctx, obs, pool)
+	for _, i := range pool {
+		if hit := w.hitOf(i); hit != nil && !*hit {
+			keep.skipped[nodeKey(&w.up[i])] = true
+			keep.addReceiver(w.receiverOf(i))
 		}
-		reached := slices.DeleteFunc(slices.Clone(pool), func(i int) bool { h := w.hitOf(i); return h != nil && !*h })
-		if len(reached) != 0 {
-			pool = reached
-		}
+	}
+	if reached := slices.DeleteFunc(slices.Clone(pool), func(i int) bool { h := w.hitOf(i); return h != nil && !*h }); len(reached) != 0 {
+		pool = reached
 	}
 	folded := observe.FoldLabel(t.label)
 	exact := slices.DeleteFunc(slices.Clone(pool), func(i int) bool {
@@ -264,7 +261,7 @@ func (t *labelCall) pick(w *labelView, pool []int) int {
 	if len(choices) == 0 {
 		choices = pool
 	}
-	if !t.allowCovered && t.index == nil {
+	if t.index == nil {
 		if reached := slices.DeleteFunc(slices.Clone(choices), func(i int) bool { h := w.hitOf(i); return h == nil || !*h }); len(reached) != 0 {
 			choices = reached
 		}

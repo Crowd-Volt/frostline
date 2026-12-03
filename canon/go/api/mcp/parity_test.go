@@ -152,22 +152,6 @@ func sessions(t *testing.T) (string, []session) {
 			call(3, "execute", `{"script":"x","source":"a/b.ts"}`), call(4, "execute", `{"script":"x","source":null,"wait":-0}`),
 			call(5, "execute", `{"script":"\u001f "}`),
 		}, replies: []cannedReply{{Stdout: `{"ok": true}`}, {Stdout: `{"ok": true}`}}},
-		{name: "artifacts", requests: []string{
-			`{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"frostline://artifacts"}}`,
-			`{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"frostline://artifacts?cursor=0123456789abcdef0123456789abcdef&limit=5"}}`,
-			`{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"frostline://artifacts/0123456789abcdef0123456789abcdef?offset=0&length=10"}}`,
-			`{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"frostline://artifacts/0123456789abcdef0123456789abcdef"}}`,
-			`{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"frostline://artifacts?limit=5&limit=6"}}`,
-			`{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"frostline://artifacts?limit=x"}}`,
-			`{"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"frostline://other"}}`,
-			`{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"frostline://artifacts/zz"}}`,
-			`{"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"frostline://artifacts?limit"}}`,
-			`{"jsonrpc":"2.0","id":10,"method":"resources/read","params":{"uri":5}}`,
-			`{"jsonrpc":"2.0","id":11,"method":"resources/read","params":{"uri":"frostline://artifacts?a=1&b=2&c=3"}}`,
-		}, replies: []cannedReply{
-			{Stdout: `{"ok": true, "artifacts": [], "next": null}`}, {Stdout: `{"ok": true, "artifacts": [{"id": "x", "bytes": 1.5}], "next": "y"}`},
-			{Stdout: `{"ok": true, "data_b64": "AAAA", "offset": 0}`}, {Stdout: `{"ok": false, "message": "no such artifact"}`, Code: 7},
-		}},
 	}
 }
 

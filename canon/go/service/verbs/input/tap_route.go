@@ -28,22 +28,19 @@ const (
 // tapFields classifies every field of schema.TapArgs (a function, so the table is not a package variable). A field that is not here is refused, not sent to Python
 // (TestEveryTapFieldIsClassified fails when the schema gains one). The Python entries are the listed fallbacks of the root
 // ruling 11-26 (inbox/go-core/ROOT-RULING-no-dual-tax-1126.md), each with the port that removes it:
-//   - ExpectChange .. ExpectPixel, ExpectTimeout, ExpectContains, Strict, SurpriseKey, SurpriseConfig, KeepTarget: the
-//     evidence workflow (`tap --expect-*`);
-//   - VerifySettle: the repeat watch after the settle;
-//   - Wait, OcrOnly, HardTimeout, Step: the settle-and-OCR variants;
-//   - Count, Gap: double tap and long press.
+//   - ExpectChange .. ExpectTimeout, ExpectContains, Strict, SurpriseConfig: the evidence workflow (`tap --expect-*`);
+//   - Wait, Deadline, Step, Only: the settle-and-OCR variants;
+//   - Count: double tap and long press.
+//
+// A tap that names a LABEL is the Go tap-by-label (TapLabelled) whatever else it sets: it never reaches this table.
 func tapFields() map[string]tapSide {
 	return map[string]tapSide{
-		"Contains": tapGo, "Hold": tapGo, "Nth": tapGo, "Settle": tapGo, "SettleTimeout": tapGo, "Text": tapGo, "X": tapGo, "Y": tapGo,
-		"ExpectChange": tapPython, "ExpectContains": tapPython, "ExpectNavigated": tapPython, "ExpectTimeout": tapPython,
-		"ExpectGone": tapPython, "ExpectPixel": tapPython, "ExpectVisible": tapPython, "Strict": tapPython,
-		"SurpriseKey": tapPython, "SurpriseConfig": tapPython, "KeepTarget": tapPython,
-		"VerifySettle": tapPython, "Wait": tapPython, "OcrOnly": tapPython, "HardTimeout": tapPython, "Step": tapPython,
-		"Count": tapPython, "Gap": tapPython,
-		// A tap that does not wait reads no tree, so it keeps no "before" for `wait-for --new` (MEASURED on lab 4: refused with "no
-		// pre-action tree"). It stays with Python until the Go tap reads that tree for the record.
-		"NoWait": tapPython, "Only": tapPython,
+		"Contains": tapGo, "HoldMs": tapGo, "Index": tapGo, "NoSettle": tapGo, "Scroll": tapGo, "Text": tapGo, "X": tapGo, "Y": tapGo,
+		"ExpectChange": tapPython, "ExpectContains": tapPython, "ExpectTimeout": tapPython,
+		"ExpectGone": tapPython, "ExpectVisible": tapPython, "Strict": tapPython,
+		"SurpriseConfig": tapPython,
+		"Wait":           tapPython, "Deadline": tapPython, "Step": tapPython,
+		"Count": tapPython, "Only": tapPython,
 	}
 }
 
@@ -58,7 +55,10 @@ func TapRoute(args service.Args, env map[string]string) (service.Impl, error) {
 	if !ok {
 		return "", fmt.Errorf("%w: tap arguments", service.ErrArgs)
 	}
-	if typed.Hold != nil && *typed.Hold > domaintap.ControlMaxHoldMS {
+	if _, labelled := tapLabelOf(typed); labelled {
+		return service.ImplGo, nil // a label is read from the screen's tree, which only the Go core does
+	}
+	if typed.HoldMs != nil && *typed.HoldMs > domaintap.ControlMaxHoldMS {
 		return service.ImplGo, nil // a long press is a plan, which only the Go core sends
 	}
 	for _, key := range tapPythonEnv() {
@@ -83,13 +83,8 @@ func TapRoute(args service.Args, env map[string]string) (service.Impl, error) {
 			kind = tapPython
 		}
 	}
-	switch {
-	case typed.X != nil && typed.X.Text != nil: // a reference to a saved screen's row
+	if typed.X != nil && typed.X.Text != nil { // a reference to a saved screen's row
 		kind = tapPython
-	case typed.SettleTimeout != nil:
-		if _, _, err := parseSettleTimeout(typed.SettleTimeout); err != nil {
-			kind = tapPython
-		}
 	}
 	if kind == tapPython {
 		return service.ImplLegacy, nil

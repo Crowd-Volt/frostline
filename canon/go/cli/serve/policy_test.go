@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -28,7 +29,15 @@ func testPolicy(t *testing.T) *Policy {
 }
 
 func policyCall(verb wire.VerbName) *wire.Call {
-	return &wire.Call{Verb: verb, Env: map[string]string{}, Args: []byte(`{}`), Origin: wire.OriginServe}
+	word, action, _ := strings.Cut(string(verb), " ") // "net status": the verb and the action its arguments name
+	if word == "app" || word == "state" || word == "device" {
+		word, action = string(verb), "" // a path verb is the whole path on the wire
+	}
+	args := `{}`
+	if action != "" {
+		args = `{"action":"` + action + `"}`
+	}
+	return &wire.Call{Verb: wire.VerbName(word), Env: map[string]string{}, Args: []byte(args), Origin: wire.OriginServe}
 }
 
 func TestPolicyScopePerVerb(t *testing.T) {
@@ -40,9 +49,17 @@ func TestPolicyScopePerVerb(t *testing.T) {
 		want  bool
 	}{
 		{"tap", ScopeDrive, true}, {"tap", ScopeInstall, false}, {"tap", ScopeForward, false}, {"tap", ScopeAdmin, true},
-		{"add", ScopeDrive, false}, {"add", ScopeInstall, true}, {"apps", ScopeDrive, true}, {"apps", ScopeInstall, true},
-		{"apps", ScopeForward, false}, {"forward", ScopeForward, true}, {"forward", ScopeDrive, false}, {"forward", ScopeAdmin, true},
-		{"flow", ScopeDrive, true}, {"flow", ScopeInstall, false}, {"flow", ScopeAdmin, true},
+		{"app add", ScopeDrive, false}, {"app add", ScopeInstall, true}, {"app list", ScopeDrive, true}, {"app list", ScopeInstall, true},
+		{"app list", ScopeForward, false},
+		// a path verb has its own scope (`state` mixes drive and install, `device` drive and admin); the word that introduces them is no verb
+		{"state list", ScopeDrive, true}, {"state list", ScopeInstall, false}, {"state clear", ScopeInstall, true}, {"state clear", ScopeDrive, false},
+		{"state save", ScopeDrive, true}, {"state push", ScopeInstall, true}, {"state push", ScopeDrive, false},
+		{"device list", ScopeDrive, true}, {"device rotate", ScopeDrive, true}, {"device trust", ScopeDrive, false}, {"device trust", ScopeAdmin, true},
+		{"device untrust", ScopeDrive, false}, {"state", ScopeAdmin, false}, {"device", ScopeAdmin, false}, {"app", ScopeAdmin, false},
+		{"state", ScopeDrive, false}, {"devices", ScopeAdmin, false}, {"snapshot", ScopeAdmin, false},
+		{"_forward-agent", ScopeForward, true}, {"_forward-agent", ScopeDrive, false}, {"_forward-agent", ScopeAdmin, true},
+		{"net status", ScopeForward, true}, {"net status", ScopeDrive, false}, {"net status", ScopeAdmin, true}, {"net probe", ScopeDrive, true}, {"net probe", ScopeForward, false},
+		{"test flow", ScopeDrive, true}, {"test flow", ScopeInstall, false}, {"test flow", ScopeAdmin, true}, {"test xctest", ScopeDrive, false}, {"test xctest", ScopeAdmin, true},
 		{"autopsy", ScopeDrive, true}, {"net", ScopeDrive, true}, {"net", ScopeInstall, false}, {"gc", ScopeDrive, false}, {"gc", ScopeAdmin, true},
 		{"_blob", ScopeAdmin, true}, {"_blob", ScopeDrive, true}, {"_blob", ScopeInstall, true}, {"_blob", ScopeForward, false}, {"_supervise", ScopeAdmin, false},
 		{"no-such-verb", ScopeAdmin, false}, {"", ScopeAdmin, false},
@@ -60,6 +77,26 @@ func TestPolicyScopePerVerb(t *testing.T) {
 	}
 	if err := p.Admit(context.Background(), grant(ScopeInstall, ScopeDrive), policyCall("tap")); err != nil {
 		t.Fatalf("any one scope is enough: %v", err)
+	}
+}
+
+// An action is read by its exact key, as the core reads it, and gives no scope to a word that only introduces path verbs
+// (REVIEW-1952 F1: each of these was admitted at drive and refused only by the core's decoder).
+func TestPolicyActionCannotWidenAScope(t *testing.T) {
+	p := testPolicy(t)
+	for _, c := range []struct {
+		verb wire.VerbName
+		args string
+	}{
+		{"frame", `{"action":"freeze","Action":"stats"}`}, {"test", `{"action":"xctest","Action":"flow"}`},
+		{"test", `{"Action":"flow","headless":true}`}, {"device", `{"action":"rotate"}`}, {"state", `{"action":"save"}`},
+		{"test", `{"action":"xctest","action":"flow"}`}, {"frame", `{"action":"stats","action":"freeze"}`}, // a key twice
+	} {
+		call := policyCall(c.verb)
+		call.Args = json.RawMessage(c.args)
+		if err := p.Admit(context.Background(), https.Grant{Name: "t", Scopes: []https.Scope{ScopeDrive}}, call); !errors.Is(err, https.ErrScope) {
+			t.Errorf("a drive token called %s %s: %v", c.verb, c.args, err)
+		}
 	}
 }
 
@@ -219,7 +256,11 @@ func realArgs(t *testing.T, argv ...string) *wire.Call {
 	if err != nil {
 		t.Fatalf("%v: %v", argv, err)
 	}
-	return &wire.Call{Verb: wire.VerbName(parsed.Verb), Env: map[string]string{}, Args: args, Origin: wire.OriginServe}
+	verb, _, _ := strings.Cut(parsed.Verb, " ")
+	if v, ok := cat.Verbs[parsed.Verb]; ok && v.PathVerb() {
+		verb = parsed.Verb // a path verb ("state clear") is its own wire verb; an action ("net status") is its verb's argument
+	}
+	return &wire.Call{Verb: wire.VerbName(verb), Env: map[string]string{}, Args: args, Origin: wire.OriginServe}
 }
 
 // A device-pinned token cannot list every device of the account nor name another device's run or state (REVIEW-1664). The
@@ -232,13 +273,14 @@ func TestPolicyDevicePinnedTokenCannotReachPastItsDevice(t *testing.T) {
 		argv []string
 		deny bool
 	}{
-		{[]string{"devices"}, true}, {[]string{"ps"}, true},
-		{[]string{"down"}, false}, {[]string{"down", "--all"}, true}, {[]string{"stop", "--all"}, true}, {[]string{"down", "--session", "s1"}, true},
+		{[]string{"device", "list"}, true}, {[]string{"device", "list", "--all"}, true}, {[]string{"device", "types"}, true},
+		{[]string{"device", "rotate", "portrait"}, false}, {[]string{"state", "list"}, false},
+		{[]string{"down"}, false}, {[]string{"down", "--all"}, true}, {[]string{"down", "--session", "s1"}, true},
 		{[]string{"logs", "--tail", "5"}, false}, {[]string{"logs", "--run", "r1"}, true}, {[]string{"logs", "--all"}, true},
-		{[]string{"report"}, true}, {[]string{"report", "--run", "r1"}, true}, {[]string{"doctor"}, true}, {[]string{"doctor", "r1"}, true},
+		{[]string{"report"}, true}, {[]string{"report", "--run", "r1"}, true}, {[]string{"doctor"}, true},
 		{[]string{"logs", "--launcher"}, true}, {[]string{"logs", "--service", "list"}, true},
 		{[]string{"wait", "--for", "run-done r1"}, true}, {[]string{"wait", "--for", "settled", "--for", "run-done r1"}, true},
-		{[]string{"relaunch"}, false}, {[]string{"relaunch", "--state-from", "bob-1"}, true},
+		{[]string{"relaunch"}, false}, {[]string{"relaunch", "--clear-state"}, false},
 		{[]string{"up", "MyApp"}, false}, {[]string{"up", "MyApp", "--from", "bob-1"}, true}, {[]string{"up", "MyApp", "--take-over-data", "s1"}, true},
 		{[]string{"tap", "1", "2"}, false},
 		{[]string{"autopsy"}, false}, {[]string{"autopsy", "--run", "r1"}, true},
@@ -253,7 +295,7 @@ func TestPolicyDevicePinnedTokenCannotReachPastItsDevice(t *testing.T) {
 	}
 	// A pinned token is never an administrator, whatever its scopes: no admin-only verb passes, and the store will not mint one.
 	admin := https.Grant{Name: "root", Scopes: []https.Scope{ScopeAdmin}, Devices: []wire.DeviceID{"alice-2"}}
-	for _, argv := range [][]string{{"down", "--all"}, {"down"}, {"run", "-c", "1"}, {"mcp"}} {
+	for _, argv := range [][]string{{"down", "--all"}, {"down"}, {"run", "-", "1"}, {"mcp"}} {
 		if err := p.Admit(context.Background(), admin, realArgs(t, argv...)); !errors.Is(err, https.ErrScope) {
 			t.Errorf("pinned admin %v: %v", argv, err)
 		}
@@ -290,7 +332,7 @@ func TestPinnedRulesNameFlagsTheGrammarHas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, verb := range []string{"devices", "ps", "down", "stop", "logs", "report", "relaunch", "up", "autopsy"} {
+	for _, verb := range []string{"device list", "device types", "down", "logs", "report", "up", "autopsy"} {
 		if _, ok := rules[verb]; !ok {
 			t.Errorf("%s has no serve_pinned rule", verb)
 		}

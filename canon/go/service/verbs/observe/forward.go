@@ -16,75 +16,43 @@ import (
 const forwardInstall = "run the install line that `frostline serve invite` prints on the box (a team box: `sudo frostline team add NAME`; " +
 	"it runs `frostline login INVITE`)"
 
-// Forward is `forward ls` and `forward address`: what a device's forwards are and the address it reaches them at. A forward is
-// added by the client on the machine that holds the target; its box end (`forward agent`) is started through the privileged
-// supervisor and never answers from the core, and the supervisor's note that one ended is its own step.
+// Forward is `net status`: what a device's forwards are and the address it reaches them at, in one reply. A forward is added
+// by the client on the machine that holds the target (`net forward`); its box end (the hidden `_forward-agent` step) is started
+// through the privileged supervisor and never answers from the core, and the supervisor's note that one ended is its own step.
 type Forward struct {
 	Host  ports.ForwardHost
 	Clock Clock
 }
 
-// Native is forward, ready to register. Both actions only look, and a repeat finds what the first call found (ls also removes the
-// records of agents that are gone).
-func (f *Forward) Native() service.Native {
-	return service.Native{Name: "forward", Handle: f.Handle, Repeat: service.Converges}
-}
-
 func (f *Forward) begin(c *service.Request) *run {
-	return &run{call: c, clock: f.Clock, verb: "forward", started: f.Clock.Now(), scale: 1, echo: newObject()}
+	return &run{call: c, clock: f.Clock, verb: "net", started: f.Clock.Now(), scale: 1, echo: newObject()}
 }
 
-// Handle serves forward ls and forward address.
-func (f *Forward) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
+// Status serves net status. It only looks, and a repeat finds what the first call found (the listing also removes the records
+// of agents that are gone). A member's own device that was never started has no owner yet: it is answered from what its folder
+// holds (a client may arm its forwards before `up`), for a device the member may start, and refused otherwise (StartScoped);
+// another member's device is refused by the permission stage.
+func (f *Forward) Status(ctx context.Context, c *service.Request) (service.Reply, error) {
 	r := f.begin(c)
-	args, ok := service.TypedArguments(c.Args).(*schema.ForwardArgs)
-	if !ok || args.Action == nil {
-		return r.failed(fail("usage", "invalid forward arguments")), nil
+	if args, ok := service.TypedArguments(c.Args).(*schema.NetStatusArgs); !ok || args == nil {
+		return r.failed(fail("usage", "invalid net status arguments")), nil
 	}
-	action := *args.Action
-	if action != "ls" && action != "address" {
-		// agent is the box end of a tunnel (the front starts it through the supervisor); ended is the supervisor's own note
-		return r.failed(fail("usage", "the service answers only forward ls and forward address")), nil
-	}
-	for name, given := range map[string]bool{"port": args.Port != nil, "name": args.Name != nil, "localhost": args.Localhost != nil && *args.Localhost,
-		"id": args.Id != nil && action == "ls"} {
-		if given {
-			return r.failed(fail("usage", fmt.Sprintf("forward %s takes no %s", action, name))), nil
+	if c.Commit != nil {
+		if err := c.Commit(); err != nil {
+			return r.failed(fail("permission", "net authorization changed")), nil //nolint:nilerr // a refusal is the reply, not an error of the call
 		}
 	}
-	if refused, ok := f.commit(c, r); !ok {
-		return refused, nil
-	}
-	if action == "address" {
-		reply := newObject().set("ok", true).set("device", deviceName(c.Device)).set("address", f.Host.Address(string(c.Device))).
-			set("note", "this device reaches its forwards at this address; nothing listens there until a forward is added")
-		return r.finish(reply), nil
-	}
-	return f.list(c, r, f.Host.List(ctx, string(c.Device))), nil
-}
-
-// commit is the authorization recheck of a call that has a grant; the answer for a device nobody has started is made without one.
-func (f *Forward) commit(c *service.Request, r *run) (service.Reply, bool) {
-	if c.Commit == nil {
-		return service.Reply{}, true
-	}
-	if err := c.Commit(); err != nil {
-		return r.failed(fail("permission", "forward authorization changed")), false
-	}
-	return service.Reply{}, true
-}
-
-func (f *Forward) list(c *service.Request, r *run, found ports.ForwardList) service.Reply {
+	found := f.Host.List(ctx, string(c.Device))
 	live, ended := found.Live, found.Ended
 	if live == nil {
 		live = []json.RawMessage{}
 	}
-	reply := newObject().set("ok", true).set("device", deviceName(c.Device)).set("forwards", live).
-		set("next", forwardHint("forwards are added by the client on the machine that holds the target", string(c.Device)))
+	reply := newObject().set("ok", true).set("device", deviceName(c.Device)).set("address", f.Host.Address(string(c.Device))).set("forwards", live).
+		set("next", forwardHint("this device reaches its forwards at address; nothing listens there until a forward is added", string(c.Device)))
 	if len(ended) > 0 {
 		reply.set("ended", ended)
 	}
-	return r.finish(reply)
+	return r.finish(reply), nil
 }
 
 // deviceName is the device as an answer names it: null for the solo session.
@@ -100,7 +68,7 @@ func forwardHint(what, device string) string {
 	if device == "" {
 		device = "NAME"
 	}
-	return fmt.Sprintf("%s (run it from a laptop or any Linux machine that holds the target; log in there once: %s): frostline --device %s forward 8081",
+	return fmt.Sprintf("%s (run it from a laptop or any Linux machine that holds the target; log in there once: %s): frostline --device %s net forward 8081",
 		what, forwardInstall, device)
 }
 
@@ -125,7 +93,7 @@ func forwardHuman(reply *object) string {
 		parts = append(parts, key+" "+text)
 	}
 	if len(parts) == 0 {
-		return "✓ forward"
+		return "✓ net status"
 	}
-	return "✓ forward · " + strings.Join(parts, ", ")
+	return "✓ net status · " + strings.Join(parts, ", ")
 }

@@ -30,7 +30,7 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 	}
 	defer func() { _ = pipe.Close() }()
 	defer func() { _ = writer.Close() }()
-	slot := wire.FDSpec{Name: "path", Kind: wire.FDInFile}
+	slot := wire.FDSpec{Name: "values-0", Kind: wire.FDInFile}
 	pushSource := wire.FDSpec{Name: "source", Kind: wire.FDInFile}
 	pushApp := wire.FDSpec{Name: "app", Kind: wire.FDInFile}
 	for _, tc := range []struct {
@@ -40,44 +40,44 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		specs   []wire.FDSpec
 		allowed bool
 	}{
-		{"multitouch", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, true},
-		{"multitouch", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{slot}, false},
-		{"multitouch", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "other", Kind: wire.FDInFile}}, false},
-		{"multitouch", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "path", Kind: wire.FDInDir}}, false},
-		{"multitouch", ImplLegacy, nil, nil, false},
-		{"multitouch", ImplGo, []*os.File{input}, []wire.FDSpec{slot}, true},
-		{"multitouch", ImplGo, []*os.File{pipe}, []wire.FDSpec{slot}, false},
-		{"multitouch", ImplGo, nil, nil, false},
-		{"add", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, true},
-		{"add", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, true},
-		{"add", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "other", Kind: wire.FDInFile}}, false},
-		{"add", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
-		{"add", ImplLegacy, nil, nil, false},
+		{"gesture", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, true},
+		{"gesture", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{slot}, false},
+		{"gesture", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "other", Kind: wire.FDInFile}}, false},
+		{"gesture", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "values-0", Kind: wire.FDInDir}}, false},
+		{"gesture", ImplLegacy, nil, nil, true}, // pinch and drag take no file
+		{"gesture", ImplGo, []*os.File{input}, []wire.FDSpec{slot}, true},
+		{"gesture", ImplGo, []*os.File{pipe}, []wire.FDSpec{slot}, false},
+		{"gesture", ImplGo, nil, nil, true},
+		{"app add", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, true},
+		{"app add", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, true},
+		{"app add", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "other", Kind: wire.FDInFile}}, false},
+		{"app add", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
+		{"app add", ImplLegacy, nil, nil, false},
 		{"test", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}, true},
 		{"test", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
 		{"test", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}, false},
 		{"test", ImplLegacy, nil, nil, false},
-		{"flow", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}}, true},
-		{"flow", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}, {Name: "app", Kind: wire.FDInDir}}, true},
-		{"flow", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}, {Name: "other", Kind: wire.FDInDir}}, false},
-		{"flow", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInFile}}, false},
-		{"flow", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "env-file", Kind: wire.FDEnvFile}}, false},
-		{"flow", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}}, false},
-		{"flow", ImplGo, nil, nil, false},
-		{"push-file", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, true},
-		{"push-file", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, true},
-		{"push-file", ImplLegacy, []*os.File{writable}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, false},
-		{"push-file", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, false},
-		{"push-file", ImplLegacy, nil, nil, false},
-		{"push-file", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushSource, pushApp}, true},
-		{"push-file", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushSource, slot}, false},
-		{"push-file", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushSource, {Name: "app", Kind: wire.FDInDir}}, false},
-		{"push-file", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDEnvFile}}, false},
-		{"push-file", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
-		{"push-file", ImplLegacy, []*os.File{input, writable}, []wire.FDSpec{pushSource, pushApp}, false},
-		{"push-file", ImplLegacy, []*os.File{input, pipe}, []wire.FDSpec{pushSource, pushApp}, false},
-		{"push-file", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushApp, pushSource}, false},
-		{"push-file", ImplLegacy, []*os.File{input, input, input}, []wire.FDSpec{pushSource, pushApp, pushApp}, false},
+		{"test flow", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}}, true},
+		{"test flow", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}, {Name: "app", Kind: wire.FDInDir}}, true},
+		{"test flow", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}, {Name: "other", Kind: wire.FDInDir}}, false},
+		{"test flow", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "file", Kind: wire.FDInFile}}, false},
+		{"test flow", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "env-file", Kind: wire.FDEnvFile}}, false},
+		{"test flow", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}}, false},
+		{"test flow", ImplGo, nil, nil, false},
+		{"state push", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, true},
+		{"state push", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, true},
+		{"state push", ImplLegacy, []*os.File{writable}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, false},
+		{"state push", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, false},
+		{"state push", ImplLegacy, nil, nil, false},
+		{"state push", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushSource, pushApp}, true},
+		{"state push", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushSource, slot}, false},
+		{"state push", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushSource, {Name: "app", Kind: wire.FDInDir}}, false},
+		{"state push", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDEnvFile}}, false},
+		{"state push", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
+		{"state push", ImplLegacy, []*os.File{input, writable}, []wire.FDSpec{pushSource, pushApp}, false},
+		{"state push", ImplLegacy, []*os.File{input, pipe}, []wire.FDSpec{pushSource, pushApp}, false},
+		{"state push", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushApp, pushSource}, false},
+		{"state push", ImplLegacy, []*os.File{input, input, input}, []wire.FDSpec{pushSource, pushApp, pushApp}, false},
 		// lab 5 r19: a member's uploaded app folder reached the Go `up` and was refused as an unknown slot
 		{"up", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "app", Kind: wire.FDInDir}}, true},
 		{"up", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}, true},
@@ -99,7 +99,7 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"test", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}, {Name: "same_path-1", Kind: wire.FDInDir}}, false},
 		{"test", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}, {Name: "xctestrun", Kind: wire.FDInFile}}, false},
 		{"test", ImplGo, []*os.File{input, pipe}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}, {Name: "same_path-0", Kind: wire.FDInDir}}, false},
-		{"devices", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, false},
+		{"device list", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, false},
 		// the capture verbs: the take or export folder a caller names arrives as one tar, or no folder at all
 		{"motion", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}}, true},
 		{"motion", ImplGo, nil, nil, true},
@@ -107,10 +107,6 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"motion", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "mux", Kind: wire.FDInDir}}, false},
 		{"motion", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}}, false},
 		{"motion", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}, {Name: "dir", Kind: wire.FDInDir}}, false},
-		{"audio", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "mux", Kind: wire.FDInDir}}, true},
-		{"audio", ImplGo, nil, nil, true},
-		{"audio", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}}, false},
-		{"audio", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "mux", Kind: wire.FDInDir}}, false},
 	} {
 		err := checkLegacyInput(&Verb{Name: tc.verb, Impl: tc.impl}, tc.specs, tc.files)
 		if tc.allowed != (err == nil) {
@@ -120,10 +116,10 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 }
 
 func TestResidentPushFileRequiresCanonicalSourceAndApp(t *testing.T) {
-	if status, _ := schema.CoreRoute("push-file"); status != schema.RoutePublic {
-		t.Fatalf("push-file route status = %q, want public", status)
+	if status, _ := schema.CoreRoute("state push"); status != schema.RoutePublic {
+		t.Fatalf("state push route status = %q, want public", status)
 	}
-	decode := NativeDecoders(catalog(t))["push-file"]
+	decode := NativeDecoders(catalog(t))["state push"]
 	if decode == nil {
 		t.Fatal("file upload is not registered")
 	}
@@ -173,20 +169,20 @@ func TestTestHeadlessHasItsOwnGrammarAndTheOthersDoNot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := TypedArguments(args).(*schema.TestHeadlessArgs); !ok {
+	if _, ok := TypedArguments(args).(*schema.TestXctestHeadlessArgs); !ok {
 		t.Fatalf("typed %T", TypedArguments(args))
 	}
 	if got := strings.Join(args.Argv(), " "); got != "--headless --only=A/b --up=settings --json /p/Demo.xctest" {
 		t.Fatalf("argv %q", got)
 	}
-	args, err = decode([]byte(`{"target":"/p/Demo.xctestrun","minutes":5,"list":true}`))
+	args, err = decode([]byte(`{"action":"xctest","target":"/p/Demo.xctestrun","minutes":5,"list":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := TypedArguments(args).(*schema.TestArgs); !ok {
+	if _, ok := TypedArguments(args).(*schema.TestXctestArgs); !ok {
 		t.Fatalf("typed %T", TypedArguments(args))
 	}
-	for _, raw := range []string{`{"headless":true,"target":"/p","minutes":5}`, `{"target":"/p","only":["A"]}`, `{"headless":true,"target":"/p","evidence_dir":"/e"}`} {
+	for _, raw := range []string{`{"headless":true,"target":"/p","minutes":5}`, `{"action":"xctest","target":"/p","only":["A"]}`, `{"headless":true,"target":"/p","evidence_dir":"/e"}`} {
 		if _, err := decode([]byte(raw)); err == nil {
 			t.Errorf("accepted %s", raw)
 		}

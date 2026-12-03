@@ -74,7 +74,7 @@ func removeArgs(t *testing.T, raw string) service.Args {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := service.NativeDecoders(&cat)["remove"](json.RawMessage(raw))
+	args, err := service.NativeDecoders(&cat)["app remove"](json.RawMessage(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,8 +105,8 @@ func TestRemoveTakesTheNamedApp(t *testing.T) {
 			reg := newRegistry()
 			reply, out, _ := runRemove(t, removeHandler(t, reg, nil), member, `{"target":`+quote(c.target)+`}`, wire.OutputJSON)
 			o := decode(t, out)
-			if reply.Code != 0 || o["ok"] != true || o["removed"] != c.want || o["path"] != "/state/apps/"+c.want+".app" || o["cmd"] != "remove" ||
-				o["note"] != "its saved data stays on each device (frostline data clear "+c.want+")" {
+			if reply.Code != 0 || o["ok"] != true || o["removed"] != c.want || o["path"] != "/state/apps/"+c.want+".app" || o["cmd"] != "app remove" ||
+				o["note"] != "its saved data stays on each device (frostline state clear "+c.want+")" {
 				t.Fatalf("exit %d: %v", reply.Code, o)
 			}
 			if len(reg.removed) != 1 || reg.removed[0] != c.want {
@@ -131,7 +131,7 @@ func TestRemoveRefusalsAreStocks(t *testing.T) {
 			reg := newRegistry()
 			reply, out, _ := runRemove(t, removeHandler(t, reg, nil), member, `{"target":`+quote(target)+`}`, wire.OutputJSON)
 			o := decode(t, out)
-			if reply.Code != 7 || o["error"] != "not-found" || o["next"] != "frostline apps" || o["ok"] != false || o["cmd"] != "remove" {
+			if reply.Code != 7 || o["error"] != "not-found" || o["next"] != "frostline app list" || o["ok"] != false || o["cmd"] != "app remove" {
 				t.Fatalf("exit %d, reply %v", reply.Code, o)
 			}
 			if _, has := o["why"]; has {
@@ -197,11 +197,11 @@ func TestOnlyALiveSessionOfThatAppBlocksARemove(t *testing.T) {
 
 func TestRemoveHumanWordsAreStocks(t *testing.T) {
 	_, out, errText := runRemove(t, removeHandler(t, newRegistry(), nil), member, `{"target":"Probe"}`, wire.OutputHuman)
-	if out != "✓ remove · removed Probe, path /state/apps/Probe.app, note its saved data stays on each device (frostline data clear Probe)\n" || errText != "" {
+	if out != "✓ remove · removed Probe, path /state/apps/Probe.app, note its saved data stays on each device (frostline state clear Probe)\n" || errText != "" {
 		t.Fatalf("success: %q %q", out, errText)
 	}
 	_, out, errText = runRemove(t, removeHandler(t, newRegistry(), nil), member, `{"target":"Nope"}`, wire.OutputHuman)
-	if want := "✗ No added app called 'Nope'.\n  Nothing on screen has that label.\n  Next:  frostline apps\n"; out != "" || errText != want {
+	if want := "✗ No added app called 'Nope'.\n  Nothing on screen has that label.\n  Next:  frostline app list\n"; out != "" || errText != want {
 		t.Fatalf("not found: %q %q", out, errText)
 	}
 	docs := map[string]string{"d1": session("ready", "d1", "/state/apps/Probe.app")}
@@ -225,7 +225,7 @@ func TestAStoreThatFailsIsAFailureNotARefusal(t *testing.T) {
 func TestRemoveIsRegisteredAsAVerbThatConverges(t *testing.T) {
 	var found bool
 	for _, n := range testFamily().Verbs {
-		if n.Name == "remove" {
+		if n.Name == "app remove" {
 			found = n.Repeat == service.Converges
 		}
 	}

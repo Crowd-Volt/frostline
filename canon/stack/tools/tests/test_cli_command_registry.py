@@ -15,7 +15,7 @@ sys.path.insert(0, str(TOOLS))
 
 from frostline_commands import tap, up_plan  # noqa: E402
 from frostline_commands.registry import COMMANDS  # noqa: E402
-from frostline_commands.schema import Route, code_mode_contracts  # noqa: E402
+from frostline_commands.schema import Route  # noqa: E402
 from frostline_commands.up import UpArgs  # noqa: E402
 from generate_fl_types import render  # noqa: E402
 
@@ -36,9 +36,9 @@ def loaded_handlers():
 
 assert not loaded_handlers(), loaded_handlers()
 from frostline_core import parser
-assert parser(command="screenshot").parse_args(["screenshot"]).cmd == "screenshot"
+assert parser(command="look").parse_args(["look"]).cmd == "look"
 assert not loaded_handlers(), loaded_handlers()
-assert parser().parse_args(["screenshot"]).cmd == "screenshot"
+assert parser().parse_args(["look"]).cmd == "look"
 assert not loaded_handlers(), loaded_handlers()
 """
         with tempfile.TemporaryDirectory() as state:
@@ -52,12 +52,12 @@ assert not loaded_handlers(), loaded_handlers()
             )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_screenshot_dispatch_builds_only_its_subparser(self) -> None:
+    def test_look_dispatch_builds_only_its_subparser(self) -> None:
         script = """
 import argparse
 import sys
 
-sys.argv = ["frostline", "screenshot"]
+sys.argv = ["frostline", "look"]
 import frostline
 original = argparse._SubParsersAction.add_parser
 built = []
@@ -71,7 +71,7 @@ try:
     frostline.main()
 except SystemExit as error:
     assert error.code == 2, error.code  # the Go core's verb: this CLI only parses it
-assert built == ["screenshot"], built
+assert built == ["look"], built
 """
         with tempfile.TemporaryDirectory() as state:
             env = dict(
@@ -105,11 +105,22 @@ assert built == ["screenshot"], built
 from frostline_commands.registry import COMMANDS
 parser = frostline_core.parser()
 subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
-positionals = {"_shot": ["capture.png"], "_blob": ["stat", "0" * 64], "_owner": ["list", "device"], "_session": ["list"], "_enroll": ["mint", "x"], "claim": ["s1"], "_evidence": ["capture.png"], "rotate": ["portrait"], "double-tap": ["1"], "pinch": ["1"], "hold": ["1"], "tap-label": ["Settings"], "wait": ["--for", "device-gone"], "wait-for": ["Ready"], "add": ["Missing.app"], "push-file": ["Missing", "/f"], "remove": ["Missing"], "data": ["list"], "test": ["Missing"], "record": ["capture"], "motion": ["status"], "do": ["-"], "_read-run": ["last"], "flow": ["flow.yaml"]}
+positionals = {"_shot": ["capture.png"], "_blob": ["stat", "0" * 64], "_owner": ["list", "device"], "_session": ["list"], "_enroll": ["mint", "x"], "device claim": ["s1"], "_evidence": ["capture.png"], "device rotate": ["portrait"], "double-tap": ["1"], "gesture": ["pinch"], "hold": ["1"],  "app add": ["Missing.app"], "state push": ["Missing", "/f"], "app remove": ["Missing"], "state save": ["login"], "state restore": ["login"], "state rm": ["login"], "test": ["Missing"], "record": ["capture"], "motion": ["start"], "do": ["-"], "_read-run": ["last"], "flow": ["flow.yaml"]}
+paths = {"test": ["test", "xctest"], "flow": ["test", "flow"]}   # test and flow are the two actions of `test`; a path verb ("state push") is its own words
+
+
+def parser_of(name):
+    path = paths.get(name, name.split(" "))
+    found = subparsers.choices[path[0]]
+    for word in path[1:]:
+        found = next(a for a in found._actions if isinstance(a, argparse._SubParsersAction)).choices[word]
+    return found
+
+
 print(json.dumps({
     command.name: {
-        "options": [action.dest for action in subparsers.choices[command.name]._actions],
-        "defaults": vars(parser.parse_args([command.name, *positionals.get(command.name, [])])),
+        "options": [action.dest for action in parser_of(command.name)._actions],
+        "defaults": vars(parser.parse_args([*paths.get(command.name, command.name.split(" ")), *positionals.get(command.name, [])])),
     }
     for command in COMMANDS
 }))
@@ -125,9 +136,6 @@ print(json.dumps({
         for command in COMMANDS:
             with self.subTest(command=command.name):
                 self.assertIn(Route.LOCAL, command.routes)
-                self.assertEqual(
-                    Route.CODE_MODE in command.routes, command.code_mode is not None
-                )
                 for option in fields(command.args_type):
                     if flag := option.metadata.get("flag"):
                         self.assertIn(
@@ -162,12 +170,14 @@ print(json.dumps({
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        contracts = code_mode_contracts(COMMANDS)
-        self.assertTrue({"tap", "up"} <= contracts.keys())
         manifest = json.loads((TOOLS / "verbs.json").read_text())
-        self.assertEqual(
-            {key: manifest["code_mode"]["calls"][key] for key in contracts},
-            contracts,
+        self.assertTrue(
+            {"tap", "up"}
+            <= {
+                op["agent"]["path"]
+                for op in manifest["operations"].values()
+                if "agent" in op
+            }
         )
         self.assertEqual(render(manifest), (TOOLS / "fl.d.ts").read_text())
 

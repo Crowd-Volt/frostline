@@ -159,7 +159,7 @@ func (s Store) unpack(ctx context.Context, in ports.AppStage, work string) (stri
 	}
 	if strings.HasSuffix(root, ".app") {
 		if plist, statErr := os.Stat(filepath.Join(tree, "Info.plist")); statErr != nil || !plist.Mode().IsRegular() {
-			return "", usage("No .app inside "+in.Shown+".", "It needs an iOS simulator build (a folder ending in .app).", "frostline add path/to/MyApp.app")
+			return "", usage("No .app inside "+in.Shown+".", "It needs an iOS simulator build (a folder ending in .app).", "frostline app add path/to/MyApp.app")
 		}
 		return tree, nil
 	}
@@ -195,7 +195,7 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 		alias = *p.Alias
 	}
 	if problem := lifecycle.AppNameError(alias); problem != "" {
-		return nil, usage(problem, "", "frostline add PATH --name ALIAS")
+		return nil, usage(problem, "", "frostline app add PATH --name ALIAS")
 	}
 	info, err := checkBuild(st.app)
 	if err != nil {
@@ -220,7 +220,7 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 	}
 	exists := isDir(dest)
 	if p.ResourcesOnly && nativeChanged(dest, st.app) {
-		return nil, usage("native files changed → build and add", "", "frostline add PATH")
+		return nil, usage("native files changed → build and add", "", "frostline app add PATH")
 	}
 	if exists {
 		if exErr := exchange(st.app, dest); exErr != nil {

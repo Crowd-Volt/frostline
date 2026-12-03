@@ -1,4 +1,4 @@
-"""`frostline stats`: is it smooth, is it leaking, in one call (tooling lane, TOOLING-GAP-AUDIT row 8).
+"""`frostline frame stats`: is it smooth, is it leaking, in one call (tooling lane, TOOLING-GAP-AUDIT row 8).
 
 Why: 15 hand-written sampler scripts in a week, and a wrong fps figure reached release notes because a compositor
 counter was read as the app's frame rate. This verb measures one window and names every rate by what it counts:
@@ -141,7 +141,7 @@ def app_fps(win, earlier, enabled, seconds, app_name='NAME'):
     if win.get('fps') is not None:
         return dict(base, fps=win['fps'], frames=win['frames'], interval_ms_p50=win.get('interval_ms_p50'),
                     interval_ms_p90_worst=win.get('interval_ms_p90'), statistics_lines=win['lines'])
-    how = 'frostline down; frostline up %s; frostline stats --seconds %g' % (app_name, seconds)
+    how = 'frostline down; frostline up %s; frostline frame stats --seconds %g' % (app_name, seconds)
     metal = earlier.get('metal_seen') or win.get('metal_seen')
     if enabled and not metal and not earlier.get('lines'):
         return dict(base, fps=None, why='frame statistics are on, but this app has not drawn with Metal (no Metal layer line in its '
@@ -151,7 +151,7 @@ def app_fps(win, earlier, enabled, seconds, app_name='NAME'):
     if enabled or earlier.get('lines'):
         return dict(base, fps=None, why='frame statistics are on, but the app presented fewer than %d Metal frames in these %g s '
                     '(under %.1f a second): a still or very slow scene' % (FRAMESTATS_WINDOW, seconds, FRAMESTATS_WINDOW / max(seconds, 0.001)),
-                    how='frostline stats --seconds %g   (a longer window), or move the scene' % max(30, seconds * 4))
+                    how='frostline frame stats --seconds %g   (a longer window), or move the scene' % max(30, seconds * 4))
     if metal:
         return dict(base, fps=None, why='this app draws with Metal, but this device was started without frame statistics (an older kit, or '
                     'FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_FRAMESTATS=0)', how=how)

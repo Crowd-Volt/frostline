@@ -1,35 +1,62 @@
 package codemode
 
-// The tools that act on the machine the agent runs on, not on the box: Metro and the app's backends live there, so
-// `rn up` and `forward` are run by the front the agent started (cli/machine), never by a script on the box. The box's MCP
-// server lists them for a session behind a front that can run them (ClientFiles); older fronts never see them.
-const (
-	ToolRN      = "rn"
-	ToolForward = "forward"
+import (
+	"strconv"
+	"strings"
+	"sync"
+
+	"frostline/schema"
 )
 
+// The tools that act on the machine the agent runs on, not on the box: Metro and the app's backends live there, so
+// `rn up` and `net forward` are run by the front the agent started (cli/machine), never by a script on the box. The box's MCP
+// server lists them for a session behind a front that can run them (ClientFiles); older fronts never see them.
+const (
+	ToolRN  = "rn"
+	ToolNet = "net"
+)
+
+// The rn tool is the extension's (RULING-rn-extension-1123 keeps React Native out of the box's kit and its catalog): the front that
+// carries the extension declares it here, beside the catalog's own caller tools.
 const (
 	rnToolDescription = "Run a React Native or Expo dev build on your device against the Metro on THIS machine (where you run the agent): " +
 		`rn({action: "up", app: "MyApp", port: 8081, forward: [3000], waitFor: "Home"}). Start Metro and your backends first; ` +
-		"each forward port is a backend on this machine's 127.0.0.1 that the app calls, at the address forward({action: \"address\"}) " +
+		"each forward port is a backend on this machine's 127.0.0.1 that the app calls, at the address net({action: \"status\"}) " +
 		"gives. It returns once the app is ready and keeps the forwards until rn({action: \"down\"}) or this session ends, which also ends the forwards you started. " +
 		"A script cannot do this: d.rn.* only says so."
-	forwardToolDescription = "Carry a backend on THIS machine to the device (the machine you run the agent on, not the box): " +
-		`forward({action: "allow", target: "localhost:8081"}) once, then forward({action: "start", port: 8081}); ` +
-		`forward({action: "address"}) is the address the app uses; "status" lists what this machine carries and "rm" ends one. ` +
-		"They act on this session's device, and end when the session ends. Only localhost, 127.0.0.1 and [::1] targets can be allowed here, and the person sees " +
-		"them marked as added by an agent: allow anything else yourself with frostline forward allow."
+	rnToolKeywords = "react native expo metro packager dev client backend forward rn up"
+	// the extension's own search words for the catalog's net tool: the Metro bundler is what its forwards carry
+	netExtensionKeywords = "metro"
+	rnToolSignature      = `rn(options: { action: "up" | "down" | "status" | "reload"; app?: string; port?: number; ` +
+		`forward?: number[]; waitFor?: string; device?: string }): Result`
 )
 
-// MachineToolNames lists the tools a front that can act on its own machine adds, in order.
-func MachineToolNames() []string { return []string{ToolRN, ToolForward} }
+// callerTools are the tools of the catalog's `caller_tools`: one per namespace whose operations run on the agent's machine (site
+// caller). Their descriptions, actions and option schemas are verbs.json data; nothing about them is written here.
+func (s *Surface) callerTools() *value { return s.contract.get("caller_tools") }
 
-// machineTools is the schema of the machine tools.
-func machineTools() []*value {
-	device := field("device", obj(field("type", str("string")), field("description", str("A device you own. Defaults to this session’s device."))))
+var machineToolNames = sync.OnceValue(func() []string {
+	root, err := decodeOrdered(schema.CodeModeContract())
+	if err != nil {
+		return nil
+	}
+	names := []string{ToolRN}
+	for _, m := range root.get("caller_tools").members {
+		names = append(names, m.key)
+	}
+	return names
+})
+
+// MachineToolNames lists the tools a front that can act on its own machine adds, in the catalog's order.
+func MachineToolNames() []string { return machineToolNames() }
+
+// machineTools is the schema of the machine tools: `action` is the leaf of the tool's operations, the other properties are
+// the catalog's.
+func (s *Surface) machineTools() []*value {
 	port := func(text string) *value {
 		return obj(field("type", str("integer")), field("description", str(text)), field("minimum", num("1")), field("maximum", num("65535")))
 	}
+	device := field("device", obj(field("type", str("string")), field("description", str("A device you own. Defaults to this session’s device."))))
 	rn := schemaObject(
 		field("action", obj(field("type", str("string")), field("enum", strs([]string{"up", "down", "status", "reload"})))),
 		field("app", obj(field("type", str("string")), field("description", str("The added app to run (rn up)")), field("maxLength", num("128")))),
@@ -39,18 +66,19 @@ func machineTools() []*value {
 		device,
 	)
 	rn.members = replaceMember(rn.members, "required", strs([]string{"action"}))
-	forward := schemaObject(
-		field("action", obj(field("type", str("string")), field("enum", strs([]string{"address", "status", "allow", "start", "rm"})))),
-		field("target", obj(field("type", str("string")), field("description", str("allow: localhost:PORT, 127.0.0.1:PORT or [::1]:PORT")), field("maxLength", num("64")))),
-		field("port", port("start: the port the device reaches; rm: the forward to end")),
-		field("to", obj(field("type", str("string")), field("description", str("start: the target on this machine, localhost:PORT (default: the same port)")), field("maxLength", num("64")))),
-		device,
-	)
-	forward.members = replaceMember(forward.members, "required", strs([]string{"action"}))
-	return []*value{
-		obj(field("name", str(ToolRN)), field("description", str(rnToolDescription)), field("inputSchema", rn)),
-		obj(field("name", str(ToolForward)), field("description", str(forwardToolDescription)), field("inputSchema", forward)),
+	tools := []*value{obj(field("name", str(ToolRN)), field("description", str(rnToolDescription)), field("inputSchema", rn))}
+	for _, tool := range s.callerTools().members {
+		actions := &value{kind: kindArray}
+		for _, action := range tool.value.get("actions").items {
+			actions.items = append(actions.items, str(action.str))
+		}
+		properties := []member{field("action", obj(field("type", str("string")), field("enum", actions)))}
+		properties = append(properties, tool.value.get("properties").members...)
+		input := schemaObject(properties...)
+		input.members = replaceMember(input.members, "required", strs([]string{"action"}))
+		tools = append(tools, obj(field("name", str(tool.key)), field("description", str(tool.value.text("description"))), field("inputSchema", input)))
 	}
+	return tools
 }
 
 func replaceMember(members []member, key string, v *value) []member {
@@ -64,7 +92,7 @@ func replaceMember(members []member, key string, v *value) []member {
 
 // MCPToolsWithMachine renders the tools list with the machine tools after execute and search.
 func (s *Surface) MCPToolsWithMachine(style JSONStyle) string {
-	return (&value{kind: kindArray, items: append(s.mcpTools(), machineTools()...)}).render(style)
+	return (&value{kind: kindArray, items: append(s.mcpTools(), s.machineTools()...)}).render(style)
 }
 
 type machineEntry struct {
@@ -73,12 +101,42 @@ type machineEntry struct {
 }
 
 // machineSearchEntries lists the machine tools as search shows them (they are MCP tools, not d.* methods, so Entries and
-// fl.d.ts do not carry them). The words an agent searches with live here, in the front, not in the device catalog.
-func machineSearchEntries() []machineEntry {
-	return []machineEntry{
-		{Entry{Path: ToolRN, Description: rnToolDescription, Signature: `rn(options: { action: "up" | "down" | "status" | "reload"; app?: string; port?: number; ` +
-			`forward?: number[]; waitFor?: string; device?: string }): Result`}, "react native expo metro packager dev client backend forward rn up"},
-		{Entry{Path: ToolForward, Description: forwardToolDescription, Signature: `forward(options: { action: "address" | "status" | "allow" | "start" | "rm"; ` +
-			`target?: string; port?: number; to?: string; device?: string }): Result`}, "tunnel port localhost backend metro url address allow start"},
+// fl.d.ts do not carry them): the signature is rendered from the option schemas, the keywords are the catalog's.
+func (s *Surface) machineSearchEntries() []machineEntry {
+	entries := []machineEntry{{Entry{Path: ToolRN, Description: rnToolDescription, Signature: rnToolSignature}, rnToolKeywords}}
+	for _, tool := range s.callerTools().members {
+		var actions []string
+		for _, action := range tool.value.get("actions").items {
+			actions = append(actions, strconv.Quote(action.str))
+		}
+		fields := []string{"action: " + strings.Join(actions, " | ")}
+		for _, property := range tool.value.get("properties").members {
+			fields = append(fields, property.key+"?: "+schemaType(property.value))
+		}
+		entries = append(entries, machineEntry{Entry{
+			Path:        tool.key,
+			Description: tool.value.text("description"),
+			Signature:   tool.key + "(options: { " + strings.Join(fields, "; ") + " }): Result",
+		}, withExtensionWords(tool.key, tool.value.text("keywords"))})
 	}
+	return entries
+}
+
+// schemaType is the TypeScript of a JSON schema property of a machine tool.
+func schemaType(property *value) string {
+	switch kind := property.text("type"); kind {
+	case "integer":
+		return "number"
+	case "array":
+		return schemaType(property.get("items")) + "[]"
+	default:
+		return kind
+	}
+}
+
+func withExtensionWords(tool, keywords string) string {
+	if tool == ToolNet {
+		return keywords + " " + netExtensionKeywords
+	}
+	return keywords
 }

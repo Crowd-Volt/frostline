@@ -9,7 +9,6 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,7 +50,7 @@ func DefaultTiming() Timing {
 
 // Config is what a daemon needs.
 type Config struct {
-	Target  func(ctx context.Context, hostPort string) (net.Conn, error) // nil: a TCP dial that gives up after 10 s
+	Target  func(ctx context.Context, hostPort string) (net.Conn, error) // nil: dialForward, which gives up after 10 s
 	Dial    Dialer
 	Store   Store
 	Context string
@@ -75,8 +74,7 @@ func NewDaemon(cfg *Config) *Daemon {
 	d := &Daemon{cfg: *cfg}
 	if d.cfg.Target == nil {
 		d.cfg.Target = func(ctx context.Context, hostPort string) (net.Conn, error) {
-			dialer := net.Dialer{Timeout: 10 * time.Second}
-			return dialer.DialContext(ctx, "tcp", hostPort)
+			return dialForward(ctx, hostPort, 10*time.Second)
 		}
 	}
 	d.save = d.cfg.Store.Save
@@ -131,7 +129,7 @@ func (d *Daemon) Run(ctx context.Context) int {
 	}
 	lock, err := AcquireLock(lockPath(path))
 	if err != nil {
-		d.writeErr("exists", fmt.Sprintf("port %d is already forwarded for this device from this machine", d.cfg.Spec.Port), "frostline forward rm "+d.cfg.Spec.ID)
+		d.writeErr("exists", fmt.Sprintf("port %d is already forwarded for this device from this machine", d.cfg.Spec.Port), fmt.Sprintf("frostline net forward %d --end", d.cfg.Spec.Port))
 		return 1
 	}
 	defer func() { _ = lock.Close() }()
@@ -329,7 +327,7 @@ func (d *Daemon) noHello(first bool, text string, code int) ending {
 		return ending{kind: endFatal, detail: "the box no longer accepts this context's token: " + line}
 	case text == "":
 		if first {
-			return d.startFailed(true, "no-forward", "the box did not start a forward (no answer)", "the box needs a kit with `frostline forward` (frostline update on the box)")
+			return d.startFailed(true, "no-forward", "the box did not start a forward (no answer)", "the box needs a kit with `frostline net forward` (frostline update on the box)")
 		}
 		return ending{kind: endLost, detail: "no answer from the box"}
 	case !first && takenText.MatchString(text): // the old box end has not let go of the port yet
@@ -415,8 +413,8 @@ func (d *Daemon) carry(ctx context.Context, mux *Mux, cut func(), over <-chan st
 			})
 			_ = mux.Send(FrameFail, cid, []byte(boxReason))
 		}
-		if !slices.Contains(d.cfg.Store.Allowed(d.cfg.Context), d.cfg.Spec.To) { // read each time: `forward disallow` takes effect at once
-			fail(fmt.Errorf("%s is no longer on this machine's allowlist", d.cfg.Spec.To), "not allowed")
+		if !Loopback(d.cfg.Spec.To) { // the daemon's own check: it never carries a connection off this machine
+			fail(fmt.Errorf("%s is not on this machine's loopback", d.cfg.Spec.To), "not allowed")
 			return
 		}
 		conn, err := d.cfg.Target(ctx, d.cfg.Spec.To)

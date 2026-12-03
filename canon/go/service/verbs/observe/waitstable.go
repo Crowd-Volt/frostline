@@ -25,12 +25,12 @@ const (
 // waitStable waits until the screen has stopped changing: every tile unchanged for ms, or only a small region (a spinner, a caret, a
 // looping banner) or a few small places (spinners far apart) still moving while the rest has been still for ms and at least a second.
 func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Reply, error) {
-	r := v.begin(c, "wait-stable")
-	args, ok := service.TypedArguments(c.Args).(*schema.WaitStableArgs)
+	r := v.begin(c, "wait")
+	args, ok := service.TypedArguments(c.Args).(*schema.WaitArgs)
 	if !ok {
-		return r.failed(fail("usage", "invalid wait-stable arguments")), nil
+		return r.failed(fail("usage", "invalid wait arguments")), nil
 	}
-	obs, refused, ok := v.opened(ctx, c, r, "wait-stable")
+	obs, refused, ok := v.opened(ctx, c, r, "wait")
 	if !ok {
 		return refused, nil
 	}
@@ -56,7 +56,7 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	if orAfter == nil && ms/1000 > timeout {
 		// It could only ever time out, after waiting the whole limit: say so at once.
 		return r.failed(fail("usage", fmt.Sprintf("the screen cannot hold still for %g ms within a wait of %g s, so this wait can never succeed; nothing was waited",
-			ms, timeout)).With("next", encode(fmt.Sprintf("frostline wait-stable 1000 --timeout %g   (still for 1000 ms), or --or-after %g to wait that long and learn what moves",
+			ms, timeout)).With("next", encode(fmt.Sprintf("frostline wait --still --ms 1000 --timeout %g   (still for 1000 ms), or --or-after %g to wait that long and learn what moves",
 			math.Max(timeout, 2), timeout)))), nil
 	}
 	geometry := obs.Geometry()
@@ -67,15 +67,12 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	}
 	whole := flag(args.Whole)
 	share := observe.LoopShare
-	if args.AllowMoving != nil {
-		share = math.Max(0, math.Min(100, *args.AllowMoving)) / 100
-	}
 	limit := timeout
 	if orAfter != nil {
 		limit = *orAfter
 	}
 	w := &stillWait{run: r, obs: obs, quiet: ms / 1000, limit: limit, whole: whole && watch == nil, watch: watch, share: share,
-		loops: !whole, early: !whole && args.AllowMoving == nil, regions: regions}
+		loops: !whole, early: !whole, regions: regions}
 	result, err := w.sample(ctx)
 	if err != nil {
 		return r.failed(sampleFailure(err)), nil
@@ -136,14 +133,14 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 		return r.finish(out), nil
 	}
 	said := move.words(watch != nil)
-	next := fmt.Sprintf("frostline wait-stable %d --or-after 5   (go on after 5 s and learn what moves)", int(ms))
+	next := fmt.Sprintf("frostline wait --still --ms %d --or-after 5   (go on after 5 s and learn what moves)", int(ms))
 	if ignore := move.ignore(regions, watch); ignore != "" {
 		next += ", or " + ignore + " (leave out what keeps moving)"
 	}
-	next += ", or frostline wait-for LABEL --timeout 20"
+	next += ", or frostline wait LABEL --timeout 20"
 	if move.animating == nil {
 		said = fmt.Sprintf("it had been still for only %d ms when the time ran out (longest pause %d ms)", move.stillForMS, move.longestPauseMS)
-		next = fmt.Sprintf("frostline wait-stable %d --timeout %g", int(ms), math.Ceil(timeout+ms/1000+1))
+		next = fmt.Sprintf("frostline wait --still --ms %d --timeout %g", int(ms), math.Ceil(timeout+ms/1000+1))
 	}
 	failure := fail("timeout", fmt.Sprintf("the screen did not settle for %d ms within %.1f s of app time (%d changes): %s", int(ms), timeout,
 		result.changes, said)).With("changes", encode(result.changes)).With("why", encode("stability-timeout")).With("next", encode(next))
@@ -155,7 +152,7 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 }
 
 func appGone(message string) *service.Failure {
-	return fail("gone", message).With("why", encode("app-exited")).With("next", encode("frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"))
+	return fail("gone", message).With("why", encode("app-exited")).With("next", encode("frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"))
 }
 
 func sampleFailure(err error) *service.Failure {
@@ -163,11 +160,11 @@ func sampleFailure(err error) *service.Failure {
 	if errors.As(err, &read) {
 		return readFailure(err)
 	}
-	return fail("evidence-unavailable", "the display did not answer a frame request: "+err.Error()).With("why", encode("evidence-unavailable")).With("next", encode("frostline screenshot PATH to check the device display, then frostline relaunch"))
+	return fail("evidence-unavailable", "the display did not answer a frame request: "+err.Error()).With("why", encode("evidence-unavailable")).With("next", encode("frostline look --out PATH to check the device display, then frostline relaunch"))
 }
 
 // watchedTiles is the tiles --region and --ignore leave to watch; nil means every tile.
-func watchedTiles(args *schema.WaitStableArgs, grid observe.Grid) (map[int]bool, *service.Failure) {
+func watchedTiles(args *schema.WaitArgs, grid observe.Grid) (map[int]bool, *service.Failure) {
 	var watch map[int]bool
 	for _, region := range args.Region {
 		if len(region) != 4 {
@@ -196,7 +193,7 @@ func watchedTiles(args *schema.WaitStableArgs, grid observe.Grid) (map[int]bool,
 	}
 	if watch != nil && len(watch) == 0 {
 		return nil, fail("usage", fmt.Sprintf("--region / --ignore leave nothing to watch (the grid is %d x %d tiles below the status bar)",
-			observe.TileColumns, observe.TileRows)).With("next", encode("frostline wait-stable 500 --region 0,100,402,300"))
+			observe.TileColumns, observe.TileRows)).With("next", encode("frostline wait --still --ms 500 --region 0,100,402,300"))
 	}
 	return watch, nil
 }

@@ -820,7 +820,7 @@ def _black(png):
 
 
 def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rules=(), invalid_steps=None):
-    """lin_shots: a dir of <step>.png taken by the host (frostline screenshot) when the harness wrote its own <step>.png;
+    """lin_shots: a dir of <step>.png taken by the host (frostline look) when the harness wrote its own <step>.png;
     used instead of the harness PNG on Frostline (whose XCTest screenshot can be black)"""
     mac_dir, lin_dir = Path(mac_dir), Path(lin_dir)
     ms, ls = _steps_jsonl(mac_dir), _steps_jsonl(lin_dir)
@@ -909,7 +909,7 @@ def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rule
 
 def app_compare_scale(mode, shots_dir):
     """lab 4 t92: the image compare scale for one app. mode 1/2/3 = that scale for every app. mode 'auto' = 3 when Frostline's
-    screenshots of the app are native 3x (1206 px wide: a 4.37.2+ kit, PR #630, with `frostline screenshot --native`), else 1:
+    screenshots of the app are native 3x (1206 px wide: a 4.37.2+ kit, PR #630, with `frostline look --scale native`), else 1:
     apps the kit keeps at 1x (Flutter, games, SpriteKit/GLKit/GLES; known row scale-1x) are compared as on the 1x boards."""
     if mode != 'auto':
         return int(mode)

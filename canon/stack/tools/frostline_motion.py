@@ -157,7 +157,7 @@ def resolve(mo, element):
     """layer id for --element: an id (number or #id), else a label (layer ax/text/identifier/name, exact then contains; the
     outermost matching layer wins), else a ui-tree node with that label matched to the layer whose frame fits it best"""
     if element is None:
-        raise MotionError('--element LABEL|ID is required (frostline motion list shows what moved)')
+        raise MotionError('--element LABEL|ID is required (frostline motion analyze shows what moved)')
     e = str(element).lstrip('#')
     if e.isdigit():
         if int(e) not in mo.layers:
@@ -178,7 +178,7 @@ def resolve(mo, element):
             lid = _match_frame(mo, node['f'], mo.frames[0][1] if tree is mo.tree_start else mo.frames[-1][1])
             if lid:
                 return lid
-    raise MotionError('no element labelled %r in this export (frostline motion list DIR shows what moved)' % element)
+    raise MotionError('no element labelled %r in this export (frostline motion analyze DIR shows what moved)' % element)
 
 
 def _has_ancestor_in(mo, lid, ids):

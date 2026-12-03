@@ -103,7 +103,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "app.crash:1",
       "app.crash:4",
@@ -136,7 +136,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [abort / runtime]: DemoApp aborted with SIGABRT at __pthread_kill + 8 (libsystem_kernel.dylib).",
@@ -146,6 +146,6 @@
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library libsystem_kernel.dylib (__pthread_kill + 8).",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [app.crash:1, app.crash:4, app.crash:5]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

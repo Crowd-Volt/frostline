@@ -12,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/ports"
 	"frostline/service"
@@ -188,12 +187,5 @@ func copyEntry(file *os.File, reader io.Reader, size int64) error {
 	return nil
 }
 
-// mediaLimit is the most a named folder may hold of what a capture verb reads.
-const mediaLimit = 1 << 30
-
 // maxTarEntries is the most files a snapshot may hold of what a capture verb reads.
 const maxTarEntries = 50000
-
-func artifactFile(name string, size int64) wire.Artifact {
-	return wire.Artifact{Name: wire.SlotName(name), Kind: wire.ArtifactFile, Size: size, Mode: 0o644}
-}

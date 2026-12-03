@@ -23,6 +23,8 @@ func hostReadHelper(file, function string) bool {
 		"api/local/peer.go:readCgroup",                                   // host: /proc cgroup of a connected peer
 		"api/local/peer.go:taskIDs",                                      // host: /proc task list of a connected peer
 		"api/local/peer.go:noNewPrivs",                                   // host: /proc status of a connected peer
+		"adapters/hostfacts/trust_roots.go:TrustedRoots",                 // host: the development roots a device trusts, files of the device's own trust/roots folder (a device trust)
+		"adapters/hostfacts/trust_roots.go:trustedRoot",                  // host: one of them, a regular file checked not to be a link
 		"adapters/autopsy/folder_linux.go:rootFD",                        // host: a retained run's folder, pinned and checked to be the one listed
 		"adapters/autopsy/folder_linux.go:leadsTo",                       // host: /proc says which file a descriptor of the run folder is
 		"adapters/autopsy/folder_linux.go:mountID",                       // host: /proc says which mount a descriptor of the run folder is on
@@ -203,7 +205,7 @@ func hostReadHelper(file, function string) bool {
 		"session/store.go:Lock",                                          // host: the caller's own session store
 		"session/store.go:write",                                         // host: the caller's own session store
 		"session/store.go:List",                                          // host: the caller's own session store
-		"cmd/frostline/mcp.go:kitRelease",                                // host: the installed kit's own files
+		"codemode/capabilities.go:KitRelease",                            // host: the installed kit's own files
 		"cmd/frostline-core/blob_assemble.go:need",                       // host: the core-owned member blob store
 		"cmd/frostline-core/blob_assemble.go:pinInputs",                  // host: the core-owned member blob store
 		"cmd/frostline-core/blob_assemble.go:admitAssembly",              // host: the core-owned member blob store
@@ -214,7 +216,6 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/tokens_legacy.go:importLegacyTokens",                  // host: an older kit's tokens.json, imported once under the directory lock
 		"cli/serve/tokens_legacy.go:readLegacyTokens",                    // host: the same file, opened without following a link, checked private
 		"cli/serve/audit.go:open",                                        // host: the member's own append-only audit log, checked private after opening
-		"cli/rn/backend_linux.go:readProcFile",                           // host: the caller's own view of /proc/net/tcp
 		"cli/rn/command.go:spawnSession",                                 // host: the caller's own RN keeper log, O_NOFOLLOW
 		"cli/rn/config.go:readConfigFile",                                // host: the caller's own project defaults file, plain file of theirs, O_NOFOLLOW
 		"cli/rn/files.go:readPrivateText",                                // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
@@ -235,6 +236,8 @@ func hostReadHelper(file, function string) bool {
 		"cli/lforward/files.go:LockHeld",                                 // host: the client's own private forward file
 		"cli/lforward/files.go:awaitLockFree",                            // host: the client's own private forward file
 		"cli/lforward/files.go:OpenLog",                                  // host: the client's own private forward file
+		"cli/lforward/owner_linux.go:readTCPRows",                        // host: the caller's own view of /proc/net/tcp
+		"cli/lforward/owner_linux.go:dockerPublishes",                    // host: /proc command lines of the caller's machine, for root's docker-proxy
 		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
 		"cli/serve/forwardbroker.go:peerCgroup",                          // host: /proc cgroup of the connected peer (the member's serve unit)
 		"cli/serve/team.go:adminFile",                                    // host: a root-written setting (team.json, serve-listen), checked root-owned after opening
@@ -274,7 +277,6 @@ func hostReadHelper(file, function string) bool {
 		"cmd/schemagen/main.go:renderCodeMode",                           // host: the generator reads its own source tree
 		"cmd/schemagen/main.go:run",                                      // host: the generator reads its own source tree
 		"parity/cmd/corpusdiff/main.go:read",                             // host: a developer tool reading its own corpus
-		"service/env.go:LoadEnvKeep",                                     // host: the kit's environment allowlist
 		"adapters/hostfacts/device_procs_linux.go:ReadDeviceProcs",       // host: the pids of the host cgroups ps queries (device units, served slices): their /proc entries and cwd links
 		"adapters/hostfacts/device_procs_linux.go:cgroupPids",            // host: host cgroup.procs of those cgroups
 		"adapters/hostfacts/device_procs_linux.go:readCapped",            // host: a host cgroup or /proc file of a pid they list, capped

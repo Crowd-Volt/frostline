@@ -404,10 +404,10 @@ def main():
     # lab 3 v152 D251: timescalelive = the scale can change while the device runs (run.py --time-scale-live; the starting
     # scale is timescale.<N>, 1 when absent)
     # lab 3 v180 Wave 2A: framestep = DisplayHost can render deterministic frame-step takes (run.py --frame-step-ready);
-    # a take holds the clocks on the live time page, so it implies timescalelive
+    # a watch holds the clocks on the live time page, so it implies timescalelive
     # live frame step, ON by default (founder 11-30: freeze any device without restarting it): every other launch passes
     # --frame-step-auto, and run.py starts the device with the same pieces whenever it can (frame_step_auto_refusal), so
-    # `frame freeze` and `take --frame-step` need no relaunch. A box whose admin wrote off in /etc/frostline/frame-step
+    # `frame freeze` and `watch` need no relaunch. A box whose admin wrote off in /etc/frostline/frame-step
     # (frame_step_box_setting) passes --frame-step-box-off, and the device is a plain one that says why. Per launch, framestep
     # stays the strict form (the launch fails instead of starting without them; it also takes a starting scale 2..64) and
     # noframestep = neither, whatever the box says.
@@ -578,7 +578,7 @@ def main():
         # lab 2 C101: the file coordination service (filecoordinationd, com.apple.FileCoordination) on the default route too, as
         # a demand job (no prewarm: an app that never coordinates starts nothing). NSFileCoordinator / UIDocument / file
         # providers dial it; without it the connection fails at once ("filecoordinationd crashed") and document apps that
-        # coordinate their own files abort: KeePassium (FileKeeper.swift:151) right after `push-file` + import (canon4.26 M).
+        # coordinate their own files abort: KeePassium (FileKeeper.swift:151) right after `state push` + import (canon4.26 M).
         # It was hosted only with the services (C22). nofilecoord = off.
         if 'nofilecoord' not in tokens:
             jobs = jobs + [j for j in ('com.apple.FileCoordination',) if j not in jobs]
@@ -750,7 +750,7 @@ def main():
             print('canon4.22 launch: indiummetal on for this %s (%s; noindiummetal = off)' % (kind, auto['why']), flush=True)
         elif auto.get('flutter'):
             kind = 'Flutter app' if auto['why'] == 'Flutter.framework' else 'Metal app'
-            print('frostline: this %s launches without Metal and may draw blank (%s); `frostline selftest` checks indium_metal'
+            print('frostline: this %s launches without Metal and may draw blank (%s); `frostline doctor` checks indium_metal'
                   % (kind, auto['why']), file=sys.stderr, flush=True)
     flags += ['--indium-metal'] if 'indiummetal' in tokens else []
     # lab 3 v126 (screen scale phase 2): apps are told 3x (iPhone 17: 402 x 874 pt, 1206 x 2622 px) while DisplayHost presents,
@@ -800,22 +800,22 @@ def main():
     deferred = frostline_markers.deferred_content_env(frostline_markers.load(FL_HOME if INSTALLED else Path(__file__).resolve().parents[2]))
     if deferred:
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_DEFERRED_CONTENT=' + deferred]
-    # canon4.25 r4: lab 2 C96 (view-service sheets in ui-tree) was opt-in: on by default `type`'s check reported dropped
+    # canon4.25 r4: lab 2 C96 (view-service sheets in look) was opt-in: on by default `type`'s check reported dropped
     # characters in SafariViewService's sign-in field (Ice Cubes, Mastodon; c425r3b-sb7/sb8). lab 2 C99: the keys were not
     # dropped; the check judged the web field while WebKit was still applying them, and one hosted job that could not answer
     # made every tree read wait 4 s. With C99 it is on again by default (4 devices, MEASURED lab 2 t43); nohostedtree = off,
     # hostedtree is still accepted.
     # canon4.26 r5 (canon's call): opt-in again for this release. With C99 on by default, the r4 kit's 4-device scoreboards had
-    # Ice Cubes fail first try 2 of 2 at step 19 ("'Send' is in the ui-tree but not drawn", also its retry in c426r4-sb5) and one
+    # Ice Cubes fail first try 2 of 2 at step 19 ("'Send' is in the look but not drawn", also its retry in c426r4-sb5) and one
     # iSH tree timeout; Ice Cubes passed in all three r2/r3 runs with C96 off (MEASURED). INFERRED: the occlusion verdict sees a
     # hosted view (the prewarmed, parked document-picker extension, C97) above the app. hostedtree = on; nohostedtree accepted.
-    # lab 2 t61 C169: on by default again. The canon4.26 r5 failure that made it opt-in (Ice Cubes 'Send' "in the ui-tree but not
+    # lab 2 t61 C169: on by default again. The canon4.26 r5 failure that made it opt-in (Ice Cubes 'Send' "in the look but not
     # drawn") matched the app's own nodes, not hosted ones (MEASURED: c426r4-sb5 last.tree.json, no hosted tag); and hosted nodes the
     # app covers are now not visible (C169). Without it the hosted pickers and browsers had no labels at all (lab 4 t67/t68: U13
     # Readium, G2 ShapeScript ax:missing). nohostedtree = off (FROSTLINE_HOSTED_TREE_DEFAULT=0 = the canon4.26 opt-in).
     # canon4.34 r9: the default stays OFF for 4.34 (root: take C169's default only if the 27-app scoreboard passes with it).
     # MEASURED canon4.34 r8 (C169 on), 5 scoreboards: Mac-valid usable 26, 26, 27, 27, 26 (r3 without it: 27 x5); two first tries
-    # failed with "ui-tree failed: timeout" on Flutter apps (Habo sb1, OpenFoodFacts sb5), never in r1/r3's ten. The occlusion
+    # failed with "look failed: timeout" on Flutter apps (Habo sb1, OpenFoodFacts sb5), never in r1/r3's ten. The occlusion
     # (hitremote) ships; `--variant hostedtree` or FROSTLINE_HOSTED_TREE_DEFAULT=1 turn the hosted tree on. UI tests turn it on.
     # canon4.35: ON by default (root). Lab 4 t71 measured U13 Readium 11/11 and G2 ShapeScript 6/6 with it; canon4.34 r9's one-device
     # A/B showed no tree-read cost. nohostedtree (or FROSTLINE_HOSTED_TREE_DEFAULT=0) = off.
@@ -1543,7 +1543,7 @@ def uitarget_indium_decision(xct, tokens, env, recipe, auto=None):
 def flutter_metal_auto(app_directory, recipe, app=None):
     """canon4.22: {'flutter': bool, 'on': bool, 'why': str}. On when the app embeds Flutter.framework, every additions tree of
     the recipe provisions the Indium layer (run.py refuses a launch otherwise) and the host can load lavapipe (ldd) and
-    libLLVM 19 (the layer's Iridium compiler; frostline selftest's indium_metal check). Any error counts as off.
+    libLLVM 19 (the layer's Iridium compiler; frostline doctor's indium_metal check). Any error counts as off.
     canon4.24 goal 2: also on when one of the app's own images imports MTLCreateSystemDefaultDevice/MTLCopyAllDevices
     (Skia canvases, MapLibre, games, camera apps): the layer creates its device only on that first call, so an app that
     never asks pays only the layer's load. FROSTLINE_METAL_RULE=flutter: canon4.22's Flutter-only rule (the A/B)."""

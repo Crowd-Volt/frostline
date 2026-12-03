@@ -100,7 +100,7 @@
     {
      "layer": "timeout",
      "action": "Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stderr.log:5",
       "run-sh.log:4",
@@ -129,7 +129,7 @@
     {
      "layer": "runtime",
      "action": "Review 2 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "server.log:2",
       "stderr.log:3"
@@ -157,7 +157,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": true,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [hang / timeout]: Input/UI hang: injected input plan timed out (run-sh.log:4).",
@@ -165,6 +165,6 @@
   "  Suspect   timeout (medium): The app or render loop stopped making progress before the timeout/watchdog bound.",
   "  Next      Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces. [stderr.log:5, run-sh.log:4, server.log:2, stderr.log:3]",
   "  Next      Review 2 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [server.log:2, stderr.log:3]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

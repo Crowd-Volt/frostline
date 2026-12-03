@@ -33,7 +33,7 @@ func TestPublishCheckedScreenshot(t *testing.T) {
 	bridge := legacyBridge{r: &pyruntime.Runner{State: t.TempDir()}, procRoot: workspacetest.HostProc(t)}
 	var stdout, artifact bytes.Buffer
 	call := &service.Request{Stdout: &stdout, Artifact: func(meta wire.Artifact, fd *os.File) error {
-		if meta.Name != "path" || meta.Kind != wire.ArtifactFile {
+		if meta.Name != "out" || meta.Kind != wire.ArtifactFile {
 			t.Fatalf("unexpected artifact: %+v", meta)
 		}
 		_, copyErr := io.Copy(&artifact, fd)

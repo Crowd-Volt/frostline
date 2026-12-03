@@ -25,7 +25,7 @@ import (
 
 // Type serves `type [TEXT]`: the text goes into the focused field as hardware keys (or, for characters no US key types,
 // through the observer's own insert), and the field is read to check that it holds the text. --into finds the field by its
-// label or ref and taps it unless it has focus; --replace clears it first; --submit presses a key after the text.
+// label or ref and taps it unless it has focus; --clear clears it first; --submit presses a key after the text.
 //
 // The check never deletes anything this call is not proved to have typed (domain/typing). Every input goes through the
 // journal under the call's request id (the first) or one derived from it, so a repeated request types nothing.
@@ -73,7 +73,6 @@ type typeCall struct { //nolint:govet // read order
 	via     string
 	submit  string
 	chord   []gesture.Key // --submit's
-	index   *int64
 	options common
 	wait    float64 // --into-wait, seconds
 	secret  bool
@@ -103,18 +102,14 @@ func parseType(call *service.Request) (typeCall, error) {
 	if !ok {
 		return typeCall{}, &model.InvalidValue{Field: "type arguments"}
 	}
-	if err := supported("type", call.Args.Flags(), "--via", "--no-verify", "--secret", "--into", "--index", "--into-wait", "--submit",
-		"--replace", "--no-check"); err != nil {
+	if err := supported("type", call.Args.Flags(), "--via", "--no-verify", "--secret", "--into", "--into-wait", "--submit",
+		"--clear", "--no-check"); err != nil {
 		return typeCall{}, err
 	}
-	out := typeCall{index: args.Index, wait: 5, secret: set(args.Secret), replace: set(args.Replace),
+	out := typeCall{wait: 5, secret: set(args.Secret), replace: set(args.Clear),
 		verify: args.Verify == nil || *args.Verify, check: args.Check == nil || *args.Check,
-		options: common{settle: args.SettleTimeout, hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict), inCall: set(args.Settle),
-			expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectPixel, args.ExpectChange, args.ExpectNavigated,
-				args.ExpectContains, args.ExpectTimeout, args.Step)}}
-	if err := out.options.check(); err != nil {
-		return out, err
-	}
+		options: common{hard: args.Deadline, noSettle: set(args.NoSettle),
+			expect: conditionsOf(args.ExpectVisible, nil, nil, nil, args.ExpectTimeout, nil)}}
 	value := func(p *string) string {
 		if p == nil {
 			return ""
@@ -259,7 +254,7 @@ func (h *Type) Handle(ctx context.Context, req Request) (Reply, error) {
 		return Reply{Early: early}, err
 	}
 	if o.device.Held != nil {
-		return Reply{}, refusal(`frostline take DIR --frame-step 60 --step "key a"`, "%s", heldType)
+		return Reply{}, refusal(`frostline frame resume`, "%s", heldType)
 	}
 	if h.verbs.typing.Open == nil || h.verbs.screens == nil {
 		return Reply{}, errors.New("this service cannot read the screen for type")
@@ -359,7 +354,7 @@ func (t *typed) now() time.Time { return t.v.now() }
 func (t *typed) run(ctx context.Context) (Reply, error) {
 	call := t.o.request.Call
 	device := &t.o.device.Call
-	waiting := !t.o.options.noWait
+	waiting := !t.o.options.skipsWatch(call)
 	later := waiting && t.o.options.deferred(call) && t.o.device.Held == nil
 	call.Stages.Mark()
 	lap := call.Stages.Lap
@@ -379,7 +374,7 @@ func (t *typed) run(ctx context.Context) (Reply, error) {
 	before, beforeErr := t.screen(ctx)
 	lap("before")
 	if waiting {
-		screen, cost, err := armSettle(ctx, device, t.o.options.settle)
+		screen, cost, err := armSettle(ctx, device)
 		if err != nil {
 			return Reply{}, err
 		}
@@ -507,7 +502,7 @@ type seen struct { //nolint:govet // read order
 	upright []observe.Node
 }
 
-// keep writes the run's last-action record: the screen before the input, and, for what a `wait-for` must not read as the
+// keep writes the run's last-action record: the screen before the input, and, for what a `wait` must not read as the
 // app's answer, the typed text's fingerprint and the one editable surface it went into.
 func (t *typed) keep(ctx context.Context, before *seen, into *target) {
 	echo := TypedEcho{}

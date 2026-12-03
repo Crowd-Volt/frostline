@@ -1,53 +1,1883 @@
 {
- "about": "Verbs this kit removed on purpose. The release canary runs the sealed kit's user checks against a new kit (no breaking changes); a check whose verbs are all listed here is exempt and its report names the removing PR. Add a verb only in the PR that removes it, with the ruling that allows it.",
+ "about": "Names this kit removed on purpose, and the one table that names old words. Each key is an old verb, an old path (`snapshot save`), an old flag of a verb (`tap --nth`) or an old positional form (`doctor RUN`: matches when the word is not a path). `use` is the new path (null: no successor) and `rewrite` turns the caller's own argv into the new command: `pos` maps old positionals in order (\"\" keeps it, a flag makes it that flag's value), `flags` renames old flags (a list replaces a bare flag with words, \"\" drops it silently because the new default does it, null drops it and lists it in `dropped`), `add` appends words after the path, `default` adds a flag unless given, `valued` lists the old flags that took a value. The front answers every key with exit 2 before any side effect (canon/go/cli/refusal); `code_mode` and `fl` are the Code Mode names, answered with a TypeError. The release canary exempts the sealed kit's user checks of removed verbs (PR and ruling per key). Old words leave this table in 0.2.",
  "verbs": {
+  "add": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "app add",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--from-name",
+     "--name",
+     "--source-sig",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "appearance": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "device appearance",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout",
+     "--wait"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "apps": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "app list",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "audio": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": null,
+   "note": "removed: `frostline record OUT --video` carries the sound"
+  },
+  "back": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "key",
+   "rewrite": {
+    "flags": {
+     "--strict": null,
+     "--settle-timeout": null,
+     "--step": null,
+     "--verify-settle": null,
+     "--surprise-key": null,
+     "--surprise-config": null,
+     "--keep-target": null,
+     "--expect-pixel": null,
+     "--only": null,
+     "--no-wait": "--no-settle",
+     "--timeout": null,
+     "--gap": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null
+    },
+    "add": [
+     "back"
+    ],
+    "valued": [
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--gap",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout"
+    ]
+   }
+  },
   "bench": {
    "pr": 1833,
-   "ruling": "`frostline bench` is a dev script of the canary and the PR proof now (canary/bench.py), not a verb; the sealed kit's `bench --help` user check is exempt"
-  },
-  "explore": {
-   "pr": 1657,
-   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
-  },
-  "strip": {
-   "pr": 1657,
-   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+   "ruling": "`frostline bench` is a dev script of the canary and the PR proof now (canary/bench.py), not a verb; the sealed kit's `bench --help` user check is exempt",
+   "use": null,
+   "note": "It is a dev script of the release canary now: python3 canon/valtools/release-driver/canary/bench.py (the cells are tap, tree and shot)."
   },
   "capture": {
    "pr": 1657,
-   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt",
+   "use": null,
+   "note": "Drive the app while `frostline record DIR --seconds N --video` runs."
   },
-  "locate": {
-   "pr": 1657,
-   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
-  },
-  "wait-home": {
-   "pr": 1657,
-   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
-  },
-  "do": {
-   "pr": 1657,
-   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
-  },
-  "use": {
-   "pr": 1657,
-   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
-  },
-  "session": {
-   "pr": 1657,
-   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
-  },
-  "double-tap": {
-   "pr": 1657,
-   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
-  },
-  "hold": {
-   "pr": 1657,
-   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  "claim": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "device claim",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
   },
   "client": {
    "pr": 1712,
-   "ruling": "the Go serve is the only serve (#1712 deletes the Python serve, the agent device and the Python laptop client), so the sealed kit's user check for `frostline client` is exempt. Replaced by `sudo frostline team add NAME` on the box and the install line it prints (which runs `frostline login INVITE`) on the laptop"
+   "ruling": "the Go serve is the only serve (#1712 deletes the Python serve, the agent device and the Python laptop client), so the sealed kit's user check for `frostline client` is exempt. Replaced by `sudo frostline team add NAME` on the box and the install line it prints (which runs `frostline login INVITE`) on the laptop",
+   "use": null,
+   "note": "On the box run `frostline serve invite` (a team box: `sudo frostline team add NAME`); on the laptop run the install line it prints, which runs `frostline login INVITE`."
+  },
+  "data": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "state list",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "data clear": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "state clear",
+   "rewrite": {
+    "flags": {
+     "--force": null,
+     "--keychain": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ]
+   }
+  },
+  "data list": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "state list",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "devices": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "device list",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "devices types": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "device types",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "do": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt",
+   "use": null,
+   "note": "Save the steps as a file: `frostline run check.ts` or `frostline test flow FILE.yaml`."
+  },
+  "doctor --bisect": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": null,
+   "note": "removed with no successor"
+  },
+  "doctor --bundle": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "report",
+   "rewrite": {
+    "flags": {
+     "--bundle": "",
+     "--timeout": null
+    },
+    "valued": [
+     "--deadline",
+     "--max-launches",
+     "--timeout"
+    ]
+   }
+  },
+  "doctor --host": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "doctor",
+   "rewrite": {
+    "flags": {
+     "--host": "",
+     "--timeout": null
+    },
+    "valued": [
+     "--deadline",
+     "--max-launches",
+     "--timeout"
+    ]
+   }
+  },
+  "doctor --last": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "autopsy",
+   "rewrite": {
+    "flags": {
+     "--last": "",
+     "--timeout": null
+    },
+    "valued": [
+     "--deadline",
+     "--max-launches",
+     "--timeout"
+    ]
+   }
+  },
+  "doctor RUN": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "autopsy",
+   "rewrite": {
+    "pos": [
+     "--run"
+    ],
+    "valued": [
+     "--deadline",
+     "--max-launches",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "double-tap": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt",
+   "use": null,
+   "note": "Use `frostline tap X Y --count 2`."
+  },
+  "explore": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt",
+   "use": null,
+   "note": "Walk the app from a script: `frostline run check.ts` (d.look, d.tap)."
+  },
+  "find": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "wait",
+   "rewrite": {
+    "flags": {
+     "--wait": "--timeout",
+     "--index": null,
+     "--unique": null,
+     "--hold": null,
+     "--no-settle": null,
+     "--drawn": null,
+     "--scroll": null,
+     "--scroll-dir": null,
+     "--exact": null,
+     "--allow-occluded": null,
+     "--strict-hit": null,
+     "--allow-moving": null
+    },
+    "default": {
+     "--timeout": "0"
+    },
+    "valued": [
+     "--deadline",
+     "--hold",
+     "--index",
+     "--scroll",
+     "--scroll-dir",
+     "--timeout",
+     "--wait"
+    ]
+   }
+  },
+  "flow": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "test flow",
+   "rewrite": {
+    "valued": [
+     "--app",
+     "--app-id",
+     "--deadline",
+     "--env",
+     "--env-file",
+     "--failure-as",
+     "--flow-root",
+     "--output",
+     "--secrets",
+     "--status-bar-time",
+     "--timeout",
+     "--variant"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "forward": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "net forward",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--id",
+     "--name",
+     "--port",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "forward address": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "net status",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--id",
+     "--name",
+     "--port",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "forward allow": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": null,
+   "note": "removed: a forward you start is the consent, so there is no list to allow. Run `frostline net forward PORT [--to localhost:PORT]` where the backend runs; `--end` ends it"
+  },
+  "forward disallow": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": null,
+   "note": "removed: a forward you start is the consent, so there is no list to allow. Run `frostline net forward PORT [--to localhost:PORT]` where the backend runs; `--end` ends it"
+  },
+  "forward ls": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "net status",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--id",
+     "--name",
+     "--port",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "forward rm": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "net forward",
+   "rewrite": {
+    "add": [
+     "--end"
+    ],
+    "valued": [
+     "--deadline",
+     "--id",
+     "--name",
+     "--port",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "forward start": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "net forward",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--id",
+     "--name",
+     "--port",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "forward status": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "net status",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--id",
+     "--name",
+     "--port",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "hold": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt",
+   "use": null,
+   "note": "Press and hold: `frostline tap X Y --hold-ms MS`. Drag after a hold: `frostline gesture drag X1 Y1 X2 Y2 --hold-ms MS`."
+  },
+  "key --hold": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "key",
+   "rewrite": {
+    "flags": {
+     "--hold": "--hold-ms",
+     "--gap": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--count",
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--gap",
+     "--hold",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeline",
+     "--timeout"
+    ]
+   }
+  },
+  "key --no-wait": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "key",
+   "rewrite": {
+    "flags": {
+     "--no-wait": "--no-settle",
+     "--gap": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--count",
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--gap",
+     "--hold",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeline",
+     "--timeout"
+    ]
+   }
+  },
+  "key --settle": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "key",
+   "rewrite": {
+    "flags": {
+     "--settle": "",
+     "--gap": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--count",
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--gap",
+     "--hold",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeline",
+     "--timeout"
+    ]
+   }
+  },
+  "list": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "app list",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "locate": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt",
+   "use": null,
+   "note": "Use `frostline look --only buttons`, then `frostline tap REF`."
+  },
+  "log": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "logs",
+   "rewrite": {
+    "valued": [
+     "--broker-window",
+     "--cursor",
+     "--deadline",
+     "--grep",
+     "--head",
+     "--level",
+     "--run",
+     "--service",
+     "--since",
+     "--tail",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "ls": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "app list",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "ls-prep": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "_ls-prep",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "mcp --list-tools": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": null,
+   "note": "removed: an MCP client lists the tools with tools/list"
+  },
+  "motion list": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "status",
+   "note": "`frostline status` reports the capture"
+  },
+  "motion status": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "status",
+   "note": "`frostline status` reports the capture"
+  },
+  "multitouch": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "gesture",
+   "rewrite": {
+    "flags": {
+     "--strict": null,
+     "--settle-timeout": null,
+     "--step": null,
+     "--verify-settle": null,
+     "--surprise-key": null,
+     "--surprise-config": null,
+     "--keep-target": null,
+     "--expect-pixel": null,
+     "--only": null,
+     "--no-wait": "--no-settle",
+     "--semantics": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "add": [
+     "multitouch"
+    ],
+    "valued": [
+     "--deadline",
+     "--expect-gone",
+     "--keep-target",
+     "--only",
+     "--semantics",
+     "--settle-timeout",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout"
+    ]
+   }
+  },
+  "ocr": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": null,
+   "note": "removed: `frostline tap --text TEXT` finds text by OCR"
+  },
+  "open-url": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "device open-url",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout",
+     "--wait"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "pinch": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "gesture",
+   "rewrite": {
+    "flags": {
+     "--strict": null,
+     "--settle-timeout": null,
+     "--step": null,
+     "--verify-settle": null,
+     "--surprise-key": null,
+     "--surprise-config": null,
+     "--keep-target": null,
+     "--expect-pixel": null,
+     "--only": null,
+     "--no-wait": "--no-settle",
+     "--duration": "--ms",
+     "--distance": null,
+     "--angle": null,
+     "--ref": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "add": [
+     "pinch"
+    ],
+    "valued": [
+     "--angle",
+     "--deadline",
+     "--distance",
+     "--duration",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--keep-target",
+     "--only",
+     "--ref",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout"
+    ]
+   }
+  },
+  "posture": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": null,
+   "note": "removed: a foldable's posture is set at launch: `frostline up APP --posture P`"
+  },
+  "prewarm": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "_prewarm",
+   "rewrite": {
+    "valued": [
+     "--app",
+     "--cache",
+     "--cpus",
+     "--deadline",
+     "--order",
+     "--shot",
+     "--slots",
+     "--timeout",
+     "--variant"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "ps": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "device list",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "push-file": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "state push",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout",
+     "--to"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "remove": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "app remove",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "rotate": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "device rotate",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout",
+     "--wait"
+    ],
+    "flags": {
+     "--wait": null,
+     "--timeout": null
+    }
+   }
+  },
+  "run --types": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": null,
+   "note": "removed: the frostline://run/fl.d.ts resource has the declarations"
+  },
+  "run -c": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": null,
+   "note": "removed: `frostline run FILE` or `frostline run -` (the script on stdin)"
+  },
+  "screenshot": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "look",
+   "rewrite": {
+    "pos": [
+     "--out"
+    ],
+    "flags": {
+     "--native": [
+      "--scale",
+      "native"
+     ],
+     "--alpha": null,
+     "--scale": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--deadline",
+     "--scale",
+     "--timeout"
+    ]
+   }
+  },
+  "selftest": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "doctor",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "serve token": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "token",
+   "rewrite": {
+    "flags": {
+     "--timeout": null
+    },
+    "valued": [
+     "--timeout"
+    ]
+   }
+  },
+  "session": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt",
+   "use": null,
+   "note": "Name the device on each call with `--device NAME`, or `export FROSTLINE_DEVICE=NAME`; `frostline mcp` still gives each connection its own device."
+  },
+  "skill": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "mcp skill",
+   "rewrite": {
+    "valued": [
+     "--dir",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "snapshot": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "autopsy",
+   "rewrite": {
+    "flags": {
+     "--timeout": null,
+     "--out": null,
+     "--force": null
+    },
+    "valued": [
+     "--deadline",
+     "--out",
+     "--timeout"
+    ]
+   }
+  },
+  "snapshot list": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "state list",
+   "rewrite": {
+    "flags": {
+     "--timeout": null
+    },
+    "valued": [
+     "--timeout"
+    ]
+   }
+  },
+  "snapshot restore": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "state restore",
+   "rewrite": {
+    "flags": {
+     "--limit-mib": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--limit-mib",
+     "--timeout"
+    ]
+   }
+  },
+  "snapshot rm": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "state rm",
+   "rewrite": {
+    "flags": {
+     "--timeout": null
+    },
+    "valued": [
+     "--timeout"
+    ]
+   }
+  },
+  "snapshot save": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "state save",
+   "rewrite": {
+    "pos": [
+     "",
+     "--app"
+    ],
+    "flags": {
+     "--force": "--replace",
+     "--limit-mib": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--limit-mib",
+     "--timeout"
+    ]
+   }
+  },
+  "stats": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "frame stats",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--seconds",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "stop": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "down",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--session",
+     "--started-before",
+     "--timeout",
+     "--why"
+    ]
+   }
+  },
+  "strip": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt",
+   "use": null,
+   "note": "Use `frostline record DIR --seconds N --strip`."
+  },
+  "swipe --duration": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "swipe",
+   "rewrite": {
+    "flags": {
+     "--duration": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--after",
+     "--between",
+     "--curve",
+     "--deadline",
+     "--duration",
+     "--ease",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--hold",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout"
+    ]
+   },
+   "note": "the duration is the positional MS"
+  },
+  "swipe --ease": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "swipe",
+   "rewrite": {
+    "flags": {
+     "--ease": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--after",
+     "--between",
+     "--curve",
+     "--deadline",
+     "--duration",
+     "--ease",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--hold",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout"
+    ]
+   }
+  },
+  "swipe --between": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "swipe",
+   "rewrite": {
+    "flags": {
+     "--between": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--after",
+     "--between",
+     "--curve",
+     "--deadline",
+     "--duration",
+     "--ease",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--hold",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout"
+    ]
+   },
+   "note": "swipe from one point to another: give the four coordinates"
+  },
+  "swipe --no-kick": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "swipe",
+   "rewrite": {
+    "flags": {
+     "--no-kick": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--after",
+     "--between",
+     "--curve",
+     "--deadline",
+     "--duration",
+     "--ease",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--hold",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout"
+    ]
+   }
+  },
+  "swipe --hold": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "swipe",
+   "rewrite": {
+    "flags": {
+     "--hold": "--hold-ms",
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--after",
+     "--between",
+     "--curve",
+     "--deadline",
+     "--duration",
+     "--ease",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--hold",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout"
+    ]
+   }
+  },
+  "swipe --no-wait": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "swipe",
+   "rewrite": {
+    "flags": {
+     "--no-wait": "--no-settle",
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--after",
+     "--between",
+     "--curve",
+     "--deadline",
+     "--duration",
+     "--ease",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--hold",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout"
+    ]
+   }
+  },
+  "swipe --settle": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "swipe",
+   "rewrite": {
+    "flags": {
+     "--settle": "",
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--after",
+     "--between",
+     "--curve",
+     "--deadline",
+     "--duration",
+     "--ease",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--hold",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout"
+    ]
+   }
+  },
+  "take": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "watch",
+   "note": "`frostline watch TARGET --during \"STEP; STEP\"` takes the frames; it locks the clock itself"
+  },
+  "tap --hold": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "tap",
+   "rewrite": {
+    "flags": {
+     "--hold": "--hold-ms",
+     "--gap": null,
+     "--expect-navigated": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--count",
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--gap",
+     "--hold",
+     "--keep-target",
+     "--nth",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--text",
+     "--timeout",
+     "--wait"
+    ]
+   }
+  },
+  "tap --no-wait": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "tap",
+   "rewrite": {
+    "flags": {
+     "--no-wait": "--no-settle",
+     "--gap": null,
+     "--expect-navigated": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--count",
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--gap",
+     "--hold",
+     "--keep-target",
+     "--nth",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--text",
+     "--timeout",
+     "--wait"
+    ]
+   }
+  },
+  "tap --nth": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "tap",
+   "rewrite": {
+    "flags": {
+     "--nth": "--index",
+     "--gap": null,
+     "--expect-navigated": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--count",
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--gap",
+     "--hold",
+     "--keep-target",
+     "--nth",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--text",
+     "--timeout",
+     "--wait"
+    ]
+   }
+  },
+  "tap --ocr-only": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "tap",
+   "rewrite": {
+    "flags": {
+     "--ocr-only": "",
+     "--gap": null,
+     "--expect-navigated": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--count",
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--gap",
+     "--hold",
+     "--keep-target",
+     "--nth",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--text",
+     "--timeout",
+     "--wait"
+    ]
+   }
+  },
+  "tap --settle": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "tap",
+   "rewrite": {
+    "flags": {
+     "--settle": "",
+     "--gap": null,
+     "--expect-navigated": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--count",
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--gap",
+     "--hold",
+     "--keep-target",
+     "--nth",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--text",
+     "--timeout",
+     "--wait"
+    ]
+   }
+  },
+  "tap-label": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "tap",
+   "rewrite": {
+    "flags": {
+     "--settle-timeout": null,
+     "--verify-settle": null,
+     "--surprise-key": null,
+     "--surprise-config": null,
+     "--keep-target": null,
+     "--expect-pixel": null,
+     "--only": null,
+     "--no-wait": "--no-settle",
+     "--hold": "--hold-ms",
+     "--exact": null,
+     "--unique": null,
+     "--drawn": null,
+     "--allow-occluded": null,
+     "--scroll-dir": null,
+     "--strict-hit": null,
+     "--gap": null,
+     "--expect-navigated": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--gap",
+     "--hold",
+     "--index",
+     "--keep-target",
+     "--only",
+     "--scroll",
+     "--scroll-dir",
+     "--settle-timeout",
+     "--step",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout",
+     "--wait"
+    ]
+   }
+  },
+  "test PROJECT": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "test xctest",
+   "rewrite": {
+    "pos": [
+     ""
+    ],
+    "valued": [
+     "--autocorrect",
+     "--cpus",
+     "--deadline",
+     "--device-type",
+     "--evidence-dir",
+     "--junit",
+     "--language",
+     "--locale",
+     "--max-iterations",
+     "--max-tests-per-session",
+     "--minutes",
+     "--name",
+     "--no-progress-retries",
+     "--non-blinking-cursor",
+     "--path-alias",
+     "--prediction",
+     "--reduce-motion",
+     "--same-path",
+     "--slots",
+     "--stall",
+     "--status-bar-time",
+     "--target",
+     "--test-hang",
+     "--test-timeout",
+     "--time-scale",
+     "--timeout",
+     "--variant",
+     "--xctestrun"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "tree": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "look",
+   "rewrite": {
+    "flags": {
+     "--all": "",
+     "--compact": "",
+     "--text": "",
+     "--hit": null,
+     "--timeout": null
+    },
+    "add": [
+     "--raw"
+    ],
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ]
+   }
+  },
+  "trust": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "device trust",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "trust add-root": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "device trust",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "trust list": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "status",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "trust remove-root": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "device untrust",
+   "rewrite": {
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ],
+    "flags": {
+     "--timeout": null
+    }
+   }
+  },
+  "type --no-wait": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "type",
+   "rewrite": {
+    "flags": {
+     "--no-wait": "--no-settle",
+     "--index": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--index",
+     "--into",
+     "--into-wait",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--submit",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout",
+     "--via"
+    ]
+   }
+  },
+  "type --replace": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "type",
+   "rewrite": {
+    "flags": {
+     "--replace": "--clear",
+     "--index": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--index",
+     "--into",
+     "--into-wait",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--submit",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout",
+     "--via"
+    ]
+   }
+  },
+  "type --settle": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "type",
+   "rewrite": {
+    "flags": {
+     "--settle": "",
+     "--index": null,
+     "--expect-gone": null,
+     "--expect-change": null,
+     "--expect-navigated": null,
+     "--expect-contains": null,
+     "--timeout": null
+    },
+    "valued": [
+     "--deadline",
+     "--expect-gone",
+     "--expect-pixel",
+     "--expect-timeout",
+     "--expect-visible",
+     "--index",
+     "--into",
+     "--into-wait",
+     "--keep-target",
+     "--only",
+     "--settle-timeout",
+     "--step",
+     "--submit",
+     "--surprise-config",
+     "--surprise-key",
+     "--timeout",
+     "--via"
+    ]
+   }
+  },
+  "ui": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "look",
+   "rewrite": {
+    "flags": {
+     "--all": "",
+     "--compact": "",
+     "--text": "",
+     "--timeout": null
+    },
+    "add": [
+     "--raw"
+    ],
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ]
+   }
+  },
+  "ui-tree": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "look",
+   "rewrite": {
+    "flags": {
+     "--all": "",
+     "--compact": "",
+     "--text": "",
+     "--timeout": null
+    },
+    "add": [
+     "--raw"
+    ],
+    "valued": [
+     "--deadline",
+     "--timeout"
+    ]
+   }
+  },
+  "use": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt",
+   "use": null,
+   "note": "Name the device on each call with `--device NAME`, or `export FROSTLINE_DEVICE=NAME`; `frostline mcp` still gives each connection its own device."
+  },
+  "wait-for": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "wait",
+   "rewrite": {
+    "flags": {
+     "--fail-if": null,
+     "--ignore-alerts": null,
+     "--appear-within": null,
+     "--still-for": null,
+     "--include-typed": null,
+     "--exact": null,
+     "--allow-moving": null
+    },
+    "valued": [
+     "--appear-within",
+     "--deadline",
+     "--fail-if",
+     "--still-for",
+     "--timeout"
+    ]
+   }
+  },
+  "wait-home": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt",
+   "use": null,
+   "note": "Use `frostline wait --for first-ui`."
+  },
+  "wait-stable": {
+   "pr": 1952,
+   "ruling": "one path per operation: renamed or merged; nothing runs under the old name",
+   "use": "wait",
+   "rewrite": {
+    "pos": [
+     "--ms"
+    ],
+    "add": [
+     "--still"
+    ],
+    "valued": [
+     "--allow-moving",
+     "--deadline",
+     "--ignore",
+     "--or-after",
+     "--region",
+     "--timeout"
+    ],
+    "flags": {
+     "--exact": null,
+     "--allow-moving": null
+    }
+   }
+  },
+  "recipe": {
+   "pr": 1657,
+   "ruling": "removed on purpose (surface purge); the front answers it with the flow command",
+   "use": null,
+   "note": "Use `frostline test flow FILE`."
   }
+ },
+ "code_mode": {
+  "tapLabel": "tap",
+  "waitFor": "wait",
+  "waitStable": "wait",
+  "find": "wait",
+  "back": "key",
+  "screenshot": "look",
+  "uiTree": "look",
+  "ocr": null,
+  "pinch": "gesture",
+  "multitouch": "gesture",
+  "take": "watch",
+  "state.pushFile": "state.push",
+  "forward.status": "net.status",
+  "forward.address": "net.status",
+  "forward.start": null,
+  "device.trustAddRoot": null,
+  "device.posture": null,
+  "net.record": null,
+  "net.replay": null,
+  "test.artifacts": "artifacts.list"
+ },
+ "fl": {
+  "wait_until": "d.wait(predicate, {timeout})",
+  "tap_and_diff": "d.tap(target, {settle: true}) then d.look({diff: true})",
+  "visible_text": "fl.snapshot().visible_text()",
+  "diff": "fl.snapshot().diff()",
+  "alerts": "fl.snapshot().alerts()",
+  "artifacts": "d.artifacts.list()",
+  "first": "fl.snapshot().find(...)[0]"
  }
 }

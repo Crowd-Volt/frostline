@@ -175,7 +175,7 @@ def clean_device(cli, device, snapshot, steps):
         cli.stop.set()
         return False
     if snapshot:
-        steps['clear_data'] = cleared = cli.call(device, ['data', 'clear', '--all'], CLEANUP_TIMEOUT, cleanup=True)
+        steps['clear_data'] = cleared = cli.call(device, ['state', 'clear', '--all'], CLEANUP_TIMEOUT, cleanup=True)
         return cleared['ok']
     return True
 
@@ -201,11 +201,9 @@ def run_build(cli, args, config, app, device, shot):
         if run('up', launch_args(args, app, config), launch=True):
             if run('ready', ['wait', '--for', 'ready', '--timeout', str(args.timeout)]):
                 if args.flow:
-                    run('flow', ['flow', str(args.flow)])
-                elif args.recipe:
-                    run('recipe', ['recipe', args.recipe])
+                    run('flow', ['test', 'flow', str(args.flow)])
                 # A screenshot after a failed assertion is useful evidence.
-                if run('screenshot', ['screenshot', str(shot)]):
+                if run('screenshot', ['look', '--out', str(shot)]):
                     if is_png(shot):
                         result['screenshot'] = shot.name
                     else:
@@ -417,9 +415,7 @@ def parser():
                                 description='Capture and compare visual checks across devices.')
     p.add_argument('--app', type=Path, required=True, metavar='PATH.app')
     p.add_argument('--base-app', type=Path, metavar='OLD.app')
-    workflow = p.add_mutually_exclusive_group()
-    workflow.add_argument('--flow', type=Path, metavar='FILE.yaml')
-    workflow.add_argument('--recipe', metavar='NAME')
+    p.add_argument('--flow', type=Path, metavar='FILE.yaml')
     p.add_argument('--from', dest='snapshot', metavar='SNAPSHOT', help='clone this saved snapshot for every build')
     p.add_argument('--preset', choices=('compact', 'full'), default='compact',
                    help='compact uses iPhone 17 in light and dark; full uses ' + ', '.join(FULL_SIZES)
@@ -454,8 +450,6 @@ def main():
         p.error(f'--parallel must be between 1 and {MAX_PARALLEL}')
     if not math.isfinite(args.timeout) or not 0 < args.timeout <= 1200:
         p.error('--timeout must be greater than 0 and at most 1200 seconds')
-    if args.recipe and (args.recipe in ('list', 'save') or args.recipe.startswith('-')):
-        p.error('--recipe must name a runnable recipe')
     if args.snapshot and not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z-]{0,63}', args.snapshot):
         p.error('--from must name a snapshot')
     try:
@@ -502,7 +496,7 @@ def main():
         receipt = {'schema': 1, 'ok': passed == len(cells) and not interrupted.is_set(), 'passed': passed,
                    'interrupted': interrupted.is_set(), 'elapsed_ms': milliseconds(start), 'snapshot': args.snapshot,
                    'app': args.app.name, 'base_app': args.base_app.name if args.base_app else None,
-                   'flow': args.flow.name if args.flow else None, 'recipe': args.recipe, 'cells': cells}
+                   'flow': args.flow.name if args.flow else None, 'cells': cells}
         try:
             write_reports(out, receipt)
         except OSError as exc:

@@ -23,7 +23,7 @@
     "removed": [],
     "scratch": "/tmp/fl-corpus-3te0iz5v",
     "stderr": "",
-    "stdout": "eyJvayI6IGZhbHNlLCAiY21kIjogInNjcmVlbnNob3QiLCAicGF0aCI6IG51bGwsICJlcnJvciI6ICJuby1zZXNzaW9uIiwgIm1lc3NhZ2UiOiAibm8gYXBwIGlzIHJ1bm5pbmc6IG5vdGhpbmcgaGFzIGJlZW4gc3RhcnRlZCBvbiBkZXZpY2UgdzEtY29ycHVzLWFic2VudCIsICJuZXh0IjogImZyb3N0bGluZSAtLWRldmljZSB3MS1jb3JwdXMtYWJzZW50IHVwIE5BTUUgICAoZnJvc3RsaW5lIGFwcHMgbGlzdHMgdGhlIG5hbWVzKSIsICJleGl0IjogM30K"
+    "stdout": "eyJvayI6IGZhbHNlLCAiY21kIjogInNjcmVlbnNob3QiLCAicGF0aCI6IG51bGwsICJlcnJvciI6ICJuby1zZXNzaW9uIiwgIm1lc3NhZ2UiOiAibm8gYXBwIGlzIHJ1bm5pbmc6IG5vdGhpbmcgaGFzIGJlZW4gc3RhcnRlZCBvbiBkZXZpY2UgdzEtY29ycHVzLWFic2VudCIsICJuZXh0IjogImZyb3N0bGluZSAtLWRldmljZSB3MS1jb3JwdXMtYWJzZW50IHVwIE5BTUUgICAoZnJvc3RsaW5lIGFwcCBsaXN0IGxpc3RzIHRoZSBuYW1lcykiLCAiZXhpdCI6IDN9Cg=="
   },
   "tty": false,
   "verb": "screenshot"

@@ -271,6 +271,9 @@ func TestLogsEqualsPython(t *testing.T) {
 	}
 	for i := range w.Cases {
 		c := &w.Cases[i]
+		if bytes.Contains(c.Args, []byte(`"level"`)) {
+			continue // `logs --level` was removed (SURFACE-V2: census delete); the recorded Python answer has no counterpart
+		}
 		got, code := logsReply(t, &w, c)
 		if why := onPurpose[i]; why != "" {
 			if code != 0 || string(got["count"]) != "0" || string(got["lines"]) != "[]" {
@@ -306,7 +309,7 @@ func TestLogsEqualsPython(t *testing.T) {
 
 // answersWithMoreHidden is how many answers show less of a line than Python's did: the shapes Python lacked, and the whole scrubber
 // on every string of a console row.
-const answersWithMoreHidden = 10
+const answersWithMoreHidden = 9
 
 func compareSuccess(got, want map[string]json.RawMessage, code int) (problem string, hidMore bool) {
 	if code != 0 {

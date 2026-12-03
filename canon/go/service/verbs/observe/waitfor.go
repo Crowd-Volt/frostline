@@ -34,12 +34,12 @@ func quote(s string) string {
 
 // waitFor waits until a label is on screen (or, with --gone, until it is not) and answers with its node. Its timeout is app time.
 func (v *Verbs) waitFor(ctx context.Context, c *service.Request) (service.Reply, error) {
-	r := v.begin(c, "wait-for")
-	args, ok := service.TypedArguments(c.Args).(*schema.WaitForArgs)
+	r := v.begin(c, "wait")
+	args, ok := service.TypedArguments(c.Args).(*schema.WaitArgs)
 	if !ok {
-		return r.failed(fail("usage", "invalid wait-for arguments")), nil
+		return r.failed(fail("usage", "invalid wait arguments")), nil
 	}
-	obs, refused, ok := v.opened(ctx, c, r, "wait-for")
+	obs, refused, ok := v.opened(ctx, c, r, "wait")
 	if !ok {
 		return refused, nil
 	}
@@ -52,7 +52,7 @@ func (v *Verbs) waitFor(ctx context.Context, c *service.Request) (service.Reply,
 		return r.failed(readFailure(err)), nil
 	}
 	if err := c.Commit(); err != nil {
-		return service.Reply{}, service.FailCode(wire.CodeDenied, "wait-for authorization changed")
+		return service.Reply{}, service.FailCode(wire.CodeDenied, "wait authorization changed")
 	}
 	return r.finish(answer), nil
 }
@@ -60,7 +60,7 @@ func (v *Verbs) waitFor(ctx context.Context, c *service.Request) (service.Reply,
 type waiter struct {
 	run      *run
 	obs      ports.Observer
-	args     *schema.WaitForArgs
+	args     *schema.WaitArgs
 	evidence *observe.ActionEvidence
 	typed    *observe.ActionEvidence
 	watch    *observe.WaitWatch
@@ -70,6 +70,9 @@ type waiter struct {
 	gone     bool
 	contains bool
 }
+
+// onceRead bounds the single screen read of `wait LABEL --timeout 0`.
+const onceRead = 5 * time.Second
 
 // stalled is the read still unanswered when the wait's time ran out.
 type stalled struct{ read *ports.ReadError }
@@ -86,51 +89,32 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 	deadline := t0.Add(time.Duration(timeout * n * float64(time.Second)))
 	missing := "no visible node labelled"
 	if flag(w.args.New) {
-		if flag(w.args.IncludeTyped) {
-			return nil, fail("usage", "--new and --include-typed cannot be combined")
-		}
 		if w.gone {
-			return nil, fail("usage", "--new checks for an appearing label; use --appear-within with --gone")
+			return nil, fail("usage", "--new checks for an appearing label, so it cannot be combined with --gone")
 		}
 		w.evidence = w.lastAction(ctx)
 		if w.evidence == nil || w.evidence.Before == nil {
 			return nil, fail("expectation", "no pre-action tree is available to check for a new label").With("next", encode("frostline look"))
 		}
 		missing = "no new visible node labelled"
-	} else if !w.gone && !flag(w.args.IncludeTyped) {
+	} else if !w.gone {
 		if last := w.lastAction(ctx); last != nil && last.Kind == "type" {
 			w.typed = last
 		}
 	}
 	w.tw = newTreeWait(w.obs, clock, 250*time.Millisecond)
 	w.tw.deadline = deadline
+	if timeout == 0 {
+		w.tw.deadline = t0.Add(onceRead * time.Duration(r.scale)) // the one read needs time of its own: bounded by "now" it is never made
+	}
 	base := clock.Now()
-	w.watch = observe.NewWaitWatch(w.args.FailIf, func() float64 { return clock.Now().Sub(base).Seconds() })
-	stopOnAlert := !flag(w.args.IgnoreAlerts)
-	stillLimit, f := r.duration(w.args.StillFor, 0, "--still-for", true, false)
-	if f != nil {
-		return nil, f
-	}
-	var appearBy time.Time
-	if w.args.AppearWithin != nil {
-		if !w.gone {
-			return nil, fail("usage", "--appear-within is for a --gone wait")
-		}
-		appear, f := r.duration(&schema.NumberOrText{Text: w.args.AppearWithin}, 0, "--appear-within", true, false)
-		if f != nil {
-			return nil, f
-		}
-		appearBy = t0.Add(time.Duration(appear * n * float64(time.Second)))
-		if appearBy.After(deadline) {
-			appearBy = deadline
-		}
-	}
+	w.watch = observe.NewWaitWatch(nil, func() float64 { return clock.Now().Sub(base).Seconds() })
 	var stall *stalled
 	seen, echoOnly := false, false
 	var screen ports.Screen
 	haveScreen := false
 	for {
-		if clock.Now().Before(deadline) {
+		if !haveScreen || clock.Now().Before(deadline) {
 			read, err := w.tw.read(ctx, false, false)
 			switch {
 			case err == nil:
@@ -178,10 +162,7 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 			want += " to go"
 		}
 		visible := observe.VisibleNames(nodes, 40)
-		var hint []observe.AlertHint
-		if stopOnAlert {
-			hint = w.watch.AlertHints(nodes)
-		}
+		hint := w.watch.AlertHints(nodes)
 		if len(hint) == 0 {
 			w.watch.CheckedAlert = nil
 		}
@@ -221,32 +202,13 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 		if len(hits) != 0 && !w.gone {
 			return w.found(candidates, hits, &screen, polls), nil
 		}
-		if haveScreen && w.gone && len(hits) == 0 && (seen || appearBy.IsZero()) {
+		if haveScreen && w.gone && len(hits) == 0 {
 			return w.goneAnswer(&screen, seen, polls), nil
 		}
-		if w.gone && !seen && !appearBy.IsZero() && !clock.Now().Before(appearBy) {
-			return nil, fail("timeout", fmt.Sprintf("%s did not appear before the appearance deadline", observe.PyRepr(w.label))).With("seen", encode(false)).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(observe.VisibleNames(nodes, 40))).With("next", encode("frostline look"))
-		}
 		if !clock.Now().Before(deadline) {
-			return nil, w.timedOut(ctx, nodes, treeCut(haveScreen, &screen), stall, echoOnly, missing, visible, polls, deadline)
+			return nil, w.timedOut(ctx, nodes, haveScreen, treeCut(haveScreen, &screen), stall, echoOnly, missing, visible, polls, deadline)
 		}
-		if !w.gone && stillLimit > 0 && w.tw.fresh {
-			count, known := w.obs.Activity(ctx)
-			var screenCount *int64
-			if known {
-				c := int64(count) //nolint:gosec // a presentation count
-				screenCount = &c
-			}
-			stillS := w.watch.StillFor(nodes, screenCount) / n
-			if stillS >= stillLimit {
-				return nil, w.stillFailure(nodes, echoOnly, missing, visible, polls, waited, stillS)
-			}
-		}
-		until := deadline
-		if !appearBy.IsZero() && !seen {
-			until = appearBy
-		}
-		w.tw.pause(ctx, until.Sub(clock.Now()))
+		w.tw.pause(ctx, deadline.Sub(clock.Now()))
 		if ctx.Err() != nil {
 			return nil, fail("timeout", "the wait was cancelled").With("polls", encode(polls)).With("checks", encode(w.tw.checks))
 		}
@@ -305,7 +267,7 @@ func (w *waiter) alertExtra(ctx context.Context, nodes []observe.Node, deadline 
 	case len(alerts) != 0:
 		next = "frostline look   (read the alert)"
 		if buttons := alerts[len(alerts)-1].Buttons; len(buttons) != 0 {
-			next += ", then frostline tap-label " + quote(buttons[0]) + " to answer it"
+			next += ", then frostline tap " + quote(buttons[0]) + " to answer it"
 		}
 		next += "; a longer wait cannot help while it is up"
 		return alerts, appeared, "an alert is on screen: " + observe.AlertLine(alerts), next
@@ -355,7 +317,7 @@ func (w *waiter) found(candidates []observe.Node, hits []int, screen *ports.Scre
 	out := newObject().set("ok", true).set("label", w.label).set("polls", polls).set("checks", w.tw.checks).set("node", node).
 		set("matches", len(hits))
 	if w.evidence != nil {
-		out.set("new_since", w.evidence.Kind) // --new: the input whose screen was the baseline (a wait-for is never one)
+		out.set("new_since", w.evidence.Kind) // --new: the input whose screen was the baseline (a wait is never one)
 	}
 	return out
 }
@@ -373,7 +335,7 @@ func (w *waiter) goneAnswer(screen *ports.Screen, seen bool, polls int) *object 
 	answer := newObject().set("ok", true).set("label", w.label).set("gone", true).set("seen", seen).set("polls", polls).set("checks", w.tw.checks)
 	note := ""
 	if !seen {
-		note = "label was never seen; use appear_within to require a transition"
+		note = "label was never seen"
 		answer.set("note", note)
 	}
 	if screen.Cut != nil {
@@ -381,13 +343,13 @@ func (w *waiter) goneAnswer(screen *ports.Screen, seen bool, polls int) *object 
 			note += "; "
 		}
 		answer.set("truncated", true).set("note", note+"the tree was cut, so the label may be in the part that was not listed and gone is not proven: "+
-			"check with frostline screenshot")
+			"check with frostline look")
 	}
 	return answer
 }
 
 // timedOut is the failure of a wait whose time ran out.
-func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, cut *observe.TreeCut, stall *stalled, echoOnly bool, missing string,
+func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, read bool, cut *observe.TreeCut, stall *stalled, echoOnly bool, missing string,
 	visible []string, polls int, deadline time.Time) *service.Failure {
 	alerts, appeared, line, next := w.alertExtra(ctx, nodes, deadline)
 	more := newObject()
@@ -417,7 +379,7 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, cut *observ
 	longer := int(math.Max(2*timeout, 10))
 	if w.gone {
 		if next == "" {
-			next = fmt.Sprintf("frostline wait-for %s --gone --timeout %d   (longer), or frostline screenshot to see why", quote(w.label), longer)
+			next = fmt.Sprintf("frostline wait %s --gone --timeout %d   (longer), or frostline look --out PATH to see why", quote(w.label), longer)
 		}
 		out := fail("timeout", fmt.Sprintf("%s is still on screen after %.1f s%s", observe.PyRepr(w.label), timeout, suffix)).With("polls", encode(polls)).With("checks", encode(w.tw.checks))
 		copyFields(out, more)
@@ -439,14 +401,18 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, cut *observ
 	if next == "" {
 		next = "frostline look"
 		if w.evidence == nil {
-			next = fmt.Sprintf("frostline wait-for %s --contains --timeout %d, or tap --text %s (OCR) if it is drawn but not in the tree", quote(w.label), longer, quote(w.label))
+			next = fmt.Sprintf("frostline wait %s --contains --timeout %d, or tap --text %s (OCR) if it is drawn but not in the tree", quote(w.label), longer, quote(w.label))
 		}
 	}
 	didYouMean := ""
 	if len(near) != 0 {
 		didYouMean = " Did you mean " + observe.PyRepr(near[0]) + "?"
 	}
-	out := fail("timeout", fmt.Sprintf("%s %s after %.1f s%s%s", missing, observe.PyRepr(w.label), timeout, suffix, didYouMean)).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(visible))
+	kind, after := "timeout", fmt.Sprintf(" after %.1f s", timeout)
+	if timeout == 0 && stall == nil && read {
+		kind, after = "not-found", "" // --timeout 0 asks the screen once: it was read and has no such node
+	}
+	out := fail(kind, fmt.Sprintf("%s %s%s%s%s", missing, observe.PyRepr(w.label), after, suffix, didYouMean)).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(visible))
 	copyFields(out, more)
 	if len(near) != 0 {
 		out.Set("near_matches", encode(near))
@@ -468,7 +434,7 @@ func copyFields(f *service.Failure, from *object) {
 }
 
 func typedFailure(label string, contains bool) (line, next string) {
-	next = "frostline wait-for " + quote(label)
+	next = "frostline wait " + quote(label)
 	if contains {
 		next += " --contains"
 	}
@@ -490,34 +456,9 @@ func (w *waiter) stallReply(stall *stalled, line, next string) (string, string) 
 	}
 	switch stall.read.State {
 	case "queued", "walking":
-		next = fmt.Sprintf("frostline wait-for %s%s --timeout %d   (longer: %s); %s", quote(w.label), flags, int(math.Max(2*w.timeout, 10)), why, relaunchAdvice)
+		next = fmt.Sprintf("frostline wait %s%s --timeout %d   (longer: %s); %s", quote(w.label), flags, int(math.Max(2*w.timeout, 10)), why, relaunchAdvice)
 	case "blocked":
 		next = "frostline relaunch (restarts the app, keeps its data); the app's main thread has not started two reads in a row"
 	}
 	return line, next
-}
-
-// stillFailure is a wait that gave up because the screen stood still without the label.
-func (w *waiter) stillFailure(nodes []observe.Node, echoOnly bool, missing string, visible []string, polls int, waited, stillS float64) *service.Failure {
-	if echoOnly {
-		line, next := typedFailure(w.label, w.contains)
-		return fail("expectation", line).With("stopped_early", encode(true)).With("waited_s", encode(py(waited))).With("still_s", encode(py(math.Round(stillS*10)/10))).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(visible)).With("typed_echo_only", encode(true)).With("next", encode(next))
-	}
-	var near []string
-	next := "frostline look"
-	if w.evidence == nil {
-		var hinted string
-		if near, hinted = observe.LabelHints(nodes, w.label, w.contains); hinted != "" {
-			next = hinted
-		}
-	}
-	didYouMean := ""
-	if len(near) != 0 {
-		didYouMean = " Did you mean " + observe.PyRepr(near[0]) + "?"
-	}
-	out := fail("expectation", fmt.Sprintf("%s %s and the screen has been still for %.1f s%s", missing, observe.PyRepr(w.label), stillS, didYouMean)).With("stopped_early", encode(true)).With("waited_s", encode(py(waited))).With("still_s", encode(py(math.Round(stillS*10)/10))).With("polls", encode(polls)).With("checks", encode(w.tw.checks)).With("visible", encode(visible))
-	if len(near) != 0 {
-		out.Set("near_matches", encode(near))
-	}
-	return out.With("next", encode(next))
 }

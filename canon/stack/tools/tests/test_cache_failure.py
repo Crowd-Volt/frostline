@@ -571,6 +571,7 @@ class CacheFailure(unittest.TestCase):
 
     def doctor(self) -> dict:
         with (mock.patch('frostline_hostcheck.run', return_value={'ok': True, 'status': 'ok', 'checks': []}),
+              mock.patch.object(F, 'selftest_checks', return_value=({}, [])),   # the machine's own rows (the kit, setup, disk) are not this test's
               mock.patch.object(F, 'HUMAN', False)):
             return HR.doctor(argparse.Namespace(run=None, host=True), F.CommandHost(vars(F)))
 

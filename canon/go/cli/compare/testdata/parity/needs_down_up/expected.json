@@ -42,7 +42,7 @@
    "--clear-state"
   ],
   [
-   "wait-for",
+   "wait",
    "It's ready",
    "--timeout",
    "30"

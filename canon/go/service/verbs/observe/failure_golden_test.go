@@ -42,7 +42,7 @@ func TestEveryObserveRefusalAnswersAsItAlwaysDid(t *testing.T) {
 		run("kind/"+kind, func() *service.Failure { return fail(kind, "That did not work.") })
 	}
 	run("fields", func() *service.Failure {
-		return fail("not-found", "no label LOGIN").With("why", encode("x")).With("count", encode(3)).With("labels", encode([]string{"a", "b"})).With("next", encode("frostline ui-tree"))
+		return fail("not-found", "no label LOGIN").With("why", encode("x")).With("count", encode(3)).With("labels", encode([]string{"a", "b"})).With("next", encode("frostline look"))
 	})
 	run("after", func() *service.Failure {
 		f := fail("expectation", "the screen did not show LOGIN")

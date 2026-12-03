@@ -6,9 +6,9 @@
     "tap",
     "20",
     "500",
-    "--hold",
+    "--hold-ms",
     "100",
-    "--no-wait"
+    "--no-settle"
   ],
   "env": {
     "HOME": "{home}",

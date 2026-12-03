@@ -1,6 +1,6 @@
 //go:build linux
 
-// Package appstore is the host side of `frostline add`: it unpacks a caller's app into a private staging folder, checks the
+// Package appstore is the host side of `frostline app add`: it unpacks a caller's app into a private staging folder, checks the
 // bundle, and files it in STATE/apps with its sidecar records. Every step is frostline_human's (unpack_source, check_build,
 // check_signatures, add_app) and frostline_users' (extract_app_archive), kept to the same limits and the same words.
 package appstore
@@ -279,7 +279,7 @@ func (r *room) take(bytes int64) error {
 	if err := r.grow(ask); err != nil {
 		if errors.Is(err, ports.ErrNoRoom) {
 			why := "An archive counts at its unpacked size against your share of the box's archive space and its free-disk floor, not at the size of the file."
-			next := "unpack it yourself and add the .app folder: frostline add path/to/MyApp.app"
+			next := "unpack it yourself and add the .app folder: frostline app add path/to/MyApp.app"
 			var full *ports.RoomError
 			if errors.As(err, &full) {
 				why, next = why+" "+full.What+".", full.Next+"   (or "+next+")"
@@ -466,7 +466,7 @@ func untar(src io.Reader, work, shown string, space *room) error {
 
 func unreadable(shown string) *ports.AppError {
 	return usage(shown+" isn't an app Frostline can read.", "Give it MyApp.app, or a .zip / .tar.gz with one .app inside (an iOS simulator build).",
-		"frostline add path/to/MyApp.app")
+		"frostline app add path/to/MyApp.app")
 }
 
 // entryBook is what untar has seen so far: every path of the archive, the links still to make, and the regular files
@@ -657,7 +657,7 @@ func findApp(work, shown string) (string, error) {
 		return "", usage("Cannot unpack the app archive: "+err.Error(), "", "")
 	}
 	if len(found) == 0 {
-		return "", usage("No .app inside "+shown+".", "It needs an iOS simulator build (a folder ending in .app).", "frostline add path/to/MyApp.app")
+		return "", usage("No .app inside "+shown+".", "It needs an iOS simulator build (a folder ending in .app).", "frostline app add path/to/MyApp.app")
 	}
 	depth := func(p string) int { return strings.Count(strings.TrimPrefix(p, work), string(filepath.Separator)) }
 	least := depth(found[0])
@@ -678,7 +678,7 @@ func findApp(work, shown string) (string, error) {
 			}
 		}
 		return "", usage(fmt.Sprintf("%s holds %d apps: %s.", shown, len(top), strings.Join(rel, ", ")), "Frostline adds one app at a time.",
-			"unpack it and run: frostline add path/to/the/one.app")
+			"unpack it and run: frostline app add path/to/the/one.app")
 	}
 	return top[0], nil
 }
@@ -696,7 +696,7 @@ func innerApp(dir, shown string) (string, error) {
 		}
 	}
 	if len(inner) != 1 {
-		return "", usage(shown+" is not an .app folder.", "Point at the simulator build itself, for example MyApp.app.", "frostline add path/to/MyApp.app")
+		return "", usage(shown+" is not an .app folder.", "Point at the simulator build itself, for example MyApp.app.", "frostline app add path/to/MyApp.app")
 	}
 	return inner[0], nil
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 )
 
 const maxCoreRecordBytes = 4 << 20
@@ -59,4 +60,25 @@ func readBounded(path string) ([]byte, error) {
 		return nil, errContract
 	}
 	return data, nil
+}
+
+var releasePattern = regexp.MustCompile(`canon(\d+\.\d+(?:\.\d+){0,2})`)
+
+// KitRelease is frostline_config.kit_release's version number, or "dev".
+func KitRelease(kit string) string {
+	for _, source := range []string{"KIT-FILES.json", "core.json"} {
+		data, err := os.ReadFile(filepath.Join(kit, "stack", source)) // #nosec G304 -- the installed kit's own files
+		if err != nil {
+			continue
+		}
+		var record map[string]json.RawMessage
+		var release string
+		if json.Unmarshal(data, &record) != nil || json.Unmarshal(record["release"], &release) != nil {
+			continue
+		}
+		if match := releasePattern.FindStringSubmatch(release); match != nil {
+			return match[1]
+		}
+	}
+	return "dev"
 }

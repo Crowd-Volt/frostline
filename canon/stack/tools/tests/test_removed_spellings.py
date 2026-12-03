@@ -65,10 +65,12 @@ REMOVED = (
     (["tap", "--locate", "past"], "frostline tap REF"),
     (["type", "--locate=user", "alice"], "frostline look --only buttons"),
     (["wait-home"], "frostline wait --for first-ui"),
-    (["do", "steps.json"], "frostline flow FILE.yaml"),
+    (["do", "steps.json"], "frostline test flow FILE.yaml"),
     (["double-tap", "201", "437"], "frostline tap X Y --count 2"),
-    (["hold", "105", "165"], "frostline swipe X1 Y1 X2 Y2 MS --hold MS"),
-    (["recipe", "save"], "frostline flow FILE"),
+    (["hold", "105", "165"], "frostline gesture drag X1 Y1 X2 Y2 --hold-ms MS"),
+    (["recipe", "save"], "frostline test flow FILE"),
+    (["tap-label", "Sign in"], "tap-label is now tap"),
+    (["snapshot", "save", "w"], "snapshot save is now state save"),
 )
 REPLACEMENTS = (["tap", "201", "437", "--count", "2"],)
 
@@ -84,23 +86,21 @@ class Pointers(Base):
     def test_text_to_type_is_not_read_as_a_removed_flag(self) -> None:
         self.assertIsNone(CU.removed_box_command(["type", "--", "--locate"]))
 
-    def test_the_go_front_answers_with_the_same_lines(self) -> None:
-        go = (TOOLS.parents[1] / "go/cli/refusal/refusal.go").read_text()
-        for verb, line in CU.REPLACED.items():
-            with self.subTest(verb=verb):
-                self.assertIn(f'"{verb}":', go)
-                self.assertIn(line, go)
-
     def test_the_shipped_removed_list_names_only_removed_verbs(self) -> None:
         listed = json.loads((TOOLS / "removed_verbs.json").read_text())["verbs"]
-        catalog = json.loads((TOOLS / "verbs.json").read_text())["verbs"]
+        catalog = json.loads((TOOLS / "verbs.json").read_text())["operations"]
         self.assertTrue(listed)
         for verb, row in listed.items():
             with self.subTest(verb=verb):
-                self.assertNotIn(verb, catalog)
-                self.assertIn(verb, CU.REPLACED)
+                if " -" not in verb and not verb.split()[-1].isupper():
+                    self.assertNotIn(verb, catalog)
                 self.assertIsInstance(row["pr"], int)
                 self.assertTrue(row["ruling"].strip())
+                if row.get("use"):
+                    self.assertTrue(
+                        row["use"] in catalog or row["use"].split()[0] in catalog,
+                        row["use"],
+                    )
         kit = (TOOLS.parent / "kit/make_kit412.py").read_text()
         self.assertIn("'removed_verbs.json'", kit)
 
@@ -157,38 +157,32 @@ class SamePlans(unittest.TestCase):
         self.assertEqual((result["ok"], result["count"]), (True, 2))
         host._control_socket_call.assert_not_called()
         host.reset_mock()
-        tap.run(tap.TapArgs(x=1.0, y=2.0, count=2, gap=150, hold=60), host)
+        tap.run(tap.TapArgs(x=1.0, y=2.0, count=2, hold_ms=60), host)
         self.assertEqual(
-            [step[3] for step in host.send_plan.call_args.args[1]], [60, 150, 60, 0]
+            [step[3] for step in host.send_plan.call_args.args[1]], [60, 90, 60, 0]
         )
 
-    def test_count_and_gap_refuse_what_they_cannot_do(self) -> None:
+    def test_count_refuses_what_it_cannot_do(self) -> None:
         host = fake_host()
         host.Fail = type(
             "Fail",
             (Exception,),
             {"__init__": lambda self, kind, message: Exception.__init__(self, message)},
         )
-        for args, why in (
-            (tap.TapArgs(text="Save", count=2), "not --text"),
-            (tap.TapArgs(x=1.0, y=2.0, gap=90), "--gap goes"),
-        ):
+        for args, why in ((tap.TapArgs(text="Save", count=2), "not --text"),):
             with self.subTest(why=why), self.assertRaisesRegex(host.Fail, why):
                 tap.run(args, host)
         host.send_plan.assert_not_called()
 
-    def test_code_mode_drag_sends_swipe_with_the_old_defaults(self) -> None:
+    def test_code_mode_drag_is_gesture_drag_with_the_old_hold(self) -> None:
         drag = {"kind": "drag", "fromPoint": {"x": 1, "y": 2}, "to": {"x": 3, "y": 4}}
         self.assertEqual(
             VERBS.gesture_args(dict(drag)),
-            ("swipe", {"pos": [1, 2, 3, 4], "flags": {"hold": "1000ms"}}),
+            ("gesture-drag", {"pos": [1, 2, 3, 4], "flags": {"hold-ms": 1000}}),
         )
         self.assertEqual(
-            VERBS.gesture_args(dict(drag, holdMs=200, moveMs=500, afterMs=50)),
-            (
-                "swipe",
-                {"pos": [1, 2, 3, 4, 500], "flags": {"hold": "200ms", "after": "50ms"}},
-            ),
+            VERBS.gesture_args(dict(drag, holdMs=200)),
+            ("gesture-drag", {"pos": [1, 2, 3, 4], "flags": {"hold-ms": 200}}),
         )
 
 

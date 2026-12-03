@@ -125,6 +125,7 @@ func TestTheDeadlineIsCheckedBetweenPassesAndKeepsWhatRan(t *testing.T) {
 	o := mustParse(t, []string{"--base-app", "Base.app", "--head-app", "Head.app", "--flow", "login.yaml", "--out", "out", "--deadline", "0.05"})
 	calls := 0
 	invoke := func(_ context.Context, args []string) (int, Answer) {
+		args = asFlow(args)
 		calls++
 		if args[0] == "flow" {
 			output := filepath.Join(root, args[3], "observe")
@@ -283,6 +284,7 @@ func TestACallCutByCtrlCIsInterruptedNotAnInfrastructureFailure(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			invoke := func(_ context.Context, args []string) (int, Answer) {
+				args = asFlow(args)
 				if args[0] == during {
 					cancel() // Ctrl-C arrives while this call runs; the killed call reports -1
 					return -1, Answer{}
@@ -295,4 +297,12 @@ func TestACallCutByCtrlCIsInterruptedNotAnInfrastructureFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+// asFlow reads the call `test flow ...` as the words after `test`: the fixtures were recorded from a compare that said `flow`.
+func asFlow(args []string) []string {
+	if len(args) > 1 && args[0] == "test" && args[1] == "flow" {
+		return args[1:]
+	}
+	return args
 }

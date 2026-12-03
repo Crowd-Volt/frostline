@@ -91,11 +91,47 @@ func TestPsTableLeftoverAndEmpty(t *testing.T) {
 	if len(left) != 1 || left[0]["count"] != 2 || left[0]["prefix"] != "/s/dn-bbbbbb/p" {
 		t.Fatalf("leftover %+v", left)
 	}
+	// the processes of no live session are what `doctor` names (leftover); a box with none left says nothing is left
 	empty := &Ps{Reads: psReads(t, nil)}
+	leftover, next, err := empty.leftover(context.Background())
+	if err != nil || len(leftover) != 2 || !strings.Contains(next, "kill 3 7 8") && !strings.Contains(next, "kill") {
+		t.Fatalf("leftover %v %q %v", leftover, next, err)
+	}
+	none := &Ps{Reads: psReads(t, nil)}
+	none.Procs = func(context.Context, lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) { return nil, nil }
+	if leftover, next, err = none.leftover(context.Background()); err != nil || len(leftover) != 0 || next != "" {
+		t.Fatalf("a clean box: %v %q %v", leftover, next, err)
+	}
+}
+
+// device list is what `devices` answered with what `ps` told of each live device on its row, and nothing of the leftovers.
+func TestDeviceListCarriesWhatPsToldOfEachLiveDevice(t *testing.T) {
+	live := `{"id":"s1","device":"d1","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
+	reads := psReads(t, map[string]string{"d1": live})
+	reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+	reads.HostCPUs = func() []int { return []int{0} }
+	h := &Devices{Reads: reads}
 	var buf bytes.Buffer
-	out, _ := empty.Handle(context.Background(), call(&buf))
-	if out.Err != nil || !strings.Contains(buf.String(), `"clean":false`) || !strings.Contains(buf.String(), `"status":"running"`) {
-		t.Fatalf("ps %v %s", out.Err, buf.String())
+	c := call(&buf)
+	c.Args = decoded(t, "device list", `{}`)
+	out, err := h.Handle(context.Background(), c)
+	if err != nil || out.Err != nil {
+		t.Fatalf("%v %v", err, out.Err)
+	}
+	var reply map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+		t.Fatalf("%v %s", err, buf.String())
+	}
+	rows, _ := reply["devices"].([]any)
+	if reply["cmd"] != "device list" || reply["status"] != "running" || reply["live"] != 1.0 || len(rows) != 1 {
+		t.Fatalf("%s", buf.String())
+	}
+	row, _ := rows[0].(map[string]any)
+	if row["device"] != "d1" || row["age_s"] != 100.0 || row["remaining_s"] != 200.0 || row["processes"] != 1.0 || row["session"] != "s1" {
+		t.Fatalf("row %v", row)
+	}
+	if _, has := reply["leftover"]; has {
+		t.Fatalf("the leftover processes are doctor's: %s", buf.String())
 	}
 }
 
@@ -117,7 +153,7 @@ func mustProcs(t *testing.T, h *Ps) []lifecycle.DeviceProc {
 	return p
 }
 
-// ps on an empty box says the selected device's last launch failed, unless it was orphaned or ended cleanly
+// device list on an empty box says the selected device's last launch failed, unless it was orphaned or ended cleanly
 // (test_ps.test_ps_distinguishes_empty_launch_failure_and_inspection_timeout, moved from Python).
 func TestPsEmptyBoxReportsALaunchFailure(t *testing.T) {
 	for _, tc := range []struct {
@@ -130,9 +166,14 @@ func TestPsEmptyBoxReportsALaunchFailure(t *testing.T) {
 		{"orphaned", `{"id":"f1","state":"launching","app_exited_before_ui":true,"supervisor_pid":4343,"supervisor_t":10}`, "empty"},
 	} {
 		var out bytes.Buffer
-		h := &Ps{Reads: psReads(t, map[string]string{"@solo": tc.doc})}
+		reads := psReads(t, map[string]string{"@solo": tc.doc})
+		reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+		reads.HostCPUs = func() []int { return []int{0} }
+		h := &Devices{Reads: reads}
 		h.Procs = func(context.Context, lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) { return nil, nil }
-		if _, err := h.Handle(context.Background(), call(&out)); err != nil {
+		c := call(&out)
+		c.Args = decoded(t, "device list", `{}`)
+		if _, err := h.Handle(context.Background(), c); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		var reply map[string]any
@@ -152,7 +193,7 @@ func TestTypeLines(t *testing.T) {
 	}
 }
 
-// `apps` shows what `up` replays and `devices` shows a label beside the device (test_dj_launch_recipe and test_device_labels,
+// `app list` shows what `up` replays and `device list` shows a label beside the device (test_dj_launch_recipe and test_device_labels,
 // moved from Python with frostline_human.r_apps and r_devices).
 func TestHumanLinesShowReplayAndLabel(t *testing.T) {
 	app := lifecycle.App{Name: "DJ", Version: str1("1.0"), BundleID: str1("com.demoapp.dev"),

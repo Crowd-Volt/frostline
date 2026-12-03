@@ -26,4 +26,4 @@
   Darling's `_elfcalls`. None is vendored in this repository. In the ship form (lab 3 v42 L3-0249) the kit's runtime additions
   carry the loader and lavapipe (Ubuntu `libvulkan1` 1.3.275, `mesa-vulkan-drivers` 25.2.8) with a driver manifest under
   `/usr/lib/frostline-vulkan`; lavapipe's own host dependencies (LLVM 20, libdrm, xcb, wayland-client) and LLVM 19 for
-  Iridium stay on the host, and `frostline selftest` reports any that are missing.
+  Iridium stay on the host, and `frostline doctor` reports any that are missing.

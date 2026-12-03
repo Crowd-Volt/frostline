@@ -127,7 +127,7 @@ func TestCanonicalArgvRoundTripsEveryArgument(t *testing.T) {
 		}
 	}
 	t.Logf("%d single-option command lines round-tripped", n)
-	if n < 300 {
+	if n < 280 { // 297 after the SURFACE-V2 flag deletions (was 300+ with the 43 --timeout aliases)
 		t.Fatalf("only %d", n)
 	}
 }
@@ -137,7 +137,7 @@ func samples(a *schema.Argument) [][]string {
 	switch a.Type {
 	case "int":
 		value = "3"
-	case "float", "duration", "coord_or_ref":
+	case "float", "duration", "tap_target":
 		value = "2.5"
 	}
 	if len(a.Choices) > 0 {
@@ -167,7 +167,7 @@ func samples(a *schema.Argument) [][]string {
 
 func TestCanonicalArgvShapes(t *testing.T) {
 	cat := catalog(t)
-	first, err := argparse.Parse(cat, []string{"tap", "200", "400", "--hold", "600", "--text=-x"}, argparse.Options{})
+	first, err := argparse.Parse(cat, []string{"tap", "200", "400", "--hold-ms", "600", "--text=-x"}, argparse.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestCanonicalArgvShapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, []string{"--hold=600", "--text=-x", "200", "400"}) {
+	if !reflect.DeepEqual(got, []string{"--hold-ms=600", "--text=-x", "200", "400"}) {
 		t.Fatalf("%q", got)
 	}
 }
@@ -194,8 +194,8 @@ func TestOptionShapedMultiValuesAreRefused(t *testing.T) {
 		return r, err
 	}
 	refused := []struct{ verb, args string }{
-		{"swipe", `{"between":["--device=evil","x"]}`},
-		{"swipe", `{"between":["a","--"]}`},
+		{"gesture", `{"kind":"pinch","values":["--device=evil","x"]}`},
+		{"gesture", `{"kind":"drag","values":["a","--"]}`},
 		{"wait", `{"cond":["file","--run-owner-only"]}`},
 		{"wait", `{"cond":["-x","y"]}`},
 	}
@@ -208,7 +208,7 @@ func TestOptionShapedMultiValuesAreRefused(t *testing.T) {
 			t.Errorf("%s %s encoded as %q", c.verb, c.args, canon)
 		}
 	}
-	for _, c := range []struct{ verb, args string }{{"swipe", `{"between":["Start","End"]}`}, {"wait", `{"cond":["file","-5"]}`},
+	for _, c := range []struct{ verb, args string }{{"gesture", `{"kind":"multitouch","values":["paths.json"]}`}, {"wait", `{"cond":["file","-5"]}`},
 		{"tap", `{"text":"--device=evil"}`}} {
 		args, err := raw(c.verb, c.args)
 		if err != nil {

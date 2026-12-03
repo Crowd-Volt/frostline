@@ -31,7 +31,7 @@ func skillRig(t *testing.T) (r *rig, home string) {
 // The DJ team, 11-29: `skill --install` through a laptop context installed on the box and printed a box path.
 func TestSkillInstallThroughAContextWritesOnThisMachine(t *testing.T) {
 	r, home := skillRig(t)
-	if code := r.run(t, "--json", "skill", "--install"); code != 0 {
+	if code := r.run(t, "--json", "mcp", "skill", "--install"); code != 0 {
 		t.Fatalf("code %d: %s %s", code, r.stdout, r.stderr)
 	}
 	want := filepath.Join(home, ".claude", "skills", "frostline", "SKILL.md")
@@ -72,7 +72,7 @@ func TestSkillInstallDirNamesTheRealPathAndReplacesALink(t *testing.T) {
 	if err := os.Symlink(other, filepath.Join("skills", "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
-	if code := r.run(t, "skill", "--install", "--dir", "skills"); code != 0 {
+	if code := r.run(t, "mcp", "skill", "--install", "--dir", "skills"); code != 0 {
 		t.Fatalf("code %d: %s %s", code, r.stdout, r.stderr)
 	}
 	here, err := os.Getwd()
@@ -96,16 +96,16 @@ func TestSkillInstallDirNamesTheRealPathAndReplacesALink(t *testing.T) {
 
 func TestSkillThroughAContextPrintsAndRefusesHere(t *testing.T) {
 	r, home := skillRig(t)
-	if code := r.run(t, "skill"); code != 0 || !strings.Contains(r.stdout.String(), "frostline skill --install") {
+	if code := r.run(t, "mcp", "skill"); code != 0 || !strings.Contains(r.stdout.String(), "frostline mcp skill --install") {
 		t.Fatalf("code %d: %s", code, r.stdout)
 	}
-	if code := r.run(t, "skill", "--print"); code != 0 || r.stdout.String() != schema.AgentSkill() {
+	if code := r.run(t, "mcp", "skill", "--print"); code != 0 || r.stdout.String() != schema.AgentSkill() {
 		t.Fatalf("code %d: %.80q %s", code, r.stdout, r.stderr)
 	}
-	if code := r.run(t, "help", "skill"); code != 0 || !strings.Contains(r.stdout.String(), "usage: frostline skill --install") {
+	if code := r.run(t, "mcp", "skill", "--help"); code != 2 || !strings.Contains(strings.ToLower(r.stdout.String()+r.stderr.String()), "usage: frostline mcp skill --install") {
 		t.Fatalf("code %d: %s %s", code, r.stdout, r.stderr)
 	}
-	for _, args := range [][]string{{"skill", "--dir", "d"}, {"skill", "--install", "--print"}, {"skill", "--install", "--bogus"}, {"skill", "--install", "--dir="}} {
+	for _, args := range [][]string{{"mcp", "skill", "--dir", "d"}, {"mcp", "skill", "--install", "--print"}, {"mcp", "skill", "--install", "--bogus"}, {"mcp", "skill", "--install", "--dir="}} {
 		if code := r.run(t, args...); code != 2 {
 			t.Fatalf("%v: code %d: %s %s", args, code, r.stdout, r.stderr)
 		}

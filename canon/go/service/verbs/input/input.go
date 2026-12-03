@@ -112,9 +112,9 @@ type Verbs struct { //nolint:govet // read order
 	// millisecond is one millisecond of `back`'s own waits; tests shorten it.
 	millisecond time.Duration
 	typing      Typing
-	// finder is the search `tap-label` looks for its label with.
+	// finder is the search `tap LABEL` looks for its label with.
 	finder service.Finder
-	// copies bounds the gesture files read for `multitouch`: a read can stay in the kernel after its call ends.
+	// copies bounds the gesture files read for `gesture multitouch`: a read can stay in the kernel after its call ends.
 	copies gestureCopies
 	// statusBar is the height of the device's status bar, 0 when it is not known.
 	statusBar StatusBar
@@ -275,22 +275,27 @@ func set(flag *bool) bool { return flag != nil && *flag }
 
 // common is what both input verbs take besides their own input.
 type common struct {
-	settle *schema.NumberOrText
-	hard   *float64
+	hard *float64
 	// expect is the call's --expect-*, nil without a condition.
 	expect *service.Conditions
-	noWait bool
-	strict bool
-	// inCall is --settle (or a verb that judges the screen itself, as `back` does): the call waits for the screen to settle and
-	// answers with the effect. Without it the call answers after delivery and the settle goes on in the background.
-	inCall bool
+	// noSettle is --no-settle: the call answers after delivery and the settle goes on in the background, where the server can
+	// carry it. Without it the call waits for the screen to settle and answers with the effect.
+	noSettle bool
+	strict   bool
+	// immediate is an input the call sends on its own account (back's nudge, a scroll): it never watches the screen. No flag asks for it.
+	immediate bool
 }
 
-// deferred says the call answers after delivery and leaves the screen's settle to the server: nothing asked to see the effect
-// in this call (--settle, --expect-*, --strict, a verb that judges the screen), the call is not --no-wait, and the server can
-// carry the settle (service.Request.Track).
+// skipsWatch says the call watches nothing after the input: an input the call sends on its own account, or --no-settle where
+// the server cannot carry the settle either.
+func (c common) skipsWatch(call *service.Request) bool {
+	return c.immediate || c.noSettle && !c.strict && c.expect == nil && call.Track == nil
+}
+
+// deferred says the call answers after delivery and leaves the screen's settle to the server: the call is --no-settle, nothing
+// asked to see the effect in this call (--expect-*, --strict), and the server can carry the settle (service.Request.Track).
 func (c common) deferred(call *service.Request) bool {
-	return !c.noWait && !c.inCall && !c.strict && c.expect == nil && call.Track != nil
+	return c.noSettle && !c.immediate && !c.strict && c.expect == nil && call.Track != nil
 }
 
 // refused is what only the old Python verb did, each with the command that does it after the input. There is no second
@@ -300,7 +305,7 @@ func refused(verb, flag string) string {
 	case "--only":
 		return "frostline " + verb + " ..., then frostline look --only buttons"
 	case "--verify-settle":
-		return "frostline " + verb + " ..., then frostline wait-stable"
+		return "frostline " + verb + " ..., then frostline wait --still"
 	case "--surprise-key", "--surprise-config", "--keep-target":
 		return "frostline " + verb + " ... without it, then frostline look   (the screen after the input)"
 	}
@@ -312,7 +317,7 @@ func supported(verb string, flags []string, own ...string) error {
 	for _, flag := range flags {
 		flag, _, _ = strings.Cut(flag, "=")
 		if !strings.HasPrefix(flag, "--") || flag == "--" || slices.Contains(own, flag) || slices.Contains(expectFlags(), flag) ||
-			slices.Contains([]string{"--no-wait", "--settle", "--settle-timeout", "--strict", "--deadline", "--timeout"}, flag) {
+			slices.Contains([]string{"--no-settle", "--settle-timeout", "--strict", "--deadline", "--timeout"}, flag) {
 			continue
 		}
 		next := refused(verb, flag)
@@ -320,14 +325,6 @@ func supported(verb string, flags []string, own ...string) error {
 			next = "frostline " + verb + " --help"
 		}
 		return refusal(next, "%s %s is not available: run it as its own command after the %s (next); nothing was sent", verb, flag, verb)
-	}
-	return nil
-}
-
-// check refuses a --settle-timeout that does not read, before the device is opened.
-func (c common) check() error {
-	if settleTime(c.settle, 1) == nil {
-		return refusal(timeHelp, "--settle-timeout '%s': use a number of seconds, 800ms, 1.5s, app:4s or wall:64s", text(c.settle))
 	}
 	return nil
 }
@@ -424,7 +421,7 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	// A held clock: the take runs the plan at its next step, so there is no screen to wait for or to read.
 	later := o.options.deferred(call) && o.device.Held == nil
 	wait := model.WaitSettle
-	if o.options.noWait || o.device.Held != nil || later {
+	if o.options.skipsWatch(call) || o.device.Held != nil || later {
 		wait = model.WaitImmediate
 	}
 	release := func() {}
@@ -447,13 +444,13 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	lap := call.Stages.Lap
 	switch {
 	case wait == model.WaitSettle || later:
-		before, cost, err := armSettle(ctx, device, o.options.settle)
+		before, cost, err := armSettle(ctx, device)
 		if err != nil {
 			return out, err
 		}
 		o.before, out.deviceNS = before, cost
 	case o.device.Held == nil:
-		o.before = readScreen(ctx, device) // wait-for --new compares with the screen before the input
+		o.before = readScreen(ctx, device) // wait --new compares with the screen before the input
 	}
 	lap("arm")
 	res, err := v.runner.Run(ctx, device)
@@ -510,7 +507,7 @@ func (o *opened) footer(s *sent) *footer {
 	out := &footer{Command: string(o.request.Call.Verb), Millis: tenth(float64(time.Since(o.request.Start)) / float64(time.Millisecond)),
 		FrameStep: o.device.Held}
 	if s.watched != nil {
-		if settle := settleTime(o.options.settle, o.scale()); settle != nil {
+		if settle := settleTime(o.scale()); settle != nil {
 			maps.Copy(o.times, settle.Durations)
 		}
 	}

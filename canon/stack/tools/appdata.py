@@ -9,7 +9,7 @@
                                      runs, so a session killed without its teardown keeps a recent save (a live copy: files that
                                      vanish mid-copy are skipped). Saves are serialized by store_lock(STORE).
 
-canon4.36 (lab 2 t104): every writer of a store (these saves, `frostline data clear`, --clear-state, push-file) holds
+canon4.36 (lab 2 t104): every writer of a store (these saves, `frostline state clear`, --clear-state, push-file) holds
 store_lock(STORE), a lock file next to the store, so clearing (which renames the store aside) cannot race a save. The teardown
 save leaves CONTROL/appdata-final (lab 3 v163: the launch's host-owned R/control/<run name>/, given with --control; the device
 can write PREFIX); a periodic save that gets the lock after it (or once run.sh wrote CONTROL/teardown), or that has no

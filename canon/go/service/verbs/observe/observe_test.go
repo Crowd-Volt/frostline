@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -158,7 +155,15 @@ func serve(t *testing.T, o *fakeObserver, verb, args string) answer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := service.SchemaDecoder(&cat, verb)([]byte(args))
+	grammar := verb
+	switch verb { // the two screen forms of `wait`: a label (wait-for) and --still (wait-stable)
+	case "wait-for":
+		grammar = "wait"
+	case "wait-stable":
+		grammar, args = "wait", strings.Replace(args, "{", `{"still":true,`, 1)
+		args = strings.Replace(args, ",}", "}", 1)
+	}
+	decoded, err := service.SchemaDecoder(&cat, grammar)([]byte(args))
 	if err != nil {
 		t.Fatalf("decode %s %s: %v", verb, args, err)
 	}
@@ -216,6 +221,25 @@ func TestWaitForTimesOutNamingCloseLabelsAndTheRetry(t *testing.T) {
 	}
 }
 
+// `wait LABEL --timeout 0` asks the screen once: a miss is not-found (nothing was waited for), a hit is the node, and a --gone
+// wait on a label that is there stays a timeout.
+func TestWaitWithNoTimeAnswersTheNodeOrNotFound(t *testing.T) {
+	t.Parallel()
+	screen := func() *fakeObserver { // a read takes time, as a device's does: one bounded by "now" would never be made
+		return &fakeObserver{readTakes: 100 * time.Millisecond, screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
+	}
+	got := serve(t, screen(), "wait-for", `{"label":"Genera","timeout":0}`)
+	if got.str("error") != "not-found" || got.code == 0 || strings.Contains(got.str("message"), "after") {
+		t.Errorf("miss: %s (exit %d)", got.stdout, got.code)
+	}
+	if got = serve(t, screen(), "wait-for", `{"label":"General","timeout":0}`); !got.flag("ok") || string(got.body["node"]) == "" {
+		t.Errorf("hit: %s", got.stdout)
+	}
+	if got = serve(t, screen(), "wait-for", `{"label":"General","gone":true,"timeout":0}`); got.str("error") != "timeout" {
+		t.Errorf("gone: %s", got.stdout)
+	}
+}
+
 func TestWaitForGoneNotesALabelNeverSeen(t *testing.T) {
 	t.Parallel()
 	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
@@ -239,20 +263,11 @@ func TestWaitForStopsForAnErrorAlertInsteadOfWaiting(t *testing.T) {
 	if !strings.Contains(got.str("message"), "an alert is on screen") || !strings.Contains(got.str("message"), "Something went wrong") {
 		t.Errorf("message %q", got.str("message"))
 	}
-	if !strings.Contains(got.str("next"), `tap-label "OK"`) {
+	if !strings.Contains(got.str("next"), `tap "OK"`) {
 		t.Errorf("next %q", got.str("next"))
 	}
 	if waited := o.clock.now.Sub(time.Unix(1000, 0)); waited > 5*time.Second {
 		t.Errorf("the wait lasted %v", waited)
-	}
-}
-
-func TestWaitForFailIfStopsOnTheLabelItNames(t *testing.T) {
-	t.Parallel()
-	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Loading", 200, 300)), screenOf(on(1, "Loading", 200, 300), on(2, "Payment declined", 200, 400))}}
-	got := serve(t, o, "wait-for", `{"label":"Receipt","timeout":30,"fail_if":["declined"]}`)
-	if got.str("error") != "expectation" || got.str("failed_on") != "Payment declined" || got.str("fail_if") != "declined" {
-		t.Fatalf("answer %s", got.stdout)
 	}
 }
 
@@ -279,40 +294,8 @@ func TestWaitForNewIgnoresWhatWasThereBeforeTheAction(t *testing.T) {
 func TestWaitForRefusesFlagsThatCannotBeCombined(t *testing.T) {
 	t.Parallel()
 	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
-	for _, args := range []string{`{"label":"x","new":true,"gone":true}`, `{"label":"x","appear_within":"2s"}`, `{"label":"x","new":true,"include_typed":true}`} {
+	for _, args := range []string{`{"label":"x","new":true,"gone":true}`} {
 		if got := serve(t, o, "wait-for", args); got.str("error") != "usage" || got.code != 2 {
-			t.Errorf("%s answered %s", args, got.stdout)
-		}
-	}
-}
-
-func TestFindListsMatchesInInterfacePointsAndNamesWhatIsHidden(t *testing.T) {
-	t.Parallel()
-	covered := false
-	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Continue", 200, 300), on(2, "Continue to checkout", 200, 500))},
-		hits: map[observe.NodeID]ports.Hit{2: {Hit: &covered, ByCls: "UIKeyboardView"}}}
-	got := serve(t, o, "find", `{"label":"Continue","contains":true}`)
-	var matches []map[string]any
-	_ = json.Unmarshal(got.body["matches"], &matches)
-	if len(matches) != 2 || matches[0]["label"] != "Continue" || matches[1]["hit"] != false || matches[1]["hit_by_cls"] != "UIKeyboardView" {
-		t.Fatalf("answer %s", got.stdout)
-	}
-	if _, has := matches[0]["hit"]; has {
-		t.Errorf("a node the hit test reaches carries no hit field: %v", matches[0])
-	}
-	if got = serve(t, o, "find", `{"label":"Continue","contains":true,"unique":true}`); got.str("error") != "ambiguous" || got.code != 13 {
-		t.Errorf("unique over two matches: %s", got.stdout)
-	}
-	if got = serve(t, o, "find", `{"label":"Nothing here"}`); got.str("error") != "not-found" || got.code != 7 || len(got.list("visible")) != 2 {
-		t.Errorf("not found: %s", got.stdout)
-	}
-}
-
-func TestFindRefusesToScrollWithoutASwipe(t *testing.T) {
-	t.Parallel()
-	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
-	for _, args := range []string{`{"label":"x","scroll":3}`} {
-		if got := serve(t, o, "find", args); got.str("error") != "usage" || got.str("next") == "" {
 			t.Errorf("%s answered %s", args, got.stdout)
 		}
 	}
@@ -462,122 +445,6 @@ func TestExpectFailureNamesForwardsThatAreDown(t *testing.T) {
 	}
 }
 
-// inked is a white frame with a dark block in the box x, y, w, h.
-func inked(x, y, w, h int) []byte {
-	raw := make([]byte, 402*874*4)
-	for i := range raw {
-		raw[i] = 255
-	}
-	for row := y; row < y+h; row++ {
-		for col := x; col < x+w; col++ {
-			offset := (row*402 + col) * 4
-			raw[offset], raw[offset+1], raw[offset+2] = 10, 10, 10
-		}
-	}
-	return raw
-}
-
-func TestFindDrawnMarksTheMatchesAndKeepsEveryCandidate(t *testing.T) {
-	t.Parallel()
-	// "Password" the caption has ink; the field of the same label is empty: both stay, each says whether it is drawn.
-	caption, field := on(1, "Password", 100, 200), on(2, "Password", 100, 300)
-	o := &fakeObserver{screens: []ports.Screen{screenOf(caption, field)}, pixels: inked(90, 195, 12, 6)}
-	got := serve(t, o, "find", `{"label":"Password","drawn":true}`)
-	if !got.flag("ok") {
-		t.Fatalf("answer %s", got.stdout)
-	}
-	var matches []struct {
-		Drawn bool `json:"drawn"`
-		I     int  `json:"i"`
-	}
-	_ = json.Unmarshal(got.body["matches"], &matches)
-	if len(matches) != 2 || !matches[0].Drawn || matches[1].Drawn || matches[0].I != 1 {
-		t.Errorf("matches %+v in %s", matches, got.stdout)
-	}
-	plain := serve(t, o, "find", `{"label":"Password"}`)
-	if strings.Contains(plain.stdout, `"drawn"`) {
-		t.Errorf("without --drawn a match says nothing of ink: %s", plain.stdout)
-	}
-}
-
-func TestFindDrawnFailsForALabelWithNoInk(t *testing.T) {
-	t.Parallel()
-	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Welcome", 100, 200))}}
-	got := serve(t, o, "find", `{"label":"Welcome","drawn":true}`)
-	if got.flag("ok") || got.str("error") != "not-drawn" || got.code != 1 {
-		t.Fatalf("answer %s (exit %d)", got.stdout, got.code)
-	}
-	if !strings.Contains(got.str("message"), "'Welcome' is in the ui-tree but not drawn: no ink in its frame") || !strings.Contains(got.stdout, `"ink":[0.0]`) {
-		t.Errorf("answer %s", got.stdout)
-	}
-	if !strings.Contains(got.str("next"), "tap --text LABEL") {
-		t.Errorf("next %q", got.str("next"))
-	}
-}
-
-// fakeText is an OCR that reads the same lines from every frame, or fails.
-type fakeText struct {
-	err   error
-	lines []observe.OCRLine
-	asked []bool // fetch, per call
-	sizes [][2]int
-}
-
-func (f *fakeText) ReadText(_ context.Context, frame ports.Pixels, fetch bool, _ io.Writer) ([]observe.OCRLine, error) {
-	f.asked = append(f.asked, fetch)
-	f.sizes = append(f.sizes, [2]int{frame.Width, frame.Height})
-	return f.lines, f.err
-}
-
-func ocrLine(words ...string) observe.OCRLine {
-	line := observe.OCRLine{Text: strings.Join(words, " ")}
-	for i, w := range words {
-		line.Words = append(line.Words, observe.OCRWord{Text: w, Conf: 90, Box: [4]float64{float64(10 + 60*i), 100, 50, 14}, Pass: "g3"})
-	}
-	return line
-}
-
-func TestFindDrawnAsksOCROnceWhenNoMatchHasInk(t *testing.T) {
-	t.Parallel()
-	// Python's rescue: no ink in either "Welcome" frame, and the frame's OCR reads "Welcome back": both matches are drawn "ocr".
-	text := &fakeText{lines: []observe.OCRLine{ocrLine("Settings"), ocrLine("Welcome", "back")}}
-	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Welcome", 100, 200), on(2, "Welcome", 100, 400))}, text: text, pixels: inked(0, 0, 0, 0)}
-	got := serve(t, o, "find", `{"label":"Welcome","drawn":true,"wait":1}`)
-	if !got.flag("ok") || got.code != 0 {
-		t.Fatalf("answer %s (exit %d)", got.stdout, got.code)
-	}
-	var matches []struct {
-		Drawn any `json:"drawn"`
-	}
-	_ = json.Unmarshal(got.body["matches"], &matches)
-	if len(matches) != 2 || matches[0].Drawn != "ocr" || matches[1].Drawn != "ocr" {
-		t.Errorf("matches %+v in %s", matches, got.stdout)
-	}
-	if len(text.asked) != 1 || !text.asked[0] || text.sizes[0] != [2]int{402, 874} {
-		t.Errorf("OCR asked %v with frames %v; Python asks once, at the end of the wait, and may fetch the engine", text.asked, text.sizes)
-	}
-}
-
-func TestFindDrawnSaysOCRDoesNotShowTheLabel(t *testing.T) {
-	t.Parallel()
-	for name, text := range map[string]*fakeText{
-		"other text": {lines: []observe.OCRLine{ocrLine("Sign", "in")}},
-		"no engine":  {err: errors.New("no OCR engine"), lines: []observe.OCRLine{ocrLine("Welcome")}},
-	} {
-		o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Welcome", 100, 200))}, text: text, env: map[string]string{"FROSTLINE_OCR_FETCH": "0"}}
-		got := serve(t, o, "find", `{"label":"Welcome","drawn":true}`)
-		if got.str("error") != "not-drawn" || got.code != 1 {
-			t.Fatalf("%s: answer %s (exit %d)", name, got.stdout, got.code)
-		}
-		if want := "'Welcome' is in the ui-tree but not drawn: no ink in its frame and OCR does not show it"; got.str("message") != want {
-			t.Errorf("%s: message %q, Python says %q", name, got.str("message"), want)
-		}
-		if len(text.asked) != 1 || text.asked[0] {
-			t.Errorf("%s: OCR asked %v; FROSTLINE_OCR_FETCH=0 keeps it from fetching", name, text.asked)
-		}
-	}
-}
-
 func TestExpectFailsWithItsScreenWhenTheLastReadIsSlow(t *testing.T) {
 	t.Parallel()
 	// A read of 400 ms that starts 300 ms before the end of the wait is not cut: the failure is the expectation, with the screen.
@@ -586,107 +453,4 @@ func TestExpectFailsWithItsScreenWhenTheLastReadIsSlow(t *testing.T) {
 	if got.str("error") != "expectation" || got.code != 16 || len(got.list("visible")) != 1 {
 		t.Fatalf("answer %s", got.stdout)
 	}
-}
-
-func listed(pos, hi float64, nodes ...observe.Node) ports.Screen {
-	axis := observe.Axis{Name: "y", D: [2]float64{0, 1}, Pos: json.Number(strconv.FormatFloat(pos, 'f', -1, 64)),
-		Min: json.Number("0"), Max: json.Number(strconv.FormatFloat(hi, 'f', -1, 64))}
-	screen := screenOf(nodes...)
-	screen.Scrollers = []observe.Scroller{{Class: "UICollectionView", Frame: [4]float64{0, 100, 402, 700}, Axes: []observe.Axis{axis}}}
-	return screen
-}
-
-// scrolling serves find with a swiper that moves the fake on to its next screen.
-func scrolling(t *testing.T, o *fakeObserver, args string) (answer, [][4]float64) {
-	t.Helper()
-	var swipes [][4]float64
-	cat, err := schema.Commands()
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoded, err := service.SchemaDecoder(&cat, "find")([]byte(args))
-	if err != nil {
-		t.Fatal(err)
-	}
-	o.clock = &fakeClock{now: time.Unix(1000, 0)}
-	var out, errs bytes.Buffer
-	call := &service.Request{Verb: "find", Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON, Commit: func() error { return nil }}
-	verbs := &Verbs{Open: func(context.Context, model.DeviceID) (ports.Observer, error) { return o, nil }, Clock: o.clock.Clock(),
-		Pages: pagesOf(func(_ context.Context, _ *service.Request, _ int, x0, y0, x1, y1 float64, ms int64) error {
-			if ms != observe.ScrollSwipeMS {
-				t.Errorf("a page takes %d ms", ms)
-			}
-			swipes = append(swipes, [4]float64{x0, y0, x1, y1})
-			return nil
-		})}
-	outcome, _ := verbs.handler("find")(t.Context(), call)
-	got := answer{stdout: out.String(), code: outcome.Code}
-	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &got.body); err != nil {
-		t.Fatalf("find %s answered %q: %v", args, out.String(), err)
-	}
-	return got, swipes
-}
-
-func TestFindScrollsToALabelFurtherDown(t *testing.T) {
-	t.Parallel()
-	o := &fakeObserver{screens: []ports.Screen{listed(0, 2000, on(1, "General", 200, 300)), listed(0, 2000, on(1, "General", 200, 300)),
-		listed(420, 2000, on(2, "Privacy", 200, 300)), listed(840, 2000, on(3, "Battery", 200, 300))}}
-	got, swipes := scrolling(t, o, `{"label":"Battery","scroll":5}`)
-	if !got.flag("ok") || len(swipes) != 2 {
-		t.Fatalf("answer %s after %d swipes", got.stdout, len(swipes))
-	}
-	// a page drags the finger up, through the middle of the list, 60% of its height
-	if swipes[0][1] <= swipes[0][3] || swipes[0][0] != 201 || swipes[0][1]-swipes[0][3] != 420 {
-		t.Errorf("first page %v", swipes[0])
-	}
-	if !strings.Contains(string(got.body["scroll"]), `"pages":2,"stopped":"found","requested":5,"container":"UICollectionView","axis":"y","offset":840,"range":[0,2000]`) {
-		t.Errorf("scroll %s", got.body["scroll"])
-	}
-}
-
-func TestFindScrollStopsAtTheEndOfTheContent(t *testing.T) {
-	t.Parallel()
-	o := &fakeObserver{screens: []ports.Screen{listed(0, 500, on(1, "General", 200, 300)), listed(0, 500, on(1, "General", 200, 300)),
-		listed(500, 500, on(2, "Privacy", 200, 300))}}
-	got, swipes := scrolling(t, o, `{"label":"Nowhere","scroll":6}`)
-	if got.flag("ok") || got.str("error") != "not-found" || len(swipes) != 1 {
-		t.Fatalf("answer %s after %d swipes", got.stdout, len(swipes))
-	}
-	if !strings.Contains(got.str("message"), "no visible node labelled 'Nowhere' after scrolling 1 page(s), stopped at the end of the content at offset 500 of 0..500") {
-		t.Errorf("message %q", got.str("message"))
-	}
-	if !strings.Contains(string(got.body["scroll"]), `"stopped":"end"`) {
-		t.Errorf("scroll %s", got.body["scroll"])
-	}
-}
-
-func TestFindScrollSaysWhenAPageDidNotMoveAnything(t *testing.T) {
-	t.Parallel()
-	o := &fakeObserver{screens: []ports.Screen{listed(0, 5000, on(1, "General", 200, 300))}}
-	got, swipes := scrolling(t, o, `{"label":"Nowhere","scroll":6}`)
-	if len(swipes) != 1 || !strings.Contains(got.str("message"), "stopped at a page that did not move the content") {
-		t.Fatalf("answer %s after %d swipes", got.stdout, len(swipes))
-	}
-	o = &fakeObserver{screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
-	got, swipes = scrolling(t, o, `{"label":"Nowhere","scroll":6}`)
-	if len(swipes) != 0 || !strings.Contains(got.str("message"), "stopped at no scrollable view on screen") {
-		t.Fatalf("answer %s after %d swipes", got.stdout, len(swipes))
-	}
-}
-
-func TestFindScrollIsSkippedForUniqueAndForALabelThatIsThere(t *testing.T) {
-	t.Parallel()
-	o := &fakeObserver{screens: []ports.Screen{listed(0, 5000, on(1, "General", 200, 300))}}
-	if got, swipes := scrolling(t, o, `{"label":"General","scroll":3}`); !got.flag("ok") || len(swipes) != 0 || strings.Contains(got.stdout, `"scroll"`) {
-		t.Errorf("a label on screen needs no page: %s", got.stdout)
-	}
-	if got, swipes := scrolling(t, o, `{"label":"Nowhere","scroll":3,"unique":true}`); got.str("error") != "not-found" || len(swipes) != 0 {
-		t.Errorf("unique never scrolls: %s", got.stdout)
-	}
-}
-
-func pagesOf(pager service.Pager) *service.Lent {
-	var slot service.Lent
-	slot.Set(pager)
-	return &slot
 }

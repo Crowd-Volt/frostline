@@ -1,5 +1,5 @@
 """The agent skill's Code Mode text against the real surface (the DJ team's skill gaps, 11-29): the example check runs and
-ends in an assertion, the shell-to-script table names real verbs and real methods, and teammate setup is `help team`."""
+ends in an assertion, the skill states the CLI-path-is-the-script-path rule, and teammate setup is `help team`."""
 
 import json
 import re
@@ -55,7 +55,7 @@ class SavedCheck(unittest.TestCase):
         self.assertIn("code screen after", out)
         self.assertEqual(
             [verb[0] for verb in seen],
-            ["tap-label", "type", "key", "look", "expect"],
+            ["tap", "type", "key", "look", "expect"],
             seen,
         )
         self.assertIn("Enter the code", " ".join(seen[-1]))
@@ -63,46 +63,32 @@ class SavedCheck(unittest.TestCase):
 
 
 class ShellToScript(unittest.TestCase):
-    rows = [
-        line
-        for line in SKILL.split(
-            "| Shell (after `frostline`) | Script |\n|---|---|\n", 1
-        )[1]
-        .split("\n\n", 1)[0]
-        .splitlines()
-        if line.startswith("|")
-    ]
+    """SURFACE-V2: the CLI path is the Code Mode path, so the skill carries a rule, not a shell-to-script table"""
 
-    def test_the_verbs_the_agent_missed_are_in_the_table(self) -> None:
-        text = "\n".join(self.rows)
-        for shell, script in (
-            ("back", 'd.tap("Go back")'),
-            ("wait-stable", "d.wait({still: true})"),
-            ("tap-label", "d.tap("),
-            ("screenshot", "d.look({image: true})"),
-            ("open-url", "d.device.openUrl("),
+    def test_there_is_no_shell_to_script_table(self) -> None:
+        self.assertNotIn("| Shell (after `frostline`) | Script |", SKILL)
+        for old in (
+            "`wait-for`",
+            "wait-stable",
+            "tap-label",
+            "push-file",
+            "ui-tree",
+            "`screenshot`",
         ):
-            with self.subTest(shell=shell):
-                self.assertTrue(
-                    any(
-                        shell in row.split("|")[1] and script in row.split("|")[2]
-                        for row in self.rows
-                    ),
-                    text,
-                )
+            with self.subTest(old=old):
+                self.assertNotIn(old, SKILL)
 
-    def test_every_row_names_real_shell_verbs_and_script_methods(self) -> None:
-        verbs = set(json.loads((HERE.parent / "verbs.json").read_text())["verbs"])
-        for row in self.rows:
-            shell, script = row.split("|")[1:3]
-            for command in re.findall(r"`([^`]+)`", shell):
-                with self.subTest(command=command):
-                    self.assertIn(command.split()[0], verbs)
-            calls = re.findall(r"\bd\.([A-Za-z]+(?:\.[A-Za-z]+)?)\(", script)
-            self.assertTrue(calls, row)
-            for call in calls:
-                with self.subTest(call=call):
-                    self.assertIn(call, METHODS)
+    def test_the_rule_is_stated_with_real_paths(self) -> None:
+        self.assertIn("is the CLI path camelCased", SKILL)
+        for path in (
+            "d.device.openUrl",
+            "d.state.push",
+            'd.key("back")',
+            "d.wait({still: true})",
+            "d.look({image: true})",
+        ):
+            with self.subTest(path=path):
+                self.assertIn(path, SKILL)
 
     def test_the_skill_never_names_a_method_the_surface_does_not_have(self) -> None:
         namespaces = set(RUN.CODE.surface()["namespaces"])
@@ -132,7 +118,7 @@ class OtherGaps(unittest.TestCase):
             "no label of their own",
             "d.tap(x, y)",
             "`[x, y, w, h]`",
-            "frostline ui-tree --all --json",
+            "frostline look --raw --json",
             "no-break spaces",
         ):
             self.assertIn(words, text)
@@ -155,11 +141,11 @@ class OtherGaps(unittest.TestCase):
 
         default, ceiling = int(RUN.DEFAULT_TIMEOUT_S), int(RUN.MAX_TIMEOUT_S)
         self.assertEqual(RunArgs().timeout, RUN.DEFAULT_TIMEOUT_S)
-        run = json.loads((HERE.parent / "verbs/run.json").read_text())["grammar"]
-        option = next(a for a in run["arguments"] if a["flags"] == ["--timeout"])
+        run = json.loads((HERE.parent / "verbs.json").read_text())["operations"]["run"]
+        option = next(a for a in run["args"] if a["flags"] == ["--timeout"])
         self.assertEqual(option["default"], RUN.DEFAULT_TIMEOUT_S)
         self.assertIn(f"(default {default}, max {ceiling})", option["help"])
-        self.assertNotIn("--timeout 60 ", run["epilog"])
+        self.assertNotIn("--timeout 60 ", run["cli"]["epilog"])
         self.assertIn(
             f"A script stops after {default} s of host time by default",
             RUN.typescript_declaration(),

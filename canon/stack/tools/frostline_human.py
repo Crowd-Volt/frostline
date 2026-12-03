@@ -4,7 +4,7 @@ The agent contract does not change: when stdout is not a terminal (MCP, scripts,
 prints the same single JSON object as before. On a terminal, this module turns those objects into a few plain lines,
 and turns failures into: what went wrong, why, and the exact next command (COPY.md is the copy deck).
 
-Also here: the no-argument overview, `frostline add` / `frostline apps` (install a simulator build once, by name),
+Also here: the no-argument overview, `frostline app add` / `frostline app list` (install a simulator build once, by name),
 and app name resolution for `frostline up NAME`.
 """
 import argparse
@@ -549,8 +549,8 @@ def tree_cut(reply: Mapping[str, Any]) -> dict[str, Any] | None:
     else:
         note = (f"This screen is bigger than one tree read keeps ({limit}), so the list is cut. This observer reads the app first and "
                 "the frontmost layer (the top window, a sheet, an alert) last, so those controls may be missing.")
-    note += " tap-label, wait-for and find search this same cut list, so a control that is not listed is not found by them either."
-    nxt = ("take a screenshot to see the screen, or narrow it: ui-tree without --all lists only what is on screen (--all lists "
+    note += " tap LABEL and wait LABEL search this same cut list, so a control that is not listed is not found by them either."
+    nxt = ("take a look --out PATH to see the screen, or narrow it: look lists only what is on screen (look --raw lists "
            "off-screen views too and is cut sooner); a very long list is the usual cause, so scroll it or close it first")
     return {'truncated': True, 'note': note, 'next': nxt}
 
@@ -572,34 +572,6 @@ def r_look(ui, o, cfg):
     if o.get('tree_next'):
         lines.append('  next: ' + o['tree_next'])
     return lines
-
-
-def _selftest_summary(k, c):
-    if not c.get('ok') and c.get('error'):
-        return c['error'][:120]
-    if k == 'kit':
-        return (c.get('tail') or [''])[-1].replace('kit verify: ', '')
-    if k == 'machine':
-        return '%d launch inputs derived%s' % (len(c.get('derived') or []), ', XCTest ready' if c.get('xctest') else '')
-    if k == 'systemd_user':
-        return c.get('detail') or ''
-    if k == 'cpus':
-        return 'app CPUs %s of %s' % (c.get('app_cpus'), c.get('online'))
-    if k == 'disk':
-        return '%s GB free' % c.get('free_gb')
-    if k == 'resources':
-        return 'launch memory limit %s GiB' % c.get('unit_memory_max_gib')
-    return ''
-
-
-def r_selftest(ui, o, cfg):
-    lines = []
-    for k, c in (o.get('checks') or {}).items():
-        lines.append('%s %-14s %s' % (ui.mark('ok' if c.get('ok') else 'fail'), k.replace('_', ' '), _dim(ui, _selftest_summary(k, c))))
-    lines.append(_ok(ui, 'Everything checks out.') if o.get('ok') else '%s Something needs fixing (above).' % ui.mark('fail'))
-    return lines
-
-
 
 
 def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
@@ -632,20 +604,20 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
 
 
 RENDER = {'screenshot': r_screenshot, 'tap': r_point,
-          'look': r_look, 'selftest': r_selftest, 'gc': r_gc}
+          'look': r_look, 'gc': r_gc}
 
 
 # ---------------------------------------------------------------------------------------------------- failures
 
 HINTS = {   # (cmd or '*', kind) -> (why, next)
-    ('*', 'no-session'): (None, 'frostline up NAME   (frostline apps lists them)'),
-    ('*', 'busy'): ('Another launch is using this box or device.', 'frostline devices   (what is running)'),   # L4-0247
+    ('*', 'no-session'): (None, 'frostline up NAME   (frostline app list lists them)'),
+    ('*', 'busy'): ('Another launch is using this box or device.', 'frostline device list   (what is running)'),   # L4-0247
     ('*', 'disk'): ('Launches need free space for their working copy.', 'df -h /var/lib/frostline   (then free some space)'),
     ('*', 'verify'): ("The installed kit or runtime isn't what this kit expects.", 'frostline doctor'),
     ('*', 'gone'): ('The app process exited.', 'frostline logs --native --tail 40   (then: frostline up again)'),
     ('*', 'timeout'): (None, 'frostline status   (or: frostline doctor)'),
-    ('*', 'not-found'): ('Nothing on screen has that label.', 'frostline ui-tree   (shows what is on screen)'),
-    ('up', 'launch-failed'): (None, 'frostline doctor   (explains the launch from its logs)'),
+    ('*', 'not-found'): ('Nothing on screen has that label.', 'frostline look   (shows what is on screen)'),
+    ('up', 'launch-failed'): (None, 'frostline autopsy   (explains the launch from its logs)'),
     ('*', 'usage'): (None, None),
 }
 
@@ -709,13 +681,13 @@ def overview(ui, cfg, read_session):
     lines.append('  Running   %s' % ((s.get('app') or {}).get('app_name', 'an app').removesuffix('.app') if s and s.get('state') == 'ready' else 'nothing'))
     lines.append('')
     if not ready:
-        steps = [('frostline setup', f"get iOS {_runtimes().default_version()} from Apple (about 12 min)"), ('frostline add MyApp.app', 'install your simulator build'),
+        steps = [('frostline setup', f"get iOS {_runtimes().default_version()} from Apple (about 12 min)"), ('frostline app add MyApp.app', 'install your simulator build'),
                  ('frostline up MyApp', 'launch it')]
     elif not apps:
-        steps = [('frostline add MyApp.app', 'install your simulator build'), ('frostline up settings', 'or open iOS Settings right now')]
+        steps = [('frostline app add MyApp.app', 'install your simulator build'), ('frostline up settings', 'or open iOS Settings right now')]
     else:
         steps = [('frostline up %s' % (apps[0]['name'] if ' ' not in apps[0]['name'] else json.dumps(apps[0]['name'])), 'launch an app'),
-                 ('frostline screenshot', 'save what is on screen'), ('frostline tap-label "Settings"', 'tap by label')]
+                 ('frostline look --out PATH', 'save what is on screen'), ('frostline tap "Settings"', 'tap by label')]
     w = max(len(c) for c, _ in steps)
     lines += ['  %s  %s' % (ui.c('1', c.ljust(w)), _dim(ui, d)) for c, d in steps]
     lines += ['', _dim(ui, '  All commands: frostline help   ·   Agents: frostline mcp   ·   Something off? frostline doctor')]
@@ -724,26 +696,26 @@ def overview(ui, cfg, read_session):
 
 HELP = [
     ('Get going', [('setup', 'get iOS {ios} from Apple and prepare this machine (once)'),
-                   ('add APP', 'install a simulator build (.app, .zip or .tar.gz)'),
-                   ('apps', 'list installed apps'),
-                   ('data list · data clear NAME', "apps' saved data (kept across sessions), erase one"),
+                   ('app add APP', 'install a simulator build (.app, .zip or .tar.gz)'),
+                   ('app list', 'list installed apps'),
+                   ('state list · state clear NAME', "apps' saved data and your snapshots (kept across sessions), erase one"),
                    ('up NAME', 'launch an app and wait for its first screen'),
                    ('down · down --all --wait', 'stop it; stop every device of yours and check nothing is left'),
-                   ('ps', 'what is up: devices, apps, time left, leftovers')]),
+                   ('device list', 'what is up: devices, apps, time left')]),
     ('Look and touch', [('look', 'the screen in one call: labels, roles, frames, verdict (--image adds the picture)'),
                         ('screenshot [PATH]', 'save the screen as PNG'),
-                        ('ui-tree', 'what is on screen: labels, buttons, positions'),
-                        ('tap X Y · tap-label TEXT', 'tap a point or a labelled element'),
+                        ('tap X Y · tap LABEL', 'tap a point or a labelled element'),
                         ('type TEXT · key return', 'type into the focused field, press a key'),
-                        ('swipe X1 Y1 X2 Y2 · back', 'swipe, go back'),
-                        ('wait-stable', 'wait until the screen stops changing')]),
+                        ('swipe X1 Y1 X2 Y2 · key back', 'swipe, go back'),
+                        ('wait --still', 'wait until the screen stops changing')]),
     ('Wait and check', [('wait --for CONDITION', 'ready, device-gone, cache-ready, background-idle, quiet [--hold S], run-done NAME, file PATH'),
-                        ('wait-for LABEL [--gone]', 'wait until a label is on screen, or has left (no sleeps)'),
+                        ('wait LABEL [--gone]', 'wait until a label is on screen, or has left (no sleeps)'),
                         ('expect --visible LABEL', 'check a step did what you assumed; also --expect-* on tap, type, swipe'),
                         ('record DIR --seconds N', 'every frame, with --video a clip'),
                         ('stats', "one measured window: the app's frame rate, memory, CPU"),
                         ('help time', 'durations and units (app time, wall time)')]),
-    ('When things go wrong', [('doctor [--host]', 'explain the last launch, or check this machine'),
+    ('When things go wrong', [('doctor', 'check this machine: kit, namespace service, systemd --user, CPUs, disk'),
+                              ('autopsy', 'explain the last launch'),
                               ('report', 'one scrubbed, audited bug bundle (.tar.gz) to send us'),
                               ('run show · run list', 'what a run was and how it ended'),
                               ('logs [--native] [--run last]', "the app's logs, live or of a finished run"),
@@ -772,7 +744,7 @@ def help_lines(ui):
 
 
 # ---------------------------------------------------------------------------------------------------- one flow format
-# lab 4 L4-0151: `frostline flow FILE.json` runs a scoreboard flow (canon/stack/scoreboard/flows/<app>.json: steps, waits,
+# lab 4 L4-0151: `frostline test flow FILE.json` runs a scoreboard flow (canon/stack/scoreboard/flows/<app>.json: steps, waits,
 # tap_hosted, fixture_cmd server checks, the flow's fixtures, {"secret": ...} values) through the scoreboard's own runner, so
 # agents and the scoreboard run one format. A .yaml/.yml file stays the Maestro subset that frostline.py runs itself.
 STATUS_BAR_TIME_HELP = ('show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent. '
@@ -799,28 +771,13 @@ def status_bar_variant(variant: str | None, value: str | None) -> str | None:
 FLOW_VALUE_OPTS = {'--app', '--secrets', '--output', '--variant', '--status-bar-time'}
 
 
-def scoreboard_file(argv):
-    """the .json file a `flow` argv names, or None (L4-0228)"""
-    if argv[:1] != ['flow']:
-        return None
-    skip = False
-    for x in argv[1:]:
-        if skip:
-            skip = False
-        elif x in FLOW_VALUE_OPTS:
-            skip = True
-        elif not x.startswith('-'):
-            return x if x.lower().endswith('.json') else None
-    return None
-
-
 def scoreboard_flow(argv, cli, device=None):
-    """argv = the CLI words from `flow` on. None for a Maestro YAML flow (or no file); else {'argv': [...]} to exec, or
+    """argv = the CLI words from `test flow` on. None for a Maestro YAML flow (or no file); else {'argv': [...]} to exec, or
     {'error': ..., 'message': ...}. The runner is found next to the flow (FILE's flows/ dir sits in the scoreboard), or at
     $FROSTLINE_SCOREBOARD, or in the kit (stack/scoreboard)."""
-    if argv[:1] != ['flow']:
+    if argv[:2] != ['test', 'flow']:
         return None
-    rest, f, skip = argv[1:], None, False
+    rest, f, skip = argv[2:], None, False
     for i, x in enumerate(rest):
         if skip:
             skip = False

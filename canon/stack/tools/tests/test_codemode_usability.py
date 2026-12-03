@@ -424,86 +424,9 @@ class Clock(unittest.TestCase):
 
 
 @needs_node
-class TapAndDiff(unittest.TestCase):
-    def sheet_device(self) -> Device:
-        """the sheet joins the tree only after the screen has been waited on, as a sliding sheet does"""
-        state = {"settled": False}
-
-        def view(argv: list[str]) -> dict[str, Any]:
-            return tree("Home", "Go", *(("Share Sheet",) if state["settled"] else ()))
-
-        def wait(argv: list[str]) -> dict[str, Any]:
-            state["settled"] = True
-            return {"ok": True, "cmd": "wait-stable", "still": True}
-
-        return Device(**{"ui-tree": view, "wait-stable": wait})
-
-    def test_the_diff_waits_for_the_sheet_to_settle(self) -> None:
-        code, out, _ = bridge.run_guest(
-            'const r = fl.tap_and_diff("Go"); return {added: r.diff.added.map(x => x.label), settled: r.settled}',
-            self.sheet_device(),
-        )
-        self.assertEqual(
-            (code, json.loads(out)),
-            (0, {"added": ["Share Sheet"], "settled": True}),
-            out,
-        )
-
-    def test_the_settle_wait_is_app_time_and_capped_at_three_app_seconds(self) -> None:
-        argvs: list[list[str]] = []
-        device = self.sheet_device()
-        inner = device.replies["wait-stable"]
-
-        def spy(argv: list[str]) -> dict[str, Any]:
-            argvs.append(argv[3:])
-            return dict(inner) if isinstance(inner, dict) else inner(argv)
-
-        device.replies["wait-stable"] = spy
-        code, out, _ = bridge.run_guest(
-            'fl.tap_and_diff("Go", {settle_ms: 500}); return 1', device
-        )
-        self.assertEqual(code, 0, out)
-        self.assertEqual(
-            argvs, [["wait-stable", "app:500ms", "--or-after", "app:3.000s"]]
-        )
-
-    def test_settle_ms_is_zero_or_fifty_to_three_thousand(self) -> None:
-        for bad in (10, 4000, -1, 1.5):
-            with self.subTest(bad=bad):
-                device = self.sheet_device()
-                code, out, _ = bridge.run_guest(
-                    f'try {{ fl.tap_and_diff("Go", {{settle_ms: {bad}}}) }} catch (e) {{ return e.name }}\nreturn "ran"',
-                    device,
-                )
-                self.assertEqual((code, out.strip()), (0, "RangeError"), out)
-                self.assertNotIn("tap-label", device.verbs)
-
-    def test_settle_ms_zero_diffs_at_once(self) -> None:
-        code, out, _ = bridge.run_guest(
-            'const r = fl.tap_and_diff("Go", {settle_ms: 0}); return r.diff.added.length',
-            self.sheet_device(),
-        )
-        self.assertEqual((code, out.strip()), (0, "0"), out)
-
-    def test_a_screen_that_never_settles_is_reported_not_fatal(self) -> None:
-        device = Device(
-            **{
-                "wait-stable": {
-                    "ok": False,
-                    "cmd": "wait-stable",
-                    "error": "timeout",
-                    "message": "still moving",
-                }
-            }
-        )
-        code, out, _ = bridge.run_guest('return fl.tap_and_diff("Go").settled', device)
-        self.assertEqual((code, out.strip()), (0, "false"), out)
-
-
-@needs_node
 class AssertClean(unittest.TestCase):
     def test_it_says_what_was_incomplete(self) -> None:
-        device = Device(**{"ui-tree": tree("Home", ax_skipped=3, ax_budget_hit=True)})
+        device = Device(**{"look": tree("Home", ax_skipped=3, ax_budget_hit=True)})
         code, out, _ = bridge.run_guest("return fl.assert_clean()", device)
         self.assertEqual(code, 0, out)
         got = json.loads(out)
@@ -529,13 +452,13 @@ class AssertClean(unittest.TestCase):
             time.sleep(0.2)
             return tree("Home")
 
-        device = Device(**{"ui-tree": slow_tree})
+        device = Device(**{"look": slow_tree})
         code, out, _ = bridge.run_guest(
             "return fl.assert_clean({check_logs: true, timeout: 0.1})", device
         )
         self.assertEqual(code, 0, out)
         got = json.loads(out)
-        self.assertEqual(device.verbs, ["ui-tree"])
+        self.assertEqual(device.verbs, ["look"])
         self.assertEqual(
             got["incomplete"],
             [
@@ -563,7 +486,7 @@ class AssertClean(unittest.TestCase):
             "return fl.assert_clean({check_logs: true, timeout: 0.1})", device
         )
         self.assertEqual(code, 0, out)
-        self.assertEqual(device.verbs, ["ui-tree", "logs"])
+        self.assertEqual(device.verbs, ["look", "logs"])
         self.assertEqual(
             json.loads(out)["incomplete"],
             ["the native log check was skipped: the 0.1 s budget was spent"],
@@ -649,7 +572,7 @@ class Messages(unittest.TestCase):
         }
         code, out, broker = bridge.run_guest(
             'try { d.device.openUrl({url: "nosuch://x/y?token=secret"}) } catch (e) { return [e.name, e.code, e.message, e.url_schemes] }',
-            Device(**{"open-url": refused}),
+            Device(device=refused),
         )
         self.assertEqual(code, 0, out)
         name, error, message, schemes = json.loads(out)
@@ -660,21 +583,6 @@ class Messages(unittest.TestCase):
         self.assertIn("'nosuch'", message)
         self.assertIn("demo, toy", message)
         self.assertNotIn("token", message)
-        self.assertIsNone(broker.first_failure)
-
-
-@needs_node
-class Artifacts(unittest.TestCase):
-    def test_fl_artifacts_throws_the_same_error_as_every_other_call(self) -> None:
-        code, out, broker = bridge.run_guest(
-            f'try {{ fl.artifacts.read("{"0" * 32}") }} catch (e) {{ return [e.name, e.code, e.call] }}',
-            Device(),
-        )
-        self.assertEqual(
-            (code, json.loads(out)),
-            (0, ["FrostlineError", "not-found", "artifacts.read"]),
-            out,
-        )
         self.assertIsNone(broker.first_failure)
 
 
@@ -861,11 +769,6 @@ class Examples(unittest.TestCase):
         code, out, _ = self.run_example("time-a-call.js", slow)
         self.assertEqual(code, 0, out)
         self.assertGreaterEqual(json.loads(out)["ms"], 25)
-
-    def test_tap_and_see_the_sheet(self) -> None:
-        device = TapAndDiff().sheet_device()
-        code, out, _ = self.run_example("tap-and-see-sheet.js", device)
-        self.assertEqual((code, out.strip()), (0, "Share Sheet"), out)
 
 
 if __name__ == "__main__":

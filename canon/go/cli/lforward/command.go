@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,7 +23,7 @@ type Failure struct {
 
 func (f *Failure) Error() string { return f.Message }
 
-// Row is a forward as `forward status` shows it: its state file and a health word.
+// Row is a forward as this machine records it: its state file and a health word.
 type Row struct {
 	State
 }
@@ -40,7 +41,7 @@ func Health(s *State) string {
 	return "listening"
 }
 
-// Rows are this context's live forwards, then the ones that ended within the last hour, for `forward status`.
+// Rows are this context's live forwards, then the ones that ended within the last hour.
 func (s Store) Rows(contextName, device string) []Row {
 	live := s.List(contextName, device)
 	rows := make([]Row, 0, len(live))
@@ -71,16 +72,22 @@ type Launch func(log *os.File) (*Child, error)
 // StartTimeout is how long a start waits for the box end to answer.
 const StartTimeout = 30 * time.Second
 
-// Start runs one new forward: it refuses a target the allowlist does not name, starts the daemon, and returns its state when
+// Start runs one new forward: it refuses a target that is not on this machine's loopback, starts the daemon, and returns its state when
 // the box end is listening (or why it is not). The device then reaches the address the state names.
 func Start(ctx context.Context, store Store, contextName, device string, spec Spec, launch Launch, wait time.Duration) (State, *Failure) {
-	if !slices.Contains(store.Allowed(contextName), spec.To) {
+	if !Loopback(spec.To) {
 		return State{}, &Failure{Kind: "not-allowed", Code: 3,
-			Message: spec.To + " is not on this machine's forward allowlist (default: nothing may be forwarded)",
-			Next:    "frostline forward allow " + spec.To + "   (once; then repeat this command)"}
+			Message: spec.To + " is not on this machine's loopback: a forward carries the device to a backend you run here (localhost:PORT)",
+			Next:    "frostline net forward " + strconv.Itoa(spec.Port) + " --to localhost:PORT"}
+	}
+	if err := CheckTarget(ctx, spec.To); err != nil {
+		return State{}, &Failure{Kind: "not-allowed", Code: 3,
+			Message: spec.To + " is another account's or the system's: a forward carries the device only to servers you run yourself " +
+				"and the ports Docker publishes",
+			Next: "frostline net forward " + strconv.Itoa(spec.Port) + " --to localhost:PORT   (a server of your own)"}
 	}
 	if slices.ContainsFunc(store.List(contextName, device), func(s State) bool { return s.ID == spec.ID }) {
-		return State{}, &Failure{Kind: "exists", Code: 2, Message: fmt.Sprintf("port %d is already forwarded for this device from this machine", spec.Port), Next: fmt.Sprintf("frostline forward rm %d", spec.Port)}
+		return State{}, &Failure{Kind: "exists", Code: 2, Message: fmt.Sprintf("port %d is already forwarded for this device from this machine", spec.Port), Next: fmt.Sprintf("frostline net forward %d --end", spec.Port)}
 	}
 	if err := ensurePrivateDir(store.Dir()); err != nil {
 		return State{}, &Failure{Kind: "forward", Code: 1, Message: err.Error()}
@@ -139,7 +146,7 @@ func startFailure(logPath, fallback string) *Failure {
 	return &Failure{Kind: "forward", Code: 1, Message: "the forward did not start: " + firstNonEmpty(tail, fallback, "the daemon exited")}
 }
 
-// RemoveTarget reads the words of `forward rm`: the id of the forward, and whether it is all of them (--all).
+// RemoveTarget reads the words of `net forward --end`: the id of the forward, and whether it is all of them (--all).
 func RemoveTarget(args []string) (id string, all bool) {
 	for _, arg := range args {
 		if arg == "--all" {
@@ -167,7 +174,7 @@ func Remove(ctx context.Context, store Store, contextName, device, id string, al
 		if name == "" {
 			name = "(name one)"
 		}
-		return nil, nil, &Failure{Kind: "not-found", Code: 2, Message: "no forward " + name + " from this machine", Next: "frostline forward ls"}
+		return nil, nil, &Failure{Kind: "not-found", Code: 2, Message: "no forward " + name + " from this machine", Next: "frostline net status"}
 	}
 	for i := range pick {
 		if LockHeld(lockPath(store.StatePath(contextName, device, pick[i].ID))) && pick[i].PID > 1 {

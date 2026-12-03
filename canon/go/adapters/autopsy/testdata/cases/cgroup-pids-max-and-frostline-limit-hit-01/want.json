@@ -123,7 +123,7 @@
     {
      "layer": "resource-limit",
      "action": "Audit thread/process leaks or raise the device TasksMax/pids.max budget.",
-     "command": "frostline ps --json",
+     "command": "frostline device list --json",
      "evidence": [
       "controller/unit-cgroup.json:1"
      ],
@@ -146,6 +146,6 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline ps --json"
+  "next": "frostline device list --json"
  }
 }

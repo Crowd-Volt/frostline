@@ -63,9 +63,7 @@ class Switches(unittest.TestCase):
         on = {'FROSTLINE_ADAPTIVE_RATE': '1'}
         self.assertIn('off by default', RATE.why_off({}, env={}))
         self.assertIsNone(RATE.why_off({}, env=on))
-        self.assertIsNone(RATE.why_off({'frame_rate_mode': 'adaptive'}, env={}))
         self.assertIn('off by default', RATE.why_off({}, env={'FROSTLINE_ADAPTIVE_RATE': '0'}))
-        self.assertEqual(RATE.why_off({'frame_rate_mode': 'fixed'}, env=on), 'up --frame-rate fixed')
         self.assertEqual(RATE.why_off({'time_scale': {'n': 4}}, env=on), 'time scale')
         self.assertEqual(RATE.why_off({}, env=dict(on, FROSTLINE_CHILD_ENV_FROSTLINE_FRAME_STEP='/frames/display.step')), 'frame-step take')
 

@@ -40,7 +40,7 @@ func TestEveryWireCodeIsAClassWhoseCodeItIs(t *testing.T) {
 func TestAFailureAnswersWithItsObjectItsLinesAndItsExit(t *testing.T) {
 	t.Parallel()
 	f := Fail(ClassNotFound, "no label LOGIN").WithText("why", "x").WithInts("screen", []int64{402, 874}).Took(12.34)
-	f.Next = "frostline ui-tree"
+	f.Next = "frostline look"
 	for _, mode := range []wire.OutputMode{wire.OutputJSON, wire.OutputHuman} {
 		var out, errOut bytes.Buffer
 		c := &Request{Output: mode, Stdout: &out, Stderr: &errOut, Reply: wire.ReplyText, Verb: "look"}
@@ -51,10 +51,10 @@ func TestAFailureAnswersWithItsObjectItsLinesAndItsExit(t *testing.T) {
 		if mode == wire.OutputJSON {
 			var obj map[string]any
 			if err := json.Unmarshal(out.Bytes(), &obj); err != nil || obj["ok"] != false || obj["cmd"] != "look" || obj["error"] != "not-found" ||
-				obj["next"] != "frostline ui-tree" || obj["ms"] != 12.3 || obj["why"] != "x" || errOut.Len() != 0 {
+				obj["next"] != "frostline look" || obj["ms"] != 12.3 || obj["why"] != "x" || errOut.Len() != 0 {
 				t.Fatalf("object %q (%v)", out.String(), err)
 			}
-		} else if out.Len() != 0 || errOut.String() != "x No label LOGIN.\n  Next:  frostline ui-tree\n" {
+		} else if out.Len() != 0 || errOut.String() != "x No label LOGIN.\n  Next:  frostline look\n" {
 			t.Fatalf("lines %q / %q", out.String(), errOut.String())
 		}
 	}

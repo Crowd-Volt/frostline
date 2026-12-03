@@ -234,7 +234,7 @@
     {
      "layer": "runtime",
      "action": "Check the cited ENOSYS / Mach lookup failures immediately before exit.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stdout.log:7",
       "stdout.log:1",
@@ -272,7 +272,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: darlingserver crashed with SIGILL.",
@@ -281,6 +281,6 @@
   "  UI        nodes=5 alerts=3 focused=none frames=2",
   "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
   "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [stdout.log:7, stdout.log:1, stdout.log:16, stdout.log:19]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

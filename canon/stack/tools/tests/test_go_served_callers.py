@@ -26,16 +26,12 @@ PROCESS = ("subprocess", "host.subprocess")
 
 
 def go_verbs() -> set[str]:
-    found = set()
-    for path in (TOOLS / "verbs").glob("*.json"):
-        source = json.loads(path.read_text())
-        if (
-            isinstance(source, dict)
-            and source.get("impl") == "go"
-            and not source["name"].startswith("_")
-        ):
-            found.add(source["name"])
-    return found
+    operations = json.loads((TOOLS / "verbs.json").read_text())["operations"]
+    return {
+        name
+        for name, operation in operations.items()
+        if operation["impl"] == "go" and not name.startswith("_")
+    }
 
 
 def callee(node: ast.Call) -> str:
@@ -93,12 +89,12 @@ class GoServedCallers(unittest.TestCase):
         me = ["python", "-B", "frostline.py", "--device", "bgcache"]
         with mock.patch.object(F, "INSTALLED", True):
             self.assertEqual(
-                F.via_front(me, ["ui-tree"]),
-                [F.KIT_FRONT, "--device", "bgcache", "ui-tree"],
+                F.via_front(me, ["look", "--raw"]),
+                [F.KIT_FRONT, "--device", "bgcache", "look", "--raw"],
             )
-            self.assertEqual(F.via_front(me, ["ocr", "a"]), [*me, "ocr", "a"])
+            self.assertEqual(F.via_front(me, ["_ocr", "a"]), [*me, "_ocr", "a"])
         with mock.patch.object(F, "INSTALLED", False):
-            self.assertEqual(F.via_front(me, ["ui-tree"]), [*me, "ui-tree"])
+            self.assertEqual(F.via_front(me, ["look", "--raw"]), [*me, "look", "--raw"])
 
     def test_a_child_verb_the_core_serves_runs_through_the_front(self) -> None:
         seen = []
@@ -111,8 +107,8 @@ class GoServedCallers(unittest.TestCase):
             mock.patch.object(F, "INSTALLED", True),
             mock.patch.object(F.subprocess, "run", run),
         ):
-            F._capture_child(["find", "--unique", "Done"], 5, mock.Mock())
-            F._capture_child(["ocr", "a"], 5, mock.Mock())
+            F._capture_child(["look", "--only", "buttons"], 5, mock.Mock())
+            F._capture_child(["_ocr", "a"], 5, mock.Mock())
         self.assertEqual(seen[0][0], F.KIT_FRONT)
         self.assertEqual(seen[1][0], sys.executable)
 

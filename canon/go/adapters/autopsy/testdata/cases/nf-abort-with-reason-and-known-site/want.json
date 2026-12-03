@@ -94,7 +94,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stderr.log:2",
       "stderr.log:4",
@@ -127,7 +127,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [abort / runtime]: app crashed with SIGABRT at _xpc_connection_handle_disconnect_event.cold.1 (libxpc.dylib).",
@@ -136,6 +136,6 @@
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   runtime (medium): Matched known Frostline/Darling runtime signature libxpc-invalid-recv-port.",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stderr.log:2, stderr.log:4, stderr.log:4]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

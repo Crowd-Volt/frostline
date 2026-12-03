@@ -252,16 +252,9 @@ func (r *Runtime) Threads(_ context.Context, as ports.RunAs, seconds float64) (p
 
 // Doctor implements ports.Reader.
 func (r *Runtime) Doctor(_ context.Context, as ports.RunAs, q *ports.DoctorQuery) (ports.Report, error) {
-	r.note(&Call{Method: "state.doctor", As: as, Run: runOf(q)})
+	r.note(&Call{Method: "state.doctor", As: as})
 	if r.DoctorFn != nil {
 		return r.DoctorFn(as, q)
 	}
 	return ports.Report{}, nil
-}
-
-func runOf(q *ports.DoctorQuery) string {
-	if q == nil {
-		return ""
-	}
-	return q.Run
 }

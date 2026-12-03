@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -92,8 +93,8 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	raw := argv
 	argv, solo := argparse.TakeSolo(argv)
 	argv, contextName, contextOK := takeContext(argv)
-	_, explicitDevice := takeDevice(argv, "")
-	argv, device := takeDevice(argv, app.getenv("FROSTLINE_DEVICE"))
+	_, explicitDevice := callerio.TakeDevice(argv, "")
+	argv, device := callerio.TakeDevice(argv, app.getenv("FROSTLINE_DEVICE"))
 	if solo {
 		// --solo names the box's single session: a device given with it is a contradiction, the environment's is ignored.
 		if explicitDevice != "" {
@@ -118,7 +119,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if len(tokens) > 0 {
 		command = tokens[0]
 	}
-	if route, served := soloServedByFront(tokens); solo && served {
+	if route, served := callerio.SoloServedByFront(tokens); solo && served {
 		// These routes run in the front and have no single-session meaning: refuse rather than drop --solo.
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage,
 			"--solo is not supported for "+route, "frostline help "+command, 2)
@@ -184,7 +185,11 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if len(argv) > 0 && argv[0] == "_dispatch" {
 		return writeFailure(app.stderr, errInternalUsage)
 	}
-	if kind, text, next := refusal.Command(tokens); text != "" && !dispatchOnly {
+	known := func(path string) bool { _, ok := catalog.Verbs[path]; return ok }
+	if kind, text, next, renamed := refusal.Command(tokens, known); text != "" && !dispatchOnly {
+		if renamed != nil {
+			return renamed.Write(app.stdout, app.stderr, command, jsonMode)
+		}
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, kind, text, next, 2)
 	}
 	if len(tokens) > 0 && command == "up" && exposesAppURL(tokens[1:]) {
@@ -203,7 +208,8 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return writeCommandError(app.stdout, app.stderr, "_enroll", jsonMode, render.ClientPermission, "invites require a direct shell as your Unix account", "ask an administrator at a direct shell", 2)
 	}
 	if forwardMutation(tokens) && restrictedOrigin(app.lookupEnv) {
-		return writeCommandError(app.stdout, app.stderr, "forward", jsonMode, render.ClientPermission, "forward changes require a direct shell as your Unix account", "frostline forward ls", 2)
+		return writeCommandError(app.stdout, app.stderr, "net forward", jsonMode, render.ClientPermission,
+			"forward changes require a direct shell as your Unix account", "frostline net status", 2)
 	}
 	if !dispatchOnly {
 		caller, rc, rerr := app.resolveRemote(contextName)
@@ -211,7 +217,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			return app.remoteFailure(command, jsonMode, rerr)
 		}
 		if caller != nil {
-			if refusal := remoteRefusal(command); refusal != "" {
+			if refusal := remoteRefusal(command, catalog.RouteVerb(tokens)); refusal != "" {
 				return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, refusal, sshNext(&rc, tokens), 2)
 			}
 			app.remote = caller
@@ -223,7 +229,10 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 				_, words, _, extJSON := extensionCommand(argv)
 				return app.rnCommand(ctx, words, &rc, device, jsonMode || extJSON)
 			}
-			if command == "forward" {
+			if rn.IsStep(command) {
+				return app.rnCommand(ctx, tokens, &rc, device, jsonMode)
+			}
+			if len(tokens) > 1 && command == "net" && tokens[1] == "forward" {
 				if code, handled := app.forwardThroughContext(ctx, tokens, &rc, device, jsonMode); handled {
 					return code
 				}
@@ -231,11 +240,17 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			if command == "mcp" {
 				return app.contextMCP(ctx, tokens, &rc, device, explicitDevice, jsonMode)
 			}
-			if command == "skill" && len(tokens) > 0 {
-				here := frontdocs.Machine{Out: app.stdout, Home: app.getenv("HOME"), Context: rc.Name, JSON: jsonMode}
-				return app.answered("skill", jsonMode, here.Skill(tokens[1:]))
-			}
 		}
+	}
+	if !dispatchOnly && app.remote == nil && rn.IsStep(command) {
+		if device == "" {
+			device = wire.DeviceID(app.getenv("FROSTLINE_DEVICE"))
+		}
+		return app.rnCommand(ctx, tokens, nil, device, jsonMode)
+	}
+	if !dispatchOnly && app.remote == nil && command == "net" && len(tokens) > 1 && tokens[1] == "forward" && !helpRequested(tokens[2:]) {
+		return writeCommandError(app.stdout, app.stderr, "net forward", jsonMode, render.ClientUsage,
+			"net forward runs on the machine that holds the backend, through a login to the box", "frostline help team", 2)
 	}
 	if !dispatchOnly && app.remote == nil && command == "rn" {
 		_, words, extDevice, extJSON := extensionCommand(raw)
@@ -263,7 +278,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			}
 		}
 	}
-	if problem := deviceProblem(device, command); problem != "" {
+	if problem := deviceProblem(device, catalog.RouteVerb(tokens)); problem != "" {
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
 	}
 	if message, next, refused := team.StrangerRefusal(&app.admin, app.uid, command, tokens); refused && app.remote == nil {
@@ -275,21 +290,17 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		}
 	}
 	if !dispatchOnly && app.remote == nil {
-		if code, handled := app.routeMCP(ctx, tokens, device, kit); handled {
+		if code, handled := app.routeMCP(ctx, tokens, device, kit, jsonMode); handled {
 			return code
 		}
 	}
-	if status, known := schema.CoreRoute(command); app.remote == nil && status != schema.RoutePublic && (known || builtIn(&catalog, command)) {
+	if status, known := schema.CoreRoute(catalog.RouteVerb(tokens)); app.remote == nil && status != schema.RoutePublic && (known || builtIn(&catalog, command)) {
 		return app.legacy(kit, raw)
 	}
 	parsed, err := argparse.Parse(&catalog, argv, opts)
 	if err != nil {
 		var usage *argparse.UsageError
 		if errors.As(err, &usage) {
-			if parsed.JSON && command == "screenshot" && !dispatchOnly && !slices.Contains(tokens, "-") {
-				writeScreenshotError(app, "usage", usage.Message, "frostline status", 2)
-				return usage.ExitCode()
-			}
 			return usage.Print(app.stdout, app.stderr, parsed.JSON, tty.Stderr && app.getenv("NO_COLOR") == "")
 		}
 		return writeFailure(app.stderr, err)
@@ -314,12 +325,15 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	device := target.device
 	cwd := callerio.SettleWorkingDirectory()
 	var err error
-	verb, _, _ := strings.Cut(parsed.Verb, " ")
+	verb := parsed.Verb // a path verb is called as its path (`state clear`); the others as their first word
+	if _, isPath := catalog.Verbs[parsed.Verb]; !isPath || !catalog.Callable(parsed.Verb) {
+		verb, _, _ = strings.Cut(parsed.Verb, " ")
+	}
 	grammar := catalog.Parser(parsed.Verb)
 	home, _ := os.UserHomeDir()
 	var shot *screenshotReply
-	if verb == "screenshot" && !dispatchOnly {
-		shot = screenshotResult(parsed.Args, cwd, home)
+	if verb == "look" && !dispatchOnly {
+		shot = lookOutResult(parsed.Args, home)
 		if shot != nil {
 			if kind, message := screenshotDestination(shot.path); kind != "" {
 				writeScreenshotFailure(app, parsed.JSON, kind, message, screenshotDestinationNext, 2)
@@ -328,10 +342,10 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		}
 	}
 	var flowEnv map[string]string
-	if verb == "flow" {
+	if parsed.Verb == "test flow" {
 		flowEnv, err = callerio.FlowEnv(ctx, parsed.Args, home, app.stdin)
 		if err != nil {
-			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help flow", 2)
+			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline test flow --help", 2)
 		}
 	}
 	var launchSecrets map[string]string
@@ -375,6 +389,11 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	if shot != nil {
 		call.Output = wire.OutputJSON
 		streams.Stdout = &shot.output
+	}
+	var carried *bytes.Buffer // `net status` through a context: the box's reply, with what this machine carries added to it
+	if app.remote != nil && parsed.Verb == "net status" && shot == nil {
+		carried = new(bytes.Buffer)
+		streams.Stdout = carried
 	}
 	if callerio.StreamsInput(catalog, verb, args) {
 		streams.Stdin = app.stdin
@@ -427,6 +446,9 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		}
 		return writeFailure(app.stderr, err)
 	}
+	if carried != nil {
+		return app.writeNetStatus(carried.Bytes(), reply.Code, parsed.JSON, app.remoteContext, device)
+	}
 	if shot != nil {
 		if reply.Code == 0 && !shot.published {
 			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, "the service returned no screenshot artifact", "frostline status", 125)
@@ -472,48 +494,6 @@ func jsonOutput(stdoutTTY bool, mode string) bool {
 	}
 }
 
-// soloServedByFront names the route when the front answers it itself, which cannot carry --solo to the core or Python.
-func soloServedByFront(tokens []string) (string, bool) {
-	if len(tokens) == 0 {
-		return "", false
-	}
-	switch tokens[0] {
-	case "mcp", "serve", "team", "compare", "version", "--version":
-		return tokens[0], true
-	case "forward":
-		if len(tokens) > 1 && tokens[1] == "agent" {
-			return "forward agent", true
-		}
-	}
-	return "", false
-}
-
-func takeDevice(argv []string, environmentDevice string) ([]string, wire.DeviceID) {
-	result := make([]string, 0, len(argv))
-	var explicit string
-	found := false
-	for i := 0; i < len(argv); i++ {
-		token := argv[i]
-		if token == "--" || token == "exec" {
-			result = append(result, argv[i:]...)
-			break
-		}
-		switch {
-		case !found && token == "--device" && i+1 < len(argv):
-			i++
-			explicit, found = argv[i], true
-		case !found && strings.HasPrefix(token, "--device="):
-			explicit, found = strings.TrimPrefix(token, "--device="), true
-		default:
-			result = append(result, token)
-		}
-	}
-	if explicit == "" {
-		explicit = environmentDevice
-	}
-	return result, wire.DeviceID(explicit)
-}
-
 func reservedExtension(name string) bool {
 	switch name {
 	case "context", "control", "dev", "exec", "flb", "job", "project", "push", "recipe", "restart-app", "rn", "svc":
@@ -524,15 +504,7 @@ func reservedExtension(name string) bool {
 }
 
 func builtIn(catalog *schema.Catalog, name string) bool {
-	if catalog.Parser(name) != nil || slices.Contains(catalog.Root.ExtraVerbs, name) || name == "serve" || name == "token" || name == "team" || name == "compare" {
-		return true
-	}
-	for _, verb := range catalog.Verbs {
-		if slices.Contains(verb.Aliases, name) {
-			return true
-		}
-	}
-	return false
+	return schema.IsOperationWord(name) || catalog.Parser(name) != nil
 }
 
 type installedKit string

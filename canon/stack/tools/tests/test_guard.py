@@ -26,10 +26,10 @@ import frostline_guard as G  # noqa: E402
 
 class Stdin(unittest.TestCase):
     def test_which_commands_read_stdin(self):
-        yes = (['type', '--secret'], ['up', 'X', '--secrets', '-'], ['up', 'X', '--secrets=-'], ['flow', 'f.yaml', '--env-file', '-'],
+        yes = (['type', '--secret'], ['up', 'X', '--secrets', '-'], ['up', 'X', '--secrets=-'], ['test', 'flow', 'f.yaml', '--env-file', '-'],
                ['add', '-', '--from-name', 'A.app'], ['push-file', 'X', '-'], ['photos', 'add', '-'], ['mcp'], ['exec', 'ls'],
-               ['setup'], ['update', '--list'], ['_scrub'], ['forward', 'agent', '--id', 'x', '--port', '8081'])   # the agent reads the laptop's frames
-        no = (['status'], ['forward', 'ls'], ['forward', 'address'], ['up', 'X'], ['tap', '1', '2'], ['type', 'hello'], ['type', '--', '-'], ['type', '--', '--secret'],
+               ['setup'], ['update', '--list'], ['_scrub'], ['_forward-agent', '--id', 'x', '--port', '8081'])   # the agent reads the laptop's frames
+        no = (['status'], ['net', 'status'], ['up', 'X'], ['tap', '1', '2'], ['type', 'hello'], ['type', '--', '-'], ['type', '--', '--secret'],
               ['tap-label', '--', '-'], ['down'], ['logs', '--tail', '5'], ['up', 'X', '--secrets', 'f.json'], [])
         for argv in yes:
             self.assertTrue(G.needs_stdin(argv), argv)
@@ -47,7 +47,7 @@ class Stdin(unittest.TestCase):
                 code = ('import sys; sys.argv = ["frostline"] + %r; sys.path.insert(0, %r)\n'
                         'import frostline_client as C; C.SUDO = %r; C.main()' % (argv, str(HERE), str(fake)))
                 env['FROSTLINE_HOME'] = str(HERE.parent.parent)
-                cmd = '%s -B -c %s >/dev/null 2>&1; cat' % (sys.executable, _q(code))
+                cmd = f'{sys.executable} -B -c {_q(code)} >/dev/null 2>&1; cat'
             else:   # the CLI itself: a child that reads stdin stands for ssh / a helper the verb starts
                 code = ('import sys, subprocess; sys.argv = ["frostline"] + %r; sys.path.insert(0, %r)\n'
                         'import frostline_core as F, frostline_guard as G; G.detach_stdin(F.ARGV); subprocess.run(["cat"], stdout=subprocess.DEVNULL)'
@@ -70,26 +70,43 @@ def _q(s):
 
 
 class Timeout(unittest.TestCase):
-    def test_every_public_verb_takes_timeout(self):
+    def test_a_renamed_internal_step_keeps_its_lack_of_a_deadline(self) -> None:
+        # `ls-prep` ran without one; its new name must not fall back to the generic 300 s
+        self.assertIsNone(G.DEFAULT_S.get('_ls-prep', G.GENERIC_S))
+
+    def test_every_public_verb_takes_the_hidden_deadline(self):
         p = F.parser()
         sub = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction))
-        missing = [n for n, sp in sub.choices.items() if not n.startswith('_') and n != 'help'
-                   and not any('--timeout' in x.option_strings for x in sp._actions)]
+        parents = {'app', 'state', 'device', 'test', 'net', 'artifacts'}   # the words that introduce a path verb; each of their verbs takes it
+        leaves = {'%s %s' % (name, leaf): lp for name in parents for leaf, lp in next(
+            x for x in sub.choices[name]._actions if isinstance(x, argparse._SubParsersAction)).choices.items()}
+        every = {**{k: v for k, v in sub.choices.items() if k not in parents}, **leaves}
+        missing = [n for n, sp in every.items()
+                   if not n.startswith('_') and n != 'help' and not any('--deadline' in x.option_strings for x in sp._actions)]
         self.assertEqual(missing, [])
-        self.assertEqual(p.parse_args(['status', '--timeout', '7']).hard_timeout, 7.0)
+        # one hidden global: declared once (add_timeouts), never shown, and no per-verb --timeout alias of it is left
+        for name, sp in every.items():
+            for action in sp._actions:
+                if '--deadline' in action.option_strings:
+                    self.assertIs(action.help, argparse.SUPPRESS, name)
+                    self.assertEqual(action.option_strings, ['--deadline'], name)
+        self.assertEqual(p.parse_args(['device', 'list', '--deadline', '7']).deadline, 7.0)
+        self.assertEqual(p.parse_args(['status', '--deadline', '7']).deadline, 7.0)
         self.assertEqual(p.parse_args(['down', '--timeout', '7']).timeout, 7.0)   # its own, unchanged
-        self.assertFalse(hasattr(p.parse_args(['down']), 'hard_timeout'))
+        self.assertIsNone(p.parse_args(['down']).deadline)
+        with self.assertRaises(SystemExit):
+            p.parse_args(['status', '--timeout', '7'])
 
     def test_defaults(self):
         p = F.parser()
         self.assertEqual(G.limit_s(p.parse_args(['status'])), 30)
         self.assertEqual(G.limit_s(p.parse_args(['tap', '1', '2'])), 60 + 2 * 0.08)
-        self.assertEqual(G.limit_s(p.parse_args(['tap', '1', '2', '--hold', '20000']), time_scale=8), 60 + 2 * 20 * 8)
-        self.assertEqual(G.limit_s(p.parse_args(['swipe', '1', '2', '3', '4', '--hold', '20s'])), 60 + 2 * 20.3)
+        self.assertEqual(G.limit_s(p.parse_args(['tap', '1', '2', '--hold-ms', '20000']), time_scale=8), 60 + 2 * 20 * 8)
+        self.assertEqual(G.limit_s(p.parse_args(['swipe', '1', '2', '3', '4', '--hold-ms', '20000'])), 60 + 2 * 20.3)
         self.assertEqual(G.limit_s(p.parse_args(['swipe', '1', '2', '3', '4', '4000']), time_scale=16), 60 + 2 * 4 * 16)
-        self.assertIsNone(G.limit_s(p.parse_args(['test', 'X'])))
-        self.assertIsNone(G.limit_s(p.parse_args(['flow', 'f.yaml'])))
-        self.assertEqual(G.limit_s(p.parse_args(['flow', 'f.yaml', '--timeout', '90'])), 90)
+        self.assertIsNone(G.limit_s(p.parse_args(['test', 'xctest', 'X'])))
+        self.assertIsNone(G.limit_s(p.parse_args(['test', 'flow', 'f.yaml'])))
+        self.assertEqual(G.limit_s(p.parse_args(['test', 'flow', 'f.yaml', '--deadline', '90'])), 90)
         self.assertIsNone(G.limit_s(p.parse_args(['up', 'X'])))   # up obeys its own --timeout
 
     def test_expired_message(self):
@@ -113,7 +130,7 @@ class Timeout(unittest.TestCase):
         self.assertLess(time.time() - t0, 2)
 
     def test_main_reports_timeout(self):
-        code = ('import sys, time, json; sys.argv = ["frostline", "status", "--timeout", "0.3"]; sys.path.insert(0, %r)\n'
+        code = ('import sys, time, json; sys.argv = ["frostline", "status", "--deadline", "0.3"]; sys.path.insert(0, %r)\n'
                 'import frostline_core as F\n'
                 'from dataclasses import replace\nfrom frostline_commands import registry\nregistry.COMMANDS = tuple(replace(command, handler=lambda *_: time.sleep(10)) if command.name == "status" else command for command in registry.COMMANDS)\n'
                 'F.main()' % str(HERE))
@@ -121,7 +138,7 @@ class Timeout(unittest.TestCase):
                            env=dict(os.environ, FROSTLINE_OUTPUT='json'), timeout=30)
         self.assertEqual(p.returncode, 5, p.stdout + p.stderr)
         o = json.loads(p.stdout.strip().splitlines()[-1])
-        self.assertEqual((o['error'], o['cmd'], o['timeout_s'], o['timeout_from']), ('timeout', 'status', 0.3, '--timeout'))
+        self.assertEqual((o['error'], o['cmd'], o['timeout_s'], o['timeout_from']), ('timeout', 'status', 0.3, '--deadline'))
         self.assertIn('did not finish within 0.3 s', o['message'])
         self.assertIn('frostline status', o['next'])
 

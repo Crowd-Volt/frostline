@@ -1,4 +1,4 @@
-"""`frostline doctor --host` checks code mode's sandbox on the real worker path, as a member, and names real fixes."""
+"""`frostline doctor` checks code mode's sandbox on the real worker path, as a member, and names real fixes."""
 
 import tempfile
 import unittest
@@ -99,8 +99,8 @@ class SandboxCheckRow(unittest.TestCase):
             self.assertNotIn("bwrap", row["fix"] + row["saw"])
         busy = self.check(outcome(error="busy", message="slots"))
         self.assertEqual(
-            (busy["status"], busy["fix"].split()[:3]),
-            ("warn", ["frostline", "doctor", "--host"]),
+            (busy["status"], busy["fix"].split()[:2]),
+            ("warn", ["frostline", "doctor"]),
         )
 
 
@@ -116,7 +116,7 @@ class ServiceSideRow(unittest.TestCase):
                 row = HC.codemode_check(installed)
             ran.assert_not_called()
             self.assertEqual((row["name"], row["status"]), (RUN.SANDBOX_CHECK, "warn"))
-            self.assertTrue(row["fix"].startswith("frostline doctor --host"))
+            self.assertTrue(row["fix"].startswith("frostline doctor"))
             checkout = FC.Config(
                 False, Path(root), Path(root) / "state", Path(root) / "cache"
             )

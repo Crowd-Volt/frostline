@@ -72,7 +72,7 @@
     {
      "layer": "unknown",
      "action": "Re-run with --doctor enabled to capture signal traces and stall snapshots.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stderr.log:2"
      ],
@@ -86,7 +86,7 @@
     {
      "layer": "runtime",
      "action": "Review 1 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stderr.log:2"
      ],
@@ -109,6 +109,6 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": true,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  }
 }

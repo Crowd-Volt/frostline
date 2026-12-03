@@ -8,11 +8,10 @@ It carries Metro, and each --forward port, to the device and returns once the ap
 usage: frostline rn up [APP] [--port PORT] [--forward PORT]... [--wait-for LABEL]   leave it running
        frostline rn up --attach | rn down | rn status
        frostline rn reload [--expect LABEL] [--settle S]
-       frostline rn push ... | rn adapter
 
   --port PORT      Metro's port on this machine's 127.0.0.1 (default 8081)
   --forward PORT   a backend on this machine's 127.0.0.1 the app calls; the app uses the device address rn up prints
-                   (frostline forward address prints it before you start anything). Repeat it, up to 7 times.
+                   (frostline net status prints it before you start anything). Repeat it, up to 7 times.
   --wait-for LABEL return once LABEL is on screen
 
 A failed launch leaves its run folder (logs and answer): rn status names it, and the answer's "run" and "forward_log" fields too.

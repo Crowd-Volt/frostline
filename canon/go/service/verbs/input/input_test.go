@@ -209,19 +209,15 @@ func (b *box) run(id string, argv ...string) *answer {
 	var handler inputverbs.Handler = verbs.Swipe()
 	var served service.Handler
 	switch argv[0] {
-	case "multitouch":
-		handler = verbs.Multitouch()
-	case "tap-label":
-		handler = verbs.TapLabel()
+	case "gesture":
+		handler = verbs.Gesture()
 	case "tap":
-		served = verbs.LongPress(func(context.Context, *service.Request) (service.Reply, error) {
-			t.Fatal("a tap that is no long press reached the tap handler")
+		served = verbs.LabelledTap(verbs.LongPress(func(context.Context, *service.Request) (service.Reply, error) {
+			t.Fatal("a tap that is no long press and names no label reached the tap handler")
 			return service.Reply{}, nil
-		})
+		}))
 	case "key":
 		handler = verbs.Key()
-	case "back":
-		handler = verbs.Back()
 	case "type":
 		handler = verbs.Type()
 	}
@@ -303,16 +299,17 @@ func TestAnOptionOnlyThePythonVerbHadIsRefusedBeforeTheDevice(t *testing.T) {
 
 func TestUsageErrorsComeBeforeTheDevice(t *testing.T) {
 	for want, argv := range map[string][]string{
-		"swipe takes X1 Y1 X2 Y2 or --between REF REF":                                {"swipe", "200", "700"},
-		"--after goes with --hold":                                                    {"swipe", "1", "2", "3", "4", "--after", "1s"},
-		"a drag after --hold moves at constant speed: no --ease or --curve":           {"swipe", "1", "2", "3", "4", "--hold", "1s", "--curve", "pan"},
-		"--curve and --ease both shape the swipe":                                     {"swipe", "1", "2", "3", "4", "--curve", "pan", "--ease", "ease"},
+		"swipe takes X1 Y1 X2 Y2":                                                     {"swipe", "200", "700"},
+		"--after goes with --hold-ms":                                                 {"swipe", "1", "2", "3", "4", "--after", "1s"},
+		"a drag after --hold-ms moves at constant speed: no --curve":                  {"swipe", "1", "2", "3", "4", "--hold-ms", "1000", "--curve", "pan"},
+		"gesture drag takes X1 Y1 X2 Y2":                                              {"gesture", "drag", "1", "2", "3"},
+		"gesture multitouch takes PATHS.json":                                         {"gesture", "multitouch"},
+		"key back takes no --count":                                                   {"key", "back", "--count", "2"},
 		"swipe duration must be 16 ms..60 s of app time; '64000' is 64 s of app time": {"swipe", "1", "2", "3", "4", "64000"},
 		"key needs NAME (or --timeline)":                                              {"key"},
 		"--timeline replaces NAME, --down and --up":                                   {"key", "a", "--timeline", "a@0-10"},
-		"--down/--up take no --count or --hold":                                       {"key", "a", "--down", "--hold", "1s"},
+		"--down/--up take no --count or --hold-ms":                                    {"key", "a", "--down", "--hold-ms", "1000"},
 		"unknown key 'volumeup'":                                                      {"key", "volumeup"},
-		"--settle-timeout '0'":                                                        {"key", "a", "--settle-timeout", "0"},
 		"--count takes 1..4096 for a":                                                 {"key", "a", "--count", "100000000"},
 	} {
 		b := newBox(t)
@@ -326,7 +323,7 @@ func TestUsageErrorsComeBeforeTheDevice(t *testing.T) {
 func TestASwipeAtATimeScaleCarriesAppTimeAndTheHostWaitsForAllOfIt(t *testing.T) {
 	b := newBox(t)
 	b.scale = 16
-	got := b.run("s", "swipe", "200", "600", "200", "300", "wall:64s", "--no-wait")
+	got := b.run("s", "swipe", "200", "600", "200", "300", "wall:64s", "--no-settle")
 	has(t, got, `"ok":true,"from":[200.0,600.0],"to":[200.0,300.0],"duration_ms":4000,"ease":"linear","kick":{"pt":16,"ms":100},"plan":7`)
 	has(t, got, `"swipe_duration":{"given":"wall:64s","app_ms":4000,"wall_ms":64000}`)
 	has(t, got, `"time_scale":16`)
@@ -339,7 +336,7 @@ func TestASwipeThatStartsOffTheScreenIsRefusedWithThePointsItProbablyMeant(t *te
 	b := newBox(t)
 	got := b.run("s", "swipe", "600", "2100", "600", "900")
 	has(t, got, `point 600,2100 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 200 700 200 300`)
-	has(t, got, `"next":"frostline swipe 200 700 200 300   (pixels / 3; ui-tree and look --labels give points)"`)
+	has(t, got, `"next":"frostline swipe 200 700 200 300   (pixels / 3; look gives points)"`)
 	if got.outcome.Code != 2 || len(b.sent) != 0 {
 		t.Fatalf("outcome %+v, %d plans", got.outcome, len(b.sent))
 	}
@@ -348,7 +345,7 @@ func TestASwipeThatStartsOffTheScreenIsRefusedWithThePointsItProbablyMeant(t *te
 func TestALandscapeSwipeIsSentInDisplayPoints(t *testing.T) {
 	b := newBox(t)
 	b.screen.Orientation = model.LandscapeRight
-	got := b.run("s", "swipe", "700", "200", "100", "200", "--no-wait")
+	got := b.run("s", "swipe", "700", "200", "100", "200", "--no-settle")
 	has(t, got, `"from":[700.0,200.0],"to":[100.0,200.0]`)
 	want := gesture.Encode(mustPlan(t, gesture.Swipe{X0: 202, Y0: 700, X1: 202, Y1: 100, MS: 300}))
 	if !bytes.Equal(b.sent[0], want) {
@@ -365,18 +362,9 @@ func mustPlan(t *testing.T, swipe gesture.Swipe) []gesture.Step {
 	return steps
 }
 
-func TestAStrictInputWithNoEffectFailsWithExit18(t *testing.T) {
-	b := newBox(t)
-	got := b.run("s", "swipe", "200", "700", "200", "300", "600", "--curve", "pan", "--strict")
-	if got.outcome.Code != 18 || got.reply["error"] != "no-effect" || !got.outcome.Started {
-		t.Fatalf("%+v %s", got.outcome, got.raw)
-	}
-	has(t, got, `no movement recognised: the screen did not change. A drag that starts slowly is read as a long press (this one was sent without the start kick)`)
-}
-
 func TestAHeldDragThatChangesNothingSaysSoAsASwipe(t *testing.T) {
 	b := newBox(t)
-	got := b.run("d", "swipe", "200", "600", "200", "500", "400", "--hold", "300ms")
+	got := b.run("d", "swipe", "200", "600", "200", "500", "400", "--hold-ms", "300")
 	has(t, got, `no movement recognised: the screen did not change. A drag that starts slowly is read as a long press (this one was sent without the start kick)`)
 }
 
@@ -393,12 +381,12 @@ func TestAHeldClockQueuesTheKeysWithoutReadingTheScreen(t *testing.T) {
 
 func TestHeldKeysGoDownAndComeUpInOrder(t *testing.T) {
 	b := newBox(t)
-	has(t, b.run("1", "key", "--down", "ctrl+left", "--no-wait"), `"key":"ctrl+left","state":"down","held":["ctrl","left"]`)
+	has(t, b.run("1", "key", "--down", "ctrl+left", "--no-settle"), `"key":"ctrl+left","state":"down","held":["ctrl","left"]`)
 	if string(b.keys.record) != `{"ctrl": 224, "left": 80}` {
 		t.Fatalf("record %s", b.keys.record)
 	}
-	has(t, b.run("2", "key", "a", "--hold", "100ms", "--no-wait"), `"hold_ms":100,"plan":7,"injector":"done","held":["ctrl","left"]`)
-	has(t, b.run("3", "key", "--up", "all", "--no-wait"), `"key":"ctrl+left","state":"up","held":[]`)
+	has(t, b.run("2", "key", "a", "--hold-ms", "100", "--no-settle"), `"hold_ms":100,"plan":7,"injector":"done","held":["ctrl","left"]`)
+	has(t, b.run("3", "key", "--up", "all", "--no-settle"), `"key":"ctrl+left","state":"up","held":[]`)
 	if got := strings.Join(b.steps(2), " "); got != "6:80 6:224" || string(b.keys.record) != `{}` {
 		t.Fatalf("release %s, record %s", got, b.keys.record)
 	}
@@ -410,8 +398,8 @@ func TestHeldKeysGoDownAndComeUpInOrder(t *testing.T) {
 
 func TestATimelineAndAHeldDragReplyAsPythonDoes(t *testing.T) {
 	b := newBox(t)
-	has(t, b.run("t", "key", "--timeline", "up@0-3000,left@1000-1800", "--no-wait"), `"ok":true,"timeline":[{"key":"up","from_ms":0,"to_ms":3000},{"key":"left","from_ms":1000,"to_ms":1800}],"total_ms":3000`)
-	has(t, b.run("d", "swipe", "105", "165", "186", "110", "500", "--hold", "300ms", "--after", "1s", "--no-wait"), `"ok":true,"from":[105.0,165.0],"to":[186.0,110.0],"hold_ms":300,"after_ms":1000,"duration_ms":1800.0,"frames":`)
+	has(t, b.run("t", "key", "--timeline", "up@0-3000,left@1000-1800", "--no-settle"), `"ok":true,"timeline":[{"key":"up","from_ms":0,"to_ms":3000},{"key":"left","from_ms":1000,"to_ms":1800}],"total_ms":3000`)
+	has(t, b.run("d", "swipe", "105", "165", "186", "110", "500", "--hold-ms", "300", "--after", "1s", "--no-settle"), `"ok":true,"from":[105.0,165.0],"to":[186.0,110.0],"hold_ms":300,"after_ms":1000,"duration_ms":1800.0,"frames":`)
 }
 
 // tracker is the call's Track: nil unless the test asked for a call the server can follow up.

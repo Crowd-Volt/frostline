@@ -28,11 +28,12 @@ func EnvKept(keep []string, name, value string) bool {
 	return false
 }
 
-// ServeScopes maps every verb name and alias of the catalog to the token scopes that may call it through serve (the
+// ServeScopes maps every verb name of the catalog to the token scopes that may call it through serve (the
 // manifest guard's serve_scope): a token holding any one of them may, and an admin token may call every verb that has at
 // least one. An empty list is a verb serve never carries. The map is built from the generated catalog, so the scope of a
 // verb is decided where the verb is defined (verbs/<verb>.json) and a verb that declares none fails here, at startup,
-// instead of being served by default. Sub-forms ("data list") are rows of their top-level verb.
+// instead of being served by default. An action sub-form ("net status") that declares another scope than its verb has a key of its own;
+// a path verb ("state clear") is a verb of its own.
 func (c *Catalog) ServeScopes() (map[string][]string, error) {
 	out := make(map[string][]string, len(c.Verbs))
 	declared := func(name string, v Verb) ([]string, error) {
@@ -46,8 +47,9 @@ func (c *Catalog) ServeScopes() (map[string][]string, error) {
 		}
 		return append([]string{}, *man.Guard.ServeScope...), nil
 	}
+	parents := c.PathParents()
 	for name, v := range c.Verbs {
-		if strings.Contains(name, " ") {
+		if strings.Contains(name, " ") && !v.PathVerb() {
 			continue
 		}
 		scopes, err := declared(name, v)
@@ -55,15 +57,17 @@ func (c *Catalog) ServeScopes() (map[string][]string, error) {
 			return nil, err
 		}
 		out[name] = scopes
-		for _, alias := range v.Aliases {
-			out[alias] = scopes
+		if parents[name] {
+			out[name] = nil // the word that introduces path verbs is no verb: serve carries none of it
 		}
 	}
-	// A sub-form ("data list") is served as its top-level verb, so the one scope list is the verb's. A sub-form that
-	// declares a different one would be ignored silently: refuse it here instead.
+	// A sub-form ("net status") is served under its verb's scope unless it declares another one: then its full path is a key
+	// of its own, and the policy reads it for a call that names that action. A sub-form that equals its verb's adds no key. A
+	// form that is not an action ("run -", "test xctest --headless") is served as its verb: it must not declare another scope.
+	// A path verb is served as itself and has no top-level verb to compare with.
 	for name, v := range c.Verbs {
-		top, _, isSub := strings.Cut(name, " ")
-		if !isSub {
+		top, rest, isSub := strings.Cut(name, " ")
+		if !isSub || v.PathVerb() {
 			continue
 		}
 		scopes, err := declared(name, v)
@@ -74,7 +78,11 @@ func (c *Catalog) ServeScopes() (map[string][]string, error) {
 		if !ok {
 			continue // a sub-form of a verb the catalog does not carry
 		}
-		if !slices.Equal(scopes, parent) {
+		switch {
+		case slices.Equal(scopes, parent):
+		case !strings.Contains(rest, " ") && !strings.HasPrefix(rest, "-"):
+			out[name] = scopes
+		default:
 			return nil, fmt.Errorf("schema: %q declares serve_scope %v but its verb %q declares %v: serve applies the verb's", name, scopes, top, parent)
 		}
 	}
@@ -93,12 +101,12 @@ type PinnedRule struct {
 	Refuse       bool
 }
 
-// ServePinned maps every verb name and alias that has a serve_pinned rule to it. A flag the verb's grammar does not have is
+// ServePinned maps every verb name that has a serve_pinned rule to it. A flag the verb's grammar does not have is
 // an error at startup, so a rule cannot silently stop applying when a flag is renamed.
 func (c *Catalog) ServePinned() (map[string]PinnedRule, error) {
 	out := make(map[string]PinnedRule)
 	for name, v := range c.Verbs {
-		if strings.Contains(name, " ") {
+		if strings.Contains(name, " ") && !v.PathVerb() {
 			continue
 		}
 		var man struct {
@@ -149,9 +157,6 @@ func (c *Catalog) ServePinned() (map[string]PinnedRule, error) {
 			return nil, fmt.Errorf("schema: verb %q has an empty serve_pinned rule", name)
 		}
 		out[name] = rule
-		for _, alias := range v.Aliases {
-			out[alias] = rule
-		}
 	}
 	return out, nil
 }

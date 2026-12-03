@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"frostline/domain/observe"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,11 +55,7 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 	native := map[string]service.Handler{
 		"look": func(ctx context.Context, c *service.Request) (service.Reply, error) {
 			<-boxed
-			return renderObservationFailure(c, lookLabels(ctx, c, state, uid, b.owners, &lookHistory{})), nil
-		},
-		"screenshot": func(_ context.Context, c *service.Request) (service.Reply, error) {
-			_, _ = c.Stdout.Write([]byte("saved\n"))
-			return service.Reply{Started: true, Row: json.RawMessage(`{"cmd":"screenshot","path":"/p.png","w":402,"_presented":"raw","ok":true}`)}, nil
+			return renderObservationFailure(c, lookLabels(ctx, c, state, uid, b.owners, &lookHistory{}, &observe.LabelMemory{})), nil
 		},
 		"status": func(context.Context, *service.Request) (service.Reply, error) {
 			return service.Reply{Started: true}, nil
@@ -71,7 +68,7 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 	must(t, os.MkdirAll(run, 0o700))
 	seedSession(t, b.owners, "d1", []byte(`{"id":"s1","state":"relaunching","run":"`+run+`","time_scale":{"n":4}}`))
 
-	for _, verb := range []string{"look", "screenshot", "status"} {
+	for _, verb := range []string{"look", "status"} {
 		if r := roundTrip(t, b.sock, call(verb, "d1", `{}`, nil)); r.exit == nil {
 			t.Fatalf("%s: %+v", verb, r)
 		}
@@ -105,21 +102,21 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 		} `json:"calls"`
 	}
 	must(t, json.Unmarshal(raw, &read))
-	if read.Calls.Count != 3 || read.Calls.Failed != 1 {
+	if read.Calls.Count != 2 || read.Calls.Failed != 1 {
 		t.Fatalf("run show counts %+v", read.Calls)
 	}
 	var verbs []string
 	for _, c := range read.Calls.Last {
 		verbs = append(verbs, c.Verb)
 	}
-	if !slices.Equal(verbs, []string{"look", "screenshot", "ui-tree"}) || read.Calls.Last[0].Error != "no-session" || !read.Calls.Last[1].OK {
+	if !slices.Equal(verbs, []string{"look", "ui-tree"}) || read.Calls.Last[0].Error != "no-session" || !read.Calls.Last[1].OK {
 		t.Fatalf("run show lists %+v", read.Calls.Last)
 	}
 	kept, err := os.ReadFile(filepath.Join(run, "agent-calls.jsonl")) //nolint:gosec // the test's own run folder
 	must(t, err)
 	carried := report.CallsForReport(string(kept)) // what the report puts in its bundle
 	rows := transcriptRows(t, carried)
-	if len(rows) != 3 {
+	if len(rows) != 2 {
 		t.Fatalf("report carries %q", carried)
 	}
 	for _, row := range rows {
@@ -130,13 +127,10 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 			t.Errorf("row %+v has no ms", row)
 		}
 	}
-	for _, row := range rows[:2] { // the scaled device's Go rows also say the app's time
+	for _, row := range rows[:1] { // the scaled device's Go rows also say the app's time
 		if row.Result["time_scale"] != 4.0 || row.Result["app_ms"] == nil {
 			t.Errorf("row %+v does not say its app time", row)
 		}
-	}
-	if _, kept := rows[1].Result["_presented"]; kept || rows[1].Result["path"] != "/p.png" {
-		t.Errorf("screenshot row %+v", rows[1])
 	}
 }
 

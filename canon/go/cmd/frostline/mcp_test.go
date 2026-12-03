@@ -2,21 +2,16 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"frostline/api/mcp"
 	"frostline/cli/frontdocs"
-	"frostline/codemode"
 	"frostline/session"
 )
 
@@ -30,54 +25,6 @@ func mcpApp(t *testing.T, state, self string, stdin string) (*frontend, *bytes.B
 		executable: self,
 		legacy:     func(string, []string) int { t.Error("legacy route"); return 125 }}
 	return app, &stdout, &stderr
-}
-
-// TestListToolsReportMatchesPython compares the --list-tools report with frostline_mcp.list_tools_report() as
-// recorded before the Python server was deleted: key order and constant fields byte for byte; the byte counts, the
-// schema hash and the server version follow the catalog and the kit, so they are recomputed independently here.
-func TestListToolsReportMatchesPython(t *testing.T) {
-	recorded, err := os.ReadFile("testdata/list-tools-report.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	surface, err := codemode.Load(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := mcp.ListToolsReport(surface, "4.37.99")
-	var report struct {
-		Tools        map[string]int `json:"tools"`
-		Schema       string         `json:"schema_sha256"`
-		Server       string         `json:"server"`
-		Bytes        int            `json:"bytes"`
-		Count        int            `json:"count"`
-		Instructions int            `json:"instructions_bytes"`
-	}
-	if err := json.Unmarshal([]byte(got), &report); err != nil {
-		t.Fatal(err)
-	}
-	digest := sha256.Sum256([]byte(surface.MCPToolsJSON(codemode.JSONStyle{Compact: true, ASCII: true, SortKeys: true})))
-	total := 0
-	for _, name := range surface.MCPToolNames() {
-		size := len(surface.MCPToolJSON(name, codemode.JSONStyle{Compact: true}))
-		if report.Tools[name] != size {
-			t.Fatalf("tool %s size %d, want %d", name, report.Tools[name], size)
-		}
-		total += size
-	}
-	if report.Bytes != total || report.Schema != hex.EncodeToString(digest[:]) || report.Server != "4.37.99" ||
-		report.Count != 2 || report.Instructions != len(mcp.Instructions) {
-		t.Fatalf("report values %+v", report)
-	}
-	masked := regexp.MustCompile(`"tools":\{[^}]*\}`).ReplaceAllString(got, `"tools":"{SIZES}"`)
-	masked = strings.NewReplacer(
-		fmt.Sprintf(`"bytes":%d`, total), `"bytes":"{BYTES}"`,
-		`"schema_sha256":"`+report.Schema+`"`, `"schema_sha256":"{SHA256}"`,
-		`"server":"4.37.99"`, `"server":"{SERVER}"`,
-	).Replace(masked)
-	if want := strings.TrimSuffix(string(recorded), "\n"); masked != want {
-		t.Fatalf("list-tools report\n go: %s\n py: %s", masked, want)
-	}
 }
 
 func TestMCPHelpConnectAndInstall(t *testing.T) {

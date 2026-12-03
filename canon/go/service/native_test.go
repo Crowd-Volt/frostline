@@ -50,12 +50,12 @@ func TestNewServerRefusesANativeTheManifestDoesNotCallGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	for impl, wantErr := range map[Impl]bool{ImplLegacy: true, ImplGo: false} {
-		_, err := NewServer(&Config{Natives: natives, Verbs: NewManifest([]Verb{{Name: "tap", Impl: impl}}, nil)})
+		_, err := NewServer(&Config{Natives: natives, Verbs: NewManifest([]Verb{{Name: "tap", Impl: impl}})})
 		if errors.Is(err, ErrNotGo) != wantErr || !wantErr && err != nil {
 			t.Errorf("manifest says %s: %v", impl, err)
 		}
 	}
-	if _, err := NewServer(&Config{Natives: natives, Verbs: NewManifest(nil, nil)}); !errors.Is(err, ErrNotGo) {
+	if _, err := NewServer(&Config{Natives: natives, Verbs: NewManifest(nil)}); !errors.Is(err, ErrNotGo) {
 		t.Errorf("a verb the manifest does not list: %v", err)
 	}
 }

@@ -20,7 +20,7 @@ import (
 	"frostline/service/authz"
 )
 
-// frame serves `frostline frame freeze|step|resume|status`: the device's clocks stand still and frames advance only on request.
+// frame serves `frostline frame freeze|step|resume|status|stats` (stats is handed to Stats): the device's clocks stand still and frames advance only on request.
 // The runner owns the freeze; adapters/pyruntime speaks its protocol in the host-owned control folder (a request to freeze, one command
 // at a time to step or resume, the statuses and replies it writes back) and never reads what the device wrote.
 
@@ -136,6 +136,12 @@ func (v *Verbs) serveFrame(ctx context.Context, c *service.Request) (service.Rep
 	if !ok {
 		return m.r.failed(fail("usage", "invalid frame arguments")), nil
 	}
+	if deref(args.Action) == "stats" {
+		if v.Stats == nil {
+			return m.r.failed(fail("device-failed", "this core cannot measure a window")), nil
+		}
+		return v.Stats(ctx, c) // the lifecycle family's: the device runtime measures it
+	}
 	rec, _, f := m.session(ctx)
 	if f != nil {
 		return m.r.failed(f), nil
@@ -217,13 +223,13 @@ func (fc *frameCall) status(ctx context.Context) (*object, *service.Failure) {
 	return out, nil
 }
 
+// frameIdleTimeoutS is how long a freeze holds the clock without a command before it resumes by itself.
+const frameIdleTimeoutS = 300
+
 // frameFreezeUsage is what `frame freeze` refuses of its own arguments, whether or not the device has an app.
 func frameFreezeUsage(a *schema.FrameArgs) *service.Failure {
 	if hz := intOr(a.Hz, 60); hz < 1 || hz > 240 {
 		return fail("usage", "--hz is 1..240")
-	}
-	if idle := intOr(a.IdleTimeout, 300); idle < 1 || idle > 3600 {
-		return fail("usage", "--idle-timeout is 1..3600 seconds")
 	}
 	return nil
 }
@@ -260,7 +266,7 @@ func (fc *frameCall) freeze(ctx context.Context, a *schema.FrameArgs) (*object, 
 	if f := frameFreezeUsage(a); f != nil {
 		return nil, f
 	}
-	hz, idle := intOr(a.Hz, 60), intOr(a.IdleTimeout, 300)
+	hz, idle := intOr(a.Hz, 60), int64(frameIdleTimeoutS)
 	rid, status, fault := fc.dev.Freeze(ctx, int(hz), int(idle))
 	if fault != nil {
 		return nil, failed(fault)
@@ -285,8 +291,7 @@ func (fc *frameCall) step(ctx context.Context, a *schema.FrameArgs) (*object, *s
 			return nil, fail("device-failed", "the device froze but its freeze is no longer there").With("next", encode("frostline frame status")), nil
 		}
 	}
-	noSave := flag(a.NoSave)
-	got, final, fault := fc.dev.Step(ctx, held, n, !noSave)
+	got, final, fault := fc.dev.Step(ctx, held, n, true)
 	if fault != nil {
 		return nil, failed(fault), nil
 	}
@@ -316,10 +321,10 @@ func (fc *frameCall) step(ctx context.Context, a *schema.FrameArgs) (*object, *s
 		}
 		return nil, fail("usage", text).With("next", encode("frostline frame step 1")), nil
 	}
-	return fc.stepAnswer(held, got, froze, n, noSave, deref(a.Out))
+	return fc.stepAnswer(held, got, froze, n, deref(a.Out))
 }
 
-func (fc *frameCall) stepAnswer(held doc, got doc, froze *object, n int, noSave bool, out string) (*object, *service.Failure, *service.Reply) {
+func (fc *frameCall) stepAnswer(held doc, got doc, froze *object, n int, out string) (*object, *service.Failure, *service.Reply) {
 	id := held.Str("id")
 	var frames []*object
 	var rawFrames []json.RawMessage
@@ -341,7 +346,7 @@ func (fc *frameCall) stepAnswer(held doc, got doc, froze *object, n int, noSave 
 		frame.set("index", index)
 		frames = append(frames, frame)
 		k, isInt := integer(index)
-		if !saved || !isInt || k < 0 || k >= 100000 || noSave {
+		if !saved || !isInt || k < 0 || k >= 100000 {
 			continue
 		}
 		name := fmt.Sprintf("%06d.png", k)

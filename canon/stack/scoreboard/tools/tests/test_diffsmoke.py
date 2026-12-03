@@ -146,7 +146,7 @@ def test_mac_back_replays_agent_device_tap():
     # L4-0178: a nav-bar menu/settings toggle (not a back button) is tapped by label, not the Mac's fixed frame,
     # so it lands where Frostline draws it now (landscape and sheet layouts move nav-bar buttons)
     assert st['tap_label'] == 'More' and st.get('exact') and how['how'] == 'first nav-bar button (by label)'
-    # a real back button (it names an earlier screen) with no Mac frame: frostline back presses the same button
+    # a real back button (it names an earlier screen) with no Mac frame: frostline key back presses the same button
     snap2 = D.parse_agent('@e1 [application] "A"\n@e2 [navigation-bar] "Wilfried"\n@e3 [button] "8 Players"\n@e4 [text] "Wilfried"\n')
     assert D.mac_back_target(snap2, [xc], {'8 players'})[0] == {'back': True}
     # no navigation bar: a top-region close button, else agent-device's top-leading point

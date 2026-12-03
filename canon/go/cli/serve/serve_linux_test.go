@@ -148,7 +148,7 @@ func TestServeScopesDevicesEnvironmentAndAudit(t *testing.T) {
 	}{
 		"a drive token on another device": {drive, e2eCall("tap", "d2")},
 		"an install token driving":        {install, e2eCall("tap", "d1")},
-		"a drive token installing":        {drive, e2eCall("add", "d1")},
+		"a drive token installing":        {drive, e2eCall("app add", "d1")},
 		"a drive token running gc":        {drive, e2eCall("gc", "d1")},
 		"admin on an internal verb":       {admin, e2eCall("_blob", "")},
 		"admin on an unknown verb":        {admin, e2eCall("no-such-verb", "")},
@@ -159,7 +159,7 @@ func TestServeScopesDevicesEnvironmentAndAudit(t *testing.T) {
 			t.Errorf("%s: %v, want a scope refusal", name, err)
 		}
 	}
-	if exit, err := run(install, e2eCall("add", "")); err != nil || exit.Code != 0 {
+	if exit, err := run(install, e2eCall("app add", "")); err != nil || exit.Code != 0 {
 		t.Fatalf("an install token's add: %v %+v", err, exit)
 	}
 	if exit, err := run(admin, e2eCall("gc", "")); err != nil || exit.Code != 0 {
@@ -185,8 +185,8 @@ func TestServeScopesDevicesEnvironmentAndAudit(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	for _, want := range []line{{"drive-d1", "tap", "d1", "exit"}, {"drive-d1", "tap", "d2", "refused:scope"}, {"installer", "tap", "d1", "refused:scope"},
-		{"drive-d1", "add", "d1", "refused:scope"}, {"drive-d1", "gc", "d1", "refused:scope"}, {"everything", "_blob", "", "refused:scope"},
-		{"installer", "add", "", "exit"}, {"everything", "gc", "", "exit"}} {
+		{"drive-d1", "app add", "d1", "refused:scope"}, {"drive-d1", "gc", "d1", "refused:scope"}, {"everything", "_blob", "", "refused:scope"},
+		{"installer", "app add", "", "exit"}, {"everything", "gc", "", "exit"}} {
 		if !slices.Contains(got, want) {
 			t.Errorf("audit lacks %+v; has %+v", want, got)
 		}

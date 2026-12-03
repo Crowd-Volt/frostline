@@ -47,12 +47,12 @@ var waitAliases = map[string]string{"home": "ready", "up": "ready", "down": "dev
 var waitAliasNames = []string{"home", "up", "down", "gone", "cache", "idle", "job", "run", "first-frame"} //nolint:gochecknoglobals // a constant table
 
 var waitNext = map[string]string{ //nolint:gochecknoglobals // a constant table
-	"first-ui":        "frostline status   (the boot stage reached); frostline doctor --last if it never draws",
-	"ready":           "frostline status   (the boot stage reached); frostline screenshot shows what is drawn",
-	"device-gone":     "frostline down   (if nobody stopped it); frostline devices shows what is still up",
+	"first-ui":        "frostline status   (the boot stage reached); frostline autopsy if it never draws",
+	"ready":           "frostline status   (the boot stage reached); frostline look --out PATH shows what is drawn",
+	"device-gone":     "frostline down   (if nobody stopped it); frostline device list shows what is still up",
 	"cache-ready":     "frostline status   (shared_cache and background); the build can take 30 minutes after an install or update",
 	"background-idle": "frostline status   (which background job runs and its eta)",
-	"quiet":           "frostline status   (which background job runs and its eta); frostline ps   (which devices are up)",
+	"quiet":           "frostline status   (which background job runs and its eta); frostline device list   (which devices are up)",
 	"run-done":        "frostline run show %s   (its state now); frostline down ends a live session",
 	"file":            "ls -la %s   (who writes it?)",
 }
@@ -66,6 +66,10 @@ type Wait struct {
 	Clock func() time.Time
 	// Files looks at the path of `--for file`.
 	Files ports.FileWatch
+	// Screen is the share of `wait` that reads the screen (a label, --still): the observe family's. The host conditions of --for
+	// are this handler's. A call Screen.Is says yes to is the screen's, and the read stage refuses it to a device's non-owner;
+	// without a Screen every call is a condition.
+	Screen service.Part
 	Reads
 }
 
@@ -301,8 +305,16 @@ type waitReport struct {
 	done    bool
 }
 
-// Handle answers one wait call.
+// Handle answers one wait call: the screen's share to the part that serves it, the host conditions here.
 func (h *Wait) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
+	if h.Screen.Is != nil && h.Screen.Handle != nil && h.Screen.Is(c.Args) {
+		return h.Screen.Handle(ctx, c)
+	}
+	return h.conditions(ctx, c)
+}
+
+// conditions answers `wait --for CONDITION`.
+func (h *Wait) conditions(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
 	if h.State == nil || h.Files == nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device runtime's records for wait could not be read")
@@ -312,7 +324,11 @@ func (h *Wait) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if args, ok := typedArgs[schema.WaitArgs](c.Args); ok {
 		words = args.Cond
 		if args.Timeout != nil {
-			timeout = *args.Timeout
+			seconds, ok := waitSeconds(args.Timeout)
+			if !ok {
+				return h.waitUsage(c, started, "--timeout with --for is a number of wall seconds, 0 or greater", "frostline wait --for ready --timeout 120"), nil
+			}
+			timeout = seconds
 		}
 		holdArg = args.Hold
 	}
@@ -671,7 +687,7 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 	if why := r.progr.stalled(bg, r.h.clock()); why != "" {
 		holderPID := pyS(bg["holder_pid"])
 		rep.stop = &waitStop{message: why + ": waiting longer will not change it", extra: map[string]any{"why": "stalled", "background": bg,
-			"next": "frostline ps   (what runs on this box); a launch does not need the pass: frostline up works now. A stuck pass ends with its process: kill " + holderPID + " as the service user"}}
+			"next": "frostline device list   (what runs on this box); a launch does not need the pass: frostline up works now. A stuck pass ends with its process: kill " + holderPID + " as the service user"}}
 		return rep
 	}
 	switch r.cond {
@@ -773,7 +789,7 @@ func (h *Wait) refuseWait(c *service.Request, started time.Time, class, message 
 			fields["original_error"] = b
 		}
 		if _, ok := fields["next"]; !ok && class == "error" {
-			fields["next"] = rawString("frostline doctor --last")
+			fields["next"] = rawString("frostline autopsy")
 		}
 		internal := failWithRaw("internal", message, fields)
 		internal.Class = service.ClassFailed // a stalled job answers as internal and exits 1
@@ -814,7 +830,20 @@ func waitLines(m status.Marks, o map[string]any) []string {
 	return []string{m.OK + " " + text}
 }
 
-// Native is wait, ready to register: it changes nothing and a repeat waits again.
+// waitSeconds is --timeout of a host condition: a plain number of wall seconds (the app-time spellings are the screen forms').
+func waitSeconds(v *schema.NumberOrText) (float64, bool) {
+	if v.Number == nil {
+		return 0, false
+	}
+	return *v.Number, true
+}
+
+// Native is wait, ready to register: it changes nothing and a repeat waits again. A call that reads the screen has the screen
+// forms' usage checks before the device is asked.
 func (h *Wait) Native() service.Native {
-	return service.Native{Name: "wait", Handle: h.Handle, Repeat: service.ReadOnly}
+	n := service.Native{Name: "wait", Handle: h.Handle, Repeat: service.ReadOnly}
+	if h.Screen.Is != nil && h.Screen.Handle != nil && h.Screen.Usage != nil {
+		n.Usage = h.Screen.Usage
+	}
+	return n
 }

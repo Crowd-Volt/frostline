@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"frostline/domain/gesture"
@@ -14,7 +15,7 @@ import (
 	"frostline/service"
 )
 
-// Key serves `key NAME` (a key or a chord, ctrl+left), with --count, --gap and --hold; `key --down NAME` and `--up NAME|all`;
+// Key serves `key NAME` (a key or a chord, ctrl+left), with --count, --gap and --hold-ms; `key back` goes back one screen (Back); `key --down NAME` and `--up NAME|all`;
 // and `key --timeline` for overlapping holds. Times are the app's.
 type Key struct{ verbs *Verbs }
 
@@ -31,6 +32,8 @@ type keyCall struct { //nolint:govet // read order
 	count    int64
 	down, up bool
 	upAll    bool
+	// back is `key back`: one navigation step back, which the Back handler serves.
+	back bool
 }
 
 func parseKey(call *service.Request) (keyCall, error) {
@@ -38,16 +41,12 @@ func parseKey(call *service.Request) (keyCall, error) {
 	if !ok {
 		return keyCall{}, &model.InvalidValue{Field: "key arguments"}
 	}
-	if err := supported("key", call.Args.Flags(), "--count", "--hold", "--gap", "--down", "--up", "--timeline"); err != nil {
+	if err := supported("key", call.Args.Flags(), "--count", "--hold-ms", "--gap", "--down", "--up", "--timeline"); err != nil {
 		return keyCall{}, err
 	}
-	out := keyCall{args: args, count: 1, down: set(args.Down), up: set(args.Up), options: common{settle: args.SettleTimeout,
-		hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict), inCall: set(args.Settle),
-		expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectPixel, args.ExpectChange, args.ExpectNavigated,
-			args.ExpectContains, args.ExpectTimeout, args.Step)}}
-	if err := out.options.check(); err != nil {
-		return out, err
-	}
+	out := keyCall{args: args, count: 1, down: set(args.Down), up: set(args.Up), options: common{
+		hard: args.Deadline, noSettle: set(args.NoSettle),
+		expect: conditionsOf(args.ExpectVisible, nil, nil, nil, args.ExpectTimeout, nil)}}
 	if args.Name != nil {
 		out.name = *args.Name
 	}
@@ -66,11 +65,18 @@ func parseKey(call *service.Request) (keyCall, error) {
 	if out.name == "" {
 		return out, refusal("", "key needs NAME (or --timeline)")
 	}
+	if strings.EqualFold(out.name, "back") {
+		if out.down || out.up || out.count != 1 || args.HoldMs != nil {
+			return out, refusal("", "key back takes no --count, --hold-ms, --down or --up")
+		}
+		out.back = true
+		return out, nil
+	}
 	switch {
 	case out.down && out.up:
-		return out, refusal("", "--down and --up together: use --hold")
-	case (out.down || out.up) && (out.count != 1 || args.Hold != nil):
-		return out, refusal("", "--down/--up take no --count or --hold")
+		return out, refusal("", "--down and --up together: use --hold-ms")
+	case (out.down || out.up) && (out.count != 1 || args.HoldMs != nil):
+		return out, refusal("", "--down/--up take no --count or --hold-ms")
 	case out.up && strings.EqualFold(out.name, "all"):
 		out.upAll = true
 		return out, nil
@@ -206,13 +212,8 @@ func plan(o *opened, parsed *keyCall, held []gesture.Key) (keyPlan, error) {
 	}
 	holdMS, gapMS := int64(0), int64(gesture.DefaultGapMS)
 	var err error
-	if parsed.args.Hold != nil {
-		if holdMS, err = o.millis(*parsed.args.Hold, "--hold", "hold"); err != nil {
-			return keyPlan{}, err
-		}
-	}
-	if parsed.args.Gap != nil {
-		if gapMS, err = o.millis(*parsed.args.Gap, "--gap", "gap"); err != nil {
+	if parsed.args.HoldMs != nil {
+		if holdMS, err = o.millis(strconv.FormatInt(*parsed.args.HoldMs, 10)+"ms", "--hold-ms", "hold"); err != nil {
 			return keyPlan{}, err
 		}
 	}
@@ -220,7 +221,7 @@ func plan(o *opened, parsed *keyCall, held []gesture.Key) (keyPlan, error) {
 	if parsed.down || parsed.up {
 		return edgePlan(parsed.down, name, chord, held), nil
 	}
-	if len(chord) == 1 && parsed.args.Hold == nil {
+	if len(chord) == 1 && parsed.args.HoldMs == nil {
 		return keyPlan{steps: gesture.Taps(usagesTimes(chord, parsed.count), 0, gapMS), text: "✓ key " + parsed.name,
 			body: func(s sent) Body {
 				body := &tapsReply{OK: true, Key: parsed.name, Count: parsed.count, Plan: s.plan, Injector: s.injector(), Watched: s.watched}
@@ -303,6 +304,9 @@ func (h *Key) Handle(ctx context.Context, request Request) (Reply, error) {
 	parsed, err := parseKey(request.Call)
 	if err != nil {
 		return Reply{}, err
+	}
+	if parsed.back {
+		return h.verbs.Back().handle(ctx, request, parsed.options)
 	}
 	ctx, cancel := deadline(ctx, parsed.options)
 	defer cancel()

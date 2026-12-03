@@ -239,7 +239,7 @@ func TestRefusedBundles(t *testing.T) {
 
 func TestAFolderWithNoInfoPlistHoldsNoApp(t *testing.T) {
 	_, err := stage(t, testStore(t), tarOf(t, []entry{{name: "Demo", body: "x"}}), "Demo.app")
-	if e := refusal(t, err); e.Class != "usage" || e.What != "No .app inside Demo.app." || e.Next != "frostline add path/to/MyApp.app" {
+	if e := refusal(t, err); e.Class != "usage" || e.What != "No .app inside Demo.app." || e.Next != "frostline app add path/to/MyApp.app" {
 		t.Fatalf("got %+v", e)
 	}
 }

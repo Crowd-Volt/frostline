@@ -1,7 +1,7 @@
 package service
 
 // A tail is what an input call leaves running after its reply: the watch of the screen settling. A verb that returns right
-// after delivery (the default for the input verbs; --settle keeps the wait inside the call) hands the rest of its settle to the
+// after delivery (--no-settle on the input verbs; without it the wait stays inside the call) hands the rest of its settle to the
 // server with Request.Track. The server answers the call at once and runs the tail while the call still holds its device's turn
 // (so the next input queues behind it); the device's actor (actor.go, domain/device) keeps what the tail found. The next call
 // on that device that looks at the screen first waits for the tail, bounded by the same deadline the settle had, and carries
@@ -18,6 +18,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/device"
 	"frostline/domain/principal"
+	"frostline/schema"
 )
 
 // sender is who an input was sent for: the kernel's uid and the account the call acts for. A call the service account makes for
@@ -28,7 +29,7 @@ func senderOf(p principal.Principal) device.Sender {
 }
 
 // settlesFirst says whether a call of verb waits for a settle still running on its device. Every verb that reads or changes the
-// screen or its app does (ocr, motion, frame, appearance, posture, stats, snapshot, data, push-file, flow, record, ... as well as
+// screen or its app does (_ocr, motion, frame, appearance, posture, snapshot, data, push-file, flow, record, ... as well as
 // the Go verbs), and so does a verb the manifest does not classify. Only a verb whose guard says `"screen": false` (the host's own
 // reads, the app and trust stores, the core's internal steps) runs beside a settle. The manifest is the one list: the Python CLI
 // reads the same `screen` key to wait for the same settle (the lock a tail holds, adapters/hostfacts settle_hold_linux.go), and a test refuses a verb
@@ -36,29 +37,12 @@ func senderOf(p principal.Principal) device.Sender {
 func settlesFirst(verb *Verb) bool { return verb.Guard.Screen == nil || *verb.Guard.Screen }
 
 // carriesPrevious are the Go verbs whose reply can say what the last input did.
-func carriesPrevious(verb string) bool {
-	switch verb {
-	case "tap", "tap-label", "swipe", "key", "back", "type", "multitouch", "look", "ui-tree", "screenshot", "find", "expect",
-		"wait-for", "wait-stable":
-		return true
-	}
-	return false
-}
+func carriesPrevious(verb string) bool { return schema.Declared(verb).CarriesPrevious }
 
 // stopsSettle are the calls after which a settle watch means nothing: the device or its app goes away, starts over or loses its
 // data. They are the device's lifecycle calls: the inputs and screen reads that arrive after one wait for it (domain/device).
-// sub is the verb's action ("restore" of snapshot, "clear" of data); the manifest names a verb by its first word.
-func stopsSettle(verb, sub string) bool {
-	switch verb {
-	case "down", "up", "relaunch":
-		return true
-	case "snapshot":
-		return sub == "restore"
-	case "data":
-		return sub == "clear"
-	}
-	return false
-}
+// `state restore` and `state clear` are verbs of their own (the path is the verb).
+func stopsSettle(verb, _ string) bool { return schema.Declared(verb).StopsSettle }
 
 // carrier writes a call's output with the previous input added to the reply object it prints first.
 type carrier struct {

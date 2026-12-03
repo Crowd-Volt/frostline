@@ -373,16 +373,6 @@ class RelaunchInterrupted(unittest.TestCase):
             self.assertEqual(self.record()["state"], "ready")
             self.assertIsNone(self.request())
 
-    def test_an_app_only_relaunch_stopped_before_the_swap_is_withdrawn(self) -> None:
-        child = self.start("--app-only")
-        self.wait_for(child, lambda: self.request() is not None, "no request written")
-        req = self.request()
-        assert req is not None
-        self.assertIn("-ao", req.name)
-        self.stop(child, signal.SIGINT)
-        self.assertEqual(self.record()["state"], "ready")
-        self.assertIsNone(self.request())
-
 
 if __name__ == "__main__":
     unittest.main()

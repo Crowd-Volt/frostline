@@ -13,7 +13,7 @@ import (
 	"frostline/service"
 )
 
-// Apps serves `frostline apps` (frostline_commands/host_reads.apps): the registry's apps with the name `up` takes for each.
+// Apps serves `frostline app list` (frostline_commands/host_reads.apps): the registry's apps with the name `up` takes for each.
 type Apps struct{ Reads }
 
 // Handle answers one apps call.
@@ -28,7 +28,7 @@ func (h *Apps) Handle(_ context.Context, c *service.Request) (service.Reply, err
 		apps = []lifecycle.App{}
 	}
 	res := map[string]any{"ok": true, "apps": apps, "dir": h.AppsDir}
-	return h.reply(c, "apps", started, res, func(m status.Marks) []string { return appsLines(apps) })
+	return h.reply(c, "app list", started, res, func(m status.Marks) []string { return appsLines(apps) })
 }
 
 // withUpNames is frostline._apps_with_up_names (DOGFOOD-2 #17): one name per app, the one `up` takes.
@@ -43,7 +43,7 @@ func withUpNames(apps []lifecycle.App) []lifecycle.App {
 // appsLines is frostline_human.r_apps (no colour).
 func appsLines(apps []lifecycle.App) []string {
 	if len(apps) == 0 {
-		return []string{"No apps added yet.  Add one: frostline add MyApp.app   (or try: frostline up settings)"}
+		return []string{"No apps added yet.  Add one: frostline app add MyApp.app   (or try: frostline up settings)"}
 	}
 	width := 0
 	for i := range apps {

@@ -347,5 +347,5 @@ class FailClosed(unittest.TestCase):
         with patch.object(Path, 'lstat', overflow), patch.object(FC, 'store_trust', return_value=SimpleNamespace(root_owned=lambda st, path: False)):
             self.assertEqual(run.policy_status(policy)[2], 'policy-error')
         from test_flow_maestro import F
-        args = F.parser().parse_args(['run', '-c', 'console.log(1)', '--lang', 'js'])
+        args = F.parser().parse_args(['run', '-', '--lang', 'js'])
         self.assertEqual((args.cmd, args.lang), ('run', 'js'))

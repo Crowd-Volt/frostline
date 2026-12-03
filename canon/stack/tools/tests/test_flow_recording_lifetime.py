@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory() as td:
         with tempfile.TemporaryDirectory() as td:
             t = Path(td); flow = t / 'f.yaml'
             flow.write_text('onFlowComplete:\n  - assertTrue: true\n---\n- assertTrue: true\n')
-            args = F.parser().parse_args(['flow', str(flow), '--output', str(t / 'out')])
+            args = F.parser().parse_args(['test', 'flow', str(flow), '--output', str(t / 'out')])
             rec = None
             def run(runner, steps, env, prefix=''):
                 nonlocal rec
@@ -138,7 +138,7 @@ with tempfile.TemporaryDirectory() as td:
         with tempfile.TemporaryDirectory() as td:
             t = Path(td); flow = t / 'f.yaml'
             flow.write_text('---\n- assertTrue: true\n')
-            args = F.parser().parse_args(['flow', str(flow), '--output', str(t / 'out')])
+            args = F.parser().parse_args(['test', 'flow', str(flow), '--output', str(t / 'out')])
             rec = None
             def run(runner, steps, env, prefix=''):
                 nonlocal rec

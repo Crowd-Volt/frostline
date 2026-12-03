@@ -48,7 +48,7 @@ def translate(name: str, args: Any) -> list[str]:  # noqa: ANN401
 class VerbArguments(unittest.TestCase):
     def test_flags_where_agents_put_them(self) -> None:
         want = translate(
-            "tap-label",
+            "tap",
             {"pos": ["Save"], "flags": {"wait": 5, "expect-visible": ["Saved"]}},
         )
         for written in (
@@ -68,40 +68,42 @@ class VerbArguments(unittest.TestCase):
                 "expect-visible": "Saved",
             },  # a bare pos and a quoted number
         ):
-            self.assertEqual(translate("tap-label", written), want, written)
+            self.assertEqual(translate("tap", written), want, written)
         self.assertEqual(
-            translate("tap-label", ["Save"]), translate("tap-label", {"pos": ["Save"]})
+            translate("tap", ["Save"]), translate("tap", {"pos": ["Save"]})
         )
 
     def test_a_refusal_names_the_argument_and_the_shape(self) -> None:
         with self.assertRaises(VERBS.VerbArgsError) as caught:
-            translate("tap-label", {"pos": ["Save"], "expect_visble": "Saved"})
+            translate("tap", {"pos": ["Save"], "expect_visble": "Saved"})
         error = caught.exception
         self.assertEqual(error.argument, "expect_visble")
         self.assertIn('flags["expect-visible"]', error.did_you_mean)
         assert error.accepted is not None
         self.assertTrue(
-            error.accepted.startswith("tap-label step: {pos: [string], flags?: {")
+            error.accepted.startswith(
+                "tap step: {pos: [number | string?, number?], flags?: {"
+            )
         )
         self.assertIn('"wait"?: number', error.accepted)
         self.assertIn("Accepted:", str(error))
         with self.assertRaises(VERBS.VerbArgsError) as caught:
-            translate("tap-lable", {"pos": ["Save"]})
-        self.assertIn("tap-label", caught.exception.did_you_mean)
+            translate("tapp", {"pos": ["Save"]})
+        self.assertIn("tap", caught.exception.did_you_mean)
         with self.assertRaises(VERBS.VerbArgsError) as caught:
-            translate("wait-stable", {"pos": ["soon"]})
+            translate("swipe", {"pos": ["soon"]})
         self.assertEqual(caught.exception.argument, "pos[0]")
 
     def test_a_guest_value_is_never_echoed(self) -> None:
         with self.assertRaises(VERBS.VerbArgsError) as caught:
-            translate("tap-label", {"pos": ["Save"], "--secret=hunter2 x": 1})
+            translate("tap", {"pos": ["Save"], "--secret=hunter2 x": 1})
         self.assertNotIn("hunter2", str(caught.exception))
         self.assertEqual(caught.exception.argument, "<an option>")
 
     def test_untyped_bridge_operation_is_rejected(self) -> None:
         cli = mock.Mock()
         broker = RUN.Broker(cli, run_id="r-test", journal=False)
-        reply = broker.handle({"op": "verb", "args": {"name": "tap-label"}})
+        reply = broker.handle({"op": "verb", "args": {"name": "tap"}})
         self.assertEqual(reply["error"], "usage")
         cli.assert_not_called()
 
@@ -139,8 +141,8 @@ class MotionRoute(unittest.TestCase):
         analyze = translate("motion", {"pos": ["analyze"], "element": "EaseInOut"})
         self.assertEqual(analyze, ["motion", "analyze", "--element=EaseInOut"])
         self.assertEqual(
-            translate("wait-stable", {"pos": ["800"], "timeout": 5}),
-            ["wait-stable", "--timeout=5", "800"],
+            translate("wait", {"pos": ["Home"], "timeout": 5}),
+            ["wait", "--timeout=5", "Home"],
         )
 
 
@@ -266,7 +268,7 @@ class GuestPrelude(unittest.TestCase):
     def test_saved_check_short_forms_preserve_options(self) -> None:
         code, out, frames = self.run_guest(
             'd.up("App", {minutes: 2}); d.look(); d.tap("Go", {wait: 3});'
-            ' d.type("hello", {target: "Name"}); d.type("hi", {replace: true});'
+            ' d.type("hello", {into: "Name"}); d.type("hi", {clear: true});'
             ' d.wait("Ready", {timeout: 4}); d.key("return", {count: 2});'
             " d.swipe(10, 20, 30, 40, 250);"
             ' d.watch({target: "Card", during: () => d.tap(10, 20)}); d.down();'
@@ -323,16 +325,13 @@ class GuestPrelude(unittest.TestCase):
         """The DJ team, 11-29: a wrong name listed declarations but not what to write. CLI verbs have other names in a script."""
         for name, meant, declared in (
             ("wait_stable", "d.wait({still: true})", "wait"),
-            ("waitStable", "d.wait({still: true})", "wait"),
             (
-                "back",
-                'd.tap("Go back") (or d.tap("Back")) for a back button, or d.key("escape") to close a sheet',
-                "tap",
-            ),
-            ("tapLabel", 'd.tap("LABEL")', "tap"),
-            ('["tap-label"]', 'd.tap("LABEL")', "tap"),
-            ("waitFor", 'd.wait("LABEL")', "wait"),
-            ("screenshot", "d.look({image: true})", "look"),
+                "waitStable",
+                None,
+                "wait",
+            ),  # a removed name (removed_verbs.json code_mode) says what does its job now
+            ("waitFor", None, "wait"),
+            ("screenshot", None, "look"),
             ("openUrl", 'd.device.openUrl("URL")', "device.openUrl"),
             ("openurll", "d.device.openUrl", "device.openUrl"),
             ("lok", "d.look", "look"),
@@ -347,7 +346,10 @@ class GuestPrelude(unittest.TestCase):
                 self.assertNotEqual(code, 0)
                 shown = name[2:-2] if name.startswith("[") else name
                 self.assertIn(
-                    f"d.{shown} is not a device method; did you mean {meant}", out
+                    f"d.{shown} is not a device method; did you mean {meant}"
+                    if meant
+                    else f"d.{shown} is now d.{declared}",
+                    out,
                 )
                 self.assertIn(
                     "Accepted: " + (RUN.call_declaration(declared) or ""), out
@@ -370,12 +372,7 @@ class GuestPrelude(unittest.TestCase):
 
     def test_every_suggested_call_names_a_documented_method(self) -> None:
         """a suggestion must not send the script to a method that does not exist"""
-        prelude = Path(RUN.__file__).with_name("prelude.js").read_text()
-        table = prelude[
-            prelude.index("const MEANT = new Map();") : prelude.index(
-                "function distance("
-            )
-        ]
+        table = json.dumps(RUN.CODE.surface()["guesses"])
         documented = {entry["path"][2:] for entry in RUN.CODE.entries()}
         suggested = set(re.findall(r"\bd\.([A-Za-z]+(?:\.[A-Za-z]+)?)\(", table))
         self.assertEqual(suggested - documented, set())

@@ -227,7 +227,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "sigtrace.txt:3",
       "c.crash:5",
@@ -260,7 +260,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": true,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: app crashed with signal at libdispatch.dylib+0x34148.",
@@ -269,6 +269,6 @@
   "  UI        nodes=7 alerts=3 focused=none frames=3",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library libdispatch.dylib (unsymbolized).",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [sigtrace.txt:3, c.crash:5, c.crash:5]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

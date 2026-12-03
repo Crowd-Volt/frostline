@@ -542,7 +542,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stderr.log:4",
       "stderr.log:4",
@@ -590,7 +590,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: app crashed with signal at libsystem_kernel.dylib+0x3967.",
@@ -599,6 +599,6 @@
   "  UI        nodes=7 alerts=5 focused=L1 frames=1",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library libsystem_kernel.dylib (unsymbolized).",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stderr.log:4, stderr.log:4, stderr.log:62, stderr.log:63, stderr.log:65, stderr.log:68]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

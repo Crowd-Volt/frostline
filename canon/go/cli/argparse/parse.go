@@ -92,20 +92,12 @@ func Parse(catalog *schema.Catalog, argv []string, options Options) (Result, err
 		args = append(args, token)
 	}
 	p.options = options
-	if len(args) > 0 {
-		for name, verb := range catalog.Verbs {
-			if slices.Contains(verb.Aliases, args[0]) {
-				args[0] = name
-				break
-			}
-		}
-	}
 	name := ""
 	if len(args) > 0 && catalog.Parser(args[0]) != nil && !isRootCommand(&catalog.Root, args[0]) {
 		name, args = args[0], args[1:]
 	}
-	if len(args) > 0 && args[0] == "test" && slices.Contains(args, "--headless") {
-		name, args = "test --headless", args[1:]
+	if len(args) > 1 && args[0] == "test" && args[1] == "xctest" && slices.Contains(args, "--headless") {
+		name, args = "test xctest --headless", args[2:]
 	}
 	g := catalog.Parser(name)
 	if g == nil {

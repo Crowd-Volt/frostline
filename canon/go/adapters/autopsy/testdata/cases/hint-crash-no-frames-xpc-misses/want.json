@@ -113,7 +113,7 @@
     {
      "layer": "runtime",
      "action": "Check the cited ENOSYS / Mach lookup failures immediately before exit.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "session.json:1",
       "stderr.log:1",
@@ -151,7 +151,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: App (pid 5) exited with SIGBUS.",
@@ -159,6 +159,6 @@
   "  Anomalies 3 total (3 shown): mach_xpc_miss=3",
   "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
   "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [session.json:1, stderr.log:1, stderr.log:2, stderr.log:3]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

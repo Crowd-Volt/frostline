@@ -57,11 +57,11 @@ func TestStatsRefusesAWindowOutsideItsRange(t *testing.T) {
 			return map[string]json.RawMessage{}, nil
 		})}}
 		var out, errOut statusOut
-		c := &service.Request{Args: decoded(t, "stats", `{"seconds":`+seconds+`}`), Stdout: &out, Stderr: &errOut, Output: wire.OutputJSON}
+		c := &service.Request{Args: decoded(t, "frame", `{"action":"stats","seconds":`+seconds+`}`), Stdout: &out, Stderr: &errOut, Output: wire.OutputJSON}
 		o, _ := h.Handle(t.Context(), c)
 		var obj map[string]any
 		if err := json.Unmarshal([]byte(out.String()), &obj); err != nil || o.Code != 2 || o.Err == nil || asked ||
-			obj["error"] != "usage" || obj["message"] != "--seconds takes 0.2 to 600 (wall seconds)" || obj["cmd"] != "stats" {
+			obj["error"] != "usage" || obj["message"] != "--seconds takes 0.2 to 600 (wall seconds)" || obj["cmd"] != "frame" {
 			t.Errorf("%s: %+v %q asked %v", seconds, o, out.String(), asked)
 		}
 	}
@@ -80,13 +80,13 @@ func TestStatsAnswersTheRuntimesWindowAndItsRefusals(t *testing.T) {
 			"display": json.RawMessage(`{}`), "processes": json.RawMessage(`[]`), "total_rss_mb": json.RawMessage(`0`), "total_cpu_pct": json.RawMessage(`0`)}, nil
 	})}}
 	var out statusOut
-	c := &service.Request{Args: decoded(t, "stats", `{"seconds":2.5}`), Stdout: &out, Output: wire.OutputJSON}
+	c := &service.Request{Args: decoded(t, "frame", `{"action":"stats","seconds":2.5}`), Stdout: &out, Output: wire.OutputJSON}
 	o, _ := h.Handle(t.Context(), c)
 	if o.Err != nil {
 		t.Fatalf("%+v", o)
 	}
 	var obj map[string]any
-	if err := json.Unmarshal([]byte(out.String()), &obj); err != nil || obj["cmd"] != "stats" || obj["ms"] == 1.0 || obj["time_scale"] != 8.0 || obj["app_ms"] == nil {
+	if err := json.Unmarshal([]byte(out.String()), &obj); err != nil || obj["cmd"] != "frame" || obj["ms"] == 1.0 || obj["time_scale"] != 8.0 || obj["app_ms"] == nil {
 		t.Fatalf("%v %q", err, out.String())
 	}
 	if phase != "stats" || !reflect.DeepEqual(flags, []string{"--seconds", "2.5"}) {
@@ -98,7 +98,7 @@ func TestStatsAnswersTheRuntimesWindowAndItsRefusals(t *testing.T) {
 	})}}
 	out.Reset()
 	var errOut statusOut
-	c = &service.Request{Args: decoded(t, "stats", `{}`), Stdout: &out, Stderr: &errOut, Output: wire.OutputJSON}
+	c = &service.Request{Args: decoded(t, "frame", `{"action":"stats"}`), Stdout: &out, Stderr: &errOut, Output: wire.OutputJSON}
 	o, _ = refused.Handle(t.Context(), c)
 	if o.Code != 3 || o.Err == nil || o.Err.Code != wire.CodeNoSession || !strings.Contains(out.String(), `"why":"never-started"`) ||
 		!strings.Contains(out.String(), `"error":"no-session"`) {

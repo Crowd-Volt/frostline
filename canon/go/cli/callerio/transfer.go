@@ -73,9 +73,9 @@ type Transfer struct {
 	// cleanups end what the call staged on this machine.
 	cleanups []func()
 	bundles  bool
-	// push is `frostline push-file`: its source and app take their own rules (push_source.go).
+	// push is `frostline state push`: its source and app take their own rules (push_source.go).
 	push bool
-	// add is `frostline add`: its source may also be one archive file, and a file the tree cannot send is refused, not left out.
+	// add is `frostline app add`: its source may also be one archive file, and a file the tree cannot send is refused, not left out.
 	add bool
 }
 
@@ -98,11 +98,11 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 	if grammar == nil {
 		return result, nil
 	}
-	result.push = grammar.Prog == "frostline push-file"
+	result.push = grammar.Prog == "frostline state push"
 	if readers := readersOf(grammar.Prog); readers != nil {
 		ctx = withFolderReaders(ctx, readers) // the folder a motion or audio reader is given goes by what that reader opens
 	}
-	if result.add = grammar.Prog == "frostline add"; result.add {
+	if result.add = grammar.Prog == "frostline app add"; result.add {
 		if err := refuseName(args); err != nil {
 			return nil, err
 		}
@@ -110,12 +110,12 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 			return nil, err
 		}
 	}
-	if grammar.Prog == "frostline test" {
+	if grammar.Prog == "frostline test xctest" {
 		if err := defaultEvidence(args, home); err != nil {
 			return nil, err
 		}
 	}
-	if grammar.Prog == "frostline flow" {
+	if grammar.Prog == "frostline test flow" {
 		flowDefaults(args, home)
 	}
 	for _, argument := range grammar.Arguments {
@@ -231,7 +231,7 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 		info, statErr := os.Stat(path)
 		if errors.Is(statErr, os.ErrNotExist) && relativeApp(value) {
 			// Not a name, and nothing there: sent on, the service could only refuse a path it has no folder for.
-			return "", &InputRefusal{Message: "no app folder at " + path + " on this machine; for an added app pass its name (frostline apps)"}
+			return "", &InputRefusal{Message: "no app folder at " + path + " on this machine; for an added app pass its name (frostline app list)"}
 		}
 		if errors.Is(statErr, os.ErrNotExist) || errors.Is(statErr, os.ErrPermission) && installedAppPath(path) {
 			return value, nil

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/observe"
 	"frostline/service"
 	inputverbs "frostline/service/verbs/input"
 )
@@ -46,11 +47,9 @@ func (j *judge) Check(_ context.Context, done *service.InputDone) service.Expect
 
 func TestAnExpectationRunsAroundTheInputWhichIsSentOnce(t *testing.T) {
 	for _, argv := range [][]string{
-		{"key", "return", "--expect-visible", "Results", "--expect-timeout", "3", "--step", "s"},
-		{"key", "--expect-navigated", "return"},
-		{"swipe", "200", "700", "200", "300", "--expect-change"},
-		{"swipe", "200", "700", "200", "300", "--hold", "1s", "--expect-gone", "Spinner", "--expect-contains"},
-		{"swipe", "200", "700", "200", "300", "--expect-pixel", "1,2=ff0000", "--no-wait"},
+		{"key", "return", "--expect-visible", "Results", "--expect-timeout", "3"},
+		{"swipe", "200", "700", "200", "300", "--hold-ms", "1000", "--expect-visible", "Spinner"},
+		{"swipe", "200", "700", "200", "300", "--expect-visible", "Results", "--no-settle"},
 		{"key", "--up", "all", "--expect-visible", "Results"}, // nothing held: no input, and the check still runs
 	} {
 		b := newBox(t)
@@ -73,7 +72,7 @@ func TestAnExpectationRunsAroundTheInputWhichIsSentOnce(t *testing.T) {
 			t.Fatalf("%v: result %s", argv, got.outcome.Result)
 		}
 		// What the judge needs for a failure's object: the input's own time echo and effect.
-		if waits := !strings.Contains(strings.Join(argv, " "), "--no-wait") && sends == 1; waits &&
+		if waits := !strings.Contains(strings.Join(argv, " "), "--no-settle") && sends == 1; waits &&
 			(j.done[0].Effect == nil || j.done[0].Durations["settle_timeout"].AppMS == 0) {
 			t.Fatalf("%v: the check was not told what the input did: %+v", argv, j.done[0])
 		}
@@ -81,15 +80,16 @@ func TestAnExpectationRunsAroundTheInputWhichIsSentOnce(t *testing.T) {
 }
 
 func TestTheConditionsReachTheJudgeAsTheCallerWroteThem(t *testing.T) {
-	b := newBox(t)
-	b.run("r", "key", "return", "--expect-visible", "A", "--expect-visible=-B", "--expect-gone", "C", "--expect-pixel",
-		"1,2=ff0000", "--expect-change", "--expect-navigated", "--expect-contains", "--expect-timeout", "wall:9", "--step", "my step")
+	// tap carries the whole set; key, swipe and type carry --expect-visible and its --expect-timeout (SURFACE-V2 census)
+	b, _ := labelBox(t, []observe.Node{pt(1, "General", "UILabel", 100, 200)})
+	b.run("r", "tap", "General", "--expect-visible", "A", "--expect-visible=-B", "--expect-gone", "C",
+		"--expect-change", "--expect-contains", "--expect-timeout", "wall:9")
 	if len(b.judge.wanted) != 1 {
 		t.Fatalf("%+v", b.judge)
 	}
 	want := b.judge.wanted[0]
-	if strings.Join(want.Visible, ",") != "A,-B" || strings.Join(want.Gone, ",") != "C" || strings.Join(want.Pixel, ";") != "1,2=ff0000" ||
-		!want.Change || !want.Navigated || !want.Contains || want.Timeout == nil || *want.Timeout.Text != "wall:9" || *want.Step != "my step" {
+	if strings.Join(want.Visible, ",") != "A,-B" || strings.Join(want.Gone, ",") != "C" ||
+		!want.Change || want.Navigated || !want.Contains || want.Timeout == nil || *want.Timeout.Text != "wall:9" {
 		t.Fatalf("%+v", want)
 	}
 }
@@ -106,15 +106,15 @@ func TestAnUnmetExpectationIsTheCallsOutcomeAfterOneInput(t *testing.T) {
 func TestAConditionTheJudgeRefusesSendsNothing(t *testing.T) {
 	b := newBox(t)
 	b.judge.refuse = &service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeUsage, Effect: wire.EffectNone}}
-	got := b.run("r", "swipe", "200", "700", "200", "300", "--expect-pixel", "999,1=ff0000")
+	got := b.run("r", "swipe", "200", "700", "200", "300", "--expect-visible", "A")
 	if got.outcome.Code != 2 || len(b.sent) != 0 || len(b.judge.checked) != 0 || got.outcome.Started {
 		t.Fatalf("plans %d, outcome %+v %+v %s", len(b.sent), got.outcome, got.outcome.Err, got.raw)
 	}
 }
 
 func TestAnInputThatFailedIsNotChecked(t *testing.T) {
-	b := newBox(t)
-	got := b.run("r", "key", "return", "--strict", "--expect-visible", "A")
+	b, _ := labelBox(t, []observe.Node{pt(1, "General", "UILabel", 100, 200)})
+	got := b.run("r", "tap", "General", "--strict", "--expect-visible", "A")
 	if got.outcome.Code != 18 || len(b.judge.armedAt) != 1 || len(b.judge.checked) != 0 || len(b.sent) != 1 {
 		t.Fatalf("judge %+v, %+v", b.judge, got.outcome)
 	}
@@ -122,7 +122,7 @@ func TestAnInputThatFailedIsNotChecked(t *testing.T) {
 
 func TestExpectationOptionsWithoutAConditionAreIgnoredAsPythonDoes(t *testing.T) {
 	b := newBox(t)
-	got := b.run("r", "key", "return", "--step", "s", "--expect-timeout", "3", "--expect-contains")
+	got := b.run("r", "key", "return", "--expect-timeout", "3")
 	if got.outcome.Code != 0 || len(b.judge.armedAt) != 0 || len(b.sent) != 1 {
 		t.Fatalf("judge %+v, %+v %s", b.judge, got.outcome, got.raw)
 	}

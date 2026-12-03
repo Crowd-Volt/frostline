@@ -64,7 +64,7 @@ class Watch(unittest.TestCase):
         self.assertLess(took, 1.0)
         self.assertGreaterEqual(took, F.ReadyWatch.ALERT_S)
         self.assertIn('Would Like to Send You Notifications', w.reason)
-        self.assertIn('tap-label', w.reason)
+        self.assertIn('then tap a button', w.reason)
         self.assertIsNotNone(w.sha)
 
     def test_without_an_alert_the_settle_fallback_is_unchanged(self):

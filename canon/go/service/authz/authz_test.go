@@ -16,7 +16,7 @@ func TestDeviceNameError(t *testing.T) {
 
 // A verb that changes state is not a read, and the verbs the manifests call reads are.
 func TestIsRead(t *testing.T) {
-	for verb, want := range map[string]bool{"status": true, "look": true, "ps": true, "devices": true, "receipt": true, "up": false, "down": false, "tap": false} {
+	for verb, want := range map[string]bool{"status": true, "look": true, "_ps": true, "device list": true, "app list": true, "receipt": false, "up": false, "down": false, "tap": false} {
 		if IsRead(verb) != want {
 			t.Errorf("IsRead(%q) = %v, want %v", verb, !want, want)
 		}

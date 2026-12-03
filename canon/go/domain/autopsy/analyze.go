@@ -455,7 +455,7 @@ func Analyze(src *Source, opt Options) *Obj {
 
 func isUITreeVerb(v value) bool {
 	s, ok := v.(string)
-	return ok && (s == "ui-tree" || s == "find" || s == "tap-label" || s == "look")
+	return ok && (s == "ui-tree" || s == "find" || s == "look")
 }
 
 func containsAny(s string, subs ...string) bool {

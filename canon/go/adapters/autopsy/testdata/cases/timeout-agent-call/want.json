@@ -73,7 +73,7 @@
     {
      "layer": "timeout",
      "action": "Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "agent-calls.jsonl:2"
      ],
@@ -98,7 +98,7 @@
    "agent-calls.jsonl": "line 4: invalid JSON"
   },
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [timeout / timeout]: Command timeout during run: empty argv",
@@ -106,6 +106,6 @@
   "  UI        nodes=1 alerts=0 focused=none frames=0",
   "  Suspect   timeout (medium): The app or render loop stopped making progress before the timeout/watchdog bound.",
   "  Next      Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces. [agent-calls.jsonl:2]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

@@ -11,7 +11,7 @@ apps.json, per-app checks and steps from flows/<name>.json, and every step is on
          which has no lab product fixture. In installed mode the variant defaults to the kit's own default ('').
 
   run.py [--cli frostline] --flow flows/<name>.json [--app NAME|PATH.app | --live] [--secrets FILE|-] [--no-fixtures]
-         [--device dK] [--check]   one flow on one device (lab 4 L4-0151; `frostline flow FILE.json` execs this): the flow's
+         [--device dK] [--check]   one flow on one device (lab 4 L4-0151; `frostline test flow FILE.json` execs this): the flow's
          fixtures up, the app up (or the live session), usable checks, core steps, down, fixtures down (always), scrub,
          OUT/<ts>-flow-<name>/report.json. Exit 0 pass, 11 not passed, 2 usage, 12 not a runnable flow.
 
@@ -26,14 +26,14 @@ flows/<name>.json:
                                           # `EXEC down` after it (stops it and deletes its data)
    "usable": {"wait_s": 30,                                          # poll until the checks pass or wait_s runs out
               "any_label": ["Log In", ...],                          # one visible label contains one of these (casefold)
-              "min_interactive": 1, "min_labels": 2,                 # counts from the compact ui-tree (clock excluded)
+              "min_interactive": 1, "min_labels": 2,                 # counts from the compact look --raw (clock excluded)
               "min_colors": 40,                                      # quantised colours below the status bar (tree-less apps)
               "splash_labels": ["Loading"]},                         # any of these visible = still a splash
    "core": {"gate": null | "login" | "backend" | "hardware", "why": "...",
             "steps": [step, ...]}}                                    # 2-5 real steps (waits/screenshots are free)
   With a gate, the steps still run (the pre-login part) and are reported as a preview, not counted as a pass.
 Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_label": L, "contains", "wait", "index"}
-  {"tap_text": TEXT, "wait": S}  (L4-0124: OCR tap for text with no ui-tree node)
+  {"tap_text": TEXT, "wait": S}  (L4-0124: OCR tap for text with no look --raw node)
   tap_label + "scroll": true  (L4-0151: first swipe the node under the fold / behind the bottom bar toward mid-screen)
   tap/tap_label + "until": L (re-sent until L shows) or "until_gone": L (canon4.21: re-sent while L stays), "tries", "until_wait"
   {"expect": L, "wait": S, "contains": bool, "count": N}  (L4-0149: "count" = at least N visible matches) {"expect_any": [L, ...], "wait": S} {"expect_gone": L, "wait": S}
@@ -62,7 +62,7 @@ Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_la
   {"tap_color": [X, Y, W, H], "rgb": [R, G, B], "tol": 30, "min_px": 12, "repeat": N, "gap": S, "wait": S}  (tree-less UI: tap the centre of
   the largest blob of that colour in the region, up to N times, until none is left; fails only if none was ever found)
   {"not_blank": [X, Y, W, H], "max_dominant": 0.985, "wait": S}  (that screen region is not one flat colour: content the
-  ui-tree cannot see, e.g. a web view; polled until "wait")
+  look --raw cannot see, e.g. a web view; polled until "wait")
   "usable": {"before": [step, ...]} runs those steps (all optional: a first-run prompt) before the usable polls (L4-0103).
   Any step may carry "optional": true (reported, never fails the flow) and "note".
 
@@ -200,7 +200,7 @@ def board_devices(count):
 
 
 def add_all(registry, how):
-    """lab 4 L4-0136: `frostline add PATH --name NAME --no-warm` for every app with a build, one at a time before any launch, so
+    """lab 4 L4-0136: `frostline app add PATH --name NAME --no-warm` for every app with a build, one at a time before any launch, so
     each attempt launches the added copy by name (`up NAME`) and replays its first-touch order record. Before, the scoreboard
     launched every app but the lab's React Native app by its source path (`up --app PATH`), whose order key never has a record (MEASURED lab 4
     turn 36). `add` keeps a build that is already added unchanged (no copy: the record's file identities stay), so this costs a
@@ -215,7 +215,7 @@ def add_all(registry, how):
         src = app.get('app') or (inst or {}).get('app')
         if not src or app.get('app_missing') or app['name'] in ADDED:
             continue
-        r = fl(dev, ['add', src, '--name', app['name'], '--no-warm'], 900)   # #1334: launch options go to up (or rn up), never add
+        r = fl(dev, ['app', 'add', src, '--name', app['name'], '--no-warm'], 900)   # #1334: launch options go to up (or rn up), never add
         ADDED[app['name']] = r
         rows[app['name']] = ('kept' if r.get('unchanged') else 'copied') if r.get('ok') else 'failed: %s' % (r.get('message') or r.get('error') or '')[:120]
     return {'mode': 'name', 'add_s': round(time.time() - t0, 1), 'added': rows,
@@ -465,14 +465,50 @@ def diff_pct(a, b, region=None, rgb=False):
 
 
 # ---- tree -----------------------------------------------------------------------------------------------------
+def compact_rows(nodes):
+    """the visible named rows of a `look --raw` node list: label (or text, or id), centre, frame, button, and the hit fields of a
+    covered node (what the removed `look --raw --compact` listed, now read from the raw nodes)"""
+    out = []
+    for n in nodes or []:
+        name = n.get('label') or n.get('text') or n.get('id')
+        if not n.get('vis') or not name:
+            continue
+        row = {'i': n.get('i'), 'label': name, 'c': n.get('c'), 'f': n.get('f'), 'button': n.get('button', False)}
+        if n.get('hit') is False:
+            row.update({k: n[k] for k in ('hit', 'hit_by', 'hit_by_cls') if k in n})
+        for k in ('synthetic', 'process'):
+            if n.get(k):
+                row[k] = n[k]
+        out.append(row)
+    return out
+
+
 def tree(dev, adir=None, tag=None, timeout=60, raw=False, all_nodes=False, hit=False):
     # lab 4 L4-0145: a diagnostic {"ui_tree": TAG, "raw": true[, "all": true]} keeps the observer's own node records (class,
-    # frame, traits, ax) instead of the compact form, and "all" also the unnamed and hidden nodes
-    r = fl(dev, ['ui-tree'] + ([] if raw or all_nodes else ['--compact']) + (['--all'] if all_nodes else []) +
-           (['--hit'] if hit else []), timeout)   # lab 2 t115: --hit for pick_label's hit preference
+    # frame, traits, ax) instead of the compact rows; `look --raw` is the one read, the compact rows are made from it here
+    r = fl(dev, ['look', '--raw'], timeout)
+    if r.get('ok') and not (raw or all_nodes):
+        r = dict(r, nodes=compact_rows(r.get('nodes')))
     if r.get('ok') and adir and tag:
         (adir / ('%s.tree.json' % tag)).write_text(json.dumps(r.get('nodes'), indent=1))
     return r
+
+
+def find(dev, label, contains=False, wait=0, timeout=60):
+    """the visible nodes labelled LABEL, polled for up to WAIT seconds: {'ok': True, 'matches': [rows]} or the not-found failure
+    with the labels on screen ('visible'); the matches carry their frames, which `wait LABEL` (one node) does not list"""
+    end = time.time() + float(wait or 0)
+    while True:
+        t = tree(dev, None, None, min(60, max(5, timeout)))
+        rows = t.get('nodes') or []
+        hits = [n for n in rows if n.get('c') and (fold_label(n['label']) == fold_label(label) or
+                                                    (contains and fold_label(label) in fold_label(n['label'])))]
+        if hits:
+            return {'ok': True, 'matches': hits}
+        if not t.get('ok') or time.time() >= end:
+            return {'ok': False, 'error': t.get('error') or 'not-found', 'message': t.get('message') or 'no visible node labelled %r' % label,
+                    'visible': [n['label'] for n in rows][:60]}
+        time.sleep(0.4)
 
 
 def tree_stats(nodes):
@@ -505,7 +541,7 @@ def find_label(nodes, want, contains=True):
 
 
 def pick_label(nodes, want, contains=False):
-    """lab 4 L4-0148: the node a tap on WANT should hit, chosen as the CLI's tap-label chooses (canon cmd_tap_label): exact
+    """lab 4 L4-0148: the node a tap on WANT should hit, chosen as the CLI's tap chooses (canon cmd_tap_label): exact
     (casefold) matches first, button nodes preferred, then the topmost = the LAST in window-level / subview order. find_label
     returns the FIRST match, i.e. the bottom-most: with a sheet or an action sheet up, that is the control UNDER it, and the tap
     lands on the dimming view (MEASURED t49-w5f-a: Kodi's exact "Play" hit the nav bar's Play under the action sheet, the sheet
@@ -517,7 +553,7 @@ def pick_label(nodes, want, contains=False):
         hits = [n for n in nodes if n.get('c') and w in fold_label(n.get('label') or '')]
     if not hits:
         return None
-    hits = [n for n in hits if n.get('hit') is not False] or hits   # lab 2 t115: as tap-label, a covered match last
+    hits = [n for n in hits if n.get('hit') is not False] or hits   # lab 2 t115: as tap, a covered match last
     buttons = [n for n in hits if n.get('button')]
     return (buttons or hits)[-1]
 
@@ -531,7 +567,7 @@ def usable_check(dev, u, adir, deadline):
     while True:
         k += 1
         shot = adir / 'usable.png'
-        s = fl(dev, ['screenshot', shot], 60)
+        s = fl(dev, ['look', '--out', shot], 60)
         t = tree(dev, adir, 'usable')
         if not t.get('ok') and t.get('error') == 'gone':
             return False, dict(detail, why='crashed after first UI', polls=k)
@@ -542,7 +578,7 @@ def usable_check(dev, u, adir, deadline):
         if px.get('blank'):
             why.append('blank screen (%.1f%% one colour)' % (100 * px['dominant']))
         if not t.get('ok'):
-            why.append('ui-tree failed: %s' % (t.get('error') or '?'))
+            why.append('look --raw failed: %s' % (t.get('error') or '?'))
         spl = [x for x in u.get('splash_labels', []) if has_label(nodes, x)]
         if spl:
             why.append('splash/loading still shown: %s' % ', '.join(spl))
@@ -555,14 +591,14 @@ def usable_check(dev, u, adir, deadline):
         if u.get('min_colors') and px.get('colors', 0) < int(u['min_colors']):
             why.append('%s colours < %d (splash-like)' % (px.get('colors'), u['min_colors']))
         if why and t.get('ax_skipped'):   # lab 4 L4-0133: the tree read skipped slow AX containers (TRIAGE #25 was this)
-            why.append('ui-tree skipped %d slow AX container(s): %s' % (t['ax_skipped'], ', '.join((t.get('ax_slow') or [])[:3])[:120]))
+            why.append('look --raw skipped %d slow AX container(s): %s' % (t['ax_skipped'], ', '.join((t.get('ax_slow') or [])[:3])[:120]))
         detail = {'pixels': px, 'tree': ts, 'polls': k, 'why': '; '.join(why) or None}
         if not why:
             # L4-0126: the verdict is the tree's, but the kept frame should not be mid-transition (a fade-in or a splash
             # cross-fade caught 1 poll in: Bluesky, Bitwarden). Wait up to 4 s for 1.2 s without a frame change, then
             # re-take usable.png. An animated screen (a game) just times out and keeps the later frame.
-            ws = fl(dev, ['wait-stable', 1200, '--timeout', 4], 15)
-            s2 = fl(dev, ['screenshot', shot], 60)
+            ws = fl(dev, ['wait', '--still', '--ms', 1200, '--timeout', 4], 15)
+            s2 = fl(dev, ['look', '--out', shot], 60)
             detail['frame'] = ('settled' if ws.get('ok') else 'unsettled') if s2.get('ok') else 'poll'
             # L4-0138 (TRIAGE #35): the tree is the app's accessibility model, which exists whether or not anything was drawn.
             # Habo and Open Food Facts passed on their onboarding labels while the poll caught the launch image; the settled
@@ -611,7 +647,7 @@ def shot_drawn(dev, adir, nodes):
     """L4-0138: [True | False | None] per node: ink in its frame on a fresh screenshot (None: no frame on screen)"""
     cur = adir / ('_dw-%d.png' % int(time.time() * 1000))
     try:
-        if not fl(dev, ['screenshot', cur], 60).get('ok'):
+        if not fl(dev, ['look', '--out', cur], 60).get('ok'):
             return [None] * len(nodes)
         im = drawn._image(cur)
         return [drawn.drawn(None, n, im) for n in nodes]
@@ -628,7 +664,7 @@ def shot_ink(dev, adir, node):
     """lab 2 C101: {drawn, ink, px, dominant, frame} of one node's box on a fresh screenshot (None: no screenshot)"""
     cur = adir / ('_dk-%d.png' % int(time.time() * 1000))
     try:
-        if not fl(dev, ['screenshot', cur], 60).get('ok'):
+        if not fl(dev, ['look', '--out', cur], 60).get('ok'):
             return None
         im = drawn._image(cur)
         r = drawn.ink(None, node.get('f'), im)
@@ -653,7 +689,7 @@ def shot_ink(dev, adir, node):
 
 
 def ocr_has(dev, label):
-    return bool(fl(dev, ['ocr', '--text', label, '--contains'], 60).get('ok'))
+    return bool(fl(dev, ['_ocr', '--text', label, '--contains'], 60).get('ok'))
 
 
 # ---- steps ----------------------------------------------------------------------------------------------------
@@ -706,7 +742,7 @@ def run_step(dev, st, adir, remaining):
             r = _run_step(dev, st, adir, t_end - time.time())
             if not r['ok'] and k == 'tap_label' and i:   # the label left the screen: the earlier tap may have worked
                 r = dict(r, ok=True, error=None)
-            c = fl(dev, ['find', st['until'], '--wait', st.get('until_wait', 6)], min(30, max(5, t_end - time.time())))
+            c = fl(dev, ['wait', st['until'], '--timeout', st.get('until_wait', 6)], min(30, max(5, t_end - time.time())))
             if c.get('ok'):
                 return dict(r, ok=r['ok'], tries=i + 1)
             if t_end - time.time() < 10:
@@ -718,11 +754,11 @@ def run_step(dev, st, adir, remaining):
         # lead's link off the screen (MEASURED t43-b first try)
         tries = int(st.get('tries', 4))
         for i in range(tries):
-            c = fl(dev, ['find', st['until'], '--wait', 0], 30)
+            c = fl(dev, ['wait', st['until'], '--timeout', 0], 30)
             if c.get('ok'):
                 return {'step': k, 'arg': st[k], 'ok': True, 'tries': i, 'error': None}
             r = _run_step(dev, st, adir, t_end - time.time())
-            c = fl(dev, ['find', st['until'], '--wait', st.get('until_wait', 3)], min(30, max(5, t_end - time.time())))
+            c = fl(dev, ['wait', st['until'], '--timeout', st.get('until_wait', 3)], min(30, max(5, t_end - time.time())))
             if c.get('ok'):
                 return dict(r, ok=True, tries=i + 1)
             if t_end - time.time() < 10:
@@ -751,7 +787,7 @@ def run_step(dev, st, adir, remaining):
         return dict(r, ok=False, tries=i + 1, error='%r still shown after %d tries' % (gone, i + 1))
     if k == 'type' and st.get('focus'):
         for i in range(int(st.get('tries', 3))):
-            f = fl(dev, ['tap-label', st['focus'], '--wait', 5], min(30, max(5, t_end - time.time())))
+            f = fl(dev, ['tap', st['focus'], '--wait', 5], min(30, max(5, t_end - time.time())))
             time.sleep(1.0)
             r = _run_step(dev, st, adir, t_end - time.time())
             if r['ok'] or 'confirmed_chars' in r or t_end - time.time() < 10:
@@ -838,7 +874,7 @@ def hosted_tap(dev, st, remaining):
     if st.get('ready_text'):   # the service runs before its page draws: wait until the screen shows this text (OCR)
         seen = False
         while time.time() < t_end + 10:
-            if fl(dev, ['ocr', '--text', st['ready_text'], '--contains'], 30).get('ok'):
+            if fl(dev, ['_ocr', '--text', st['ready_text'], '--contains'], 30).get('ok'):
                 seen = True
                 break
             time.sleep(1)
@@ -912,7 +948,7 @@ def hosted_tap(dev, st, remaining):
         while True:
             end = time.time() + float(st.get('until_wait', 8))
             while time.time() < end:
-                if not fl(dev, ['ocr', '--text', st['until_gone_text'], '--contains'], 30).get('ok'):
+                if not fl(dev, ['_ocr', '--text', st['until_gone_text'], '--contains'], 30).get('ok'):
                     gone = True
                     break
                 time.sleep(0.5)
@@ -920,7 +956,7 @@ def hosted_tap(dev, st, remaining):
                 break
             again += 1
             fl(dev, ['tap', '%g' % x, '%g' % y], min(30, remaining))
-        ws = fl(dev, ['wait-stable', 800, '--timeout', 5], 15) if gone else {}
+        ws = fl(dev, ['wait', '--still', '--ms', 800, '--timeout', 5], 15) if gone else {}
         out.update(gone=gone, gone_s=round(time.time() - t0, 2), retapped=again, settled=bool(ws.get('ok')))
         if not gone:
             out.update(ok=False, error='%r still on the screen after the tap' % st['until_gone_text'])
@@ -935,7 +971,7 @@ def capture_final_frame(dev, adir, row):
         redact_png(adir / 'last.png')
         row['last_png_redacted'] = True
         return {'ok': True, 'redacted': True}
-    return fl(dev, ['screenshot', adir / 'last.png'], 30)
+    return fl(dev, ['look', '--out', adir / 'last.png'], 30)
 
 
 def redact_png(path):
@@ -997,8 +1033,8 @@ def _run_step(dev, st, adir, remaining):
     if k == 'screenshot':
         # lab 3 v126: FROSTLINE_SCOREBOARD_SHOT_NATIVE=1 = step screenshots at the scale the app sees (1206x2622 at 3x), for
         # parity_board.py score --scale 3 against Apple's @3x captures; the 1x frame stays the default
-        native = ['--native'] if os.environ.get('FROSTLINE_SCOREBOARD_SHOT_NATIVE') == '1' else []
-        r = fl(dev, ['screenshot', adir / ('%s.png' % v)] + native, min(60, remaining))
+        native = ['--scale', 'native'] if os.environ.get('FROSTLINE_SCOREBOARD_SHOT_NATIVE') == '1' else []
+        r = fl(dev, ['look', '--out', adir / ('%s.png' % v)] + native, min(60, remaining))
         return dict(row, ok=bool(r.get('ok')), error=None if r.get('ok') else (r.get('message') or r.get('error')))
     if k == 'ui_tree':
         r = tree(dev, adir, v, min(60, remaining), raw=bool(st.get('raw')), all_nodes=bool(st.get('all')))
@@ -1010,7 +1046,7 @@ def _run_step(dev, st, adir, remaining):
         need = float(st.get('min_pct', 2.0))
         while True:
             cur = adir / ('_chk-%d.png' % int(time.time() * 1000))
-            r = fl(dev, ['screenshot', cur], min(60, remaining))
+            r = fl(dev, ['look', '--out', cur], min(60, remaining))
             pct = diff_pct(adir / ('%s.png' % v), cur, st.get('region'), bool(st.get('rgb'))) if r.get('ok') else None
             try:
                 cur.unlink()
@@ -1033,7 +1069,7 @@ def _run_step(dev, st, adir, remaining):
             nodes = tree(dev).get('nodes') or []
             hit = None
             for want in v:
-                # compact: visible only. L4-0148: casefold, and the node tap-label would pick (buttons, topmost), not the first
+                # compact: visible only. L4-0148: casefold, and the node tap would pick (buttons, topmost), not the first
                 # in tree order: an SF Symbol's label is lower case ('drag', 'favorite': the runtime's symbol label table) where
                 # SwiftUI capitalises it ('Drag'), and the first match is the control under a sheet (see pick_label)
                 hit = pick_label(nodes, want)
@@ -1066,7 +1102,7 @@ def _run_step(dev, st, adir, remaining):
         taps = []
         while len(taps) < int(st.get('repeat', 1)):
             cur = adir / ('_tc-%d.png' % int(time.time() * 1000))
-            r = fl(dev, ['screenshot', cur], min(60, remaining))
+            r = fl(dev, ['look', '--out', cur], min(60, remaining))
             try:
                 blob = color_blob(cur, v, st['rgb'], int(st.get('tol', 30)), int(st.get('min_px', 12))) if r.get('ok') else None
             except Exception:   # noqa: BLE001
@@ -1088,7 +1124,7 @@ def _run_step(dev, st, adir, remaining):
         end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
         while True:
             cur = adir / ('_cf-%d.png' % int(time.time() * 1000))
-            r = fl(dev, ['screenshot', cur], min(60, remaining))
+            r = fl(dev, ['look', '--out', cur], min(60, remaining))
             frac = None
             try:
                 from PIL import Image
@@ -1113,7 +1149,7 @@ def _run_step(dev, st, adir, remaining):
         end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
         while True:
             cur = adir / ('_nb-%d.png' % int(time.time() * 1000))
-            r = fl(dev, ['screenshot', cur], min(60, remaining))
+            r = fl(dev, ['look', '--out', cur], min(60, remaining))
             px = pixstats(cur, v) if r.get('ok') else {'error': r.get('message') or r.get('error')}
             try:
                 cur.unlink()
@@ -1130,7 +1166,7 @@ def _run_step(dev, st, adir, remaining):
         while True:
             t = tree(dev, None, None, min(60, remaining))
             if not t.get('ok'):
-                return dict(row, ok=False, error='app is not running' if t.get('error') == 'gone' else 'ui-tree: %s' % t.get('error'))
+                return dict(row, ok=False, error='app is not running' if t.get('error') == 'gone' else 'look --raw: %s' % t.get('error'))
             if time.time() >= end:
                 return dict(row, ok=True, error=None)
             time.sleep(1)
@@ -1140,7 +1176,7 @@ def _run_step(dev, st, adir, remaining):
             t = tree(dev, None, None, min(60, remaining))
             nodes = t.get('nodes') or []
             if not t.get('ok'):
-                ok, err = False, 'app is not running' if t.get('error') == 'gone' else 'ui-tree: %s' % t.get('error')
+                ok, err = False, 'app is not running' if t.get('error') == 'gone' else 'look --raw: %s' % t.get('error')
             elif k == 'expect_any':
                 hits = [n for n in (find_label(nodes, x, bool(st.get('contains'))) for x in v) if n]
                 ok, err = bool(hits), 'none of %s visible' % v
@@ -1152,7 +1188,7 @@ def _run_step(dev, st, adir, remaining):
                         ok = last_try and any(ocr_has(dev, n['label']) for n in hits[:3])
                         if ok:
                             row['drawn'] = 'ocr'
-                        err = '%s in the ui-tree but not drawn (no ink in the frame, not shown by OCR)' % [n['label'] for n in hits][:3]
+                        err = '%s in the look --raw but not drawn (no ink in the frame, not shown by OCR)' % [n['label'] for n in hits][:3]
             elif k == 'expect_gone':
                 ok, err = not has_label(nodes, v), '%r still visible' % v
             elif k == 'min_interactive':
@@ -1163,12 +1199,12 @@ def _run_step(dev, st, adir, remaining):
             if ok or time.time() >= end or t.get('error') == 'gone':
                 return dict(row, ok=ok, error=None if ok else err)
             time.sleep(1)
-    if k == 'tap_label' and st.get('exact'):   # exact label only (tap-label falls back to substring matches)
+    if k == 'tap_label' and st.get('exact'):   # exact label only (tap falls back to substring matches)
         end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
         drawn = None
         while True:
             t = tree(dev, None, None, min(60, remaining), hit=True)
-            n = pick_label(t.get('nodes') or [], v, contains=False)   # L4-0148: as tap-label picks (was the first match)
+            n = pick_label(t.get('nodes') or [], v, contains=False)   # L4-0148: as tap picks (was the first match)
             # canon4.27 r1: the drawn check is polled with the node, up to "wait" (it was judged once, on the first frame that had
             # the node). MEASURED main lab, Ice Cubes step 19: the composer's Send is in the tree right after typing while the
             # sheet's first full render is still on its way (no button drawn, the placeholder half drawn); 3 s later it is drawn.
@@ -1193,13 +1229,12 @@ def _run_step(dev, st, adir, remaining):
                 time.sleep(0.4)
             row['drawn_check'] = info
             if not (info or {}).get('drawn') and not ocr_has(dev, v):
-                return dict(row, ok=False, error='%r is in the ui-tree but not drawn (box %s)' % (v, info))
+                return dict(row, ok=False, error='%r is in the look --raw but not drawn (box %s)' % (v, info))
         r = fl(dev, ['tap', n['c'][0], n['c'][1]], min(30, remaining))
     elif k == 'tap_label' and st.get('at'):   # canon4.21: tap at a fraction [fx, fy] of the element's frame (an element whose
         # frame spans more than its control: Kickstarter's onboarding close button is the right end of a combined progress-bar row
-        # whose centre is the bar, MEASURED canon4.21 lab route: tap-label at the centre left the modal up 3/3)
-        r = fl(dev, ['find', v] + (['--contains'] if st.get('contains') else []) + (['--wait', st['wait']] if st.get('wait') else []),
-               min(60 + float(st.get('wait') or 0), remaining))
+        # whose centre is the bar, MEASURED canon4.21 lab route: tap at the centre left the modal up 3/3)
+        r = find(dev, v, bool(st.get('contains')), st.get('wait'), min(60 + float(st.get('wait') or 0), remaining))
         m = (r.get('matches') or [None])[int(st.get('index', 0))] if r.get('ok') and len(r.get('matches') or []) > int(st.get('index', 0)) else None
         if m and m.get('f'):
             fx, fy = st['at']
@@ -1211,7 +1246,7 @@ def _run_step(dev, st, adir, remaining):
             row['visible'] = r['visible'][:20]
     elif k == 'tap':
         r = fl(dev, ['tap', v[0], v[1]], min(30, remaining))
-    elif k == 'tap_text':   # lab 4 L4-0124: text the ui-tree has no node for (OCR, `frostline tap --text`), polled up to "wait"
+    elif k == 'tap_text':   # lab 4 L4-0124: text the look --raw has no node for (OCR, `frostline tap --text`), polled up to "wait"
         end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
         while True:
             r = fl(dev, ['tap', '--text', v], min(60, remaining))
@@ -1219,24 +1254,19 @@ def _run_step(dev, st, adir, remaining):
                 break
             time.sleep(1)
     elif k in ('tap_label', 'expect'):
-        args = ['tap-label' if k == 'tap_label' else 'find', v] + (['--contains'] if st.get('contains') else []) + \
-               (['--wait', st['wait']] if st.get('wait') else []) + (['--index', st['index']] if 'index' in st else []) + \
-               (['--drawn'] if st.get('drawn', True) else [])   # L4-0138: the match must be drawn (ink in its frame, or OCR)
-        r = fl(dev, args, min(60 + float(st.get('wait') or 0), remaining))
-        if k == 'expect' and st.get('count') and r.get('ok'):
-            # lab 4 L4-0149: "count": N = at least N visible matches (a typed value AND the row it produced: lab 2 t44 saw
-            # Mastodon's Next do nothing when the server row under the field had not appeared yet, 2/44 at 4 devices)
-            end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
-            while len(r.get('matches') or []) < int(st['count']) and time.time() < end:
-                time.sleep(0.5)
-                r = fl(dev, [x for x in args if x != '--drawn'][:2] + (['--contains'] if st.get('contains') else []), 30)
-            if len(r.get('matches') or []) < int(st['count']):
+        args = ['tap' if k == 'tap_label' else 'wait', v] + (['--contains'] if st.get('contains') else []) + \
+               (['--wait' if k == 'tap_label' else '--timeout', st['wait']] if st.get('wait') else []) + \
+               (['--index', st['index']] if 'index' in st and k == 'tap_label' else [])
+        if k == 'expect' and st.get('count'):   # "count": N = at least N visible matches, which `wait` does not list: read them
+            r = find(dev, v, bool(st.get('contains')), st.get('wait'), min(60 + float(st.get('wait') or 0), remaining))
+            if r.get('ok') and len(r.get('matches') or []) < int(st['count']):
                 r = dict(r, ok=False, error='%d visible match(es) for %r, want %d' % (len(r.get('matches') or []), v, int(st['count'])))
+        else:
+            r = fl(dev, args, min(60 + float(st.get('wait') or 0), remaining))
         if not r.get('ok') and r.get('visible'):
             row['visible'] = r['visible'][:20]
-    elif k == 'swipe':   # L4-0152: "ease" (linear default) and "ms" (or the list's 5th value)
-        r = fl(dev, ['swipe'] + list(v) + (['--ease', st['ease']] if st.get('ease') else []) +
-               (['--duration', int(st['ms'])] if st.get('ms') else []), min(30, remaining))
+    elif k == 'swipe':   # L4-0152: "ms" (or the list's 5th value)
+        r = fl(dev, ['swipe'] + list(v) + ([str(int(st['ms']))] if st.get('ms') and len(v) == 4 else []), min(30, remaining))
     elif k == 'multitouch':   # L4-0152: {"multitouch": [[[t_ms, x, y], ...], ...], "frame_ms": 16}: up to 5 fingers (walk + look)
         mt = adir / ('multitouch-%d.json' % int(time.time() * 1000))
         spec = {'fingers': v, 'frame_ms': int(st.get('frame_ms', 16))}
@@ -1244,7 +1274,7 @@ def _run_step(dev, st, adir, remaining):
             spec['semantics'] = st['semantics']
         mt.write_text(json.dumps(spec))
         dur = max(f[-1][0] for f in v) - min(f[0][0] for f in v)
-        r = fl(dev, ['multitouch', mt], min(30 + dur / 1000.0, remaining))
+        r = fl(dev, ['gesture', 'multitouch', mt], min(30 + dur / 1000.0, remaining))
         if st.get('semantics') and isinstance(r, dict) and r.get('ok') and r.get('semantics') != st['semantics']:
             r['semantics_not_honoured'] = '%s asked, the kit played %s' % (st['semantics'], r.get('semantics') or 'frames (no #643)')
     elif k == 'record_start':   # L4-0152: {"record_start": NAME, "seconds": S, "region": [x, y, w, h], "video": true}: a background recording
@@ -1312,7 +1342,7 @@ def _run_step(dev, st, adir, remaining):
         end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
         while True:
             cur = adir / ('geometry-%d.png' % int(time.time() * 1000))
-            r = fl(dev, ['screenshot', cur], min(60, remaining))
+            r = fl(dev, ['look', '--out', cur], min(60, remaining))
             g = framecheck.geometry(cur, v) if r.get('ok') else {'error': r.get('message') or r.get('error')}
             if not st.get('keep'):
                 try:
@@ -1341,8 +1371,7 @@ def _run_step(dev, st, adir, remaining):
         # NetNewsWire's feed Inspector is reached only by a row's trailing swipe "More" -> "Get Info" or its long-press menu
         # (V: iOS/MainFeed/MainFeedCollectionViewController.swift @ f73735e7, trailingSwipeActionsConfigurationProvider), and the
         # row's y depends on the sidebar's content
-        r = fl(dev, ['find', v] + (['--contains'] if st.get('contains') else []) + (['--wait', st['wait']] if st.get('wait') else []),
-               min(60 + float(st.get('wait') or 0), remaining))
+        r = find(dev, v, bool(st.get('contains')), st.get('wait'), min(60 + float(st.get('wait') or 0), remaining))
         i = int(st.get('index', 0))
         m = (r.get('matches') or [None] * (i + 1))[i] if r.get('ok') and len(r.get('matches') or []) > i else None
         if m and m.get('f'):
@@ -1424,9 +1453,9 @@ def _run_step(dev, st, adir, remaining):
     elif k == 'key_timeline':   # L4-0155: "up@0-3000,left@1000-1800" = overlapping holds on one schedule (drive a game)
         r = fl(dev, ['key', '--timeline', v], min(30 + _hold_s(st), remaining))
     elif k == 'wait_stable':
-        r = fl(dev, ['wait-stable', v, '--timeout', '15'], min(30, remaining))
+        r = fl(dev, ['wait', '--still', '--ms', v, '--timeout', '15'], min(30, remaining))
     elif k == 'back':
-        r = fl(dev, ['back'], min(30, remaining))
+        r = fl(dev, ['key', 'back'], min(30, remaining))
     else:
         return dict(row, ok=False, error='unknown step')
     ok = bool(r.get('ok'))
@@ -1568,7 +1597,7 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     elif inst:   # an installed kit has no lab product fixture: the product's own .app and launch flags (L4-0103)
         # Register the caller's build once, then pass the fixture's launch options to each launch.
         if app['name'] not in ADDED:
-            ADDED[app['name']] = fl(dev, ['add', inst['app'], '--name', app['name'], '--no-warm'], 900)
+            ADDED[app['name']] = fl(dev, ['app', 'add', inst['app'], '--name', app['name'], '--no-warm'], 900)
         if not ADDED[app['name']].get('ok'):
             row.update(launch='launch-failed', launch_error='add failed: %s' % (ADDED[app['name']].get('message') or '')[:200],
                        usable=False, core='not-run', usable_detail={'why': 'add failed'})
@@ -1583,19 +1612,19 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
         pushed = []
         if '--clear-state' in args:   # the clear first (it would erase the pushed files), then the files, then up without it
             args.remove('--clear-state')
-            fl(dev, ['data', 'clear', target], 60)
+            fl(dev, ['state', 'clear', target], 60)
         for pf in launch['push_files']:
             src = str(pf['src'])
             if src.startswith('fixture:'):   # fixture:NAME/REL = REL in that fixture's WORK (where its secrets file is)
                 name, _, rel = src[8:].partition('/')
                 fx = FIXTURES.get(name) or {}
                 src = str(Path(fx['secrets']).parent / rel) if fx.get('secrets') else ''
-            r = fl(dev, ['push-file', target, src] + ([pf['dest']] if pf.get('dest') else []) + ['--to', pf.get('to', 'documents')], 120)
+            r = fl(dev, ['state', 'push', target, src] + ([pf['dest']] if pf.get('dest') else []) + ['--to', pf.get('to', 'documents')], 120)
             pushed.append({'src': pf['src'], 'ok': bool(r.get('ok')), 'error': r.get('error')})
         row['push_files'] = pushed
         if not all(x['ok'] for x in pushed):
-            row.update(launch='launch-failed', launch_error='push-file failed: %s' % pushed, usable=False, core='not-run',
-                       usable_detail={'why': 'push-file failed'})
+            row.update(launch='launch-failed', launch_error='state push failed: %s' % pushed, usable=False, core='not-run',
+                       usable_detail={'why': 'state push failed'})
             return row
     refs = {}   # canon4.26 goal 2: {"secret": "FIXTURE.KEY"} app args and launch.secret_env go over stdin (`up --secrets -`)
     for x in launch.get('app_args', []):
@@ -1632,7 +1661,7 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
         row['launch'] = 'no-ui' if err == 'launch-failed' and up.get('ui') is False else \
             'timeout' if err in ('timeout', 'call-timeout') else 'launch-failed'
         row['launch_error'] = (up.get('message') or err or '')[:300]
-        s = fl(dev, ['screenshot', adir / 'last.png'], 30)   # the kept session's last frame
+        s = fl(dev, ['look', '--out', adir / 'last.png'], 30)   # the kept session's last frame
         row['last_png'] = 'last.png' if s.get('ok') else None
         row['usable'] = False
         alive = bool(fl(dev, ['status'], 20).get('app_alive'))
@@ -1668,7 +1697,7 @@ def flow_body(dev, flow, adir, row, deadline):
         row['before'], _ = run_core(dev, [dict(x, optional=True) for x in flow['usable']['before']], adir, deadline)
     ok, det = usable_check(dev, flow.get('usable', {}), adir, deadline)
     row['usable'], row['usable_detail'] = ok, det
-    full = fl(dev, ['ui-tree'], 60)   # lab 4 L4-0105: the full first-screen tree, for tappable-label coverage
+    full = fl(dev, ['look', '--raw'], 60)   # lab 4 L4-0105: the full first-screen tree, for tappable-label coverage
     if full.get('ok'):
         (adir / 'usable.full.json').write_text(json.dumps(full.get('nodes'), indent=0))
         row['label_coverage'] = label_coverage.coverage(full.get('nodes') or [])
@@ -2293,14 +2322,15 @@ TRUST_DEVICES = [None]   # devices whose trust roots a fixture's CA goes into (#
 
 
 def trust_cli(args):
-    """lab 4 L4-0124: `frostline trust ...` on every device the run drives (#800 files a root under one device; with no --device
+    """lab 4 L4-0124: `frostline device trust ...` on every device the run drives (#800 files a root under one device; with no --device
     the root would belong to the CLI's default device and no worker's app would trust the fixture's CA: icecubes and mastodon
     core failed on 4.37.10 B2 that way). One answer comes back: the first failure, else the first device's."""
     res = None
     try:
         for dv in (TRUST_DEVICES if args and args[0] in ('add-root', 'remove-root') else [None]):
             pre = [CLI['path']] + (['--device', dv] if dv and not CLI['single'] else [])
-            p = subprocess.run(pre + ['trust'] + [str(a) for a in args] + ['--json'], capture_output=True, text=True, timeout=60, env=ENV)
+            words = {'add-root': ['device', 'trust'], 'remove-root': ['device', 'untrust'], 'list': ['status']}.get(args[0] if args else '', ['device', 'trust'])
+            p = subprocess.run(pre + words + [str(a) for a in args[1:]] + ['--json'], capture_output=True, text=True, timeout=60, env=ENV)
             r = json.loads(p.stdout.strip().splitlines()[-1])
             if res is None or (res.get('ok') and not r.get('ok')):
                 res = r
@@ -2462,8 +2492,8 @@ def _run_all(a, here, out_dir, run_list, flows, variant, fixtures, fixture_log):
 
 
 # ---- one flow (lab 4 L4-0151) ---------------------------------------------------------------------------------
-# `frostline flow FILE.json` hands scoreboard flow files to this mode, so the scoreboard and an agent run one format (the
-# build stream walked flows/<app>.json by hand: the installed `frostline flow` read only its Maestro-style YAML).
+# `frostline test flow FILE.json` hands scoreboard flow files to this mode, so the scoreboard and an agent run one format (the
+# build stream walked flows/<app>.json by hand: the installed `frostline test flow` read only its Maestro-style YAML).
 STEP_KINDS = {'wait', 'screenshot', 'ui_tree', 'changed', 'tap', 'tap_label', 'tap_text', 'tap_any', 'tap_color', 'tap_hosted',
               'expect', 'expect_any', 'expect_gone', 'swipe', 'swipe_label', 'type', 'key', 'key_timeline', 'hold', 'back', 'wait_stable', 'fixture_cmd',
               'color_frac', 'not_blank', 'min_interactive', 'alive', 'multitouch', 'record_start', 'record_stop', 'audio', 'geometry'}   # L4-0152
@@ -2533,7 +2563,7 @@ def flow_app(a, here, name):
 
 def flow_main(a, here):
     """lab 4 L4-0151: one scoreboard flow on one device. Exit 0 = core pass (a gated flow: its preview passed), 11 = it ran and
-    did not pass (frostline's flow-failed), 2 = usage, 12 = the file is not a runnable flow (as `frostline flow` exits for an unsupported YAML command)"""
+    did not pass (frostline's flow-failed), 2 = usage, 12 = the file is not a runnable flow (as `frostline test flow` exits for an unsupported YAML command)"""
     fpath = Path(a.flow).expanduser().resolve()
     name = fpath.stem
     out = lambda o: print(json.dumps(o), flush=True)
@@ -2721,8 +2751,8 @@ def main():
     ap.add_argument('--linux-root', help='base for relative linux_bundle paths (default: the directory above the scoreboard, the mirror root)')
     ap.add_argument('--auto-allow-alerts', action='store_true', help='canon4.24: answer every system alert with allow (the opt-in; '
                     'default: alerts appear as on the Mac and flows answer them, unless the flow says "alerts": "allow")')
-    # lab 4 L4-0151: one flow format. `frostline flow FILE.json` (and this) runs one scoreboard flow on one device
-    fa = ap.add_argument_group('one flow (lab 4 L4-0151; `frostline flow FILE.json` runs this)')
+    # lab 4 L4-0151: one flow format. `frostline test flow FILE.json` (and this) runs one scoreboard flow on one device
+    fa = ap.add_argument_group('one flow (lab 4 L4-0151; `frostline test flow FILE.json` runs this)')
     fa.add_argument('--flow', metavar='FILE.json', help='run this one scoreboard flow (flows/<name>.json schema) and exit: its fixtures '
                     'up, the app up (--app) or the live session (--live), usable checks, core steps, fixtures down, report.json')
     fa.add_argument('--app', help='with --flow: an added app name or an .app path to launch (default: the registry entry named like '

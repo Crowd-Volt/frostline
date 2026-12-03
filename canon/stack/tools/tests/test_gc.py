@@ -1,5 +1,5 @@
 """tooling lane (TOOLING-GAP-AUDIT rows 12 and 15): `frostline gc` (plan, pins, safe removal), the disk floor and the host
-tools in `frostline doctor --host`.
+tools in `frostline doctor`.
 Run: python3 -m unittest canon/stack/tools/tests/test_gc.py"""
 import json
 import os

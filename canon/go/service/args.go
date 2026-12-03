@@ -42,7 +42,7 @@ type legacyRoute struct {
 func publicLegacyRoutes(cat *schema.Catalog) map[string]legacyRoute {
 	routes := make(map[string]legacyRoute)
 	for name, verb := range cat.Verbs {
-		if verb.Impl != string(ImplLegacy) || strings.HasPrefix(name, "_") || strings.Contains(name, " ") {
+		if verb.Impl != string(ImplLegacy) || strings.HasPrefix(name, "_") || !cat.Callable(name) {
 			continue
 		}
 		var manifest struct {
@@ -65,7 +65,7 @@ func publicLegacyRoutes(cat *schema.Catalog) map[string]legacyRoute {
 
 func legacyNever(name string) bool {
 	switch name {
-	case "forward", "run", "mcp", "setup", "exec", "serve":
+	case "run", "mcp", "setup", "exec", "serve":
 		return true
 	default:
 		return false
@@ -93,7 +93,7 @@ func NativeDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 			continue
 		}
 		if decode := SchemaDecoder(cat, name); decode != nil {
-			if name == "push-file" {
+			if name == "state push" {
 				decode = pushFileDecoder(decode)
 			}
 			out[name] = decode
@@ -110,10 +110,10 @@ func pushFileDecoder(decode ArgsDecoder) ArgsDecoder {
 		}
 		source, app := FileArgument(args, "source"), FileArgument(args, "app")
 		if source != "-" && (!filepath.IsAbs(source) || filepath.Clean(source) != source || source == "/" || strings.ContainsRune(source, 0)) {
-			return nil, fmt.Errorf("%w: push-file requires an absolute file path", ErrArgs)
+			return nil, fmt.Errorf("%w: state push requires an absolute file path", ErrArgs)
 		}
 		if !validPushApp(app) {
-			return nil, fmt.Errorf("%w: push-file requires an installed app name or absolute .app path", ErrArgs)
+			return nil, fmt.Errorf("%w: state push requires an installed app name or absolute .app path", ErrArgs)
 		}
 		dest, place := FileArgument(args, "dest"), FileArgument(args, "to")
 		if dest == "" {
@@ -124,7 +124,7 @@ func pushFileDecoder(decode ArgsDecoder) ArgsDecoder {
 			parts := strings.FieldsFunc(dest, func(r rune) bool { return r == '/' })
 			if filepath.IsAbs(dest) || strings.ContainsRune(dest, 0) || len(parts) == 0 || len(parts) > 32 ||
 				strings.HasPrefix(parts[0], ".frostline") || slices.Contains(parts, ".") || slices.Contains(parts, "..") {
-				return nil, fmt.Errorf("%w: push-file destination must be a relative file path of at most 32 components", ErrArgs)
+				return nil, fmt.Errorf("%w: state push destination must be a relative file path of at most 32 components", ErrArgs)
 			}
 		}
 		return args, nil
@@ -155,14 +155,14 @@ func validPushApp(app string) bool {
 func SchemaDecoder(cat *schema.Catalog, verb string) ArgsDecoder {
 	v, ok := cat.Verbs[verb]
 	switch {
-	case !ok || strings.Contains(verb, " "):
+	case !ok || !cat.Callable(verb):
 		return nil
 	case v.Grammar == nil: // a verb without arguments (version, client): only {} decodes
 		return decodeEmpty
 	}
 	return func(raw json.RawMessage) (Args, error) {
-		if verb == "test" && headlessCall(raw) { // `test --headless` has a grammar of its own
-			return decodeSchema(cat, "test --headless", raw)
+		if verb == "test" && headlessCall(raw) { // `test xctest --headless` has a grammar of its own
+			return decodeSchema(cat, "test xctest --headless", raw)
 		}
 		return decodeSchema(cat, verb, raw)
 	}
@@ -302,4 +302,14 @@ func decodeEmpty(raw json.RawMessage) (Args, error) {
 		return nil, fmt.Errorf("%w: this command takes no arguments", ErrArgs)
 	}
 	return schemaArgs{raw: fields, argv: []string{}}, nil
+}
+
+// callAction is the action a call's arguments name (`flow` of `test flow`), or "" when they name none.
+func callAction(raw json.RawMessage) string {
+	var fields map[string]json.RawMessage // the exact key: a struct would read `Action` as the action too
+	var action string
+	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["action"], &action) != nil {
+		return ""
+	}
+	return action
 }

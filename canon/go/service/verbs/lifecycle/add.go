@@ -58,7 +58,7 @@ func stageRoomRefusal(err error) *ports.AppError {
 	return &ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive", Next: "retry through the frostline command"}
 }
 
-// Add serves `frostline add` (frostline_commands.lifecycle.add): the caller's app, checked and copied into the registry. It
+// Add serves `frostline app add` (frostline_commands.lifecycle.add): the caller's app, checked and copied into the registry. It
 // has no session and no device. A second add of the same name replaces the first by one atomic exchange, so the registry
 // shows the old app or the new one; the same build added twice is kept as it is.
 type Add struct {
@@ -68,12 +68,12 @@ type Add struct {
 	Reads
 }
 
-const addNext = "frostline help add"
+const addNext = "frostline app add --help"
 
 // Handle answers one add call.
 func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
-	args, ok := typedArgs[schema.AddArgs](c.Args)
+	args, ok := typedArgs[schema.AppAddArgs](c.Args)
 	if !ok || args.Source == nil || c.InputFile == nil {
 		return service.Reply{}, failure(wire.CodeUsage, "add takes an app folder or archive to copy")
 	}
@@ -131,7 +131,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		res[k] = v
 	}
 	res["ok"] = true
-	return h.reply(c, "add", started, res, func(m status.Marks) []string { return addLines(m, res) })
+	return h.reply(c, "app add", started, res, func(m status.Marks) []string { return addLines(m, res) })
 }
 
 // hold is one add's room in the archive budget: the input file's own size when it is taken, then everything an archive file
@@ -215,7 +215,7 @@ func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, i
 	for k, v := range h.warm(ctx, c, WarmApp{Path: info.Path, Name: info.Name, BundleID: deref0(info.BundleID)}) {
 		res[k] = v
 	}
-	return h.reply(c, "add", started, res, func(m status.Marks) []string { return addLines(m, res) })
+	return h.reply(c, "app add", started, res, func(m status.Marks) []string { return addLines(m, res) })
 }
 
 // warm runs the launch part of an add. A warm-up that could not report is told as a failed warm-up, never as a failed add.
@@ -245,7 +245,7 @@ func (h *Add) cliFail(c *service.Request, started time.Time, err error) (service
 
 // refuse answers a refusal of the caller's app (see refuseApp).
 func (h *Add) refuse(c *service.Request, started time.Time, e *ports.AppError) (service.Reply, error) {
-	return h.refuseApp(c, "add", started, e, nil)
+	return h.refuseApp(c, "app add", started, e, nil)
 }
 
 // addLines is frostline_human.r_add (no colour).
@@ -261,7 +261,7 @@ func addLines(m status.Marks, o map[string]any) []string {
 		quoted = string(b)
 	}
 	if unchanged, _ := o["unchanged"].(bool); unchanged {
-		return []string{m.OK + " " + display + " is already added from this build; kept as it is  (frostline add --force copies it again)",
+		return []string{m.OK + " " + display + " is already added from this build; kept as it is  (frostline app add --force copies it again)",
 			"  Launch it:  frostline up " + quoted}
 	}
 	version, _ := o["version"].(*string)

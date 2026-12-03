@@ -146,7 +146,7 @@ func TestWaitForReadySaysWhyNothingIsRunningAfterTheGrace(t *testing.T) {
 		"t_up": 900.0, "boot_id": "b", "app": map[string]any{"app_name": "Demo.app"}}, nil, nil)
 	o, obj, text = failed.run(t, `{"cond":["ready"],"timeout":60}`)
 	if o.Code != 3 || obj["why"] != "launch-failed" || !strings.Contains(obj["message"].(string), "the launch of Demo failed: boom") || //nolint:forcetypeassert // a test reads the JSON it asked for
-		!strings.HasPrefix(obj["next"].(string), "frostline doctor --last") { //nolint:forcetypeassert // a test reads the JSON it asked for
+		!strings.HasPrefix(obj["next"].(string), "frostline autopsy") { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%+v %q", o, text)
 	}
 }

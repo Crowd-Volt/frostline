@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/netip"
 	"os"
 	"os/exec"
 	"regexp"
@@ -150,7 +149,7 @@ func (r *Runner) Call(ctx context.Context, name string, raw json.RawMessage) *co
 	if device == "" {
 		r.mu.Unlock()
 		return failure("usage", name+" acts on this session's device, which the box has not named yet; it names it in its first answer",
-			"call "+name+" again after the session has started, or pass device (frostline devices lists yours)")
+			"call "+name+" again after the session has started, or pass device (frostline device list lists yours)")
 	}
 	r.calls.Add(1)
 	life := r.lifeLocked()
@@ -162,11 +161,7 @@ func (r *Runner) Call(ctx context.Context, name string, raw json.RawMessage) *co
 	if refused := r.claimOwn(ctx, name, args, device, session); refused != nil {
 		return refused
 	}
-	var environ []string
-	if name == codemode.ToolForward && args["action"] == "allow" {
-		environ = []string{lforward.AddedByEnv + "=" + lforward.SourceAgent + ":" + session} // the entry is the agent's, and says so
-	}
-	record := r.run(ctx, device, argv, environ)
+	record := r.run(ctx, device, argv)
 	r.settle(name, args, device, record)
 	return record
 }
@@ -178,7 +173,7 @@ func (r *Runner) Call(ctx context.Context, name string, raw json.RawMessage) *co
 // refuses a device another account owns, and that refusal is the answer to the call.
 func (r *Runner) claimOwn(ctx context.Context, name string, args map[string]any, device, session string) *codemode.Record {
 	action, _ := args["action"].(string)
-	arms := name == codemode.ToolRN && action == "up" || name == codemode.ToolForward && action == "start"
+	arms := name == codemode.ToolRN && action == "up" || name == codemode.ToolNet && action == "forward" && args["end"] != true
 	if session == "" || device != agentsession.DeviceOf(agentsession.ID(session)) || !arms {
 		return nil
 	}
@@ -188,10 +183,10 @@ func (r *Runner) claimOwn(ctx context.Context, name string, args map[string]any,
 	if done {
 		return nil
 	}
-	answer := r.run(ctx, device, []string{"claim", session, "--json"}, nil)
+	answer := r.run(ctx, device, []string{"device", "claim", session, "--json"})
 	if !answer.IsTrue("ok") {
 		if answer.Text("next") == "" {
-			answer.SetString("next", "frostline devices   (a session's device is yours when nobody else has claimed it)")
+			answer.SetString("next", "frostline device list   (a session's device is yours when nobody else has claimed it)")
 		}
 		return answer
 	}
@@ -213,7 +208,7 @@ func (r *Runner) lifeLocked() context.Context {
 }
 
 // run runs this front with the context and device words first and none of the caller's FROSTLINE_* variables.
-func (r *Runner) run(ctx context.Context, device string, argv, extraEnv []string) *codemode.Record {
+func (r *Runner) run(ctx context.Context, device string, argv []string) *codemode.Record {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	front := []string{"--context", r.Context, "--device", device}
@@ -223,8 +218,8 @@ func (r *Runner) run(ctx context.Context, device string, argv, extraEnv []string
 	if environ == nil {
 		environ = os.Environ()
 	}
-	cmd.Env = append(append(slices.DeleteFunc(slices.Clone(environ), func(entry string) bool { return strings.HasPrefix(entry, "FROSTLINE_") }),
-		"FROSTLINE_CONFIG="+r.ConfigDir), extraEnv...)
+	cmd.Env = append(slices.DeleteFunc(slices.Clone(environ), func(entry string) bool { return strings.HasPrefix(entry, "FROSTLINE_") }),
+		"FROSTLINE_CONFIG="+r.ConfigDir)
 	var out, errText cappedBuffer
 	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = &out, &errText, waitDelay
 	runErr := cmd.Run()
@@ -292,7 +287,7 @@ func (r *Runner) settle(name string, args map[string]any, device string, record 
 		if own := r.started[device]; own != nil {
 			own.rn, own.left = "", false
 		}
-	case name == codemode.ToolForward && action == "start":
+	case name == codemode.ToolNet && action == "forward" && args["end"] != true:
 		forward := record.Get("forward")
 		pid, havePID := forward.Number("pid")
 		since, haveSince := forward.Number("since")
@@ -303,7 +298,7 @@ func (r *Runner) settle(name string, args map[string]any, device string, record 
 			own := mine()
 			own.forwards = append(own.forwards, ownForward{port: portText, pid: pid, since: since})
 		}
-	case name == codemode.ToolForward && action == "rm":
+	case name == codemode.ToolNet && action == "forward" && args["end"] == true:
 		if own := r.started[device]; own != nil {
 			own.forwards = slices.DeleteFunc(own.forwards, func(f ownForward) bool { return f.port == portText })
 		}
@@ -334,26 +329,26 @@ func (r *Runner) End(ctx context.Context) {
 
 func (r *Runner) endOn(ctx context.Context, device string, mine *started) {
 	if len(mine.forwards) > 0 {
-		live := r.run(ctx, device, []string{"forward", "status", "--json"}, nil).Pop("forwards")
+		live := r.run(ctx, device, []string{"net", "status", "--json"}).Pop("carried")
 		for _, own := range mine.forwards {
 			if slices.ContainsFunc(live, own.is) {
-				r.run(ctx, device, []string{"forward", "rm", own.port, "--json"}, nil)
+				r.run(ctx, device, []string{"net", "forward", own.port, "--end", "--json"})
 			}
 		}
 	}
 	down := mine.left
 	if mine.rn != "" {
-		status := r.run(ctx, device, []string{"rn", "status", "--json"}, nil)
+		status := r.run(ctx, device, []string{"rn", "status", "--json"})
 		if pid, found := status.Number("keeper_pid"); found && status.IsTrue("ok") && pid == mine.rn {
 			down = true
 		}
 	}
 	if down {
-		r.run(ctx, device, []string{"rn", "down", "--json"}, nil)
+		r.run(ctx, device, []string{"rn", "down", "--json"})
 	}
 }
 
-// is says whether a row of `forward status` is this forward: the same port, daemon and start time.
+// is says whether a row of `net status` carried by this machine is this forward: the same port, daemon and start time.
 func (f ownForward) is(row *codemode.Record) bool {
 	pid, _ := row.Number("pid")
 	since, _ := row.Number("since")
@@ -388,8 +383,8 @@ func argvOf(name string, args map[string]any) (argv []string, device string, ref
 	switch name {
 	case codemode.ToolRN:
 		argv, refusal = rnArgv(args)
-	case codemode.ToolForward:
-		argv, refusal = forwardArgv(args)
+	case codemode.ToolNet:
+		argv, refusal = netArgv(args)
 	default:
 		return nil, "", refuse("search", "%q is not a machine tool", name)
 	}
@@ -404,7 +399,7 @@ func common(args map[string]any) (string, *Refusal) {
 	if raw, present := args["device"]; present {
 		text, ok := raw.(string)
 		if !ok || !deviceRE.MatchString(text) {
-			return "", refuse("frostline devices", "device is the name of a device you own")
+			return "", refuse("frostline device list", "device is the name of a device you own")
 		}
 		device = text
 	}
@@ -481,7 +476,7 @@ func rnArgv(args map[string]any) ([]string, *Refusal) {
 			return nil, r
 		}
 		if !appRE.MatchString(app) {
-			return nil, refuse("frostline apps", "app is the name of an added app")
+			return nil, refuse("frostline app list", "app is the name of an added app")
 		}
 		argv = append(argv, app)
 	}
@@ -517,58 +512,36 @@ func rnArgv(args map[string]any) ([]string, *Refusal) {
 	return argv, nil
 }
 
-// loopback checks a target on this machine's own loopback: the one thing an agent may put on the forward allowlist, which is
-// the person's to widen.
+// loopback checks a target on this machine's own loopback: the only place a forward carries a connection to.
 func loopback(target string) (string, *Refusal) {
-	i := strings.LastIndex(target, ":")
-	if i < 1 {
-		return "", refuse("frostline forward allow HOST:PORT   (in your terminal)", "a target is localhost:PORT, 127.0.0.1:PORT or [::1]:PORT")
+	clean, err := lforward.ParseTarget(target)
+	if err != nil {
+		return "", refuse("search", "a target is localhost:PORT, 127.0.0.1:PORT or [::1]:PORT")
 	}
-	host := strings.ToLower(strings.Trim(target[:i], "[]"))
-	n, err := strconv.Atoi(target[i+1:])
-	if err != nil || n < 1 || n > 65535 {
-		return "", refuse("search", "a target port is a number from 1 to 65535")
+	if !lforward.Loopback(clean) {
+		return "", refuse("frostline net forward PORT --to HOST:PORT   (in your terminal)",
+			"%s is not on this machine's own loopback: a forward carries the device to a backend you run here", target)
 	}
-	if address, perr := netip.ParseAddr(host); host != "localhost" && (perr != nil || !address.IsLoopback()) {
-		return "", refuse("frostline forward allow "+target+"   (in your terminal: this machine's allowlist is yours to widen)",
-			"%s is not on this machine's own loopback, so only you can allow it", target)
-	}
-	if strings.Contains(target[:i], ":") {
-		return "[" + host + "]:" + strconv.Itoa(n), nil
-	}
-	return host + ":" + strconv.Itoa(n), nil
+	return clean, nil
 }
 
-func forwardArgv(args map[string]any) ([]string, *Refusal) {
+func netArgv(args map[string]any) ([]string, *Refusal) {
 	action, _ := args["action"].(string)
 	switch action {
-	case "address", "status":
+	case "status":
 		if r := known(args); r != nil {
 			return nil, r
 		}
-		return []string{"forward", action}, nil
-	case "allow":
-		if r := known(args, "target"); r != nil {
-			return nil, r
-		}
-		target, given, r := text(args, "target")
-		if r != nil || !given {
-			return nil, refuse("search", "allow needs target: localhost:PORT")
-		}
-		clean, r := loopback(target)
-		if r != nil {
-			return nil, r
-		}
-		return []string{"forward", "allow", clean}, nil
-	case "start":
-		if r := known(args, "port", "to"); r != nil {
+		return []string{"net", "status"}, nil
+	case "forward":
+		if r := known(args, "port", "to", "end"); r != nil {
 			return nil, r
 		}
 		n, r := port(args["port"], "port")
 		if r != nil {
 			return nil, r
 		}
-		argv := []string{"forward", strconv.Itoa(n)}
+		argv := []string{"net", "forward", strconv.Itoa(n)}
 		if to, given, r := text(args, "to"); r != nil || given {
 			if r != nil {
 				return nil, r
@@ -579,18 +552,18 @@ func forwardArgv(args map[string]any) ([]string, *Refusal) {
 			}
 			argv = append(argv, "--to", clean)
 		}
+		if end, given := args["end"]; given {
+			ended, isBool := end.(bool)
+			if !isBool {
+				return nil, refuse("search", "end is true or false")
+			}
+			if ended {
+				argv = append(argv, "--end")
+			}
+		}
 		return argv, nil
-	case "rm":
-		if r := known(args, "port"); r != nil {
-			return nil, r
-		}
-		n, r := port(args["port"], "port")
-		if r != nil {
-			return nil, r
-		}
-		return []string{"forward", "rm", strconv.Itoa(n)}, nil
 	}
-	return nil, refuse("search", "forward action is address, status, allow, start or rm")
+	return nil, refuse("search", "net action is forward or status")
 }
 
 // cappedBuffer keeps the first maxOutput bytes of what a command prints.

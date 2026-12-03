@@ -6,7 +6,7 @@
     "tap",
     "-1",
     "500",
-    "--no-wait"
+    "--no-settle"
   ],
   "env": {
     "HOME": "{home}",
@@ -27,7 +27,7 @@
     "removed": [],
     "scratch": "/tmp/fl-corpus-6rj1upcj",
     "stderr": "",
-    "stdout": "eyJuZXh0IjoiZnJvc3RsaW5lIHVpLXRyZWUgLS1jb21wYWN0ICAgKHRoZSBmcmFtZXMgb2Ygd2hhdCBpcyBvbiBzY3JlZW4sIGluIHBvaW50cykiLCJzY3JlZW4iOls0MDIsODc0XSwib2siOmZhbHNlLCJjbWQiOiJ0YXAiLCJlcnJvciI6InVzYWdlIiwibWVzc2FnZSI6InBvaW50IC0xLDUwMCBpcyBvdXRzaWRlIHRoZSA0MDJ4ODc0IHNjcmVlbiAocG9pbnRzLCBub3QgcGl4ZWxzKSIsIm1zIjoxMzEuOH0K"
+    "stdout": "eyJuZXh0IjoiZnJvc3RsaW5lIGxvb2sgICAodGhlIGZyYW1lcyBvZiB3aGF0IGlzIG9uIHNjcmVlbiwgaW4gcG9pbnRzKSIsInNjcmVlbiI6WzQwMiw4NzRdLCJvayI6ZmFsc2UsImNtZCI6InRhcCIsImVycm9yIjoidXNhZ2UiLCJtZXNzYWdlIjoicG9pbnQgLTEsNTAwIGlzIG91dHNpZGUgdGhlIDQwMng4NzQgc2NyZWVuIChwb2ludHMsIG5vdCBwaXhlbHMpIiwibXMiOjEzMS44fQo="
   },
   "trace": {
     "before": {

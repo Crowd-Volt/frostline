@@ -39,17 +39,16 @@ type Verb struct {
 	Guard Guard
 }
 
-// Manifest is the verb table, read once at start from canon/stack/tools/verbs/<verb>.json (the per-verb sources;
-// the merged verbs.json is generated from them). Sub-forms ("data list") are rows of their top-level verb.
+// Manifest is the verb table, read once at start from the catalog compiled into the schema package
+// (canon/stack/tools/verbs.json, `operations`, through schemagen). Sub-forms ("net probe") are rows of their top-level verb; a path verb
+// ("state clear") is a verb of its own, with its own guard.
 type Manifest struct {
-	verbs   map[string]Verb
-	aliases map[string]string
+	verbs map[string]Verb
 }
 
 type verbFile struct {
-	Name     string   `json:"name"`
-	Impl     Impl     `json:"impl"`
-	Aliases  []string `json:"aliases"`
+	Name     string `json:"name"`
+	Impl     Impl   `json:"impl"`
 	Manifest struct {
 		Guard Guard `json:"guard"`
 	} `json:"manifest"`
@@ -61,7 +60,7 @@ func LoadManifest(dir string) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("verbs: %w", err)
 	}
-	m := &Manifest{verbs: map[string]Verb{}, aliases: map[string]string{}}
+	m := &Manifest{verbs: map[string]Verb{}}
 	for _, p := range paths {
 		base := strings.TrimSuffix(filepath.Base(p), ".json")
 		if base == "env_keep" || base == "root" || strings.Contains(base, " ") {
@@ -79,9 +78,6 @@ func LoadManifest(dir string) (*Manifest, error) {
 			return nil, fmt.Errorf("verbs: %s: name %q impl %q", p, f.Name, f.Impl)
 		}
 		m.verbs[f.Name] = Verb{Name: f.Name, Impl: f.Impl, Guard: f.Manifest.Guard}
-		for _, a := range f.Aliases {
-			m.aliases[a] = f.Name
-		}
 	}
 	if len(m.verbs) == 0 {
 		return nil, fmt.Errorf("verbs: no verb sources in %s", dir)
@@ -92,9 +88,9 @@ func LoadManifest(dir string) (*Manifest, error) {
 // ManifestFromSchema builds the verb table from the compiled schema catalog (the same verbs/<verb>.json sources, generated
 // into the binary): one source, nothing read at run time.
 func ManifestFromSchema(cat *schema.Catalog) (*Manifest, error) {
-	m := &Manifest{verbs: map[string]Verb{}, aliases: map[string]string{}}
+	m := &Manifest{verbs: map[string]Verb{}}
 	for name, v := range cat.Verbs {
-		if strings.Contains(name, " ") {
+		if !cat.Callable(name) {
 			continue
 		}
 		var man struct {
@@ -110,9 +106,6 @@ func ManifestFromSchema(cat *schema.Catalog) (*Manifest, error) {
 			return nil, fmt.Errorf("verbs: %s impl %q", name, v.Impl)
 		}
 		m.verbs[name] = Verb{Name: name, Impl: impl, Guard: man.Guard}
-		for _, a := range v.Aliases {
-			m.aliases[a] = name
-		}
 	}
 	if len(m.verbs) == 0 {
 		return nil, errors.New("verbs: the schema catalog is empty")
@@ -121,22 +114,16 @@ func ManifestFromSchema(cat *schema.Catalog) (*Manifest, error) {
 }
 
 // NewManifest builds a manifest from rows (tests and the budget harness).
-func NewManifest(verbs []Verb, aliases map[string]string) *Manifest {
-	m := &Manifest{verbs: map[string]Verb{}, aliases: map[string]string{}}
+func NewManifest(verbs []Verb) *Manifest {
+	m := &Manifest{verbs: map[string]Verb{}}
 	for _, v := range verbs {
 		m.verbs[v.Name] = v
-	}
-	for a, v := range aliases {
-		m.aliases[a] = v
 	}
 	return m
 }
 
-// Lookup resolves an alias and returns the verb.
+// Lookup returns the verb.
 func (m *Manifest) Lookup(name string) (Verb, bool) {
-	if v, ok := m.aliases[name]; ok {
-		name = v
-	}
 	v, ok := m.verbs[name]
 	return v, ok
 }

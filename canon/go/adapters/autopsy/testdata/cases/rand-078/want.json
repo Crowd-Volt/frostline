@@ -96,7 +96,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "run-sh.log:2",
       "run-sh.log:2",
@@ -129,7 +129,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: app crashed at -[VC crash] (libdispatch.dylib).",
@@ -137,6 +137,6 @@
   "  Anomalies 1 total (1 shown): mach_xpc_miss=1",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library libdispatch.dylib (-[VC crash]).",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [run-sh.log:2, run-sh.log:2, run-sh.log:1]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

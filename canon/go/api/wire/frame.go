@@ -287,7 +287,6 @@ func (Exit) sealed()     {}
 
 var (
 	reID        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	reVerb      = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,39}$`)
 	reDevice    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	reEnv       = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
 	reFlowEnv   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -308,7 +307,7 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 		return refuse(fmt.Sprintf("unsupported wire version %d", c.V))
 	case !reID.MatchString(string(c.ID)):
 		return refuse("invalid call id")
-	case !reVerb.MatchString(string(c.Verb)):
+	case !validVerb(string(c.Verb)):
 		return refuse("invalid verb name")
 	case !c.Origin.valid():
 		return refuse("invalid call origin")
@@ -339,8 +338,8 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 		}
 	}
 	if len(c.FlowEnv) > 0 {
-		if c.Verb != "flow" {
-			return refuse("flow_env is only valid for flow")
+		if c.Verb != "test" {
+			return refuse("flow_env is only valid for test flow")
 		}
 		if err := ValidateFlowEnv(c.FlowEnv); err != nil {
 			return err
@@ -462,4 +461,31 @@ func (e Exit) check() error {
 		return e.Error.check()
 	}
 	return nil
+}
+
+// validVerb is `[a-z_][a-z0-9_-]{0,39}`, or two such words joined by one space for a path verb (`state clear`), the second
+// without `_`. Checked by hand: a counted regexp of two words compiles to a program large enough to show in every client's
+// start-up allocations (test/budget).
+func validVerb(verb string) bool {
+	first, second, path := strings.Cut(verb, " ")
+	if !verbWord(first, true) {
+		return false
+	}
+	return !path || verbWord(second, false)
+}
+
+func verbWord(word string, underscore bool) bool {
+	if word == "" || len(word) > 40 {
+		return false
+	}
+	for i := range len(word) {
+		c := word[i]
+		switch {
+		case c >= 'a' && c <= 'z', c == '_' && underscore:
+		case i > 0 && (c >= '0' && c <= '9' || c == '-' || c == '_' && underscore):
+		default:
+			return false
+		}
+	}
+	return true
 }

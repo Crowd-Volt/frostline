@@ -1,6 +1,6 @@
-# The forward broker (a systemd USER unit, started by frostline-forward-broker.socket): the one place a served `forward agent` is
+# The forward broker (a systemd USER unit, started by frostline-forward-broker.socket): the one place a served `_forward-agent` is
 # started from. Serve (frostline-serve.service) execs nothing. This unit runs as the account and runs exactly one program for each
-# forward: the account's own forward agent (`frostline --device D forward agent --id ID --port P [--name N] [--localhost]`, started
+# forward: the account's own forward agent (`frostline --device D _forward-agent --id ID --port P [--name N] [--localhost]`, started
 # through the launcher's `enter` route into the account's device namespace, else the kit's Python client), with the words checked
 # again here (cli/serve ParseForwardWords). No sudo and no root helper: on a team box the agent asks the root arbiter for its lease
 # over /run/frostline-nsd/nsd.sock (canon/docs/ARBITER.md), which learns the account from the kernel; on a personal box it binds its

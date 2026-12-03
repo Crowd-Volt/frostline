@@ -1,10 +1,12 @@
-"""CLI surface helpers for agents (tooling lane, TOOLING-GAP-AUDIT row 14): verb aliases, "did you mean" for guessed
+"""CLI surface helpers for agents (tooling lane, TOOLING-GAP-AUDIT row 14): "did you mean" for guessed
 verbs and flags, the --minutes value, and the machine-readable `frostline help --json`.
 
 Why: in 7 days of agent traces 103 usage refusals named nothing to do next. The guessed verbs were ps, list, location, ui,
 tap-text and version; the guessed flags --exact, --ms, --text, --focus, --out, --session and `update --json`; `--minutes`
 other than 10/23/60 was refused 14 times. Everything here is pure (no device, no state), so the unit tests cover it."""
 import argparse
+import json
+from pathlib import Path
 import os
 import difflib
 import re
@@ -57,48 +59,21 @@ def budget_args(p: argparse.ArgumentParser) -> None:
                    help='with --cpus auto: split the host into at least N blocks (default: live devices + 1; FROSTLINE_DEVICE_SLOTS)')
 
 
-# A guessed verb that means exactly one existing verb and takes the same arguments runs as that verb.
-# Only verbs the installed client hands over untouched are aliased (it stages paths for add, up, screenshot, ...).
-ALIASES = {'list': 'apps', 'ls': 'apps', 'ui': 'ui-tree', 'tree': 'ui-tree', 'log': 'logs', 'stop': 'down'}
+def _guesses() -> tuple[dict[str, str], dict[tuple[str, str], str]]:
+    """(verb hints, flag hints) from the operations' `guesses` and `flag_guesses` in verbs.json (the one catalog; the Go front
+    and the script prelude derive their tables from the same lists)."""
+    catalog = json.loads(Path(__file__).with_name('verbs.json').read_text(encoding='utf-8'))
+    operations = catalog['operations']
+    verbs = {word: guess['cli'] for operation in operations.values() for guess in operation.get('guesses', ())
+             if 'cli' in guess for word in guess['words']}
+    flags = {(verb, flag): text for verb, operation in operations.items() for flag, text in operation.get('flag_guesses', {}).items()}
+    flags.update({('*', flag): text for flag, text in catalog['flag_guesses_any'].items()})
+    return verbs, flags
 
-# A guessed verb with no one-to-one verb: the line to run instead.
-VERB_HINTS = {
-    'tap-text': 'frostline tap --text TEXT   (a ui-tree label first, else OCR)',
-    'location': 'there is no location verb: the location is set at launch: frostline up NAME --location LAT,LON   (frostline up --help)',
-    'launch': 'frostline up NAME', 'start': 'frostline up NAME', 'open': 'frostline up NAME', 'boot': 'frostline up NAME',
-    'install': 'frostline add PATH.app', 'uninstall': 'frostline remove NAME',
-    'kill': 'frostline down', 'shutdown': 'frostline down', 'quit': 'frostline down',
-    'shot': 'frostline screenshot [PATH]', 'snap': 'frostline screenshot [PATH]',
-    'press': 'frostline key NAME   (or: frostline tap X Y)', 'click': 'frostline tap X Y   (or: frostline tap-label TEXT)',
-    'scroll': 'frostline swipe X1 Y1 X2 Y2 [MS]', 'input': 'frostline type TEXT', 'text': 'frostline type TEXT',
-    'info': 'frostline status', 'state': 'frostline status', 'sessions': 'frostline devices',
-    'reload': 'frostline relaunch', 'restart': 'frostline relaunch',
-    'photos': 'frostline push-file APP PHOTO.jpg --to files   (frostline help media)',
-    'videos': 'frostline push-file APP CLIP.mov --to files   (frostline help media)',
-    'contacts': 'frostline push-file APP people.vcf   (frostline help media)',
-    'media': 'frostline push-file APP FILE --to files   (frostline help media)',
-    'upgrade': 'frostline update', 'check': 'frostline doctor', 'diagnose': 'frostline doctor',
-}
 
-# (verb or '*', flag) -> what to pass instead. Checked before the spelling match.
-FLAG_HINTS = {
-    ('tap', '--ms'): 'frostline tap X Y --hold MS   (press length; app time)',
-    ('swipe', '--ms'): 'frostline swipe X1 Y1 X2 Y2 MS   (or --duration MS; app time)',
-    ('wait-stable', '--ms'): 'frostline wait-stable MS   (MS is positional)',
-    ('*', '--ms'): 'durations are positional MS or a named option: see frostline %(verb)s --help',
-    ('*', '--focus'): 'there is no --focus: tap the field, then type: frostline tap-label LABEL && frostline type TEXT',
-    ('screenshot', '--out'): 'frostline screenshot PATH   (the path is positional; - = PNG on stdout)',
-    ('screenshot', '--output'): 'frostline screenshot PATH   (the path is positional; - = PNG on stdout)',
-    ('record', '--out'): 'frostline record DIR --seconds N   (the folder is positional)',
-    ('record', '--output'): 'frostline record DIR --seconds N   (the folder is positional)',
-    ('motion', '--out'): 'frostline motion stop DIR   (the folder is positional)',
-    ('flow', '--out'): 'frostline flow FILE --output DIR',
-    ('*', '--session'): 'sessions are named by device: frostline --device NAME %(verb)s ...   (frostline devices lists them)',
-    ('*', '--text'): 'frostline tap --text TEXT   (or: frostline tap-label TEXT; frostline type TEXT types)',
-    ('up', '--framestats'): 'frame statistics are in every launch now: start the app as usual and run frostline stats --seconds 5',
-    ('status', '--clear-state'): '--clear-state belongs to up, relaunch and test: frostline relaunch --clear-state',
-    ('down', '--clear-state'): '--clear-state belongs to up, relaunch and test: frostline data clear NAME erases saved data',
-}
+# A guessed verb with no one-to-one verb: the line to run instead. (verb or '*', flag) -> what to pass instead, checked before
+# the spelling match.
+VERB_HINTS, FLAG_HINTS = _guesses()
 
 MINUTES_MAX = 1440
 MINUTES_WHY = ('--minutes takes a whole number of wall-clock minutes from 1 to %d (24 h); the session ends then. '
@@ -139,7 +114,7 @@ def session_minutes_refusal(value, limit):
     """(message, next minutes) when --minutes VALUE cannot start on this kit, else None"""
     if not limit or value <= limit['max'] or value in limit['also']:
         return None
-    return ('--minutes %d cannot start on this kit: %s' % (value, limit['why']), limit['max'] if value < 6 * 60 else limit['also'][0])
+    return (f"--minutes {value} cannot start on this kit: {limit['why']}", limit['max'] if value < 6 * 60 else limit['also'][0])
 
 
 def minutes(value):
@@ -153,42 +128,37 @@ def minutes(value):
     return v
 
 
-def canonical(argv):
-    """the first word through ALIASES (`frostline list` = `frostline apps`); everything else untouched"""
-    if argv and argv[0] in ALIASES:
-        return [ALIASES[argv[0]]] + list(argv[1:])
-    return list(argv)
-
-
-RUN_LOCALLY = 'Run it yourself on your machine and use `frostline forward PORT`.'
-BUILD_LOCALLY = 'Build on your machine or build service, then upload the app with `frostline add PATH`.'
-NAME_THE_DEVICE = ('Name the device on each call with `--device NAME`, or `export FROSTLINE_DEVICE=NAME`; '
-                   '`frostline mcp` still gives each connection its own device.')
+RUN_LOCALLY = 'Run it yourself on your machine and use `frostline net forward PORT`.'
+BUILD_LOCALLY = 'Build on your machine or build service, then upload the app with `frostline app add PATH`.'
 LOOK_THEN_TAP = 'Use `frostline look --only buttons`, then `frostline tap REF`.'
-# a removed verb -> the command that does its job now (canon/go/cli/refusal/refusal.go holds the same lines)
-REPLACED = {
-    'recipe': 'Use `frostline flow FILE`.',
-    'use': NAME_THE_DEVICE,
-    'session': NAME_THE_DEVICE,
-    'explore': 'Walk the app from a script: `frostline run check.ts` (d.look, d.tap).',
-    'strip': 'Use `frostline record DIR --seconds N --strip`.',
-    'capture': 'Drive the app while `frostline record DIR --seconds N --video` runs.',
-    'locate': LOOK_THEN_TAP,
-    'wait-home': 'Use `frostline wait --for first-ui`.',
-    'do': 'Save the steps as a file: `frostline run check.ts` or `frostline flow FILE.yaml`.',
-    'double-tap': 'Use `frostline tap X Y --count 2`.',
-    'hold': 'Press and hold: `frostline tap X Y --hold MS`. Drag after a hold: `frostline swipe X1 Y1 X2 Y2 MS --hold MS`.',
-    'client': 'On the box run `frostline serve invite` (a team box: `sudo frostline team add NAME`); on the laptop run the install line it prints, which runs `frostline login INVITE`.',
-    'bench': 'It is a dev script of the release canary now: python3 canon/valtools/release-driver/canary/bench.py (the cells are tap, tree and shot).',
-}
+REMOVED_NAMES = Path(__file__).resolve().with_name('removed_verbs.json')
+
+
+def removed_name(argv):
+    """-> (message, next) for an old verb or path of removed_verbs.json (the Go front answers it first, with the caller's command
+    rewritten: canon/go/cli/refusal), or None"""
+    try:
+        table = json.loads(REMOVED_NAMES.read_text())['verbs']
+    except (OSError, ValueError, KeyError):
+        return None
+    typed = argv[:argv.index('--')] if '--' in argv else argv
+    for key in ([' '.join(typed[:2])] if len(typed) > 1 else []) + typed[:1]:
+        row = table.get(key)
+        if row is None:
+            continue
+        use = row.get('use')
+        if use:
+            return f'{key} is now {use}', f'frostline {use} --help'
+        return row.get('note') or f'{key} was removed', 'frostline help'
+    return None
 
 
 def removed_box_command(argv: list[str]) -> str | None:
     if not argv:
         return None
     verb = argv[0]
-    if verb in REPLACED:
-        return REPLACED[verb]
+    if (named := removed_name(argv)) is not None:
+        return named[0]
     flags = {word.partition('=')[0] for word in argv[1:]}
     typed = argv[1:argv.index('--')] if '--' in argv else argv[1:]
     if verb in ('tap', 'type') and any(word.partition('=')[0] == '--locate' for word in typed):
@@ -292,8 +262,8 @@ def usage_extra(p, argv, message):
                 or (unexpected.startswith('-- ') and argv[-2:] == ['--', unexpected[3:]])
             ):
                 return {
-                    'message': 'look no longer saves a file; use `frostline screenshot PATH` (or `look --image` for inline JSON)',
-                    'next': 'frostline screenshot PATH',
+                    'message': 'look saves a file only with --out: `frostline look --out PATH` (or `look --image` for inline JSON)',
+                    'next': 'frostline look --out PATH',
                 }
             unknown = [x for x in unexpected.split() if x.startswith('-')]
             hints = suggest_flags(p, verb, unknown)
@@ -314,8 +284,7 @@ def usage_extra(p, argv, message):
 EXTRA_VERBS = {
     'setup': 'the iOS runtime, once: frostline setup [--status|--verify|--derive]   (frostline setup --help)',
     'update': 'move to a fixed kit in one command, or roll back   (frostline update --help)',
-    'mcp': 'the tools over MCP stdio   (frostline mcp --connect prints the command that adds them to your agents)',
-    'skill': 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code',
+    'mcp': 'the tools over MCP stdio   (frostline mcp --connect prints the command that adds them to your agents; frostline mcp skill installs the agent skill)',
 }
 
 # tooling lane r3: an example for every verb. A verb whose parser carries its own examples keeps them; the rest get these
@@ -323,25 +292,20 @@ EXTRA_VERBS = {
 EXAMPLES = {
     'help': ['frostline help up', 'frostline help --all', 'frostline help --json', 'frostline help time', 'frostline help first-hour'],
     'test': ['frostline test path/to/test-products --list', 'frostline test path/to/test-products --junit out.xml'],
-    'selftest': ['frostline selftest --json'],
-    'snapshot': ['frostline snapshot', 'frostline snapshot save NAME APP', 'frostline snapshot save NAME APP --force   (replace)',
-                 'frostline snapshot list   (yours, and your quota)', 'frostline snapshot rm NAME',
-                 'frostline --device TARGET snapshot restore NAME', 'frostline --device TARGET up --from NAME'],
+    'doctor': ['frostline doctor --json'],
+    'state': ['frostline state list   (your apps\' data, your snapshots and your quota)', 'frostline state save NAME --app APP',
+              'frostline state save NAME --app APP --replace   (replace)', 'frostline state rm NAME',
+              'frostline --device TARGET state restore NAME', 'frostline --device TARGET up --from NAME'],
+    'app': ['frostline app add MyApp.app', 'frostline app list', 'frostline app remove MyApp'],
     'status': ['frostline status --json'],
-    'devices': ['frostline devices', 'frostline devices types', 'frostline --device d2 up MyApp'],
-    'audio': ['frostline audio --window 0.5 --per-window', 'frostline audio --out sound.wav'],
-    'ocr': ['frostline ocr --json', 'frostline ocr --text "Continue" --contains'],
-    'pinch': ['frostline pinch 201 437 1.5', 'frostline pinch 201 437 0.5 800'],
-    'multitouch': ['frostline multitouch paths.json'],
-    'wait-stable': ['frostline wait-stable 500 --timeout 15', 'frostline wait-stable 500 --or-after 5',
-                    'frostline wait-stable 500 --ignore 0,100,402,300'],
-    'back': ['frostline back', 'frostline back --expect-visible "Home"'],
+    'device': ['frostline device list', 'frostline device types', 'frostline --device d2 up MyApp'],
+    'gesture': ['frostline gesture pinch 201 437 1.5', 'frostline gesture pinch 201 437 0.5 --ms 800',
+                'frostline gesture drag 105 165 186 110 --hold-ms 800', 'frostline gesture multitouch paths.json'],
+    'key': ['frostline key return', 'frostline key back', 'frostline key back --expect-visible "Home"'],
     'relaunch': ['frostline relaunch', 'frostline relaunch --clear-state'],
-    'ls-prep': ['frostline ls-prep MyApp'],
     'setup': ['frostline setup --status --json', 'frostline setup --derive --xctest-platform /var/tmp/Xcode.app'],
     'update': ['frostline update --list', 'frostline update --from ./frostline-kit.tar --sha256 HEX', 'frostline update --rollback'],
     'mcp': ['frostline mcp --connect', 'claude mcp add frostline -- ssh USER@BOX frostline mcp'],
-    'skill': ['frostline skill', 'frostline skill --install'],
     'version': ['frostline --version'],
 }
 
@@ -351,11 +315,11 @@ EXAMPLES = {
 # docs show the same commands (tests/test_first_hour.py holds the three together). Each step: what it is for, the command,
 # the MCP tool with arguments that fit its schema, and how to tell it worked.
 FIRST_HOUR = [{'goal': 'check the machine',
-  'cli': 'frostline doctor --host --json',
+  'cli': 'frostline doctor --json',
   'ok_when': 'ok is true; otherwise do what next says and run it again'},
  {'goal': 'add your build (once per build: .app, .zip or .tar.gz)',
-  'cli': 'frostline add MyApp.app',
-  'ok_when': 'the result names the app; frostline apps lists it'},
+  'cli': 'frostline app add MyApp.app',
+  'ok_when': 'the result names the app; frostline app list lists it'},
  {'goal': 'launch it',
   'cli': 'frostline up MyApp --minutes 60 --json',
   'ok_when': 'state is ready (it returns at the first screen); remaining_s in status says how long the session has left',
@@ -367,12 +331,12 @@ FIRST_HOUR = [{'goal': 'check the machine',
   'tool': 'execute',
   'arguments': {'script': 'console.log(d.look({labels: 20}));'}},
  {'goal': 'act on a label',
-  'cli': 'frostline tap-label "Sign in" --wait 5',
+  'cli': 'frostline tap "Sign in" --wait 5',
   'ok_when': 'ok is true; a missing label fails with what is visible instead',
   'tool': 'execute',
   'arguments': {'script': 'console.log(d.tap({label: "Sign in", wait: 5}));'}},
  {'goal': 'wait on a condition, never on a clock',
-  'cli': 'frostline wait-for "Loading" --gone --timeout 20',
+  'cli': 'frostline wait "Loading" --gone --timeout 20',
   'ok_when': 'ok is true before the timeout; error "expectation" = it stopped early for an error alert or a fail_if label '
              '(--fail-if "Error loading app"): read alerts',
   'tool': 'execute',
@@ -383,7 +347,7 @@ FIRST_HOUR = [{'goal': 'check the machine',
   'tool': 'execute',
   'arguments': {'script': 'console.log(d.wait({label: "Welcome", timeout: 5}));'}},
  {'goal': 'measure: frame rate, memory, CPU',
-  'cli': 'frostline stats --seconds 5 --json',
+  'cli': 'frostline frame stats --seconds 5 --json',
   'ok_when': 'the numbers are there; app_fps is null with a reason for apps that do not draw with Metal'},
  {'goal': 'record a clip',
   'cli': 'frostline record /tmp/take --seconds 5 --video --min-frames 1',
@@ -398,13 +362,13 @@ FIRST_HOUR = [{'goal': 'check the machine',
 # on the box prints the install line, which logs in), so every step below runs from there with laptop paths (no ssh, no scp in your hands).
 FIRST_HOUR_LAPTOP = {'goal': 'from a laptop: log in once with the invite your admin made (no ssh, no repo checkout)',
                      'cli': 'frostline login INVITE',
-                     'then': 'add and up take a local .app (uploaded). doctor, stats and run show are box-only: run those over ssh'}
+                     'then': 'app add and up take a local .app (uploaded). doctor, frame stats and run show are box-only: run those over ssh'}
 FIRST_HOUR_RULES = [
-    'Wait on a condition (wait-for, find --wait, tap-label --wait, wait-stable, wait --for ...), never on a clock and never '
-    'in a loop around ui-tree, status or a process list.',
-    'Check, do not guess: put --expect-visible / --expect-gone / --expect-change / --expect-navigated on the action or run '
+    'Wait on a condition (wait LABEL, tap --wait, wait --still, wait --for ...), never on a clock and never '
+    'in a loop around look, status or a device list.',
+    'Check, do not guess: put --expect-visible on the action (tap also takes --expect-gone and --expect-change) or run '
     'expect after it.',
-    'Ask the command, not the files: status, ps, run show, logs --run last, doctor, gc --dry-run. Every failure has error, '
+    'Ask the command, not the files: status, device list, run show, logs --run last, doctor, gc --dry-run. Every failure has error, '
     'message and next (what to run next).',
 ]
 
@@ -445,24 +409,24 @@ def first_hour_lines(limit=None, *, mcp_install='frostline mcp install --device 
 LOOP = [
     {'goal': 'put the build on the device and start it', 'cli': 'frostline up MyApp --minutes 60',
      'note': 'edit loop: frostline up MyApp --dev, then frostline relaunch --app ./MyApp.app for each new build'},
-    {'goal': 'reach the screen you work on', 'cli': 'frostline flow open-dev.yaml',
+    {'goal': 'reach the screen you work on', 'cli': 'frostline test flow open-dev.yaml',
      'note': 'the local client sends the flow and its dependencies to the selected device'},
     {'goal': 'act and check in the same call, no wait and no second look',
-     'cli': 'frostline tap-label "Open" --expect-visible "Details"',
+     'cli': 'frostline tap "Open" --expect-visible "Details"',
      'note': 'with --expect-* the call waits and checks; exit 16 says what is on screen instead. Without it an input returns once delivered'},
-    {'goal': 'validate the flow from your repository', 'cli': 'frostline flow open-dev.yaml --dry-run',
+    {'goal': 'validate the flow from your repository', 'cli': 'frostline test flow open-dev.yaml --dry-run',
      'note': 'check it against the supported steps before driving the device'},
-    {'goal': 'connect your running backend', 'cli': 'frostline forward 8081',
-     'note': 'start the backend in your terminal or CI job and authorize its target with forward allow'},
+    {'goal': 'connect your running backend', 'cli': 'frostline net forward 8081',
+     'note': 'start the backend in your terminal or CI job and a forward you start is the consent; targets stay on your loopback'},
 ]
 LOOP_FORMS = [{'name': 'say: tap a field, type, send',
   'cli': 'frostline type "hello" --into "Message" --submit',
-  'instead_of': 'tap-label, type, key return (20 times in two days of one agent)',
+  'instead_of': 'tap, type, key return (20 times in two days of one agent)',
   'tool': 'execute',
   'arguments': {'script': 'd.type({text: "hello", target: "Message", submit: "return"}); console.log(d.look());'}},
  {'name': 'act, settle and look once',
-  'cli': 'frostline tap-label "Open" --expect-change && frostline look',
-  'instead_of': 'wait-stable, look, look and comparing the two by eye',
+  'cli': 'frostline tap "Open" --expect-change && frostline look',
+  'instead_of': 'wait --still, look, look and comparing the two by eye',
   'tool': 'execute',
   'arguments': {'script': 'd.tap({label: "Open"}); console.log(d.look());'}},
  {'name': 'tap a ref, wait for a late tab, return only buttons',
@@ -471,8 +435,8 @@ LOOP_FORMS = [{'name': 'say: tap a field, type, send',
   'tool': 'execute',
   'arguments': {'script': 'd.tap({ref: "@e1~s42"}); d.tap({label: "Past", wait: 30}); console.log(d.look({only: "buttons"}));'}},
  {'name': 'reach a screen after launch: the dev launcher, a menu, sign-in',
-  'cli': 'frostline up MyApp && frostline flow open-dev.yaml',
-  'instead_of': 'up, tap-label, wait-for, tap, wait-for and a shell script',
+  'cli': 'frostline up MyApp && frostline test flow open-dev.yaml',
+  'instead_of': 'up, tap, wait, tap, wait and a shell script',
   'tool': 'execute',
   'arguments': {'script': 'd.up({app: "MyApp"}); console.log(d.status());'}}]
 LOOP_FLOW = [
@@ -502,7 +466,7 @@ def loop(version=None):
 
 LOOP_FLOW_NOTES = [
     'appId is the bundle id of the app on the device.',
-    'Pass ${DEV_URL} with frostline flow open-dev.yaml -e DEV_URL=... for nonsecret values.',
+    'Pass ${DEV_URL} with frostline test flow open-dev.yaml -e DEV_URL=... for nonsecret values.',
     'Wait for a condition with extendedWaitUntil and finish with assertVisible.',
 ]
 
@@ -522,17 +486,16 @@ def loop_lines():
 
 SINCE = {
     'expect': '4.37.5', 'help': '4.37.5',
-    'wait': '4.37.6', 'look': '4.37.6', 'stats': '4.37.6', 'ps': '4.37.6', 'gc': '4.37.6', 'run': '4.37.6',
+    'wait': '4.37.6', 'look': '4.37.6', 'gc': '4.37.6', 'run': '4.37.6',
 }
 SINCE_FLAGS = {   # (verb, flag): release
     ('up', '--minutes'): '4.37.5',          # any whole number of minutes
     ('record', '--native'): '4.37.5',
     ('tap', '--expect-visible'): '4.37.5',  # and the other --expect-* options, on every input verb
     ('down', '--all'): '4.37.6', ('logs', '--run'): '4.37.6', ('logs', '--service'): '4.37.6',
-    ('ui-tree', '--text'): '4.37.6',
     ('record', '--status'): '4.37.6', ('record', '--start-on-motion'): '4.37.6', ('expect', '--pixel'): '4.37.6',
-    ('flow', '--strict'): '4.37.6', ('tap-label', '--strict'): '4.37.6',   # and --strict / --no-wait on the other input verbs
-    ('wait-stable', '--or-after'): '4.37.6', ('up', '--timezone'): '4.37.6',
+    ('tap', '--strict'): '4.37.6',
+    ('up', '--timezone'): '4.37.6',
 }
 
 
@@ -546,17 +509,14 @@ def fill_examples(p):
 
 # one line for the verbs whose parser has no summary (help --json and help --all show every verb with one)
 SUMMARIES = {
-    'claim': 'make your agent session\'s own device (a-ID) yours before its first up',
-    'snapshot': 'capture live threads, or save, restore, list and remove named app-data snapshots', 'down': 'stop the app and its device',
+    'down': 'stop the app and its device',
     'status': 'is something running, since when, how long it has left, shared-cache state',
-    'screenshot': 'save the screen as PNG (PATH, or - for PNG on stdout)', 'tap': 'tap a point, or visible text with --text',
+    'tap': 'tap a label, a point, or visible text with --text',
     'swipe': 'swipe from one point to another over MS (app time)', 'record': 'record every presented frame (and a video with --video)',
     'type': 'type text into the focused field',
-    'key': 'press a key or chord (return, escape, ctrl+left)', 'wait-stable': 'wait until the screen stops changing',
+    'key': 'press a key or chord (return, escape, ctrl+left), or go back with key back', 'gesture': 'pinch, drag after a hold, or multitouch from a paths file',
     'logs': "the app's logs: JS console, native stderr, stdout",
-    'ui-tree': 'what is on screen: labels, buttons, positions', 'tap-label': 'tap the element with this label',
-    'find': 'find the element with this label (like tap-label, without the tap)', 'back': 'go back one screen',
-    'relaunch': 'restart the app process on the running device', 'doctor': 'check this machine, or explain the last launch',
+    'relaunch': 'restart the app process on the running device', 'doctor': 'check this machine: kit, namespace service, systemd --user, CPUs, disk',
 }
 
 
@@ -590,11 +550,11 @@ GLOBAL_FLAGS = [
 UNITS = {
     'points': 'x/y are points of the device screen (pixels at 1x; default 402x874), whatever the screen scale',
     'ms': 'durations of input verbs are milliseconds of APP time (under --time-scale N they take N times longer on the wall)',
-    'timeout': '--timeout values are seconds; wait-for / wait-stable / find --wait count app time',
+    'timeout': '--timeout values are seconds; wait / wait --still count app time',
     'minutes': 'up --minutes is wall-clock minutes, any whole number 1..%d' % MINUTES_MAX,
 }
 
-_UNIT_BY_DEST = {'ms': 'ms (app time)', 'hold': 'ms (app time)', 'duration': 'ms (app time)', 'gap': 'ms (app time)',
+_UNIT_BY_DEST = {'ms': 'ms (app time)', 'hold_ms': 'ms (app time)', 'duration': 'ms (app time)', 'gap': 'ms (app time)',
                  'timeout': 's', 'ui_timeout': 's', 'wait': 's (app time)', 'minutes': 'min (wall)', 'seconds': 's (app time)',
                  'x': 'pt', 'y': 'pt', 'x1': 'pt', 'y1': 'pt', 'x2': 'pt', 'y2': 'pt', 'since': 's', 'max_mb': 'MB'}
 
@@ -657,6 +617,9 @@ def _verb(name, sp, summary):
     sub = _sub(sp)
     if sub is not None:
         v['actions'] = sorted(sub.choices)
+        if not name.count(' '):   # the leaves of a group: `app add` is a verb of its own, with its own options
+            sums = {ca.dest: ca.help for ca in sub._choices_actions}
+            v['subcommands'] = [dict(_verb('%s %s' % (name, n), sub.choices[n], sums.get(n)), path=[name, n]) for n in sorted(sub.choices)]
     if name == 'up':  # its grammar has no defaults (None = not said, so that the app's recipe can speak): the launch's own
         from frostline_commands.up_plan import UP_DEFAULTS
 
@@ -669,7 +632,7 @@ def _verb(name, sp, summary):
 
 def help_json(p, exit_codes=None, version=None, only=None, limit=None):
     """the whole CLI surface as one object: verbs with their options (type, default, choices, unit), examples, global flags,
-    units, exit codes and aliases. `only` = one verb."""
+    units and exit codes. `only` = one verb."""
     import frostline_ext as EXT
 
     sub = _sub(p)
@@ -681,10 +644,9 @@ def help_json(p, exit_codes=None, version=None, only=None, limit=None):
         if verb['name'] in SINCE:
             verb['since'] = SINCE[verb['name']]
     if only:
-        only = ALIASES.get(only, only)
         verbs = [v for v in verbs if v['name'] == only]
     out = {'ok': True, 'cmd': 'help', 'verbs': verbs, 'global_flags': GLOBAL_FLAGS, 'units': UNITS,
-           'aliases': dict(ALIASES), 'output': 'every verb prints one JSON object on stdout when piped or with --json; '
+           'output': 'every verb prints one JSON object on stdout when piped or with --json; '
            'ok=false carries error, message and next (the command to run next)'}
     extensions = [row for row in EXT.shipped_extensions() if not only or row['name'] == only]
     if extensions:

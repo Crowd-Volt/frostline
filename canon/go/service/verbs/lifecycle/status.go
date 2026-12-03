@@ -66,6 +66,8 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		return statusFailure(wire.CodeDeviceFailure, "could not encode status"), nil //nolint:nilerr // the failure is the reply
 	}
 	body = h.withHostRecords(ctx, c, body)
+	body = h.withTrustedRoots(body, device)
+	body = h.withCapture(ctx, c, body)
 	ms := status.Round(float64(h.now().Sub(started).Microseconds())/1000, 1)
 	body = withClock(body, ms, timeScale)
 	if c.Reply == wire.ReplyTyped {
@@ -111,6 +113,50 @@ func (h *Status) withHostRecords(ctx context.Context, c *service.Request, body [
 			answer[k] = v
 		}
 	}
+	merged, err := json.Marshal(answer)
+	if err != nil {
+		return body
+	}
+	return merged
+}
+
+// withTrustedRoots adds the development roots the device trusts on its later launches (`frostline device trust` adds one,
+// `device untrust` removes it): where `trust list` listed them.
+func (h *Status) withTrustedRoots(body []byte, device string) []byte {
+	if h.TrustedRoots == nil {
+		return body
+	}
+	var answer map[string]json.RawMessage
+	if json.Unmarshal(body, &answer) != nil || answer == nil {
+		return body
+	}
+	roots, err := json.Marshal(h.TrustedRoots(device))
+	if err != nil {
+		return body
+	}
+	answer["trusted_roots"] = roots
+	merged, err := json.Marshal(answer)
+	if err != nil {
+		return body
+	}
+	return merged
+}
+
+// withCapture adds `capture`, the motion capture state of a live device (`motion status` was its verb): whether a capture runs and what
+// it holds. A device that is not up, or whose observer cannot answer, has none.
+func (h *Status) withCapture(ctx context.Context, c *service.Request, body []byte) []byte {
+	if h.Capture == nil {
+		return body
+	}
+	var answer map[string]json.RawMessage
+	if json.Unmarshal(body, &answer) != nil || answer == nil {
+		return body
+	}
+	state := h.Capture(ctx, c)
+	if state == nil {
+		return body
+	}
+	answer["capture"] = state
 	merged, err := json.Marshal(answer)
 	if err != nil {
 		return body

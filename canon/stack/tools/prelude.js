@@ -1,6 +1,14 @@
 
 const DECLARATIONS = Object.freeze({{DECLARATIONS}});
 const NAMESPACES = {{NAMESPACES}};
+// What runs on the machine the agent runs on (site caller): each path the catalog marks `tool`, and the MCP tool that does it.
+const MACHINE = Object.freeze({{MACHINE}});
+// d.rn.* is no method of the catalog: the whole namespace is the tool of that name (a script gets the TypeError, never a call).
+const MACHINE_NAMESPACES = Object.freeze({rn: "rn"});
+// Old names (removed_verbs.json code_mode): each throws a TypeError naming the path that does its job now, or that it is gone.
+const RENAMED = Object.freeze({{RENAMED}});
+// Old fl names (removed_verbs.json fl): each throws a TypeError naming what does its job now.
+const FLRENAMED = Object.freeze({{FLRENAMED}});
 const plainObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
 
 // The sandbox has no host clock (its Date.now reads one fixed instant), so the script's clock is the broker's: every reply carries
@@ -66,9 +74,9 @@ function alias(path, args, from, to) {
 // first, d.wait a label or a predicate, and d.swipe also takes x1, y1, x2, y2, ms.)
 const LEADING = Object.freeze({
     up: "app", type: "text", key: "name", wait: "label", "motion.analyze": "element", "motion.timeline": "element",
-    "net.probe": "url", "net.record": "name", "net.replay": "name", "state.restore": "name", "state.rm": "name",
-    "device.rotate": "orientation", "device.appearance": "style", "device.posture": "state", "device.openUrl": "url",
-    "device.trustAddRoot": "certificate", "test.xctest": "project", "test.flow": "file",
+    "net.probe": "url", "state.restore": "name", "state.rm": "name",
+    "state.clear": "app", "device.rotate": "orientation", "device.appearance": "style", "device.openUrl": "url",
+    "test.xctest": "project", "test.flow": "file", "artifacts.read": "id",
 });
 
 function shaped(path, given) {
@@ -79,7 +87,7 @@ function shaped(path, given) {
         if (plainObject(first)) {
             const target = {...first};
             const legacy = {};
-            for (const key of ["hold_ms", "contains", "index", "wait"]) {
+            for (const key of ["hold_ms", "contains", "index", "wait", "scroll"]) {
                 if (Object.hasOwn(target, key)) {
                     legacy[key === "hold_ms" ? "holdMs" : key] = target[key];
                     delete target[key];
@@ -107,10 +115,8 @@ function shaped(path, given) {
         alias(path, args, "text", "label");
     }
     if (path === "type") {
-        alias(path, args, "target", "into");
         alias(path, args, "field", "into");
         alias(path, args, "value", "text");
-        alias(path, args, "replace", "clear");
     }
     if (path === "logs") alias(path, args, "since_last", "sinceLast");
     // d.motion.stop() answers a capture handle; the readers take its path or the reply itself
@@ -300,36 +306,10 @@ function wait(device, given) {
 }
 
 // What a guessed name means, mostly a CLI verb whose script call has another name. A guess is compared in lower case without "-"
-// and "_", so waitStable, wait_stable and wait-stable are one guess: [guesses, the call to write, the method it names].
+// and "_", so waitStable, wait_stable and wait-stable are one guess: [guesses, the call to write, the method it names]. The list
+// is generated from the operations' `guesses` in verbs.json.
 const MEANT = new Map();
-for (const [guesses, call, path] of [
-    ["back goback navigateback", 'd.tap("Go back") (or d.tap("Back")) for a back button, or d.key("escape") to close a sheet', "tap"],
-    ["taplabel tapon click", 'd.tap("LABEL")', "tap"], ["taptext", 'd.tap({text: "TEXT"})', "tap"],
-    ["doubletap", "d.tap(target, {count: 2})", "tap"], ["hold longpress longtap", "d.tap(target, {holdMs: 800})", "tap"],
-    ["typetext fill input entertext", 'd.type("TEXT") (options: {target: "FIELD"})', "type"],
-    ["press presskey", 'd.key("return")', "key"],
-    ["waitstable waitforstable waitidle settle", "d.wait({still: true})", "wait"],
-    ["waitfor waitforlabel", 'd.wait("LABEL")', "wait"],
-    ["waitforgone waituntilgone", 'd.wait({label: "LABEL", gone: true})', "wait"],
-    ["sleep pause delay", "d.wait({ms: 500}) (a label or a predicate is better)", "wait"],
-    ["until waituntil poll", "d.wait(() => cond)", "wait"],
-    ["screenshot", "d.look({image: true})", "look"],
-    ["screen labels tree uitree rows find", "d.look()", "look"],
-    ["scroll", "d.swipe(200, 600, 200, 200) (x1, y1, x2, y2: swiping up scrolls down)", "swipe"],
-    ["drag", 'd.gesture({kind: "drag", fromPoint: {x, y}, to: {x, y}})', "gesture"],
-    ["pinch zoom", 'd.gesture({kind: "pinch", center: {x, y}, scale: 2})', "gesture"],
-    ["launch start", 'd.up("APP")', "up"], ["stop terminate kill", "d.down()", "down"],
-    ["restart reload reopen", "d.relaunch()", "relaunch"],
-    ["assert assertvisible", 'd.expect({visible: "LABEL"})', "expect"],
-    ["assertgone", 'd.expect({gone: "LABEL"})', "expect"],
-    ["log console", "d.logs()", "logs"], ["inspect", "d.status()", "status"],
-    ["openurl openlink deeplink open", 'd.device.openUrl("URL") for a link (d.up("APP") launches an app)', "device.openUrl"],
-    ["rotate", 'd.device.rotate("landscape-left")', "device.rotate"],
-    ["appearance darkmode", 'd.device.appearance("dark")', "device.appearance"],
-    ["devices", "d.device.list()", "device.list"],
-    ["record recording video", "d.watch({target, during}) for a region, or d.motion.start() then d.motion.stop()", "watch"],
-    ["netprobe", "d.net.probe(url)", "net.probe"], ["artifacts", "d.test.artifacts()", "test.artifacts"],
-]) {
+for (const [guesses, call, path] of {{MEANT}}) {
     for (const guess of guesses.split(" ")) MEANT.set(guess, {call, path});
 }
 
@@ -360,6 +340,22 @@ function meant(namespace, name) {
 
 const PROBES = new Set(["then", "toJSON", "constructor", "toString", "valueOf", "length", "name", "prototype",
     "nodeType", "asymmetricMatch", "$$typeof", "@@__IMMUTABLE_ITERABLE__@@"]);
+// A caller-site operation cannot run in a script on the box: the TypeError names the MCP tool that does it.
+function machineRefusal(path, tool) {
+    const action = path.split(".").pop();
+    return usage(path, "runs on your machine, not in a script: call the MCP tool " + tool + '({action: "' + action + '", ...}) (search("' + tool +
+        '") shows its options)', null);
+}
+
+function machineNamespace(namespace, tool) {
+    return new Proxy(Object.freeze(Object.create(null)), {
+        get: (_, prop) => {
+            if (typeof prop !== "string" || PROBES.has(prop)) return undefined;
+            throw machineRefusal(namespace + "." + prop, tool);
+        },
+    });
+}
+
 function deviceObject(fields, namespace = "") {
     return new Proxy(Object.freeze(Object.assign(Object.create(null), fields)), {
         get(target, prop) {
@@ -368,6 +364,11 @@ function deviceObject(fields, namespace = "") {
             const prefix = namespace ? namespace + "." : "";
             if (!namespace && name === "verb") {
                 throw usage(name, 'is retired. Use search("query") to find a typed method');
+            }
+            if (Object.hasOwn(RENAMED, prefix + name)) {
+                const now = RENAMED[prefix + name];
+                if (now === null) throw usage(prefix + name, "was removed", null);
+                throw usage(prefix + name, "is now d." + now, DECLARATIONS[now]);
             }
             const found = meant(namespace, name);
             if (!found) {
@@ -395,6 +396,8 @@ function makeDevice(device) {
             method = (...given) => wait(device, given);
         } else if (path === "on") {
             method = on;
+        } else if (Object.hasOwn(MACHINE, path)) {
+            method = () => { throw machineRefusal(path, MACHINE[path]); };
         } else {
             method = (...given) => invoke(path, shaped(path, given), device);
         }
@@ -402,6 +405,7 @@ function makeDevice(device) {
         else core[first] = method;
     }
     for (const [name, group] of Object.entries(groups)) core[name] = deviceObject(group, name);
+    for (const [name, tool] of Object.entries(MACHINE_NAMESPACES)) core[name] = machineNamespace(name, tool);
     return deviceObject(core);
 }
 
@@ -447,7 +451,17 @@ Object.defineProperty(globalThis, "fl", {
         const internal = {...d, tree: args => checked("tree", rpc("tree", args)), rows: args => checked("rows", rpc("rows", args))};
         const device = Object.freeze(Object.fromEntries(Object.entries(internal).filter(([, method]) => typeof method === "function")));
         const helpers = (device => { return {{REDUCERS}} })(device);
-        const reducers = Object.freeze({...helpers, artifacts: artifactAccess});
+        const reducers = new Proxy(Object.freeze({...helpers}), {
+            get(target, prop) {
+                if (typeof prop === "string" && !Object.hasOwn(target, prop) && Object.hasOwn(FLRENAMED, prop)) {
+                    const error = new TypeError("fl." + prop + " is now " + FLRENAMED[prop]);
+                    usages.add(error);
+                    error.kind = error.code = "usage";
+                    throw error;
+                }
+                return target[prop];
+            },
+        });
         Object.defineProperty(globalThis, "fl", {value: reducers, configurable: false});
         return reducers;
     }

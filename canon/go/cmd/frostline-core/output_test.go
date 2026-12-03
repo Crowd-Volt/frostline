@@ -85,9 +85,9 @@ func TestArchiveQuotaRefusesACallThatPassesTheShareBeforeStaging(t *testing.T) {
 	bridge.archives.held = other
 	bridge.archives.book.Add(uid, other) // the caller's other call holds all of its share but one block
 	var stderr strings.Builder
-	call := &service.Request{Verb: "add", Stderr: &stderr, Stdout: io.Discard, InputFile: input, InputKind: wire.FDInDir}
+	call := &service.Request{Verb: "app add", Stderr: &stderr, Stdout: io.Discard, InputFile: input, InputKind: wire.FDInDir}
 	call.Principal.UID = uid
-	call.Args, err = service.NativeDecoders(catalog())["add"]([]byte(`{"source":"/caller/Tree"}`))
+	call.Args, err = service.NativeDecoders(catalog())["app add"]([]byte(`{"source":"/caller/Tree"}`))
 	must(t, err)
 	out := bridge.Run(t.Context(), call)
 	if out.Started || out.Code != 125 || !strings.Contains(stderr.String(), "your other call in progress") || strings.Contains(stderr.String(), "quota is busy") {
@@ -107,8 +107,9 @@ set -eu
 case "$FROSTLINE_CORE_IO_DIR" in */core-io/archive-*) ;; *) exit 10;; esac
 test "$(stat -c %a "$FROSTLINE_CORE_IO_DIR")" = 700
 test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
-test "$1" = add
-test "$2" = /caller/Tree
+test "$1" = app
+test "$2" = add
+test "$3" = /caller/Tree
 if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 `), 0o600))
 	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test wrapper
@@ -118,9 +119,9 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 	b := legacyBridge{procRoot: workspacetest.HostProc(t), r: &pyruntime.Runner{State: state, Wrapper: script}, archives: archiveBudget{
 		probe: func(string) (archiveUsage, uint64, error) { return free, 4096, nil },
 	}}
-	args, err := service.NativeDecoders(catalog())["add"]([]byte(`{"source":"/caller/Tree"}`))
+	args, err := service.NativeDecoders(catalog())["app add"]([]byte(`{"source":"/caller/Tree"}`))
 	must(t, err)
-	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 1000, Account: "alice"}}, Verb: "add", InputKind: wire.FDInDir, Args: args, Stdout: io.Discard, Stderr: io.Discard}
+	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 1000, Account: "alice"}}, Verb: "app add", InputKind: wire.FDInDir, Args: args, Stdout: io.Discard, Stderr: io.Discard}
 	if outcome := b.Run(t.Context(), c); outcome.Code == 0 || outcome.Started {
 		t.Fatalf("missing archive spawned wrapper: %+v", outcome)
 	}
@@ -161,7 +162,7 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 
 func TestLocalArchivesReserveAndCleanUp(t *testing.T) {
 	t.Parallel()
-	for _, verb := range []string{"add"} {
+	for _, verb := range []string{"app add"} {
 		t.Run(verb, func(t *testing.T) {
 			state := t.TempDir()
 			script := filepath.Join(state, "wrapper")

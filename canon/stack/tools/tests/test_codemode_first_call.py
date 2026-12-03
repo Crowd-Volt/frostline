@@ -44,7 +44,7 @@ class InTheScript(unittest.TestCase):
             "no app called 'MotionProbe' is added. Added: TaskBoard, alice/Bark, bob/Pantry",
             said["text"],
         )
-        self.assertIn("frostline add APP.app --name MotionProbe", said["next"])
+        self.assertIn("frostline app add APP.app --name MotionProbe", said["next"])
 
     def test_a_refused_call_the_script_did_not_catch_is_a_usage_error_not_other(
         self,

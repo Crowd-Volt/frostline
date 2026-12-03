@@ -55,14 +55,17 @@ def tree(*labels: str, **more: object) -> dict[str, Any]:
 
 
 class Device:
-    """a fake frostline client: replies by verb (argv[3]); records every verb it was asked for"""
+    """a fake frostline client: replies by verb (argv[3]); records every verb it was asked for. A tap by label is told from a tap
+    at a point as "tap-label" (the label follows a `--`)."""
 
     def __init__(self, **replies: Reply) -> None:
-        self.replies: dict[str, Reply] = {"ui-tree": tree("Home", "Go"), **replies}
+        self.replies: dict[str, Reply] = {"look": tree("Home", "Go"), **replies}
         self.verbs: list[str] = []
 
     def __call__(self, argv: list[str], run_id: str, **_: object) -> dict[str, Any]:
         verb = argv[3]
+        if verb == "tap" and "--" in argv[4:]:
+            verb = "tap-label"
         self.verbs.append(verb)
         reply = self.replies.get(verb, {"ok": True, "cmd": verb})
         return dict(reply) if isinstance(reply, dict) else reply(argv)
@@ -109,7 +112,7 @@ class CatchableFailures(unittest.TestCase):
             json.loads(out), {"found": "not-found", "labels": ["Home", "Go"]}
         )
         self.assertIsNone(broker.first_failure)
-        self.assertEqual(device.verbs.count("ui-tree"), 2)
+        self.assertEqual(device.verbs.count("look"), 2)
 
     def test_a_typed_failure_is_an_error_with_its_reply_and_the_run_goes_on(
         self,
@@ -188,7 +191,7 @@ class CatchableFailures(unittest.TestCase):
 
     def test_a_returned_reply_always_has_ok_true(self) -> None:
         device = Device(
-            devices={"ok": True, "cmd": "devices", "devices": [{"device": "d1"}]}
+            device={"ok": True, "cmd": "device list", "devices": [{"device": "d1"}]}
         )
         code, out, _ = run(
             "return [d.look().ok, d.frame.status().ok, d.device.list().ok, fl.snapshot().complete]",
@@ -196,7 +199,7 @@ class CatchableFailures(unittest.TestCase):
         )
         self.assertEqual((code, json.loads(out)), (0, [True, True, True, True]), out)
 
-    def test_fl_helpers_throw_the_same_error(self) -> None:
+    def test_removed_fl_helpers_throw_a_usage_error(self) -> None:
         device = Device(**{"tap-label": MISS})
         code, out, broker = run(
             'try { fl.tap_and_diff("x") } catch (e) { var tapped = [e.name, e.code] }\n'
@@ -208,8 +211,11 @@ class CatchableFailures(unittest.TestCase):
         self.assertEqual(
             json.loads(out),
             {
-                "tapped": ["FrostlineError", "not-found"],
-                "waited": "wait_until timed out",
+                "tapped": [
+                    "TypeError",
+                    "usage",
+                ],  # removed fl names throw a TypeError that names the successor
+                "waited": "fl.wait_until is now",
             },
         )
         self.assertIsNone(broker.first_failure)

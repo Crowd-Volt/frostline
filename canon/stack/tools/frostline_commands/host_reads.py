@@ -1,9 +1,7 @@
 """CLI declarations and effects for host reads."""
 
 import argparse
-import json
 import os
-from pathlib import Path
 from typing import Any
 
 import frostline_config as FC
@@ -14,17 +12,15 @@ from .specs import APPS as APPS
 from .specs import DEVICES as DEVICES
 from .specs import DOCTOR as DOCTOR
 from .specs import GC as GC
-from .specs import PS as PS
 from .specs import VERSION as VERSION
 from .specs import AppsArgs as AppsArgs
 from .specs import DevicesArgs as DevicesArgs
 from .specs import DoctorArgs as DoctorArgs
 from .specs import GcArgs as GcArgs
-from .specs import PsArgs as PsArgs
 
 
 def served_by_core(_a: object, host: Host) -> Result:
-    """apps, devices and ps are served by frostline-core itself (Go handlers); the Python CLI never runs them."""
+    """the app, state and device verbs that read or change the box are served by frostline-core itself (Go handlers); the Python CLI never runs them."""
     raise host.Fail(
         "usage",
         "this command is served by the box service (frostline-core), not by the frostline CLI.",
@@ -38,7 +34,7 @@ STATE_METHODS = {
     "state.stats": {"seconds"},
     "state.run-done": {"run"},
     "state.threads": {"seconds"},
-    "state.doctor": {"run", "host", "last", "stdout", "bisect", "max_launches"},
+    "state.doctor": set(),
 }
 
 
@@ -105,27 +101,13 @@ def _threads(H: Host, seconds: float) -> Result:
     raise H.Fail(
         "unsupported",
         "thread snapshots need root and are not available: Frostline runs as your account",
-        next="frostline doctor --last",
+        next="frostline autopsy",
     )
 
 
 def _doctor_request(spec: dict[str, Any], H: Host) -> Result:
-    """`state.doctor`: the verb's typed words (the run it names, --host, --last, --stdout, --bisect and its bound), run for the caller."""
-    run = spec.get("run")
-    flags = {k: spec.get(k, False) for k in ("host", "last", "stdout", "bisect")}
-    bound = spec.get("max_launches")
-    if (
-        run is not None
-        and not isinstance(run, str)
-        or any(not isinstance(v, bool) for v in flags.values())
-        or (
-            bound is not None
-            and (isinstance(bound, bool) or not isinstance(bound, int))
-        )
-    ):
-        raise H.Fail("usage", "the runtime's doctor request is not as expected")
-    ns = argparse.Namespace(run=run, max_launches=bound, **flags)
-    return doctor(ns, H)
+    """`state.doctor`: the machine check, run for the caller (it takes no words)."""
+    return doctor(argparse.Namespace(), H)
 
 
 def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
@@ -173,7 +155,7 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             out["short_gb"] = round(pl["short_bytes"] / 1e9, 2)
             out["warning"] = (
                 "the records gc may remove free {:.1f} GB less than --free-to {:g} asks: the rest of the disk is not "
-                "run or launch records (frostline doctor --host; du -xh --max-depth=2 {})".format(
+                "run or launch records (frostline doctor; du -xh --max-depth=2 {})".format(
                     out["short_gb"], free_to, host.R
                 )
             )
@@ -193,7 +175,7 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
         out["snapshots"] = snaps
         if snaps["stale_count"] and not (a.yes and a.snapshots):
             snaps["next"] = (
-                "frostline gc --yes --snapshots   (removes these stale snapshots: members' saved logins), or the owner: frostline snapshot rm NAME"
+                "frostline gc --yes --snapshots   (removes these stale snapshots: members' saved logins), or the owner: frostline state rm NAME"
             )
     orphans = host.native_raw_orphans(remove=bool(a.yes))
     if orphans[
@@ -264,143 +246,93 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
 
 
 def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
-    """canon4.6: the compatibility report of one run (stack/tools/frostline_doctor.py = frostline-doctor 1.0.0): ranked
-    missing links, root-cause signatures, resource trends. Default RUN = the current/last session's run directory;
-    writes RUN/doctor/doctor.{json,md} unless --stdout. Read-only on the run's files."""
-    import importlib.util
+    """this machine's host check: the machine, its kit, the namespace service, the shared cache, and what `selftest` used to check
+    (kit, setup outputs, systemd --user, CPU set, disk, resources). One reply; a failed check makes it ok:false. A run is
+    explained by `autopsy`; a bug bundle is `report`."""
+    # devx: nothing running and nothing failed -> check this machine and say what to fix
+    import frostline_hostcheck as HC
+    from frostline_ext import shipped_extensions
 
-    if getattr(a, "bisect", False):
-        return host._doctor_bisect(a)
-    run = a.run
-    s = host.read_session()
-    live = (
-        bool(s)
-        and s.get("state") not in ("ended", "failed")
-        and host.supervisor_alive(s)
-    )
-    failed = bool(s) and s.get("state") == "failed"
-    if getattr(a, "host", False) or (
-        not run and not live and not failed and not getattr(a, "last", False)
-    ):
-        # devx: nothing running and nothing failed -> check this machine and say what to fix
-        import frostline_hostcheck as HC
-        from frostline_ext import shipped_extensions
-
-        r = HC.run(host.CFG, host.read_session)
-        extension_issues: list[str] = []
-        for _ in shipped_extensions(issues=extension_issues):
-            pass
-        if extension_issues:
+    r = HC.run(host.CFG, host.read_session)
+    extension_issues: list[str] = []
+    for _ in shipped_extensions(issues=extension_issues):
+        pass
+    if extension_issues:
+        r["checks"].append(
+            {
+                "name": "extension manifests",
+                "status": "warn",
+                "saw": "; ".join(extension_issues),
+                "fix": "ask the box admin to verify the installed kit",
+            }
+        )
+        if r["status"] == "ok":
+            r["status"] = "warn"
+    sc = host._doctor_shared_cache()
+    if sc:
+        r["shared_cache"] = sc
+        hint = sc.get("next")
+        if not isinstance(hint, str) or not hint.strip():
+            hint = "ask the box admin to inspect the shared-cache build with frostline status"
+        r["checks"].append(
+            {
+                "name": "shared cache",
+                "status": sc["check_status"],
+                "saw": sc["note"],
+                "fix": hint,
+            }
+        )
+        if sc["check_status"] == "fail":
+            r.update(ok=False, status="fail")
+        elif r["status"] == "ok":
+            r["status"] = "warn"
+    try:  # raw frames a killed native take left behind
+        o = host.native_raw_orphans()
+        if o["count"]:
             r["checks"].append(
                 {
-                    "name": "extension manifests",
+                    "name": "native recording scratch",
                     "status": "warn",
-                    "saw": "; ".join(extension_issues),
-                    "fix": "ask the box admin to verify the installed kit",
+                    "fix": "frostline gc --yes",
+                    "saw": "{:d} folder(s), {:.1f} GB of raw frames in {!s}: their recorder was killed and nothing reads them".format(
+                        int(o["count"]), o["gb"], host.R / "tmp"
+                    ),
                 }
             )
             if r["status"] == "ok":
                 r["status"] = "warn"
-        sc = host._doctor_shared_cache()
-        if sc:
-            r["shared_cache"] = sc
-            hint = sc.get("next")
-            if not isinstance(hint, str) or not hint.strip():
-                hint = "ask the box admin to inspect the shared-cache build with frostline status"
-            r["checks"].append(
-                {
-                    "name": "shared cache",
-                    "status": sc["check_status"],
-                    "saw": sc["note"],
-                    "fix": hint,
-                }
-            )
-            if sc["check_status"] == "fail":
-                r.update(ok=False, status="fail")
-            elif r["status"] == "ok":
-                r["status"] = "warn"
-        try:  # raw frames a killed native take left behind
-            o = host.native_raw_orphans()
-            if o["count"]:
-                r["checks"].append(
-                    {
-                        "name": "native recording scratch",
-                        "status": "warn",
-                        "fix": "frostline gc --yes",
-                        "saw": "{:d} folder(s), {:.1f} GB of raw frames in {!s}: their recorder was killed and nothing reads them".format(
-                            int(o["count"]), o["gb"], host.R / "tmp"
-                        ),
-                    }
-                )
-                if r["status"] == "ok":
-                    r["status"] = "warn"
-        except Exception:  # noqa: BLE001
-            pass
-        HC.merge_check(r, HC.codemode_check(host.CFG))
-        return dict(r, cmd="doctor", mode="host")
-    if run:
-        # a run of this box's runs folder, named as every run verb names one (a name, or the folder's own path): never any other
-        # directory, whoever the caller is
-        _, selected_run, _, s = host._run_arg(run or "last")
-        run = str(selected_run)
-        live = (
-            bool(s)
-            and s.get("state") not in ("ended", "failed")
-            and host.supervisor_alive(s)
+    except Exception:  # noqa: BLE001
+        pass
+    HC.merge_check(r, HC.codemode_check(host.CFG))
+    checks, warnings = (
+        host.selftest_checks()
+    )  # what `selftest` checked, as rows of the one machine check
+    names = {
+        "kit": "kit",
+        "machine": "setup outputs",
+        "systemd_user": "systemd --user",
+        "cpus": "CPU set",
+        "disk": "disk",
+        "resources": "launch resources",
+        "indium_metal": "indium metal",
+    }
+    for key, label in names.items():
+        c = checks.get(key) or {}
+        if key not in checks or c.get("ok"):
+            continue
+        HC.merge_check(
+            r,
+            {
+                "name": label,
+                "status": "fail",
+                "saw": str(c.get("error") or c.get("detail") or c.get("tail") or c)[
+                    :300
+                ],
+                "fix": c.get("hint")
+                or "frostline doctor shows the failed check; fix it and run doctor again",
+            },
         )
-    elif not run:
-        if not s:
-            raise host.Fail(
-                "no-session", "no launch to explain yet", next="frostline doctor --host"
-            )
-        run = s["run"]
-    run = str(Path(run).resolve())
-    if not os.path.isdir(run):
-        raise host.Fail("usage", f"not a directory: {run}")
-    spec = importlib.util.spec_from_file_location(
-        "fl_doctor",
-        str(Path(host.entry_file).resolve().with_name("frostline_doctor.py")),
-    )
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    import frostline_hostcheck as HC
-
-    namespace = HC.launch_namespace_check(host.CFG)
-    failed_ns = bool(namespace and namespace["status"] == "fail")
-    if failed_ns:
-        mod.HOST_CHECKS = [namespace]  # ty: ignore[missing-attribute] - dynamically loaded doctor script
-    argv = [run, "--stdout"] if a.stdout else [run, "-o", os.path.join(run, "doctor")]
-    if (
-        live and s.get("run") and str(Path(s["run"]).resolve()) == run
-    ):  # DOGFOOD-3 F4: what status and run show say
-        try:
-            import frostline_runs as FRU
-
-            mod.LIVE_APP_GONE = FRU.app_gone(s, True)  # ty: ignore[missing-attribute]
-        except Exception:  # noqa: BLE001 - advisory
-            pass
-    import contextlib
-    import io
-
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        rc = mod.main(argv)
-    sc = host._shared_cache_state()
-    try:
-        report = json.loads(buf.getvalue().strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return {
-            "raw": buf.getvalue(),
-            "_exit": rc or 0,
-        }  # the Go verb prints it as the report printed it
-    report["run_dir"] = run
-    with contextlib.suppress(
-        Exception
-    ):  # advisory: free space and inodes per file system the run wrote to
-        report["disk"] = host.doctor_disk(run, s)
-    if sc.get("background") == "failed":
-        report["shared_cache"] = sc
-    if failed_ns and namespace:
-        report["launch_namespace"] = namespace
-    return dict(report, _exit=rc or 0)
+    r["selftest"] = checks
+    if warnings:
+        r["warnings"] = warnings
+    return dict(r, cmd="doctor", mode="host")

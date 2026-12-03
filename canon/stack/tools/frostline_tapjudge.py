@@ -1,7 +1,7 @@
 """dj-field B10/B16 (DJ field report 2026-11-23): judging whether a tap worked.
 
 In DJ's parity pass 6 of about 45 input steps were reported failed although they worked, and each one stopped a `do` sequence:
-- tap-label "Message DJ" was "covered": the touch went to the RCTUITextView that holds the label (its placeholder), the same
+- tap "Message DJ" was "covered": the touch went to the RCTUITextView that holds the label (its placeholder), the same
   field, and the keyboard came up (MEASURED in the run's agent-calls: receiver frame [32,799,313,38] holds the label's
   [32,807,313,22], its text "Message DJ Message DJ" holds "Message DJ").
 - raw taps were "not-hittable" although the screen and the tree changed (MEASURED: tap 201 200, screen_changed and

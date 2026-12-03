@@ -56,7 +56,7 @@ func TestEveryVerbIsClassifiedForTheSettle(t *testing.T) {
 			} `json:"guard"`
 		}
 		if err := json.Unmarshal(verb.Manifest, &m); err != nil || m.Guard.Screen == nil {
-			t.Errorf("verb %q has no guard.screen in canon/stack/tools/verbs/%s.json: say whether it reads or changes the screen", name, name)
+			t.Errorf("verb %q has no guard.screen in canon/stack/tools/verbs.json (%s): say whether it reads or changes the screen", name, name)
 			continue
 		}
 		parent, _, _ := strings.Cut(name, " ")
@@ -64,16 +64,16 @@ func TestEveryVerbIsClassifiedForTheSettle(t *testing.T) {
 			t.Errorf("%q says screen=%v and its verb %q says %v", name, *m.Guard.Screen, parent, *top.Guard.Screen)
 		}
 	}
-	wait := []string{"ocr", "motion", "stats", "frame", "appearance", "posture", "data", "snapshot", "push-file", "flow", "record", "take",
-		"watch", "pinch", "rotate", "open-url", "wait", "look", "tap", "tap-label", "swipe", "key", "type", "screenshot", "ui-tree",
-		"wait-for", "wait-stable", "expect", "find", "down", "up", "relaunch", "back", "multitouch", "test", "audio", "_shot"}
+	wait := []string{"_ocr", "motion", "frame", "device appearance", "state clear", "state save", "state restore", "state push", "record",
+		"watch", "gesture", "device rotate", "device open-url", "wait", "look", "tap", "swipe", "key", "type",
+		"expect", "down", "up", "relaunch", "test", "_shot"}
 	for _, name := range wait {
 		if v, ok := manifest.Lookup(name); !ok || !settlesFirst(&v) {
 			t.Errorf("%s does not wait for a settle", name)
 		}
 	}
-	never := []string{"ps", "status", "devices", "apps", "logs", "version", "help", "doctor", "net", "trust", "forward", "artifacts",
-		"add", "remove", "gc", "mcp", "run", "setup", "update", "skill", "selftest", "_session", "_blob", "_runtime"}
+	never := []string{"status", "device list", "app list", "logs", "version", "help", "doctor", "net", "device trust", "artifacts",
+		"app add", "app remove", "gc", "mcp", "run", "setup", "update", "_session", "_blob", "_runtime"}
 	for _, name := range never {
 		if v, ok := manifest.Lookup(name); !ok || settlesFirst(&v) {
 			t.Errorf("%s waits for a settle", name)
@@ -86,41 +86,30 @@ func TestEveryVerbIsClassifiedForTheSettle(t *testing.T) {
 
 func TestWhichVerbsCarryAndStop(t *testing.T) {
 	t.Parallel()
-	if carriesPrevious("pinch") || carriesPrevious("ocr") || !carriesPrevious("ui-tree") || !carriesPrevious("look") {
+	if carriesPrevious("device rotate") || carriesPrevious("_ocr") || !carriesPrevious("wait") || !carriesPrevious("look") {
 		t.Error("carries")
 	}
-	for _, c := range [][2]string{{"down", ""}, {"up", ""}, {"relaunch", ""}, {"snapshot", "restore"}, {"data", "clear"}} {
+	for _, c := range [][2]string{{"down", ""}, {"up", ""}, {"relaunch", ""}, {"state restore", ""}, {"state clear", ""}} {
 		if !stopsSettle(c[0], c[1]) {
 			t.Errorf("%s %s does not cancel the settle watch", c[0], c[1])
 		}
 	}
-	for _, c := range [][2]string{{"look", ""}, {"snapshot", "save"}, {"snapshot", "list"}, {"data", "list"}, {"push-file", ""}, {"tap", ""}} {
+	for _, c := range [][2]string{{"look", ""}, {"state save", ""}, {"state list", ""}, {"state rm", ""}, {"state push", ""}, {"tap", ""}} {
 		if stopsSettle(c[0], c[1]) {
 			t.Errorf("%s %s cancels the settle watch", c[0], c[1])
 		}
 	}
 }
 
-// The server asks the call's decoded args for the action, so `snapshot restore` and `data clear` cancel a watch and the rest of
-// their verbs do not.
-func TestTheActionOfASnapshotAndDataCallComesFromItsArgs(t *testing.T) {
+// `state restore` and `state clear` are verbs of their own, so the call's path says whether it cancels a watch.
+func TestOnlyTheStateVerbsThatChangeADevicesDataCancelAWatch(t *testing.T) {
 	t.Parallel()
-	cat := catalog(t)
 	for _, tc := range []struct {
-		verb, args, sub string
-		stops           bool
-	}{
-		{"snapshot", `{"action":"restore","snapshot_name":"base"}`, "restore", true},
-		{"snapshot", `{"action":"list"}`, "list", false},
-		{"data", `{"action":"clear","target":"Ice Cubes"}`, "clear", true},
-		{"data", `{"action":"list"}`, "list", false},
-	} {
-		args, err := SchemaDecoder(cat, tc.verb)(json.RawMessage(tc.args))
-		if err != nil || args == nil {
-			t.Fatalf("%s %s: %v", tc.verb, tc.args, err)
-		}
-		if args.Sub() != tc.sub || stopsSettle(tc.verb, args.Sub()) != tc.stops {
-			t.Errorf("%s %s: sub %q stops %v", tc.verb, tc.args, args.Sub(), stopsSettle(tc.verb, args.Sub()))
+		verb  string
+		stops bool
+	}{{"state restore", true}, {"state clear", true}, {"state list", false}, {"state save", false}, {"state rm", false}, {"state push", false}} {
+		if stopsSettle(tc.verb, "") != tc.stops {
+			t.Errorf("%s: stops %v", tc.verb, !tc.stops)
 		}
 	}
 }

@@ -39,9 +39,9 @@ var (
 	fwdDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,39}$`)                                             //nolint:gochecknoglobals // a compiled constant
 )
 
-// ForwardPipe is the box end of a laptop's forward: the https.Pipe for `forward agent`. Serve execs nothing, so it asks the member's
+// ForwardPipe is the box end of a laptop's forward: the https.Pipe for `_forward-agent`. Serve execs nothing, so it asks the member's
 // own forward broker (frostline-forward-broker.service, a separate user unit of the member; REVIEW-1704) to run the member's own
-// forward agent (`frostline --device D forward agent ...`: on a team box the agent asks the arbiter for the lease, the nft guard
+// forward agent (`frostline --device D _forward-agent ...`: on a team box the agent asks the arbiter for the lease, the nft guard
 // and the per-device loopback address; on a personal box it binds its own listener), and carries the agent's standard streams over
 // the call, so the transport's token, scope, device pin, revocation and audit apply to the forward as to any call. The agent
 // speaks the Mux on stdin and stdout; serve reads none of it.
@@ -123,13 +123,13 @@ type ForwardWords struct {
 	Localhost bool
 }
 
-// AgentArgv is the front's argument list for the agent: the device as the front's own option, then `forward agent` and its flags.
+// AgentArgv is the front's argument list for the agent: the device as the front's own option, then the hidden `_forward-agent` step and its flags.
 func (w ForwardWords) AgentArgv() []string {
 	var argv []string
 	if w.Device != "" {
 		argv = append(argv, "--device", w.Device)
 	}
-	return append(append(argv, "forward", "agent"), w.flags()...)
+	return append(append(argv, "_forward-agent"), w.flags()...)
 }
 
 // Argv is the argument list serve sends its broker: the device, then the agent's own options (what ParseForwardWords reads).
@@ -186,7 +186,7 @@ func ParseForwardWords(argv []string) (ForwardWords, error) {
 			}
 			w.Port = port
 		default:
-			return w, fmt.Errorf("forward agent takes --device, --id, --port, --name and --localhost, not %q", clipText(key))
+			return w, fmt.Errorf("_forward-agent takes --device, --id, --port, --name and --localhost, not %q", clipText(key))
 		}
 	}
 	switch {
@@ -220,10 +220,10 @@ func forwardArgv(call *wire.Call) ([]string, error) {
 	}
 	for key, raw := range given {
 		switch key {
-		case "action", "id", "port", "name", "localhost":
+		case "id", "port", "name", "localhost":
 		default: // an option serve does not carry may be present and unset (the front sends every flag), never set
 			if text := string(raw); text != "null" && text != "false" && text != `""` {
-				return nil, fmt.Errorf("forward agent takes --id, --port, --name and --localhost, not %q", clipText(key))
+				return nil, fmt.Errorf("_forward-agent takes --id, --port, --name and --localhost, not %q", clipText(key))
 			}
 		}
 	}
@@ -273,7 +273,7 @@ func (p *ForwardPipe) serve(ctx context.Context, conn *wire.Conn, grant https.Gr
 		return
 	}
 	started := time.Now()
-	verb := wire.VerbName(fmt.Sprintf("forward agent id=%s port=%d", argvValue(argv, "--id"), argvPort(argv)))
+	verb := wire.VerbName(fmt.Sprintf("_forward-agent id=%s port=%d", argvValue(argv, "--id"), argvPort(argv)))
 	event := https.Event{At: started, Token: grant.Name, Route: "forward", Verb: verb, Device: call.Device, Outcome: "started"}
 	p.Audit.Record(&event)    // a lease can last for hours: it is on the record from its start, not only at its end
 	ended := func(code int) { // every path after "started" ends on the record, whether or not a lease was ever made

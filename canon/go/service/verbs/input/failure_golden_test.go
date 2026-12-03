@@ -34,7 +34,6 @@ func TestEveryInputRefusalAnswersAsItAlwaysDid(t *testing.T) {
 	tap("outside-pixels", &domaintap.OutsideScreen{Point: model.Point{X: 900, Y: 600}, Width: 402, Height: 874})
 	tap("stale-ref", &locator.StaleReference{Reason: "that ref is from an older screen"})
 	tap("aim", errTapAim)
-	tap("pixel", &tapPixelSyntaxError{condition: "oops"})
 	tap("no-session", &TapNoSession{})
 	tap("no-session-device", &TapNoSession{Device: "d2"})
 	tap("other", errString("boom"))

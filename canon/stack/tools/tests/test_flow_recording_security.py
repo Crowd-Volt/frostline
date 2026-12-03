@@ -56,7 +56,7 @@ class RecordingSecurity(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             t = Path(td); flow = t / 'f.yaml'
             flow.write_text('---\n- startRecording: clip\n- assertTrue: true\n')
-            args = F.parser().parse_args(['flow', str(flow), '--output', str(t / 'out')])
+            args = F.parser().parse_args(['test', 'flow', str(flow), '--output', str(t / 'out')])
             class FailedRecorder:
                 status = None
                 def __init__(self, out, session, redact):

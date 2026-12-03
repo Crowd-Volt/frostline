@@ -91,12 +91,6 @@
         return Object.freeze(selected);
     }
 
-    function first(items, required = false) {
-        for (const item of items) return item;
-        if (required) throw new Error(items.complete === false ? "no match observed; observation incomplete" : "no match");
-        return null;
-    }
-
     function optionalText(value) {
         return value == null || value === "" ? null : String(value);
     }
@@ -320,30 +314,6 @@
         observations.set(result, {elapsed: reply.run_elapsed_ms, screen: reply.screen});
         return result;
     }
-    const visible_text = (max = 8) => snapshot().visible_text(max);
-
-    function wait_until(pred, timeout, interval = 0.5) {
-        if (!Number.isFinite(timeout) || timeout < 0 || !Number.isFinite(interval) || interval <= 0) {
-            throw new RangeError("timeout must be finite and non-negative, and interval finite and positive");
-        }
-        interval = Math.max(0.1, interval);
-        let last = snapshot();
-        const deadline = observations.get(last).elapsed + timeout * 1000;
-        let polls = 0;
-        while (true) {
-            polls++;
-            const found = pred(last);
-            if (found) return found;
-            const remaining = deadline - observations.get(last).elapsed;
-            if (remaining <= 0) break;
-            const delay = Math.max(1, Math.min(remaining, interval * 1000, 60000));
-            const waited = device.wait({still: true, ms: Math.max(50, Math.ceil(delay)), or_after: delay / 1000});
-            if (waited.run_elapsed_ms >= deadline) break;
-            last = snapshot();
-        }
-        throw new Error(`wait_until timed out after ${polls} poll(s); last: ${JSON.stringify(last.visible_text(4))}`);
-    }
-
     function bounded(value, name, cap) {
         if (!Number.isInteger(value) || value < 0 || value > cap) throw new RangeError(`${name} must be 0–${cap}`);
     }
@@ -359,7 +329,7 @@
             if (count === max_swipes) return null;
             const [w, h] = observations.get(snap).screen || [];
             if (![w, h].every(side => Number.isFinite(side) && side > 0 && side <= 4000)) {
-                throw new Error("scroll_until needs interface dimensions from ui-tree");
+                throw new Error("scroll_until needs interface dimensions from look");
             }
             const [x, y] = [w / 2, h / 2];
             const [dx, dy] = {down: [0, h / 4], up: [0, -h / 4], left: [-w / 4, 0], right: [w / 4, 0]}[dir];
@@ -369,29 +339,6 @@
             snap = snapshot();
             if (Snapshot.fingerprint(snap) === before) return pred(snap) || null;
         }
-    }
-
-    // The tap returns before a sheet or screen has finished arriving, so the second snapshot waits for the screen to hold
-    // still for settle_ms (0, or 50 to 3000 app ms; default 300) for at most 3 app seconds, then reports whether it did.
-    function tap_and_diff(target, {max = 12, settle_ms = 300} = {}) {
-        limit(max);
-        bounded(settle_ms, "settle_ms", 3000);
-        if (settle_ms && settle_ms < 50) throw new RangeError("settle_ms must be 0 or 50 to 3000");
-        const before = snapshot();
-        device.tap(target);
-        let settled = true;
-        if (settle_ms) {
-            try {
-                settled = device.wait({still: true, ms: settle_ms, or_after: 3}).still !== false;
-            } catch (error) {
-                if (error.code !== "timeout") throw error;
-                settled = false;
-            }
-        }
-        const after = snapshot();
-        const diff = after.diff(before, max);
-        const changed = ["changed", "added", "removed"].some(key => diff[key]?.length || diff.omitted[key]);
-        return {changed, settled, diff, alerts: after.alerts()};
     }
 
     const allowedActions = ["Allow", "Allow While Using App", "Allow Once", "OK", "Continue", "Not Now", "Dismiss", "Close"];
@@ -428,7 +375,7 @@
         const issues = alerts.filter(alert => alert.error).map(alert => alert.title || "Error dialog");
         const incomplete = [];
         if (!snap.find({text_re: "\\S", max: 1}).length) issues.push("No visible content");
-        if (snap.source_truncated) incomplete.push("the ui-tree was truncated");
+        if (snap.source_truncated) incomplete.push("the look tree was truncated");
         if (snap.ax_skipped) incomplete.push(`${snap.ax_skipped} accessibility node(s) were skipped`);
         if (snap.ax_budget_hit) incomplete.push("the accessibility read hit its time budget");
         if (alerts.omitted) incomplete.push(`${alerts.omitted} more alert(s) than were inspected`);
@@ -482,7 +429,5 @@
         "\ufb05": "st", "\ufb06": "st", "\ufb13": "\u0574\u0576", "\ufb14": "\u0574\u0565", "\ufb15": "\u0574\u056b",
         "\ufb16": "\u057e\u0576", "\ufb17": "\u0574\u056d"
     };
-    const diff = (previous, current, max) => current.diff(previous, max);
-    const alerts = max => snapshot().alerts(max);
-    return Object.freeze({snapshot, diff, alerts, visible_text, wait_until, first, scroll_until, tap_and_diff, dismiss_alerts, assert_clean});
+    return Object.freeze({snapshot, scroll_until, dismiss_alerts, assert_clean});
 })();

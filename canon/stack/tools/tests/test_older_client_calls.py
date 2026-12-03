@@ -19,6 +19,7 @@ import frostline_core as C  # noqa: E402
 # the argv after `frostline [--device D]`, without --json (the front takes it off before the verb's parser sees it)
 OLDER_CLIENT_CALLS = (
     [
+        "app",
         "add",
         "/home/u/.frostline-remote/up/0123456789abcdef/App.tar.gz",
         "--name",
@@ -27,19 +28,17 @@ OLDER_CLIENT_CALLS = (
     ],
     ["up", "App", "--no-warm"],
     ["up", "App", "--dev", "--minutes", "60"],
-    ["screenshot", "-", "--native"],
     ["relaunch", "--app", "/home/u/.frostline-remote/out/b"],
     ["status"],
     ["down"],
     ["down", "--all"],
-    ["forward", "ls"],
-    ["forward", "address"],
-    ["forward", "agent", "--id", "1", "--port", "2"],
+    ["net", "status"],
+    ["_forward-agent", "--id", "1", "--port", "2"],
     ["artifacts", "list"],
     ["artifacts", "read", "ID"],
     ["run", "-", "--timeout", "30"],
     ["record", "/home/u/.frostline-remote/out/t", "--seconds", "2"],
-    ["flow", "f.yaml", "--env-file", "/home/u/.frostline-remote/sec/s.x/e.env"],
+    ["test", "flow", "f.yaml", "--env-file", "/home/u/.frostline-remote/sec/s.x/e.env"],
     ["motion", "stop", "/home/u/.frostline-remote/out/m"],
 )
 

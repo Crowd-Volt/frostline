@@ -52,14 +52,16 @@ class NamespaceDoctor(unittest.TestCase):
         self.assertIn('signals to processes outside the device tree are not blocked', check['saw'])
 
     def test_plain_doctor_after_failed_launch_keeps_host_finding(self):
+        # `doctor` is this machine's check whatever the last launch did (a run is explained by `autopsy`): the finding stays a row
         run = self.root / 'run'
         run.mkdir()
         session = {'run': str(run), 'state': 'failed'}
         check = {'name': 'launch namespace', 'status': 'fail', 'saw': 'namespace helper refused', 'fix': 'installer'}
         with mock.patch.object(F, 'HUMAN', False), mock.patch.object(F, 'read_session', return_value=session), \
+                mock.patch.object(F, 'selftest_checks', return_value=({}, [])), \
                 mock.patch.object(HC, 'launch_namespace_check', return_value=check), contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
             report = HR.doctor(argparse.Namespace(run=None, stdout=False), F.CommandHost(vars(F)))
-        self.assertEqual(report['host_checks'], [check])
-        self.assertEqual(report['launch_namespace'], check)
-        self.assertIn('runs', report)
+        self.assertIn(check, report['checks'])  # ty: ignore[invalid-argument-type]
+        self.assertEqual(report['status'], 'fail')
+        self.assertFalse(report['ok'])

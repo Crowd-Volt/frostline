@@ -16,11 +16,10 @@ import (
 	"frostline/domain/request"
 	"frostline/internal/sampler"
 	"frostline/ports"
-	"frostline/schema"
 	"frostline/service"
 )
 
-// Back serves `back`: one navigation step back, never two. It taps the navigation bar's back item, else a visible "Back"
+// Back serves `key back`: one navigation step back, never two. It taps the navigation bar's back item, else a visible "Back"
 // control; with none on screen it drags once from the left edge. It succeeds only when the app's whole tree shows another
 // screen (locator.NavChanged): a highlight, a scroll or a spinner changes pixels and is not success (lab 4 t95). A pop that
 // starts on the tap and completes only on the next input (lab 3 canon1/2) gets a tap on the status bar, which navigates
@@ -58,9 +57,9 @@ const (
 )
 
 const (
-	notNavigatedNext = "frostline ui-tree --compact   (where you are), then tap the screen's own close/back control (tap-label NAME)"
-	nothingBackNext  = "frostline ui-tree --compact   (what is on this screen)"
-	backTimeoutNext  = "frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)"
+	notNavigatedNext = "frostline look   (where you are), then tap the screen's own close/back control (tap NAME)"
+	nothingBackNext  = "frostline look   (what is on this screen)"
+	backTimeoutNext  = "frostline look --out PATH, then frostline wait LABEL --timeout 20 (or wait --still --timeout 20)"
 )
 
 type backTap struct { //nolint:govet // wire key order
@@ -135,7 +134,7 @@ func (e *backFailure) outcome(call *service.Request, start time.Time) service.Re
 // unreadBack is a screen read back could not do without.
 func unreadBack(err error, sent bool) *backFailure {
 	out := &backFailure{kind: "device-failed", class: service.ClassDeviceFailed, sent: sent, message: "the screen could not be read: " + err.Error(),
-		next: "frostline status   (is the app still up?), then repeat; frostline doctor --last if it repeats"}
+		next: "frostline status   (is the app still up?), then repeat; frostline autopsy if it repeats"}
 	var read *ports.ReadError
 	if !errors.As(err, &read) {
 		return out
@@ -143,7 +142,7 @@ func unreadBack(err error, sent bool) *backFailure {
 	switch read.Kind {
 	case ports.ReadNoSession, ports.ReadRelaunching:
 		out.kind, out.class, out.message = "no-session", service.ClassNoSession, "no current device session"
-		out.next = "frostline up NAME   (frostline apps lists the names; frostline status says what is running)"
+		out.next = "frostline up NAME   (frostline app list lists the names; frostline status says what is running)"
 	case ports.ReadStale:
 		out.kind, out.class, out.message = "stale-session", service.ClassStaleSession, "the device session changed while back read the screen"
 		out.next = "frostline status   (the session changed), then repeat"
@@ -315,35 +314,16 @@ func (v *Verbs) nudge(ctx context.Context, o *opened, width int64) (model.HostDu
 	call := *o.request.Call
 	call.RequestID = nudgeID(call.RequestID)
 	second := *o
-	second.request.Call, second.options.noWait, second.before = &call, true, nil
+	second.request.Call, second.options.immediate, second.before = &call, true, nil
 	second.device.Call.Baseline = nil
 	out, err := v.send(ctx, &second, tapSteps(float64(width)/2, backNudgeY))
 	return out.deviceNS, err
 }
 
-// Handle sends one step back and answers when the app shows another screen.
-func (h *Back) Handle(ctx context.Context, request Request) (Reply, error) {
-	call := request.Call
-	args, ok := typedArgs[schema.BackArgs](call.Args)
-	if !ok {
-		return Reply{}, &model.InvalidValue{Field: "back arguments"}
-	}
-	if err := supported("back", call.Args.Flags()); err != nil {
-		return Reply{}, err
-	}
-	options := common{settle: args.SettleTimeout, hard: args.Deadline, noWait: set(args.NoWait), strict: set(args.Strict), inCall: true, // back judges the screen it lands on itself
-		expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectPixel, args.ExpectChange, args.ExpectNavigated,
-			args.ExpectContains, args.ExpectTimeout, args.Step)}
-	if err := options.check(); err != nil {
-		return Reply{}, err
-	}
+// handle sends one step back and answers when the app shows another screen. options are the `key back` call's.
+func (h *Back) handle(ctx context.Context, request Request, options common) (Reply, error) {
+	options.noSettle = false // back judges the screen it lands on itself
 	limit := backTimeout
-	if args.Timeout != nil {
-		limit = *args.Timeout
-	}
-	if math.IsNaN(limit) || limit < 0 || limit > 600 {
-		return Reply{}, refusal("", "back --timeout is 0 to 600 seconds")
-	}
 	ctx, cancel := deadline(ctx, options)
 	defer cancel()
 	o, early, err := h.verbs.open(ctx, request, options)
@@ -370,8 +350,8 @@ func readFailed(ctx context.Context, o *opened, err error, sent bool) (Reply, er
 func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error) {
 	call := o.request.Call
 	if o.device.Held != nil {
-		return Reply{}, refusal(`frostline take DIR --frame-step 60 --step "tap X Y"`,
-			"back reads the screen until it has navigated, and a frame-step take holds the device clock: tap the back control")
+		return Reply{}, refusal(`frostline frame resume`,
+			"back reads the screen until it has navigated, and frame step holds the device clock: tap the back control, or resume the clock first")
 	}
 	mark := time.Now()
 	if h.verbs.screens == nil {
@@ -399,7 +379,7 @@ func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error)
 	if err != nil {
 		return Reply{}, err
 	}
-	keepAction(ctx, &o.device.Call, "back", nil, o.before)
+	keepAction(ctx, &o.device.Call, "key", nil, o.before)
 	device := sent.deviceNS
 	mark = time.Now()
 	// The first look is right after the settle; a screen that is another one only later arrived after it.

@@ -36,7 +36,7 @@ func TestPagerSendsEachPageAsItsOwnSwipe(t *testing.T) {
 	if len(ids) != 2 || len(flags) != 2 || ids[0] == ids[1] || ids[0] == "find-1" || !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(ids[0]) {
 		t.Fatalf("ids %v", ids)
 	}
-	for _, want := range []string{"--ease", "--no-kick", "--no-wait"} {
+	for _, want := range []string{"--curve"} {
 		if !slices.Contains(flags[0], want) {
 			t.Errorf("a page is sent with %s: %v", want, flags[0])
 		}

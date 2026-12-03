@@ -74,7 +74,7 @@ func Run(ctx context.Context, opts *Options) error {
 	// Serve execs nothing: a laptop's `frostline mcp` runs in this member's MCP broker (frostline-mcp-broker.service).
 	mcp := &MCPPipe{Log: opts.Log, Audit: audit, Socket: MCPSocket(runtime)}
 	defer mcp.Wait()
-	server, err := https.NewServer(&https.Config{Pipes: map[wire.VerbName]https.Pipe{"forward agent": forward, "mcp": mcp},
+	server, err := https.NewServer(&https.Config{Pipes: map[wire.VerbName]https.Pipe{"_forward-agent": forward, "mcp": mcp},
 		Auth: tokens, Enroller: NewEnroller(opts.CoreSocket, tokens, now), Policy: policy, Blobs: NewBlobs(opts.CoreSocket),
 		Core: Core{Socket: opts.CoreSocket}, Builds: builds, ClientKit: kit, Log: opts.Log, Audit: audit, Journal: journal, Limits: opts.Limits})
 	if err != nil {

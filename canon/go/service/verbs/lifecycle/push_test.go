@@ -89,7 +89,7 @@ func pushArgs(t *testing.T, raw string) service.Args {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := service.NativeDecoders(&cat)["push-file"](json.RawMessage(raw))
+	args, err := service.NativeDecoders(&cat)["state push"](json.RawMessage(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func probeApps() []lifecycle.App {
 func TestPushIsRegisteredAsAVerbThatConverges(t *testing.T) {
 	var found bool
 	for _, n := range testFamily().Verbs {
-		if n.Name == "push-file" {
+		if n.Name == "state push" {
 			found = n.Repeat == service.Converges
 		}
 	}
@@ -155,7 +155,7 @@ func TestAPushAnswersAsStockAnswered(t *testing.T) {
 	h := &pushHarness{files: &fakeFiles{entries: []ports.PushEntry{{Name: "vault.kdbx"}}}, apps: probeApps()}
 	reply, out := h.call(t, member, "alice", `{"app":"Probe","source":"/c/vault.kdbx"}`, wire.FDInFile, nil, wire.OutputJSON)
 	o := decode(t, out)
-	if reply.Code != 0 || o["ok"] != true || o["cmd"] != "push-file" || o["app"] != "Probe.app" || o["bundle_id"] != "dev.test.probe" ||
+	if reply.Code != 0 || o["ok"] != true || o["cmd"] != "state push" || o["app"] != "Probe.app" || o["bundle_id"] != "dev.test.probe" ||
 		o["device"] != "alice" || o["to"] != "documents" || o["running"] != false || o["next"] != "frostline up Probe (it finds the files in its home)" {
 		t.Fatalf("exit %d, reply %v", reply.Code, o)
 	}
@@ -233,7 +233,7 @@ func TestPushRefusalsAreStocks(t *testing.T) {
 		message string
 		next    string
 	}{
-		"no such app":      {member, "alice", `{"app":"Ghost","source":"/c/f"}`, "", nil, 2, "usage", "no added app 'Ghost'", "frostline apps"},
+		"no such app":      {member, "alice", `{"app":"Ghost","source":"/c/f"}`, "", nil, 2, "usage", "no added app 'Ghost'", "frostline app list"},
 		"no bundle id":     {member, "alice", `{"app":"/c/Foo.app","source":"/c/f"}`, `<plist version="1.0"><dict></dict></plist>`, nil, 2, "usage", "cannot read the bundle id of /c/Foo.app", pushNext},
 		"unreadable plist": {member, "alice", `{"app":"/c/Foo.app","source":"/c/f"}`, "not a plist", nil, 2, "usage", "cannot read the bundle id of /c/Foo.app", pushNext},
 		"several sources": {member, "alice", `{"app":"Probe","source":"-","dest":"x"}`, "", []ports.PushEntry{{Name: "a"}, {Name: "b"}}, 2, "usage",
@@ -252,7 +252,7 @@ func TestPushRefusalsAreStocks(t *testing.T) {
 			}
 			reply, out := h.call(t, c.who, c.device, c.args, kind, plist, wire.OutputJSON)
 			o := decode(t, out)
-			if reply.Code != c.exit || o["error"] != c.class || o["message"] != c.message || o["next"] != c.next || o["ok"] != false || o["cmd"] != "push-file" {
+			if reply.Code != c.exit || o["error"] != c.class || o["message"] != c.message || o["next"] != c.next || o["ok"] != false || o["cmd"] != "state push" {
 				t.Fatalf("exit %d, reply %v", reply.Code, o)
 			}
 			if h.files.published || len(h.released) != len(h.reserved) {
@@ -331,7 +331,7 @@ func TestAPushOfMoreThanTheLimitIsRefusedBeforeAnythingIsHeld(t *testing.T) {
 		Device:    "alice",
 	})
 	o := decode(t, out.String())
-	if err != nil || reply.Code != 2 || o["message"] != "push-file takes at most 64 MiB at a time" || len(h.reserved) != 0 {
+	if err != nil || reply.Code != 2 || o["message"] != "state push takes at most 64 MiB at a time" || len(h.reserved) != 0 {
 		t.Fatalf("exit %d, %v: %v, held %v", reply.Code, err, o, h.reserved)
 	}
 }

@@ -1,6 +1,7 @@
 package lifecycleverbs
 
 import (
+	"context"
 	"time"
 
 	"frostline/domain/status"
@@ -78,6 +79,9 @@ type Deps struct {
 	Host   *RuntimeReads
 	Record *Record
 	Flow   *Flow
+	stats  *Stats
+	// WaitScreen is the share of `wait` that reads the screen (the observe family's); see Wait.Screen.
+	WaitScreen service.Part
 }
 
 // Family is the verbs of the lifecycle family for the core's registry. ps, devices and apps answer from the stored session records
@@ -101,18 +105,25 @@ func (d *Deps) Family() service.Family {
 		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly}
 	}
 	down.Reads = reads
+	d.stats = &Stats{Reads: reads}
 	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Reads: reads}
 	relaunch := &Relaunch{Runtime: rt, Add: add, Reads: reads}
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)
-	test := &Test{Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
-	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), pushFile.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges},
-		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges}, down.Native(),
-		read("apps", (&Apps{Reads: reads}).Handle), read("devices", (&Devices{Reads: reads}).Handle), read("ps", (&Ps{Reads: reads}).Handle),
-		(&Status{Reads: reads}).Native(), (&Stats{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files}).Native(), (&Version{Kit: host.Kit}).Native(), (&Data{Reads: reads, Saved: d.Saved}).Native(),
-		(&Snapshot{Reads: reads, Saved: d.Saved}).Native(), (&Doctor{Reads: reads}).Native()}
-	if d.Flow != nil {
-		verbs = append(verbs, d.Flow.Native())
-	}
+	test := &Test{Flow: d.Flow, Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
+	devices := &Devices{Reads: reads}
+	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), pushFile.Native(), {Name: "app add", Handle: add.Handle, Repeat: service.Converges},
+		{Name: "app remove", Handle: remove.Handle, Repeat: service.Converges}, down.Native(),
+		read("app list", (&Apps{Reads: reads}).Handle), read("_ps", (&Ps{Reads: reads}).Handle), read("device list", devices.Handle), read("device types", devices.ListTypes),
+		(&Status{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files, Screen: d.WaitScreen}).Native(), (&Version{Kit: host.Kit}).Native(),
+		(&Doctor{Reads: reads}).Native()}
+	verbs = append(verbs, (&State{Reads: reads, Saved: d.Saved}).Natives()...)
 	return service.Family{Name: "lifecycle", Verbs: verbs}
+}
+
+// StatsHandle answers `frame stats`, whose verb is the observe family's: it is ready once Family has been called.
+func (d *Deps) StatsHandle() service.Handler {
+	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
+		return d.stats.Handle(ctx, c)
+	}
 }

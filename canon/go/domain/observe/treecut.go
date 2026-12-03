@@ -40,8 +40,8 @@ func (c TreeCut) Words() (note, next string) {
 		note = fmt.Sprintf("This screen is bigger than one tree read keeps (%s), so the list is cut. This observer reads the app first and "+
 			"the frontmost layer (the top window, a sheet, an alert) last, so those controls may be missing.", limit)
 	}
-	note += " tap-label, wait-for and find search this same cut list, so a control that is not listed is not found by them either."
-	next = strings.Join([]string{"take a screenshot to see the screen, or narrow it: ui-tree without --all lists only what is on screen (--all lists ",
+	note += " tap LABEL and wait LABEL search this same cut list, so a control that is not listed is not found by them either."
+	next = strings.Join([]string{"take a look --out PATH to see the screen, or narrow it: look lists only what is on screen (look --raw lists ",
 		"off-screen views too and is cut sooner); a very long list is the usual cause, so scroll it or close it first"}, "")
 	return note, next
 }

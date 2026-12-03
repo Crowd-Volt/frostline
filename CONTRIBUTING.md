@@ -38,7 +38,7 @@ Every pull request should state:
 3. **Check result:** the `python3 canon/ci/pr_check.py` verdict on the exact head commit, including any `RERUN-PASSED` test names.
 4. **Scope:** files changed, anything deliberately left untouched, and any device/native checks you could not run.
 
-Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages and PR titles (for example, `fix(tools): handle empty ui-tree`, `docs: align host floors with installer`, `test(ci): verify fork-safe workflows`). Pull requests are squash-merged.
+Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages and PR titles (for example, `fix(tools): handle empty look --raw`, `docs: align host floors with installer`, `test(ci): verify fork-safe workflows`). Pull requests are squash-merged.
 
 ## Fast Lane vs. Full Release
 

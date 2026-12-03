@@ -228,6 +228,7 @@ func TestParityWithThePythonCompare(t *testing.T) {
 			}
 			var calls [][]string
 			invoke := func(_ context.Context, args []string) (int, Answer) {
+				args = asFlow(args)
 				i := len(calls)
 				calls = append(calls, normCall(root, args))
 				rc, res := 0, Answer{OK: json.RawMessage("true")}

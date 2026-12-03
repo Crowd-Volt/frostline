@@ -17,10 +17,9 @@ On this machine:
   context      ls | use NAME | rm NAME: the boxes this machine has logged in to
   update       replace this front with the build the box pins
   compare      compare two builds or runs
-  forward      let the box's device reach a service on this machine (Metro, a backend)
+  net forward  let the box's device reach a service on this machine (Metro, a backend); net status lists them
   rn           React Native: run this machine's Metro for a device
-  mcp          the MCP server for the agents on this machine; mcp install adds it to them
-  skill        --install the agent skill on this machine, or --print it
+  mcp          the MCP server for the agents on this machine; mcp install adds it to them, mcp skill installs the agent skill
   version      this front and the box's build
   help         this list; help VERB shows a verb's flags
 
@@ -37,6 +36,7 @@ help team: setting up a teammate, and what a context does not carry yet.
 const MCPHelp = `usage: frostline mcp [--connect] [--device NAME] [--session ID | --name NAME] [--keep] [--grace SECONDS]
        frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--dry-run]
        frostline mcp call TOOL [JSON-OBJECT]
+       frostline mcp skill [--install|--print] [--dir DIR]
 
 Run JavaScript or TypeScript with execute. Search for operations or read the frostline://run/fl.d.ts resource.
 The MCP client speaks JSON-RPC on stdin/stdout.
@@ -44,6 +44,7 @@ The MCP client speaks JSON-RPC on stdin/stdout.
   frostline mcp                    serve the tools on stdio (what the client runs)
   frostline mcp --connect          on the box: print the command to run on your own machine
   frostline mcp install            on your own machine, after frostline login: add this server to the agents there
+  frostline mcp skill --install    install the agent skill on this machine (--dir DIR: where it reads skills), or --print it
   frostline mcp --device NAME      every tool call goes to this device unless the call names another
                                    (the same as FROSTLINE_DEVICE=NAME)
 
@@ -71,7 +72,7 @@ examples:
   frostline mcp install --client claude --device NAME
   claude mcp add frostline -- ssh USER@BOX frostline mcp
 The tools are execute (a script against your device) and search (its operations and types), not one tool per CLI verb.
-A server started on a laptop login adds rn and forward, which run on the laptop.
+A server started on a laptop login adds rn and net, which run on the laptop.
 `
 
 // TeamGuide is `frostline help team`: how a teammate or their agent gets onto a box. The front answers it on the box and on a
@@ -82,7 +83,7 @@ An agent: MCP over ssh acts as you, on your own device:
 
   claude mcp add frostline -- ssh you@BOX frostline mcp
 
-On the box itself: frostline skill --install
+On the box itself: frostline mcp skill --install
 
 A laptop can also drive the box with its own frostline, without ssh:
 
@@ -99,11 +100,11 @@ A laptop can also drive the box with its own frostline, without ssh:
   3. For the agents on the laptop:  frostline mcp install --device NAME
      It adds the MCP server to Claude Code (with the agent skill), Codex and Cursor, whichever are there, and shows
      what it changes (--dry-run only shows it). Another agent: have it run frostline mcp --device NAME, and
-     frostline skill --install --dir DIR puts the skill where it reads skills.
+     frostline mcp skill --install --dir DIR puts the skill where it reads skills.
 
 Then frostline up App, frostline look and the rest run from the laptop with your own token.
 frostline context ls lists your boxes, frostline help the verbs that run from the laptop (help VERB for
-flags), frostline version the laptop's front and the box's build, and frostline ps your own devices.
+flags), frostline version the laptop's front and the box's build, and frostline device list your own devices.
 Anything else is box-only and is refused with the reason and the ssh form; so are help topics other than
 team.
 

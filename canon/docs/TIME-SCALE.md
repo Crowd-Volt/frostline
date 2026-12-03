@@ -32,7 +32,7 @@ A fixed sleep is wrong twice under a time scale: too short on a slow step, N tim
 - Screens without labels (a map, a game, a canvas): `--pixel X,Y=RRGGBB` (that point is that colour) or
   `--pixel X,Y,W,H=RRGGBB~T@P` (at least P % of the region is within T per channel). Display points.
   Example, "the lit venue is on screen": `frostline expect --pixel 0,160,402,540=d03020~70@2`.
-- Flows: timeouts and durations are app time. `frostline flow FILE.yaml --strict` fails an input step that leaves the
+- Flows: timeouts and durations are app time. `frostline test flow FILE.yaml --strict` fails an input step that leaves the
   screen unchanged at its own row; a failed row carries `screenshot` (also `failure.screenshot` in the error).
 - Slow drags: `swipe --curve pan` slows to a stop (no fling). A slow or eased drag covers its first points quickly so
   iOS reads a pan and not a long press; `--no-kick` keeps the resting start.
@@ -51,7 +51,7 @@ present time on the app clock.
   so the clip has no dead lead-in. `record --status DIR` says what a running take is doing.
 - `summary.json`: `footage_s` (app seconds of motion), `fps` (the app's own present rate), `missed` (presented frames
   the recorder did not get; 0 is the goal).
-- Do not read the ui-tree or take screenshots during a take: each read costs the app a frame.
+- Do not read the look --raw or take screenshots during a take: each read costs the app a frame.
 
 ## Network and timers under a time scale
 

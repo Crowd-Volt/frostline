@@ -4,7 +4,7 @@ import "testing"
 
 func sp(s string) *string { return &s }
 
-// The registry as `frostline apps` lists it on a team box: alice's and bob's own apps, and shared ones (frostline_human.list_apps).
+// The registry as `frostline app list` lists it on a team box: alice's and bob's own apps, and shared ones (frostline_human.list_apps).
 func teamApps() []App {
 	return []App{
 		{Name: "alice/Notes", Display: "Notes", BundleID: sp("dev.alice.notes"), Owner: sp("alice"), Path: "/s/apps/alice/Notes.app"},

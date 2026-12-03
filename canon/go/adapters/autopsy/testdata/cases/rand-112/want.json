@@ -549,7 +549,7 @@
     {
      "layer": "runtime",
      "action": "Check the cited ENOSYS / Mach lookup failures immediately before exit.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "server.log:22",
       "server.log:17",
@@ -597,7 +597,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: DisplayHost exited with SIGKILL.",
@@ -606,6 +606,6 @@
   "  UI        nodes=0 alerts=0 focused=none frames=1",
   "  Suspect   runtime (medium): Crash occurred with unimplemented syscalls or Mach/XPC misses and no app-level exception.",
   "  Next      Check the cited ENOSYS / Mach lookup failures immediately before exit. [server.log:22, server.log:17, b.gdb:22, b.gdb:23, b.gdb:24, b.gdb:26]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

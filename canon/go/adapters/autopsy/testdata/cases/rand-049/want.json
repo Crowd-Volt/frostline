@@ -294,7 +294,7 @@
     {
      "layer": "timeout",
      "action": "Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "server.log:35",
       "server.log:19",
@@ -328,7 +328,7 @@
     {
      "layer": "runtime",
      "action": "Review 6 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "server.log:19",
       "server.log:20",
@@ -366,7 +366,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [hang / timeout]: Render watchdog SIGKILL (SI_TIMER) terminated tccd.",
@@ -376,6 +376,6 @@
   "  Suspect   timeout (medium): The app or render loop stopped making progress before the timeout/watchdog bound.",
   "  Next      Check UI tree/frames at stall time and capture thread stacks with --doctor if the hang reproduces. [server.log:35, server.log:19, server.log:20, server.log:34, server.log:40]",
   "  Next      Review 6 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [server.log:19, server.log:20, server.log:34, server.log:40]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

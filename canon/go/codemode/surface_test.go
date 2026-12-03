@@ -63,8 +63,8 @@ func TestCapabilityGatedMethods(t *testing.T) {
 	has := func(s *Surface, path string) bool {
 		return slices.ContainsFunc(s.Entries(), func(e Entry) bool { return e.Path == path })
 	}
-	if has(plain, "d.net.record") || !has(tape, "d.net.record") {
-		t.Fatal("network-tape methods must follow the core capability")
+	if has(plain, "d.net.record") || has(tape, "d.net.record") || has(plain, "d.net.replay") {
+		t.Fatal("the network tape has no methods: net record and replay are deleted")
 	}
 	if !has(plain, "d.tap") || !has(plain, "d.look") {
 		t.Fatal("core methods missing")

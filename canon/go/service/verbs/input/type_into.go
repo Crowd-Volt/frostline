@@ -1,6 +1,6 @@
 package inputverbs
 
-// --into, --replace and --submit.
+// --into, --clear and --submit.
 
 import (
 	"context"
@@ -148,7 +148,7 @@ func (t *typed) focusField(ctx context.Context, before *seen) (target, error) {
 func quoted(label string) string { return "'" + label + "'" }
 
 // focusedIsTarget reports whether the text of the focused field proves it is the target: the target holds it, and no other
-// field on the screen does. A wrong answer lets --replace clear another field, so a doubt means a tap. Empty text proves
+// field on the screen does. A wrong answer lets --clear clear another field, so a doubt means a tap. Empty text proves
 // nothing: an empty field reads as its placeholder in the tree.
 func focusedIsTarget(nodes []observe.Node, target int, have *string) bool {
 	if have == nil || *have == "" {
@@ -168,13 +168,9 @@ func focusedIsTarget(nodes []observe.Node, target int, have *string) bool {
 	return true
 }
 
-// chosen is the field --index names. Without one it is tap-label's pick, which `type --into` tapped before it was answered
-// here: of the fields a touch reaches (not under the keyboard, not covered by another view), the last.
+// chosen is the pick of a tap by label, which `type --into` tapped before it was answered here: of the fields a touch reaches (not
+// under the keyboard, not covered by another view), the last.
 func (t *typed) chosen(ctx context.Context, current *seen, matches []int) int {
-	index := t.call.index
-	if index != nil && *index >= 0 && *index < int64(len(matches)) {
-		return matches[*index]
-	}
 	if len(matches) == 1 {
 		return matches[0]
 	}
@@ -203,9 +199,7 @@ func (t *typed) chosen(ctx context.Context, current *seen, matches []int) int {
 	}
 	height := interfaceHeight(current)
 	pool = prefer(pool, func(n *observe.Node) bool { _, covered := keyboard(nodes, n, height); return !covered })
-	if index == nil {
-		pool = prefer(pool, func(n *observe.Node) bool { v := hit(n); return v != nil && *v })
-	}
+	pool = prefer(pool, func(n *observe.Node) bool { v := hit(n); return v != nil && *v })
 	return pool[len(pool)-1]
 }
 
@@ -284,12 +278,12 @@ func (t *typed) labelled(ctx context.Context, before *seen) (*seen, []int, error
 	if len(among) == 0 {
 		slices.Sort(classes)
 		classes = slices.Compact(classes)
-		return nil, nil, notTyped("usage", service.ClassUsage, "frostline ui-tree   (the field has its own label, or use --index)",
+		return nil, nil, notTyped("usage", service.ClassUsage, "frostline look   (the field has its own label)",
 			"%s is on the screen but is not a text field (%s)", quoted(label), strings.Join(classes[:min(len(classes), 3)], ", "))
 	}
-	if t.call.index == nil && len(among) > 1 && secure && strings.EqualFold(label, secureFieldLabel) {
+	if len(among) > 1 && secure && strings.EqualFold(label, secureFieldLabel) {
 		failed := notTyped("usage", service.ClassUsage, typeHelpNext,
-			"%d secure fields are on the screen: say which with --index N (0 is the first)", len(among))
+			"%d secure fields are on the screen: tap the one you mean (frostline tap LABEL), then type without --into", len(among))
 		failed.extra = []member{{"count", len(among)}}
 		return nil, nil, failed
 	}
@@ -446,7 +440,7 @@ func (t *typed) tapField(ctx context.Context, current *seen, index int, out *tar
 	return nil
 }
 
-// press sends one chord, as the Python `type` pressed its own --replace and --submit keys.
+// press sends one chord, as the Python `type` pressed its own --clear and --submit keys.
 func (t *typed) press(ctx context.Context, chord []gesture.Key) (bool, error) {
 	var steps []gesture.Step
 	if len(chord) == 1 {

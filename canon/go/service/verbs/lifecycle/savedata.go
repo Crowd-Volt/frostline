@@ -31,7 +31,7 @@ func (r *Reads) bundleOf(name string) (bundle string, refusal *ports.AppError, e
 		return name, nil, nil
 	}
 	if hit.BundleID == nil || *hit.BundleID == "" {
-		return "", &ports.AppError{Class: "usage", What: "cannot read the bundle id of " + hit.Path, Next: "frostline apps"}, nil
+		return "", &ports.AppError{Class: "usage", What: "cannot read the bundle id of " + hit.Path, Next: "frostline app list"}, nil
 	}
 	return *hit.BundleID, nil, nil
 }

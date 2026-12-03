@@ -79,12 +79,12 @@ const (
 )
 
 const (
-	freeAppsNext = "frostline apps   (what is installed), then frostline remove NAME"
+	freeAppsNext = "frostline app list   (what is installed), then frostline app remove NAME"
 	// AdminDiskNext is the way out of a box short of disk.
 	AdminDiskNext = "ask an admin of the box: frostline gc   (what old run records would free), then frostline gc --yes"
 	// SmallerNext is the way out when the call itself is the biggest part.
 	SmallerNext = "send less in one call (a smaller folder, or fewer --same-path folders)"
-	savedList   = "frostline data list   (every app's saved data and its size), then frostline data clear APP --device NAME"
+	savedList   = "frostline state list   (every app's saved data and its size), then frostline state clear APP --device NAME"
 	// savedShown is how many of the biggest saved-data stores a refusal names.
 	savedShown = 3
 )
@@ -218,12 +218,12 @@ func biggest(stores []SavedStore) (named, next string) {
 		}
 		names = append(names, fmt.Sprintf("%s on %s %s", s.Bundle, on, gib(uint64(max(s.Bytes, 0))))) //nolint:gosec // not negative
 	}
-	next = "frostline data clear " + sorted[0].Bundle
+	next = "frostline state clear " + sorted[0].Bundle
 	if sorted[0].Device != "" {
 		next += " --device " + sorted[0].Device
 	}
 	return fmt.Sprintf(". %d saved stores; the biggest: %s", len(sorted), strings.Join(names, ", ")),
-		next + "   (erases the biggest; frostline data list shows every store and its size)"
+		next + "   (erases the biggest; frostline state list shows every store and its size)"
 }
 
 // OwnsKey is whether name, a folder of STATE/appdata, holds account's saved data: @ACCOUNT or @ACCOUNT@DEVICE. A box with one

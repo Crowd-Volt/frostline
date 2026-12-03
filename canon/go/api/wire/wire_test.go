@@ -707,7 +707,7 @@ func TestCallOrigin(t *testing.T) {
 
 func TestCallFlowEnvIsTypedScopedAndBounded(t *testing.T) {
 	c := sampleCall()
-	c.Verb = "flow"
+	c.Verb = "test"
 	c.FlowEnv = map[string]string{"lower_CASE": "  données \"avec guillemets\"  ", "EMPTY": ""}
 	payload := payloadOf(t, c)
 	frame, err := Decode(FromClient, payload)
@@ -721,7 +721,7 @@ func TestCallFlowEnvIsTypedScopedAndBounded(t *testing.T) {
 	if _, err := Encode(c); !errors.Is(err, ErrProtocol) {
 		t.Fatalf("flow_env accepted on a different verb: %v", err)
 	}
-	c.Verb = "flow"
+	c.Verb = "test"
 	for _, values := range []map[string]string{
 		{"K=V": "other"},
 		{"NAME": "value\x00suffix"},
@@ -744,7 +744,7 @@ func TestCallFlowEnvIsTypedScopedAndBounded(t *testing.T) {
 func TestFlowEnvRejectsEveryLegacyLineSeparatorWithoutLeakingValues(t *testing.T) {
 	const secret = "must-not-appear-in-wire-errors"
 	call := sampleCall()
-	call.Verb = "flow"
+	call.Verb = "test"
 	for _, separator := range "\x00\n\r\v\f\x1c\x1d\x1e\u0085\u2028\u2029" {
 		call.FlowEnv = map[string]string{"KEY": secret + string(separator) + "BAD=1"}
 		_, err := Encode(call)
@@ -773,7 +773,7 @@ func TestFlowEnvRejectsEveryLegacyLineSeparatorWithoutLeakingValues(t *testing.T
 }
 
 func TestFlowEnvWirePresenceRequiresANonemptyStringObject(t *testing.T) {
-	for _, verb := range []VerbName{"flow", "look"} {
+	for _, verb := range []VerbName{"test", "look"} {
 		call := sampleCall()
 		call.Verb = verb
 		raw := string(payloadOf(t, call))

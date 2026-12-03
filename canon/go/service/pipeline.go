@@ -138,7 +138,7 @@ func CallerIOFailure(stderr io.Writer, started bool, cause error) Reply {
 func nextFor(code wire.Code) string {
 	switch code { //nolint:exhaustive // the codes with one answer for every verb
 	case wire.CodeNoSession:
-		return "frostline up NAME   (frostline apps lists the names; frostline status says what is running)"
+		return "frostline up NAME   (frostline app list lists the names; frostline status says what is running)"
 	case wire.CodeStaleSession:
 		return "frostline status   (the session changed), then repeat"
 	case wire.CodeDeadline:

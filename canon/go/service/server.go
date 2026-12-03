@@ -590,10 +590,10 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	defer freeCall()
 	// A declared origin can only narrow a call. Privileged forwarding stays
 	// on the direct sudo path, and Code Mode always gets the live custody check.
-	if w.Origin.Restricted() && verb.Name == "forward" && !forwardLook(w) {
+	if forwardStepRefused(w.Origin, verb.Name) {
 		step(CeRefused)
 		s.deny(c, w, p.Account, &authz.Denial{Message: "forward changes require a direct shell as your Unix account",
-			Next: "frostline forward ls"})
+			Next: "frostline net status"})
 		return
 	}
 	// --solo arrives as a typed field (wire SPEC). No handler maps it yet, so refuse it rather than fall through to the
@@ -622,7 +622,11 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, usage(verb.Name+" is not available through the Frostline service yet"))
 		return
 	}
-	if err := checkLegacyInput(&verb, w.FDs, files); err != nil {
+	checked, flowCall := verb, verb.Name == "test" && callAction(w.Args) == "flow" // the flow and xctest actions of `test` bind their files differently
+	if flowCall {
+		checked.Name = "test flow"
+	}
+	if err := checkLegacyInput(&checked, w.FDs, files); err != nil {
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
 		return
@@ -659,12 +663,12 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	}
 	var inputApp *os.File
 	var inputs []Input
-	if verb.Name == "test" {
+	if verb.Name == "test" && !flowCall {
 		for i := 1; i < len(files); i++ {
 			inputs = append(inputs, Input{Slot: w.FDs[i].Name, Kind: w.FDs[i].Kind, File: files[i]})
 		}
 	}
-	if verb.Name == "push-file" {
+	if verb.Name == "state push" {
 		if err := checkPushBindings(args, w.FDs); err != nil {
 			step(CeRefused)
 			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()))
@@ -674,7 +678,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 			inputApp = files[1]
 		}
 	}
-	if verb.Name == "flow" && len(files) == 2 {
+	if flowCall && len(files) == 2 {
 		inputApp = files[1]
 	}
 	if verb.Name == "up" {
@@ -1018,21 +1022,9 @@ func sentence(m string) string {
 
 func isRead(verb string) bool { return authz.IsRead(verb) }
 
-// forwardLook reports a call that only looks at a device's forwards, whatever its origin: `forward ls|address`. They change
-// nothing and the legacy CLI answered them as the member like any read, for serve's token scope, an agent's Code Mode and MCP
-// tools, and the forced command of an older client alike. `ended` is not one of them: it marks a live forward ended and puts a
-// name's DNS socket back (REVIEW-1704 S1) and is the supervisor's own step now; `forward agent` (the box end of a tunnel) never
-// comes through the core from any restricted origin: serve answers it itself (cli/serve ForwardPipe).
-func forwardLook(w *wire.Call) bool {
-	var fields map[string]json.RawMessage // the exact key: a struct would read "Action" as "action" too
-	var action string
-	if json.Unmarshal(w.Args, &fields) != nil || json.Unmarshal(fields["action"], &action) != nil {
-		return false
-	}
-	switch action {
-	case "ls", "address":
-		return true
-	default:
-		return false
-	}
+// forwardStepRefused reports a call that names a step of the forward supervisor from an origin that is not a person's own shell:
+// `_forward-agent` (the box end of a tunnel: serve answers that stream itself, never through the core) and `_forward-ended` (it
+// marks a live forward ended and puts a name's DNS socket back: REVIEW-1704 S1) are privileged. `net status` only looks, from any origin.
+func forwardStepRefused(origin wire.Origin, verb string) bool {
+	return origin.Restricted() && (verb == "_forward-agent" || verb == "_forward-ended")
 }

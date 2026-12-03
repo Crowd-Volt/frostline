@@ -2,20 +2,20 @@
 
 This project runs its iOS simulator builds with `frostline`. Before driving it, load the skill:
 
-- Path: `frostline skill` prints it (installed kit: `/opt/frostline/docs/agent/SKILL.md`).
-- Claude Code: `frostline skill --install` copies it to `~/.claude/skills/frostline/SKILL.md`.
+- Path: `frostline mcp skill --print` prints it (installed kit: `/opt/frostline/docs/agent/SKILL.md`).
+- Claude Code: `frostline mcp skill --install` copies it to `~/.claude/skills/frostline/SKILL.md`.
 - Other agents: read that file before your first `frostline` call.
 
 ## The first hour
 
 ```sh
-frostline doctor --host --json            # install check; fix what `next` says
-frostline add MyApp.app                   # once per build
+frostline doctor --json            # install check; fix what `next` says
+frostline app add MyApp.app                   # once per build
 frostline up MyApp --minutes 60 --json    # launch; returns at "state": "ready"
 frostline look --json                     # the screen in one call: labels, roles, frames, verdict (--image: picture)
-frostline tap-label "Sign in" --wait 5 --expect-visible "Welcome"   # act and check in one call (exit 16 if it did not happen)
+frostline tap "Sign in" --wait 5 --expect-visible "Welcome"   # act and check in one call (exit 16 if it did not happen)
 frostline type "hello"                    # type into the focused field; secrets: type --secret < FILE
-frostline wait-for "Loading" --gone --timeout 20   # wait on a condition
+frostline wait "Loading" --gone --timeout 20   # wait on a condition
 frostline record /tmp/take --seconds 5 --video --min-frames 1   # a clip as evidence (also of a still screen)
 frostline down --all --wait               # end: every device of yours, and proof that nothing is left
 ```
@@ -25,12 +25,12 @@ For a React Native or Expo development build, run `frostline rn up MyApp --port 
 ## Rules
 
 - Piped output is one JSON object. Check `ok`; when an error has `next`, run it.
-- Never `sleep` and never loop around `ui-tree`, `status` or `pgrep`: `wait-for`, `find --wait`, `tap-label --wait`,
-  `wait-stable`, and `frostline wait --for ready|device-gone|cache-ready|background-idle|quiet [--hold S]|run-done NAME|file PATH`.
-- Do not read files under the state folder: `frostline run show`, `frostline logs --run last`, `frostline ps`, `frostline stats`.
+- Never `sleep` and never loop around `look`, `status` or `pgrep`: `wait LABEL`, `tap LABEL --wait`,
+  `wait --still`, and `frostline wait --for ready|device-gone|cache-ready|background-idle|quiet [--hold S]|run-done NAME|file PATH`.
+- Do not read files under the state folder: `frostline run show`, `frostline logs --run last`, `frostline device list`, `frostline frame stats`.
 - Check a step with `--expect-*` on the action or `frostline expect` after it, not by reading a screenshot.
 - Add `--strict` when a tap must have an effect (exit 18 `no-effect` otherwise). On a screen that never stops moving
-  (map, video, game) use `wait-stable 500 --or-after 5` and read `still`.
+  (map, video, game) use `wait --still --ms 500 --or-after 5` and read `still`.
 - `frostline help --json` lists every verb, option and example; `frostline help time` explains durations.
 - Never put secrets in argv or in your output; use `--secret` / `--secrets FILE`.
 - Write recordings and reports under `/tmp` (`record /tmp/take`, `report --out /tmp`).

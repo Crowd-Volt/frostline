@@ -105,7 +105,7 @@ func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float
 	newerCaller := startedBefore != nil && (truthy(answer.Already) || answer.ErrorKind() == "no-session")
 	cleared := record.Anon && !newerCaller
 	if cleared {
-		_, _, _ = t.run(ctx, []string{"--device", device, "data", "clear", "--all", "--json"})
+		_, _, _ = t.run(ctx, []string{"--device", device, "state", "clear", "--all", "--json"})
 	}
 	suffix := ""
 	if cleared {

@@ -23,7 +23,7 @@ class CodeModeKeepsExpect(unittest.TestCase):
             "kind": "drag",
             "fromPoint": {"x": 1, "y": 2},
             "to": {"x": 3, "y": 4},
-            "expect": {"visible": "X", "change": True},
+            "expect": {"visible": "X"},
         }
         specs = R.CODE.methods()
         self.assertIsNone(R.CODE.mismatch(key, specs["key"]["args"]))
@@ -44,14 +44,14 @@ class CodeModeKeepsExpect(unittest.TestCase):
         self.assertEqual(
             argv,
             [
-                "swipe",
-                "--expect-visible=X",
-                "--expect-change",
-                "--hold=1000ms",
+                "gesture",
+                "drag",
                 "1",
                 "2",
                 "3",
                 "4",
+                "--expect-visible=X",
+                "--hold-ms=1000",
             ],
         )
 
@@ -81,9 +81,16 @@ class RefusedFlagsAreNotAdvertised(unittest.TestCase):
             text = CU.public_verbs(parser)[verb].format_help()
             self.assertEqual(listed & self.REFUSED, set(), verb)
             self.assertEqual({f for f in self.REFUSED if f in text}, set(), verb)
-            self.assertLessEqual(
-                {"--expect-visible", "--expect-change", "--step", "--strict"},
-                listed,
+            self.assertLessEqual({"--expect-visible", "--expect-timeout"}, listed, verb)
+            self.assertEqual(
+                {
+                    "--expect-change",
+                    "--expect-gone",
+                    "--expect-navigated",
+                    "--expect-contains",
+                }
+                & listed,
+                set(),
                 verb,
             )
         listed = {
@@ -93,7 +100,7 @@ class RefusedFlagsAreNotAdvertised(unittest.TestCase):
             for flag in a.get("flags", ())
         }
         self.assertLessEqual(
-            {"--only", "--verify-settle", "--keep-target"}, listed
+            {"--only", "--step", "--strict"}, listed
         )  # tap still takes them
 
 

@@ -55,8 +55,9 @@ func (l *Log) Record(ctx context.Context, row *Row) error {
 		return nil
 	}
 	kept := *row
-	if verb == "flow" || verb == "open-url" {
-		kept.Argv = row.Argv[:1]
+	// a link may carry a secret and a flow's own words (paths, secrets files) are private: only the verb's words are kept
+	if (verb == "device" && len(row.Argv) > 1 && row.Argv[1] == "open-url") || (verb == "test" && len(row.Argv) > 1 && row.Argv[1] == "flow") {
+		kept.Argv = row.Argv[:2]
 	}
 	if verb == "type" {
 		kept.Argv = withoutSecret(row.Argv)

@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -143,21 +142,6 @@ func untar(t *testing.T, body []byte) map[string]string {
 	}
 }
 
-func audioWorld(t *testing.T) *oracleWorld {
-	t.Helper()
-	return reviewWorld(map[string]string{"frames-live": "/", "frames-live/audio": "/", "frames-live/audio/device.wav": fixture(t, "audio/device.wav"),
-		"frames-live/audio/device.json": fixture(t, "audio/device.json")})
-}
-
-func audioOracle(t *testing.T) map[string]json.RawMessage {
-	t.Helper()
-	var out map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(fixture(t, "audio/oracle.json")), &out); err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
 func decodeValue(t *testing.T, raw json.RawMessage) any {
 	t.Helper()
 	var v any
@@ -165,103 +149,6 @@ func decodeValue(t *testing.T, raw json.RawMessage) any {
 		t.Fatal(err)
 	}
 	return v
-}
-
-// The levels of the capture are the Python verb's, window by window.
-func TestAudioStatsEqualPython(t *testing.T) {
-	t.Parallel()
-	w := audioWorld(t)
-	want := audioOracle(t)
-	for window, key := range map[string]string{"1": "w1", "0.5": "w05", "3": "w3"} {
-		m := &mediaCase{}
-		_, got, _ := m.serve(t, mediaVerbs(w, nil), "audio", `{"window":`+window+`,"per_window":true}`)
-		var stats, expected map[string]any
-		if err := json.Unmarshal(got["stats"], &stats); err != nil {
-			t.Fatalf("window %s: %s", window, got["stats"])
-		}
-		_ = json.Unmarshal(want[key], &expected)
-		delete(stats, "path")
-		delete(expected, "path")
-		sameValues(t, "stats["+window+"]", expected, stats, 1e-9)
-		if text(t, got["capture"]) != "live" || text(t, got["dir"]) != "/s/frames-live/audio" || text(t, got["session"]) != "s1" {
-			t.Errorf("answer %s", got)
-		}
-	}
-	m := &mediaCase{}
-	_, got, _ := m.serve(t, mediaVerbs(w, nil), "audio", `{}`)
-	var stats map[string]json.RawMessage
-	_ = json.Unmarshal(got["stats"], &stats)
-	if _, has := stats["per_window"]; has {
-		t.Errorf("per_window without the flag: %s", got["stats"])
-	}
-}
-
-// --out hands the caller a WAV whose header is written for the bytes on disk, and says what it holds.
-func TestAudioCopyHasAHeaderForTheBytesOnDisk(t *testing.T) {
-	t.Parallel()
-	w := audioWorld(t)
-	want := audioOracle(t)
-	m := &mediaCase{}
-	_, got, artifacts := m.serve(t, mediaVerbs(w, nil), "audio", `{"out":"/home/a/sound.wav"}`)
-	if len(artifacts) != 1 || artifacts[0].name != "out" || artifacts[0].kind != wire.ArtifactFile {
-		t.Fatalf("artifacts %+v", artifacts)
-	}
-	var header string
-	_ = json.Unmarshal(want["copy_header"], &header)
-	if hex.EncodeToString(artifacts[0].body[:44]) != header {
-		t.Errorf("header %x, want %s", artifacts[0].body[:44], header)
-	}
-	var copyOracle map[string]any
-	_ = json.Unmarshal(want["copy"], &copyOracle)
-	var copied map[string]any
-	_ = json.Unmarshal(got["copy"], &copied)
-	if copied["frames"] != copyOracle["frames"] || copied["seconds"] != copyOracle["seconds"] || copied["path"] != "/home/a/sound.wav" {
-		t.Errorf("copy %v, want %v", copied, copyOracle)
-	}
-	if frames, _ := copyOracle["frames"].(float64); int64(len(artifacts[0].body)) != 44+int64(frames)*4 {
-		t.Errorf("copy is %d bytes", len(artifacts[0].body))
-	}
-}
-
-// A session with no capture says which of three it is.
-func TestNoAudioSaysWhich(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		files map[string]string
-		env   map[string]string
-		why   string
-	}{
-		{map[string]string{"frames-live": "/"}, nil, "audio-server-off"},
-		{map[string]string{"frames-live": "/", "frames-live/audio": "/"}, nil, "nothing-played"},
-		{map[string]string{"frames-live": "/"}, map[string]string{"FROSTLINE_AUDIO_CAPTURE": "0"}, "capture-off"},
-	}
-	for _, c := range cases {
-		m := &mediaCase{env: c.env}
-		reply, got, _ := m.serve(t, mediaVerbs(reviewWorld(c.files), nil), "audio", `{}`)
-		if text(t, got["error"]) != "not-found" || text(t, got["why"]) != c.why || reply.Code != 7 || text(t, got["next"]) == "" {
-			t.Errorf("%s: %v (exit %d)", c.why, got, reply.Code)
-		}
-	}
-	w := reviewWorld(nil)
-	host := &worldHost{w: w, session: ""}
-	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
-	m := &mediaCase{}
-	reply, got, _ := m.serve(t, &Verbs{Logs: host, Clock: clock}, "audio", `{}`)
-	if text(t, got["error"]) != "no-session" || text(t, got["message"]) != "no frostline session" || reply.Code != 3 {
-		t.Errorf("no session: %v (exit %d)", got, reply.Code)
-	}
-}
-
-// --mux needs somewhere to put the video.
-func TestAudioMuxNeedsAnOut(t *testing.T) {
-	t.Parallel()
-	w := audioWorld(t)
-	ident, _ := json.Marshal(map[string]string{"session": "s1", "run": "/s/runs/r-live", "frames": "/s/frames-live"})
-	m := &mediaCase{input: tarOf(t, map[string]string{"session.json": string(ident), "frames.json": `{"frames":[]}`})}
-	reply, got, _ := m.serve(t, mediaVerbs(w, nil), "audio", `{"mux":"/home/a/take"}`)
-	if text(t, got["error"]) != "usage" || text(t, got["message"]) != "--mux needs --out FILE.mp4 (or .mkv)" || reply.Code != 2 {
-		t.Errorf("%v", got)
-	}
 }
 
 type fakeMedia struct {
@@ -301,20 +188,13 @@ func TestMotionReadersAnswerFromTheCallersFolder(t *testing.T) {
 	}
 	m := &mediaCase{input: tarOf(t, motionExport(t))}
 	verbs := mediaVerbs(reviewWorld(nil), nil)
-	_, got, _ := m.serve(t, verbs, "motion", `{"action":"list","dir":"/home/a/take"}`)
-	var list map[string]any
-	_ = json.Unmarshal(want["list"], &list)
-	delete(list, "dir")
-	var answered map[string]any
+	_, got, _ := m.serve(t, verbs, "motion", `{"action":"stutter","dir":"/home/a/take"}`)
 	raw, _ := json.Marshal(got)
-	_ = json.Unmarshal(raw, &answered)
 	for _, k := range []string{"ok", "cmd", "ms", "dir"} {
-		if _, has := answered[k]; !has {
+		if _, has := got[k]; !has {
 			t.Errorf("answer lacks %s: %s", k, raw)
 		}
-		delete(answered, k)
 	}
-	sameValues(t, "list", list, answered, 1e-9)
 	_, got, artifacts := m.serve(t, verbs, "motion", `{"action":"analyze","dir":"/home/a/take","element":"Fader","plot":"/home/a/curve.png"}`)
 	var moves any
 	_ = json.Unmarshal(got["moves"], &moves)
@@ -331,7 +211,7 @@ func TestMotionReadersAnswerFromTheCallersFolder(t *testing.T) {
 			t.Fatalf("fields x kept more than t and x: %v", row)
 		}
 	}
-	_, got, _ = m.serve(t, verbs, "motion", `{"action":"stutter","dir":"/home/a/take","target_fps":60}`)
+	_, got, _ = m.serve(t, verbs, "motion", `{"action":"stutter","dir":"/home/a/take"}`)
 	var stutter map[string]any
 	_ = json.Unmarshal(want["stutter_60"], &stutter)
 	hitches, _ := stutter["hitches"].([]any)
@@ -349,17 +229,17 @@ func TestMotionReadsARecordingsFolderAndRefusesAnEmptyOne(t *testing.T) {
 	t.Parallel()
 	nested := map[string]string{"motion/motion.jsonl": fixture(t, "motion/motion.jsonl")}
 	m := &mediaCase{input: tarOf(t, nested)}
-	_, got, _ := m.serve(t, mediaVerbs(reviewWorld(nil), nil), "motion", `{"action":"list","dir":"/home/a/rec"}`)
+	_, got, _ := m.serve(t, mediaVerbs(reviewWorld(nil), nil), "motion", `{"action":"stutter","dir":"/home/a/rec"}`)
 	if text(t, got["dir"]) != "/home/a/rec/motion" || string(got["ok"]) != "true" {
 		t.Errorf("recording: %v", got)
 	}
 	m = &mediaCase{input: tarOf(t, map[string]string{"other.txt": "x"})}
-	reply, got, _ := m.serve(t, mediaVerbs(reviewWorld(nil), nil), "motion", `{"action":"list","dir":"/home/a/empty"}`)
+	reply, got, _ := m.serve(t, mediaVerbs(reviewWorld(nil), nil), "motion", `{"action":"stutter","dir":"/home/a/empty"}`)
 	if text(t, got["error"]) != "usage" || text(t, got["message"]) != "no motion export in /home/a/empty (frostline motion start, then stop DIR)" || reply.Code != 2 {
 		t.Errorf("empty: %v", got)
 	}
 	m = &mediaCase{}
-	_, got, _ = m.serve(t, mediaVerbs(reviewWorld(nil), nil), "motion", `{"action":"list"}`)
+	_, got, _ = m.serve(t, mediaVerbs(reviewWorld(nil), nil), "motion", `{"action":"stutter"}`)
 	if text(t, got["message"]) != "no motion export: name its directory" {
 		t.Errorf("no folder: %v", got)
 	}
@@ -383,11 +263,6 @@ func TestMotionStartAnswersAndSaysWhenTheObserverCannot(t *testing.T) {
 	reply, got, _ := m.serve(t, mediaVerbs(w, old.opener()), "motion", `{"action":"start"}`)
 	if text(t, got["error"]) != "unsupported" || !strings.Contains(text(t, got["next"]), "canon 4.36") || reply.Code != 12 {
 		t.Errorf("old observer: %v (exit %d)", got, reply.Code)
-	}
-	status := &fakeMedia{reply: `{"status":"ok","verb":"motion","on":false,"frames":0,"n":4,"queued_ms":1,"run_ms":2}`}
-	_, got, _ = m.serve(t, mediaVerbs(w, status.opener()), "motion", `{"action":"status"}`)
-	if string(got["ok"]) != "true" || got["n"] != nil || got["run_ms"] != nil || string(got["frames"]) != "0" {
-		t.Errorf("status: %v", got)
 	}
 }
 
@@ -426,7 +301,7 @@ func TestMotionStopDeliversTheExportAndKeepsItForTheReaders(t *testing.T) {
 		t.Errorf("the ring was not removed: %v", media.removed)
 	}
 	// the readers that name no folder read the caller's last stop
-	_, got, _ = m.serve(t, verbs, "motion", `{"action":"list"}`)
+	_, got, _ = m.serve(t, verbs, "motion", `{"action":"stutter"}`)
 	if text(t, got["dir"]) != "/home/a/out" || string(got["frames"]) != "240" {
 		t.Errorf("last stop: %v", got)
 	}
@@ -461,7 +336,7 @@ func TestLastStopIsNotSharedAcrossDelegatedCallers(t *testing.T) {
 	verbs := mediaVerbs(w, media.opener())
 	(&mediaCase{}).serve(t, verbs, "motion", `{"action":"stop","dir":"/home/a/out"}`)
 	stopper := &mediaCase{}
-	_, got, _ := stopper.serve(t, verbs, "motion", `{"action":"list"}`)
+	_, got, _ := stopper.serve(t, verbs, "motion", `{"action":"stutter"}`)
 	if string(got["ok"]) != "true" {
 		t.Fatalf("the stopper reads their own: %v", got)
 	}
@@ -469,17 +344,6 @@ func TestLastStopIsNotSharedAcrossDelegatedCallers(t *testing.T) {
 	b := &service.Request{Caller: service.Caller{Principal: principal.Principal{UID: 7, Account: "bob"}}}
 	if callerKey(a) == callerKey(b) {
 		t.Error("two members behind one uid share a last stop")
-	}
-}
-
-func TestAudioRefusesWindowsAndRatesThatWouldExhaustTheCore(t *testing.T) {
-	t.Parallel()
-	w := audioWorld(t)
-	for _, args := range []string{`{"window":100000}`, `{"window":0}`, `{"window":-1}`, `{"fps":0}`, `{"fps":100000}`} {
-		reply, got, _ := (&mediaCase{}).serve(t, mediaVerbs(w, nil), "audio", args)
-		if text(t, got["error"]) != "usage" || reply.Code != 2 {
-			t.Errorf("%s: %v", args, got)
-		}
 	}
 }
 
@@ -492,21 +356,6 @@ func TestMotionStartRefusesAnUnboundedRing(t *testing.T) {
 	}
 }
 
-// A capture on a short window of a long capture would hold a row per window in the shared core: it is refused with the number.
-func TestAudioRefusesAWindowThatWouldMakeMillionsOfRows(t *testing.T) {
-	t.Parallel()
-	wav := fixture(t, "audio/device.wav")
-	w := reviewWorld(map[string]string{"frames-live": "/", "frames-live/audio": "/", "frames-live/audio/device.wav": wav[:44] + strings.Repeat("\x00", 800000),
-		"frames-live/audio/device.json": fixture(t, "audio/device.json")})
-	reply, got, _ := (&mediaCase{}).serve(t, mediaVerbs(w, nil), "audio", `{"window":0.0001}`)
-	if text(t, got["error"]) != "usage" || reply.Code != 2 || !strings.Contains(text(t, got["message"]), "more than 100000 windows") {
-		t.Errorf("a window of 0.1 ms: %v", got)
-	}
-	if _, got, _ = (&mediaCase{}).serve(t, mediaVerbs(w, nil), "audio", `{"window":1}`); string(got["ok"]) != "true" {
-		t.Errorf("an ordinary window: %v", got)
-	}
-}
-
 // What a stop kept is read back on the device it was stopped on, and on no other the caller reads.
 func TestLastStopIsReadOnlyOnItsDevice(t *testing.T) {
 	t.Parallel()
@@ -514,11 +363,11 @@ func TestLastStopIsReadOnlyOnItsDevice(t *testing.T) {
 	media := &fakeMedia{reply: `{"status":"ok","verb":"motion"}`}
 	verbs := mediaVerbs(w, media.opener())
 	(&mediaCase{}).serve(t, verbs, "motion", `{"action":"stop","dir":"/home/a/out"}`)
-	_, got, _ := (&mediaCase{}).serve(t, verbs, "motion", `{"action":"list"}`)
+	_, got, _ := (&mediaCase{}).serve(t, verbs, "motion", `{"action":"stutter"}`)
 	if text(t, got["dir"]) != "/home/a/out" {
 		t.Fatalf("on its own device the last stop is read: %v", got)
 	}
-	_, got, _ = (&mediaCase{device: "elsewhere"}).serve(t, verbs, "motion", `{"action":"list"}`)
+	_, got, _ = (&mediaCase{device: "elsewhere"}).serve(t, verbs, "motion", `{"action":"stutter"}`)
 	if text(t, got["dir"]) == "/home/a/out" {
 		t.Errorf("another device read the last stop: %v", got)
 	}

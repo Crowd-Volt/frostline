@@ -97,8 +97,8 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 	case strings.HasPrefix(failure.message, "unrecognized arguments:"):
 		if word := strings.TrimSpace(strings.TrimPrefix(failure.message, "unrecognized arguments:")); verb == "look" && !strings.HasPrefix(word, "-") && slices.Contains(args, word) {
 			// look saved a file once; the Python front said where that went and this front must too
-			result.Message = "look no longer saves a file; use `frostline screenshot PATH` (or `look --image` for inline JSON)"
-			result.Next = "frostline screenshot PATH"
+			result.Message = "look no longer saves a file; use `frostline look --out PATH` (or `look --image` for inline JSON)"
+			result.Next = "frostline look --out PATH"
 			break
 		}
 		result.Suggestions = p.flagSuggestions(verbs, first, strings.TrimPrefix(failure.message, "unrecognized arguments:"))

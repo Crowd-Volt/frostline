@@ -48,7 +48,6 @@ type labelReply struct { //nolint:govet // wire key order
 	HitMoved         string          `json:"hit_moved,omitempty"`
 	Receiver         *receiver       `json:"occluded_receiver,omitempty"`
 	OccludedTap      string          `json:"occluded_tap,omitempty"`
-	Drawn            any             `json:"drawn,omitempty"`
 	*Watched
 	footer
 }
@@ -99,15 +98,13 @@ func (r *labelRun) underBar(node *observe.Node, y, band float64) (float64, strin
 func pyG(v float64) string { return strconv.FormatFloat(v, 'g', 6, 64) }
 
 // fire judges what takes the touch, moves it clear of the status bar, and sends the tap once.
-func (r *labelRun) fire(ctx context.Context, w *labelView, node int, out *labelReply, drawn any) (Reply, error) {
+func (r *labelRun) fire(ctx context.Context, w *labelView, node int, out *labelReply) (Reply, error) {
 	n := &w.up[node]
 	raw := &w.raw[node]
 	var take *receiver
-	if !r.allowCovered {
-		if hit := w.hitOf(node); hit != nil && !*hit {
-			found := w.receiverOf(node)
-			take = &found
-		}
+	if hit := w.hitOf(node); hit != nil && !*hit {
+		found := w.receiverOf(node)
+		take = &found
 	}
 	own := ownField(take, n)
 	if take != nil && !own {
@@ -115,19 +112,13 @@ func (r *labelRun) fire(ctx context.Context, w *labelView, node int, out *labelR
 		if take.Label != "" {
 			who += " " + observe.PyRepr(take.Label)
 		}
-		if r.unique || r.strictHit {
-			failed := notTyped("occluded", service.ClassFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
-				"%s is covered by %s", observe.PyRepr(r.label), who)
-			failed.extra = []member{{"covered_by", []receiver{*take}}, {"frames", [][]float64{raw.Frame}}}
-			return Reply{}, failed
-		}
 		out.OccludedTap = "not hittable: the touch goes to " + who
 		out.Receiver = take
 	}
 	x, y := raw.Center[0], raw.Center[1]
 	moved := ""
 	tapY := plainNumber(y)
-	if !r.allowCovered && len(raw.Center) == 2 {
+	if len(raw.Center) == 2 {
 		band := r.belowBar(ctx, w, y)
 		newY, note, err := r.underBar(n, y, band)
 		if err != nil {
@@ -147,7 +138,7 @@ func (r *labelRun) fire(ctx context.Context, w *labelView, node int, out *labelR
 		return Reply{}, err
 	}
 	if r.o.device.Held == nil {
-		keepAction(ctx, &r.o.device.Call, "tap-label", &[2]float64{x, y}, r.o.before)
+		keepAction(ctx, &r.o.device.Call, "tap", &[2]float64{x, y}, r.o.before)
 	}
 	if !n.Secure {
 		if name := firstNonEmpty(raw.Label, raw.Text); name != "" {
@@ -173,7 +164,6 @@ func (r *labelRun) fire(ctx context.Context, w *labelView, node int, out *labelR
 		out.SelectedHittable = true
 	}
 	out.HitMoved = moved
-	out.Drawn = drawn
 	reply := Reply{Body: out, Watched: done.watched, DeviceNS: done.deviceNS, Text: "✓ Tapped " + pyJSON(firstNonEmptyPtr(out.Label))}
 	if err := r.o.strictly(&done, map[string]any{"label": out.Label, "tap": out.Tap}); err != nil {
 		return reply, err

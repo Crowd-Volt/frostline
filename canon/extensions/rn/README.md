@@ -2,7 +2,7 @@
 
 `frostline rn` is part of the `frostline` front. For a box you reach over HTTPS, run it on the Mac or Linux machine that runs Metro, and log in there once with the invite your admin made (`frostline login INVITE`). On the box itself it runs where Metro runs. It needs no Python.
 
-Use a simulator development build registered with `frostline add`. Start Metro, and any backend the app talks to, the way you already do. Frostline never starts them.
+Use a simulator development build registered with `frostline app add`. Start Metro, and any backend the app talks to, the way you already do. Frostline never starts them.
 
 ```sh
 npx expo start --dev-client --host localhost --port 8081
@@ -16,7 +16,7 @@ frostline --device my-device rn up MyApp --forward 3000 --forward 4000 --wait-fo
 
 `--forward 3000,4000` is the same as repeating the option. `--port` is the Metro port (default 8081). A box allows each member eight forwards at once, so you can add up to seven backend ports.
 
-Before it touches the device, `rn up` checks that Metro and every forward port answer on `127.0.0.1` of the machine it runs on. If one does not, the command fails at once and names the port, with `"error": "preflight"`. Metro's own `--host localhost` can bind only `[::1]` (IPv6): `rn up` says so when it finds that, and the fix is `--host 127.0.0.1` or `NODE_OPTIONS=--dns-result-order=ipv4first`. On Linux a backend listener must belong to your Unix account or to root. Root is accepted because the root Docker daemon holds published container ports. On a shared machine this includes a container another account published through that daemon, which takes root-equivalent access there. Listeners of other accounts are refused.
+Before it touches the device, `rn up` checks that Metro and every forward port answer on `127.0.0.1` of the machine it runs on. If one does not, the command fails at once and names the port, with `"error": "preflight"`. Metro's own `--host localhost` can bind only `[::1]` (IPv6): `rn up` says so when it finds that, and the fix is `--host 127.0.0.1` or `NODE_OPTIONS=--dns-result-order=ipv4first`. A backend is judged by the rule of `net forward`: the listener must be your Unix account's, or a port Docker publishes on that address (the root `docker-proxy` holds published container ports). Other accounts' listeners and system services such as sshd are refused. On a shared machine a published port includes a container another account published through that daemon, which takes root-equivalent access there.
 
 The command prints one JSON line on stdout with the `session` ID, and a short summary on stderr unless you pass `--json`. Each entry in `forwards` gives the address the device uses:
 
@@ -24,7 +24,7 @@ The command prints one JSON line on stdout with the `session` ID, and a short su
 {"role": "backend", "port": 3000, "local": "127.0.0.1:3000", "device": "127.150.2.3:3000"}
 ```
 
-The device's own `localhost` does not reach your machine, so point the app's backend URL at the `device` address. A device keeps the same address across sessions. `frostline --device my-device forward address` prints it, so you can set the URL before you start Metro.
+The device's own `localhost` does not reach your machine, so point the app's backend URL at the `device` address. A device keeps the same address across sessions. `frostline --device my-device net status` prints it, so you can set the URL before you start Metro.
 
 ### A dev client against a local backend, in one command
 
@@ -32,7 +32,7 @@ An Expo or React Native development client needs three things from your machine:
 
 ```sh
 # 1. the device's address is fixed for the device name: put it in the app's backend URL before Metro starts
-ADDR=$(frostline --device my-device forward address --json | sed -n 's/.*"address": *"\([^"]*\)".*/\1/p')
+ADDR=$(frostline --device my-device net status --json | sed -n 's/.*"address": *"\([^"]*\)".*/\1/p')
 EXPO_PUBLIC_BASE_URL=http://$ADDR:3000 npx expo start --dev-client --host 127.0.0.1 --port 8081 &
 npm run backend &            # listens on 127.0.0.1:3000
 
@@ -87,18 +87,18 @@ frostline --context my-box --device my-device rn up MyApp --port 8081 --wait-for
 
 ## Embedded JavaScript for release and CI
 
-Run `rn push` from a build client with the project's dependencies installed. Use an HTTPS context with install
-and drive scopes for a remote device. Register a simulator release shell with `frostline add PATH --name NAME` before pushing to a device. Use a shell that already
+Run `_rn-push` from a build client with the project's dependencies installed. Use an HTTPS context with install
+and drive scopes for a remote device. Register a simulator release shell with `frostline app add PATH --name NAME` before pushing to a device. Use a shell that already
 contains the embedded bundle and its asset directories.
 
 ```sh
 frostline --context ci add /path/to/MyApp.app --name MyApp --no-warm
-frostline --context ci --device ci-1 rn push MyApp --shell /path/to/MyApp.app --entry-file index.js
-frostline --context ci --device ci-1 rn push MyApp --entry-file index.js
+frostline --context ci --device ci-1 _rn-push MyApp --shell /path/to/MyApp.app --entry-file index.js
+frostline --context ci --device ci-1 _rn-push MyApp --entry-file index.js
 ```
 
-`rn push` prints the native fingerprint. If the fingerprint has no cached shell, build for the iOS
-simulator, register it with `frostline add`, and pass the resulting `.app` with `--shell`. Keep the shell cache between CI runs on the build
+`_rn-push` prints the native fingerprint. If the fingerprint has no cached shell, build for the iOS
+simulator, register it with `frostline app add`, and pass the resulting `.app` with `--shell`. Keep the shell cache between CI runs on the build
 client. Pass `--exporter react-native` for the React Native CLI. For Expo, pass the same entry point as the
 shell build. Pass project-relative files used by prebuild or config plugins with `--native-input FILE`.
 If the shell uses a different embedded layout, supply its `--bundle-path` and `--assets-path`.
@@ -108,7 +108,7 @@ The second example uses the shell cache on macOS. On Linux, supply the prebuilt 
 Hermes bytecode, pass its matching host compiler with `--hermesc PATH`. The adapter checks the bytecode version
 and refreshes Expo Constants when the shell includes its resource bundle. Frostline checks the existing native
 Mach-O signatures during add. An HTTPS push tries binary patches against the previous successful build in the same shell cache entry. A CI suite that manages its own simulator launches can use
-`rn push NAME --shell PATH --hermesc PATH --stage-only --shared` from a CI account authorized to add shared apps.
+`_rn-push NAME --shell PATH --hermesc PATH --stage-only --shared` from a CI account authorized to add shared apps.
 
 Native dependency detection uses installed package versions. Pass an explicit `--native-input` for local code
 or patches that change a native package without changing its package version.

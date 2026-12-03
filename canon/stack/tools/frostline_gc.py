@@ -13,7 +13,7 @@ What it never removes:
   - anything that is not a direct child of RUNS or LAUNCH/r, a symlink, or a path that resolves elsewhere
 Callers' stages (/var/tmp/frostline-stage-UID/out-*) belong to the callers: they are listed with their size, never removed.
 
-App-data snapshots (STATE/appdata-snapshots/@MEMBER/NAME, `frostline snapshot save`): a snapshot older than --snapshot-days
+App-data snapshots (STATE/appdata-snapshots/@MEMBER/NAME, `frostline state save`): a snapshot older than --snapshot-days
 (30) is listed as stale with its owner and size; it is a member's saved login, so `gc --yes` removes it only with --snapshots.
 A snapshot's half-built or half-removed hidden folder (.NAME.fork-new, .fork-old, .rm) older than an hour belongs to a save or
 removal that died: `gc --yes` removes those."""

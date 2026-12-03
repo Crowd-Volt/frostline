@@ -143,7 +143,7 @@ class LaunchUnit(B.Base):
         self.page.mapped, self.page.core_supports_live_time = 1, True
         why, code = self.page.unmapped_refusal(got)
         self.assertEqual(code, 'not-mapped')
-        self.assertIn('frostline doctor --last', why)   # the refusal names the process and what to do next
+        self.assertIn('frostline autopsy', why)   # the refusal names the process and what to do next
 
     def test_a_process_still_starting_is_waited_for_and_admitted(self):
         pids = self.b9_unit()

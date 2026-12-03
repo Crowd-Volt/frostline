@@ -8,6 +8,7 @@ import (
 	"frostline/api/wire"
 	"frostline/service"
 	"frostline/service/authz"
+	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
 
 // handlersOf are the handlers of natives by verb name, for the tests that call one directly.
@@ -21,7 +22,7 @@ func handlersOf(natives []service.Native) map[string]service.Handler {
 
 // observationHandlers are the observation reads before their read gate, without logs (which has its own late handler).
 func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[string]service.Handler {
-	handlers := handlersOf(observations(bridge, "", state, uid).Verbs)
+	handlers := handlersOf(observations(bridge, "", state, uid, &lifecycleverbs.Deps{Reads: &lifecycleverbs.Reads{}}).Verbs)
 	delete(handlers, "logs")
 	return handlers
 }

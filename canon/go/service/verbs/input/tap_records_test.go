@@ -108,7 +108,7 @@ func namedScreen(names ...string) *tap.Screen {
 }
 
 func TestATapKeepsTheLastActionRecordWaitingOrNot(t *testing.T) {
-	for name, tail := range map[string][]string{"waiting": nil, "no-wait": {"--no-wait"}} {
+	for name, tail := range map[string][]string{"waiting": nil, "no-wait": {"--no-settle"}} {
 		t.Run(name, func(t *testing.T) {
 			records := &fakeTapRecords{}
 			run := recordedTap(t, records, namedScreen("Log In", "Sign Up", "Sign Up"), tail...)
@@ -129,7 +129,7 @@ func TestATapKeepsTheLastActionRecordWaitingOrNot(t *testing.T) {
 				total += n
 			}
 			if name == "no-wait" {
-				// A tap that does not wait reads no tree, and the record says so: `wait-for --new` then asks for a look.
+				// A tap that does not wait reads no tree, and the record says so: `wait --new` then asks for a look.
 				if !strings.HasPrefix(string(records.action), `{"before": null, "salt": "`) {
 					t.Fatalf("no-wait record: %s", records.action)
 				}
@@ -168,7 +168,7 @@ func TestATapThatFailsKeepsNoRecord(t *testing.T) {
 }
 
 func TestATapOnADeviceWhoseAppExitedAnswersGoneBeforeSending(t *testing.T) {
-	for name, tail := range map[string][]string{"waiting": nil, "no-wait": {"--no-wait"}} {
+	for name, tail := range map[string][]string{"waiting": nil, "no-wait": {"--no-settle"}} {
 		t.Run(name, func(t *testing.T) {
 			records := &fakeTapRecords{exit: &tap.AppExit{PID: 4242,
 				Record: json.RawMessage(`{"pid":4242,"observed_at":"2026-11-28T10:00:00Z","exit_status":3,"verified":true}`)}}
@@ -180,7 +180,7 @@ func TestATapOnADeviceWhoseAppExitedAnswersGoneBeforeSending(t *testing.T) {
 				t.Fatalf("a tap went out (%d) or a record was kept (%d)", len(run.device.Injections()), records.keepCalls)
 			}
 			want := `{"why":"app-exited","pid":4242,"app_exit":{"pid":4242,"observed_at":"2026-11-28T10:00:00Z","exit_status":3,"verified":true},` +
-				`"next":"frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch",` +
+				`"next":"frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch",` +
 				`"ok":false,"cmd":"tap","error":"gone","message":"the app (pid 4242) exited while the session stayed up (exit status 3)","ms":`
 			if !strings.HasPrefix(run.stdout, want) {
 				t.Fatalf("reply:\n%s\nwant prefix\n%s", run.stdout, want)
@@ -200,14 +200,14 @@ func TestTheRenderWatchdogIsNamedInTheGoneAnswer(t *testing.T) {
 	if run.reply.Code != 6 || !strings.Contains(run.stdout, `"killed_by":"render-watchdog","pid":9,`) ||
 		!strings.Contains(run.stdout, "the app (pid 9) exited while the session stayed up: Frostline's render watchdog killed the device's DisplayHost, "+
 			"not your app: no frame finished within its 40 s budget (host stall 70% when it was armed). The host was too busy (or a render hung)") ||
-		!strings.Contains(run.stdout, `"next":"frostline ps   (fewer devices`) {
+		!strings.Contains(run.stdout, `"next":"frostline device list   (fewer devices`) {
 		t.Fatalf("reply %+v\n%s", run.reply, run.stdout)
 	}
 }
 
 func TestAnExitWithoutTheSupervisorsRecordIsStillAnswered(t *testing.T) {
 	records := &fakeTapRecords{exit: &tap.AppExit{PID: 77}}
-	run := recordedTap(t, records, nil, "--no-wait")
+	run := recordedTap(t, records, nil, "--no-settle")
 	var reply struct {
 		Message string `json:"message"`
 		AppExit struct {

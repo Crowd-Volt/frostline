@@ -54,11 +54,11 @@ guard in its own `if`.
 
 1. Reset the fixtures in the background (`reset-fixtures.sh`, from the image). A fast shape keeps the seeded
    database as a template and creates the job's database from it, flushes the cache and restarts the API units.
-   For a remote device context, run the fixtures on the job runner and use `frostline forward PORT` for each port the app needs.
+   For a remote device context, run the fixtures on the job runner and use `frostline net forward PORT` for each port the app needs.
 2. Get the app's simulator build from the producer run, restore the execute bits on its Mach-O files (zip drops
-   them) and `frostline add` it. If the pull request only changes JavaScript, bundle that into the build here with
+   them) and `frostline app add` it. If the pull request only changes JavaScript, bundle that into the build here with
    the app's own tooling.
-3. Run `frostline flow .maestro --config FILE --devices N --env-file ...`. Flows are chosen as Maestro chooses them
+3. Run `frostline test flow .maestro --config FILE --devices N --env-file ...`. Flows are chosen as Maestro chooses them
    (`flows:` globs, `includeTags`/`excludeTags`); nested flows keep their relative `runFlow` paths; `--pin GLOB=I` keeps
    flows that share fixture state on one shard. The split uses `--timings` (a previous run's `summary.json`, failed
    flows included), else the runner's own history, else counts.

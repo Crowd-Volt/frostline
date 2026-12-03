@@ -289,7 +289,7 @@ func TestALateDrawThatKeepsMovingSaysSoAndCountsTheWait(t *testing.T) {
 	after := screenOf(map[string]float64{"Form": 400})
 	reply, effect := (&waitingRun{show: drawsLate(14, forever), before: before, after: after}).run(t).waited(t)
 	if *reply.Settled || *reply.SettleMS < 2000 || !strings.HasPrefix(reply.SettleNote, "still changing after 2.") ||
-		!strings.HasSuffix(reply.SettleNote, " app s (an animation or a load): wait-for LABEL, or --settle-timeout") {
+		!strings.HasSuffix(reply.SettleNote, " app s (an animation or a load): wait LABEL") {
 		t.Fatalf("settled %v after %d ms, note %q: %s", *reply.Settled, *reply.SettleMS, reply.SettleNote, effect)
 	}
 	if !strings.Contains(effect, `"screen_changed":true,"tree_changed":true`) || strings.Contains(effect, "stale") {
@@ -316,12 +316,12 @@ func TestATreeThatChangedUnderAScreenThatNeverDrawsCountsTheWatchInSettleMS(t *t
 func TestMovementTooLargeForALoopRunsToTheLimit(t *testing.T) {
 	before := screenOf(map[string]float64{"Deal one": 320, "Deal two": 460, "Title": 700})
 	after := screenOf(map[string]float64{"Deal three": 320, "Deal four": 460, "Title": 700})
-	run := &waitingRun{show: stillAfter(forever), before: before, after: after, extra: []string{"--settle-timeout", "2.5"}}
+	run := &waitingRun{show: stillAfter(forever), before: before, after: after}
 	reply, effect := run.run(t).waited(t)
-	if *reply.Settled || *reply.SettleMS < 2500 || reply.Animating != nil {
+	if *reply.Settled || *reply.SettleMS < 5000 || reply.Animating != nil {
 		t.Fatalf("reply: %+v", reply)
 	}
-	want := "still changing after 2.5 app s (an animation or a load): wait-for LABEL, or --settle-timeout"
+	want := "still changing after 5 app s (an animation or a load): wait LABEL"
 	// Python reports no moving region for a wait that ran out, so these labels count.
 	if reply.SettleNote != want || !strings.Contains(effect, `"navigated":true`) {
 		t.Fatalf("note %q, effect %s", reply.SettleNote, effect)
@@ -422,15 +422,6 @@ func TestTapNavigatedByOnlyWithStages(t *testing.T) {
 		if test.absent == strings.Contains(effect, "navigated_by") || !strings.Contains(effect, test.want) {
 			t.Fatalf("%s: %s", name, effect)
 		}
-	}
-}
-
-func TestVerifySettleIsNotTheDefaultEffect(t *testing.T) {
-	// Python's --verify-settle compares the whole frame and waits on animation-pending; the Go tap does not, so it says so.
-	same := screenOf(map[string]float64{"Welcome": 400})
-	run := (&waitingRun{show: stillAfter(1), before: same, after: same, extra: []string{"--verify-settle"}}).run(t)
-	if run.reply.Code == 0 || slices.Contains(run.log, "observe") {
-		t.Fatalf("--verify-settle was served: %+v %v", run.reply, run.log)
 	}
 }
 

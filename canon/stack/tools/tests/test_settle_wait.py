@@ -60,7 +60,7 @@ class AwaitSettle(unittest.TestCase):
     def test_a_verb_that_never_touches_the_screen_does_not(self) -> None:
         watch = Watch(self.folder, time.time() + 30)
         self.addCleanup(watch.end)
-        for cmd in ("status", "devices", "ps", "logs", "version", "doctor"):
+        for cmd in ("status", "device list", "app list", "logs", "version", "doctor"):
             self.assertLess(self.waited(cmd), 0.2, cmd)
 
     def test_nothing_running_costs_nothing(self) -> None:
@@ -85,20 +85,23 @@ class AwaitSettle(unittest.TestCase):
             self.assertLess(self.waited("ocr"), 0.2)
 
     def test_every_manifest_verb_says_whether_it_touches_the_screen(self) -> None:
-        verbs = json.loads((HERE / "verbs.json").read_text())["verbs"]
+        verbs = json.loads((HERE / "verbs.json").read_text())["operations"]
         for name, row in verbs.items():
-            self.assertIsInstance(row["guard"].get("screen"), bool, name)
+            if (
+                row["impl"] != "front"
+            ):  # a front command has no guard here: the Go front parses it
+                self.assertIsInstance(row["guard"].get("screen"), bool, name)
         for name in (
-            "ocr",
+            "_ocr",
             "motion",
-            "stats",
+            "frame stats",
             "frame",
-            "appearance",
-            "posture",
-            "data",
-            "snapshot",
-            "push-file",
-            "flow",
+            "device appearance",
+            "state clear",
+            "state list",
+            "state save",
+            "state push",
+            "test flow",
             "record",
         ):
             self.assertIs(F._screen_verbs().get(name), True, name)

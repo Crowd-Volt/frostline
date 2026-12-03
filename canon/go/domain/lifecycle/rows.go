@@ -8,7 +8,7 @@ import (
 // DefaultDeviceType is frostline_devices.DEFAULT_ID: the device type `devices types` marks as the default.
 const DefaultDeviceType = "iphone-17"
 
-// App is one registry app as `frostline apps` lists it (frostline_human.list_apps). The fields are the order Python
+// App is one registry app as `frostline app list` lists it (frostline_human.list_apps). The fields are the order Python
 // wrote them in; Owner is "" for an app with no recorded adder.
 type App struct {
 	BundleID   *string         `json:"bundle_id"`
@@ -25,7 +25,7 @@ type App struct {
 	Shared     bool            `json:"shared,omitempty"`
 }
 
-// DeviceType is one row of `frostline devices types` (frostline_devices.list_types).
+// DeviceType is one row of `frostline device types` (frostline_devices.list_types).
 type DeviceType struct {
 	ID                  string          `json:"id"`
 	Name                string          `json:"name"`
@@ -80,4 +80,15 @@ type ProcScope struct {
 	UIDs       []uint32
 	ServedUIDs []uint32
 	AllServed  bool
+}
+
+// TrustedRoot is one development root a device trusts on its later launches (`frostline device trust` adds one): what `status` lists
+// as trusted_roots, where `trust list` listed them. A file that is no certificate is listed with its error.
+type TrustedRoot struct {
+	SubjectCN  *string `json:"subject_cn"`
+	SelfIssued *bool   `json:"self_issued,omitempty"`
+	SHA256     string  `json:"sha256,omitempty"`
+	Path       string  `json:"path"`
+	Error      string  `json:"error,omitempty"`
+	Bytes      int     `json:"bytes,omitempty"`
 }

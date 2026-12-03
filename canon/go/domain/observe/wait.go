@@ -391,9 +391,9 @@ func LabelHints(nodes []Node, label string, contains bool) (near []string, next 
 	WritePyString(&quoted, label)
 	WritePyString(&first, near[0])
 	if len(extensions) != 0 {
-		return near, "frostline wait-for " + quoted.String() + " --contains"
+		return near, "frostline wait " + quoted.String() + " --contains"
 	}
-	return near, "frostline wait-for " + first.String()
+	return near, "frostline wait " + first.String()
 }
 
 // ClosestLabels are the on-screen labels nearest to a wanted one: those that contain it or that it contains first, then close

@@ -481,7 +481,7 @@ def cmd_update(args, cfg):
                'derive': derive, 'switched_s': switched_s, 'views_gc': views, 'warm_up': warm,
                'seconds': round(time.monotonic() - t0, 1),
                'launcher': '%s/bin/frostline' % dest,
-               'next': 'frostline up NAME   (frostline apps lists what is installed)' + ('' if (warm or {}).get('state') == 'done' else
+               'next': 'frostline up NAME   (frostline app list lists what is installed)' + ('' if (warm or {}).get('state') == 'done' else
                                                     '   (the first launch builds the new resource view: about 30 s)')}
         return out
     finally:
@@ -798,7 +798,7 @@ def installed_update(a, home):
             argv.append('--lab-validation')
         if _root(argv, interactive):
             if _kit_label(home) == to:
-                raise UpdateError('the rollback kit is active, but setup did not finish (see above)', next='frostline doctor --host')
+                raise UpdateError('the rollback kit is active, but setup did not finish (see above)', next='frostline doctor')
             raise UpdateError(f'rollback could not re-activate {target} (see installer output)')
         warm = _warm_installed(home, t0, a, interactive)
         return {'ok': True, 'cmd': 'rollback', 'route': 'installed', 'from': frm, 'to': to, 'kit_dir': target,
@@ -840,7 +840,7 @@ def installed_update(a, home):
         out = {'ok': True, 'cmd': 'update', 'route': 'installed', 'from': frm, 'to': _kit_label(home),
                'content_sha256': (kf.get('content_sha256') or '')[:12], 'install_s': install_s, 'warm_up': warm,
                'seconds': round(time.time() - t0, 1), 'rollback_to': _kit_label(prev) if has_prev else None,
-               'next': 'frostline up NAME   (frostline apps lists what is installed)' + ('   (frostline update --rollback goes back to the previous kit)'
+               'next': 'frostline up NAME   (frostline app list lists what is installed)' + ('   (frostline update --rollback goes back to the previous kit)'
                                                   if has_prev and not same else '')}
         if same:   # canon4.35 (DOGFOOD-4.34 row 14): the installer only re-checked the kit already active
             out.update(unchanged=True, message='already on this kit; nothing changed')

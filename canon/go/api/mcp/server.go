@@ -26,14 +26,13 @@ const Instructions = "Use execute to drive your device with JavaScript or TypeSc
 	"return a value to print it. d.* calls are synchronous and throw an error that names the fix. " +
 	"To keep a check, save it as a file on your machine and run that file: execute({file: PATH}). " +
 	"search returns each operation with its TypeScript declaration; frostline://run/fl.d.ts has them all. " +
-	"Read frostline://artifacts for retained files from this caller’s runs. " +
+	"d.artifacts.list() and d.artifacts.read(id) give retained files from this caller’s runs. " +
 	"Read the result before issuing another call. d.look({image: true}) attaches PNG images. " +
 	"A call that fails or is refused throws a FrostlineError with a code, such as not-found, expectation or scope. " +
 	"The script can catch it and continue."
 
 const (
 	typesURI      = "frostline://run/fl.d.ts"
-	artifactsURI  = "frostline://artifacts"
 	maxLineBytes  = 16 << 20
 	codeParse     = -32700
 	codeInvalid   = -32600
@@ -197,18 +196,15 @@ func (s *Server) request(ctx context.Context, item any) *rpcResponse {
 	case "resources/list":
 		return response(id, map[string]any{"resources": []any{
 			map[string]any{"uri": typesURI, "name": "fl.d.ts", "description": "Frostline JavaScript and TypeScript declarations", "mimeType": "text/plain"},
-			map[string]any{"uri": artifactsURI, "name": "artifacts", "description": "Caller-owned artifact handles. Read frostline://artifacts/ID?offset=0&length=65536 for one byte range.", "mimeType": "application/json"},
 		}}, nil)
 	case "resources/templates/list":
-		return response(id, map[string]any{"resourceTemplates": []any{
-			map[string]any{"uriTemplate": artifactsURI + "/{id}{?offset,length}", "name": "artifact-range", "mimeType": "application/octet-stream"},
-		}}, nil)
+		return response(id, map[string]any{"resourceTemplates": []any{}}, nil)
 	case "resources/read":
 		uri := params["uri"]
 		if uri == typesURI {
 			return response(id, map[string]any{"contents": []any{map[string]any{"uri": typesURI, "mimeType": "text/plain", "text": s.Surface.Types()}}}, nil)
 		}
-		return s.artifactResource(ctx, id, uri)
+		return notFound(id, "resource not found")
 	case "tools/list":
 		tools := s.Surface.MCPToolsJSON(codemode.JSONStyle{Compact: true})
 		if s.ClientFiles {
@@ -274,4 +270,8 @@ func (s *Server) deviceFor(args map[string]any) *string {
 		}
 	}
 	return nil
+}
+
+func notFound(id any, message string) *rpcResponse {
+	return response(id, nil, &rpcError{Code: codeNoResouce, Message: message})
 }

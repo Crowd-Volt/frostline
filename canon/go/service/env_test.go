@@ -2,13 +2,12 @@ package service
 
 import (
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestTheKitAllowlistLoadsAndKeepsTheNeverListOut(t *testing.T) {
-	k, err := LoadEnvKeep(filepath.Join("..", "..", "stack", "tools", "verbs", "env_keep.json"))
+	k, err := EnvKeepFromSchema(catalog(t).EnvKeep)
 	if err != nil {
 		t.Fatal(err)
 	}

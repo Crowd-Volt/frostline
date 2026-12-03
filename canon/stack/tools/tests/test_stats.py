@@ -105,7 +105,7 @@ class Measure(Box):
         self.log.write_bytes(b'FLIndiumMetal: device llvmpipe\n')
         o = self.measure()
         self.assertIn('started without frame statistics', o['app_fps']['why'])
-        self.assertEqual(o['app_fps']['how'], 'frostline down; frostline up Game; frostline stats --seconds 2')
+        self.assertEqual(o['app_fps']['how'], 'frostline down; frostline up Game; frostline frame stats --seconds 2')
         o = self.measure(enabled=True)
         self.assertIn('fewer than 30 Metal frames', o['app_fps']['why'])
         self.log.write_bytes(b'boot line\n')   # statistics on, a SwiftUI app: not "a slow scene"
@@ -142,8 +142,8 @@ class Measure(Box):
 class Wiring(unittest.TestCase):
     def test_parser_and_mcp(self):
         p = F.parser()
-        self.assertEqual(p.parse_args(['stats']).seconds, 5.0)
-        self.assertEqual(p.parse_args(['stats', '--seconds', '10']).seconds, 10.0)
+        self.assertEqual(p.parse_args(['frame', 'stats']).seconds, 5.0)
+        self.assertEqual(p.parse_args(['frame', 'stats', '--seconds', '10']).seconds, 10.0)
         with self.assertRaises(SystemExit):   # statistics are in every launch: the flag is gone
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 p.parse_args(['up', 'Game', '--framestats'])

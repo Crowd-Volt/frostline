@@ -350,7 +350,7 @@ func TestOpenURLDeliversToTheAppAndAnswersWithTheFrameThatFollowed(t *testing.T)
 	t.Parallel()
 	device := appDevice()
 	device.png = shot(t)
-	got := newRig(device).serve(t, "open-url", `{"url":"toy://fixture/list"}`)
+	got := newRig(device).serve(t, "device open-url", `{"url":"toy://fixture/list"}`)
 	if !got.flag("ok") || !got.flag("delivered") || got.str("scheme") != "toy" || got.code != 0 {
 		t.Fatalf("answer %s", got.stdout)
 	}
@@ -364,14 +364,14 @@ func TestOpenURLDeliversToTheAppAndAnswersWithTheFrameThatFollowed(t *testing.T)
 	}
 	device = appDevice()
 	device.png = shot(t)
-	inline := newRig(device).serve(t, "open-url", `{"url":"toy://fixture/list","inline_png":true}`)
+	inline := newRig(device).serve(t, "device open-url", `{"url":"toy://fixture/list","inline_png":true}`)
 	_ = json.Unmarshal(inline.body["frame"], &frame)
 	if frame.PNG == "" {
 		t.Fatalf("no inline png: %s", inline.stdout)
 	}
 	device = appDevice()
 	device.png = append(shot(t), make([]byte, inlinePNGLimit+1)...) // a png that decodes its header and is over the limit
-	big := newRig(device).serve(t, "open-url", `{"url":"toy://x","inline_png":true}`)
+	big := newRig(device).serve(t, "device open-url", `{"url":"toy://x","inline_png":true}`)
 	if !strings.Contains(string(big.body["frame"]), `"png_omitted":"size-limit"`) {
 		t.Fatalf("an oversized png: %s", big.stdout)
 	}
@@ -382,13 +382,13 @@ func TestOpenURLRefusesWhatTheAppDoesNotTakeBeforeSendingAnything(t *testing.T) 
 	for url, want := range map[string]string{"other://x": "does not register", "nothing": "scheme and no literal whitespace", "toy:": "scheme and no literal whitespace",
 		"toy://has space": "scheme and no literal whitespace"} {
 		device := appDevice()
-		got := newRig(device).serve(t, "open-url", `{"url":`+string(mustJSON(url))+`}`)
+		got := newRig(device).serve(t, "device open-url", `{"url":`+string(mustJSON(url))+`}`)
 		if got.flag("ok") || got.code != 2 || !strings.Contains(got.str("message"), want) || string(got.body["delivered"]) != "false" || len(device.asked) != 0 {
 			t.Errorf("%q: %s (asked %v)", url, got.stdout, device.asked)
 		}
 	}
 	device := appDevice()
-	got := newRig(device).serve(t, "open-url", `{"url":"other://x"}`)
+	got := newRig(device).serve(t, "device open-url", `{"url":"other://x"}`)
 	if !strings.Contains(string(got.body["url_schemes"]), `["demo","toy"]`) {
 		t.Fatalf("the refusal says what the app registers: %s", got.stdout)
 	}
@@ -405,7 +405,7 @@ func TestOpenURLADeclinedOrUnacknowledgedURLIsNotADelivery(t *testing.T) {
 	} {
 		device := appDevice()
 		device.answers["open-url"] = answer
-		got := newRig(device).serve(t, "open-url", `{"url":"toy://x"}`)
+		got := newRig(device).serve(t, "device open-url", `{"url":"toy://x"}`)
 		if got.flag("ok") || got.str("error") != "unsupported" || got.code != 12 || !strings.Contains(got.str("message"), c.message) ||
 			string(got.body["delivered"]) != c.delivered || !strings.Contains(got.str("next"), c.next) {
 			t.Errorf("%s: %s", answer, got.stdout)
@@ -413,7 +413,7 @@ func TestOpenURLADeclinedOrUnacknowledgedURLIsNotADelivery(t *testing.T) {
 	}
 	device := appDevice()
 	device.askErr = &ports.ReadError{Kind: ports.ReadStalled, State: "no-pickup", WaitedMS: 12000}
-	got := newRig(device).serve(t, "open-url", `{"url":"toy://x"}`)
+	got := newRig(device).serve(t, "device open-url", `{"url":"toy://x"}`)
 	if got.str("error") != "timeout" || string(got.body["delivered"]) != "null" {
 		t.Fatalf("an observer that does not answer leaves delivery unknown: %s", got.stdout)
 	}
@@ -424,7 +424,7 @@ func TestOpenURLAnAcceptedURLWithNoFrameIsASuccessUnlessTheAppDied(t *testing.T)
 	device := appDevice()
 	device.presented = []ports.Presented{{Count: 5, AtNS: 100}}
 	rig := newRig(device)
-	got := rig.serve(t, "open-url", `{"url":"toy://x","wait":"0.5"}`)
+	got := rig.serve(t, "device open-url", `{"url":"toy://x","wait":"0.5"}`)
 	if !got.flag("ok") || string(got.body["frame"]) != "null" || !strings.Contains(got.str("next"), "frostline expect --visible LABEL") {
 		t.Fatalf("no new frame: %s", got.stdout)
 	}
@@ -432,7 +432,7 @@ func TestOpenURLAnAcceptedURLWithNoFrameIsASuccessUnlessTheAppDied(t *testing.T)
 		t.Fatalf("waited %s, want the 0.5 s asked for", waited)
 	}
 	device.exited = true
-	dead := newRig(device).serve(t, "open-url", `{"url":"toy://x","wait":"0.2"}`)
+	dead := newRig(device).serve(t, "device open-url", `{"url":"toy://x","wait":"0.2"}`)
 	if dead.flag("ok") || dead.str("error") != "gone" || dead.code != 6 || !strings.Contains(dead.str("message"), "Toy is not running") {
 		t.Fatalf("an app that died on the link: %s", dead.stdout)
 	}
@@ -442,14 +442,14 @@ func TestOpenURLChecksWaitBeforeItOpensAnything(t *testing.T) {
 	t.Parallel()
 	for _, wait := range []string{"0.05", "21", "1m", "abc"} {
 		device := appDevice()
-		got := newRig(device).serve(t, "open-url", `{"url":"toy://x","wait":"`+wait+`"}`)
+		got := newRig(device).serve(t, "device open-url", `{"url":"toy://x","wait":"`+wait+`"}`)
 		if got.flag("ok") || got.code != 2 || len(device.asked) != 0 {
 			t.Errorf("--wait %s: %s", wait, got.stdout)
 		}
 	}
 	scaled := appDevice()
 	scaled.scale = 16
-	got := newRig(scaled).serve(t, "open-url", `{"url":"toy://x","wait":"wall:1s"}`)
+	got := newRig(scaled).serve(t, "device open-url", `{"url":"toy://x","wait":"wall:1s"}`)
 	if got.flag("ok") || !strings.Contains(got.str("message"), "time scale 16") {
 		t.Fatalf("a wait below the range in app time: %s", got.stdout)
 	}
@@ -462,7 +462,7 @@ func TestOpenURLAWebLinkStaysInASafariWebKitAndReloadsWithoutWaiting(t *testing.
 	device.presented = []ports.Presented{{Count: 5, AtNS: 100}}
 	device.png = shot(t)
 	rig := newRig(device)
-	got := rig.serve(t, "open-url", `{"url":"https://example.test/page"}`)
+	got := rig.serve(t, "device open-url", `{"url":"https://example.test/page"}`)
 	if !got.flag("ok") || got.str("scheme") != "https" || len(rig.browser.switched) != 0 || !strings.Contains(string(got.body["frame"]), `"present_count":5`) {
 		t.Fatalf("answer %s (switched %v)", got.stdout, rig.browser.switched)
 	}
@@ -478,7 +478,7 @@ func TestOpenURLAWebLinkMovesToSafariWhenTheAppTakesNone(t *testing.T) {
 		answers: map[string]string{"open-url": `{"status":"ok","delivered":true}`}, presented: []ports.Presented{{Count: 1, AtNS: 5}, {Count: 3, AtNS: 9}}, png: shot(t)}
 	rig := newRig(toy)
 	rig.second, rig.browser.next = safari, "s2"
-	got := rig.serve(t, "open-url", `{"url":"https://example.test/page"}`)
+	got := rig.serve(t, "device open-url", `{"url":"https://example.test/page"}`)
 	if !got.flag("ok") || len(rig.browser.switched) != 1 || rig.browser.switched[0] != "s1" || len(toy.asked) != 0 || len(safari.asked) != 1 || toy.closed == 0 {
 		t.Fatalf("answer %s (switched %v, toy %v, safari %v)", got.stdout, rig.browser.switched, toy.asked, safari.asked)
 	}
@@ -486,7 +486,7 @@ func TestOpenURLAWebLinkMovesToSafariWhenTheAppTakesNone(t *testing.T) {
 	toy2 := appDevice()
 	toy2.session.Schemes = []string{"https", "toy"}
 	rig2 := newRig(toy2)
-	if got = rig2.serve(t, "open-url", `{"url":"https://example.test/page"}`); !got.flag("ok") || len(rig2.browser.switched) != 0 || len(toy2.asked) != 1 {
+	if got = rig2.serve(t, "device open-url", `{"url":"https://example.test/page"}`); !got.flag("ok") || len(rig2.browser.switched) != 0 || len(toy2.asked) != 1 {
 		t.Fatalf("an app that takes https: %s", got.stdout)
 	}
 }
@@ -496,23 +496,23 @@ func TestOpenURLASafariThatCannotBeStartedLeavesTheAppAlone(t *testing.T) {
 	toy := appDevice()
 	rig := newRig(toy)
 	rig.browser.provided = false
-	got := rig.serve(t, "open-url", `{"url":"https://example.test/"}`)
+	got := rig.serve(t, "device open-url", `{"url":"https://example.test/"}`)
 	if got.flag("ok") || got.str("error") != "unsupported" || !strings.Contains(got.str("message"), "does not provide Safari") || string(got.body["delivered"]) != "false" || len(rig.browser.switched) != 0 {
 		t.Fatalf("no Safari in the runtime: %s", got.stdout)
 	}
 	rig = newRig(toy)
 	rig.browser.refusal = &BrowserRefusal{Stopped: true}
-	if got = rig.serve(t, "open-url", `{"url":"https://example.test/"}`); got.str("error") != "busy" || got.code != 4 || !strings.Contains(got.str("message"), "foreground app changed") {
+	if got = rig.serve(t, "device open-url", `{"url":"https://example.test/"}`); got.str("error") != "busy" || got.code != 4 || !strings.Contains(got.str("message"), "foreground app changed") {
 		t.Fatalf("a racing foreground switch: %s", got.stdout)
 	}
 	rig = newRig(toy)
 	rig.browser.refusal = &BrowserRefusal{Class: "launch-failed", Message: "Safari did not boot"}
-	if got = rig.serve(t, "open-url", `{"url":"https://example.test/"}`); got.str("error") != "launch-failed" || got.str("message") != "Safari did not boot" || string(got.body["delivered"]) != "false" {
+	if got = rig.serve(t, "device open-url", `{"url":"https://example.test/"}`); got.str("error") != "launch-failed" || got.str("message") != "Safari did not boot" || string(got.body["delivered"]) != "false" {
 		t.Fatalf("a Safari that did not start: %s", got.stdout)
 	}
 	rig = newRig(toy)
 	rig.second, rig.browser.next = &fakeDevice{session: ports.URLSession{ID: "someone-else", BundleID: "org.example.other"}}, "s2"
-	if got = rig.serve(t, "open-url", `{"url":"https://example.test/"}`); got.str("error") != "busy" {
+	if got = rig.serve(t, "device open-url", `{"url":"https://example.test/"}`); got.str("error") != "busy" {
 		t.Fatalf("another session up after the start: %s", got.stdout)
 	}
 }
@@ -547,7 +547,7 @@ func TestExitCodesOfAFailedStartAreThePythonOnes(t *testing.T) {
 	toy := appDevice()
 	rig := newRig(toy)
 	rig.browser.refusal = &BrowserRefusal{Class: "launch-failed", Message: "Safari did not boot"}
-	if got := rig.serve(t, "open-url", `{"url":"https://example.test/"}`); got.code != 8 {
+	if got := rig.serve(t, "device open-url", `{"url":"https://example.test/"}`); got.code != 8 {
 		t.Fatalf("a Safari that did not start exits %d: %s", got.code, got.stdout)
 	}
 }

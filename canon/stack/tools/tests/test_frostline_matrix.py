@@ -83,7 +83,7 @@ elif verb == 'wait':
                 alone.touch()
             else:
                 time.sleep(0.01)
-elif verb in ('flow', 'recipe'):
+elif verb == 'test' and args[:1] == ['flow']:
     assert active.exists()
     if mode == 'hang':
         if os.fork() == 0:
@@ -96,7 +96,7 @@ elif verb in ('flow', 'recipe'):
         print(json.dumps({'event': 'assertion'}))
         print(json.dumps({'ok': False, 'error': 'expectation', 'message': '<tag> | wrong label'}))
         raise SystemExit(16)
-elif verb == 'screenshot':
+elif verb == 'look' and args[:1] == ['--out']:
     assert active.exists()
     if mode != 'missing-shot':
         from PIL import Image
@@ -105,13 +105,13 @@ elif verb == 'screenshot':
         image = Image.new('RGB', size)
         if not base:
             image.putpixel((0, 0), (255, 255, 255))
-        image.save(args[0])
+        image.save(args[1])
 elif verb == 'down':
     assert args[:2] == ['--wait', '--timeout']
     if mode == 'bad-down':
         print(json.dumps({'ok': False, 'error': 'busy'}))
         raise SystemExit(1)
-elif verb == 'data':
+elif verb == 'state':
     assert args == ['clear', '--all'] and not active.exists()
 else:
     raise AssertionError(sys.argv)
@@ -276,8 +276,8 @@ class Matrix(unittest.TestCase):
         self.assertIn('iphone-17-pro-max', calls['up'])
         self.assertIn('--app-arg=-UIPreferredContentSizeCategoryName', calls['up'])
         self.assertIn('--app-arg=UICTContentSizeCategoryAccessibilityXL', calls['up'])
-        self.assertEqual(calls['flow'], [str(self.flow)])
-        self.assertEqual(len([row for row in events if row[1] == 'data']), 8)
+        self.assertEqual(calls['test'], ['flow', str(self.flow)])
+        self.assertEqual(len([row for row in events if row[1] == 'state']), 8)
         arabic = next(row for row in events if row[1] == 'up' and 'ar_SA' in row[2])
         self.assertIn('ar-SA', arabic[2])
         self.assertNotIn('/private/run', (out / 'matrix.json').read_text())
@@ -286,7 +286,7 @@ class Matrix(unittest.TestCase):
 
     def test_comparison_and_offline_reports(self):
         result, receipt, fake_root, out = self.run_matrix(
-            '--base-app', str(self.base), '--recipe', 'home', '--appearances', 'dark',
+            '--base-app', str(self.base), '--flow', str(self.flow), '--appearances', 'dark',
             '--from', 'logged-in')
         self.assertEqual(result.returncode, 0)
         cell = receipt['cells'][0]
@@ -296,7 +296,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual(cell['diff']['size_delta'], [0, 0])
         self.assertEqual(set(cell['builds']), {'base', 'head'})
         events = self.events(fake_root)
-        self.assertEqual([row[2] for row in events if row[1] == 'recipe'], [['home'], ['home']])
+        self.assertEqual([row[2] for row in events if row[1] == 'test'], [['flow', str(self.flow)]] * 2)
         self.assertEqual([row[3] for row in events if row[1] == 'up'], [1, 1])
         self.assert_snapshot(events)
         self.assert_down(fake_root)

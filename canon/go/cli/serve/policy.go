@@ -12,6 +12,7 @@ import (
 
 	"frostline/api/https"
 	"frostline/api/wire"
+	"frostline/internal/strictjson"
 	"frostline/schema"
 )
 
@@ -31,7 +32,7 @@ const childEnvPrefix = "FROSTLINE_CHILD_ENV_"
 //     left to admin: --secrets, --secret-env, which can set any variable of the app);
 //  3. only an admin token may send FROSTLINE_CHILD_ENV_* (the launched app's own variables, the same power as --secret-env;
 //     the other kept families, FROSTLINE_UITEST_* and FROSTLINE_UITARGET_*, only choose what a test runs);
-//  4. the caller's environment is cut to the allowlist (verbs/env_keep.json) and to plain values: a variable whose value
+//  4. the caller's environment is cut to the allowlist (verbs.json env_keep) and to plain values: a variable whose value
 //     is a path (FROSTLINE_HOST_HOME, FROSTLINE_CTRL_SOCKET, FROSTLINE_DYLD_CACHE, ...) names a place on the client's
 //     machine and means nothing, or something worse, on the box (REVIEW-1662 note 9).
 //
@@ -72,7 +73,18 @@ func NewPolicy(cat *schema.Catalog) (*Policy, error) {
 // Admit applies the policy to the call, with its own copy of the grant.
 func (p *Policy) Admit(_ context.Context, grant https.Grant, call *wire.Call) error {
 	verb := string(call.Verb)
+	// Arguments are judged by their keys below, so a key given twice is refused here too, not only by the frame's decoder.
+	if len(call.Args) > 0 && strictjson.Validate(call.Args) != nil {
+		return fmt.Errorf("%w: %s: the arguments are not one strict JSON value (a key given twice?)", https.ErrScope, verb)
+	}
 	need, ok := p.scopes[verb]
+	// An action that declares a scope of its own (net status: forward) replaces its verb's, only under a verb that is callable: the
+	// word that introduces path verbs (`state`, `device`) has no scope, and an action in its arguments gives it none.
+	if action := actionOf(call); action != "" && len(need) > 0 {
+		if own, named := p.scopes[verb+" "+action]; named {
+			need = own
+		}
+	}
 	if verb == "_blob" {
 		// The bundle verbs of _blob (need, assemble) are how an upload reaches the box; the catalog serves no verb to a scope
 		// by name for it, so the scopes that carry a bundle are named here, and bundleGuard then allows only those two actions
@@ -83,7 +95,7 @@ func (p *Policy) Admit(_ context.Context, grant https.Grant, call *wire.Call) er
 		return fmt.Errorf("%w: %s is not available through serve", https.ErrScope, verb)
 	}
 	// A pinned grant is never an administrator, whatever its scopes: the admin-only verbs carry their own device and run
-	// selectors (run -c d.on(...), autopsy --run) that the pin cannot narrow, so a pinned admin token (the store refuses to
+	// selectors (run - with d.on(...), autopsy --run) that the pin cannot narrow, so a pinned admin token (the store refuses to
 	// mint one; an old file may hold one) is held to its non-admin scopes (REVIEW-1676-1678-1679, #1679 finding 2). The mcp verb
 	// is for the drive scope, pinned or not: a session's tool calls hold the token's own scopes and device pin (MCPAuthority,
 	// read by Code Mode's run policy), so a pinned token's `d.on(...)` reaches no other device.
@@ -113,6 +125,17 @@ func (p *Policy) Admit(_ context.Context, grant https.Grant, call *wire.Call) er
 	}
 	call.Env = kept
 	return nil
+}
+
+// actionOf is the action a call names ("status" of `net status`), or "" for a verb without one. It reads the exact key, as the
+// core's decoder does: a struct would read `Action` as the action too, and admit on one the core never sees.
+func actionOf(call *wire.Call) string {
+	var args map[string]json.RawMessage
+	var action string
+	if json.Unmarshal(call.Args, &args) != nil || json.Unmarshal(args["action"], &action) != nil {
+		return ""
+	}
+	return action
 }
 
 func scopeNames(scopes []https.Scope) []string {

@@ -89,7 +89,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "stderr.log:1",
       "stderr.log:1"
@@ -119,7 +119,7 @@
    "symbols-b.json": "invalid JSON"
   },
   "truncated": false,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: app crashed with SIGSEGV at xpc_sym+0x4 (libxpc.dylib).",
@@ -128,6 +128,6 @@
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library libxpc.dylib (xpc_sym+0x4).",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [stderr.log:1, stderr.log:1]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

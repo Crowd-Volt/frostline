@@ -39,22 +39,21 @@ func sleeper(t *testing.T) *exec.Cmd {
 	return cmd
 }
 
-// A start whose target is not on the allowlist launches nothing and says how to allow it.
-func TestStartRefusesATargetThatIsNotAllowed(t *testing.T) {
+// A start whose target is not on this machine's loopback launches nothing and says how to name one.
+func TestStartRefusesATargetThatIsNotOnTheLoopback(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
 	launched := false
-	_, fail := Start(t.Context(), store, "c", "d", Spec{ID: "8081", Port: 8081, To: "localhost:8081"}, func(*os.File) (*Child, error) { launched = true; return nil, errLaunch }, time.Second)
-	if fail == nil || fail.Kind != "not-allowed" || fail.Code != 3 || !strings.Contains(fail.Next, "forward allow localhost:8081") || launched {
+	_, fail := Start(t.Context(), store, "c", "d", Spec{ID: "8081", Port: 8081, To: "metro.example.test:8081"}, func(*os.File) (*Child, error) { launched = true; return nil, errLaunch }, time.Second)
+	if fail == nil || fail.Kind != "not-allowed" || fail.Code != 3 || !strings.Contains(fail.Next, "--to localhost:PORT") || launched {
 		t.Fatalf("%+v launched=%v", fail, launched)
 	}
 }
 
 func TestStartRefusesAPortThatIsAlreadyForwarded(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
-	_, _ = store.Allow("c", "localhost:8081")
 	lockedState(t, store, "8081", os.Getpid())
 	_, fail := Start(t.Context(), store, "c", "d", Spec{ID: "8081", Port: 8081, To: "localhost:8081"}, func(*os.File) (*Child, error) { return nil, errLaunch }, time.Second)
-	if fail == nil || fail.Kind != "exists" || fail.Next != "frostline forward rm 8081" {
+	if fail == nil || fail.Kind != "exists" || fail.Next != "frostline net forward 8081 --end" {
 		t.Fatalf("%+v", fail)
 	}
 }
@@ -70,7 +69,6 @@ func launcher(do func()) Launch {
 
 func TestStartReturnsTheStateOnceTheBoxIsListening(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
-	_, _ = store.Allow("c", "localhost:8081")
 	spec := Spec{ID: "8081", Port: 8081, To: "localhost:8081"}
 	st, fail := Start(t.Context(), store, "c", "d", spec, launcher(func() {
 		_ = store.Save(store.StatePath("c", "d", "8081"), &State{ID: "8081", Address: "10.0.0.2", Reach: "10.0.0.2:8081"})
@@ -83,7 +81,6 @@ func TestStartReturnsTheStateOnceTheBoxIsListening(t *testing.T) {
 
 func TestStartReportsWhatTheDaemonCouldNotDo(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
-	_, _ = store.Allow("c", "localhost:8081")
 	spec := Spec{ID: "8081", Port: 8081, To: "localhost:8081"}
 	_, fail := Start(t.Context(), store, "c", "d", spec, launcher(func() {
 		_ = writePrivate(strings.TrimSuffix(store.StatePath("c", "d", "8081"), ".json")+".err",
@@ -97,7 +94,6 @@ func TestStartReportsWhatTheDaemonCouldNotDo(t *testing.T) {
 
 func TestStartReportsADaemonThatExitedAndOneThatNeverAnswered(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
-	_, _ = store.Allow("c", "localhost:8081")
 	spec := Spec{ID: "8081", Port: 8081, To: "localhost:8081"}
 	_, fail := Start(t.Context(), store, "c", "d", spec, launcher(func() {}), 3*time.Second)
 	if fail == nil || fail.Kind != "forward" || !strings.Contains(fail.Message, "did not start") {
@@ -121,7 +117,6 @@ func TestStartReportsADaemonThatExitedAndOneThatNeverAnswered(t *testing.T) {
 // Ctrl-C while a start waits stops the daemon it launched.
 func TestStartInterruptedStopsTheDaemon(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
-	_, _ = store.Allow("c", "localhost:8081")
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
 	never := make(chan struct{})

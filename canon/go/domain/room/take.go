@@ -9,11 +9,11 @@ type TakeAsk struct {
 	// Seconds is the duration asked, in app seconds (a wall: duration counts as the same number, which is the more it can be); 0 when
 	// the call does not say or says something unreadable, which holds the take at the cap.
 	Seconds float64
-	// FPS and EveryMS are the frame rate asked (--fps, --every): 0 when neither is given.
-	FPS, EveryMS float64
-	// Native, Raw and NoLength: a native take writes the device's raw frames, --raw keeps RGBA frames, and a native take with no
-	// --seconds is bounded by the cap alone.
-	Native, Raw, NoLength bool
+	// FPS is the frame rate asked (--fps): 0 when not given.
+	FPS float64
+	// Native and NoLength: a native take writes the device's raw frames, and a native take with no --seconds is bounded by the cap
+	// alone.
+	Native, NoLength bool
 }
 
 // Take is how big a take is held at: the megabytes its folder may reach and the entries (frame files) it may hold. Its output tar is
@@ -50,13 +50,11 @@ func SizeTake(a TakeAsk, maxMB, maxFrames uint64) Take {
 	switch {
 	case a.FPS > 0:
 		rate = a.FPS
-	case a.EveryMS > 0:
-		rate = 1000 / a.EveryMS
 	case a.Native:
 		rate = nativeRate
 	}
 	frameMB := float64(pngFrameMB)
-	if a.Raw || a.Native {
+	if a.Native {
 		frameMB = rawFrameMB
 	}
 	count := math.Ceil(a.Seconds*rate) + 1

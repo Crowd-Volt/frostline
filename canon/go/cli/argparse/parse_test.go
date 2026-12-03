@@ -20,13 +20,15 @@ func TestParsedArgumentsUseGeneratedTypes(t *testing.T) {
 		value string
 		argv  []string
 	}{
-		{"screenshot", "scale", "2", []string{"screenshot", "--scale", "2"}},
-		{"screenshot", "path", `"--help"`, []string{"screenshot", "--", "--help"}},
-		{"apps", "json", "", []string{"ls", "--json"}},
+		{"look", "scale", `"native"`, []string{"look", "--scale", "native"}},
+		{"look", "out", `"x.png"`, []string{"look", "--out", "x.png"}},
+		{"app list", "json", "", []string{"app", "list", "--json"}},
+		{"state clear", "keep_keychain", "true", []string{"state", "clear", "Demo", "--keep-keychain"}},
+		{"device list", "all", "true", []string{"device", "list", "--all"}},
 		{"net probe", "method", `"HEAD"`, []string{"net", "probe", "https://example.invalid", "--method", "HEAD"}},
 		{"tap", "x", `"@e4~s12"`, []string{"tap", "e4~g12"}},
 		{"up", "minutes", "20", []string{"up", "--minutes=20"}},
-		{"flow", "env_file", `["one.env","two.env"]`, []string{"flow", "run.yaml", "--env-file", "one.env", "--env-file=two.env"}},
+		{"test flow", "env_file", `["one.env","two.env"]`, []string{"test", "flow", "run.yaml", "--env-file", "one.env", "--env-file=two.env"}},
 	}
 	for _, test := range cases {
 		t.Run(test.verb+" "+test.key, func(t *testing.T) {
@@ -57,7 +59,7 @@ func TestLookWithAPathPointsToScreenshot(t *testing.T) {
 	for _, argv := range [][]string{{"look", "out.png"}, {"look", "--labels", "5", "out.png"}} {
 		_, perr := Parse(&catalog, argv, Options{})
 		var usage *UsageError
-		if !errors.As(perr, &usage) || usage.Verb != "look" || usage.Next != "frostline screenshot PATH" || !strings.Contains(usage.Message, "look no longer saves a file") {
+		if !errors.As(perr, &usage) || usage.Verb != "look" || usage.Next != "frostline look --out PATH" || !strings.Contains(usage.Message, "look no longer saves a file") {
 			t.Fatalf("%q: %+v (%v)", argv, usage, perr)
 		}
 	}

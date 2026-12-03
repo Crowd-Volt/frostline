@@ -10,7 +10,6 @@ import unittest
 from collections.abc import Callable
 from contextlib import redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -167,7 +166,7 @@ class RunArtifactTests(unittest.TestCase):
             mock.patch("sys.stderr", io.StringIO()),
         ):
             self.assertNotEqual(
-                client.run_as_caller(["run", "-c", "d.look()"], True, False), 0
+                client.run_as_caller(["run"], True, False, inline_script="d.look()"), 0
             )
         self.assertEqual(
             json.loads(output.getvalue().strip().splitlines()[-1])["error"],
@@ -196,11 +195,17 @@ class RunArtifactTests(unittest.TestCase):
     def test_scoped_member_lists_across_runs_and_reads_one_range_at_a_time(
         self,
     ) -> None:
-        first, second = (
+        _first, second = (
             self.broker(self.alice, "script-one"),
             self.broker(self.alice, "script-two"),
         )
-        shot = self.verb(first, "screenshot", "out/shot.png")["artifact"]
+        from frostline_run_verbs import artifact_root
+
+        root = artifact_root(self.alice, self.home / "state")
+        source = root / "out" / ".code" / "shot.png"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(b"screenshot-fixture")
+        shot = art.publish(root, source, "screenshot", "script-one")
         take = self.verb(second, "record", "out/movie", **{"max-mb": 10})["artifact"]
         self.assertEqual((shot["run"], take["run"]), ("script-one", "script-two"))
         self.assertEqual(set(shot), {"id", "kind", "bytes", "created", "run"})
@@ -254,50 +259,6 @@ class RunArtifactTests(unittest.TestCase):
                 second, "read", id=take["id"], range={"length": art.MAX_RANGE + 1}
             )["error"],
             "usage",
-        )
-
-    def test_snapshot_is_delivered_via_the_caller_artifacts_verb(self) -> None:
-        broker = self.broker(self.alice, "snapshot-script")
-        snapshot = broker.handle({"op": "snapshot", "args": {}})
-        item = snapshot["artifact"]
-        self.assertEqual(snapshot["processes"], [{"role": "app", "threads": 4}])
-        self.assertEqual(item["kind"], "snapshot")
-        self.assertNotIn("/private/raw", json.dumps(snapshot))
-        root = auth.area(self.alice)
-
-        def invoke(argv: list[str], input_data: bytes | None = None) -> SimpleNamespace:
-            self.assertEqual(argv[:2], ["--json", "artifacts"])
-            buffer = io.StringIO()
-            policy = dict(self.alice, uid=os.getuid())
-            with (
-                mock.patch.dict(
-                    os.environ,
-                    {
-                        auth.MCP_AUTH_ENV: json.dumps(policy),
-                        "XDG_STATE_HOME": str(self.home),
-                    },
-                ),
-                redirect_stdout(buffer),
-            ):
-                rc = client.artifacts_as_caller(argv[2:])
-            return SimpleNamespace(stdout=buffer.getvalue().encode(), returncode=rc)
-
-        # The MCP resources frostline://artifacts[/ID] (Go front) call these two caller verbs.
-        listed = invoke(["--json", "artifacts", "list"])
-        self.assertEqual(listed.returncode, 0)
-        self.assertEqual(
-            json.loads(listed.stdout.splitlines()[-1])["artifacts"], [item]
-        )
-        read = invoke(
-            ["--json", "artifacts", "read", item["id"], "--offset=4", "--length=8"]
-        )
-        self.assertEqual(read.returncode, 0)
-        self.assertEqual(
-            base64.b64decode(json.loads(read.stdout.splitlines()[-1])["data_b64"]),
-            b"snapshot",
-        )
-        self.assertEqual(
-            art.cli(root, ["read", item["id"], "--offset=4", "--length=8"])["next"], 12
         )
 
     def test_links_and_failed_publications_leave_no_readable_handle(self) -> None:

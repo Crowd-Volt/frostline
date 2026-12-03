@@ -515,7 +515,7 @@ class CapturePass(unittest.TestCase):
             argvs.append(argv)
             if "_runtime" in argv:
                 return '{"ok": true}\n', "", 0, None
-            if "ui-tree" in argv:
+            if "look" in argv:
                 return json.dumps({"nodes": [field]}) + "\n", "", 0, None
             if "tap" in argv:
                 return "{}\n", "", tap_rc, None

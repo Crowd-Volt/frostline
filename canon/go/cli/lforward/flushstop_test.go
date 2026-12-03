@@ -11,9 +11,6 @@ import (
 func TestRunReturnsOnlyAfterTheLastStateWrite(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
 	target := echoTarget(t)
-	if _, err := store.Allow("c", target); err != nil {
-		t.Fatal(err)
-	}
 	f := newFakeChan("")
 	serve := newFakeServe(once(f))
 	spec := Spec{ID: "8081", Port: 8081, To: target}

@@ -3,14 +3,14 @@
 For every app directory with usable.png and usable.full.json:
   text targets = visible interactive nodes (button/link trait, a tap point) whose DRAWN text the tree knows: the node's own
                  text (UILabel/UIButton title/field text), a web element's text, or a visible text-drawing descendant inside
-                 its frame (UILabel, RN paragraph, SwiftUI/web static text) -> does `tap --text TEXT --ocr-only` land
+                 its frame (UILabel, RN paragraph, SwiftUI/web static text) -> does `tap --text TEXT` land
                  inside the node's frame? hit = some OCR match has its centre in the frame (2 pt slack); unique = it is
-                 the only match (no --nth needed); wrong = matches exist but none inside the frame.
+                 the only match (no --index needed); wrong = matches exist but none inside the frame.
   label only   = named interactive nodes with no known drawn text (accessibility label, icon name): tappable by label;
                  label_read = OCR also finds the label inside the frame (so the label is drawn too).
   unlabelled   = visible interactive nodes without a usable name -> does OCR read text inside the frame (a line of 3+
                  letters/digits, confidence >= 60; then the agent can tap it by that text)?
-  union        = interactive nodes tappable by label (ui-tree) or by text (OCR) / all interactive nodes.
+  union        = interactive nodes tappable by label (look --raw) or by text (OCR) / all interactive nodes.
 Usage: text_coverage.py RESULTS_DIR [--kit KIT_TOOLS_DIR] [--json OUT] [--crops DIR]. Needs FROSTLINE_OCR_HOME or tesseract."""
 import argparse, json, sys, unicodedata
 from pathlib import Path

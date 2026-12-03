@@ -434,7 +434,7 @@ class InputBaselineTest(unittest.TestCase):
 
         tree = [node("Log In", 800, button=True)]
         args = argparse.Namespace(
-            text="Log In", contains=False, nth=None, hold=0, wait=0, ocr_only=False
+            text="Log In", contains=False, index=None, hold_ms=0, wait=0
         )
         with (
             patch.object(FL, "live_session", lambda: {"id": "s1"}),

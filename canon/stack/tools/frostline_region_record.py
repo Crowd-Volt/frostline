@@ -26,16 +26,17 @@ class RegionError(ValueError):
 
 
 def add_watch_arguments(parser: argparse.ArgumentParser) -> None:
-    target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument(
-        "--element", help="accessibility label, identifier or #layer ID"
+    parser.add_argument(
+        "target",
+        metavar="TARGET",
+        help="what to watch: an accessibility label or identifier, or a fixed rectangle X,Y,W,H in points",
     )
-    target.add_argument("--rect", help="fixed x,y,w,h in points")
     parser.add_argument(
         "--during",
         required=True,
-        metavar="FILE",
-        help="JSON list of {name,args} device calls, or - for stdin",
+        metavar="STEPS",
+        help='the screen commands to run while watching, one after the other, separated by ";" (1 to 12; tap, type, key, swipe, '
+        'wait), e.g. --during \'tap "Settings"; wait "General"\'',
     )
     parser.add_argument(
         "--frames",
@@ -48,6 +49,16 @@ def add_watch_arguments(parser: argparse.ArgumentParser) -> None:
         choices=("1", "native"),
         default="1",
         help="native crops need a smaller region or fewer samples",
+    )
+    parser.add_argument(
+        "--out",
+        metavar="DIR",
+        help="keep the contact strip (strip.png) and the measured evidence (watch.json) in this directory, which is made as you",
+    )
+    parser.add_argument(
+        "--video",
+        action="store_true",
+        help="also keep the watched window as video.mp4 in --out (video.mkv where ffmpeg is not installed)",
     )
 
 
@@ -474,6 +485,6 @@ def add_parser(
         sub.add_parser(
             "watch",
             help="observe a changing region and return a timestamped contact strip",
-            **ex("frostline watch --element Card --during steps.json"),
+            **ex("frostline watch Card --during 'tap Settings' --out /tmp/watch1"),
         )
     )

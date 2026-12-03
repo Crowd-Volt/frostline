@@ -363,7 +363,7 @@ class TapTextReadyTest(unittest.TestCase):
             return 1, {"status": "done"}
 
         args = argparse.Namespace(
-            text=label, contains=False, nth=None, hold=0, wait=0, ocr_only=False
+            text=label, contains=False, index=None, hold_ms=0, wait=0
         )
         with (
             patch.object(FL, "live_session", lambda: {"id": "s1"}),

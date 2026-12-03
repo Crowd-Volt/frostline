@@ -7,7 +7,7 @@ import (
 	"frostline/domain/observe"
 )
 
-// The rules of `frostline remove` that need no host: which registry app a name means. They are
+// The rules of `frostline app remove` that need no host: which registry app a name means. They are
 // frostline_human.resolve_registry_app and _resolve_in, which `up`, `relaunch` and `remove` share.
 
 var nonAlnum = regexp.MustCompile(`[^0-9a-z]+`)

@@ -41,9 +41,9 @@
  ],
  "code": 11,
  "files": {
-  "report.md": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: RECIPE-FAILED\nthe flow login.yaml failed on Head.app (b): step 3 failed\nnext: frostline flow /tmp/lab-parity-6v97_h51/login.yaml, then compare again\n"
+  "report.md": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: RECIPE-FAILED\nthe flow login.yaml failed on Head.app (b): step 3 failed\nnext: frostline test flow /tmp/lab-parity-6v97_h51/login.yaml, then compare again\n"
  },
- "report": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: RECIPE-FAILED\nthe flow login.yaml failed on Head.app (b): step 3 failed\nnext: frostline flow /tmp/lab-parity-6v97_h51/login.yaml, then compare again\n",
+ "report": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: RECIPE-FAILED\nthe flow login.yaml failed on Head.app (b): step 3 failed\nnext: frostline test flow /tmp/lab-parity-6v97_h51/login.yaml, then compare again\n",
  "result": {
   "artifacts": {},
   "base": {
@@ -62,7 +62,7 @@
    "sha": "085f16abda8dc3a7"
   },
   "mode": "app",
-  "next": "frostline flow login.yaml, then compare again",
+  "next": "frostline test flow login.yaml, then compare again",
   "ok": false,
   "pixels": "measured",
   "verdict": "recipe-failed"

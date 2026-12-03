@@ -19,11 +19,11 @@ What does not work, and what behaves differently from what you may expect. The q
 - **React Native Skia on the Graphite renderer** draws blank canvases. The Ganesh Metal renderer draws.
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
 - **No camera.**
-- **No photo library or contacts seeding.** `frostline push-file` puts photos, videos, `.vcf` files and other files where
+- **No photo library or contacts seeding.** `frostline state push` puts photos, videos, `.vcf` files and other files where
   the app can import them (`frostline help media`, on the box).
 - **No command enables a third-party keyboard extension.** `frostline type` types through the system keyboard.
 - **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre) need `clang-19`, `llvm-19` and
-  `llvm-19-dev` on the box. The installer adds them in the background; `frostline selftest` says whether they work.
+  `llvm-19-dev` on the box. The installer adds them in the background; `frostline doctor` says whether they work.
 - **Apps are not confined by the iOS sandbox,** and they can reach the network like any process on the box. See SECURITY.md.
 - Apps that link MapKit, Metal or RealityKit draw through the software Metal layer. To try one without it:
   `frostline up MyApp --variant noindiummetal`.
@@ -45,14 +45,13 @@ What does not work, and what behaves differently from what you may expect. The q
 
 ## Behavior that can surprise you
 
-- **Inputs return before the screen is still.** `tap`, `tap-label`, `type`, `swipe` and `key` answer after delivery with
-  `settled: false` and no `effect`. The next call on that device waits for the screen to settle; its reply can carry
-  `previous_input` (`effect.navigated`, `effect.screen_changed`, `effect.covered`). An input that no later call reads
-  never says whether it did anything. Use `--settle` (scripts: `settle: true`) or `--expect-*` to learn it in the call.
-  `--no-wait` never watches, so a read right after it can show a moving screen. `back` always waits.
+- **`--no-settle` returns before the screen is still.** `tap`, `type`, `swipe` and `key` wait for the screen by default.
+  With `--no-settle` they answer after delivery with `settled: false` and no `effect`. The next call on that device waits
+  for the screen to settle; its reply can carry `previous_input` (`effect.navigated`, `effect.screen_changed`,
+  `effect.covered`). An input that no later call reads never says whether it did anything. Leave `--no-settle` off or use
+  `--expect-*` to learn it in the call. A read right after `--no-settle` can show a moving screen. `key back` always waits.
 - **A covered element is not what you tap.** A sheet or a floating window (a dev-tools button, a debug overlay) takes the
-  touch. `look` leaves covered elements out, `tap-label` names what is on top in `covered_by`, and `--strict-hit`
-  refuses such a tap.
+  touch. `look` leaves covered elements out and `tap` names what is on top in `covered_by`.
 - **No session** is the error `no-session` (exit 3): run `frostline up APP` first. Another person's device is
   `permission` (exit 2).
 - **A device takes 65,536 inputs in one app launch.** Typing into some fields uses one for every key. When the log is
@@ -74,7 +73,7 @@ What does not work, and what behaves differently from what you may expect. The q
 - `up` as root or as the `frostline` service user on a team box takes the box's single session, which blocks members'
   launches until it ends. Run `up` from your own account.
 - **Frame stepping** (`frame`, `d.frame`, `take --frame-step`) works on every running device: no relaunch. A device
-  started with `--variant noframestep` or `--time-scale`, a `frostline test` run, or a box whose admin wrote `off` in
+  started with `--variant noframestep` or `--time-scale`, a `frostline test xctest` run, or a box whose admin wrote `off` in
   `/etc/frostline/frame-step` answers `unsupported` with why and the next step. While the clock is frozen, `tap X Y`,
   `swipe` and `key` go out at the next step; commands that read the screen to act are refused. The box's own copies of
   stepped frames are temporary: pass `--out DIR` to keep them. `record`, `d.watch` and `d.motion` capture animations
@@ -85,7 +84,7 @@ What does not work, and what behaves differently from what you may expect. The q
 
 ## Tests
 
-- XCTest and XCUITest need Xcode's XCTest files, copied once from a Mac (Xcode 26.6 or later). `frostline test DIR --list`
+- XCTest and XCUITest need Xcode's XCTest files, copied once from a Mac (Xcode 26.6 or later). `frostline test xctest DIR --list`
   works without them.
 - A UI-test session stops after 60 minutes. Run a long suite in parts: `--max-tests-per-session auto`.
 
@@ -104,7 +103,7 @@ What does not work, and what behaves differently from what you may expect. The q
 - **Page merging (KSM)** is for single-owner boxes only (`install.sh --single-owner`). It saves memory between devices but
   is a timing side channel between them, so team boxes refuse it.
 - **FUSE `user_allow_other`:** keep it off in `/etc/fuse.conf` (the default). With it on, a FUSE mount in a launch folder
-  can make `frostline snapshot` and the runtime image helper wait forever. The installer warns.
+  can make `frostline autopsy` and the runtime image helper wait forever. The installer warns.
 
 ## Install, updates and disk
 

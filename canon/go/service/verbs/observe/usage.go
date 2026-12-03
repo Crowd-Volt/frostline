@@ -1,9 +1,6 @@
 package observeverbs
 
 import (
-	"math"
-
-	"frostline/domain/observe"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -25,32 +22,90 @@ func usageOf[A any](v *Verbs, verb string, check func(*run, *A) *service.Failure
 	}
 }
 
-func waitForUsage(r *run, a *schema.WaitForArgs) *service.Failure {
+// waitShape is which of wait's three forms a call is: a label on the screen, a still screen, or a host condition.
+type waitShape uint8
+
+const (
+	waitLabel waitShape = iota + 1
+	waitStill
+	waitCondition
+)
+
+func (s waitShape) String() string {
+	switch s {
+	case waitLabel:
+		return "label"
+	case waitStill:
+		return "still"
+	case waitCondition:
+		return "condition"
+	}
+	return "none"
+}
+
+// shapeOf is the form of a wait call, or a usage failure for a call that is none or several. The forms never mix: a label, --still
+// and --for each name what to wait for, and each form's own options belong to it alone.
+func shapeOf(a *schema.WaitArgs) (waitShape, *service.Failure) {
+	label, still, cond := a.Label != nil, flag(a.Still), len(a.Cond) != 0
+	forms := 0
+	for _, named := range []bool{label, still, cond} {
+		if named {
+			forms++
+		}
+	}
+	switch {
+	case forms == 0:
+		return 0, fail("usage", "wait what? a LABEL, --still, or --for CONDITION").With("next", encode(`frostline wait "Done" --timeout 10   (or: wait --still, wait --for ready)`))
+	case forms > 1:
+		return 0, fail("usage", "wait takes one of a LABEL, --still and --for CONDITION, not several").With("next", encode("frostline wait --help"))
+	case label:
+		return waitLabel, nil
+	case still:
+		return waitStill, nil
+	}
+	return waitCondition, nil
+}
+
+// WaitReadGated reports whether a wait call reads the screen (a label or --still) and so needs the device's owner: only --for, a host
+// condition that names no device's screen, does not. A call that is none of the forms is a usage failure the handler words, so it
+// reads nothing and is left to the host condition's own gate. It is the whole of wait's per-shape owner rule: service.Native.ReadFor
+// asks it, and every shape the rule does not list fails closed to the screen read.
+func WaitReadGated(a service.Args) bool {
+	args, ok := service.TypedArguments(a).(*schema.WaitArgs)
+	if !ok {
+		return true
+	}
+	shape, f := shapeOf(args)
+	return f != nil || shape != waitCondition
+}
+
+// waitLabelUsage is what a label wait refuses of its own arguments.
+func waitLabelUsage(r *run, a *schema.WaitArgs) *service.Failure {
 	if _, f := r.duration(a.Timeout, 10, "--timeout", true, false); f != nil {
 		return f
 	}
-	if flag(a.New) {
-		if flag(a.IncludeTyped) {
-			return fail("usage", "--new and --include-typed cannot be combined")
-		}
-		if flag(a.Gone) {
-			return fail("usage", "--new checks for an appearing label; use --appear-within with --gone")
-		}
+	if flag(a.New) && flag(a.Gone) {
+		return fail("usage", "--new checks for an appearing label, so it cannot be combined with --gone")
 	}
-	if _, f := r.duration(a.StillFor, 0, "--still-for", true, false); f != nil {
-		return f
-	}
-	if a.AppearWithin != nil {
-		if !flag(a.Gone) {
-			return fail("usage", "--appear-within is for a --gone wait")
+	return stillOnly(a, "a LABEL wait")
+}
+
+// stillOnly refuses the --still options on a wait that is not one.
+func stillOnly(a *schema.WaitArgs, form string) *service.Failure {
+	for flagName, given := range map[string]bool{"--ms": a.Ms != nil && !isDefault(a.Ms, 1000), "--whole": flag(a.Whole), "--or-after": a.OrAfter != nil,
+		"--region": len(a.Region) != 0, "--ignore": len(a.Ignore) != 0} {
+		if given {
+			return fail("usage", flagName+" belongs to wait --still, not "+form).With("next", encode("frostline wait --still "+flagName+" ..."))
 		}
-		_, f := r.duration(&schema.NumberOrText{Text: a.AppearWithin}, 0, "--appear-within", true, false)
-		return f
 	}
 	return nil
 }
 
-func waitStableUsage(r *run, a *schema.WaitStableArgs) *service.Failure {
+func isDefault(v *schema.NumberOrText, def float64) bool {
+	return v != nil && v.Number != nil && *v.Number == def
+}
+
+func waitStillUsage(r *run, a *schema.WaitArgs) *service.Failure {
 	if _, f := r.duration(a.Ms, 1000, "stable for", false, true); f != nil {
 		return f
 	}
@@ -58,18 +113,40 @@ func waitStableUsage(r *run, a *schema.WaitStableArgs) *service.Failure {
 		return f
 	}
 	if a.OrAfter != nil {
-		_, f := r.duration(a.OrAfter, 0, "--or-after", true, true)
-		return f
+		if _, f := r.duration(a.OrAfter, 0, "--or-after", true, true); f != nil {
+			return f
+		}
+	}
+	for flagName, given := range map[string]bool{"--gone": flag(a.Gone), "--contains": flag(a.Contains), "--new": flag(a.New)} {
+		if given {
+			return fail("usage", flagName+" belongs to wait LABEL, not wait --still").With("next", encode("frostline wait LABEL "+flagName))
+		}
 	}
 	return nil
 }
 
-func (v *Verbs) findUsage(r *run, a *schema.FindArgs) *service.Failure {
-	if pages := min(max(deref64(a.Scroll), 0), observe.ScrollMaxPages); pages > 0 && v.Pages == nil && !flag(a.Unique) {
-		return fail("usage", "find --scroll moves the screen, and this core has no swipe to move it with yet").With("next", encode("frostline swipe, then frostline find LABEL"))
+// waitUsage is wait's check of its own arguments before the device: the form, and what the form refuses of its options. The
+// --for form's own checks (the condition, the timeout) are the lifecycle handler's.
+func waitUsage(v *Verbs) func(service.Args) *service.Failure {
+	return func(a service.Args) *service.Failure {
+		args, ok := service.TypedArguments(a).(*schema.WaitArgs)
+		if !ok {
+			return nil // the handler words it
+		}
+		shape, f := shapeOf(args)
+		if f != nil {
+			return f
+		}
+		r := &run{clock: v.Clock, verb: "wait", scale: 1, echo: newObject()}
+		switch shape {
+		case waitLabel:
+			return waitLabelUsage(r, args)
+		case waitStill:
+			return waitStillUsage(r, args)
+		case waitCondition:
+		}
+		return nil
 	}
-	_, f := r.duration(a.Wait, 0, "--wait", true, true)
-	return f
 }
 
 func expectUsage(_ *run, a *schema.ExpectArgs) *service.Failure {
@@ -77,24 +154,6 @@ func expectUsage(_ *run, a *schema.ExpectArgs) *service.Failure {
 		Contains: flag(a.Contains), Change: flag(a.Change), Navigated: flag(a.Navigated)}
 	if !want.Asked() {
 		return fail("usage", "expect what? --visible LABEL, --gone LABEL, --pixel X,Y=RRGGBB, --change or --navigated").With("next", encode(`frostline expect --visible "Done" --timeout 20 --step save`))
-	}
-	return nil
-}
-
-func audioUsage(r *run, a *schema.AudioArgs) *service.Failure {
-	window := 1.0
-	if a.Window != nil {
-		window = *a.Window
-	}
-	if math.IsNaN(window) || window <= 0 || window > 3600 {
-		return fail("usage", "--window must be a number of seconds above 0 and at most 3600").With("next", encode("frostline audio --window 1"))
-	}
-	fps := int64(60)
-	if a.Fps != nil {
-		fps = *a.Fps
-	}
-	if fps < 1 || fps > 240 {
-		return fail("usage", "--fps must be between 1 and 240").With("next", encode("frostline audio --mux TAKE --out FILE.mp4 --fps 60"))
 	}
 	return nil
 }

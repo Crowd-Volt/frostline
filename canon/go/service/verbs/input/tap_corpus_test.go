@@ -32,7 +32,7 @@ func TestCoordinateTapCorpus(t *testing.T) {
 	}
 	var masks []parity.Mask
 	decodeTapFixture(t, filepath.Join("..", "..", "..", "parity", "masks", "tap.json"), &masks)
-	for _, name := range []string{"default", "json", "hold", "missing-aim", "no-session", "invalid", "outside-screen", "hard-deadline", "legacy-wait", "only", "step", "expect-pixel"} {
+	for _, name := range []string{"default", "json", "hold", "missing-aim", "no-session", "invalid", "outside-screen", "hard-deadline", "legacy-wait", "only", "step"} {
 		t.Run(name, func(t *testing.T) {
 			var recorded parity.Case
 			decodeTapFixture(t, filepath.Join("..", "..", "..", "parity", "corpus", "tap", name, "case.json"), &recorded)
@@ -186,7 +186,7 @@ func holdRun(t *testing.T, tail []string, resolve func(context.Context, *schema.
 }
 
 func TestTapReportsStages(t *testing.T) {
-	reply, stages, started, released := holdRun(t, []string{"200", "500", "--no-wait"}, nil, nil)
+	reply, stages, started, released := holdRun(t, []string{"200", "500", "--no-settle"}, nil, nil)
 	if reply.Code != 0 {
 		t.Fatalf("tap failed: %+v", reply)
 	}

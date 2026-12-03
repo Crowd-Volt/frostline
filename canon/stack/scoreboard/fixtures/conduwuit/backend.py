@@ -8,7 +8,7 @@
 
 up:   a fresh WORK (mode 0700):
       - a lab-only CA (CN "FROSTLINE LAB CA", 2 days) and a server certificate for localhost / 127.0.0.1. The CA key is
-        deleted right after signing. WORK/ca.pem is returned as `trust_roots` (`frostline trust add-root` for the run).
+        deleted right after signing. WORK/ca.pem is returned as `trust_roots` (`frostline device trust` for the run).
       - continuwuity 26.9.1 (the release binary, byte-identical to the one in the release's content-addressed OCI image)
         on https://localhost:8448, 127.0.0.1 only, server_name "localhost". allow_federation = false, no trusted key
         servers, no announcement checks, outbound requests denied for every address (ip_range_denylist 0.0.0.0/0, ::/0).

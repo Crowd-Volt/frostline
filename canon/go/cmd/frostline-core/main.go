@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"frostline/api/signedmanifest"
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/domain/principal"
 	"frostline/internal/sampler"
 	"frostline/schema"
@@ -52,13 +54,10 @@ func main() {
 	}
 }
 
-// SwitchLock exists while install.sh replaces the kit; root owns its parent.
 var SwitchLock = "/etc/frostline/core-switch.lock"
 
-// errSwitching: the kit is being replaced.
 var errSwitching = errors.New("a kit switch is in progress (" + SwitchLock + "): the core starts when install.sh finishes")
 
-// switching refuses while the lock exists, and when its presence cannot be decided.
 func switching(lock string) error {
 	_, err := os.Lstat(lock)
 	switch {
@@ -91,7 +90,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 	}
 	var archiveLimit int64
 	clean, hold := true, uint64(0) // hold is the archive budget's handle for this call
-	if c.Verb == "add" {
+	if c.Verb == "app add" {
 		if c.InputFile == nil {
 			return artifactFailure(c, false, errArchiveInput)
 		}
@@ -124,7 +123,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 	if c.Device != "" {
 		argv = append(argv, "--device", string(c.Device))
 	}
-	argv = append(argv, string(c.Verb))
+	argv = append(argv, strings.Fields(string(c.Verb))...) // a path verb is its words (`device rotate`)
 	argv = append(argv, c.Args.Argv()...)
 	cols := 0
 	if c.TTY.Stdout {
@@ -350,37 +349,43 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	}}, nil
 }
 
+func lookNative(verbs *observeverbs.Verbs, bridge *legacyBridge, state string, uid uint32) service.Native {
+	history, diffs, trees := &lookHistory{}, &observe.LabelMemory{}, &treeHistory{}
+	routes := observeverbs.LookRoutes{
+		Out: func(x context.Context, c *service.Request, p string, n bool) service.Reply {
+			return bridge.screenshotToCaller(x, c, uid, p, n)
+		},
+		Raw: func(x context.Context, c *service.Request, d bool) service.Reply {
+			return uiTreeRead(x, c, state, uid, bridge.owners, trees, d)
+		},
+		Labels: func(x context.Context, c *service.Request) service.Reply {
+			return lookLabels(x, c, state, uid, bridge.owners, history, diffs)
+		},
+	}
+	return verbs.ScreenRead("look", func(ctx context.Context, call *service.Request) service.Reply {
+		return observeverbs.Look(ctx, call, routes)
+	}, renderObservationFailure)
+}
+
 // observations is the observe family and the screen reads.
-func observations(bridge *legacyBridge, home, state string, uid uint32) service.Family {
-	history, trees := &lookHistory{}, &treeHistory{}
+func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycle *lv.Deps) service.Family {
 	verbs := &observeverbs.Verbs{
 		Open: hostfacts.OpenObserver(state, uid, bridge.owners), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(),
 		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid},
 		Report:  &hostfacts.ReportFacts{Kit: home, State: state},
-		Autopsy: hostfacts.NewAutopsy(),
-		Media:   hostfacts.OpenMedia(state, uid, bridge.owners), Frame: hostfacts.OpenClock(state, uid, bridge.owners),
-		URL: hostfacts.OpenURLDevice(state, uid, bridge.owners), Probe: hostfacts.NewProbeFiles(),
+		Autopsy: hostfacts.NewAutopsy(), Threads: pyruntime.Runtime{CLI: bridge.r},
+		Media: hostfacts.OpenMedia(state, uid, bridge.owners), Frame: hostfacts.OpenClock(state, uid, bridge.owners),
+		URL: hostfacts.OpenURLDevice(state, uid, bridge.owners), Probe: hostfacts.NewProbeFiles(), Forwards: hostfacts.NewForwards(state, bridge.owners),
 		Browser: &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},
 	}
+	lifecycle.WaitScreen, lifecycle.Reads.Capture = verbs.WaitScreen(), verbs.CaptureState
+	verbs.Stats = lifecycle.StatsHandle()
 	family := verbs.Family()
-	screen := func(name string, run observeverbs.ScreenRun) service.Native {
-		return verbs.ScreenRead(name, run, renderObservationFailure)
-	}
-	family.Verbs = append(family.Verbs,
-		screen("look", func(ctx context.Context, c *service.Request) service.Reply {
-			return lookLabels(ctx, c, state, uid, bridge.owners, history)
-		}),
-		screen("screenshot", func(ctx context.Context, c *service.Request) service.Reply {
-			return bridge.screenshotToCaller(ctx, c, uid)
-		}),
-		screen("ui-tree", func(ctx context.Context, c *service.Request) service.Reply {
-			return uiTreeRead(ctx, c, state, uid, bridge.owners, trees)
-		}))
+	family.Verbs = append(family.Verbs, lookNative(verbs, bridge, state, uid))
 	observeverbs.GiveUsage(family.Verbs)
 	return family
 }
 
-// archiveReservation is the archive space the verbs that stage or return files share.
 func archiveReservation(bridge *legacyBridge, state string) lv.Budget {
 	return lv.Budget{
 		Reserve: func(ctx context.Context, account string, uid uint32, size int64, entries int) (uint64, error) {
@@ -404,43 +409,44 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		return service.Native{Name: name, Handle: handle, Repeat: service.Converges}
 	}
 	runtime := pyruntime.Runtime{CLI: bridge.r}
-	forward := &observeverbs.Forward{Host: hostfacts.NewForwards(state, bridge.owners), Clock: observeverbs.RealClock()}
+	deps := &lv.Deps{
+		Reads:  lv.ReadsOf(hostfacts.NewLifecycle(store, home, state), uid),
+		Store:  appstore.NewStore(ctx, state, store),
+		Warm:   lv.WarmThrough(runtime),
+		Budget: archiveReservation(bridge, state),
+		Down: &lv.Down{
+			Stopper:  runtime,
+			Sessions: &lv.Session{Store: store, State: state},
+			Claim:    hostfacts.StandbyClaimer(state),
+			Exit:     hostfacts.WaitExit,
+		},
+		Runtime: runtime,
+		Slots:   slots.New(""),
+		Tests:   lv.TestHost{Runner: pyruntime.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, Work: space},
+		Files:   appstore.NewPusher(state, space),
+		Saved:   saveddata.Data{State: state},
+		Push: lv.PushBudget{
+			Reserve: func(ctx context.Context, account string, uid uint32, size int64, depth int, tree bool) (uint64, error) {
+				return bridge.archives.reservePush(ctx, state, account, uid, size, depth, tree)
+			},
+			Release: bridge.archives.release,
+		},
+		Lent: &bridge.pages,
+		Host: &lv.RuntimeReads{
+			State:  runtime,
+			Files:  hostfacts.FileWatch{State: state},
+			Status: newStatusDeps(home, state, store),
+			Kit:    hostfacts.KitFiles{Home: home},
+		},
+		Record: &lv.Record{Steps: pyruntime.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}},
+		Flow:   &lv.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state)},
+	}
+	deps.Reads.TrustedRoots = hostfacts.TrustedRoots(state)
 	families := []service.Family{
-		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)), internal("_session", sessionHandler(store, state)),
-			internal("_enroll", enrollHandler(store, member, sign)), forward.Native()}},
-		observations(bridge, home, state, uid),
-		(&lv.Deps{
-			Reads:  lv.ReadsOf(hostfacts.NewLifecycle(store, home, state), uid),
-			Store:  appstore.NewStore(ctx, state, store),
-			Warm:   lv.WarmThrough(runtime),
-			Budget: archiveReservation(bridge, state),
-			Down: &lv.Down{
-				Stopper:  runtime,
-				Sessions: &lv.Session{Store: store, State: state},
-				Claim:    hostfacts.StandbyClaimer(state),
-				Exit:     hostfacts.WaitExit,
-			},
-			Runtime: runtime,
-			Slots:   slots.New(""),
-			Tests:   lv.TestHost{Runner: pyruntime.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, Work: space},
-			Files:   appstore.NewPusher(state, space),
-			Saved:   saveddata.Data{State: state},
-			Push: lv.PushBudget{
-				Reserve: func(ctx context.Context, account string, uid uint32, size int64, depth int, tree bool) (uint64, error) {
-					return bridge.archives.reservePush(ctx, state, account, uid, size, depth, tree)
-				},
-				Release: bridge.archives.release,
-			},
-			Lent: &bridge.pages,
-			Host: &lv.RuntimeReads{
-				State:  runtime,
-				Files:  hostfacts.FileWatch{State: state},
-				Status: newStatusDeps(home, state, store),
-				Kit:    hostfacts.KitFiles{Home: home},
-			},
-			Record: &lv.Record{Steps: pyruntime.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}},
-			Flow:   &lv.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state)},
-		}).Family(),
+		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)),
+			internal("_session", sessionHandler(store, state)), internal("_enroll", enrollHandler(store, member, sign))}},
+		observations(bridge, home, state, uid, deps),
+		deps.Family(),
 	}
 	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)
 	return append(families, input), closeInput, err

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import Field, dataclass, field, fields
 from enum import Enum
 from importlib import import_module
@@ -21,11 +21,10 @@ class Route(Enum):
     LOCAL = "local"
     MEMBER = "member"
     REMOTE = "remote"
-    CODE_MODE = "code-mode"
 
 
 class Converter(Enum):
-    COORD_OR_REF = "coord_or_ref"
+    TARGET = "tap_target"
     DURATION = "dur_syntax"
     MINUTES = "minutes"
     MILLISECONDS = "dur_ms"
@@ -135,22 +134,6 @@ def flag(default: Value, *names: str, **options: Unpack[FlagOptions]) -> Value:
     return field(default=default, metadata={"flag": Flag(names, **options)})
 
 
-@dataclass(frozen=True, slots=True)
-class CodeMode:
-    args: tuple[tuple[tuple[str, str], ...], ...]
-    reply: str
-    doc: str | None = None
-
-    def manifest(self) -> dict[str, object]:
-        contract: dict[str, object] = {
-            "args": [dict(variant) for variant in self.args],
-            "reply": self.reply,
-        }
-        if self.doc is not None:
-            contract = {"doc": self.doc, **contract}
-        return contract
-
-
 Result = dict[str, object]
 Args = TypeVar("Args", bound="DataclassInstance")
 Effect = TypeVar("Effect")
@@ -187,9 +170,6 @@ class Command(Generic[Args, Effect, Reply]):
     summary: str | None = None
     description: str | None = None
     examples: tuple[str, ...] = ()
-    code_mode: CodeMode | None = None
-    manifest_routes: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
-    manifest_verbs: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
 
     def add_parser(
         self,
@@ -249,22 +229,3 @@ def freeze_argument(value: object) -> object:
     if isinstance(value, list):
         return tuple(value)
     return value
-
-
-class CommandSurface(Protocol):
-    @property
-    def name(self) -> str: ...
-    @property
-    def code_mode(self) -> CodeMode | None: ...
-    @property
-    def examples(self) -> tuple[str, ...]: ...
-
-
-def code_mode_contracts(
-    commands: Sequence[CommandSurface],
-) -> dict[str, dict[str, object]]:
-    return {
-        command.name: contract.manifest()
-        for command in commands
-        if (contract := command.code_mode) is not None
-    }

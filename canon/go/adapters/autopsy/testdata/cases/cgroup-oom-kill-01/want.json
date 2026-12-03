@@ -75,7 +75,7 @@
     {
      "layer": "resource-limit",
      "action": "Inspect memory growth before the OOM kill and reduce peak allocation or raise device memory budget.",
-     "command": "frostline stats --seconds 5 --json",
+     "command": "frostline frame stats --seconds 5 --json",
      "evidence": [
       "controller/unit-cgroup.json:1"
      ],
@@ -98,6 +98,6 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": false,
-  "next": "frostline stats --seconds 5 --json"
+  "next": "frostline frame stats --seconds 5 --json"
  }
 }

@@ -16,7 +16,7 @@ import (
 	"frostline/service"
 )
 
-// Multitouch serves `multitouch FILE`: the fingers a file names, played as one plan. A finger is its samples in time order
+// Multitouch serves `gesture multitouch FILE`: the fingers a file names, played as one plan. A finger is its samples in time order
 // (t_ms, x, y in interface points); the plan has a touch frame every frame_ms with every finger in contact in it, and a
 // stationary stretch merges into one keep-alive frame every 250 ms, so a hold of any length fits. semantics "xctest" plays the
 // paths as XCTest's pointer paths are played instead.
@@ -32,7 +32,7 @@ const maxGestureBytes = 16 << 20
 // descriptor under the per-caller copy limit, and checked to be a gesture before anything parses it.
 func (v *Verbs) readGesture(ctx context.Context, call *service.Request) ([]byte, error) {
 	if call.InputFile == nil {
-		return nil, refusal("frostline multitouch FILE", "multitouch needs a gesture file")
+		return nil, refusal("frostline gesture multitouch FILE", "gesture multitouch needs a gesture file")
 	}
 	var body bytes.Buffer
 	err := v.copies.run(ctx, call.Principal.UID, call.InputFile, func(ctx context.Context, input *os.File) error {
@@ -52,7 +52,7 @@ func (v *Verbs) readGesture(ctx context.Context, call *service.Request) ([]byte,
 		return nil, err
 	}
 	if err := validateGesture(body.Bytes()); err != nil {
-		return nil, refusal("frostline help multitouch", "multitouch: %s. %s", strings.TrimPrefix(err.Error(), "invalid gesture: "), gesture.Shape)
+		return nil, refusal("frostline help gesture", "gesture multitouch: %s. %s", strings.TrimPrefix(err.Error(), "invalid gesture: "), gesture.Shape)
 	}
 	return body.Bytes(), nil
 }
@@ -84,20 +84,15 @@ type multitouchReply struct { //nolint:govet // wire key order
 	footer
 }
 
-// Handle plans the gesture and sends it once.
-func (h *Multitouch) Handle(ctx context.Context, request Request) (Reply, error) {
-	args, ok := typedArgs[schema.MultitouchArgs](request.Call.Args)
-	if !ok {
-		return Reply{}, &model.InvalidValue{Field: "multitouch arguments"}
-	}
-	if err := supported("multitouch", request.Call.Args.Flags(), "--semantics"); err != nil {
+// handle plans the gesture and sends it once.
+func (h *Multitouch) handle(ctx context.Context, request Request, args *schema.GestureArgs) (Reply, error) {
+	if err := supported("gesture multitouch", request.Call.Args.Flags()); err != nil {
 		return Reply{}, err
 	}
-	// A gesture does not wait for the screen: the Python verb did only with --only, which is refused here.
-	options := common{settle: args.SettleTimeout, hard: args.HardTimeout, noWait: true, strict: set(args.Strict)}
-	if err := options.check(); err != nil {
-		return Reply{}, err
+	if len(args.Values) != 1 {
+		return Reply{}, refusal("frostline gesture --help", "gesture multitouch takes PATHS.json")
 	}
+	options := common{hard: args.Deadline, noSettle: set(args.NoSettle)}
 	ctx, cancel := deadline(ctx, options)
 	defer cancel()
 	device, early, err := h.verbs.open(ctx, request, options)
@@ -114,9 +109,6 @@ func (h *Multitouch) Handle(ctx context.Context, request Request) (Reply, error)
 		return Reply{}, asRefusal(err)
 	}
 	semantics := parsed.Semantics
-	if semantics == "" && args.Semantics != nil {
-		semantics = *args.Semantics
-	}
 	if semantics == "" {
 		semantics = "frames"
 	}
@@ -153,7 +145,7 @@ func (h *Multitouch) Handle(ctx context.Context, request Request) (Reply, error)
 		return Reply{}, err
 	}
 	if o.device.Held == nil {
-		keepAction(ctx, &o.device.Call, "multitouch", nil, o.before)
+		keepAction(ctx, &o.device.Call, "gesture", nil, o.before)
 	}
 	body := &multitouchReply{OK: true, Fingers: len(paths), Duration: number(last - first), Frames: gesture.Frames(steps), Plan: out.plan,
 		Injector: out.injector(), Semantics: semantics, Watched: out.watched}

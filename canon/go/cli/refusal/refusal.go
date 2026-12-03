@@ -14,41 +14,19 @@ import (
 	"frostline/render"
 )
 
-const runLocally = "Run it yourself on your machine and use `frostline forward PORT`."
-const buildLocally = "Build on your machine or build service, then upload the app with `frostline add PATH`."
+const runLocally = "Run it yourself on your machine and use `frostline net forward PORT`."
+const buildLocally = "Build on your machine or build service, then upload the app with `frostline app add PATH`."
 
 // A packager belongs to `frostline rn`: the launch and registration options that used to take one name it.
 const rnUp = "Use `frostline rn up APP --port PORT`."
-const addThenRNUp = "Use `frostline add PATH`, then `frostline rn up APP --port PORT`."
-
-const nameTheDevice = "Name the device on each call with `--device NAME`, or `export FROSTLINE_DEVICE=NAME`; `frostline mcp` still gives each connection its own device."
+const addThenRNUp = "Use `frostline app add PATH`, then `frostline rn up APP --port PORT`."
 
 const lookThenTap = "Use `frostline look --only buttons`, then `frostline tap REF`."
 
-// replaced maps a removed verb to the command that does its job now.
-var replaced = map[string]string{
-	"recipe":     "Use `frostline flow FILE`.",
-	"use":        nameTheDevice,
-	"session":    nameTheDevice,
-	"explore":    "Walk the app from a script: `frostline run check.ts` (d.look, d.tap).",
-	"strip":      "Use `frostline record DIR --seconds N --strip`.",
-	"capture":    "Drive the app while `frostline record DIR --seconds N --video` runs.",
-	"locate":     lookThenTap,
-	"wait-home":  "Use `frostline wait --for first-ui`.",
-	"do":         "Save the steps as a file: `frostline run check.ts` or `frostline flow FILE.yaml`.",
-	"double-tap": "Use `frostline tap X Y --count 2`.",
-	"hold":       "Press and hold: `frostline tap X Y --hold MS`. Drag after a hold: `frostline swipe X1 Y1 X2 Y2 MS --hold MS`.",
-	"client":     "On the box run `frostline serve invite` (a team box: `sudo frostline team add NAME`); on the laptop run the install line it prints, which runs `frostline login INVITE`.",
-	"bench":      "It is a dev script of the release canary now: python3 canon/valtools/release-driver/canary/bench.py (the cells are tap, tree and shot).",
-}
-
-// Removed is the command that does a removed verb or flag's job now, or "".
+// Removed is the command that does a refused flag's job now (a packager or build option that moved off the box), or "".
 func Removed(argv []string) string {
 	if len(argv) == 0 {
 		return ""
-	}
-	if text, ok := replaced[argv[0]]; ok {
-		return text
 	}
 	flags := make(map[string]bool)
 	for _, token := range argv[1:] {
@@ -70,8 +48,8 @@ func Removed(argv []string) string {
 		if packager("--metro", "--metro-url") {
 			return rnUp
 		}
-	case "add":
-		if packager("--metro-url") {
+	case "app":
+		if len(argv) > 1 && argv[1] == "add" && packager("--metro-url") {
 			return addThenRNUp
 		}
 	case "svc", "job", "exec":
@@ -105,8 +83,11 @@ func Removed(argv []string) string {
 		case flags["--recipe"]:
 			return "Use `frostline compare --flow FILE`."
 		}
-	case "flow":
-		if file := flowFile(argv[1:]); strings.EqualFold(filepath.Ext(file), ".json") {
+	case "test":
+		if len(own) < 1 || own[0] != "flow" {
+			break
+		}
+		if file := flowFile(own[1:]); strings.EqualFold(filepath.Ext(file), ".json") {
 			return runLocally // a scoreboard flow runs on your machine
 		}
 	case "wait":
@@ -129,14 +110,17 @@ var olderClientLookFile = regexp.MustCompile(`^/tmp/frostline-look\.[A-Za-z0-9]+
 
 // Command is what the front answers instead of sending argv: the error kind, the message and what to run next, or "" for
 // nothing to refuse.
-func Command(argv []string) (kind render.ClientErrorKind, message, next string) {
+func Command(argv []string, known func(string) bool) (kind render.ClientErrorKind, message, next string, renamed *Renamed) {
+	if found := Rename(argv, known); found != nil {
+		return render.ClientRemoved, found.Message, found.Next, found
+	}
 	if text := Removed(argv); text != "" {
-		return render.ClientRemoved, text, "frostline help"
+		return render.ClientRemoved, text, "frostline help", nil
 	}
 	if message, next = OlderClient(argv, Account()); message != "" {
-		return render.ClientUsage, message, next
+		return render.ClientUsage, message, next, nil
 	}
-	return "", "", ""
+	return "", "", "", nil
 }
 
 // OlderClient answers the old client's call with what to install: the message, and the command that makes the install line.

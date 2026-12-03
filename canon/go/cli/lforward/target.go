@@ -3,6 +3,7 @@ package lforward
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -71,7 +72,7 @@ func ParseSpec(args []string) (Spec, error) {
 		}
 	}
 	if len(rest) != 1 {
-		return Spec{}, fmt.Errorf("%w: frostline forward [NAME:]PORT [--as NAME] [--to HOST:PORT] [--localhost]   (frostline forward --help)", ErrUsage)
+		return Spec{}, fmt.Errorf("%w: frostline net forward [NAME:]PORT [--as NAME] [--to HOST:PORT] [--localhost]   (frostline net forward --help)", ErrUsage)
 	}
 	name, port, _ := splitLast(rest[0])
 	if alias != "" {
@@ -122,4 +123,14 @@ func clip(text string, limit int) string {
 		return text[:limit]
 	}
 	return text
+}
+
+// Loopback reports a checked target whose host is on this machine's loopback: localhost, an address of 127.0.0.0/8, or ::1.
+func Loopback(target string) bool {
+	host, _ := SplitTarget(target)
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
 }

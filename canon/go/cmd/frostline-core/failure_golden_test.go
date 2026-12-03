@@ -32,10 +32,10 @@ func TestEveryCoreRefusalAnswersAsItAlwaysDid(t *testing.T) {
 	}
 	g.Both("observe/next", func(c *service.Request) service.Reply {
 		c.Verb = "look"
-		return renderObservationFailure(c, observeNext(wire.CodeNoSession, "the device is relaunching", "no-session", "frostline wait-stable   (then try again)"))
+		return renderObservationFailure(c, observeNext(wire.CodeNoSession, "the device is relaunching", "no-session", "frostline wait --still   (then try again)"))
 	})
 	g.Both("observe/evidence", func(c *service.Request) service.Reply {
-		c.Verb = "screenshot"
+		c.Verb = "look"
 		return renderObservationFailure(c, service.FailCode(wire.CodeEvidenceUnavailable, "the resident could not supply checked evidence").
 			WithText("why", evidenceWhy(errors.New("read resident tree: boom"))).Outcome())
 	})

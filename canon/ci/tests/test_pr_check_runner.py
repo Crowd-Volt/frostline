@@ -121,7 +121,7 @@ class Runner(unittest.TestCase):
         go = self.repo / 'canon/go'
         go.mkdir(parents=True)
         with (patch.object(mod, 'REPO', self.repo),
-              patch.object(mod, 'changed_paths', return_value=['canon/stack/tools/verbs/update.json']),
+              patch.object(mod, 'changed_paths', return_value=['canon/stack/tools/verbs.json']),
               patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run):
             self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1)
             run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': '0'})

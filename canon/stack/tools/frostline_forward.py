@@ -1,7 +1,7 @@
-"""`frostline forward` (box end): one device reaches NAME:PORT and the bytes leave from the caller's laptop (lab 5 r16).
+"""`frostline net forward` (box end): one device reaches NAME:PORT and the bytes leave from the caller's laptop (lab 5 r16).
 
-The inverse of a port forward, like `adb reverse`. The laptop front (`frostline forward`) starts this agent over the
-channel it already has (`frostline --device D forward agent ...` with frames on stdin/stdout) and keeps the other end:
+The inverse of a port forward, like `adb reverse`. The laptop front (`frostline net forward`) starts this agent over the
+channel it already has (`frostline --device D _forward-agent ...` with frames on stdin/stdout) and keeps the other end:
 
   device app --TCP--> ADDRESS:PORT (this agent) ==frames==> laptop client --TCP--> a target on the laptop's allowlist
 
@@ -539,11 +539,11 @@ class Agent:
         port = int(self.spec['port'])
         mine = any(f.get('port') == port and f.get('address') == device_address(account_net(), os.getuid(), self.device) for f in listing(self.fdir))
         if mine:
-            return ('exists', 'this device already forwards port %d' % port, 'frostline forward ls   (remove it first: frostline forward rm ID)')
+            return ('exists', 'this device already forwards port %d' % port, 'frostline net status   (end it first: frostline net forward PORT --end)')
         try:   # the namespace service (root) computes the address, binds the marked listener and keeps the rules; see frostline_fwlease
             self.listener, control = lease(self.spec, self.device)
         except LeaseRefused as exc:
-            return (exc.kind, str(exc), 'frostline forward ls')
+            return (exc.kind, str(exc), 'frostline net status')
         self.address, target = self.listener.getsockname()
         self.redirected = port != target
         self.control = control
@@ -553,12 +553,12 @@ class Agent:
             with control.makefile('r') as reply:
                 answer = json.loads(reply.readline(2048))
             if answer:
-                return (answer['kind'], answer['message'], 'frostline forward ls')
+                return (answer['kind'], answer['message'], 'frostline net status')
             control.settimeout(None)
             if self.spec.get('localhost'):
                 self.local_control = control
         except (OSError, ValueError):
-            return ('forward-firewall', 'the namespace service did not confirm the lease', 'frostline forward ls')
+            return ('forward-firewall', 'the namespace service did not confirm the lease', 'frostline net status')
         uid = listener_holder(self.address, port)   # review 9 I3: nothing of theirs gets the device's connections
         if uid is not None:
             self.note = ('port %d at %s is also bound by a process of %s (uid %d): your device\'s connections to it go to '
@@ -828,7 +828,7 @@ class Agent:
         self.refresh_session()
         if self.why == 'owner':
             self.mux.send(BYE, 0, {'ok': False, 'error': 'permission', 'message': 'device %s is up for another member: a forward goes '
-                                   'only to your own device' % self.device, 'next': 'frostline devices   (who owns what)'})
+                                   'only to your own device' % self.device, 'next': 'frostline device list   (who owns what)'})
             return 1
         bad = self.bind()
         if bad:

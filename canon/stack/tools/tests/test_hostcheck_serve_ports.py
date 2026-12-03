@@ -1,4 +1,4 @@
-"""frostline doctor --host: a member's serve port held by another account (REVIEW-1684b A4)."""
+"""frostline doctor: a member's serve port held by another account (REVIEW-1684b A4)."""
 
 import sys
 import tempfile

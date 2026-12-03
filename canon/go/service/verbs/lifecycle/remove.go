@@ -17,7 +17,7 @@ import (
 	"frostline/service"
 )
 
-// Remove serves `frostline remove` (frostline_commands.lifecycle.remove): an added app, its copy in the registry and the
+// Remove serves `frostline app remove` (frostline_commands.lifecycle.remove): an added app, its copy in the registry and the
 // records beside it. It has no device of its own. The registry takes the app out by one rename under the install lock, so an
 // add of the same name, made at any moment, files a whole new app or finds none: never half of the old one.
 type Remove struct {
@@ -26,14 +26,14 @@ type Remove struct {
 }
 
 // removeNext is where a caller who named no app goes.
-const removeNext = "frostline apps"
+const removeNext = "frostline app list"
 
 // Handle answers one remove call.
 func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
-	args, ok := typedArgs[schema.RemoveArgs](c.Args)
+	args, ok := typedArgs[schema.AppRemoveArgs](c.Args)
 	if !ok || args.Target == nil {
-		return service.Reply{}, failure(wire.CodeUsage, "remove takes the added app to remove")
+		return service.Reply{}, failure(wire.CodeUsage, "app remove takes the added app to remove")
 	}
 	target := *args.Target
 	var (
@@ -72,10 +72,10 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		for i := range listed {
 			names = append(names, listed[i].Name)
 		}
-		return h.refuseApp(c, "remove", started, &ports.AppError{Class: "not-found", What: "no added app called " + observe.PyRepr(target),
+		return h.refuseApp(c, "app remove", started, &ports.AppError{Class: "not-found", What: "no added app called " + observe.PyRepr(target),
 			Next: removeNext}, map[string]any{"apps": names})
 	case errors.As(err, &refusal):
-		return h.refuseApp(c, "remove", started, refusal, nil)
+		return h.refuseApp(c, "app remove", started, refusal, nil)
 	case err != nil:
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the app could not be removed")
 	}
@@ -84,8 +84,8 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		name = strings.TrimSuffix(filepath.Base(removed.Path), ".app")
 	}
 	res := map[string]any{"ok": true, "removed": name, "path": removed.Path,
-		"note": fmt.Sprintf("its saved data stays on each device (frostline data clear %s)", name)}
-	return h.reply(c, "remove", started, res, func(m status.Marks) []string {
+		"note": fmt.Sprintf("its saved data stays on each device (frostline state clear %s)", name)}
+	return h.reply(c, "app remove", started, res, func(m status.Marks) []string {
 		return []string{fmt.Sprintf("%s remove · removed %s, path %s, note %s", m.OK, name, removed.Path, res["note"])}
 	})
 }

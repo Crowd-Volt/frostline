@@ -1,6 +1,6 @@
 # Frostline install contract: what `add` and `up` need from an app bundle
 
-This document is for the build stream, which builds iOS-simulator `.app` bundles on Linux without Xcode. It covers what `frostline add` and `frostline up` require of a bundle, what they register, and what they compute at `add`, at first launch or in a background pass. It closes with the build-side hints that could be added safely. It was written from the source code only. Nothing was run. The rule it serves: Frostline is judged on Xcode-built apps, so every build-side hint must stay optional. An app must run the same way with every hint deleted.
+This document is for the build stream, which builds iOS-simulator `.app` bundles on Linux without Xcode. It covers what `frostline app add` and `frostline up` require of a bundle, what they register, and what they compute at `add`, at first launch or in a background pass. It closes with the build-side hints that could be added safely. It was written from the source code only. Nothing was run. The rule it serves: Frostline is judged on Xcode-built apps, so every build-side hint must stay optional. An app must run the same way with every hint deleted.
 
 Code read:
 
@@ -27,7 +27,7 @@ Short file names used below:
 
 ## 0. The pipeline in one view
 
-1. **`frostline add SRC`** (`fl:cmd_add`, `flh:add_app`)
+1. **`frostline app add SRC`** (`fl:cmd_add`, `flh:add_app`)
    - Unpacks SRC: a `.app`, a folder holding exactly one `.app`, or a zip/tar holding one (`flh:unpack_source`).
    - Checks it (`flh:check_build`) and moves it to `STATE/apps/<Name>.app`.
    - Records the build it came from (`{sig, copy, at}`) in the state store (table `app_records`; before alpha-4.39 a `<Name>.source.json` file).
@@ -128,7 +128,7 @@ Consequences for the build stream:
 | Learned services | `down` (`_learn_services_at_down`): an app that died without services gets `pending`, then `on` or `off` | `AGENT/services-learned.json`, keyed by **bundle id** | derivable, host-learned | M `fl:2410-2459` |
 | Data container | runner, per `up`: HOME = CFFIXED_USER_HOME = `/Users/runner`, TMPDIR = `/Users/runner/tmp/`. Seeded dirs: `Library/{Preferences,Caches,Application Support}`, `Library/Caches/<bid>`, `Library/Application Support/<bid>/RCTAsyncLocalStorage_V1`, `Documents`, `tmp`, `Library/Keychains`. Preference seeds: `com.apple.assistant.support`, `com.apple.keyboard.preferences`. | `<prefix>/Users/runner`. The prefix is a fresh, empty, owned `STATE/dn-<8hex>/p` (private tmpfs). **Not kept across `up`s**. Kept across relaunches in one session; `relaunch --reset` restores it. | derivable (empty) | M `run.py:1516-1525,1555-1606,2113-2129,3320-3549`, `fl:4274` |
 | Device identifiers (identifierForVendor seed) | runner, created once per device | `PROT/device-identifiers[/devices/<dev>]` | derivable | M `launch:686-699` |
-| User trust roots | `frostline trust add-root` | `STATE/trust/roots`, seeded into each launch home | optional, user state | M `fl:5258-5279`, `run.py:1573-1578` |
+| User trust roots | `frostline device trust` | `STATE/trust/roots`, seeded into each launch home | optional, user state | M `fl:5258-5279`, `run.py:1573-1578` |
 | `.lproj` / localisation | **no handling for the app**: `.lproj` dirs are copied verbatim, no pruning. Every installed launch passes `-AppleLanguages (en) -AppleLocale en_US`. The `.lproj` rule in `resource_view.py` applies only to runtime framework bundles in the view. | - | - | M `launch:849`, `run.py:2504`, `ui-runtime-inputs/resource_view.py:811-831` |
 
 ## 3. What is computed at `add`, at first launch or in a background pass
@@ -195,7 +195,7 @@ frostline down
 frostline up --app /path/to/build/Products/MyApp.app      # stable output path: stable order key
 ```
 
-- Skip `add` in the loop. `add` copies the bundle into `STATE/apps` and `stage_app` copies it again. `add` without `--no-warm` also runs two extra launches. If `add` is used, use `frostline add MyApp.app --name MyApp --no-warm` with a stable name. M `fl:cmd_add`
+- Skip `add` in the loop. `add` copies the bundle into `STATE/apps` and `stage_app` copies it again. `add` without `--no-warm` also runs two extra launches. If `add` is used, use `frostline app add MyApp.app --name MyApp --no-warm` with a stable name. M `fl:cmd_add`
 - Each edit pays: one full bundle copy plus hashing of the changed files (stage), a LaunchServices registration (new staged path), and the normal cold `up`. Disk grows by one bundle plus one LaunchServices store copy per edit until someone deletes `STATE/frostline-apps/<bid>-*` and `PROT/lsd-store/app-*` that no live session uses. M section 4a
 - `relaunch --app` on a services session (`up --variant services`) is faster, but it skips the receipt and `verify_app` and can leave a stale LaunchServices record. Treat it as an experiment, not the contract. M section 4b
 
@@ -223,7 +223,7 @@ frostline up --dev --app BUILD/MyApp.app          # once: the device host (one d
 # edit, build, then either
 frostline relaunch --app BUILD/MyApp.app --until first-ui --json
 # or the build stream's current shape
-frostline add BUILD/MyApp.app --name MyApp --no-warm && frostline relaunch --app STATE/apps/MyApp.app --until first-ui --json
+frostline app add BUILD/MyApp.app --name MyApp --no-warm && frostline relaunch --app STATE/apps/MyApp.app --until first-ui --json
 frostline status --json                           # "app": {display, source, dir, bundle_id, receipt_sha256, executable}, "dev": true
 ```
 
@@ -238,7 +238,7 @@ frostline status --json                           # "app": {display, source, dir
 | 7 order record | key unchanged (app source path); the slot's path is stable, so its app entries stay valid; changed files are skipped by identity. | unchanged |
 | 8 decisions | refused with "run frostline down, then up" when the new build needs what the session did not start with (a File Provider extension: services; a WebKit, SafariServices or AuthenticationServices link). A need that went away is allowed. | `frostline.py _relaunch_stage` |
 | 9 kill | the runner kills the exact PID from `client-pid.txt` when its parent is this generation's stage-two image, whatever the executable is called. M: renamed `CFBundleExecutable`, old app gone at 0.08 s (no 20 s fallback). | `run.py relaunch_kill_app` |
-| ask 2 | `--until first-ui` returns at the first UI frame (a first-UI-only poll every 50 ms; `poll()` could spend 1 s on ui-ready's next frame). `frostline wait-stable` for the rest. | `ReadyWatch.poll_first` |
+| ask 2 | `--until first-ui` returns at the first UI frame (a first-UI-only poll every 50 ms; `poll()` could spend 1 s on ui-ready's next frame). `frostline wait --still` for the rest. | `ReadyWatch.poll_first` |
 | ask 3 | **`--app-only`: built in L4-0141, see §4e.** | §4e |
 
 **Timings (M, medians of 5, save = the build's file rename, first UI from the relaunch's own clock):**
@@ -341,7 +341,7 @@ Build-side practice that keeps today's checks happy (no hint files needed):
 
 | topic | HEAD (`c85d4a3`, lab 4) | main (`2de33af`, canon4.21) |
 |---|---|---|
-| Order-record tracer scope | Follows only the launch's own processes. A concurrent `frostline add` copy in a systemd scope is excluded (L4-0138). M `ra:_in_scope`, `_descends` | Follows every new process of the user. |
+| Order-record tracer scope | Follows only the launch's own processes. A concurrent `frostline app add` copy in a systemd scope is excluded (L4-0138). M `ra:_in_scope`, `_descends` | Follows every new process of the user. |
 | Setup's first order record | taken in `prewarm` right after the launch | `--order later`: deferred to the background job after the shared-cache build (`AGENT/setup-order.json`) |
 | Readiness of native apps | `ui-ready` milestone, or frame-stable after a 60 s grace | Also "settled" (10 s, then 2 s of quiet frame) or "settle-cap" (25 s), **only when no `main.jsbundle` is embedded and no Metro is used** |
 | Everything in sections 1-2 | same | same |

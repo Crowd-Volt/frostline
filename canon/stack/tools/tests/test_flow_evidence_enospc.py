@@ -69,21 +69,7 @@ class FlowFailureEvidence(unittest.TestCase):
 
 
 class WhereTheRoomWent(unittest.TestCase):
-    """lab 4 asks 2 and 3: `doctor` says how much room each file system the run wrote to has, and the session sample carries the device prefix tmpfs use"""
-
-    def test_doctor_names_every_file_system_once_with_free_space_and_inodes(self):
-        import frostline_core as F
-        d = Path(scratch_dir(self.addCleanup, prefix='fl-disk-'))
-        (d / 'run').mkdir()
-        (d / 'prefix').mkdir()
-        with mock.patch.object(F, 'R', d):
-            rows = F.doctor_disk(str(d / 'run'), {'prefix': str(d / 'prefix'), 'frames': str(d / 'prefix')})
-        self.assertGreaterEqual(len(rows), 1)
-        self.assertEqual(len({r['mount'] for r in rows}), len(rows), 'one row per file system')
-        for r in rows:
-            self.assertIn('free_gb', r)
-            self.assertIn('inodes_free_pct', r)
-            self.assertIn(r['what'], ('run record', 'device prefix', 'device frames', 'state tmp'))
+    """lab 4 asks 2 and 3: the session sample carries the device prefix tmpfs use"""
 
     def test_the_sampler_writes_the_prefix_free_space(self):
         import subprocess

@@ -42,9 +42,9 @@ class DiagnosticBroker(unittest.TestCase):
         broker = self.broker(cli)
         for op, args, path, timeout in (
             (
-                "open_url",
+                "device_open_url",
                 {"url": "demo:/account?token=fixture", "wait": 2},
-                ["open-url", "--wait", "2", "demo:/account?token=fixture"],
+                ["device", "open-url", "--wait", "2", "demo:/account?token=fixture"],
                 None,
             ),  # wait is the verb's frame wait, not a kill limit
             (

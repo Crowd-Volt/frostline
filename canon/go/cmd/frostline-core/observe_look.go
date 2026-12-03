@@ -18,7 +18,6 @@ import (
 	"frostline/domain/observe"
 	"frostline/schema"
 	"frostline/service"
-	observeverbs "frostline/service/verbs/observe"
 )
 
 type lookLabelReply struct {
@@ -27,47 +26,45 @@ type lookLabelReply struct {
 
 	ImageReason string               `json:"image_reason,omitempty"`
 	Next        string               `json:"next,omitempty"`
+	Diff        *observe.LabelDiff   `json:"diff,omitempty"`
+	DiffNote    string               `json:"diff_note,omitempty"`
 	Rows        *[]observe.PublicRow `json:"rows,omitempty"`
 	RowsTotal   *int                 `json:"rows_total,omitempty"`
 	ImageBounds *lookBounds          `json:"image_bounds,omitempty"`
 	Blank       *observe.PyFloat     `json:"blank_pct,omitempty"`
 	*observe.LabelSummary
-	HistoryKey  string `json:"_look_session,omitempty"`
-	SHA256      string `json:"sha256,omitempty"`
-	ContentHash string `json:"content_sha256,omitempty"`
-	Colour      string `json:"dominant_colour,omitempty"`
-	State       string `json:"state"`
-	Command     string `json:"cmd"`
-	Verdict     string `json:"verdict"`
-	LabelsNote  string `json:"labels_note,omitempty"`
-	// TreeNote and TreeNext say, in words, that the observer cut the tree read at its limits (soak 11-25, B18).
-	TreeNote  string `json:"tree_note,omitempty"`
-	TreeNext  string `json:"tree_next,omitempty"`
-	Image     []byte `json:"image_b64,omitempty"`
-	InlinePNG []byte `json:"png_b64,omitempty"`
-	Presented []byte `json:"_presented,omitempty"`
-	// URLSchemes and FixtureRoutes are what the running app advertises, as the Python look reports them.
+	HistoryKey    string   `json:"_look_session,omitempty"`
+	SHA256        string   `json:"sha256,omitempty"`
+	ContentHash   string   `json:"content_sha256,omitempty"`
+	Colour        string   `json:"dominant_colour,omitempty"`
+	State         string   `json:"state"`
+	Command       string   `json:"cmd"`
+	Verdict       string   `json:"verdict"`
+	LabelsNote    string   `json:"labels_note,omitempty"`
+	TreeNote      string   `json:"tree_note,omitempty"`
+	TreeNext      string   `json:"tree_next,omitempty"`
+	Image         []byte   `json:"image_b64,omitempty"`
+	InlinePNG     []byte   `json:"png_b64,omitempty"`
+	Presented     []byte   `json:"_presented,omitempty"`
 	URLSchemes    []string `json:"url_schemes"`
 	FixtureRoutes []string `json:"fixture_routes"`
 	frame         lookFrame
 	Generation    uint64 `json:"gen,omitempty"`
 
-	Width        int64             `json:"w"`
-	Height       int64             `json:"h"`
-	Milliseconds float64           `json:"ms"`
-	Orientation  model.Orientation `json:"orientation,omitempty"`
-	Scale        uint8             `json:"scale"`
-	ImageScale   uint8             `json:"image_scale,omitempty"`
-	AppScale     uint8             `json:"app_scale"`
-	Native       bool              `json:"native"`
-	OK           bool              `json:"ok"`
-	// TreeTruncated is true when the observer cut the tree read at its limits.
-	TreeTruncated bool `json:"tree_truncated,omitempty"`
+	Width         int64             `json:"w"`
+	Height        int64             `json:"h"`
+	Milliseconds  float64           `json:"ms"`
+	Orientation   model.Orientation `json:"orientation,omitempty"`
+	Scale         uint8             `json:"scale"`
+	ImageScale    uint8             `json:"image_scale,omitempty"`
+	AppScale      uint8             `json:"app_scale"`
+	Native        bool              `json:"native"`
+	OK            bool              `json:"ok"`
+	TreeTruncated bool              `json:"tree_truncated,omitempty"`
 	// treeSkipped marks a look that did not read the tree (--labels 0): the label count is unknown, not zero.
 	treeSkipped bool
 }
 
-// noteTreeCut says in the reply, in words, that the observer cut the tree read at its limits (soak 11-25, B18).
 func (r *lookLabelReply) noteTreeCut(cut *observe.TreeCut) {
 	if cut == nil {
 		return
@@ -78,16 +75,13 @@ func (r *lookLabelReply) noteTreeCut(cut *observe.TreeCut) {
 
 // lookLabels serves look from the device's resident control socket.
 func lookLabels(ctx context.Context, c *service.Request, state string, uid uint32, owners hostfacts.StateBook,
-	history *lookHistory) (answered service.Reply) {
+	history *lookHistory, diffs *observe.LabelMemory) (answered service.Reply) {
 	args, ok := service.TypedArguments(c.Args).(*schema.LookArgs)
 	if !ok {
 		return observeError(wire.CodeUsage, "invalid look arguments")
 	}
-	if refused := observeverbs.LookUsage(c.Args); refused != nil {
-		return refused.Outcome()
-	}
 	limit := 50
-	opts := observe.LabelOptions{Limit: &limit, Raw: lookFlag(args.Raw)}
+	opts := observe.LabelOptions{Limit: &limit}
 	if args.Labels != nil {
 		limit = int(min(*args.Labels, 50_000))
 	}
@@ -127,7 +121,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		publicRows, generation, geometry = &projected, gen, scene
 		// one shape: the same entries are in labels too (without refs), so a script that reads labels never meets a look without them
 		var treeErr error
-		if labels, _, treeErr = device.Labels(ctx, observe.LabelOptions{Raw: opts.Raw}); treeErr != nil {
+		if labels, _, treeErr = device.Labels(ctx, observe.LabelOptions{}); treeErr != nil {
 			return captureFailure(treeErr)
 		}
 		labels.KeepRoles(*args.Only, opts.Limit)
@@ -138,7 +132,6 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 			return captureFailure(treeErr)
 		}
 	default:
-		// --labels 0 skips the tree read, as the Python look does: the screen is described by its pixels.
 		var geometryErr error
 		if geometry, geometryErr = device.DisplayGeometry(ctx); geometryErr != nil {
 			return captureFailure(geometryErr)
@@ -193,6 +186,11 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		return observeError(wire.CodeStaleSession, "the device session changed during look")
 	}
 	history.compare(c.Principal.UID, &out)
+	if lookFlag(args.Diff) && !skippedTree {
+		if out.Diff = diffs.Diff(fmt.Sprint(c.Principal.UID, device.LookHistoryKey()), labels.Labels); out.Diff == nil {
+			out.DiffNote = "no earlier look in this session: this look is the baseline"
+		}
+	}
 	out.Milliseconds = float64(time.Since(started).Microseconds()) / 1_000
 	body, marshalErr := json.Marshal(out)
 	if marshalErr != nil {
@@ -304,7 +302,7 @@ func addLookPixels(ctx context.Context, session lookCaptureSession, args *schema
 	out.Blank = &blank
 	if summary.BlankPercent >= 99.5 && lookVisibleCount(out) == 0 {
 		out.Verdict = "blank"
-		out.Next = "frostline wait-stable --timeout 20, then frostline doctor --last if it stays blank"
+		out.Next = "frostline wait --still --timeout 20, then frostline autopsy if it stays blank"
 	}
 	current, err := session.Orientation(ctx)
 	if err != nil {

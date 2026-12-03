@@ -98,30 +98,29 @@ func team(t *testing.T, verb, args string, out *statusOut) *service.Request {
 	return memberCall(t, verb, args, "", out, wire.OutputJSON)
 }
 
-func TestDataRefusesWhatItWillNotErase(t *testing.T) {
+func TestStateClearRefusesWhatItWillNotErase(t *testing.T) {
 	t.Parallel()
 	for _, args := range []string{
-		`{"action":"clear"}`,                           // no app, no --all
-		`{"action":"clear","all":true,"target":"App"}`, // both
-		`{"action":"clear","target":"/etc"}`,           // a path
-		`{"action":"clear","target":"../x.app"}`,
-		`{"action":"clear","target":"~/App.app"}`,
-		`{"action":"wipe"}`,
+		`{"action":"clear"}`,                        // no app, no --all
+		`{"action":"clear","all":true,"app":"App"}`, // both
+		`{"action":"clear","app":"/etc"}`,           // a path
+		`{"action":"clear","app":"../x.app"}`,
+		`{"action":"clear","app":"~/App.app"}`,
 	} {
 		f := &fakeSaved{}
-		h := &Data{Reads: savedReads(), Saved: f}
+		h := &State{Reads: savedReads(), Saved: f}
 		var out statusOut
-		reply, err := h.Handle(t.Context(), team(t, "data", args, &out))
+		reply, err := h.clear(t.Context(), team(t, "state clear", args, &out))
 		if err != nil || reply.Code != 2 || reply.Err == nil || len(f.cleared) != 0 {
 			t.Fatalf("%s: %+v %v", args, reply, err)
 		}
-		if obj := jsonOut(t, &out); obj["error"] != "usage" || obj["ok"] != false {
+		if obj := jsonOut(t, &out); obj["error"] != "usage" || obj["ok"] != false || obj["cmd"] != "state clear" {
 			t.Fatalf("%s: %v", args, obj)
 		}
 	}
 }
 
-func TestDataClearRefusesAnAppThatIsRunningAndAnUnnamedStore(t *testing.T) {
+func TestStateClearRefusesAnAppThatIsRunningAndAnUnnamedStore(t *testing.T) {
 	t.Parallel()
 	store := "/s/appdata/alice/com.demo.App"
 	f := &fakeSaved{stores: []appdata.Store{{Key: "alice", Bundle: "com.demo.App", Path: store, Saved: true}}}
@@ -129,11 +128,11 @@ func TestDataClearRefusesAnAppThatIsRunningAndAnUnnamedStore(t *testing.T) {
 	reads := psReads(t, map[string]string{"alice": live})
 	base := savedReads()
 	reads.Apps = base.Apps
-	h := &Data{Reads: reads, Saved: f}
+	h := &State{Reads: reads, Saved: f}
 	var out statusOut
-	c := team(t, "data", `{"action":"clear","target":"com.demo.App"}`, &out)
+	c := team(t, "state clear", `{"action":"clear","app":"com.demo.App"}`, &out)
 	c.Device = "alice"
-	reply, err := h.Handle(t.Context(), c)
+	reply, err := h.clear(t.Context(), c)
 	if err != nil || reply.Code == 0 || len(f.cleared) != 0 {
 		t.Fatalf("%+v %v %v %s", reply, err, f.cleared, out.String())
 	}
@@ -141,9 +140,9 @@ func TestDataClearRefusesAnAppThatIsRunningAndAnUnnamedStore(t *testing.T) {
 		t.Fatalf("%v", obj)
 	}
 	out.Reset()
-	c = team(t, "data", `{"action":"clear","target":"com.nothing.Here"}`, &out)
+	c = team(t, "state clear", `{"action":"clear","app":"com.nothing.Here"}`, &out)
 	c.Device = "alice"
-	if reply, err = h.Handle(t.Context(), c); err != nil || reply.Code != 0 {
+	if reply, err = h.clear(t.Context(), c); err != nil || reply.Code != 0 {
 		t.Fatalf("%+v %v", reply, err)
 	}
 	if obj := jsonOut(t, &out); obj["note"] != "no saved data for com.nothing.Here on device alice" || len(f.cleared) != 0 {
@@ -151,71 +150,125 @@ func TestDataClearRefusesAnAppThatIsRunningAndAnUnnamedStore(t *testing.T) {
 	}
 }
 
-func TestDataClearHandsTheKeychainAndForceWordsToTheErase(t *testing.T) {
+func TestStateClearHandsTheKeychainWordToTheErase(t *testing.T) {
 	t.Parallel()
 	f := &fakeSaved{stores: []appdata.Store{{Key: "bob-dev", Bundle: "com.demo.App"}, {Key: "bob-dev", Bundle: "com.other.App"}, {Key: "default", Bundle: "com.x"}}}
-	reads := savedReads()
-	h := &Data{Reads: reads, Saved: f}
+	h := &State{Reads: savedReads(), Saved: f}
 	var out statusOut
-	c := memberCall(t, "data", `{"action":"clear","all":true,"keep_keychain":true,"force":true}`, "", &out, wire.OutputJSON)
+	c := memberCall(t, "state clear", `{"action":"clear","all":true,"keep_keychain":true}`, "", &out, wire.OutputJSON)
 	c.Device = "bob-dev"
-	if reply, err := h.Handle(t.Context(), c); err != nil || reply.Code != 0 {
+	if reply, err := h.clear(t.Context(), c); err != nil || reply.Code != 0 {
 		t.Fatalf("%+v %v %s", reply, err, out.String())
 	}
-	if len(f.cleared) != 2 || f.cleared[0].Key != "bob-dev" || !f.keep[0] || !f.forced[1] {
+	if len(f.cleared) != 2 || f.cleared[0].Key != "bob-dev" || !f.keep[0] || f.forced[0] || f.forced[1] {
 		t.Fatalf("%v %v %v", f.cleared, f.keep, f.forced)
 	}
 }
 
-func TestSnapshotRefusesNamesAndAppsThatCouldReachAPath(t *testing.T) {
+func TestStateSnapshotVerbsRefuseNamesAndAppsThatCouldReachAPath(t *testing.T) {
 	t.Parallel()
-	for _, args := range []string{
-		`{"action":"rm","snapshot_name":"../other"}`,
-		`{"action":"rm","snapshot_name":"a/b"}`,
-		`{"action":"save","snapshot_name":".hidden","snapshot_app":"Demo"}`,
-		`{"action":"save","snapshot_name":"` + strings.Repeat("a", 65) + `","snapshot_app":"Demo"}`,
-		`{"action":"save","snapshot_name":"ok","snapshot_app":"/etc/passwd"}`,
-		`{"action":"save","snapshot_name":"ok","snapshot_app":"../App.app"}`,
+	for _, c := range []struct{ verb, args string }{
+		{"state rm", `{"action":"rm","name":"../other"}`},
+		{"state rm", `{"action":"rm","name":"a/b"}`},
+		{"state save", `{"action":"save","name":".hidden","app":"Demo"}`},
+		{"state save", `{"action":"save","name":"` + strings.Repeat("a", 65) + `","app":"Demo"}`},
+		{"state save", `{"action":"save","name":"ok","app":"/etc/passwd"}`},
+		{"state save", `{"action":"save","name":"ok","app":"../App.app"}`},
+		{"state save", `{"action":"save","name":"ok"}`},
+		{"state restore", `{"action":"restore","name":"a b"}`},
 	} {
 		f := &fakeSaved{}
-		h := &Snapshot{Reads: savedReads(), Saved: f}
+		h := &State{Reads: savedReads(), Saved: f}
 		var out statusOut
-		reply, err := h.Handle(t.Context(), team(t, "snapshot", args, &out))
-		if err != nil || reply.Code != 2 || len(f.saves)+len(f.removed) != 0 {
-			t.Fatalf("%s: %+v %v", args, reply, err)
+		call := team(t, c.verb, c.args, &out)
+		var reply service.Reply
+		var err error
+		switch c.verb {
+		case "state rm":
+			reply, err = h.rm(t.Context(), call)
+		case "state save":
+			reply, err = h.save(t.Context(), call)
+		default:
+			reply, err = h.restore(t.Context(), call)
+		}
+		if err != nil || reply.Code != 2 || len(f.saves)+len(f.removed)+len(f.restores) != 0 {
+			t.Fatalf("%s %s: %+v %v", c.verb, c.args, reply, err)
 		}
 	}
 }
 
-func TestSnapshotsAreTheMembersOwnAndTheListSaysTheQuota(t *testing.T) {
+func TestStateListIsOneReplyOfTheDataAndTheSnapshotsAndTheQuota(t *testing.T) {
 	t.Parallel()
 	bundle := "com.demo.App"
 	f := &fakeSaved{quota: appdata.Quota{Count: 16, MiB: 8192}, snapshots: map[string][]appdata.Snapshot{
 		"local": {{Name: "fresh", Bundle: &bundle, Bytes: 1000000}}},
+		stores:  []appdata.Store{{Key: "alice", Bundle: bundle, Path: "/s/appdata/alice/com.demo.App", Saved: true}},
 		bundles: map[string]string{"local/fresh": bundle}}
-	h := &Snapshot{Reads: savedReads(), Saved: f}
+	h := &State{Reads: savedReads(), Saved: f}
 	var out statusOut
-	c := team(t, "snapshot", `{"action":"list"}`, &out)
+	c := team(t, "state list", `{}`, &out)
 	c.Output = wire.OutputHuman
-	if reply, err := h.Handle(t.Context(), c); err != nil || reply.Code != 0 || !strings.Contains(out.String(), "fresh") || strings.Contains(out.String(), "bobs") {
+	if reply, err := h.list(t.Context(), c); err != nil || reply.Code != 0 || !strings.Contains(out.String(), "fresh") || !strings.Contains(out.String(), bundle) {
 		t.Fatalf("%+v %v %q", reply, err, out.String())
 	}
 	out.Reset()
-	_, _ = h.Handle(t.Context(), team(t, "snapshot", `{"action":"list"}`, &out))
+	_, _ = h.list(t.Context(), team(t, "state list", `{}`, &out))
 	obj := jsonOut(t, &out)
-	if q, _ := obj["quota"].(map[string]any); obj["count"] != 1.0 || q["max_count"] != 16.0 || q["max_mib"] != 8192.0 || obj["next"] != "frostline snapshot rm NAME   (frees one)" {
+	q, _ := obj["quota"].(map[string]any)
+	data, _ := obj["data"].([]any)
+	snaps, _ := obj["snapshots"].([]any)
+	if obj["cmd"] != "state list" || obj["count"] != 1.0 || q["max_count"] != 16.0 || q["max_mib"] != 8192.0 || len(data) != 1 || len(snaps) != 1 ||
+		obj["next"] != "frostline state rm NAME   (frees one)" {
 		t.Fatalf("%v", obj)
 	}
-	out.Reset()
-	reply, err := h.Handle(t.Context(), team(t, "snapshot", `{"action":"rm","snapshot_name":"bobs"}`, &out))
-	if err != nil || reply.Code == 0 || len(f.removed) != 0 { // alice has no snapshot of that name: it is not found, and bob's is untouched
+}
+
+// state list merges the listing of an erasable store (it was `data list`: exempt) with the caller's snapshots (`snapshot list`: owner
+// gated). It must show the snapshots of the caller only, and the data of the device a call names (a pinned token's) only: no other
+// member's data or snapshots.
+func TestStateListShowsNeitherAnotherMembersSnapshotsNorAnotherDevicesData(t *testing.T) {
+	t.Parallel()
+	bundle := "com.demo.App"
+	f := &fakeSaved{quota: appdata.Quota{Count: 16, MiB: 8192}, snapshots: map[string][]appdata.Snapshot{
+		"local":   {{Name: "mine", Bundle: &bundle, Bytes: 10}},
+		"mallory": {{Name: "mallorys-login", Bundle: &bundle, Bytes: 10}},
+		"bob":     {{Name: "bobs", Bundle: &bundle, Bytes: 10}}},
+		stores: []appdata.Store{{Key: "alice", Bundle: bundle, Path: "/s/appdata/alice/com.demo.App"}, {Key: "u1002-a", Bundle: "com.bob.App", Path: "/s/appdata/u1002-a/com.bob.App"}}}
+	h := &State{Reads: savedReads(), Saved: f}
+	var out statusOut
+	c := team(t, "state list", `{}`, &out)
+	c.Device = "alice"
+	if reply, err := h.list(t.Context(), c); err != nil || reply.Code != 0 {
+		t.Fatalf("%+v %v %q", reply, err, out.String())
+	}
+	body := out.String()
+	for _, secret := range []string{"mallorys-login", "bobs", "com.bob.App", "u1002-a"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("state list shows %q to a caller who may not see it: %s", secret, body)
+		}
+	}
+	if !strings.Contains(body, "mine") || !strings.Contains(body, "com.demo.App") {
+		t.Errorf("state list leaves out the caller's own: %s", body)
+	}
+}
+
+func TestStateRmAndTheSnapshotsAreTheCallersOwn(t *testing.T) {
+	t.Parallel()
+	bundle := "com.demo.App"
+	f := &fakeSaved{quota: appdata.Quota{Count: 16, MiB: 8192}, snapshots: map[string][]appdata.Snapshot{
+		"local": {{Name: "fresh", Bundle: &bundle, Bytes: 1000000}}},
+		bundles: map[string]string{"local/fresh": bundle, "bob/bobs": bundle}}
+	h := &State{Reads: savedReads(), Saved: f}
+	var out statusOut
+	reply, err := h.rm(t.Context(), team(t, "state rm", `{"action":"rm","name":"bobs"}`, &out))
+	if err != nil || reply.Code == 0 || len(f.removed) != 0 { // the caller has no snapshot of that name: it is not found, and bob's is untouched
 		t.Fatalf("%+v %v %v", reply, err, f.removed)
 	}
 	if obj := jsonOut(t, &out); obj["error"] != "not-found" || obj["message"] != "no snapshot called bobs" {
 		t.Fatalf("%v", obj)
 	}
 	out.Reset()
-	if reply, err = h.Handle(t.Context(), team(t, "snapshot", `{"action":"rm","snapshot_name":"fresh"}`, &out)); err != nil || reply.Code != 0 {
+	if reply, err = h.rm(t.Context(), team(t, "state rm", `{"action":"rm","name":"fresh"}`, &out)); err != nil || reply.Code != 0 {
 		t.Fatalf("%+v %v", reply, err)
 	}
 	if obj := jsonOut(t, &out); obj["removed"] != "fresh" || obj["action"] != "rm" || len(f.removed) != 1 || f.removed[0] != "local/fresh" {
@@ -223,36 +276,36 @@ func TestSnapshotsAreTheMembersOwnAndTheListSaysTheQuota(t *testing.T) {
 	}
 }
 
-func TestSnapshotSaveAndRestoreAskTheSavedDataForTheCallersOwnStore(t *testing.T) {
+func TestStateSaveAndRestoreAskTheSavedDataForTheCallersOwnStore(t *testing.T) {
 	t.Parallel()
 	f := &fakeSaved{bundles: map[string]string{"local/login": "com.demo.App"}}
-	h := &Snapshot{Reads: savedReads(), Saved: f}
+	h := &State{Reads: savedReads(), Saved: f}
 	var out statusOut
-	c := team(t, "snapshot", `{"action":"save","snapshot_name":"login","snapshot_app":"Demo","force":true,"limit_mib":64}`, &out)
+	c := team(t, "state save", `{"action":"save","name":"login","app":"Demo","replace":true}`, &out)
 	c.Device = "alice"
-	if reply, err := h.Handle(t.Context(), c); err != nil || reply.Code != 0 || len(f.saves) != 1 {
+	if reply, err := h.save(t.Context(), c); err != nil || reply.Code != 0 || len(f.saves) != 1 {
 		t.Fatalf("%+v %v %s", reply, err, out.String())
 	}
-	if s := f.saves[0]; s.Member != "local" || s.Name != "login" || s.App != "Demo" || s.From != (ports.StoreRef{Key: "alice", Bundle: "com.demo.App"}) || !s.Replace || s.LimitMiB != 64 {
+	if s := f.saves[0]; s.Member != "local" || s.Name != "login" || s.App != "Demo" || s.From != (ports.StoreRef{Key: "alice", Bundle: "com.demo.App"}) || !s.Replace {
 		t.Fatalf("%+v", s)
 	}
 	obj := jsonOut(t, &out)
-	if obj["action"] != "save" || obj["snapshot"] != "login" || obj["bundle_id"] != "com.demo.App" || obj["device"] != "alice" || obj["replaced"] != true {
+	if obj["cmd"] != "state save" || obj["action"] != "save" || obj["snapshot"] != "login" || obj["bundle_id"] != "com.demo.App" || obj["device"] != "alice" || obj["replaced"] != true {
 		t.Fatalf("%v", obj)
 	}
 	out.Reset()
-	c = team(t, "snapshot", `{"action":"restore","snapshot_name":"login"}`, &out)
+	c = team(t, "state restore", `{"action":"restore","name":"login"}`, &out)
 	c.Device = "alice-2"
-	if reply, err := h.Handle(t.Context(), c); err != nil || reply.Code != 0 || len(f.restores) != 1 {
+	if reply, err := h.restore(t.Context(), c); err != nil || reply.Code != 0 || len(f.restores) != 1 {
 		t.Fatalf("%+v %v %s", reply, err, out.String())
 	}
 	if r := f.restores[0]; r.Member != "local" || r.Name != "login" || r.Device != "alice-2" || r.Into != (ports.StoreRef{Key: "alice-2", Bundle: "com.demo.App"}) {
 		t.Fatalf("%+v", r)
 	}
 	out.Reset()
-	c = team(t, "snapshot", `{"action":"restore","snapshot_name":"nothing"}`, &out)
-	reply, _ := h.Handle(t.Context(), c)
-	if obj := jsonOut(t, &out); reply.Code == 0 || obj["error"] != "not-found" || obj["next"] != "frostline snapshot list" {
+	c = team(t, "state restore", `{"action":"restore","name":"nothing"}`, &out)
+	reply, _ := h.restore(t.Context(), c)
+	if obj := jsonOut(t, &out); reply.Code == 0 || obj["error"] != "not-found" || obj["next"] != "frostline state list" {
 		t.Fatalf("%+v %v", reply, obj)
 	}
 }
@@ -260,42 +313,19 @@ func TestSnapshotSaveAndRestoreAskTheSavedDataForTheCallersOwnStore(t *testing.T
 func TestASavedRefusalIsAnsweredAsTheCLIAnsweredIt(t *testing.T) {
 	t.Parallel()
 	f := &fakeSaved{err: &ports.SavedError{Kind: "usage", Message: "the saved data exceeds the limit of 1048576 bytes", Bytes: 3145728, Limit: 1048576,
-		Next: "retry with --limit-mib N (the data is at least 3145728 bytes)"}}
-	h := &Snapshot{Reads: savedReads(), Saved: f}
+		Next: "retry with a smaller app (the data is at least 3145728 bytes)"}}
+	h := &State{Reads: savedReads(), Saved: f}
 	var out statusOut
-	c := team(t, "snapshot", `{"action":"save","snapshot_name":"x","snapshot_app":"Demo"}`, &out)
+	c := team(t, "state save", `{"action":"save","name":"x","app":"Demo"}`, &out)
 	c.Device = "alice"
-	reply, err := h.Handle(t.Context(), c)
+	reply, err := h.save(t.Context(), c)
 	obj := jsonOut(t, &out)
-	if err != nil || reply.Code != 2 || obj["error"] != "usage" || obj["bytes"] != 3145728.0 || obj["limit"] != 1048576.0 || !strings.HasPrefix(obj["next"].(string), "retry with --limit-mib N") { //nolint:forcetypeassert // a test reads the JSON it asked for
+	if err != nil || reply.Code != 2 || obj["error"] != "usage" || obj["bytes"] != 3145728.0 || obj["limit"] != 1048576.0 || !strings.HasPrefix(obj["next"].(string), "retry with a smaller app") { //nolint:forcetypeassert // a test reads the JSON it asked for
 		t.Fatalf("%+v %v %v", reply, err, obj)
 	}
 	var saved *ports.SavedError
 	if !errors.As(f.err, &saved) {
 		t.Fatal("setup")
-	}
-}
-
-func TestTheThreadSnapshotAsksTheRuntimeAndTakesNoOutPath(t *testing.T) {
-	t.Parallel()
-	var asked float64
-	h := &Snapshot{Reads: savedReads(), Saved: &fakeSaved{}}
-	h.State = stepReader(func(phase string, flags []string) (map[string]json.RawMessage, error) {
-		if phase == "threads" {
-			asked = 20
-			return map[string]json.RawMessage{"ok": json.RawMessage(`true`), "snapshot": json.RawMessage(`"/runs/r1/stallsnap/1-manual"`), "processes": json.RawMessage(`4`)}, nil
-		}
-		return nil, errors.New("unexpected " + phase)
-	})
-	var out statusOut
-	reply, err := h.Handle(t.Context(), memberCall(t, "snapshot", `{"out":"/home/bob/x"}`, "", &out, wire.OutputJSON))
-	if err != nil || reply.Code != 2 || asked != 0 || jsonOut(t, &out)["error"] != "usage" {
-		t.Fatalf("%+v %v %v %q", reply, err, asked, out.String())
-	}
-	out.Reset()
-	if reply, err = h.Handle(t.Context(), memberCall(t, "snapshot", `{}`, "", &out, wire.OutputJSON)); err != nil || reply.Code != 0 || asked != 20 ||
-		jsonOut(t, &out)["snapshot"] != "/runs/r1/stallsnap/1-manual" {
-		t.Fatalf("%+v %v %v %q", reply, err, asked, out.String())
 	}
 }
 

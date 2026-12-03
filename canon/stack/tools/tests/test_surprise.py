@@ -51,7 +51,7 @@ class Surprise(unittest.TestCase):
 
         config = '--surprise-config={"visual":false,"masks":[],"keep":[]}'
         parser = F.parser()
-        for argv in (['tap', '201', '310'], ['swipe', '22', '800', '24', '150'], ['pinch', '201', '310', '2']):
+        for argv in (['tap', '201', '310'], ['swipe', '22', '800', '24', '150'], ['gesture', 'pinch', '201', '310', '2']):
             with self.subTest(argv=argv):
                 self.assertFalse(F.action_rows_requested(parser.parse_args(argv)))
                 self.assertTrue(F.action_rows_requested(parser.parse_args(argv + [config])))

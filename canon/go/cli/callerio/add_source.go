@@ -18,7 +18,7 @@ import (
 	"frostline/schema"
 )
 
-// What `frostline add` asks of its caller's side that no other verb does: an archive file is a source (the box unpacks it),
+// What `frostline app add` asks of its caller's side that no other verb does: an archive file is a source (the box unpacks it),
 // a file the tree cannot carry is refused rather than left out, and the build's identity is sent so an unchanged build is
 // kept as it is.
 
@@ -80,10 +80,10 @@ func refuseMissing(args schema.RawArgs) error {
 		_, err := os.Lstat(source)
 		absolute, absErr := filepath.Abs(source)
 		if err != nil && absErr == nil && registryPath(absolute) {
-			// `frostline apps` prints this path, which the caller cannot read: another account's folder on a team box, a path of
+			// `frostline app list` prints this path, which the caller cannot read: another account's folder on a team box, a path of
 			// the device namespace on a one-person box.
 			name := strings.TrimSuffix(filepath.Base(absolute), ".app")
-			return &InputRefusal{Message: source + " is in the app registry: an added app needs no add. Launch it by name: `frostline up " + name + "` (frostline apps)"}
+			return &InputRefusal{Message: source + " is in the app registry: an added app needs no add. Launch it by name: `frostline up " + name + "` (frostline app list)"}
 		}
 		if errors.Is(err, os.ErrNotExist) {
 			return &InputRefusal{Message: "no file or folder at " + source}
@@ -92,7 +92,7 @@ func refuseMissing(args schema.RawArgs) error {
 	return nil
 }
 
-// namespaceApps is the registry as `frostline apps` names it on a one-person box (the state's path inside its namespace).
+// namespaceApps is the registry as `frostline app list` names it on a one-person box (the state's path inside its namespace).
 const namespaceApps = "/var/lib/frostline/apps/"
 
 // registryPath reports whether path names an app of the registry.

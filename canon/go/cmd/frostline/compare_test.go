@@ -63,7 +63,8 @@ func TestCompareRunsThroughTheFrontAndReportsEachExitCode(t *testing.T) {
 			calls = nil
 			invoke := func(_ context.Context, args []string) (int, compare.Answer) {
 				calls = append(calls, args)
-				if args[0] == "flow" {
+				if args[0] == "test" && args[1] == "flow" {
+					args = args[1:] // the words after `test`: the fixture reads them as the flow's own
 					dir := filepath.Join(args[3], "observe")
 					_ = os.MkdirAll(dir, 0o755) // #nosec G301 -- a test fixture
 					png := picture
@@ -86,7 +87,7 @@ func TestCompareRunsThroughTheFrontAndReportsEachExitCode(t *testing.T) {
 			for _, call := range calls {
 				verbs = append(verbs, call[0])
 			}
-			if strings.Join(verbs, " ") != "up flow relaunch flow relaunch flow" {
+			if strings.Join(verbs, " ") != "up test relaunch test relaunch test" {
 				t.Errorf("verbs %v", verbs)
 			}
 		})

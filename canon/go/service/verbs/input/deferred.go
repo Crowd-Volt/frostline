@@ -18,7 +18,7 @@ import (
 
 // deferredNote is what a reply says in place of the effect.
 const deferredNote = "settling in the background: the effect is in `previous_input` of the next look, input or wait on this device " +
-	"(--settle waits for it in this call)"
+	"(without --no-settle the call waits for it)"
 
 // previousInput is the object a later reply carries for an input that did not wait: the reply's own watch keys, for the call
 // that sent it.
@@ -55,7 +55,7 @@ func (v *Verbs) handOver(call *service.Request, device *tapservice.Call, input *
 	return &Watched{Settled: &settling, SettleNote: deferredNote}
 }
 
-// settleLater is handOver for the injector-plan inputs (swipe, key, type, tap-label): they aim at no element.
+// settleLater is handOver for the injector-plan inputs (swipe, key, type, a tap by label): they aim at no element.
 func (v *Verbs) settleLater(o *opened, receipt model.ActionReceipt, release func()) *Watched {
 	return v.handOver(o.request.Call, &o.device.Call, &model.TapArgs{}, receipt, o.before, release, o.refine)
 }

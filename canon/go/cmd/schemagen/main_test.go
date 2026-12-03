@@ -6,7 +6,7 @@ import (
 )
 
 func TestGeneratedCatalog(t *testing.T) {
-	input := "../../../stack/tools/verbs"
+	input := "../../../stack/tools"
 	checkedIn := "../../schema/catalog_gen.go"
 	if err := run(input, checkedIn, true); err != nil {
 		t.Fatal(err)

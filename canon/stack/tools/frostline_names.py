@@ -38,7 +38,7 @@ def _core_steps() -> frozenset[str]:
     try:
         verbs = json.loads(
             Path(__file__).with_name("verbs.json").read_text(encoding="utf-8")
-        )["verbs"]
+        )["operations"]
     except (OSError, ValueError, KeyError) as error:
         raise SystemExit(
             f"frostline: the kit has no readable verb catalog (verbs.json): {error}"

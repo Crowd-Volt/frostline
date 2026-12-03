@@ -22,7 +22,7 @@ FCL = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
 spec.loader.exec_module(FCL)
 
-# a stand-in for `sudo -u frostline frostline ...`: record writes frames/ into DIR
+# a stand-in for `sudo -u frostline frostline ...`: motion stop writes frames/ into DIR
 FAKE = textwrap.dedent('''
     import json, os, sys, time
     from pathlib import Path
@@ -35,12 +35,12 @@ FAKE = textwrap.dedent('''
         assert not (flow.parent.parent / 'private.env').exists()
         assert not (flow.parent.parent / 'app-source.ts').exists()
         print(json.dumps({'ok': True}))
-    elif a[0] == 'take':
-        d = Path(a[1])
+    elif a[0] == 'motion' and a[1] == 'stop':
+        d = Path(a[2])
         (d / 'frames').mkdir(exist_ok=True)
         (d / 'frames' / '000000.png').write_bytes(b'png')
         (d / 'take.json').write_text('{}')
-        print(json.dumps({'ok': True, 'cmd': 'take', 'out': str(d), 'frames': 1}))
+        print(json.dumps({'ok': True, 'cmd': 'motion', 'out': str(d), 'frames': 1}))
 ''')
 
 
@@ -123,43 +123,30 @@ class ClientOutputs(unittest.TestCase):
 
 
 
-    def test_take_lands_in_a_directory_the_service_user_cannot_write(self) -> None:
-        """4.38.8 smoke: `take /home/MEMBER/take-ok` said "cannot write into a log only the administrator can read": the CLI runs as
-        the service user, which cannot make a directory in a member's home. take is staged like record: the CLI writes a private
+    def test_motion_stop_lands_in_a_directory_the_service_user_cannot_write(self) -> None:
+        """4.38.8 smoke: `motion stop /home/MEMBER/m` said "cannot write into a log only the administrator can read": the CLI runs as
+        the service user, which cannot make a directory in a member's home. The output is staged: the CLI writes a private
         stage, this client copies it into DIR as the caller, and the answer names DIR."""
         dest = self.t / 'home' / 'take-ok'
         dest.parent.mkdir()
-        rc, out, _ = self.run_client(['take', str(dest), '--step', 'tap 200 400', '--step', 'look', '--frame-step', '60', '--until-still=900'], 'take')
+        rc, out, _ = self.run_client(['motion', 'stop', str(dest)], 'motion')
         self.assertEqual(rc, 0, out)
         given = json.loads(self.seen.read_text())
-        self.assertTrue(given[1].startswith(str(self.stages)), given)   # the CLI never wrote DIR itself
-        self.assertEqual(given[2:], ['--step', 'tap 200 400', '--step', 'look', '--frame-step', '60', '--until-still=900'])
+        self.assertTrue(given[2].startswith(str(self.stages)), given)   # the CLI never wrote DIR itself
         self.assertEqual((dest / 'frames' / '000000.png').read_bytes(), b'png')
         self.assertEqual(os.stat(dest / 'take.json').st_uid, os.getuid())
         self.assertEqual(json.loads(out.strip().splitlines()[-1])['out'], str(dest))
         self.assertEqual(list(self.stages.iterdir()), [])
 
-    def test_take_into_a_directory_with_files_is_the_takes_own_refusal(self) -> None:
-        dest = self.t / 'used'
-        dest.mkdir()
-        (dest / 'mine.txt').write_text('keep')
-        rc, out, _ = self.run_client(['take', str(dest), '--frame-step', '60'], 'take')
-        o = json.loads(out.strip().splitlines()[-1])
-        self.assertEqual((rc, o['error']), (2, 'usage'))
-        self.assertIn(f'{dest} is not empty: take writes a new directory', o['message'])
-        self.assertEqual((dest / 'mine.txt').read_text(), 'keep')
-        self.assertFalse(self.seen.exists())
-        self.assertEqual(list(self.stages.iterdir()), [])
-
     @unittest.skipIf(os.geteuid() == 0, 'root can write anywhere')
-    def test_take_into_a_directory_the_caller_cannot_write_names_it(self) -> None:
+    def test_motion_stop_into_a_directory_the_caller_cannot_write_names_it(self) -> None:
         dest = self.t / 'ro3'
         dest.mkdir(mode=0o555)
-        rc, out, _ = self.run_client(['take', str(dest / 'take'), '--frame-step', '60'], 'take')
+        rc, out, _ = self.run_client(['motion', 'stop', str(dest / 'motion')], 'motion')
         o = json.loads(out.strip().splitlines()[-1])
         self.assertEqual((rc, o['error']), (2, 'permission'))
         self.assertIn(str(dest), o['message'])
-        self.assertIn('frostline take /tmp/take1', o['next'])
+        self.assertIn('frostline motion stop /tmp/motion', o['next'])
         self.assertFalse(self.seen.exists())
 
 

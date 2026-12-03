@@ -1,6 +1,6 @@
 """lab 4 L4-0138 (TRIAGE #35): a pass must need drawn content.
 
-The ui-tree comes from the app's accessibility model, which exists whether or not the app drew anything: Habo and Open Food
+The look --raw comes from the app's accessibility model, which exists whether or not the app drew anything: Habo and Open Food
 Facts (Flutter, no Metal) list their onboarding labels over a white screen, and passed usable and core on labels alone
 (canon4.20 runs, MEASURED). These checks look at the frame instead:
 
@@ -11,7 +11,7 @@ Facts (Flutter, no Metal) list their onboarding labels over a white screen, and 
 - label_nodes(nodes): the nodes a drawn-label count may use: a label, a frame on screen below the status bar, and not a
   backdrop (a node covering most of the screen, e.g. Flutter's LaunchBackground).
 
-Pure functions over a PNG; run.py adds the OCR fallback (`frostline ocr --text`) for a node whose frame is off."""
+Pure functions over a PNG; run.py adds the OCR fallback (`frostline _ocr --text`) for a node whose frame is off."""
 SCREEN_W, SCREEN_H = 402.0, 874.0
 STATUS_BAR_PT = 54     # as run.py STATUS_BAR_PX: the clock and indicators are drawn by the host, not the app
 INK_DELTA = 40         # a channel differing this much from the box's dominant colour counts as ink

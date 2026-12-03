@@ -29,7 +29,9 @@ const lifecycleOracleDir = "../../service/verbs/lifecycle/testdata"
 
 // extras are the keys a Go reply carries beyond the Python one: the envelope (cmd, ms) and the pids and prefix a ps row now
 // names, which `down` and `stats` read.
-var lifecycleExtras = map[string]bool{"cmd": true, "ms": true, "pids": true, "prefix": true}
+var lifecycleExtras = map[string]bool{"cmd": true, "ms": true, "pids": true, "prefix": true,
+	// what `device list` carries of what `ps` told of each live device (the devices oracle is `devices`, from before the merge)
+	"age_s": true, "remaining_s": true, "supervisor_pid": true, "processes": true, "forwards": true, "status": true, "next": true, "launch_failure": true}
 
 func loadLifecycleOracle(t *testing.T, name string, into any) {
 	t.Helper()
@@ -145,8 +147,8 @@ func TestDeviceTypesMatchPythonOracle(t *testing.T) {
 	var want any
 	loadLifecycleOracle(t, "types_oracle.json", &want)
 	h := &lifecycleverbs.Devices{Reads: fixtureReads(t, nil, 1100, nil)}
-	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{}}, Args: devicesArgs(t, `{"action":"types"}`)}
-	if d := sameJSON("types", want, runLifecycleVerb(t, h.Handle, c)); d != "" {
+	c := &service.Request{Caller: service.Caller{Principal: principal.Principal{}}, Args: devicesArgs(t, "device types", `{}`)}
+	if d := sameJSON("types", want, runLifecycleVerb(t, h.ListTypes, c)); d != "" {
 		t.Error(d)
 	}
 }
@@ -170,7 +172,7 @@ func TestDevicesMatchPythonOracle(t *testing.T) {
 			reads.BgFrozen = func() *lifecycle.BgPause { return &lifecycle.BgPause{Launching: true} }
 		}
 		h := &lifecycleverbs.Devices{Reads: reads}
-		c := &service.Request{Caller: service.Caller{Principal: principal.Principal{}}, Args: devicesArgs(t, `{"all":`+strconv.FormatBool(all)+`}`)}
+		c := &service.Request{Caller: service.Caller{Principal: principal.Principal{}}, Args: devicesArgs(t, "device list", `{"all":`+strconv.FormatBool(all)+`}`)}
 		if d := sameJSON("devices["+name+"]", o.Cases[name], runLifecycleVerb(t, h.Handle, c)); d != "" {
 			t.Error(d)
 		}
@@ -240,7 +242,7 @@ func TestPsFailureShape(t *testing.T) {
 		next  string
 		exit  int
 	}{
-		{lifecycle.ErrProcDeadline, wire.CodeDeadline, "timeout", "retry frostline ps", 5},
+		{lifecycle.ErrProcDeadline, wire.CodeDeadline, "timeout", "retry frostline doctor", 5},
 		{os.ErrPermission, wire.CodeDeviceFailure, "internal", "frostline doctor", 22},
 	} {
 		reads := fixtureReads(t, map[string]json.RawMessage{}, 1100, nil)
@@ -250,15 +252,15 @@ func TestPsFailureShape(t *testing.T) {
 		o, _ := (&lifecycleverbs.Ps{Reads: reads}).Handle(context.Background(), c)
 		var body map[string]any
 		if o.Err == nil || o.Code != tc.exit || o.Err.Code != tc.code || json.Unmarshal(out.Bytes(), &body) != nil ||
-			body["ok"] != false || body["error"] != tc.class || body["phase"] != "process-inspection" || body["next"] != tc.next || body["cmd"] != "ps" {
+			body["ok"] != false || body["error"] != tc.class || body["phase"] != "process-inspection" || body["next"] != tc.next || body["cmd"] != "_ps" {
 			t.Fatalf("exit %d err %+v body %s", o.Code, o.Err, out.String())
 		}
 	}
 }
 
-func devicesArgs(t *testing.T, raw string) service.Args {
+func devicesArgs(t *testing.T, verb, raw string) service.Args {
 	t.Helper()
-	args, err := service.NativeDecoders(catalog())["devices"](json.RawMessage(raw))
+	args, err := service.NativeDecoders(catalog())[verb](json.RawMessage(raw))
 	if err != nil {
 		t.Fatal(err)
 	}

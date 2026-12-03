@@ -78,7 +78,7 @@ struct ParityJSONReceipt: View {
     let id: String
     let fields: [String: Any]
 
-    /// Readers that cap an accessibility label (Frostline's `ui-tree` cuts at 240 characters) get the same JSON in
+    /// Readers that cap an accessibility label (Frostline's `look --raw` cuts at 240 characters) get the same JSON in
     /// 200-character pieces: `<id>.c0`, `<id>.c1`, ... Concatenate them in order. XCUITest reads the full label instead.
     static let chunkSize = 200
 

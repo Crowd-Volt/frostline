@@ -6,7 +6,7 @@
     "tap",
     "200",
     "500",
-    "--no-wait"
+    "--no-settle"
   ],
   "env": {
     "HOME": "{home}",

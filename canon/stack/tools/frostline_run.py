@@ -67,8 +67,6 @@ RUN_LOG_BYTES = 16 * 1024
 RUN_LOG_SOURCES = ('js', 'native', 'app-stdout')
 AUTOPSY_BYTES = 128 * 1024      # the autopsy command's own JSON budget
 CLEANUP_BUDGET_S = 20          # wall budget of the teardown of what a run left running (a take)
-DEFAULT_TAKE_S, MAX_TAKE_S = 30, 120   # a run-started recording always ends itself (a killed client cannot stop it)
-MAX_OPEN_TAKES = 2             # recordings one run may have going at once (the teardown stops each)
 MAX_AFTER_FAILURE = 50         # frames a guest may still send after its run failed, each answered `run-stopped`, before the stream is closed
 
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
@@ -84,7 +82,7 @@ NO_IMAGE_CHANNEL = 'no-image-channel'   # image_reason when the caller cannot re
 
 # Agent check files (verbs.json code_mode.check_files): read where the caller runs, by `frostline run FILE` (the Go MCP
 # server has its own reader, canon/go/api/mcp/tools.go agentFile, with the same contract).
-CHECK_FILES = json.loads(Path(__file__).with_name('verbs.json').read_text())['code_mode']['check_files']
+CHECK_FILES = CODE.catalog()['code_mode']['check_files']
 
 
 def timeout_advice(timeout: object) -> str:
@@ -361,6 +359,14 @@ def _num(v, name, lo=None, hi=None):
     return fv
 
 
+def _flag(args, name):
+    """an option that is a switch: true or absent (a number or a string is not one)"""
+    value = args.get(name, False)
+    if type(value) is not bool:
+        raise ValueError(f'{name} is true or false')
+    return value
+
+
 def _int(v, name, lo=None, hi=None):
     if isinstance(v, bool) or not isinstance(v, int):
         raise ValueError('%s must be an integer' % name)
@@ -401,21 +407,19 @@ ARG_KEYS = {
     'artifacts': 'action id cursor limit range',
     'watch': 'action target frames scale expectedEnd',
     'record': 'target path seconds scale video',
-    'tap': 'ref label text x y contains index wait hold_ms settle',
-    'type': 'target text submit replace via settle',
-    'swipe': 'x1 y1 x2 y2 ms settle', 'key': 'name count hold settle', 'back': 'timeout',
+    'tap': 'ref label text x y contains index wait scroll hold_ms settle',
+    'type': 'into text submit clear via settle',
+    'swipe': 'x1 y1 x2 y2 ms curve hold_ms settle', 'key': 'name count hold_ms settle',
     'wait': 'label gone contains still ms timeout or_after',
     'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff allLabels raw',
-    'screenshot': 'path native scale',
-    'take': 'action seconds video dir',
-    'open_url': 'url wait', 'logs': 'source tail grep since_last',
-    'net_probe': 'url timeout', 'autopsy': '', 'forward_status': '',
-    'up': 'app minutes appearance', 'down': '', 'relaunch': '',
-    'devices': '', 'snapshot': 'timeout', 'rotate': 'orientation',
-    'appearance': 'style', 'inspect': '',
+    'device_open_url': 'url wait', 'logs': 'source tail grep since_last',
+    'net_probe': 'url timeout', 'autopsy': '', 'net_status': '',
+    'up': 'app minutes appearance clearState', 'down': '', 'relaunch': 'clearState',
+    'device_list': 'all', 'device_rotate': 'orientation',
+    'device_appearance': 'style', 'inspect': '',
 }
 GUEST_OPS = ('device', 'watch', 'tree', 'rows', 'artifacts', 'search', 'uncaught', 'clock')
-BOOL_KEYS = {'settle', 'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native', 'raw'}
+BOOL_KEYS = {'settle', 'contains', 'clear', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native', 'raw'}
 
 
 APPEARANCES = ('light', 'dark')
@@ -424,12 +428,12 @@ DEVICE_REPLY_FIELDS = {
     'up': ('state', 'session', 'device', 'ready_by', 'ui', 'already'),
     'down': ('state', 'session', 'stopped', 'cleanup_verified'),
     'relaunch': ('generation', 'relaunch_s', 'home_by'),
-    'rotate': ('device', 'interface', 'interface_before', 'followed'),
-    'appearance': ('appearance', 'applied_scenes', 'settled'),
+    'device_rotate': ('device', 'interface', 'interface_before', 'followed'),
+    'device_appearance': ('appearance', 'applied_scenes', 'settled'),
     'inspect': ('session', 'state', 'device', 'ready_by', 'remaining_s', 'app_alive', 'supervisor_alive', 'profile'),
 }
-DEVICE_OPS = frozenset(DEVICE_REPLY_FIELDS) | {'devices', 'snapshot'}
-PRIVATE_FAILURE_OPS = DEVICE_OPS | {'open_url', 'net_probe'}
+DEVICE_OPS = frozenset(DEVICE_REPLY_FIELDS) | {'device_list'}
+PRIVATE_FAILURE_OPS = DEVICE_OPS | {'device_open_url', 'net_probe'}
 
 
 def project_scalars(row, keys):
@@ -466,7 +470,7 @@ def device_reply(op, reply):
             if isinstance(reply.get('shutdown_resources'), dict):
                 out.update(project_scalars(reply['shutdown_resources'], ('cleanup_verified', 'runtime_stopped')))
         return out
-    key, fields = ('devices', ('device', 'state', 'app', 'profile')) if op == 'devices' else ('processes', ('role', 'threads'))
+    key, fields = 'devices', ('device', 'state', 'app', 'profile')
     rows = reply.get(key)
     if not isinstance(rows, list):
         return {'ok': False, 'error': 'protocol-error', 'message': 'invalid ' + op + ' reply'}
@@ -474,8 +478,30 @@ def device_reply(op, reply):
             'truncated': len(rows) > 64}
 
 
-TAKE_ENDED_ERRORS = ('still', 'recorder-gone')   # `record --stop` verdicts of a take that is over
 
+
+
+WATCH_VIDEO_ENV = 'FROSTLINE_WATCH_VIDEO'   # set by `frostline watch --video`: the private folder the broker leaves the video in
+
+
+def _keep_watch_video(directory: Path, dest: Path) -> str | None:
+    """the video the recorder encoded (video.mkv) as video.mp4 in DEST (a remux, no re-encode), or as it is where ffmpeg is missing;
+    the name it was kept under, or None when the recorder made none"""
+    source = directory / 'video.mkv'
+    if not source.is_file():
+        return None
+    ffmpeg = shutil.which('ffmpeg')
+    target = dest / 'video.mp4'
+    if ffmpeg:
+        try:
+            done = subprocess.run([ffmpeg, '-v', 'error', '-y', '-i', str(source), '-c', 'copy', '-movflags', '+faststart', str(target)],
+                                  capture_output=True, timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError):
+            done = None
+        if done is not None and done.returncode == 0 and target.is_file():
+            return target.name
+    shutil.copyfile(source, dest / 'video.mkv')
+    return 'video.mkv'
 
 
 class Broker:
@@ -512,11 +538,7 @@ class Broker:
         self.images = []
         self.image_reasons = []
         self.active_watch = None
-        self.started_takes = set()   # registered before the start call (goru review finding 5)
         self.take_seq = 0
-        self.stopped_takes = set()
-        self.cleaned = []      # what the teardown stopped
-        self.leftover = []     # what it could not stop: a failure of the run
         self.first_failure: dict[str, Any] | None = None   # a failure that ends the run: every later call is answered `run-stopped`
         self.uncaught: dict[str, Any] | None = None     # what the prelude reported its script died of (see _uncaught)
         self.failures: dict[int, dict[str, Any]] = {}   # failures a script may catch, by call number; the run adopts the one its script dies of
@@ -526,32 +548,12 @@ class Broker:
         self._lock = threading.Lock()
 
     def teardown(self):
-        """Stop everything this run started on the device side (a background take) and list what would not stop. Idempotent;
-        runs after the guest is gone, on timeout and kill too. A call still in flight when this runs stops its own take when it
-        returns (see handle)."""
+        """Stop what this run started on the device side (a watch still open) and close the broker. Idempotent; runs after the
+        guest is gone, on timeout and kill too."""
         with self._lock:
             self.closed = True
-            pending = sorted(self.started_takes - self.stopped_takes)
         if self.active_watch is not None:
             self._watch_finish(publish=False)
-        for directory in pending:
-            self._stop_take(directory)
-
-    def _stop_take(self, directory: str):
-        pre = ['--device', self.device] if self.device else []
-        try:
-            res = self.cleanup_cli(['--json'] + pre + ['record', '--stop', directory], self.run_id)
-        except Exception as error:   # noqa: BLE001 - a teardown failure is listed, never raised over the run's result
-            res = {'ok': False, 'message': str(error)[:120]}
-        with self._lock:
-            self.stopped_takes.add(directory)
-            # goru re-review finding 5 (live on lab-p4): a stop that ended the take answers with the take's own verdict, and
-            # a still screen (`still`) or a recorder that had already gone (`recorder-gone`) is a stopped take, not a leftover
-            if isinstance(res, dict) and (res.get('ok') or res.get('error') in TAKE_ENDED_ERRORS):
-                self.cleaned.append({'what': 'take', 'dir': directory})
-            else:
-                self.leftover.append({'what': 'take', 'dir': directory,
-                                      'error': str((res or {}).get('error') or 'not-stopped')[:40] if isinstance(res, dict) else 'not-stopped'})
 
     def _new_take_dir(self):
         base = artifact_root(self.token_policy, state_dir()) / 'out' / ART.WORKSPACE / 'takes'
@@ -609,7 +611,7 @@ class Broker:
                 ref = _str(args['ref'], 'ref', 32)
                 if not LK.is_ref(ref):
                     raise ValueError('invalid ref %r' % ref)
-                argv = ['tap', LK.norm_ref(ref)] + (['--hold', str(hold)] if hold is not None else [])
+                argv = ['tap', LK.norm_ref(ref)] + (['--hold-ms', str(hold)] if hold is not None else [])
                 return argv, ref, 'action'
             if args.get('text') is not None:
                 text = _str(args['text'], 'text', 256)
@@ -617,28 +619,30 @@ class Broker:
                 if args.get('contains'):
                     argv.append('--contains')
                 if args.get('index') is not None:
-                    argv += ['--nth', str(_int(args['index'], 'index', 0, 500))]
+                    argv += ['--index', str(_int(args['index'], 'index', 0, 500))]
                 if args.get('wait') is not None:
                     argv += ['--wait', str(_num(args['wait'], 'wait', 0, 120))]
                 if hold is not None:
-                    argv += ['--hold', str(hold)]
+                    argv += ['--hold-ms', str(hold)]
                 return argv, '', 'action'
             if args.get('label') is not None:
                 label = _str(args['label'], 'label', 256)
-                argv = ['tap-label']
+                argv = ['tap']
                 if args.get('contains'):
                     argv.append('--contains')
                 if args.get('index') is not None:
                     argv += ['--index', str(_int(args['index'], 'index', 0, 500))]
                 if args.get('wait') is not None:
                     argv += ['--wait', str(_num(args['wait'], 'wait', 0, 120))]
+                if args.get('scroll') is not None:
+                    argv += ['--scroll', str(_int(args['scroll'], 'scroll', 0, 50))]
                 if hold is not None:
-                    argv += ['--hold', str(hold)]
+                    argv += ['--hold-ms', str(hold)]
                 argv += ['--', label]
                 return argv, label[:40], 'action'
             if args.get('x') is not None and args.get('y') is not None:
                 x, y = _num(args['x'], 'x', 0, 4000), _num(args['y'], 'y', 0, 4000)
-                argv = ['tap', str(x), str(y)] + (['--hold', str(hold)] if hold is not None else [])
+                argv = ['tap', str(x), str(y)] + (['--hold-ms', str(hold)] if hold is not None else [])
                 return argv, '%g,%g' % (x, y), 'action'
             raise ValueError('tap needs (x, y), ref, or label')
 
@@ -646,16 +650,16 @@ class Broker:
             text = _str(args.get('text'), 'text', 8192, non_empty=False)
             argv = ['type']
             target = None
-            if args.get('target') is not None:
-                target = _str(args['target'], 'target', 256)
+            if args.get('into') is not None:
+                target = _str(args['into'], 'into', 256)
                 argv.append('--into=%s' % target)
             if args.get('submit') is not None:
                 sub = _str(args['submit'], 'submit', 40)
                 if not KEY_NAME_RE.fullmatch(sub):
                     raise ValueError('invalid submit key %r' % sub)
                 argv.append('--submit=%s' % sub)
-            if args.get('replace'):
-                argv.append('--replace')
+            if args.get('clear'):
+                argv.append('--clear')
             if args.get('via') is not None:
                 via = _str(args['via'], 'via', 16)
                 if via not in ('hid', 'text'):
@@ -668,7 +672,15 @@ class Broker:
             x1, y1 = _num(args.get('x1'), 'x1', 0, 4000), _num(args.get('y1'), 'y1', 0, 4000)
             x2, y2 = _num(args.get('x2'), 'x2', 0, 4000), _num(args.get('y2'), 'y2', 0, 4000)
             ms = _int(args['ms'], 'ms', 16, 60000) if args.get('ms') is not None else 300
-            return ['swipe', str(x1), str(y1), str(x2), str(y2), str(ms)], '%g,%g->%g,%g' % (x1, y1, x2, y2), 'action'
+            argv = ['swipe', str(x1), str(y1), str(x2), str(y2), str(ms)]
+            if args.get('curve') is not None:
+                curve = _str(args['curve'], 'curve', 16)
+                if curve not in ('linear', 'ease', 'pan'):
+                    raise ValueError('curve must be linear, ease or pan')
+                argv += ['--curve', curve]
+            if args.get('hold_ms') is not None:
+                argv += ['--hold-ms', str(_int(args['hold_ms'], 'hold_ms', 1, 60000))]
+            return argv, '%g,%g->%g,%g' % (x1, y1, x2, y2), 'action'
 
         if op == 'key':
             name = _str(args.get('name'), 'name', 40)
@@ -677,18 +689,9 @@ class Broker:
             argv = ['key', name]
             if args.get('count') is not None:
                 argv += ['--count', str(_int(args['count'], 'count', 1, 50))]
-            if args.get('hold') is not None:
-                hold = _str(args['hold'], 'hold', 24)
-                if not re.match(r'^[0-9]+(\.[0-9]+)?(ms|s)?$', hold):
-                    raise ValueError('invalid hold duration %r' % hold)
-                argv += ['--hold', hold]
+            if args.get('hold_ms') is not None:
+                argv += ['--hold-ms', str(_int(args['hold_ms'], 'hold_ms', 1, 60000))]
             return argv, name, 'action'
-
-        if op == 'back':
-            argv = ['back']
-            if args.get('timeout') is not None:
-                argv += ['--timeout', str(_num(args['timeout'], 'timeout', 0.5, 120))]
-            return argv, 'back', 'action'
 
         if op == 'wait':
             if args.get('still'):
@@ -696,18 +699,20 @@ class Broker:
                 tmo = _num(args['timeout'], 'timeout', 0.5, 300) if args.get('timeout') is not None else 15
                 if args.get('or_after') is not None:
                     limit = _num(args['or_after'], 'or_after', 0.001, 60)
-                    return ['wait-stable', 'app:%dms' % ms, '--or-after', 'app:%.3fs' % limit], 'still:%dms' % ms, 'wait'
-                return ['wait-stable', str(ms), '--timeout', str(tmo)], 'still:%dms' % ms, 'wait'
+                    return ['wait', '--still', '--ms', 'app:%dms' % ms, '--or-after', 'app:%.3fs' % limit], 'still:%dms' % ms, 'wait'
+                return ['wait', '--still', '--ms', str(ms), '--timeout', str(tmo)], 'still:%dms' % ms, 'wait'
             if 'or_after' in args:
                 raise ValueError('or_after requires still')
             label = _str(args.get('label'), 'label', 256)
-            argv = ['wait-for']
+            argv = ['wait']
             if args.get('gone'):
                 argv.append('--gone')
             if args.get('contains'):
                 argv.append('--contains')
+            if args.get('new'):
+                argv.append('--new')
             if args.get('timeout') is not None:
-                argv += ['--timeout', str(_num(args['timeout'], 'timeout', 0.5, 300))]
+                argv += ['--timeout', str(_num(args['timeout'], 'timeout', 0, 300))]
             argv += ['--', label]
             return argv, ('gone:' if args.get('gone') else '') + label[:36], 'wait'
 
@@ -718,12 +723,7 @@ class Broker:
             return ['look', '--only', only], only, 'rows'
 
         if op == 'tree':
-            argv = ['ui-tree']
-            if args.get('all'):
-                argv.append('--all')
-            if args.get('compact', True):
-                argv.append('--compact')
-            return argv, 'tree', 'read'
+            return ['look', '--raw'], 'tree', 'read'
 
         if op == 'look':
             argv = ['look']
@@ -760,33 +760,32 @@ class Broker:
                 if args['appearance'] not in APPEARANCES:
                     raise ValueError('appearance must be light or dark')
                 argv += ['--appearance', args['appearance']]
+            if _flag(args, 'clearState'):
+                argv.append('--clear-state')
             return argv + [app], '', 'device'
         if op == 'down':
             return ['down'], '', 'device'
         if op == 'relaunch':
-            return ['relaunch'], '', 'device'
-        if op == 'devices':
-            return ['devices'], '', 'device'
-        if op == 'snapshot':
-            seconds = _num(args.get('timeout', 20), 'timeout', 1, 30)
-            return ['snapshot', '--timeout', str(seconds)], '', 'device'
-        if op == 'rotate':
+            return ['relaunch', *(['--clear-state'] if _flag(args, 'clearState') else [])], '', 'device'
+        if op == 'device_list':
+            return ['device', 'list', *(['--all'] if _flag(args, 'all') else [])], '', 'device'
+        if op == 'device_rotate':
             orientation = args.get('orientation')
             if orientation not in ORIENTATIONS:
                 raise ValueError('invalid device orientation')
-            return ['rotate', orientation], '', 'device'
-        if op == 'appearance':
+            return ['device', 'rotate', orientation], '', 'device'
+        if op == 'device_appearance':
             style = args.get('style')
             if style not in APPEARANCES:
                 raise ValueError('appearance must be light or dark')
-            return ['appearance', style], '', 'device'
+            return ['device', 'appearance', style], '', 'device'
         if op == 'inspect':
             return ['status'], '', 'device'
 
-        if op == 'open_url':
+        if op == 'device_open_url':
             url = _url(args, 4096)
             wait = ['--wait', '%g' % _num(args['wait'], 'wait', 0.1, 20)] if 'wait' in args else []
-            return ['open-url', *wait, url], '', 'action'
+            return ['device', 'open-url', *wait, url], '', 'action'
 
         if op == 'net_probe':
             url = _url(args, 300)   # what the URL may be (HTTP(S), no credentials, which hosts) is the core's to judge: frostline net probe
@@ -794,8 +793,8 @@ class Broker:
                 _num(args['timeout'], 'timeout', 0.1, 12)
             return ['net', 'probe', url], '', 'read'
 
-        if op == 'forward_status':
-            return ['forward', 'ls'], '', 'read'
+        if op == 'net_status':
+            return ['net', 'status'], '', 'read'
 
         if op == 'autopsy':
             return ['autopsy'], '', 'read'
@@ -810,31 +809,6 @@ class Broker:
                 argv.append('--grep=' + _str(args['grep'], 'grep', 256))
             cursor = self.log_cursors.get(source, '') if args.get('since_last') else ''
             return [*argv, '--broker-window=' + cursor], source, 'logs'
-
-        if op == 'take':
-            act = _str(args.get('action', 'start'), 'action', 16)
-            if act not in TAKE_ACTIONS:
-                raise ValueError('take action must be start or stop')
-            if act == 'start':
-                if len(self.started_takes - self.stopped_takes) >= MAX_OPEN_TAKES:
-                    raise ValueError('at most %d recordings may run at once in one script: stop one first' % MAX_OPEN_TAKES)
-                # always bounded: the run's teardown stops the take, and a client killed before it can still finds it ended
-                seconds = _num(args['seconds'], 'seconds', 1, MAX_TAKE_S) if args.get('seconds') is not None else DEFAULT_TAKE_S
-                # goru review finding 5: the broker names the take's folder and registers it BEFORE the start call, so the
-                # teardown stops it by that identity even when the start's reply is lost
-                directory = self._new_take_dir()
-                # goru re-review finding 5: the recorder holds a lease on this broker process and ends itself when the run is
-                # gone by any path, a crash or SIGKILL included, where no teardown runs
-                argv = ['record', directory, '--background', '--seconds', str(seconds), '--owner', self._owner_spec()]
-                if args.get('video', True):
-                    argv.append('--video')
-                with self._lock:
-                    self.started_takes.add(directory)
-                return argv, directory, 'take-start'
-            d = _str(args.get('dir'), 'dir', 512)
-            if d not in self.started_takes:
-                raise ValueError('take stop accepts only a directory returned by take(action="start") in this run')
-            return ['record', '--stop', d], 'stop', 'take-stop'
 
         raise ValueError('operation %r is not allowed by the run broker' % (op,))
 
@@ -1043,7 +1017,8 @@ class Broker:
         reservation = contextlib.ExitStack()
         if self.scoped and rec and rec.get('name') and rec.get('hash'):
             reservation.enter_context(AUTH.room(rec, (576 if native else 160) << 20, floor=True))
-        lease = (directory, count, native, expected, reservation)
+        video = os.environ.get(WATCH_VIDEO_ENV)   # `watch --video`: the folder its caller keeps the video in
+        lease = (directory, count, native, expected, reservation, video)
         with self._lock:
             closed = self.closed
             if not closed:
@@ -1052,6 +1027,8 @@ class Broker:
             reservation.close()
             return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
         options = ['--native', '--max-mb=512'] if native else ['--max-mb=96']
+        if video:
+            options.append('--video')
         result = self._run_cli(['record', directory, '--background', '--watch-window', '--seconds=wall:8s',
                                 '--fps=15', '--min-frames=1', '--owner=' + self._owner_spec(), *options, *argv])
         if self.closed:
@@ -1072,13 +1049,13 @@ class Broker:
                 self.active_watch = None
         if lease is None:
             return {'ok': False, 'error': 'capture', 'message': 'this script has no active watch'}
-        directory, count, native, expected, reservation = lease
+        directory, count, native, expected, reservation, video = lease
         prefix = ['--json', *(['--device', self.device] if self.device else [])]
         settled = None
         stopped = None
         try:
             if publish and self.first_failure is None:
-                settled = self._run_cli(['wait-stable', '250', '--timeout=wall:2s', '--or-after=wall:2s'],
+                settled = self._run_cli(['wait', '--still', '--ms', '250', '--timeout=wall:2s', '--or-after=wall:2s'],
                                         max_seconds=3)
         finally:
             try:
@@ -1097,6 +1074,8 @@ class Broker:
             if not publish:
                 return {'ok': True}
             result, png = REGION.contact_strip(Path(directory), count, native, MAX_RUN_IMAGE_BYTES, expected)
+            if video:
+                result['video'] = _keep_watch_video(Path(directory), Path(video))
             result['settled'] = bool((settled or {}).get('ok') and (settled or {}).get('still', True))
             result['image_attached'] = self.capture_images and self._capture_image(base64.b64encode(png).decode('ascii'), 'watch')
             if not self.capture_images:
@@ -1205,15 +1184,11 @@ class Broker:
                 argv = [word for word in argv if not word.startswith('--max-mb=')]
                 argv.append('--max-mb=512')
             amount = math.ceil(max_mb * (1 << 20))
-        if name == 'take':
-            amount = math.ceil(flags.get('max-mb', 512) * (1 << 20))
-            if 'max-mb' not in flags:
-                argv.append('--max-mb=512')
         if name in ('state-save', 'state-restore'):
             amount = int(flags.get('limit-mib', 2048) or 2048) << 20
         if name == 'motion':
             amount = math.ceil(max(flags.get('mb', 64), flags.get('max-mb', 512) if options['pos'][0] == 'stop' else 0) * (1 << 20))
-        if name in ('report', 'doctor', 'snapshot') and writes and 'out' not in flags:
+        if name in ('report', 'doctor') and writes and 'out' not in flags:
             dest = Path(artifact_path(root, f'out/{self.run_id}-{seq}', output=True))
             dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             argv.append('--out=' + str(dest))
@@ -1223,7 +1198,7 @@ class Broker:
             input_data = read_plan(argv[-1])
             argv[-1] = '-'
         if sidecar:
-            if self.scoped and name == 'add':
+            if self.scoped and name == 'app-add':
                 AUTH.add_allowed(rec, argv)
             argv, _ = AUTH.own_runs(rec, self.device, argv, root)
             limit = AUTH.list_limit(rec, argv) if argv else None
@@ -1258,21 +1233,19 @@ class Broker:
                 if issue := self._look_reply(reply, {'image': want_image, 'zoom': zoom}):
                     return self._reject(name, seq, started, issue, error='image-budget') | {
                         'image_reason': reply['image_reason']}
-            if self.scoped and name in ('devices', 'ps', 'run-list'):
+            if self.scoped and name in ('device-list', 'run-list'):
                 bounded = AUTH.filter_output({**(rec or {}), 'devices': [self.device]}, argv, self.device,
                                               json.dumps(reply).encode(), limit)
                 reply = json.loads(bounded.splitlines()[-1])
-            if self.scoped and sidecar and name == 'add':
+            if self.scoped and sidecar and name == 'app-add':
                 AUTH.note_app(rec, argv, bool(reply.get('ok')))
-            if reply.get('ok') or name in ('record', 'take') and reply.get('error') in ('still', 'expectation', 'step-failed'):
+            if reply.get('ok') or name == 'record' and reply.get('error') in ('still', 'expectation', 'step-failed'):
                 kind = {'record': 'recording', 'doctor': 'report'}.get(name, name)
                 if kind not in ART.KINDS:
                     kind = 'output'
-                if name == 'snapshot':
-                    targets = [target / 'snapshot.tar' for target in targets]
                 for source in targets:
                     # Some verbs write only when they have new evidence, e.g. optional plots.
-                    if source.exists() or name in ('snapshot', 'screenshot', 'record', 'take', 'report'):
+                    if source.exists() or name in ('screenshot', 'record', 'report'):
                         handles.append(ART.publish(root, source, kind, self.run_id, limit=publish_limit))
                 if motion == 'stop' and handles:
                     reference = self._motion_reference(root)
@@ -1310,7 +1283,7 @@ class Broker:
         self.trace.append(entry)
         if self.journal:
             append_journal(dict(entry, ts=time.time(), kind='run_call', run_id=self.run_id, seq=seq, device=self.device))
-        projected = device_reply('snapshot', reply) if name == 'snapshot' else project(reply)
+        projected = project(reply)
         if motion == 'stop':
             projected.pop('out', None)
             projected['capture'] = options['pos'][1]
@@ -1323,8 +1296,8 @@ class Broker:
             if path == 'motion.stop' and 'output' not in args:
                 args = {**args, 'output': f'out/{self.run_id}-{seq}-motion'}
             options = CODE.route_args(spec, args)
-            if path == 'state.pushFile' and not AUTH.APPNAME.fullmatch(args['app']):
-                raise ValueError('pushFile needs an added app name or bundle ID')
+            if path == 'state.push' and not AUTH.APPNAME.fullmatch(args['app']):
+                raise ValueError('push needs an added app name or bundle ID')
             if path == 'test.flow':
                 if Path(args['file']).is_absolute() or not args['file'].endswith(('.yaml', '.yml')):
                     raise ValueError('flow takes a staged Maestro YAML file')
@@ -1372,6 +1345,9 @@ class Broker:
 
     def _typed_direct(self, spec: dict[str, Any], args: dict[str, Any]) -> tuple[str, dict[str, Any], int, dict[str, Any]] | None:
         """Adapt typed arguments to the existing bounded device handlers."""
+        if spec.get('direct') == 'swipe':
+            flags = VERBS.condition_flags(args.pop('expect', {}), prefix='expect-')
+            return 'swipe', VERBS.rename(args, {'holdMs': 'hold_ms'}), 1, flags
         if 'direct' in spec:
             return spec['direct'], args, 1, {}
         custom = spec['custom']
@@ -1383,15 +1359,12 @@ class Broker:
             return 'logs', VERBS.rename(args, {'sinceLast': 'since_last'}), 1, {}
         if custom == 'key':
             flags = VERBS.condition_flags(args.pop('expect', {}), prefix='expect-')
-            hold = args.pop('holdMs', None)
-            if hold is not None:
-                args['hold'] = f'{_int(hold, "holdMs", 1, 60000)}ms'
-            return 'key', args, 1, flags
+            return 'key', VERBS.rename(args, {'holdMs': 'hold_ms'}), 1, flags
         if custom == 'type':
             flags = VERBS.condition_flags(args.pop('expect', {}), prefix='expect-')
             if type(args.get('submit')) is bool and args.pop('submit'):
                 args['submit'] = 'return'
-            return 'type', VERBS.rename(args, {'into': 'target', 'clear': 'replace'}), 1, flags
+            return 'type', args, 1, flags
         if custom == 'tap':
             target = args.pop('target')
             count = _int(args.pop('count', 1), 'count', 1, 10)
@@ -1403,8 +1376,8 @@ class Broker:
             if {'text', 'id'}.intersection(target):
                 name = 'text' if 'text' in target else 'id'
                 target = {name if name == 'text' else 'label': target[name]}
-            if not {'label', 'text'}.intersection(target) and {'contains', 'index', 'wait'}.intersection(args):
-                raise ValueError('contains, index and wait require a label, ID or visible text')
+            if not {'label', 'text'}.intersection(target) and {'contains', 'index', 'wait', 'scroll'}.intersection(args):
+                raise ValueError('contains, index, wait and scroll require a label, ID or visible text')
             return 'tap', {**target, **args}, count, flags
         return None
 
@@ -1552,15 +1525,6 @@ class Broker:
                     self._record(seq, {'call': {'verb': str(op)[:40], 'target': '', 'ms': 0, 'settled': None, 'ok': False},
                                        'error': 'timeout', 'message': late}, True)
                 return {'ok': False, 'error': 'timeout', 'message': late}
-            if op == 'screenshot':
-                if not isinstance(args, dict) or args.keys() - {'path', 'native', 'scale'}:
-                    raise ValueError('screenshot needs an output path and optional native or scale options')
-                flags = {k: args[k] for k in ('native', 'scale') if k in args}
-                if 'scale' in flags and (type(flags['scale']) is not int or flags['scale'] not in (1, 2, 3)):
-                    raise ValueError('screenshot scale is 1, 2 or 3')
-                if 'scale' in flags:
-                    flags['scale'] = str(flags['scale'])
-                return self._generic_call({'name': 'screenshot', 'args': {'pos': [args.get('path')], 'flags': flags}}, seq, t0)
             if op == 'search':
                 return {'ok': True, **catalog_search(args)}
             if op == 'device':
@@ -1587,15 +1551,9 @@ class Broker:
                 return self._watch_call(args, seq, t0)
             if op == 'record':
                 return self._record_call(args, seq, t0)
-            if op == 'snapshot':
-                if not isinstance(args, dict) or args.keys() - {'timeout'}:
-                    raise ValueError('snapshot takes an optional timeout')
-                seconds = _num(args.get('timeout', 20), 'timeout', 1, 30)
-                return self._generic_call({'name': 'snapshot', 'args': {'flags': {'timeout': seconds}}}, seq, t0)
-            if self.scoped and self.token_policy is not None and op == 'take':
-                AUTH.authorize_code_call(self.token_policy, self.device, ['record'])
             argv, target, kind = self._translate(op, args)
-            argv = [argv[0], '--settle', *argv[1:]] if args.get('settle') else argv   # d.tap(..., {settle: true}): wait in the call
+            if op in ('tap', 'type', 'swipe', 'key') and not args.get('settle'):
+                argv = [argv[0], '--no-settle', *argv[1:]]   # the CLI waits for the screen; a script's call answers once delivered, and the device's next call waits
             if repeat == 2 and op == 'tap' and ('ref' in args or 'x' in args):
                 argv, repeat = [*argv, '--count', '2'], 1
             action_argv = _with_expect(argv, expect_flags)
@@ -1620,7 +1578,7 @@ class Broker:
                 error = TypedArgsError(typed_path, 'refused its options')
             return self._reject(typed_path or op, seq, t0, str(error), error=error.kind, terminal=typed_path is None and op != 'watch', extra=error.record())
         except (OSError, ValueError, OverflowError, TypeError, RecursionError) as e:
-            if typed_path or op in ('artifacts', 'snapshot', 'screenshot', 'record', 'watch', 'search'):
+            if typed_path or op in ('artifacts', 'screenshot', 'record', 'watch', 'search'):
                 accepted = call_declaration(typed_path or op)
                 why = str(e)[:200] if isinstance(e, ValueError) and str(e) else 'the arguments were refused'
                 return self._reject(op, seq, t0, why + (f'. Accepted: {accepted}' if accepted else ''),
@@ -1660,7 +1618,7 @@ class Broker:
         if res.get('ok') and kind == 'logs':
             res = self._logs_reply(res, target, args.get('tail', RUN_LOG_LINES))
         if res.get('ok') and kind == 'device':
-            if self.scoped and op == 'devices' and isinstance(res.get('devices'), list):
+            if self.scoped and op == 'device_list' and isinstance(res.get('devices'), list):
                 res['devices'] = [row for row in res['devices'] if isinstance(row, dict) and row.get('device') == self.device]
             res = device_reply(op, res)
         if verb_ok and not res.get('ok'):
@@ -1670,14 +1628,14 @@ class Broker:
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
                 error = 'device-error'
             running, apps = res.get('running_app'), res.get('apps')
-            schemes = res.get('url_schemes') if op == 'open_url' else None
+            schemes = res.get('url_schemes') if op == 'device_open_url' else None
             details = teardown_reply(res) if op == 'down' else {}
             res = {'ok': False, 'error': error, 'message': '%s failed (%s)' % (op, error), **details}
             if op == 'up' and error == 'busy' and isinstance(running, str) and re.fullmatch(r'[\w .()@+&-]{1,128}', running):
                 res.update(running_app=running, message=f'{running} is already running on this device.')
             if op == 'up' and error == 'not-found' and isinstance(apps, list):   # name the app asked for and the added ones
                 name, known = str(args.get('app'))[:64], ', '.join(x for x in apps[:20] if isinstance(x, str) and re.fullmatch(r'[\w .()@+&-]{1,64}(/[\w .()@+&-]{1,64})?', x))   # a member's app is OWNER/NAME
-                res.update(message=f'no app called {name!r} is added. Added: {known or "none"}', next=f'frostline add APP.app --name {name}   (a build adds the app you develop)')
+                res.update(message=f'no app called {name!r} is added. Added: {known or "none"}', next=f'frostline app add APP.app --name {name}   (a build adds the app you develop)')
             if error == 'usage' and isinstance(schemes, list):
                 # the client's refusal names the missing scheme; the script reads it as a refused option otherwise
                 known = [x for x in schemes[:20] if isinstance(x, str) and re.fullmatch(r'[a-z][a-z0-9+.-]{0,31}', x)]
@@ -1698,7 +1656,7 @@ class Broker:
         settled = res.get('settled')
         if kind == 'action' and settled is False and 'effect' not in res:
             settled = None   # the settle goes on in the background: its effect is the next call's previous_input, not an unsettled screen
-        trace_target = '' if kind in ('take-start', 'take-stop') else target
+        trace_target = target
         entry = {'verb': op, 'target': trace_target, 'ms': dt_ms, 'settled': settled, 'ok': ok}
         self.trace.append(entry)
         if self.journal:
@@ -1708,27 +1666,6 @@ class Broker:
                 jrow['error'] = res['error']
             append_journal(jrow)
 
-        if kind == 'take-start':
-            with self._lock:
-                if not ok and res.get('error') not in AMBIGUOUS_ERRORS:
-                    self.started_takes.discard(target)   # refused outright: nothing started
-                late = self.closed and target in self.started_takes   # the run ended while this call was in flight
-                if late:
-                    self.stopped_takes.discard(target)
-            if late:
-                self._stop_take(target)   # the teardown's stop may have come before the recorder existed
-            if ok:
-                res = dict(res, out=target)
-        if kind == 'take-stop' and (ok or res.get('error') == 'still'):
-            with self._lock:
-                self.stopped_takes.add(args['dir'])
-            try:
-                root = artifact_root(self.token_policy, state_dir())
-                res = dict(res, artifact=ART.publish(root, args['dir'], 'take', self.run_id))
-            except ART.ArtifactError as error:
-                return self._reject(op, seq, t0, str(error), error=error.code, terminal=False)
-            except OSError:
-                return self._reject(op, seq, t0, 'could not publish take', error='artifact', terminal=False)
         if kind == 'look' and not args.get('image'):
             res = {k: v for k, v in res.items() if k not in ('png_b64', 'path')}
         else:
@@ -1770,8 +1707,7 @@ _SUDO = re.compile(r'(?<![\w-])sudo(?![\w-])', re.IGNORECASE)
 @functools.lru_cache(maxsize=1)
 def admin_only_flags() -> frozenset[str]:
     """the options a member's token is refused (the routes' admin_flags in the manifest)"""
-    routes = json.loads(CODE.MANIFEST.read_text(encoding='utf-8'))['code_mode']['routes']
-    return frozenset(flag for route in routes.values() for flag in route.get('admin_flags', {}))
+    return frozenset(flag for route in CODE.routes().values() for flag in route.get('admin_flags', {}))
 
 
 def safe_next(value: object, *, member: bool) -> str | None:
@@ -1792,7 +1728,7 @@ def safe_next(value: object, *, member: bool) -> str | None:
 
 def _names_admin_flag(text: str) -> bool:
     """does TEXT name an admin-only option, however it is attached: `--flag value`, `--flag=value`, in brackets, quotes or before
-    punctuation? A longer option that merely starts with the same letters (`--from-limit-mib` vs `--from`) is its own name."""
+    punctuation? A longer option that merely starts with the same letters (`--from-limit` vs `--from`) is its own name."""
     return any(re.search(r'(?<![\w-])' + re.escape(flag) + r'(?![\w-])', text) for flag in admin_only_flags())
 
 
@@ -1868,7 +1804,7 @@ def catalog_search(args: object) -> dict[str, Any]:
 def typescript_declaration():
     capabilities = CODE.kit_capabilities()
     if capabilities:
-        return CODE.render_types(json.loads(CODE.MANIFEST.read_text(encoding='utf-8')), capabilities)
+        return CODE.render_types(CODE.catalog(), capabilities)
     return Path(__file__).with_name('fl.d.ts').read_text(encoding='utf-8')
 
 
@@ -1895,10 +1831,22 @@ def script_error_message(stdout_text: str | None) -> str | None:
     return found.group(1).strip() + (' at ' + where.group(1) if where else '')
 
 
+def _removed_table(section: str) -> dict:
+    """one table of removed_verbs.json (code_mode or fl): an old name and what does its job now, or null"""
+    try:
+        return dict(json.loads(Path(__file__).with_name('removed_verbs.json').read_text(encoding='utf-8')).get(section) or {})
+    except (OSError, ValueError):
+        return {}
+
+
 def goru_prelude(started_ms: float | None = None):
     """the JavaScript the worker runs before the script: prelude.js, which the Go surface renders too"""
     values = {'DECLARATIONS': json.dumps({entry['path'][2:]: entry['signature'] for entry in CODE.entries()}),
               'NAMESPACES': json.dumps(list(CODE.surface()['namespaces'])),
+              'MACHINE': json.dumps({path: method['tool'] for path, method in CODE.methods().items() if method.get('tool')}),
+              'MEANT': json.dumps(CODE.surface()['guesses']),
+              'RENAMED': json.dumps(_removed_table('code_mode'), sort_keys=True, separators=(',', ':')),
+              'FLRENAMED': json.dumps(_removed_table('fl'), sort_keys=True, separators=(',', ':')),
               'ORIGIN_MS': '%d' % int(started_ms if started_ms is not None else time.time() * 1000),
               'REDUCERS': Path(__file__).with_name('fl.js').read_text(encoding='utf-8').strip()}
     template = Path(__file__).with_name('prelude.js').read_text(encoding='utf-8')
@@ -2433,13 +2381,6 @@ def run_script(script, exec_cli, *, device=None, timeout=DEFAULT_TIMEOUT_S,
                 raw_err = err_box[0][0] if err_box else b''
                 err_msg = ((err_kind == 'script-error' and script_error_message(stdout_text))
                            or raw_err.decode('utf-8', errors='replace').strip() or 'goru worker exited %d' % rc)
-        leftover = list(broker.leftover)
-        if leftover and ok:   # the script was fine, but it left something running on the device: that is the run's failure
-            ok = False
-            err_kind = 'cleanup-failed'
-            err_msg = '%d thing(s) the run started could not be stopped: %s' % (
-                len(leftover), ', '.join('%s %s' % (x['what'], x['dir'][-60:]) for x in leftover[:3]))
-
         result = {
             'ok': ok,
             'cmd': 'run',
@@ -2450,8 +2391,6 @@ def run_script(script, exec_cli, *, device=None, timeout=DEFAULT_TIMEOUT_S,
             'trace': list(broker.trace),
             'wall_ms': wall_ms,
         }
-        if leftover:
-            result['leftover'] = len(leftover)
         if not ok:
             result['error'] = re.sub(r'[^A-Za-z0-9_-]', '-', str(err_kind)[:40])
             result['message'] = err_msg
@@ -2477,13 +2416,6 @@ def run_script(script, exec_cli, *, device=None, timeout=DEFAULT_TIMEOUT_S,
                     'calls': broker.calls, 'wall_ms': wall_ms, 'ok': ok, 'truncated': result['truncated']}
             if err_kind:
                 jrow['error'] = err_kind
-            if broker.cleaned:
-                jrow['cleaned'] = [x['dir'][-120:] for x in broker.cleaned]
-            if leftover:   # anything left behind is a failure of the run, listed here
-                jrow['leftover'] = [dict(x, dir=x['dir'][-120:]) for x in leftover]
-                for x in leftover:
-                    append_journal({'ts': time.time(), 'kind': 'run_leftover', 'run_id': run_id, 'device': device,
-                                    'what': x['what'], 'dir': x['dir'][-120:], 'error': x['error'], 'ok': False})
             append_journal(jrow)
         if broker.images:
             result['_images'] = list(broker.images)
@@ -2556,7 +2488,7 @@ def sandbox_check(goru_bin: str | None = None, timeout: float = 20.0) -> dict[st
     saw = 'the contained worker did not start as %s (%s): %s' % (who, error, message)
     if error == 'busy':
         return dict(row, status='warn', saw='not checked: a code-mode run of %s holds every run slot' % who,
-                    fix='frostline doctor --host   (again once your runs have ended)')
+                    fix='frostline doctor   (again once your runs have ended)')
     if out.get('phase') == 'systemd-user-scope':
         fix = 'sudo loginctl enable-linger %s   (gives %s a systemd user manager with delegated cgroups)' % (who, who)
     elif 'Landlock' in message:

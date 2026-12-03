@@ -45,8 +45,6 @@ func (v *Verbs) serveMotion(ctx context.Context, c *service.Request) (service.Re
 	switch action {
 	case "start":
 		reply, failed = v.motionStart(ctx, m, args)
-	case "status":
-		reply, failed = v.motionStatus(ctx, m)
 	case "stop":
 		reply, failed, out = v.motionStop(ctx, m, args)
 	default:
@@ -115,7 +113,7 @@ func (v *Verbs) motionStart(ctx context.Context, m *mediaCall, a *schema.MotionA
 		if !hasStatus || strings.Contains(status, "unknown") || verb != "motion" || !hasOn {
 			return nil, fail("unsupported", fmt.Sprintf("this kit's observer has no motion export (status %s)", observe.PyRepr(status))).With("next", encode("frostline update   (motion needs canon 4.36 or later)"))
 		}
-		return nil, fail("device-failed", "motion start: the observer answered "+status).With("next", encode("frostline motion status"))
+		return nil, fail("device-failed", "motion start: the observer answered "+status).With("next", encode("frostline status"))
 	}
 	var tree any
 	if nodes, nerr := dev.Nodes(ctx); nerr == nil {
@@ -152,6 +150,7 @@ func treeDoc(nodes []ports.MediaNode) map[string]any {
 	return map[string]any{"nodes": list}
 }
 
+// motionStatus asks the live device's observer whether a motion capture is running and what it holds.
 func (v *Verbs) motionStatus(ctx context.Context, m *mediaCall) (*object, *service.Failure) {
 	if _, f := m.live(ctx); f != nil {
 		return nil, f
@@ -181,6 +180,21 @@ func (v *Verbs) motionStatus(ctx context.Context, m *mediaCall) (*object, *servi
 	return reply.set("ok", status == "ok"), nil
 }
 
+// CaptureState is the motion capture state of the caller's live device as status reports it (`capture`): what `motion status` told,
+// without the verdict fields every reply has. nil when the device is not up or its observer cannot say.
+func (v *Verbs) CaptureState(ctx context.Context, c *service.Request) json.RawMessage {
+	reply, f := v.motionStatus(ctx, v.mediaBegin(c, "status"))
+	if f != nil || reply == nil {
+		return nil
+	}
+	reply.drop("ok")
+	body, err := json.Marshal(reply)
+	if err != nil {
+		return nil
+	}
+	return body
+}
+
 // orderedKeys are an object's keys in the order its text gives them.
 func orderedKeys(raw []byte) []string {
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -202,7 +216,7 @@ func orderedKeys(raw []byte) []string {
 	return keys
 }
 
-// motionRead answers list, timeline, analyze and stutter from an export.
+// motionRead answers timeline, analyze and stutter from an export.
 func (v *Verbs) motionRead(ctx context.Context, m *mediaCall, a *schema.MotionArgs, action string) (*object, *service.Failure) {
 	src, f := v.motionSource(ctx, m, a)
 	if f != nil || src == nil {
@@ -212,12 +226,8 @@ func (v *Verbs) motionRead(ctx context.Context, m *mediaCall, a *schema.MotionAr
 	if err := m.c.Commit(); err != nil {
 		return nil, fail("permission", "motion authorization changed")
 	}
-	mo, window, dir := src.mo, src.window, src.dir
-	switch action {
-	case "list":
-		return newObject().set("ok", true).set("dir", dir).set("frames", len(mo.Frames)).set("span_s", py(mo.SpanS(window))).
-			set("moved", mo.Moved(int(intOr(a.Top, 15)))).set("layers", len(mo.Layers)), nil
-	case "stutter":
+	mo, dir := src.mo, src.dir
+	if action == "stutter" {
 		var id int64
 		element := deref(a.Element)
 		if element != "" {
@@ -227,9 +237,6 @@ func (v *Verbs) motionRead(ctx context.Context, m *mediaCall, a *schema.MotionAr
 			}
 		}
 		period := 0.0
-		if a.TargetFps != nil && *a.TargetFps != 0 {
-			period = 1 / *a.TargetFps
-		}
 		out, err := mo.Stutter(id, element != "", period)
 		if err != nil {
 			return nil, motionFailure(err)
@@ -275,7 +282,7 @@ func (v *Verbs) motionRead(ctx context.Context, m *mediaCall, a *schema.MotionAr
 		}
 		reply := newObject().set("ok", true).set("dir", dir).set("element", mo.Describe(id)).set("moves", moves)
 		if len(moves) == 0 {
-			reply.set("note", "this element did not move in the export").set("next", "frostline motion list "+dir)
+			reply.set("note", "this element did not move in the export").set("next", "frostline look   (the label of an element that moves), then frostline motion analyze LABEL "+dir)
 		}
 		if plot := deref(a.Plot); plot != "" && len(moves) > 0 {
 			png, err := mo.Plot(id, motion.PlotPick(moves))
@@ -299,7 +306,7 @@ func motionFailure(err error) *service.Failure {
 	case errors.As(err, &none):
 		return fail("usage", err.Error())
 	case errors.As(err, &bad):
-		return fail("usage", err.Error()).With("next", encode("frostline motion list   (what moved, and the ids to name)"))
+		return fail("usage", err.Error()).With("next", encode("frostline look   (the labels to name)"))
 	}
 	return fail("device-failed", err.Error())
 }

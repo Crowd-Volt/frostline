@@ -63,7 +63,7 @@ func fieldType(a argument) string {
 		scalar = "*int64"
 	case "float":
 		scalar = "*float64"
-	case "coord_or_ref", "dur_syntax", "dur_ms":
+	case "tap_target", "dur_syntax", "dur_ms":
 		scalar = "*NumberOrText"
 	case "_rect_arg":
 		scalar = "[]int64"

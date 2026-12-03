@@ -222,9 +222,9 @@ func TestACallerIOFailureIsAnswered(t *testing.T) {
 	t.Parallel()
 	registry := productionNatives(t)
 	sock, _, _ := walkBox(t, stubbed(registry, func(_ context.Context, req *service.Request) (service.Reply, error) {
-		return artifactFailure(req, req.Verb == "screenshot", errors.New("stream closed")), nil
+		return artifactFailure(req, req.Verb == "look", errors.New("stream closed")), nil
 	}))
-	for name, class := range map[string]string{"screenshot": "publication", "add": "stage"} {
+	for name, class := range map[string]string{"look": "publication", "app add": "stage"} {
 		r := callNative(t, sock, name)
 		answer, why := answerFrom(&r)
 		if why != "" || r.exit == nil || r.exit.Code != 125 || answer["ok"] != false || answer["cmd"] != name || answer["error"] != class ||

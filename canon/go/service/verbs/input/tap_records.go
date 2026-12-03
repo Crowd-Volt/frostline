@@ -20,7 +20,7 @@ import (
 )
 
 // What the tap leaves in the run besides its input, and that other verbs read: the run's last-action record (a document of the
-// store, ports.RunLastAction; it was Python's remember_action: wait-for --new and the typed-echo filter read it) and the answer
+// store, ports.RunLastAction; it was Python's remember_action: wait --new and the typed-echo filter read it) and the answer
 // for a device whose app has exited (frostline_core._raise_if_app_exited). The tap handler calls tapAppExited before it injects and tapKeepAction after. The
 // run's call record, agent-calls.jsonl, is the call log's (service/calllog): one row per tap, from the reply the handler sets
 // in service.Reply.Row.
@@ -40,11 +40,11 @@ func tapAppExited(ctx context.Context, call *service.Request, start time.Time, d
 }
 
 // tapGoneNext is the way on for an exit nothing else explains (frostline_runs.app_gone).
-const tapGoneNext = "frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"
+const tapGoneNext = "frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"
 
 // tapWatchdogNext is the way on for an exit by the render watchdog (frostline_runs.WATCHDOG_NEXT).
-const tapWatchdogNext = "frostline ps   (fewer devices, takes or builds at once on this host), then frostline relaunch; " +
-	"frostline doctor --last shows the evidence"
+const tapWatchdogNext = "frostline device list   (fewer devices, takes or builds at once on this host), then frostline relaunch; " +
+	"frostline autopsy shows the evidence"
 
 // tapGoneReply is the reply Python's Fail('gone', ...) makes: the answer's own keys first, then ok, cmd, error, message, ms.
 //

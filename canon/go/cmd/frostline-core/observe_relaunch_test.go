@@ -53,7 +53,7 @@ func TestALiveRelaunchAndAMissingSessionStaySeparate(t *testing.T) {
 		t.Fatalf("live relaunch: %+v", live)
 	}
 	var detail struct{ Error, Next string }
-	if err := json.Unmarshal(live.Err.Data, &detail); err != nil || detail.Error != "no-session" || !strings.Contains(detail.Next, "wait-stable") {
+	if err := json.Unmarshal(live.Err.Data, &detail); err != nil || detail.Error != "no-session" || !strings.Contains(detail.Next, "wait --still") {
 		t.Fatalf("live relaunch detail %s (%v)", live.Err.Data, err)
 	}
 	plain := captureFailure(hostfacts.ErrNoControlSession)
@@ -79,7 +79,7 @@ func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
 		abandoned bool
 	}{
 		{"abandoned", []string{`"error":"relaunch-abandoned"`, `"next":"frostline relaunch   (or frostline down)"`, "abandoned"}, []string{"no current device session"}, true},
-		{"live", []string{`"error":"no-session"`, "the device is relaunching", `"next":"frostline wait-stable   (then try again)"`}, []string{"abandoned", "no current device session"}, false},
+		{"live", []string{`"error":"no-session"`, "the device is relaunching", `"next":"frostline wait --still   (then try again)"`}, []string{"abandoned", "no current device session"}, false},
 	} {
 		state := t.TempDir()
 		agent := filepath.Join(state, "frostline-agent")
@@ -102,7 +102,7 @@ func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
 		seedSession(t, store, sqlite.SoloSession, body)
 		uid := uint32(os.Getuid()) //nolint:gosec // a process uid is not negative
 		handlers := observationHandlers(state, &legacyBridge{owners: store, r: &pyruntime.Runner{State: state}}, uid)
-		for _, verb := range []string{"look", "screenshot"} {
+		for _, verb := range []string{"look"} {
 			args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))
 			if decodeErr != nil {
 				t.Fatal(decodeErr)

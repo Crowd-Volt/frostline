@@ -11,7 +11,7 @@ checked record, so DisplayHost never half-believes a write, and a 30 Hz cap that
 never below 30.
 
 Rule: two windows in a row that render with pressure >= ENTER switch to 30 Hz. 30 Hz holds until HOLD_S have passed since the last
-rendering window with pressure >= EXIT; then 60 Hz is restored. Never under --time-scale, a frame-step take, `up --frame-rate fixed`,
+rendering window with pressure >= EXIT; then 60 Hz is restored. Never under --time-scale, a frame-step take,
 FROSTLINE_ADAPTIVE_RATE unset (off by default, see enabled()), or while a `frostline record` take holds the device (hold markers, see hold_path()).
 """
 import mmap
@@ -35,16 +35,15 @@ REASONS = {0: 'start', 1: 'cpu-pressure', 2: 'pressure-gone', 3: 'held', 4: 'sto
 def enabled(env=None):
     """the box-wide switch (sudo env_keep'd). OFF by default: MEASURED r3 on 8 vCPU, a 30 Hz cap did not shorten the gaps of 8 active
     devices (p50 40-42 ms either way: at 30 Hz a device still needs ~0.8 core) and cost 4 devices frames they were drawing at ~40/s.
-    FROSTLINE_ADAPTIVE_RATE=1 (or `up --frame-rate adaptive`) turns it on."""
+    FROSTLINE_ADAPTIVE_RATE=1 turns it on."""
     return (env if env is not None else os.environ).get('FROSTLINE_ADAPTIVE_RATE', '0') == '1'
 
 
 def why_off(s, env=None):
     """None when the controller may run for session s, else the reason it does not"""
     env = env if env is not None else os.environ
-    mode = s.get('frame_rate_mode')
-    if mode == 'fixed' or (mode != 'adaptive' and not enabled(env)):
-        return 'up --frame-rate fixed' if mode == 'fixed' else 'off by default (FROSTLINE_ADAPTIVE_RATE=1 or up --frame-rate adaptive)'
+    if not enabled(env):
+        return 'off by default (FROSTLINE_ADAPTIVE_RATE=1)'
     if int((s.get('time_scale') or {}).get('n') or 1) != 1:
         return 'time scale'
     if env.get('FROSTLINE_FRAME_STEP') or env.get('FROSTLINE_CHILD_ENV_FROSTLINE_FRAME_STEP') or s.get('frame_step'):

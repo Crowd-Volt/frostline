@@ -291,13 +291,6 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 	if !js { // the live device's app logs leave through the same scrubber as logs --run; --grep sees the scrubbed text
 		read.Scrub = func(b []byte) []byte { return redact.Scrub(b, secrets, false) }
 	}
-	if level := deref(a.Level); level != "" {
-		rank, known := logs.Level(level)
-		if !known {
-			return nil, fail("usage", "unknown --level "+level)
-		}
-		read.Level = rank
-	}
 	got, err := logs.ReadLive(file, file.Size(), read)
 	if err != nil {
 		return nil, fail("device-failed", "the log could not be read")

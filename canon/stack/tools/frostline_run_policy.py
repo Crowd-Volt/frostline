@@ -29,24 +29,20 @@ SCOPES = ("drive", "install", "admin")
 # the call's own device (checked against the run's record in the core's store through the CLI before the call, then pinned by name).
 _DRIVE_WAIT = {"--timeout": "N"}
 # lab 5 r5 (#685): every action can say what must happen after it
-EXPECT_ACTIONS = (
-    "tap",
-    "swipe",
-    "key",
-    "type",
-    "tap-label",
-    "back",
-    "pinch",
-)
-_EXPECT_OPTS = {
-    "--expect-visible": "T+",
-    "--expect-gone": "T+",
-    "--expect-change": "F",
-    "--expect-navigated": "F",
-    "--expect-contains": "F",
-    "--expect-timeout": "W",
-    "--step": "W",
+# SURFACE-V2 census: tap keeps visible/gone/change/contains and --expect-timeout; swipe, key and type keep --expect-visible with its
+# --expect-timeout, as does gesture (--expect-navigated and --expect-pixel are gone everywhere)
+_EXPECT_VISIBLE = {"--expect-visible": "T+", "--expect-timeout": "W"}
+EXPECT_OPTS = {
+    "tap": dict(
+        _EXPECT_VISIBLE,
+        **{"--expect-gone": "T+", "--expect-change": "F", "--expect-contains": "F"},
+    ),
+    "swipe": _EXPECT_VISIBLE,
+    "key": _EXPECT_VISIBLE,
+    "type": _EXPECT_VISIBLE,
+    "gesture": _EXPECT_VISIBLE,
 }
+EXPECT_ACTIONS = tuple(EXPECT_OPTS)
 WAIT_CONDS = {
     "first-ui": None,
     "ready": None,
@@ -92,64 +88,67 @@ VERBS = {
         {
             "--timeout": "N",
             "--clear-state": "F",
-            "--keychain": "F",
-            "--keep-keychain": "F",
             "--app": "A",
             "--until": "W",
-            "--app-only": "F",
         },
     ),
     "tap": (
         "drive",
-        ["N", "N"],
+        ["C", "N"],
         {
-            "--hold": "N",
+            "--hold-ms": "N",
             "--count": "N",
-            "--gap": "N",
             "--text": "T",
             "--contains": "F",
-            "--nth": "N",
+            "--index": "N",
             "--wait": "N",
-            "--ocr-only": "F",
+            "--scroll": "N",
         },
     ),
     "swipe": (
         "drive",
         ["N", "N", "N", "N", "N"],
-        {"--duration": "N", "--ease": "W", "--hold": "W", "--after": "W"},
+        {"--hold-ms": "N", "--after": "W", "--curve": "W"},
     ),
-    "pinch": ("drive", ["N", "N", "N", "N"], {"--distance": "N", "--angle": "N"}),
-    "multitouch": ("drive", ["PI"], {}),
+    "gesture": (
+        "drive",
+        ["W", "PI", "N", "N", "N", "N"],
+        {"--ms": "N", "--hold-ms": "N"},
+    ),
     "type": (
         "drive",
         ["T"],
-        {"--via": "W", "--no-verify": "F", "--secret": "F", "--no-check": "F"},
+        {
+            "--via": "W",
+            "--no-verify": "F",
+            "--secret": "F",
+            "--no-check": "F",
+            "--into": "T",
+            "--clear": "F",
+            "--submit": "W",
+        },
     ),
     "key": (
         "drive",
         ["W"],
         {
             "--count": "N",
-            "--hold": "W",
-            "--gap": "W",
+            "--hold-ms": "N",
             "--down": "F",
             "--up": "F",
             "--timeline": "W",
         },
     ),
-    "back": ("drive", [], dict(_DRIVE_WAIT)),
-    "snapshot": ("drive", [], dict(_DRIVE_WAIT)),
-    "rotate": ("drive", ["W"], {"--wait": "N"}),
-    "screenshot": ("drive", ["PO-"], {"--native": "F", "--scale": "W"}),
+    "device rotate": ("drive", ["W"], {}),
     "watch": (
         "drive",
-        [],
+        ["T"],
         {
-            "--element": "T",
-            "--rect": "T",
-            "--during": "PI",
+            "--during": "T",
             "--frames": "N:12",
             "--scale": "W",
+            "--out": "PO",
+            "--video": "F",
         },
     ),
     "record": (
@@ -164,8 +163,6 @@ VERBS = {
             "--rect": "T",
             "--scale": "W",
             "--video": "F",
-            "--no-audio": "F",
-            "--raw": "F",
             "--max-mb": "N:2048",
             "--slowmo": "N:1000",
             "--strip": "F",
@@ -174,50 +171,9 @@ VERBS = {
             "--motion": "F",
         },
     ),
-    "ui-tree": ("drive", [], {"--all": "F", "--compact": "F", "--diff": "F"}),
-    "find": (
-        "drive",
-        ["T"],
-        {
-            "--contains": "F",
-            "--index": "N",
-            "--wait": "N",
-            "--hold": "N",
-            "--no-settle": "F",
-            "--drawn": "F",
-        },
-    ),
-    "tap-label": (
-        "drive",
-        ["T"],
-        {
-            "--contains": "F",
-            "--index": "N",
-            "--wait": "N",
-            "--hold": "N",
-            "--no-settle": "F",
-            "--drawn": "F",
-        },
-    ),
-    "wait-for": (
-        "drive",
-        ["T"],
-        {
-            "--gone": "F",
-            "--contains": "F",
-            "--timeout": "N",
-            "--fail-if": "T+",
-            "--ignore-alerts": "F",
-            "--appear-within": "N",
-            "--still-for": "N",
-            "--new": "F",
-            "--include-typed": "F",
-        },
-    ),
-    "wait-stable": ("drive", ["N"], {"--timeout": "N"}),
-    "ocr": ("drive", [], {"--text": "T", "--contains": "F"}),
     "status": ("drive", [], {}),
-    "devices": ("drive", ["W"], {}),
+    "device list": ("drive", [], {"--all": "F"}),
+    "device types": ("drive", [], {}),
     "logs": (
         "drive",
         [],
@@ -226,7 +182,6 @@ VERBS = {
             "--cursor": "N",
             "--tail": "N",
             "--grep": "T",
-            "--level": "W",
             "--js": "F",
             "--native": "F",
             "--app-stdout": "F",
@@ -241,8 +196,6 @@ VERBS = {
             "--plot": "PO",
             "--every": "N",
             "--fields": "W",
-            "--top": "N",
-            "--target-fps": "N",
             "--layers": "W",
             "--frames": "W",
             "--mb": "N:2048",
@@ -252,19 +205,10 @@ VERBS = {
     # review 2 N1: no --run / run positional: a session id names any device's run (screenshots, logs); the default is the
     # forced device's last session
     "report": ("drive", [], {"--out": "PO", "--max-mb": "N:200", "--shots": "N:50"}),
-    "doctor": (
-        "drive",
-        [],
-        {"--last": "F", "--bisect": "F", "--max-launches": "N", "--out": "PO"},
-    ),
-    "audio": (
-        "drive",
-        [],
-        {"--out": "PO", "--fps": "N", "--window": "N", "--per-window": "F"},
-    ),
-    "apps": (("drive", "install"), [], {}),
+    "doctor": ("drive", [], {}),
+    "app list": (("drive", "install"), [], {}),
     "version": (("drive", "install"), [], {}),
-    "add": (
+    "app add": (
         "install",
         ["PI"],
         {
@@ -274,19 +218,22 @@ VERBS = {
             "--resources-only": "F",
         },
     ),
-    "remove": ("install", ["A"], {}),
+    "app remove": ("install", ["A"], {}),
     # an agent session claims its own fresh device (a-ID) so its first forward is armed for it: needs a session id, takes no option
-    "claim": ("drive", ["W"], {}),
-    "push-file": ("install", ["A", "PI", "T"], {"--to": "W"}),
-    "data": (
+    "device claim": ("drive", ["W"], {}),
+    "state push": ("install", ["A", "PI", "T"], {"--to": "W"}),
+    "state list": ("drive", [], {}),
+    "state clear": (
         "install",
-        ["W", "A"],
-        {"--all": "F", "--keychain": "F", "--keep-keychain": "F"},
+        ["A"],
+        {"--all": "F", "--keep-keychain": "F"},
     ),
+    "state save": ("drive", ["W"], {"--app": "APP", "--replace": "F"}),
+    "state restore": ("drive", ["W"], {}),
+    "state rm": ("drive", ["W"], {}),
     # tooling verbs of 11-17/18 (#695 #697 #700 #701 #714, lab 5 #685). Admin only, by being absent: gc (#711: removes run
     # records of every device), down --all / --wait (#700: every device of the account), capture (#706: runs flow files,
     # whose takeScreenshot / startRecording paths and runFlow files serve cannot confine), flow and test as before.
-    "ps": ("drive", [], {}),  # output: the token's own devices only (pinned)
     "look": (
         "drive",
         [],
@@ -296,12 +243,25 @@ VERBS = {
             "--zoom": "T",
             "--labels": "N:200",
             "--all-labels": "F",
-            "--raw": "F",
             "--only": "W",
         },
     ),
-    "stats": ("drive", [], {"--seconds": "N:600"}),
-    "wait": ("drive", [], {"--for": "COND", "--timeout": "N"}),
+    "wait": (
+        "drive",
+        ["T"],
+        {
+            "--gone": "F",
+            "--contains": "F",
+            "--new": "F",
+            "--timeout": "N",
+            "--still": "F",
+            "--ms": "N",
+            "--or-after": "N",
+            "--whole": "F",
+            "--for": "COND",
+            "--hold": "N",
+        },
+    ),
     "expect": (
         "drive",
         [],
@@ -315,44 +275,40 @@ VERBS = {
             "--step": "W",
         },
     ),
-    # a member's own device, as the CLI's `flow`, `net probe` and `autopsy` are (Code Mode d.test.flow, d.net.probe, d.autopsy)
-    "flow": ("drive", ["PI"], {"--output": "PO", "--strict": "F"}),
+    # a member's own device, as the CLI's `test flow`, `net probe` and `autopsy` are (Code Mode d.test.flow, d.net.probe, d.autopsy)
+    "test flow": ("drive", ["PI"], {"--output": "PO", "--strict": "F"}),
     "net": (
         "drive",
         ["W", "T"],
-        {"--method": "W", "--contains": "T", "--timeout": "N"},
+        {"--method": "W", "--contains": "T"},
     ),
+    "net status": ("drive", [], {}),
     "autopsy": ("drive", [], {"--run": "RUN"}),
     "run": (
         "drive",
         ["W", "RUN"],
         {"--limit": "N:200", "--all": "F"},
     ),  # show [RUN] | list; list output: own device's runs
-    "open-url": ("drive", ["T"], {"--inline-png": "F"}),
-    "posture": ("drive", ["W"], {"--wait": "N:600"}),
-    "appearance": (
+    "device open-url": ("drive", ["T"], {"--inline-png": "F", "--wait": "W"}),
+    "device appearance": (
         "drive",
         ["W"],
         {"--wait": "N:600"},
     ),  # light | dark on the live device (lab 2 t134, dd4bc5b5)
 }
-for _v in EXPECT_ACTIONS:
-    VERBS[_v][2].update(_EXPECT_OPTS)
+for _v, _opts in EXPECT_OPTS.items():
+    VERBS[_v][2].update(_opts)
 # lab 5 r6 (#703): input verbs wait for changed-then-still; and the small options of the same train
 SETTLE_ACTIONS = (
     "tap",
     "swipe",
     "key",
     "type",
-    "tap-label",
-    "back",
+    "gesture",
 )
 for _v in SETTLE_ACTIONS:
-    VERBS[_v][2].update({"--no-wait": "F", "--settle-timeout": "W", "--strict": "F"})
-    VERBS[_v][2].update({"--settle": "F"} if _v != "back" else {})
-VERBS["swipe"][2].update({"--curve": "W", "--no-kick": "F"})
-VERBS["wait-stable"][2].update({"--whole": "F"})
-VERBS["ui-tree"][2].update({"--text": "F"})  # #712
+    VERBS[_v][2].update({"--no-settle": "F"})
+VERBS["tap"][2].update({"--strict": "F", "--step": "W"})
 # logs of a run record (#695): --run RUN, or --service / --launcher, which read the device's last run (pinned by serve)
 VERBS["logs"][2].update(
     {"--run": "RUN", "--service": "W", "--launcher": "F", "--all": "F"}
@@ -383,7 +339,7 @@ def scope_refusal(rec: dict[str, Any], what: str, allowed: tuple[str, ...]) -> R
         "{} requires {} permission. This token holds {}.".format(
             what, " or ".join(allowed), ", ".join(held) or "no scopes"
         ),
-        "mint a token with the {} scope yourself on the box, outside this token: frostline serve token create --name NAME --scope {}".format(
+        "mint a token with the {} scope yourself on the box, outside this token: frostline token create --name NAME --scope {}".format(
             allowed[0], ",".join(held + [allowed[0]])
         ),
     )
@@ -501,6 +457,14 @@ def mcp_run_auth(raw: str, uid: int) -> dict[str, Any]:
     return rec
 
 
+PATH_PARENTS = frozenset({"app", "device", "state"})
+
+
+def verb_of(argv: list[str]) -> str:
+    """the verb a call's words name: the first word, or the two words of a path verb (`state push`)"""
+    return " ".join(argv[:2]) if len(argv) > 1 and argv[0] in PATH_PARENTS else argv[0]
+
+
 def authorize_code_call(
     rec: dict[str, Any], device: str | None, argv: list[str]
 ) -> None:
@@ -510,15 +474,15 @@ def authorize_code_call(
         raise Refused(
             403, "scope", "the token needs permission for the selected device"
         )
-    verb = argv[0]
+    verb = verb_of(argv)
     # Background take leases can outlive an individual output reservation.
     # The manifest separately permits quota-reserved foreground recording.
     if verb == "record":
         raise Refused(403, "scope", "record requires admin permission")
-    if argv == ["forward", "ls"]:
-        require_verb_scope(rec, "status")
-    else:
-        require_verb_scope(rec, verb)
+    action = " ".join(
+        argv[:2]
+    )  # an action with a scope of its own (test flow, net status), else its verb
+    require_verb_scope(rec, action if action in VERBS else verb)
     if "--" in argv and any(
         value.startswith("--") for value in argv[argv.index("--") + 1 :]
     ):
@@ -694,8 +658,8 @@ class room:
 
 
 def source_bytes(rec: dict[str, Any], argv: list[str]) -> int:
-    """review 4 F1: add and push-file copy their source out of the area (app store, app container): reserve its size"""
-    if argv[0] not in ('add', 'push-file'):
+    """review 4 F1: app add and state push copy their source out of the area (app store, app container): reserve its size"""
+    if verb_of(argv) not in ('app add', 'state push'):
         return 0
     src = next((x for x in argv[1:] if x.startswith('/')), None)
     if not src:
@@ -748,11 +712,11 @@ def _save_apps(rec: dict[str, Any], lst: list[str]) -> None:
 
 
 def app_name(argv: list[str]) -> str | None:
-    """the name an add / remove acts on (scoped add needs --name: review 4 F2), without an owner/ prefix"""
-    if argv[0] == 'add':
+    """the name an app add / app remove acts on (scoped add needs --name: review 4 F2), without an owner/ prefix"""
+    if verb_of(argv) == 'app add':
         n = next((x.split('=', 1)[1] for x in argv if x.startswith('--name=')), None)
     else:
-        n = next((x for x in argv[1:] if not x.startswith('-')), None)
+        n = next((x for x in argv[2:] if not x.startswith('-')), None)
     return n.split('/')[-1] if n else None
 
 
@@ -781,9 +745,9 @@ def note_app(rec: dict[str, Any], argv: list[str], ok: bool) -> None:
         lst = _apps(rec)
         if lst is None:
             return
-        if argv[0] == 'add' and name not in lst:
+        if verb_of(argv) == 'app add' and name not in lst:
             lst.append(name)
-        elif argv[0] == 'remove' and name in lst:
+        elif verb_of(argv) == 'app remove' and name in lst:
             lst.remove(name)
         _save_apps(rec, lst)
 
@@ -874,20 +838,6 @@ def last_json(out: bytes) -> tuple[list[str], Any]:
     return lines, json.loads(lines[-1])
 
 
-def only_my_ps(out: bytes, devs: list[str]) -> bytes:
-    """`ps` for a pinned token: its own devices, no other device's leftovers, not the box's live count"""
-    try:
-        lines, r = last_json(out)
-        rows = [d for d in r.get('devices') or [] if isinstance(d, dict) and d.get('device') in devs]
-        r = {'ok': r.get('ok', True), 'devices': rows, 'live': len(rows), 'leftover': [], 'clean': True}
-        if rows:
-            r['next'] = 'frostline down   (each of your devices; --all is the box admin\'s)'
-        lines[-1] = json.dumps(r)
-        return '\n'.join(lines).encode()
-    except (ValueError, IndexError, AttributeError):
-        return json.dumps({'ok': False, 'error': 'filtered', 'message': 'ps not readable'}).encode()
-
-
 def only_my_runs(out: bytes, device: str | None, limit: int) -> bytes:
     """`run list` for a scoped token: the runs made on the call's device, at most LIMIT"""
     try:
@@ -920,13 +870,11 @@ def list_limit(rec: dict[str, Any], argv: list[str]) -> int | None:
 
 
 def filter_output(rec: dict[str, Any], argv: list[str], device: str | None, out: bytes, want: int | None = None) -> bytes:
-    """what a scoped token may read of a call's answer (review 2 N12 for devices; ps and run list the same way)"""
+    """what a scoped token may read of a call's answer (review 2 N12 for the device list; run list the same way)"""
     if is_admin(rec) or not argv:
         return out
-    if argv[0] == 'devices' and rec.get('devices'):
+    if verb_of(argv) == 'device list' and rec.get('devices'):
         return only_my_devices(out, rec['devices'])
-    if argv[0] == 'ps' and rec.get('devices'):
-        return only_my_ps(out, rec['devices'])
     if argv[0] == 'run' and 'list' in argv:
         return only_my_runs(out, device, want or 20)
     return out

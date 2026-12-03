@@ -51,15 +51,15 @@ It prints what it changed. `--dry-run` only shows it, and `--client claude|codex
 TestFlight and App Store builds do not run.
 
 ```sh
-frostline add MyApp.app                  # .app, .zip or .tar.gz; uploaded from the laptop
+frostline app add MyApp.app                  # .app, .zip or .tar.gz; uploaded from the laptop
 frostline up MyApp                       # returns at the first screen
 frostline look                           # labels, roles, frames and a verdict (--image adds the picture to the JSON)
-frostline screenshot home.png            # a PNG on the laptop
-frostline tap-label "Sign in" --wait 5 --expect-visible "Welcome"   # use labels that your app shows
+frostline look --out home.png            # a PNG on the laptop
+frostline tap "Sign in" --wait 5 --expect-visible "Welcome"   # use labels that your app shows
 frostline down
 ```
 
-No build at hand? Use `frostline up settings`, then `frostline tap-label "General" --expect-visible "About"`.
+No build at hand? Use `frostline up settings`, then `frostline tap "General" --expect-visible "About"`.
 
 Or ask your agent: "With frostline, launch settings, open General and show me the screen."
 
@@ -84,8 +84,8 @@ as `not-found`, `expectation` or `scope`.
 
 - **Which device.** With `--device NAME` every call that names no device goes there, so you and the agent can look at the
   same screen. Without it, each connection gets its own device, which goes down 120 s after the agent disconnects.
-- **The skill.** `mcp install` gives it to Claude Code. For another agent: `frostline skill --install --dir DIR`, or
-  `frostline skill --print`.
+- **The skill.** `mcp install` gives it to Claude Code. For another agent: `frostline mcp skill --install --dir DIR`, or
+  `frostline mcp skill --print`.
 - **No laptop login?** Run the server over ssh: `claude mcp add frostline -- ssh you@BOX frostline mcp`. `execute` and
   `search` work; file paths are then on the box.
 - **One device only.** On the box, as yourself, make a token that is pinned to one device (it prints once; save it in a
@@ -109,30 +109,30 @@ Start Metro and your backends yourself; Frostline starts neither. Run these wher
 ```sh
 frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home
 frostline rn down
-frostline forward allow localhost:8081   # any other service: allow it once
-frostline forward 8081                   # then carry it to the device
-frostline forward status
+frostline net forward 8081               # any other service on this machine: carry it to the device
+frostline net status                     # the forwards and the address
+frostline net forward 8081 --end         # end it
 ```
 
-The app reaches a forward at the address that `frostline forward address` prints. Read it before you start Metro.
+The app reaches a forward at the address that `frostline net status` prints. Read it before you start Metro.
 
 ## From a shell: the first hour
 
 These commands run on a laptop and on the box:
 
 ```sh
-frostline add MyApp.app                  # once per build
+frostline app add MyApp.app                  # once per build
 frostline up MyApp --minutes 60          # a session lasts 23 minutes unless you say otherwise (1 to 1440)
 frostline look
-frostline tap-label "Sign in" --wait 5 --expect-visible "Welcome" --step sign-in
+frostline tap "Sign in" --wait 5 --expect-visible "Welcome" --step sign-in
 frostline type "hello"                   # into the focused field; passwords: type --secret < FILE
 frostline swipe 200 700 200 200 300      # points from the top-left; the last number is ms
-frostline wait-for "Loading" --gone --timeout 20
+frostline wait "Loading" --gone --timeout 20
 frostline expect --visible "Welcome" --step signed-in     # exit 16 with a screenshot and the tree if not
-frostline ui-tree                        # every label with its position
+frostline look --raw                        # every label with its position
 frostline logs --native --tail 40        # the app's stderr
 frostline record /tmp/take --seconds 5 --video --min-frames 1     # frames, times and a video (also of a still screen)
-frostline ps                             # your devices
+frostline device list                             # your devices
 frostline down --all --wait              # stop them all and check that nothing is left
 ```
 
@@ -141,9 +141,9 @@ example `status`, `doctor`, `report`, `stats` and `run`) are **box-only for now*
 the box:
 
 ```sh
-frostline doctor --host                  # check the machine
+frostline doctor                  # check the machine
 frostline status                         # state, time left, the background job
-frostline stats --seconds 5              # frame rate, memory and CPU for one window
+frostline frame stats --seconds 5              # frame rate, memory and CPU for one window
 frostline run check.ts                   # the same scripts that MCP execute runs
 frostline run show                       # what the last run was and how it ended
 frostline help --json                    # every command, option and exit code
@@ -151,22 +151,24 @@ frostline help --json                    # every command, option and exit code
 
 Three rules:
 
-- **Wait on a condition, never on a clock:** `wait-for` (or `--gone`), `find LABEL --wait 10`, `tap-label --wait`,
-  `wait-stable`. On the box also `frostline wait --for ready|device-gone|cache-ready`.
-- **Check each step:** add `--expect-visible`, `--expect-gone`, `--expect-change` or `--expect-navigated` to the action,
+- **Wait on a condition, never on a clock:** `wait LABEL` (or `--gone`), `tap LABEL --wait 10`, `wait --still`.
+  On the box also `frostline wait --for ready|device-gone|cache-ready`.
+- **Check each step:** add `--expect-visible` (on `tap` also `--expect-gone` or `--expect-change`) to the action,
   or run `expect` after it.
 - **Read the reply:** `ok`, then `error`, `message` and `next` (the command to run next).
 
-**Inputs return early.** `tap`, `tap-label`, `type`, `swipe` and `key` return once the input is delivered
-(`settled: false`). The next call on that device waits until the screen is still, and its reply can carry the result as
-`previous_input`. To wait inside the same call, add `--settle` (scripts: `settle: true`) or an `--expect-*` check.
+**Inputs wait for the screen.** `tap`, `type`, `swipe` and `key` return once the screen is still. With `--no-settle`
+(scripts: `settle: false`) they return once the input is delivered (`settled: false`); the next call on that device waits
+until the screen is still, and its reply can carry the result as `previous_input`. Add an `--expect-*` check to learn in
+the call whether the input did anything.
 
 **Durations are app time.** On a device started with `up --time-scale N` the app's clock runs N times slower, so
 animations render every frame. On the box, `frostline help time` has the rules.
 
 **Freeze and step.** Any running device can be frozen without a restart: `frostline frame freeze`, `frostline frame
 step 10 --out /tmp/frames` (every frame as a PNG), `frostline frame resume`; scripts use `d.frame`. To capture an
-animation as it runs, `record`, `d.watch` and `d.motion` need no freezing.
+animation as it runs, `record`, `d.watch` and `d.motion` need no freezing. From another machine, with a token, `frame freeze`,
+`step`, `resume` and `status` need the admin scope, in the CLI and in `d.frame` alike; `frame stats` needs drive.
 
 **Clean state.** `frostline up MyApp --clear-state` (or `relaunch --clear-state`) erases the app's saved data and
 keychain items first; `--keep-keychain` keeps the keychain. Saved data otherwise survives `down` and `up`.
@@ -181,15 +183,15 @@ XCTest needs Xcode's XCTest files, which are not in the kit. Copy Xcode.app (26.
 
 ```sh
 frostline setup --derive --xctest-platform /var/tmp/Xcode.app    # once per machine
-frostline test path/to/test-products --list
-frostline test path/to/test-products --junit out.xml
+frostline test xctest path/to/test-products --list
+frostline test xctest path/to/test-products --junit out.xml
 ```
 
-Maestro-style YAML flows run with `frostline flow app.yaml` (a subset of Maestro; `--dry-run` checks a file).
+Maestro-style YAML flows run with `frostline test flow app.yaml` (a subset of Maestro; `--dry-run` checks a file).
 
 ### When something goes wrong
 
-From anywhere: `frostline ps`, `frostline ui-tree`, `frostline screenshot s.png`, `frostline logs --native --tail 40`.
+From anywhere: `frostline device list`, `frostline look --raw`, `frostline look --out s.png`, `frostline logs --native --tail 40`.
 On the box:
 
 ```sh

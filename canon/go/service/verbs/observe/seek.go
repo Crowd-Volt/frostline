@@ -4,19 +4,18 @@ import (
 	"context"
 
 	"frostline/ports"
-	"frostline/schema"
 	"frostline/service"
 )
 
 // Seek looks for q's label on the screen the observer reads, as `find` does: waiting for it, with --drawn until it holds ink, and
 // scrolling to it. It does not decide what none or many matches are: NoMatch and Ambiguous say so in find's words.
 func (v *Verbs) Seek(ctx context.Context, c *service.Request, obs ports.Observer, q service.SeekQuery) (service.Found, *service.Failure) {
-	r := v.begin(c, "find")
+	r := v.begin(c, "tap")
 	r.scale = obs.TimeScale()
-	args := &schema.FindArgs{Label: &q.Label, Contains: &q.Contains, Drawn: &q.Drawn, Unique: &q.Unique, Scroll: &q.Scroll,
+	args := &findArgs{Label: &q.Label, Contains: &q.Contains, Drawn: &q.Drawn, Unique: &q.Unique, Scroll: &q.Scroll,
 		ScrollDir: &q.ScrollDir}
 	if q.Scroll > 0 && v.Pages == nil && !q.Unique {
-		return service.Found{}, fail("usage", "tap-label --scroll moves the screen, and this core has no swipe to move it with yet")
+		return service.Found{}, fail("usage", "tap --scroll moves the screen, and this core has no swipe to move it with yet")
 	}
 	found, report, f := v.seek(ctx, c, r, obs, args, q.Wait)
 	if f != nil {
@@ -33,4 +32,15 @@ func (v *Verbs) NoMatch(label string, found *service.Found) *service.Failure {
 // Ambiguous is the failure of a search for one match that found several.
 func (v *Verbs) Ambiguous(found *service.Found) *service.Failure {
 	return ambiguous(&found.Screen, found.Hits)
+}
+
+// findArgs is what a search for a label asks of the screen: the label, whether a substring will do, whether it must be drawn, whether
+// exactly one match is wanted, and how far to scroll for it.
+type findArgs struct {
+	Label     *string
+	Contains  *bool
+	Drawn     *bool
+	Unique    *bool
+	Scroll    *int64
+	ScrollDir *string
 }

@@ -139,7 +139,7 @@ REFUSED = False
 FRONT_HEALTH_S = float(os.environ.get('FRONT_HEALTH_S') or 15)
 FETCHING = {}         # key -> when the last background fetch for that key started
 # lab 5 r24 (the one-call laptop loop): the host the app reaches this front at. On the box that is loopback; when the
-# front runs on the laptop and the device reaches it through a `frostline forward`, the client sets this to the device's
+# front runs on the laptop and the device reaches it through a `frostline net forward`, the client sets this to the device's
 # forward ADDRESS, so the key's host and the priming fetch name the address the device dials.
 PUBLIC_HOST = os.environ.get('FRONT_PUBLIC_HOST') or '127.0.0.1'
 
@@ -1486,7 +1486,7 @@ def main():
     want_device = [h for h in (os.environ.get('FRONT_DEVICE_HOSTS') or '').replace(',', ' ').split() if h]
     # r27 read fix (A1): a front told to face the device through an authority whose port is not Metro's cannot
     # hold-match - the prime's Host is PUBLIC_HOST:UPSTREAM while the device dials PUBLIC_HOST:<its forward port>, so
-    # the key never matches and the hold is silent. The laptop one-call loop (`frostline forward` / `rn up`,
+    # the key never matches and the hold is silent. The laptop one-call loop (`frostline net forward` / `rn up`,
     # #791) maps fport -> fport today; on the integration patch it maps device port = Metro's port and declares it as
     # FRONT_DEVICE_PORT (the port the device really dials). Refuse exactly when the declared/inferred device port is
     # not Metro's port; a later prime must not clear the refusal (REFUSED).
@@ -1532,7 +1532,7 @@ def main():
                        % (UPSTREAM, who, errdesc))
             else:
                 msg = ('every device-facing address of %r failed to bind at the upstream port %d%s; another launch '
-                       'of the same Metro may hold the aliases (frostline ps / frostline down), or set '
+                       'of the same Metro may hold the aliases (frostline device list / frostline down), or set '
                        'FRONT_DEVICE_HOSTS to a free alias and retry (last bind: %s)'
                        % (want_device, UPSTREAM, who, errdesc))
             log(msg, force=True)

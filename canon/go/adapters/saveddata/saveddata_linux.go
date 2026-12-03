@@ -156,7 +156,7 @@ func (d Data) keyStores(root int, key string, out []appdata.Store) ([]appdata.St
 func (d Data) storePath(ref ports.StoreRef) (string, error) {
 	path := appdata.StorePath(d.State, ref.Key, ref.Bundle)
 	if path == "" {
-		return "", &ports.SavedError{Kind: "usage", Message: "give an added app name or a valid bundle ID", Next: "frostline apps"}
+		return "", &ports.SavedError{Kind: "usage", Message: "give an added app name or a valid bundle ID", Next: "frostline app list"}
 	}
 	return path, nil
 }
@@ -555,7 +555,7 @@ func (d Data) Save(ctx context.Context, req *ports.SnapshotSave) (ports.CloneRep
 		var f *forkError
 		if errors.As(err, &f) && f.kind == kindTooBig && quotaHit {
 			return ports.CloneReport{}, &ports.SavedError{Kind: "full", Message: fmt.Sprintf("this snapshot would go over your snapshot quota (%d MiB of saved data in total)", q.MiB),
-				Next: "frostline snapshot list   (what you hold), then frostline snapshot rm NAME", Bytes: f.bytes, Limit: f.limit}
+				Next: "frostline state list   (what you hold), then frostline state rm NAME", Bytes: f.bytes, Limit: f.limit}
 		}
 		return ports.CloneReport{}, savedErr(err, "--limit-mib")
 	}
@@ -571,7 +571,7 @@ func (d Data) Restore(ctx context.Context, req *ports.SnapshotRestore) (ports.Cl
 	}
 	memberPath, member, err := d.memberDir(req.Member, false)
 	if err != nil {
-		return ports.CloneReport{}, &ports.SavedError{Kind: "not-found", Message: "no snapshot called " + req.Name, Next: "frostline snapshot list"}
+		return ports.CloneReport{}, &ports.SavedError{Kind: "not-found", Message: "no snapshot called " + req.Name, Next: "frostline state list"}
 	}
 	closeFD(member)
 	lockDir := statelayout.DeviceRoot(d.State, req.Device)

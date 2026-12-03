@@ -194,7 +194,7 @@ class ExtensionDispatch(unittest.TestCase):
             host = Host({
                 'read_session': lambda: None, 'CFG': object(), 'visible_session': lambda _: None,
                 '_doctor_shared_cache': lambda: {'check_status': 'fail', 'note': 'cache failed', 'next': 'retry cache'},
-                'native_raw_orphans': lambda: {'count': 0}, 'HUMAN': False, 'AGENT_ROOT': self.prefix / 'frostline-agent',
+                'native_raw_orphans': lambda: {'count': 0}, 'selftest_checks': lambda: ({}, []), 'HUMAN': False, 'AGENT_ROOT': self.prefix / 'frostline-agent',
             })
             with mock.patch('frostline_hostcheck.run', return_value={'ok': True, 'status': 'ok', 'checks': []}):
                 result = doctor(argparse.Namespace(run=None, host=True), host)
@@ -290,7 +290,7 @@ class ExtensionDispatch(unittest.TestCase):
 
     def test_reserved_verbs_and_help_do_not_resolve_extensions(self):
         with mock.patch.object(EXT, 'resolve_open') as resolve_open:
-            for verb in EXT.PARSER_VERBS | EXT.LAPTOP_VERBS | EXT.REMOVED_VERBS | CU.EXTRA_VERBS.keys() | CU.ALIASES.keys() | {'serve'}:
+            for verb in EXT.PARSER_VERBS | EXT.LAPTOP_VERBS | EXT.REMOVED_VERBS | CU.EXTRA_VERBS.keys() | {'serve'}:
                 with self.subTest(verb=verb):
                     C.dispatch_extension(['--json', verb, '--help'], None, None)
             for flag in ('-h', '--help', '--help-all', '--version', '--', '--unknown-flag'):

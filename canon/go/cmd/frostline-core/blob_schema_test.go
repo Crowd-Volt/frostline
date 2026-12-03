@@ -9,7 +9,7 @@ import (
 	"frostline/service"
 )
 
-// The generated _blob grammar (canon/stack/tools/verbs/_blob.json, impl go) decodes stat, put and get into an argument
+// The generated _blob grammar (canon/stack/tools/verbs.json, operation _blob, impl go) decodes stat, put and get into an argument
 // vector the handler reads as intended, and refuses what the handler would refuse.
 func TestBlobSchemaArgvMatchesTheHandler(t *testing.T) {
 	t.Parallel()

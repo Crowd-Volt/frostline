@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -12,7 +11,7 @@ import (
 	"frostline/api/wire"
 )
 
-// EnvKeep is the caller-environment allowlist (canon/stack/tools/verbs/env_keep.json, today's sudoers env_keep): exact
+// EnvKeep is the caller-environment allowlist (canon/stack/tools/verbs.json env_keep, today's sudoers env_keep): exact
 // names and NAME_* families. A call that carries any other name is refused.
 type EnvKeep struct {
 	exact    map[string]bool
@@ -43,16 +42,7 @@ func keepName(n string) bool {
 	return true
 }
 
-// LoadEnvKeep reads the allowlist: a JSON array of names, each NAME or a NAME_* family.
-func LoadEnvKeep(path string) (EnvKeep, error) {
-	b, err := os.ReadFile(path) //nolint:gosec // the kit's own file, named by the service's configuration
-	if err != nil {
-		return EnvKeep{}, fmt.Errorf("env allowlist: %w", err)
-	}
-	return ParseEnvKeep(b)
-}
-
-// EnvKeepFromSchema is the allowlist compiled into the schema catalog (verbs/env_keep.json).
+// EnvKeepFromSchema is the allowlist compiled into the schema catalog (verbs.json env_keep).
 func EnvKeepFromSchema(names []string) (EnvKeep, error) {
 	b, err := json.Marshal(names)
 	if err != nil {
@@ -114,7 +104,7 @@ func (k EnvKeep) Check(env map[string]string) error {
 	sort.Strings(names)
 	for _, n := range names {
 		if !k.Allowed(n) {
-			return fmt.Errorf("%w: %s is not passed to Frostline (canon/stack/tools/verbs/env_keep.json)", ErrEnv, n)
+			return fmt.Errorf("%w: %s is not passed to Frostline (canon/stack/tools/verbs.json env_keep)", ErrEnv, n)
 		}
 		if localeVariables[n] && !localeName.MatchString(env[n]) {
 			return fmt.Errorf("%w: %s must be a plain locale name", ErrEnv, n)
@@ -129,4 +119,3 @@ var localeVariables = map[string]bool{"LANG": true, "LC_ALL": true, "LC_CTYPE": 
 
 // localeName is C, POSIX, en_US.UTF-8, de_DE@euro: an alphanumeric first character, at most 64 characters.
 var localeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,63}$`) //nolint:gochecknoglobals // a compiled constant
-

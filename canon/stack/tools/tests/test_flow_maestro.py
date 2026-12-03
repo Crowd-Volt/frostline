@@ -296,7 +296,7 @@ class Run(unittest.TestCase):
     def test_flow_failure_surfaces_named_forward_down(self) -> None:
         self.fail_times[json.dumps(['tapOn', {'id': 'gone'}], sort_keys=True)] = 1
         path = write(self.d, 'failed.yaml', 'appId: dev.example.app\n---\n- tapOn: {id: gone}\n')
-        args = F.parser().parse_args(['flow', str(path), '--output', self.d])
+        args = F.parser().parse_args(['test', 'flow', str(path), '--output', self.d])
         with mock.patch.object(F, 'forward_failure_indicators', return_value=['forward-down: metro.test']), \
                 mock.patch.object(F, 'frame_bytes', return_value=None), self.assertRaises(F.Fail) as failure:
             F.cmd_flow(args)

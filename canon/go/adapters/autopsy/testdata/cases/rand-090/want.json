@@ -434,7 +434,7 @@
     {
      "layer": "runtime",
      "action": "Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame.",
-     "command": "frostline doctor --last --json",
+     "command": "frostline autopsy --json",
      "evidence": [
       "server.log:49",
       "server.log:49",
@@ -482,7 +482,7 @@
   "redacted": true,
   "artifact_errors": {},
   "truncated": true,
-  "next": "frostline doctor --last --json"
+  "next": "frostline autopsy --json"
  },
  "human": [
   "Autopsy run-001 [crash / runtime]: app crashed with signal at dyld_sim+0x264ce.",
@@ -490,6 +490,6 @@
   "  Anomalies 34 total (34 shown): mach_xpc_miss=34",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library dyld_sim (unsymbolized).",
   "  Next      Inspect preceding Mach/XPC misses and ENOSYS syscalls around the faulting frame. [server.log:49, server.log:49, server.log:74, stderr.log:4, stderr.log:8, stderr.log:12]",
-  "  Command   frostline doctor --last --json"
+  "  Command   frostline autopsy --json"
  ]
 }

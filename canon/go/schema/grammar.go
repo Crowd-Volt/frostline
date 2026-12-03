@@ -103,17 +103,65 @@ type Grammar struct {
 // Verb holds a catalog route and its parser metadata.
 type Verb struct {
 	Name     string
-	Aliases  []string
 	Impl     string
 	Grammar  *Grammar
 	Inherits string
 	Manifest json.RawMessage
 }
 
+// PathVerb reports a row that is a verb of its own on the wire: `state clear` is called as "state clear", with its own guard,
+// scope, role and handler, not as a form of a verb "state" (the manifest says path_verb). The words that only introduce such
+// a row (`state`) are not verbs a caller can name.
+func (v Verb) PathVerb() bool { //nolint:gocritic // a Verb is a value of the catalog map
+	var man struct {
+		PathVerb bool `json:"path_verb"`
+	}
+	return json.Unmarshal(v.Manifest, &man) == nil && man.PathVerb
+}
+
+// PathParents is the words that only introduce path verbs.
+// A catalog from Commands answers from an index built once, so a call does not decode every manifest again.
+func (c *Catalog) PathParents() map[string]bool {
+	if c.parents != nil {
+		return c.parents
+	}
+	parents, _ := c.pathIndex()
+	return parents
+}
+
+// pathIndex lists the words that introduce path verbs and the names of the path verbs.
+func (c *Catalog) pathIndex() (parents, names map[string]bool) {
+	parents, names = map[string]bool{}, map[string]bool{}
+	for name, v := range c.Verbs {
+		if parent, _, ok := strings.Cut(name, " "); ok && v.PathVerb() {
+			parents[parent], names[name] = true, true
+		}
+	}
+	return parents, names
+}
+
+// Callable reports a row a caller can name as a verb: a top-level verb that is not a bare path word, or a path verb. The other
+// rows with a space ("net probe") are forms of their verb.
+func (c *Catalog) Callable(name string) bool {
+	v, ok := c.Verbs[name]
+	if !ok {
+		return false
+	}
+	if strings.Contains(name, " ") {
+		if c.paths != nil {
+			return c.paths[name]
+		}
+		return v.PathVerb()
+	}
+	return !c.PathParents()[name]
+}
+
 // Catalog indexes parser metadata by command.
 type Catalog struct {
 	Verbs        map[string]Verb
 	Uncatalogued map[string]Grammar
+	parents      map[string]bool // the words that introduce path verbs, from Commands
+	paths        map[string]bool // the names of the path verbs, from Commands
 	EnvKeep      []string
 	Root         Grammar
 }
@@ -192,6 +240,7 @@ func Commands() (Catalog, error) {
 	if err := json.Unmarshal([]byte(catalogJSON), &catalog); err != nil {
 		return Catalog{}, fmt.Errorf("decode generated grammar: %w", err)
 	}
+	catalog.parents, catalog.paths = catalog.pathIndex()
 	return catalog, nil
 }
 
@@ -210,4 +259,24 @@ const (
 func CoreRoute(verb string) (RouteStatus, bool) {
 	status, known := coreRoutes[verb]
 	return status, known
+}
+
+// RouteVerb is the verb a call names: its first word, or the two words of a path verb (`state clear`), each routed on its own.
+func (c *Catalog) RouteVerb(tokens []string) string {
+	if len(tokens) == 0 {
+		return ""
+	}
+	if len(tokens) < 2 || !c.PathParents()[tokens[0]] {
+		return tokens[0]
+	}
+	for _, token := range tokens[1:] {
+		if strings.HasPrefix(token, "-") {
+			continue
+		}
+		if _, ok := c.Verbs[tokens[0]+" "+token]; ok {
+			return tokens[0] + " " + token
+		}
+		break
+	}
+	return tokens[0]
 }

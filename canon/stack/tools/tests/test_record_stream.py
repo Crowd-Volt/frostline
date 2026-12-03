@@ -255,7 +255,7 @@ class Pieces(unittest.TestCase):
         try:
             fast = REC.encoder_command('fast', 1206, 2622, '/o', ts_n=6)
             self.assertIn('-use_wallclock_as_timestamps', fast)
-            self.assertIn('setpts=PTS/6', fast)
+            self.assertEqual(fast[fast.index('-vf') + 1], 'setpts=PTS/6,pad=ceil(iw/2)*2:ceil(ih/2)*2')
             self.assertEqual(fast[fast.index('-crf') + 1], '23')
             self.assertEqual(fast[fast.index('-preset') + 1], 'ultrafast')
             self.assertEqual(fast[fast.index('-pix_fmt', fast.index('-crf')) + 1], 'yuv420p')
@@ -263,7 +263,8 @@ class Pieces(unittest.TestCase):
             full = REC.encoder_command('full', 1206, 2622, '/o', start_number=1)
             self.assertEqual(full[-1], '/o/frames/%06d.png')
             self.assertNotIn('libx264', full)
-            self.assertNotIn('setpts=PTS/1', REC.encoder_command('fast', 4, 4, '/o', ts_n=1))
+            one = REC.encoder_command('fast', 1110, 105, '/o', ts_n=1)   # a watched element's odd crop: yuv420p takes even sides only
+            self.assertEqual(one[one.index('-vf') + 1], 'pad=ceil(iw/2)*2:ceil(ih/2)*2')
             REC.ffmpeg = lambda: None
             self.assertIsNone(REC.encoder_command('fast', 4, 4, '/o'))
         finally:
@@ -287,11 +288,8 @@ class Pieces(unittest.TestCase):
             def cfg(*argv):
                 return F.record_stream(F.parser().parse_args(['record', '/tmp/x'] + list(argv)))
             self.assertEqual(cfg('--native')[0], {'mode': 'fast', 'release': False})
-            self.assertEqual(cfg('--native', '--release-raw')[0], {'mode': 'fast', 'release': True})
-            self.assertEqual(cfg('--native', '--quality', 'full')[0], {'mode': 'full', 'release': False})
             self.assertEqual(cfg('--native', '--strip')[0], {'mode': 'full', 'release': False})   # the strip reads frames
-            self.assertIn('--quality full', cfg('--native', '--strip')[1])
-            self.assertEqual(cfg('--native', '--raw'), (None, None))             # raw is its own opt-in
+            self.assertIn('this take is full', cfg('--native', '--strip')[1])
             self.assertEqual(cfg('--seconds', '3'), (None, None))                # not --native: the composed recorder
         finally:
             REC.ffmpeg = saved

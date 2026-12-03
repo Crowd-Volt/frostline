@@ -75,118 +75,6 @@ class BrokerHasNoHostServices(Base):
             self.assertEqual((res["ok"], res["error"]), (False, "usage"), act)
         self.assertEqual(cli.calls, [])  # nothing reached the host
 
-    def test_a_recording_is_always_bounded_and_at_most_two_run_at_once(self) -> None:
-        cli = FakeDevice()
-        b = RUN.Broker(cli, run_id="r-t", device="d1", journal=False)
-        self.assertTrue(b.handle({"op": "take", "args": {"action": "start"}})["ok"])
-        self.assertEqual(
-            cli.calls[-1][cli.calls[-1].index("--seconds") + 1], str(RUN.DEFAULT_TAKE_S)
-        )
-        self.assertTrue(
-            b.handle({"op": "take", "args": {"action": "start", "seconds": 500}})[
-                "error"
-            ]
-            == "usage"
-        )  # past MAX_TAKE_S
-        b = RUN.Broker(cli, run_id="r-t", device="d1", journal=False)
-        for _ in range(RUN.MAX_OPEN_TAKES):
-            self.assertTrue(
-                b.handle({"op": "take", "args": {"action": "start", "seconds": 5}})[
-                    "ok"
-                ]
-            )
-        third = b.handle({"op": "take", "args": {"action": "start", "seconds": 5}})
-        self.assertEqual(third["error"], "usage")
-
-
-class Teardown(Base):
-    def test_broker_teardown_stops_each_open_take_once_and_lists_failures(self) -> None:
-        cli = FakeDevice()
-        b = RUN.Broker(cli, run_id="r-t", device="d1", journal=False)
-        b.handle({"op": "take", "args": {"action": "start"}})
-        b.handle({"op": "take", "args": {"action": "start"}})
-        self.assertTrue(b.started_takes)
-        stopped = sorted(b.started_takes)[0]
-        Path(stopped).mkdir(parents=True)
-        (Path(stopped) / "frames.json").write_text('{"frames": 1}')
-        result = b.handle({"op": "take", "args": {"action": "stop", "dir": stopped}})
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["artifact"]["kind"], "take")
-        b.teardown()
-        b.teardown()  # idempotent
-        self.assertEqual(sorted(cli.stops()), sorted(b.started_takes))
-        self.assertEqual(
-            len(cli.stops()), 2
-        )  # one stopped by the script, one by the teardown: each exactly once
-        self.assertEqual(len(b.cleaned), 1)
-        self.assertEqual(b.leftover, [])
-        failing = FakeDevice(stop_ok=False)
-        b = RUN.Broker(failing, run_id="r-t", device="d1", journal=False)
-        b.handle({"op": "take", "args": {"action": "start"}})
-        b.teardown()
-        self.assertEqual([x["what"] for x in b.leftover], ["take"])
-        self.assertEqual(b.leftover[0]["error"], "busy")
-
-    def test_a_call_in_flight_when_the_run_ends_stops_its_own_take(self) -> None:
-        gate, started = threading.Event(), threading.Event()
-        cli = FakeDevice()
-
-        def slow(argv: list[str], run_id: str) -> dict[str, Any]:
-            if "--background" in argv:
-                started.set()
-                gate.wait(10)
-            return cli(argv, run_id)
-
-        b = RUN.Broker(slow, run_id="r-t", device=None, journal=False, cleanup_cli=cli)
-        t = threading.Thread(
-            target=lambda: b.handle({"op": "take", "args": {"action": "start"}})
-        )
-        t.start()
-        self.assertTrue(started.wait(5))
-        b.teardown()  # the run is over while the start is still running
-        gate.set()
-        t.join(5)
-        # stopped by its registered folder at the teardown, and once more when the start came back after it
-        self.assertEqual(len(cli.stops()), 2, cli.calls)
-        self.assertEqual(set(cli.stops()), b.started_takes)
-
-    def test_a_take_whose_start_reply_is_lost_is_still_stopped(self) -> None:
-        """goru review finding 5: the folder is registered before the start call; a lost reply does not hide the take."""
-        cli = FakeDevice()
-
-        def lost(argv: list[str], run_id: str) -> dict[str, Any]:
-            if "--background" in argv:
-                cli(argv, run_id)  # the recorder started on the device ...
-                return {
-                    "ok": False,
-                    "error": "timeout",
-                    "message": "inner call reached the run deadline",
-                }  # ... the reply did not come back
-            return cli(argv, run_id)
-
-        b = RUN.Broker(lost, run_id="r-t", device="d1", journal=False, cleanup_cli=cli)
-        self.assertFalse(b.handle({"op": "take", "args": {"action": "start"}})["ok"])
-        started = [c[c.index("record") + 1] for c in cli.calls if "--background" in c]
-        b.teardown()
-        self.assertEqual(cli.stops(), started)
-        self.assertEqual(len(b.cleaned), 1)
-        refused = FakeDevice()
-        b = RUN.Broker(
-            lambda argv, rid: (
-                {"ok": False, "error": "usage", "message": "no"}
-                if "--background" in argv
-                else refused(argv, rid)
-            ),
-            run_id="r-t",
-            device="d1",
-            journal=False,
-        )
-        b.handle({"op": "take", "args": {"action": "start"}})
-        b.teardown()
-        self.assertEqual(
-            (refused.stops(), b.leftover), ([], [])
-        )  # refused outright: nothing to stop
-
 
 class AggregateBounds(Base):
     def test_scope_argv_carries_every_limit(self) -> None:
@@ -298,11 +186,11 @@ class AggregateBounds(Base):
             return (
                 {
                     "ok": False,
-                    "cmd": "tap-label",
+                    "cmd": "tap",
                     "error": "device-failed",
                     "message": "gone",
                 }
-                if "tap-label" in argv
+                if "tap" in argv
                 else {"ok": True, "rows": []}
             )
 

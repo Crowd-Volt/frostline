@@ -1,5 +1,3 @@
-import contextlib
-import io
 import json
 import os
 import sys
@@ -11,7 +9,6 @@ TOOLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 
-import frostline_client as client
 import frostline_code_mode as code  # noqa: E402
 import frostline_run as run
 import generate_fl_types as generate
@@ -37,23 +34,16 @@ class RunTypes(unittest.TestCase):
             self.assertNotIn(unwanted, run.typescript_declaration())
         self.assertEqual(run.typescript_declaration(), generate.render(manifest))
 
-    def test_network_tape_discovery_tracks_kit_capabilities(self) -> None:
-        with mock.patch.object(code, 'kit_capabilities', return_value=(), create=True):
-            self.assertNotIn('record(options:', run.typescript_declaration())
-            self.assertNotIn('d.net.record', code.execute_description())
-            self.assertEqual([x['path'] for x in code.entries() if x['path'].startswith('d.net.')], ['d.net.probe'])
-        with mock.patch.object(code, 'kit_capabilities', return_value=('network-tape',), create=True):
-            self.assertIn('record(options:', run.typescript_declaration())
-            self.assertIn('d.net (4)', code.execute_description())
-            self.assertEqual(len([x for x in code.entries() if x['path'].startswith('d.net.')]), 4)
+    def test_the_net_namespace_is_probe_status_and_forward_whatever_the_kit_declares(self) -> None:
+        # the network tape (net.record, net.replay) is gone: no method of the catalog waits on a kit capability
+        for capabilities in ((), ('network-tape',)):
+            with mock.patch.object(code, 'kit_capabilities', return_value=capabilities, create=True):
+                self.assertNotIn('record(options:', run.typescript_declaration())
+                self.assertNotIn('d.net.record', code.execute_description())
+                self.assertEqual([x['path'] for x in code.entries() if x['path'].startswith('d.net.')],
+                                 ['d.net.probe', 'd.net.status', 'd.net.forward'])
 
     def test_advanced_methods_remain_in_their_namespaces(self) -> None:
         docs = run.typescript_declaration()
         self.assertIn('// Advanced\n  /** Check whether the frame', docs)
         self.assertIn('// Advanced\n  /** Remove a named app-data snapshot', docs)
-
-    def test_cli_returns_the_declaration(self):
-        # The MCP resource frostline://run/fl.d.ts is served by the Go front (canon/go/api/mcp).
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(client.run_as_caller(['run', '--types'], False, True), 0)
-        self.assertEqual(output.getvalue(), run.typescript_declaration())

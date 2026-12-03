@@ -49,7 +49,8 @@ func convertOne(a *schema.Argument, raw string) (any, string) {
 		if f, ok := parseFloat(); ok {
 			return f, ""
 		}
-	case "coord_or_ref":
+	case "tap_target":
+		// tap's first positional: a ref (@e1~s1 from `look --only`), a coordinate, or else the label to tap
 		if groups := ref.FindStringSubmatch(value); groups != nil {
 			result := "@e" + groups[1]
 			if groups[2] != "" {
@@ -57,10 +58,10 @@ func convertOne(a *schema.Argument, raw string) (any, string) {
 			}
 			return result, ""
 		}
-		if f, ok := parseFloat(); ok {
+		if f, ok := parseFloat(); ok && !math.IsInf(f, 0) && !math.IsNaN(f) {
 			return f, ""
 		}
-		return nil, "invalid coordinate or ref " + repr(raw) + " (a ref is @e1~s1 from `look --only`)"
+		return raw, ""
 	case "dur_syntax", "dur_ms":
 		if !duration.MatchString(raw) {
 			return nil, repr(raw) + ": use a number, 800ms, 1.5s, app:4s or wall:64s"

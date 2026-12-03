@@ -1,4 +1,4 @@
-"""lab 4 L4-0148: run.py's exact tap_label and tap_any pick the node tap-label would (buttons, topmost), casefold."""
+"""lab 4 L4-0148: run.py's exact tap_label and tap_any pick the node tap would (buttons, topmost), casefold."""
 import importlib.util, pathlib, unittest
 
 RUN = pathlib.Path(__file__).resolve().parents[2] / 'run.py'

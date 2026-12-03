@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"frostline/api/wire"
@@ -70,7 +71,7 @@ func (s *Server) logCall(ctx context.Context, call *Request, out *Reply, began t
 	if s.cfg.CallLog == nil || out.Fallback != "" || out.Err != nil && out.Err.Code == wire.CodeDenied {
 		return
 	}
-	row := calllog.Row{Device: model.DeviceID(call.Device), Argv: []string{string(call.Verb)}, Result: out.Row,
+	row := calllog.Row{Device: model.DeviceID(call.Device), Argv: strings.Fields(string(call.Verb)), Result: out.Row,
 		Began: began, Took: time.Since(began)}
 	if call.Args != nil && !out.RowBare {
 		row.Argv = append(row.Argv, call.Args.Argv()...)
