@@ -36,6 +36,10 @@ def read(path):
 
 
 class TimePageTests(unittest.TestCase):
+    @staticmethod
+    def now():
+        return time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME)
+
     def setUp(self):
         self.d = tempfile.TemporaryDirectory()
         self.addCleanup(self.d.cleanup)
@@ -48,12 +52,58 @@ class TimePageTests(unittest.TestCase):
         p = read(self.path)
         self.assertEqual(self.path.stat().st_size, 4096)
         self.assertEqual(p['magic'], 0x3247415053544632)
-        self.assertEqual((p['seq'], p['pm'], p['pr'], p['n'], p['slice']), (0, 0, 0, 1, 1000000))
+        self.assertEqual((p['seq'], p['pm'], p['pr'], p['n'], p['slice']), (0, 0, 0, 1, TimePage.REST_NS))
         self.assertEqual(p['hm'], p['am'])
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o444)
         self.assertEqual(struct.unpack_from('<5q', self.path.read_bytes(), 120), p['slots'][0])
         with self.assertRaises(FileExistsError):
             TimePage(self.path, 1, p['hm'], p['hr'])
+
+    def slice_now(self):
+        return read(self.path)['slice']
+
+    def test_an_untouched_real_time_page_asks_for_rest_slices(self):
+        page = TimePage(self.path.parent / 'rest', 1, *self.now())
+        self.addCleanup(page.close)
+        self.assertEqual(read(page.path)['slice'], TimePage.REST_NS)
+        scaled = TimePage(self.path.parent / 'scaled', 4, *self.now())
+        self.addCleanup(scaled.close)
+        self.assertEqual(read(scaled.path)['slice'], 100_000_000)
+
+    def test_a_hold_arms_without_waiting_and_a_jump_or_switch_waits_out_the_rest_slice(self):
+        for jump in (lambda p, b: p.hold(b + 16_000_000), lambda p, b: p.switch(1)):
+            page = TimePage(self.path.parent / ('p%d' % id(jump)), 1, *self.now())
+            self.addCleanup(page.close)
+            t0 = time.monotonic()
+            b = page.hold(page.app(time.clock_gettime_ns(time.CLOCK_MONOTONIC)))
+            self.assertLess(time.monotonic() - t0, 0.2)
+            self.assertEqual(read(page.path)['slice'], 100_000_000)
+            armed = page.armed_at
+            jump(page, b)
+            self.assertGreaterEqual(time.monotonic() - armed, TimePage.REST_NS / 1e9 + TimePage.ARM_MARGIN_S)
+            t0 = time.monotonic()
+            page.hold(page.app(time.clock_gettime_ns(time.CLOCK_MONOTONIC)) + 16_000_000)
+            self.assertLess(time.monotonic() - t0, 0.2, 'armed once: the next step does not wait')
+
+    def test_rest_returns_only_to_an_untouched_live_real_time_clock(self):
+        page = TimePage(self.path.parent / 'back', 1, *self.now())
+        self.addCleanup(page.close)
+
+        def rested():
+            page.touched_at -= TimePage.REST_AFTER_S + 1
+            page.rest()
+            return read(page.path)['slice'] == TimePage.REST_NS
+        page.hold(page.app(time.clock_gettime_ns(time.CLOCK_MONOTONIC)))
+        self.assertFalse(rested(), 'held')
+        page.switch(4)
+        self.assertFalse(rested(), 'scaled')
+        page.switch(1)
+        page.rest()
+        self.assertEqual(read(page.path)['slice'], 100_000_000, 'touched a moment ago')
+        page.take = object()
+        self.assertFalse(rested(), 'a take is running')
+        page.take = None
+        self.assertTrue(rested())
 
     def test_requires_the_guarded_guest_launch_route(self):
         guard = REPO / 'runtime/arm-cpu-query/source_guard.py'
@@ -87,6 +137,7 @@ class TimePageTests(unittest.TestCase):
         def spy(fd, data, off):
             writes.append((off, len(data), time.clock_gettime_ns(time.CLOCK_MONOTONIC)))
             return real(fd, data, off)
+        self.page._arm(wait=True)
         NS['os'] = type('o', (), dict(os.__dict__, pwrite=staticmethod(spy)))
         try:
             self.page.switch(6)

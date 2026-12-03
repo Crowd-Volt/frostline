@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 3 Dec 2026 13:20:00 +0000
+Subject: [PATCH] perf(libsystem_kernel): a live time page may ask for wait
+ slices of up to 1 s (D298)
+
+What: fl_time_page.h, the one reader of libsystem_kernel, libkqueue's slices and darlingserver, clamps the page's
+slice_ns to 1 s instead of 100 ms. 0 or less still means 100 ms. The writer (run.py TimePage) asks for 950 ms only while
+nobody touches the clock, and goes back to 100 ms and waits out the longer slice before device time jumps or speeds up.
+
+Why: with the page mapped, every finite wait of every device process woke once per slice. At 100 ms those wakeups were
+most of an idle device's, and frame stepping maps the page on every device by default.
+
+Evidence: host test canon/stack/runner/tests/test_time_page_race.py compiles this header against the writer: the clamp,
+and a sleeper that read the 1 s slice wakes within a step slice of a held clock's advance.
+---
+ .../emulation/include/linux_premigration/ext/fl_time_page.h         | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/fl_time_page.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/fl_time_page.h
+index 98a43fb..fd8f62f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/fl_time_page.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/fl_time_page.h
+@@ -2,6 +2,9 @@
+  * darlingserver (duct-tape rtclock_arm64.c) and the host race test (canon/stack/runner/tests/test_time_page_race.py, which
+  * compiles this file unchanged). Written by run.py's TimePage; little-endian 64-bit words:
+  *   seq, magic, pend_mono, pend_real, slice_ns, slot[2] = {n, h_mono, a_mono, h_real, a_real}
++ * slice_ns is the longest host sleep of a finite wait before it reads the page again (0: 100 ms; at most 1 s). D298: the
++ * writer asks for 950 ms while the clock is untouched, and before device time jumps or speeds up it asks for 100 ms and
++ * waits 1 s, so every wait that read the longer slice has woken.
+  * The segment in force is slot[seq & 1]. A switch, in the writer's order:
+  *   1. pend = -1 (pending, no time yet); 2. read the host clocks, pend = that time (the cap); 3. H = now, fill the other
+  *   slot from the old mapping's value at H; 4. seq + 1; 5. pend = 0 (in a finally).
+@@ -41,7 +44,8 @@ static inline void fl_ts_page_read(const struct fl_ts_page2* p, struct fl_ts_seg
+ 		    g->hm > 0 && g->am > 0 && g->hr > 0 && g->ar >= 0 &&
+ 		    __atomic_load_n(&p->seq, __ATOMIC_RELAXED) == a) {
+ 			g->stalled = 0;
+-			if (g->slice <= 0 || g->slice > 100000000LL) g->slice = 100000000LL;
++			if (g->slice <= 0) g->slice = 100000000LL;
++			else if (g->slice > 1000000000LL) g->slice = 1000000000LL;
+ 			if (__atomic_load_n(&fl_ts_page_last_scale, __ATOMIC_RELAXED) != g->n)
+ 				__atomic_store_n(&fl_ts_page_last_scale, g->n, __ATOMIC_RELAXED);
+ 			return;

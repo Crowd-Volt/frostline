@@ -77,7 +77,9 @@ What does not work, and what behaves differently from what you may expect. The q
   `/etc/frostline/frame-step` answers `unsupported` with why and the next step. While the clock is frozen, `tap X Y`,
   `swipe` and `key` go out at the next step; commands that read the screen to act are refused. The box's own copies of
   stepped frames are temporary: pass `--out DIR` to keep them. `record`, `d.watch` and `d.motion` capture animations
-  without freezing (real time; frames can drop).
+  without freezing (real time; frames can drop). The first freeze, step or time-scale change after a few seconds of
+  untouched time answers about 1 s later: the device's waits first leave their 950 ms idle slices. The frozen moment
+  is the same.
 - **Profiles.** `up --profile warm` (default) starts the keyboard service after the first screen; `lean` leaves it until
   first use. In both, the document picker and share services start on first use, so a picker or share sheet in an app's
   first seconds can miss a tight timeout. `--variant pwpicker+pwsharingd` starts them early.

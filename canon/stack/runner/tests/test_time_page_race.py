@@ -82,11 +82,20 @@ int main(int argc, char **argv) {
 
 
 def header_from_series():
-    """the new file fl_time_page.h as the D251 patch adds it"""
+    """fl_time_page.h as the core compiles it: the file the D251 patch adds, with every later series patch to it applied"""
     text = SERIES[-1].read_text()
-    m = re.search(r'^\+\+\+ b/\S*' + re.escape(HEADER_NAME) + r'\n@@ -0,0 \+1,(\d+) @@\n((?:\+.*\n)+)', text, re.M)
+    m = re.search(r'^\+\+\+ b/(\S*' + re.escape(HEADER_NAME) + r')\n@@ -0,0 \+1,(\d+) @@\n((?:\+.*\n)+)', text, re.M)
     assert m, 'the D251 patch does not add ' + HEADER_NAME
-    return ''.join(line[1:] + '\n' for line in m.group(2).splitlines())
+    name = m.group(1)
+    with tempfile.TemporaryDirectory() as d:
+        header = Path(d) / name
+        header.parent.mkdir(parents=True)
+        header.write_text(''.join(line[1:] + '\n' for line in m.group(3).splitlines()))
+        for patch in sorted((REPO / 'canon/darling/series').glob('*.patch')):
+            if patch.name > SERIES[-1].name and ('+++ b/' + name) in patch.read_text(errors='replace'):
+                subprocess.run(['git', 'apply', '--include=' + name, str(patch)], cwd=d, check=True, capture_output=True,
+                               env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(Path(d).parent)))
+        return header.read_text()
 
 
 def time_page_class():
@@ -95,6 +104,42 @@ def time_page_class():
       'threading': threading, 'ctypes': ctypes, 'platform': platform}
     exec(m.group(0), ns)
     return ns['TimePage']
+
+
+SLEEPER = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <time.h>
+#include <unistd.h>
+#include <sched.h>
+#define FL_TS_PAUSE(tries) do { sched_yield(); } while (0)
+#if defined(__aarch64__)
+#define FL_TS_CLOCK_FENCE() __asm__ __volatile__("isb" ::: "memory")
+#else
+#define FL_TS_CLOCK_FENCE() __asm__ __volatile__("lfence" ::: "memory")
+#endif
+#include "fl_time_page.h"
+static long long last;
+static long long now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long long)t.tv_sec * 1000000000LL + t.tv_nsec; }
+int main(int argc, char **argv) {
+    int fd = open(argv[1], O_RDONLY); const struct fl_ts_page2 *pg = mmap(0, 4096, PROT_READ, MAP_SHARED, fd, 0); close(fd);
+    struct fl_ts_seg2 s; fl_ts_page_read(pg, &s);
+    if (argc < 3) { printf("%lld\n", s.slice); return 0; }   /* the slice this reader would sleep */
+    long long deadline = fl_ts_page_value(&s, 0, now(), &last) + atoll(argv[2]);
+    for (;;) {
+        fl_ts_page_read(pg, &s);
+        long long left = deadline - fl_ts_page_value(&s, 0, now(), &last);
+        if (left <= 0) break;
+        long long h = left * s.n;
+        if (h > s.slice) h = s.slice;
+        struct timespec t = { h / 1000000000LL, h % 1000000000LL };
+        nanosleep(&t, 0);
+    }
+    printf("%lld\n", now()); return 0;
+}
+'''
 
 
 @unittest.skipUnless(shutil.which('cc') and SERIES, 'needs a C compiler and the D251 series patch')
@@ -116,6 +161,7 @@ class DeviceReaderRace(unittest.TestCase):
         d = Path(tempfile.mkdtemp(dir=self.d.name))
         page = time_page_class()(d / 'page', 1, time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME))
         self.addCleanup(page.close)
+        page._arm(wait=True)
         proc = subprocess.Popen([str(self.reader), str(d / 'page'), str(secs)], stdout=subprocess.PIPE, text=True)
         time.sleep(0.05)
         switches = writer(page, secs - 0.1)
@@ -150,6 +196,7 @@ class DeviceReaderRace(unittest.TestCase):
         d = Path(tempfile.mkdtemp(dir=self.d.name))
         page = time_page_class()(d / 'page', 1, time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME))
         self.addCleanup(page.close)
+        page._arm(wait=True)
         proc = subprocess.Popen([str(self.reader), str(d / 'page'), '1.5'], stdout=subprocess.PIPE, text=True)
         time.sleep(0.4)
         def cpu():
@@ -169,6 +216,48 @@ class DeviceReaderRace(unittest.TestCase):
         r, _ = self.race(0.65, writer)
         self.assertGreater(r['fallbacks'], 4, r)
         self.assertEqual((r['back_self'], r['back_cross'], r['back_real']), (0, 0, 0), r)
+
+    def sleeper(self, page, wait_s):
+        """a device wait of wait_s on the core's own page reader, sliced as __fl_ts_slice does -> the running process; it
+        prints the host MONOTONIC ns at which it found the device deadline reached"""
+        d = Path(self.d.name)
+        if not (d / 'sleeper').exists():
+            (d / 'sleeper.c').write_text(SLEEPER)
+            subprocess.run(['cc', '-O2', '-I', str(d), '-o', str(d / 'sleeper'), str(d / 'sleeper.c')], check=True,
+                           capture_output=True)
+        proc = subprocess.Popen([str(d / 'sleeper'), str(page.path), str(int(wait_s * 1e9))], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def fresh_page(self):
+        d = Path(tempfile.mkdtemp(dir=self.d.name))
+        page = time_page_class()(d / 'page', 1, time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME))
+        self.addCleanup(page.close)
+        return page
+
+    def test_a_wait_that_read_the_rest_slice_wakes_on_time_after_an_advance(self):
+        page = self.fresh_page()
+        proc = self.sleeper(page, 3.0)
+        time.sleep(0.3)   # asleep on a rest slice
+        t0 = time.monotonic()
+        held = page.hold(page.app(time.clock_gettime_ns(time.CLOCK_MONOTONIC)))
+        self.assertLess(time.monotonic() - t0, 0.2, 'holding a live clock waits for nothing')
+        page.hold(held + 5_000_000_000)   # past the sleeper's deadline
+        advanced = time.monotonic_ns()
+        self.assertGreaterEqual(time.monotonic() - t0, page.REST_NS / 1e9, 'the advance waited out the rest slice')
+        woke = int(proc.communicate(timeout=10)[0])
+        self.assertLess((woke - advanced) / 1e6, 250, 'woken within a step slice of the advance')
+
+    def test_the_reader_sleeps_rest_slices_untouched_and_clamps_at_one_second(self):
+        page = self.fresh_page()
+        proc = self.sleeper(page, 2.5)
+        slices = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0)
+        for asked, got in ((0, 100_000_000), (-1, 100_000_000), (100_000_000, 100_000_000), (1_000_000_000, 1_000_000_000),
+                           (60_000_000_000, 1_000_000_000)):
+            os.pwrite(page.fd, struct.pack('<q', asked), page.OFF_SLICE)
+            out = subprocess.run([str(Path(self.d.name) / 'sleeper'), str(page.path)], check=True, capture_output=True, text=True)
+            self.assertEqual(int(out.stdout), got, asked)
 
     def test_header_is_the_one_the_core_compiles(self):
         text = SERIES[-1].read_text()

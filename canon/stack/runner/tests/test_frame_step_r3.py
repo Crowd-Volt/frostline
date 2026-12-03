@@ -317,6 +317,7 @@ class Finding3ClockWrites(B.Base):
     def test_a_failure_that_cannot_be_undone_is_unknown_and_refused_until_resumed(self):
         real = os.pwrite
         self.page.note_dir = self.ctl_dir
+        self.page._arm()   # the slice write is done: what fails below is a clock write
         with mock.patch.object(os, 'pwrite', lambda fd, data, off: real(fd, data, off) if off == 16 and data == b'\xff' * 16 else 0):
             with self.assertRaises(OSError):
                 self.page.hold(self.page.app(time.clock_gettime_ns(time.CLOCK_MONOTONIC)))
