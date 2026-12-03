@@ -4808,7 +4808,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     # root ruling 5: the launch unit is named and recorded before anything is spawned, so `down` finds it even when run.sh or
     # this supervisor is killed at any point after
     env['FROSTLINE_LAUNCH_UNIT'] = unit = FUN.new_name()
-    update(unit=unit)
+    update(unit=unit, supervisor_pid=os.getpid(), supervisor_t=time.time())   # the supervisor records itself: an `up` client killed before its own write left a ready session no judge counted
     proc = subprocess.Popen(FUN.in_helper_scope(unit, 'run', run_argv),
                             stdout=runlog, stderr=runlog, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     update(runsh_pid=proc.pid)
