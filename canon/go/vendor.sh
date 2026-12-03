@@ -9,7 +9,7 @@
 # vendor/modules.txt, not the per-platform files, so the pruned tree builds for the kept platforms.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-export GOTOOLCHAIN=go1.25.5 GOFLAGS=-mod=mod GOWORK=off
+export GOTOOLCHAIN=go1.25.14 GOFLAGS=-mod=mod GOWORK=off
 keep_os=" linux "
 keep_arch=" amd64 arm64 "
 known_os=" aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1

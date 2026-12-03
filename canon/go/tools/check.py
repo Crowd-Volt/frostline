@@ -18,7 +18,7 @@ import time
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-GO = '1.25.5'
+GO = '1.25.14'
 GOLANGCI = '2.6.2'
 # Executions per fuzz target (about 40,000 a second on an idle core pair): a PR gate (~1 s idle), the release check (~30 s idle),
 # and the nightly `check.py fuzz` (~5 min idle, where long fuzzing belongs).
@@ -31,19 +31,19 @@ PARALLEL_NEEDS = int(4.5 * 2**30)
 # Published checksums from go.dev/dl and the golangci-lint v2.6.2 release.
 CHECKSUMS = {
     'linux-amd64': (
-        '9e9b755d63b36acf30c12a9a3fc379243714c1c6d3dd72861da637f336ebb35b',
+        'a21ae5633a269bcd7e90cf767e48225633795e99d831742cbf3397064fee7712',
         '499c864b5fd9841c4fa8e80b5e2be30f73f085cf186f1b111ff81a2783b7de12',
     ),
     'linux-arm64': (
-        'b00b694903d126c588c378e72d3545549935d3982635ba3f7a964c9fa23fe3b9',
+        '9bf234ea70ffec9347fdf6b22ce4add51717d3386a38a441e8c8743fceb5eaee',
         'a2f9c6fe1800d0a6ba2a94ada95debe2c498a636ffc12308ee03022f97be1f33',
     ),
     'darwin-amd64': (
-        'b69d51bce599e5381a94ce15263ae644ec84667a5ce23d58dc2e63e2c12a9f56',
+        'b09087a67d5792a8b0fcbf74212d62560c94ac8a8fd750ff920d8cb5f1e20118',
         'ad9ad19db485d224441a77453d2a18c009184408eea92ab479d3ee5c975889f8',
     ),
     'darwin-arm64': (
-        'bed8ebe824e3d3b27e8471d1307f803fc6ab8e1d0eb7a4ae196979bd9b801dd3',
+        '5b26c0b6f308240fca2614fb02f622cfcc8c0cc3b69c78bba4845489a4590259',
         '6164de2b9a9e6b4b8deea57c5072ada5d6d41bf5cca0b2f744e7b3d6e818fe0d',
     ),
 }

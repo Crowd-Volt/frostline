@@ -12,7 +12,7 @@ it runs a one-shot Python step; for the end of life it execs back into the same 
 | `dnssd-hold` | `serve.py` wait to the bound | to `ready.json` | exec back: bound or mdnsd exit |
 
 Handoff: a sealed memfd (`frostline-handoff`, all four seals) whose sha256 is in argv; refused otherwise (the worker then
-goes back to Python with `event: stay`). Build: `build.sh OUT` (Go 1.25.5, standard library only, reproducible). No digest is
+goes back to Python with `event: stay`). Build: `build.sh OUT` (Go 1.25.14, standard library only, reproducible). No digest is
 committed: every kit build runs `stack/kit/go-pins.sh` (two builds that must agree, the second with an empty Go cache from
 a copy of the sources) and ships that digest as `frostline-resident.sha256`. Design: go-device-worker lane,
 `a private note`. Tests: `go test ./...` here and `canon/stack/tools/tests/test_resident_worker.py`.

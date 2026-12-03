@@ -1,6 +1,6 @@
 module frostline-goru
 
-go 1.25.5
+go 1.25.14
 
 require (
 	github.com/caffeineduck/goru v0.1.7-0.20261122090942-9c6ed76a2274

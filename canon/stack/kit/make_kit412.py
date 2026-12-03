@@ -224,7 +224,7 @@ def put_goru_worker():
     worker = S / 'tools/goru-worker'
     with tempfile.TemporaryDirectory(prefix='frostline-goru-kit-') as scratch:
         binary = Path(scratch) / 'frostline-goru'
-        env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.5', GOFLAGS='')
+        env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.14', GOFLAGS='')
         notices = Path(scratch) / 'frostline-goru-NOTICES.txt'
         subprocess.run(['bash', str(worker / 'build.sh'), str(binary), str(notices)], env=env, check=True)
         pin = go_pin('stack/tools/goru-worker', binary)
@@ -235,12 +235,12 @@ def put_goru_worker():
 
 def put_resident_worker():
     """go-device-worker: the per-device resident Go worker (stack/tools/frostline-resident), built with the pinned Go
-    toolchain (GOTOOLCHAIN=go1.25.5, standard library only) and checked against this build's go-pins.sh digest."""
+    toolchain (GOTOOLCHAIN=go1.25.14, standard library only) and checked against this build's go-pins.sh digest."""
     import tempfile
     worker = S / 'tools/resident-worker'
     with tempfile.TemporaryDirectory(prefix='frostline-resident-kit-') as scratch:
         binary = Path(scratch) / 'frostline-resident'
-        env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.5', GOFLAGS='', CGO_ENABLED='0')
+        env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.14', GOFLAGS='', CGO_ENABLED='0')
         subprocess.run(['bash', str(worker / 'build.sh'), str(binary)], env=env, check=True)
         pin = go_pin('stack/tools/resident-worker', binary)
         put('stack/tools/frostline-resident', binary, mode=0o755)
@@ -253,7 +253,7 @@ def put_core():
     source = S.parent / 'go/cmd/frostline-core'
     with tempfile.TemporaryDirectory(prefix='frostline-core-kit-') as scratch:
         binary = Path(scratch) / 'frostline-core'
-        env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.5', GOFLAGS='', CGO_ENABLED='0')
+        env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.14', GOFLAGS='', CGO_ENABLED='0')
         subprocess.run(['bash', str(source / 'build.sh'), str(binary)], env=env, check=True)
         pin = go_pin('go/cmd/frostline-core', binary)
         put('libexec/frostline-core', binary, mode=0o755)

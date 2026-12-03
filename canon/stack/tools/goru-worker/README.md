@@ -1,6 +1,6 @@
 # Frostline JavaScript worker
 
-The kit builds the Linux arm64 executable with Go 1.25.5 and checks its
+The kit builds the Linux arm64 executable with Go 1.25.14 and checks its
 SHA-256. Each execution starts a fresh worker in a transient systemd scope.
 The scope independently enforces wall time, 1 GiB RAM, zero swap, 64 tasks and
 one CPU worth of scheduling quota. A hard Linux CPU rlimit also caps the

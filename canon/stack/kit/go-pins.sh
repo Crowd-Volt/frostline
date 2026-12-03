@@ -15,7 +15,7 @@ trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch"/{first,second,pins/go,pins/stack,relocated/stack/tools}
 cp -R -- go "$scratch/relocated/go"
 cp -R -- stack/tools/resident-worker stack/tools/goru-worker "$scratch/relocated/stack/tools/"
-export GOOS=linux GOARCH=arm64 GOARM64=v8.0 GOTOOLCHAIN=go1.25.5 GOFLAGS= CGO_ENABLED=0
+export GOOS=linux GOARCH=arm64 GOARM64=v8.0 GOTOOLCHAIN=go1.25.14 GOFLAGS= CGO_ENABLED=0
 
 build_pass() {   # build_pass first|second SOURCE/build.sh ARG...
     if [ "$1" = first ]; then

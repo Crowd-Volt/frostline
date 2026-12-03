@@ -1,6 +1,6 @@
 module frostline/tools
 
-go 1.25.5
+go 1.25.14
 
 tool go.uber.org/nilaway/cmd/nilaway
 
