@@ -1109,7 +1109,7 @@ OPT=(gdb strace bpftrace)   # canon4.35.1: build-essential installs after the in
 missing=(); for p in "${PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
 pyv=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0); python3 -c 'import sys;sys.exit(sys.version_info<(3,10))' 2>/dev/null && ok "python" "$pyv" || bad "python" "$pyv (needs 3.10+)"
 mo=(); for p in "${OPT[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mo+=("$p"); done
-[ ${#mo[@]} -eq 0 ] && ok "diagnostics (optional)" "${OPT[*]}" || say INFO "diagnostics (optional)" "not installed: ${mo[*]} (frostline autopsy / doctor --sigtrace)"
+[ ${#mo[@]} -eq 0 ] && ok "diagnostics (optional)" "${OPT[*]}" || say INFO "diagnostics (optional)" "not installed: ${mo[*]} (frostline autopsy; frostline up --sigtrace)"
 
 # ---- 3. kernel settings ----------------------------------------------------------------------------------------------
 SYSCTL_FILE=/etc/sysctl.d/60-frostline.conf; want=(); floors=()

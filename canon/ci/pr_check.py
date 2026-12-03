@@ -262,6 +262,11 @@ def lint(env):
             rc = subprocess.run([sys.executable, str(ratchet), '--check'], cwd=REPO, env=env).returncode
             if rc:
                 return rc
+        renames = REPO / 'canon/ci/rename_gate.py'
+        if renames.is_file():
+            rc = subprocess.run([sys.executable, '-B', str(renames)], cwd=REPO, env=env).returncode
+            if rc:
+                return rc
         quality = REPO / 'canon/ci/cli_quality.py'
         if quality.is_file():
             if not shutil.which('uv'):

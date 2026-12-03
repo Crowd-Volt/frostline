@@ -3953,7 +3953,7 @@ def combined_md(results):
 LIVE_SPEC = {
     'command': 'frostline up --doctor[=light|full]  (default light)',
     'principle': 'Only probes whose cost is bounded and measured on the canon labs; everything writes into RUN/doctor/ '
-                 'and `frostline doctor RUN` runs this script at `down`. No probe may hold a lock the app path takes.',
+                 'and `frostline autopsy RUN` reads it after `down`. No probe may hold a lock the app path takes.',
     'budget': {'app_cpu_overhead_pct': 2.0, 'darlingserver_cpu_overhead_pct': 3.0, 'disk_mb_per_10min': 60,
                'first_ui_delay_s': 1.0, 'abort_rule': 'a probe that exceeds 2x its budget for 30 s disables itself and '
                                                       'logs doctor-probe-disabled'},
