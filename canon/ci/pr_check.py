@@ -51,9 +51,10 @@ FROSTLINE_PR_CHECK_BUDGET=off runs without a budget (a box of your own, or the m
 The Go gate (2026-11-26). It runs for a change to the Go tree, a worker built from it or the Code Mode inputs, and for every
 release (FROSTLINE_KIT_RELEASE). go-pins.sh, inside it, builds the pinned binaries twice when an input of one changed, for a
 release and when git cannot say what changed. canon/go/tools/check.py runs lint, pins and tests in lanes at once when the
-memory it can reach holds them. A full check that runs the gate asks for 4400M and runs the gate and the suites in turn;
-on a runner with 17 GB free it asks for 10 GB (2 GB of scratch) and runs them side by side when each running check has 8
-CPUs; a check without the gate keeps the budget below (measurements: canon/valtools/release-driver/budget/OVERLAP.md).
+memory it can reach holds them; pr_check always has it run them one after the other. A full check that runs the gate asks
+for 5500M and runs the gate and the suites in turn; on a runner with 14 GB free it asks for 7 GB (2 GB of scratch) and runs
+them side by side when each running check has 8 CPUs; a check without the gate keeps the budget below (measurements:
+canon/valtools/release-driver/budget/OVERLAP.md).
 
 `--wait` is the form for a lane that has nothing else to do while it runs (and for `run_in_background`): it queues, runs, keeps the
 whole output in a log file and prints at most 15 lines: PASS or FAIL with the time, the failing tests, the RERUN-PASSED names and the log
@@ -1454,19 +1455,21 @@ def go_check(env, *, do_lint, do_tests):
     if plan is None:
         return 0
     started = time.monotonic()
-    return go_verdict(subprocess.run(plan[0], env=plan[1]).returncode, started)
+    return go_verdict(subprocess.run(plan[0], env=dict(plan[1], **GATE_LANES)).returncode, started)
 
 
 # ---- the Go gate beside the Python suites ----------------------------------------------------------------------------------
-# MEASURED 2026-12-03 on arm64, 8 CPUs, cold Go cache: nilaway and go test -race are each killed under 3 GB and pass under
-# 4400M, so a full check that runs the gate asks for GATE_MEM_MAX (too little for the gate's two lanes at once: they run one
-# after the other). A whole check with the gate beside the suites peaked at 6.9 and 8.2 GB. A full check on a runner with the
-# room gets OVERLAP_MEM_MAX; the figures are in canon/valtools/release-driver/budget/OVERLAP.md.
-GATE_MEM_MAX = '4400M'
-OVERLAP_MEM_MAX = '10G'
+# MEASURED 2026-12-03 on arm64, memory the kernel cannot reclaim: nilaway 3.3 GiB, the go test -race binaries 3.2 GiB, golangci-lint
+# 3.3 GiB, the Python suites about 1.5 GiB. With the gate's two lanes at once beside the suites a check peaked at 7.07 GiB and was
+# killed under 7G with no verdict. So pr_check always runs the lanes one after the other (GATE_LANES), beside the suites or not.
+# In turn, the race binaries alone reached 4.1 GiB on 16 CPUs, so a full check with the gate never asks for less than GATE_MEM_MAX.
+# Figures: canon/valtools/release-driver/budget/OVERLAP.md.
+GATE_LANES = {'FROSTLINE_GO_GATE_PARALLEL': '0'}
+GATE_MEM_MAX = '5500M'
+OVERLAP_MEM_MAX = '7G'
 OVERLAP_SCRATCH_MAX = '2G'               # the lanes' Go work folders live at once: 825 MB measured, too near SCRATCH_MAX
-OVERLAP_NEEDS = int(8.5 * 2**30)         # headroom inside this check's own cgroup before it overlaps
-OVERLAP_HOST_FREE = int(17 * 2**30)      # MemAvailable on the box before a check asks for the larger budget
+OVERLAP_NEEDS = int(6.0 * 2**30)         # headroom inside this check's own cgroup before it overlaps
+OVERLAP_HOST_FREE = int(14 * 2**30)      # MemAvailable on the box before a check asks for the larger budget
 OVERLAP_CPUS = 8                         # CPUs per running check: below this the gate and the suites only slow each other
 
 
@@ -1495,8 +1498,9 @@ def budget_default(argv, env):
 
 
 def scratch_default(mem_default):
-    """The scratch cap that goes with budget_default's answer."""
-    return OVERLAP_SCRATCH_MAX if mem_default == OVERLAP_MEM_MAX else SCRATCH_MAX
+    """The scratch cap that goes with budget_default's answer: a check with the Go gate gets the larger one, in turn with the
+    suites too (go-pins alone passed 1 GB, 2026-12-03)."""
+    return OVERLAP_SCRATCH_MAX if mem_default in (OVERLAP_MEM_MAX, GATE_MEM_MAX) else SCRATCH_MAX
 
 
 def overlap_room(checks, cpus, headroom):
@@ -1512,7 +1516,7 @@ class GoBeside:
     cut one of the check's own lines."""
     def __init__(self, argv, env):
         self.started = time.monotonic()
-        self.p = subprocess.Popen(argv, env=dict(env, FROSTLINE_GO_GATE_PARALLEL='1', PYTHONUNBUFFERED='1'),
+        self.p = subprocess.Popen(argv, env=dict(env, **GATE_LANES, PYTHONUNBUFFERED='1'),
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
                                   start_new_session=True)
         self.rc = None

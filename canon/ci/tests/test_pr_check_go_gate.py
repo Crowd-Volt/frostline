@@ -121,7 +121,7 @@ class Room(Tree):
         self.assertEqual(self.budget(), PC.OVERLAP_MEM_MAX)
         self.assertEqual(self.budget(argv=['--profile', 'p.json']), PC.OVERLAP_MEM_MAX)
         self.assertEqual(self.budget(env={}), PC.GATE_MEM_MAX)                  # not a runner: the gate still has to fit
-        self.assertEqual(self.budget(free_gib=16), PC.GATE_MEM_MAX)
+        self.assertEqual(self.budget(free_gib=13), PC.GATE_MEM_MAX)
         self.assertEqual(self.budget(paths=['canon/docs/X.md']), PC.MEM_MAX)    # no gate, nothing to overlap
         for argv in (['--tests'], ['--lint'], ['--suite', 's'], ['--suite=s'], ['--changed'], ['--affected']):
             self.assertEqual(self.budget(argv=argv), PC.MEM_MAX, argv)
@@ -135,8 +135,9 @@ class Room(Tree):
         self.assertFalse(PC.overlap_room(1, 16, enough - 1))
         self.assertFalse(PC.overlap_room(1, 16, None))
 
-    def test_the_scratch_cap_grows_only_with_the_larger_memory_budget(self):
+    def test_the_scratch_cap_grows_only_with_a_gate_budget(self):
         self.assertEqual(PC.scratch_default(PC.OVERLAP_MEM_MAX), PC.OVERLAP_SCRATCH_MAX)
+        self.assertEqual(PC.scratch_default(PC.GATE_MEM_MAX), PC.OVERLAP_SCRATCH_MAX)
         self.assertEqual(PC.scratch_default(PC.MEM_MAX), PC.SCRATCH_MAX)
 
     def test_the_ordinary_budget_is_too_small_to_overlap(self):
@@ -171,10 +172,16 @@ class Beside(unittest.TestCase):
             self.assertRegex(out.getvalue(), r'Go gate: one\nPR-CHECK Go %s \d+s\n' % word)
             self.assertFalse(PC.GO_BESIDE.is_set())
 
-    def test_it_is_asked_to_run_its_lanes_at_once(self):
+    def test_it_is_asked_to_run_its_lanes_one_after_the_other(self):
+        # at once, nilaway and the race tests are 6.5 GiB together: a check was killed under 7G with no verdict (2026-12-03)
         beside, out = self.start('import os; print(os.environ["FROSTLINE_GO_GATE_PARALLEL"])')
         self.assertEqual(beside.wait(), 0)
-        self.assertEqual(out.getvalue().splitlines()[0], '1')
+        self.assertEqual(out.getvalue().splitlines()[0], '0')
+        done = subprocess.CompletedProcess(['gate'], 0)
+        with mock.patch.object(PC, 'go_plan', return_value=(['gate'], {})), \
+                mock.patch.object(PC.subprocess, 'run', return_value=done) as ran, contextlib.redirect_stdout(io.StringIO()):
+            PC.go_check({}, do_lint=True, do_tests=True)
+        self.assertEqual(ran.call_args.kwargs['env']['FROSTLINE_GO_GATE_PARALLEL'], '0', 'in turn with the suites too')
 
     def test_stop_ends_the_gate_and_what_it_started(self):
         with tempfile.TemporaryDirectory() as tmp:
