@@ -54,6 +54,17 @@ def worker_binary():
     return out
 
 
+COMM = 'frostline-resid'   # the name the worker gives itself (resident-worker/main.go lean())
+
+
+def comm(pid):
+    """The process name. The worker is non-dumpable (#1449), so its /proc/PID/exe cannot be read even by its own user."""
+    try:
+        return Path('/proc/%s/comm' % pid).read_text().strip()
+    except OSError:
+        return ''
+
+
 def wait_for(pred, timeout=15.0, step=0.05):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -159,7 +170,7 @@ class LaunchWorker(unittest.TestCase):
                 else:
                     Path(str(b) + '.sha256').write_bytes(pin_bytes)
                 run_dir = Path(tempfile.mkdtemp(dir=root))
-                plan = {'kind': 'frostline-installed-launch', 'argv': ['sh', '-c', 'readlink /proc/$PPID/exe >&2'],
+                plan = {'kind': 'frostline-installed-launch', 'argv': ['sh', '-c', 'cat /proc/$PPID/comm >&2'],
                         'env': {'PATH': '/usr/bin:/bin'}, 'timeout': 30, 'output_root': root, 'resident_worker': str(b)}
                 (run_dir / 'launch.json').write_text(json.dumps(plan))
                 (run_dir / 'worker.py').write_text(src)
@@ -169,12 +180,12 @@ class LaunchWorker(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertTrue((run_dir / 'completion.json').is_file())
                 return (run_dir / 'app.stderr').read_text().strip(), p.stderr
-            exe, err = run((pin + '\n').encode())
-            self.assertTrue(exe.endswith(FR.NAME), exe)
+            name, err = run((pin + '\n').encode())
+            self.assertEqual(name, COMM, err)
             self.assertNotIn('fallback', err)
             for bad in (('0' * 64 + '\n').encode(), None, b'\xff\xfe pin\n', b''):
-                exe, err = run(bad)
-                self.assertFalse(exe.endswith(FR.NAME), (bad, exe))
+                name, err = run(bad)
+                self.assertTrue(name.startswith('python'), (bad, name))
                 self.assertIn('launch worker stays Python', err)
     def test_worker_py_applies_ksm_before_the_go_exec(self) -> None:
         if not Path('/proc/self/ksm_stat').exists() or tuple(map(int, os.uname().release.split('.')[:2])) < (6, 10):
@@ -186,7 +197,7 @@ class LaunchWorker(unittest.TestCase):
             with self.subTest(merge=merge), tempfile.TemporaryDirectory() as root:
                 run = Path(root)
                 plan = {'kind': 'frostline-installed-launch',
-                        'argv': ['/bin/sh', '-c', 'readlink /proc/$PPID/exe >&2; exec cat /proc/self/ksm_stat'],
+                        'argv': ['/bin/sh', '-c', 'cat /proc/$PPID/comm >&2; exec cat /proc/self/ksm_stat'],
                         'env': {'PATH': '/usr/bin:/bin'}, 'timeout': 30, 'output_root': root,
                         'resident_worker': str(binary), 'ksm': {'merge': merge}}
                 (run / 'launch.json').write_text(json.dumps(plan))
@@ -199,7 +210,7 @@ class LaunchWorker(unittest.TestCase):
                 result = subprocess.run([sys.executable, '-B', '-I', '-c', bootstrap], cwd=run,
                                         env={'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual((run / 'app.stderr').read_text().strip(), str(binary))
+                self.assertEqual((run / 'app.stderr').read_text().strip(), COMM)
                 self.assertIn('ksm_merge_any: ' + ('yes' if merge else 'no'), (run / 'app.stdout').read_text())
                 self.assertIs(json.loads((run / 'ksm.json').read_text())['applied'], True)
 
@@ -382,12 +393,6 @@ class ParkedSupervisor(unittest.TestCase):
         except OSError:
             return ''
 
-    def exe(self, pid):
-        try:
-            return os.readlink('/proc/%d/exe' % pid)
-        except OSError:
-            return ''
-
     def lock_free(self):
         fd = os.open(self.t / 'LAUNCH.lock', os.O_RDWR)
         try:
@@ -400,7 +405,10 @@ class ParkedSupervisor(unittest.TestCase):
 
     def test_parks_steps_and_returns_for_stop(self):
         p = self.start()
-        self.assertTrue(wait_for(lambda: self.exe(p.pid).endswith(FR.NAME)), self.events() + (self.t / 'stderr.log').read_text())
+        self.assertTrue(wait_for(lambda: comm(p.pid) == COMM), self.events() + (self.t / 'stderr.log').read_text())
+        if os.geteuid():
+            with self.assertRaises(PermissionError):
+                os.readlink('/proc/%d/exe' % p.pid)
         argv = Path('/proc/%d/cmdline' % p.pid).read_bytes().split(b'\0')
         self.assertIn(b'sid1', argv)
         self.assertTrue(any(a.endswith(b'frostline.py') for a in argv))   # supervisor_alive() still recognises the PID
@@ -441,7 +449,7 @@ class ParkedSupervisor(unittest.TestCase):
 
     def test_runsh_exit_returns_to_python(self):
         p = self.start()
-        self.assertTrue(wait_for(lambda: self.exe(p.pid).endswith(FR.NAME)))
+        self.assertTrue(wait_for(lambda: comm(p.pid) == COMM))
         os.kill(int((self.t / 'runsh.pid').read_text()), signal.SIGTERM)
         self.assertEqual(p.wait(15), 0)
         self.assertIn('resume runsh-exited pid=%d lock=True' % p.pid, self.events())
@@ -494,7 +502,7 @@ class ParkedSupervisor(unittest.TestCase):
     def test_stop_is_not_held_behind_a_slow_step(self):
         # #1184 review 6: a step in flight does not block the stop path; it and its process group are killed and reaped
         p = self.start(T_SLOW_STEP='boot')
-        self.assertTrue(wait_for(lambda: self.exe(p.pid).endswith(FR.NAME)))
+        self.assertTrue(wait_for(lambda: comm(p.pid) == COMM))
         with open(self.t / 'timeline.jsonl', 'a') as f:
             f.write(json.dumps({'event': 'first-ui-frame', 'wall': time.time()}) + '\n')
         self.assertTrue(wait_for(lambda: (self.t / 'slow.pids').exists(), 12), self.events())
@@ -510,7 +518,7 @@ class ParkedSupervisor(unittest.TestCase):
         # #1184 re-review: a boot step already reading its inputs cannot see a milestone written after it started; the
         # worker keeps one follow-up boot request instead of dropping it while the first step runs
         p = self.start(T_SLOW_STEP='boot', T_SLOW_STEP_S='7', T_SLOW_ONCE='1')
-        self.assertTrue(wait_for(lambda: self.exe(p.pid).endswith(FR.NAME)))
+        self.assertTrue(wait_for(lambda: comm(p.pid) == COMM))
         with open(self.t / 'timeline.jsonl', 'a') as f:
             f.write(json.dumps({'event': 'first-ui-frame', 'wall': time.time()}) + '\n')
         self.assertTrue(wait_for(lambda: (self.t / 'slow.pids').exists(), 12), self.events())
@@ -539,7 +547,7 @@ class ParkedSupervisor(unittest.TestCase):
 
     def test_kill_9_releases_like_python(self):
         p = self.start()
-        self.assertTrue(wait_for(lambda: self.exe(p.pid).endswith(FR.NAME)))
+        self.assertTrue(wait_for(lambda: comm(p.pid) == COMM))
         p.kill()
         p.wait()
         self.assertTrue(wait_for(self.lock_free), 'a killed worker must not keep the device lock')
@@ -594,7 +602,7 @@ class ParkedDnssd(unittest.TestCase):
                 env['T_REFUSE'] = '1'
             p = subprocess.Popen([sys.executable, '-B', str(script), 'BUILD_OUT_TOKEN'], env=env, stdout=subprocess.PIPE, text=True)
             if not refuse:
-                self.assertTrue(wait_for(lambda: os.readlink('/proc/%d/exe' % p.pid).endswith(FR.NAME) if p.poll() is None else True, 10))
+                self.assertTrue(wait_for(lambda: comm(p.pid) == COMM or p.poll() is not None, 10))
                 self.assertIn(b'BUILD_OUT_TOKEN', Path('/proc/%d/cmdline' % p.pid).read_bytes())   # killrun's argv root still matches
             if signal_to_send is not None:
                 time.sleep(0.3)   # the worker's handler is installed right after it read its record
@@ -705,7 +713,7 @@ class ParkedRunner(unittest.TestCase):
             env = dict(os.environ, T_DIR=t, T_TOOLS=str(TOOLS), T_BINDIR=str(binary.parent), **(env_extra or {}))
             p = subprocess.Popen([sys.executable, '-B', str(script), 'RUNNER_TOKEN'], env=env, stdout=subprocess.PIPE, text=True)
             if parks:
-                self.assertTrue(wait_for(lambda: os.readlink('/proc/%d/exe' % p.pid).endswith(FR.NAME) if p.poll() is None else True, 10))
+                self.assertTrue(wait_for(lambda: comm(p.pid) == COMM or p.poll() is not None, 10))
                 self.assertIsNone(p.poll())
             if act is not None:
                 time.sleep(0.3)
