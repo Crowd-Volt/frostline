@@ -160,7 +160,6 @@ func newBoxPark(t *testing.T, drain time.Duration, native, late map[string]servi
 	must(t, os.MkdirAll(filepath.Join(state, "frostline-agent", "devices", "alice"), 0o700))
 	owners := testOwners(t)
 	rows := []service.Verb{
-		{Name: "app add", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
 		{Name: "up", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "relaunch", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "flow", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
@@ -510,9 +509,8 @@ func decoders(handlers ...map[string]service.Handler) map[string]service.ArgsDec
 	d := service.SchemaDecoders(catalog())
 	// look is a native verb in the catalog, so a box that runs it as a legacy verb (to exercise process draining) needs its decoder.
 	d["look"] = service.SchemaDecoder(catalog(), "look")
-	d["tap"] = service.SchemaDecoder(catalog(), "tap")         // likewise: the fake CLI serves the legacy route of tap
-	d["app add"] = service.SchemaDecoder(catalog(), "app add") // and of add, whose admission rules these boxes exercise
-	d["up"] = service.SchemaDecoder(catalog(), "up")           // and of up and relaunch: their admission of an app folder is the pipeline's
+	d["tap"] = service.SchemaDecoder(catalog(), "tap") // likewise: the fake CLI serves the legacy route of tap
+	d["up"] = service.SchemaDecoder(catalog(), "up")   // and of up and relaunch: their admission of an app folder is the pipeline's
 	d["relaunch"] = service.SchemaDecoder(catalog(), "relaunch")
 	d["doctor"] = service.SchemaDecoder(catalog(), "doctor") // doctor's call share is the pipeline's
 	d["_ps"] = service.SchemaDecoder(catalog(), "_ps")       // and ps's

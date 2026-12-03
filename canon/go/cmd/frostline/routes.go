@@ -181,20 +181,23 @@ func restrictedOrigin(lookup func(string) (string, bool)) bool {
 	return origin != wire.OriginCLI && origin != wire.OriginExtension
 }
 
+// originMarkers, in precedence order.
+var originMarkers = []struct {
+	key    string
+	origin wire.Origin
+}{
+	{"SSH_ORIGINAL_COMMAND", wire.OriginSSHForced},
+	{"FROSTLINE_SERVE_CHILD", wire.OriginServe},
+	{"FROSTLINE_RUN_ID", wire.OriginCodeMode},
+	{"FROSTLINE_MCP_RUN_AUTH", wire.OriginMCP},
+	{"FROSTLINE_MCP_CHILD", wire.OriginMCP},
+	{"FROSTLINE_JOURNAL_VIA", wire.OriginJournal},
+	{"FROSTLINE_GATED", wire.OriginGated},
+	{"FROSTLINE_EXTENSION_CHILD", wire.OriginExtension},
+}
+
 func callOrigin(lookup func(string) (string, bool)) wire.Origin {
-	for _, source := range []struct {
-		key    string
-		origin wire.Origin
-	}{
-		{"SSH_ORIGINAL_COMMAND", wire.OriginSSHForced},
-		{"FROSTLINE_SERVE_CHILD", wire.OriginServe},
-		{"FROSTLINE_RUN_ID", wire.OriginCodeMode},
-		{"FROSTLINE_MCP_RUN_AUTH", wire.OriginMCP},
-		{"FROSTLINE_MCP_CHILD", wire.OriginMCP},
-		{"FROSTLINE_JOURNAL_VIA", wire.OriginJournal},
-		{"FROSTLINE_GATED", wire.OriginGated},
-		{"FROSTLINE_EXTENSION_CHILD", wire.OriginExtension},
-	} {
+	for _, source := range originMarkers {
 		if _, present := lookup(source.key); present {
 			return source.origin
 		}
@@ -270,13 +273,15 @@ func extensionName(name string) bool {
 }
 
 // extensionCall is one public extension the front runs: its argv (name first), the device and output mode it gets,
-// and whether the caller is a team member (shipped extensions only, under the member contract).
+// and whether the caller is a member (shipped only).
 type extensionCall struct {
-	kit    string
-	device wire.DeviceID
-	argv   []string
-	json   bool
-	member bool
+	lookup         func(string) (string, bool)
+	stdout, stderr io.Writer
+	kit            string
+	device         wire.DeviceID
+	argv           []string
+	json           bool
+	member         bool
 }
 
 func (app *frontend) runExtension(call *extensionCall) (int, bool) {
@@ -284,11 +289,4 @@ func (app *frontend) runExtension(call *extensionCall) (int, bool) {
 		return app.extension(call)
 	}
 	return runExtension(call)
-}
-
-func (app *frontend) shipsExtension(kit, name string) bool {
-	if app.shipped != nil {
-		return app.shipped(kit, name)
-	}
-	return shippedExtension(kit, name)
 }

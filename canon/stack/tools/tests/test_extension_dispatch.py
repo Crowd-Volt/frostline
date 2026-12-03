@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,23 @@ sys.path.insert(0, str(TOOLS))
 import frostline_client_main as C  # noqa: E402
 import frostline_cliux as CU  # noqa: E402
 import frostline_ext as EXT  # noqa: E402
+
+
+class TheKitShipsRunnableExtensions(unittest.TestCase):
+    def test_every_packed_extension_is_packed_with_a_public_manifest(self):
+        """`frostline matrix` was packed without its manifest and answered `no verb` (REVIEW-go-arch-1203)."""
+        maker = TOOLS.parent / 'kit' / 'make_kit412.py'
+        if not maker.is_file():
+            self.skipTest('an installed kit carries no kit maker')
+        text = maker.read_text()
+        shipped = re.findall(r"^put\('libexec/frostline/frostline-([a-z0-9-]+)'", text, re.M)
+        self.assertIn('matrix', shipped)
+        for name in shipped:
+            with self.subTest(name=name):
+                packed = re.search(
+                    rf"^put\('libexec/frostline/{name}\.ext\.json', S / 'tools/([^']+)', mode=0o644\)", text, re.M)
+                assert packed is not None, 'no manifest packed with mode 0644'
+                self.assertIsNotNone(EXT.parse_manifest(name, (TOOLS / packed[1]).read_bytes()))
 
 
 class ExtensionDispatch(unittest.TestCase):

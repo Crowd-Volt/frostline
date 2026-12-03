@@ -41,7 +41,6 @@ type frontend struct {
 	stderr        io.Writer
 	remote        remoteCaller
 	lookupEnv     func(string) (string, bool)
-	shipped       func(kit, name string) bool
 	uid           func() int
 	getenv        func(string) string
 	exec          func(string, []string, []string) int
@@ -264,15 +263,12 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	if !dispatchOnly && app.remote == nil {
 		name, extensionArgs, extensionDevice, extensionJSON := extensionCommand(raw)
-		if len(extensionArgs) > 0 && name != "" && !builtIn(&catalog, name) && !reservedExtension(name) && restrictedOrigin(app.lookupEnv) && app.shipsExtension(kit, name) {
-			// A gated origin (MCP, a member gate) never runs an extension; say so instead of "no verb".
-			return writeCommandError(app.stdout, app.stderr, name, jsonMode, render.ClientPermission, "frostline "+name+" is an extension and runs from a direct shell as your Unix account", "frostline help", 2)
-		}
-		if len(extensionArgs) > 0 && name != "" && !builtIn(&catalog, name) && !reservedExtension(name) && !restrictedOrigin(app.lookupEnv) {
+		if len(extensionArgs) > 0 && name != "" && !builtIn(&catalog, name) && !reservedExtension(name) {
 			if extensionDevice == "" {
 				extensionDevice = wire.DeviceID(app.getenv("FROSTLINE_DEVICE"))
 			}
-			call := extensionCall{kit: kit, argv: extensionArgs, device: extensionDevice, json: opts.JSON || extensionJSON}
+			call := extensionCall{kit: kit, argv: extensionArgs, device: extensionDevice, json: opts.JSON || extensionJSON,
+				lookup: app.lookupEnv, stdout: app.stdout, stderr: app.stderr}
 			if code, handled := app.runExtension(&call); handled {
 				return code
 			}

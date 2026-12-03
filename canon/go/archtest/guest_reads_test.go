@@ -16,6 +16,7 @@ import (
 func hostReadHelper(file, function string) bool {
 	switch file + ":" + function {
 	case "service/servicetest/golden.go:Check", // host: a test's own record of what a family's refusals answer (testdata)
+		"adapters/extension/extension_linux.go:openExtension",            // host: an extension or its manifest, walked from "/" with O_NOFOLLOW and checked
 		"api/local/listen.go:SystemdListener",                            // host: the socket systemd passed (its path is checked, below)
 		"api/local/listen.go:CheckSocketPath",                            // host: the core socket's own folder chain and inode, every level checked
 		"api/local/listen.go:trustedDir",                                 // host: the account's or root's folders (the overflow uid as ancestors in the launcher's namespace), every level checked

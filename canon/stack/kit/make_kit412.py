@@ -290,6 +290,7 @@ for t in TOOLS:
     else:
         put('stack/tools/' + t, S / 'tools' / t, mode=0o755 if t.endswith('.sh') or t == 'frostline_launch.py' else 0o644)   # the launcher is exec'd by path (the unit's ExecStart and the front); the service runs by python3 -IB, never by an account
 put('libexec/frostline/frostline-matrix', S / 'tools/frostline_matrix.py', mode=0o755)
+put('libexec/frostline/matrix.ext.json', S / 'tools/matrix.ext.json', mode=0o644)   # without it the front does not run the extension
 put('libexec/frostline/rn/markers.json', S.parent / 'extensions/rn/markers.json')
 put('libexec/frostline/rn/observer/js_console.m', S.parent / 'extensions/rn/observer/js_console.m')
 

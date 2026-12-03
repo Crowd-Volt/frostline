@@ -741,8 +741,7 @@ func TestRestrictedOriginDoesNotHandOverTeamExtension(t *testing.T) {
 	app := frontend{stdout: io.Discard, stderr: &stderr, getenv: func(string) string { return "" },
 		lookupEnv: func(key string) (string, bool) { return "", key == "FROSTLINE_GATED" },
 		legacy:    func(string, []string) int { t.Error("gated rn reached Python"); return 125 },
-		extension: func(*extensionCall) (int, bool) { t.Error("gated rn ran an extension"); return 0, true },
-		shipped:   func(string, string) bool { return false }}
+		extension: func(*extensionCall) (int, bool) { t.Error("gated rn ran an extension"); return 0, true }}
 	if code := app.run(t.Context(), []string{"rn", "up", "MyApp"}); code != 2 || !strings.Contains(stderr.String(), "direct shell") {
 		t.Fatalf("gated rn returned %d, stderr %q", code, stderr.String())
 	}

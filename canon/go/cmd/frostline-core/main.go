@@ -84,37 +84,8 @@ var errLaunchSecretStdin = errors.New("launch secrets are only taken by up")
 var errArchiveInput = errors.New("archive input missing or too large")
 
 func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Reply {
-	stdin := c.Stdin
 	if len(c.LaunchSecrets) > 0 { // `up` is the only verb that takes them and it is served natively (service/verbs/lifecycle/up.go)
 		return artifactFailure(c, false, errLaunchSecretStdin)
-	}
-	var archiveLimit int64
-	clean, hold := true, uint64(0) // hold is the archive budget's handle for this call
-	if c.Verb == "app add" {
-		if c.InputFile == nil {
-			return artifactFailure(c, false, errArchiveInput)
-		}
-		st, err := c.InputFile.Stat()
-		if err != nil {
-			return artifactFailure(c, false, err)
-		}
-		archiveLimit = st.Size()
-		hold, err = b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit, -1)
-		if err != nil {
-			return artifactFailure(c, false, err)
-		}
-		defer func() {
-			if clean {
-				b.archives.release(hold)
-			}
-		}()
-	}
-	iodir, err := b.privateIO(ctx, c, archiveLimit)
-	if iodir != "" {
-		defer func() { clean = os.RemoveAll(iodir) == nil }()
-	}
-	if err != nil {
-		return artifactFailure(c, false, err)
 	}
 	argv := []string{}
 	if c.RunOwnerOnly {
@@ -129,8 +100,8 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 	if c.TTY.Stdout {
 		cols = c.TTY.Cols
 	}
-	res, err := b.r.Run(ctx, &pyruntime.Request{Stdin: stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
-		IODir: iodir, Output: string(c.Output), Cols: cols, Commit: c.Commit})
+	res, err := b.r.Run(ctx, &pyruntime.Request{Stdin: c.Stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
+		Output: string(c.Output), Cols: cols, Commit: c.Commit})
 	switch {
 	case errors.Is(err, pyruntime.ErrNotCommitted):
 		// The sender or its authorization changed since admission: nothing started.

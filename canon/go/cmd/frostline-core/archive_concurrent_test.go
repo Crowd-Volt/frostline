@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,9 +11,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"frostline/adapters/pyruntime"
-	"frostline/adapters/workspace/workspacetest"
-	"frostline/api/wire"
 )
 
 // roomyBudget is a budget whose volume has room to spare and whose caller share is small (testUIDBytes, 20 MiB), so a test fills
@@ -276,33 +272,4 @@ func TestACoreRestartGivesBackWhatTheStoppedCoreHeld(t *testing.T) {
 	if fresh.book.Count(1000) != holdsPerShare(each) {
 		t.Fatalf("the restarted core admits %d of alice's calls", fresh.book.Count(1000))
 	}
-}
-
-// Through the bridge: a killed installer ends the `add`, and its room goes back with it, beside another call of the caller that
-// holds its own.
-func TestAKilledAddGivesBackOnlyItsOwnRoom(t *testing.T) {
-	t.Parallel()
-	state := t.TempDir()
-	script := filepath.Join(state, "frostline")
-	must(t, writeExec(script, []byte("#!/bin/sh\nkill -KILL $$\n"), 0o600))
-	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test executable
-	b := legacyBridge{procRoot: workspacetest.HostProc(t), r: &pyruntime.Runner{State: state, Wrapper: script}}
-	b.archives.probe = roomyBudget().probe
-	ctx := t.Context()
-	other := take(t)(b.archives.reserve(ctx, state, "alice", 1000, 4096, -1)) // a test of the caller, still running
-	path := filepath.Join(state, "input.tar")
-	must(t, os.WriteFile(path, make([]byte, 512), 0o600))
-	source, err := os.Open(path) //nolint:gosec // test input
-	must(t, err)
-	defer func() { _ = source.Close() }()
-	c := archiveTestCall(t, source, io.Discard, io.Discard)
-	c.Principal.UID, c.Principal.Account = 1000, "alice"
-	c.InputKind = wire.FDInDir
-	if out := b.Run(ctx, c); !out.Started || out.Code != 137 {
-		t.Fatalf("the installer did not die: %+v", out)
-	}
-	if got, ok := b.archives.book.Get(other); !ok || got != archiveReserve(4096, 4096) || b.archives.book.Count(1000) != 1 || b.archives.held != got {
-		t.Fatalf("the killed add left %+v (%d holds); the other call's hold is %+v %v", b.archives.held, b.archives.book.Count(1000), got, ok)
-	}
-	b.archives.release(other)
 }

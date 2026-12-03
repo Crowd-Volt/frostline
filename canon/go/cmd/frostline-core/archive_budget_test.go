@@ -2,49 +2,14 @@ package main
 
 import (
 	"errors"
-	"frostline/adapters/workspace/workspacetest"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 
 	"frostline/adapters/hostfacts"
-	"frostline/adapters/pyruntime"
-	"frostline/api/wire"
-	"frostline/service"
 )
-
-func TestSecondArchiveCannotCrossFloorBeforeQuarantine(t *testing.T) {
-	t.Parallel()
-	state := t.TempDir()
-	b := legacyBridge{procRoot: workspacetest.HostProc(t), r: &pyruntime.Runner{State: state}}
-	b.archives.probe = func(string) (archiveUsage, uint64, error) {
-		return archiveUsage{bytes: archiveDiskFloor + 300000, inodes: archiveInodeFloor + 1000}, 4096, nil
-	}
-	// A separate authenticated UID has an outstanding reservation.
-	hold := take(t)(b.archives.reserve(t.Context(), state, "alice", 1000, 512, -1))
-	defer b.archives.release(hold)
-	path := filepath.Join(t.TempDir(), "input.tar")
-	must(t, os.WriteFile(path, make([]byte, 512), 0o600))
-	source, err := os.Open(path) //nolint:gosec // test input
-	must(t, err)
-	defer func() { _ = source.Close() }()
-	var stderr strings.Builder
-	c := archiveTestCall(t, source, io.Discard, &stderr)
-	c.InputKind = wire.FDInDir
-	c.Principal.UID = 1001
-	c.Principal.Account = "bob"
-	out := b.Run(t.Context(), c)
-	if out.Started || out.Code != 125 || !strings.Contains(stderr.String(), errArchiveSpace.Error()) {
-		t.Fatalf("second upload was not refused at admission: %+v %q", out, stderr.String())
-	}
-	if _, inspectErr := os.Lstat(filepath.Join(state, "core-io")); !errors.Is(inspectErr, os.ErrNotExist) {
-		t.Fatalf("second upload wrote to staging: %v", inspectErr)
-	}
-}
 
 // testUIDBytes and testBoxBytes are the byte caps at 1/1024. A test that fills a cap does it with a sparse file, and pr_check
 // counts a sparse file at its full size against its 2 GB scratch cap: at the production 20 GiB it stopped a whole check.
@@ -80,45 +45,6 @@ func TestArchiveInstalledAppsCountAgainstCaller(t *testing.T) {
 	if _, err := b.reserve(t.Context(), state, "alice", 1000, 512, -1); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("installed app wasn't charged: %v", err)
 	}
-}
-
-func archiveTestCall(t *testing.T, input *os.File, stdout, stderr io.Writer) *service.Request {
-	t.Helper()
-	args, err := service.NativeDecoders(catalog())["app add"]([]byte(`{"source":"/caller/Tree"}`))
-	must(t, err)
-	return &service.Request{Verb: "app add", InputFile: input, Stdout: stdout, Stderr: stderr, Args: args}
-}
-
-func TestKilledInstallerLeavesNoCallStaging(t *testing.T) {
-	t.Parallel()
-	state := t.TempDir()
-	script := filepath.Join(state, "frostline")
-	body := "#!/bin/sh\nmkdir -p \"$FROSTLINE_CORE_IO_DIR/install\"\n" +
-		"echo partial > \"$FROSTLINE_CORE_IO_DIR/install/unfinished\"\n" +
-		"kill -KILL $$\n"
-	must(t, writeExec(script, []byte(body), 0o600))
-	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test executable
-	b := legacyBridge{procRoot: workspacetest.HostProc(t), r: &pyruntime.Runner{State: state, Wrapper: script}}
-	b.archives.probe = func(string) (archiveUsage, uint64, error) {
-		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
-	}
-	path := filepath.Join(state, "input.tar")
-	must(t, os.WriteFile(path, make([]byte, 512), 0o600))
-	source, err := os.Open(path) //nolint:gosec // test input
-	must(t, err)
-	defer func() { _ = source.Close() }()
-	c := archiveTestCall(t, source, io.Discard, io.Discard)
-	c.Principal.UID = 1000
-	if out := b.Run(t.Context(), c); !out.Started || out.Code != 137 {
-		t.Fatalf("installer did not die after writing scratch: %+v", out)
-	}
-	dir, err := os.ReadDir(filepath.Join(state, "core-io"))
-	must(t, err)
-	if len(dir) != 0 {
-		t.Fatalf("killed installer left scratch: %v", dir)
-	}
-	hold := take(t)(b.archives.reserve(t.Context(), state, "alice", c.Principal.UID, 512, -1))
-	b.archives.release(hold)
 }
 
 func TestPushChargesAppDataOnlyToItsOwnerAndChecksFreeSpace(t *testing.T) {
