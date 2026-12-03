@@ -48,6 +48,26 @@ compile() {
   pids+=($!); names+=("$(basename "$s")")
 }
 
+# The layer carries the digest of its sources, so `labctl overlay --indium-layer` takes it only for a branch with the same
+# ones (canon/valtools/labctl/layer.go computes the same). No stamp when INDIUM is not exactly the base commit plus the patches.
+layer_digest() {
+  (cd "$HERE" && { find FLIndiumMetal.mm build.sh fl_elfcalls.c indium-patches third_party -type f ! -name '*.md'
+    find . -maxdepth 1 -name '*.h' | sed 's|^\./||'; } | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64)
+}
+patched() {
+  local t p; t=$(mktemp -u)
+  GIT_INDEX_FILE=$t git -C "$I" read-tree 15e3a7b 2>/dev/null || return 1
+  for p in "$HERE"/indium-patches/*.patch; do GIT_INDEX_FILE=$t git -C "$I" apply --cached "$p" 2>/dev/null || { rm -f "$t"; return 1; }; done
+  p=$(GIT_INDEX_FILE=$t git -C "$I" diff --name-only; GIT_INDEX_FILE=$t git -C "$I" ls-files --others -- src include private-include)
+  rm -f "$t"; [ -z "$p" ]
+}
+if patched; then
+  printf '__attribute__((used)) const char fl_layer_sources[] = "fl-layer-sources:%s";\n' "$(layer_digest)" > $O/obj/stamp.c.new
+  cmp -s $O/obj/stamp.c.new $O/obj/stamp.c || mv $O/obj/stamp.c.new $O/obj/stamp.c
+  rm -f $O/obj/stamp.c.new; compile $O/obj/fl_layer_stamp.o $O/obj/stamp.c $CL $FL
+else
+  echo "build.sh: no source stamp: $I is not 15e3a7b plus indium-patches/ (labctl will not overlay this layer)" >&2
+fi
 compile $O/obj/fl_elfcalls.o $HERE/fl_elfcalls.c $CL $FL
 for s in $I/src/indium/*.cpp $I/src/iridium/*.cpp; do
   compile $O/obj/$(basename $(dirname $s))-$(basename $s .cpp).o $s $CL++ $FL $CXX

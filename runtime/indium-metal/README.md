@@ -31,7 +31,7 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 |---|---|
 | `FLIndiumMetal.mm` | the ObjC layer. Device, queue, command buffer, render/blit/compute encoders, buffer, texture, sampler, depth/stencil, library, function, pipelines and drawable read Apple's descriptor objects through public properties and forward to Indium's C++ API. Unimplemented selectors answer 0/nil and are logged once |
 | `fl_elfcalls.c` | resolves Darling's `_elfcalls` for Indium in DARLING mode (lab 3 v40) |
-| `build.sh` | builds the one Mach-O for the iOS simulator: Indium + Iridium sources, `fl_elfcalls.c`, `FLIndiumMetal.mm` |
+| `build.sh` | builds the one Mach-O for the iOS simulator: Indium + Iridium sources, `fl_elfcalls.c`, `FLIndiumMetal.mm`. When `INDIUM` is exactly 15e3a7b plus `indium-patches/`, the layer carries the digest of its sources, and `labctl overlay <lab> <branch> --indium-layer <dylib>` puts it on a lab only if the branch's sources give the same digest |
 | `indium-patches/` | the Indium series L3-0240…0245, 0250, 0251 (`README.md` there); see `UPSTREAM.md` |
 | `upstream/` | the same patches as PR-ready series for `darlinghq/indium`, PR texts and test results (not opened) |
 | `lab/` | lab 3 tools (Impeller coverage, harness insert runs, first-frame wait, Dart VM-service URI finder) and the native harnesses (`imperf`, `iricov`). They are lab paths, not product code |
