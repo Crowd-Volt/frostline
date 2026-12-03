@@ -56,8 +56,22 @@ def bundle_id(app):
         return os.path.basename(app)
 
 
+# Control bytes other than tab and the line breaks: no source text holds one.
+NOT_SOURCE = re.compile(rb'[\x00-\x08\x0e-\x1f]')
+
+
+def source_around(data, i):
+    """(start, end) of the text around data[i] in a binary: bounded by NULs and by any other byte source cannot hold,
+    since a program kept with its length has no NUL and the next blob follows at once (LOVE's SPIR-V)."""
+    start = data.rfind(b'\0', 0, i) + 1
+    for m in NOT_SOURCE.finditer(data, start, i):
+        start = m.end()
+    m = NOT_SOURCE.search(data, i)
+    return start, m.start() if m else len(data)
+
+
 def msl_strings(path, cache_dir, limit=64 << 20):
-    """MSL programs stored as C strings in a Mach-O (MapLibre, Rive, ...): each NUL-delimited string around a
+    """MSL programs stored as text in a Mach-O (MapLibre, Rive, ...): each run of source text around a
     `metal_stdlib` include. Only strings with an entry point are kept; fragments MapLibre composes at run time are not
     programs on their own (the run-time caches below carry the composed ones)."""
     out = []
@@ -76,9 +90,7 @@ def msl_strings(path, cache_dir, limit=64 << 20):
                 i = mm.find(b'metal_stdlib', pos)
                 if i < 0:
                     break
-                s = mm.rfind(b'\0', 0, i) + 1
-                e = mm.find(b'\0', i)
-                e = len(mm) if e < 0 else e
+                s, e = source_around(mm, i)
                 pos = e + 1
                 if e - s > limit or (s, e) in seen:
                     continue

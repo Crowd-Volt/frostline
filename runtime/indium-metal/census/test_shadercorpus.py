@@ -86,6 +86,17 @@ class MslStrings(unittest.TestCase):
             self.assertEqual(len(got), 1)
             self.assertEqual(open(got[0][1], 'rb').read(), prog)
 
+    def test_a_program_with_no_nul_ends_where_the_next_blob_starts(self):
+        # LOVE keeps its shaders with their lengths: SPIR-V follows the text at once, after another blob before it
+        prog = b'#include <metal_stdlib>\nusing namespace metal;\n\tfragment float4 f0(float4 p [[position]]) { return p; }\r\n'
+        spirv = b'\x03\x02#\x07\x00\x00\x01\x00'
+        blob = b'\xcf\xfa\xed\xfe' + b'\0' * 5000 + spirv[:4] + prog + spirv + b'\0' * 100
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, 'App')
+            open(p, 'wb').write(blob)
+            got = c.msl_strings(p, os.path.join(d, 'msl'))
+            self.assertEqual([open(g[1], 'rb').read() for g in got], [prog])
+
 
 if __name__ == '__main__':
     unittest.main()
