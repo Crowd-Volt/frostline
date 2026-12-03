@@ -25,10 +25,11 @@ TimePage = B.TimePage
 
 
 class LaunchUnit(B.Base):
-    def proc(self, pid, exe, maps='', uids=None, env=None, ppid=1):
+    def proc(self, pid, exe, maps='', uids=None, env=None, ppid=1, start=None):
         d = self.root / 'proc' / str(pid)
         d.mkdir(parents=True)
-        (d / 'stat').write_text('%d (x) S %d 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %d 0\n' % (pid, ppid, 1000 + pid))
+        # after the name: state, ppid, ... field 19 (field 22 of the file) is the start time
+        (d / 'stat').write_text('%d (x) %s\n' % (pid, ' '.join(map(str, ['S', ppid] + [0] * 17 + [1000 + pid if start is None else start, 0]))))
         if exe is not None:
             (d / 'exe').symlink_to(exe)
         if maps is not None:
@@ -68,34 +69,77 @@ class LaunchUnit(B.Base):
         self.assertEqual([g.split()[0] for g in got], ['11', '12'])
         self.assertTrue(all('executable unreadable' in g for g in got), got)
 
-    def test_non_dumpable_launch_helpers_are_not_device_processes(self):
-        """lab 6 (4.38.8, 11-30): since #1449 tree.py host, the resident launch-worker and dnssd-hold are not dumpable, so their
-        executable is unreadable to the runner (same user, no EACCES cure): every freeze was refused (not-mapped, 3 processes).
-        An ANCESTOR of the runner and a process the runner recorded itself (launch_helper) are admitted; both by /proc/PID/stat."""
-        me, page = os.geteuid(), self.mapped_line()
-        runner = os.getpid()
-        pids = [self.proc(7001, None, None, uids=(me,) * 4, ppid=1),                 # tree.py host: an ancestor, non-dumpable
-                self.proc(7002, None, None, uids=(me,) * 4, ppid=7001),              # resident launch-worker: an ancestor
-                self.proc(runner, '/usr/bin/python3.12', page, uids=(me,) * 4, ppid=7002),
-                self.proc(7100, None, None, uids=(me,) * 4, ppid=runner),            # dnssd-hold: started and recorded by the runner
-                self.proc(7101, '/opt/frostline/core/artifacts/mldr', page, uids=(me,) * 4, ppid=runner)]
+    def one_person_unit(self):
+        """the unit measured on lab 9 (sealed 4.38.10, one-person box). The namespace service (root, its own unit) is the real
+        parent of `tree host` and of `tree`, so the stand-ins that asked it are no ppid ancestor of the runner:
+        supervise 4607 | nsd child 4609 (root) -> tree host 4610 -> launch tree 4611 | nsd child 4612 (root) -> tree 4613 ->
+        resident launch-worker 4614 -> run.py. Every start time is the measured one."""
+        me, page, runner = os.geteuid(), self.mapped_line(), os.getpid()
+        same = dict(uids=(me,) * 4)
+        self.proc(4609, None, None, uids=(0,) * 4, start=44259)   # the service's children are not in the unit
+        self.proc(4612, None, None, uids=(0,) * 4, start=44268)
+        return [self.proc(4607, None, None, ppid=974, start=44255, **same),      # supervise stand-in: not dumpable
+                self.proc(4610, None, None, ppid=4609, start=44259, **same),     # tree host: outside the runner's Landlock domain
+                self.proc(4611, None, None, ppid=4610, start=44264, **same),     # launch tree stand-in: not dumpable
+                self.proc(4613, '/usr/bin/python3.12', '', ppid=4612, start=44268, **same),
+                self.proc(4614, None, None, ppid=4613, start=44273, **same),     # resident launch-worker: not dumpable
+                self.proc(runner, '/usr/bin/python3.12', page, ppid=4614, start=44277, **same),
+                self.proc(4692, '/opt/frostline/core/artifacts/darlingserver', page, ppid=runner, start=45737, **same),
+                self.proc(4695, '/opt/frostline/core/artifacts/mldr', page, ppid=runner, start=45743, **same)]
+
+    def test_the_one_person_launch_stand_ins_are_not_device_processes(self):
+        pids = self.one_person_unit()
+        self.assertEqual(self.page.unmapped(proc=self.root / 'proc', pids=pids), [])   # 4.38.10: 4607, 4610, 4611 listed
+        self.assertEqual(self.page.mapped, 2)
+
+    def test_the_runners_own_start_tick_is_the_boundary(self):
+        """start times count in 10 ms ticks: the launch stage that forked the runner can share its tick; one tick later cannot be one"""
+        me = os.geteuid()
+        pids = self.one_person_unit() + [self.proc(4615, None, None, uids=(me,) * 4, ppid=1, start=44277),
+                                         self.proc(4616, None, None, uids=(me,) * 4, ppid=1, start=44278)]
+        got = self.page.unmapped(proc=self.root / 'proc', pids=pids)
+        self.assertEqual([g.split()[0] for g in got], ['4616'])
+
+    def test_an_unreadable_process_started_after_the_runner_still_refuses(self):
+        """whatever it is called and whoever its parent is now (here: reparented to a launch stand-in, or to init)"""
+        me = os.geteuid()
+        pids = self.one_person_unit()
+        pids += [self.proc(5000, None, None, uids=(me,) * 4, ppid=4607, start=44278),
+                 self.proc(5001, None, None, uids=(me,) * 4, ppid=1, start=90000)]
+        got = self.page.unmapped(proc=self.root / 'proc', pids=pids)
+        self.assertEqual([g.split()[0] for g in got], ['5000', '5001'])
+        self.page.core_supports_live_time = True
+        why, code = self.page.unmapped_refusal(got)
+        self.assertEqual(code, 'not-mapped')
+        self.assertIn('started after this runner', why)
+
+    def test_a_runner_whose_own_start_cannot_be_read_admits_nothing_unreadable(self):
+        pids = self.one_person_unit()
+        (self.root / 'proc' / str(os.getpid()) / 'stat').unlink()
+        pids.remove(os.getpid())
+        got = self.page.unmapped(proc=self.root / 'proc', pids=pids)
+        self.assertEqual([g.split()[0] for g in got], ['4607', '4610', '4611', '4614'])
+
+    def test_a_helper_the_runner_recorded_is_not_a_device_process(self):
+        """dnssd-hold: started by the runner (so after it) and not dumpable; admitted by (pid, start time), never by name"""
+        me, runner = os.geteuid(), os.getpid()
+        pids = self.one_person_unit() + [self.proc(7100, None, None, uids=(me,) * 4, ppid=runner, start=45574)]
         self.addCleanup(TimePage.LAUNCH_HELPERS.clear)
         TimePage.launch_helper(7100, proc=self.root / 'proc')
-        self.assertEqual(self.page.unmapped(proc=self.root / 'proc', pids=pids), [])   # before: three 'executable unreadable'
-        self.assertEqual(self.page.mapped, 1)
+        self.assertEqual(self.page.unmapped(proc=self.root / 'proc', pids=pids), [])
 
     def test_a_recorded_helpers_pid_reused_by_another_process_is_refused_and_named(self):
         me = os.geteuid()
         self.addCleanup(TimePage.LAUNCH_HELPERS.clear)
-        pids = [self.proc(7100, None, None, uids=(me,) * 4, ppid=1)]
+        self.proc(os.getpid(), '/usr/bin/python3.12', uids=(me,) * 4, start=100)
+        pids = [self.proc(7100, None, None, uids=(me,) * 4, start=200)]
         TimePage.launch_helper(7100, proc=self.root / 'proc')
         stat = self.root / 'proc/7100/stat'
-        stat.write_text(stat.read_text().replace('(x)', '(mystery)').rstrip().removesuffix(' 0') + ' 99999\n')   # another start time (field 22)
+        stat.write_text(stat.read_text().replace('(x)', '(mystery)').replace(' 200 0\n', ' 99999 0\n'))   # another start time
         got = self.page.unmapped(proc=self.root / 'proc', pids=pids)
         self.assertEqual(len(got), 1, got)
         self.assertIn('7100 (executable unreadable', got[0])
         self.assertIn('helper: mystery', got[0])   # the refusal names the process
-        self.assertIn('not this launch', got[0])
         self.page.mapped, self.page.core_supports_live_time = 1, True
         why, code = self.page.unmapped_refusal(got)
         self.assertEqual(code, 'not-mapped')
