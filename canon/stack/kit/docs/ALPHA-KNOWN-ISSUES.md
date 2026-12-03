@@ -109,6 +109,9 @@ What does not work, and what behaves differently from what you may expect. The q
 
 ## Install, updates and disk
 
+- A 4.38 team box (one `frostline` service user) cannot be upgraded with alpha-4.38.9 to alpha-4.38.12: those kits lack the
+  migration tool and the installer refuses, changing nothing. Upgrade it straight to a release after alpha-4.38.12.
+
 - Requirements, and the machines that are refused: INSTALL.md.
 - An update that changes the runtime rebuilds the shared cache once. Launches are slower until it is done
   (`frostline wait --for cache-ready`).
