@@ -99,7 +99,7 @@ jobs:
           find "$app" -type f -size +4k -exec sh -c 'for f; do
             case "$(head -c 4 "$f" | od -An -tx1 | tr -d " \n")" in cffaedfe|cafebabe) chmod 755 "$f";; esac
           done' sh {} +
-          frostline app add "$app" --shared
+          frostline app add "$app"
 
       - name: Wait for the fixtures
         run: |

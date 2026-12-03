@@ -120,6 +120,8 @@ type AppInstaller interface {
 	Stage(ctx context.Context, in AppStage) (StagedApp, error)
 	// Install files the staged app in the registry.
 	Install(st StagedApp, plan *AppPlan) (*AppAdded, error)
+	// SharedRefusal is why this box takes no `add --shared`, nil where it takes one.
+	SharedRefusal() *AppError
 }
 
 // AppStore is the whole registry: what `add` and `remove` both work on.

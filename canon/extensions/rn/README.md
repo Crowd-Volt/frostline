@@ -108,7 +108,8 @@ The second example uses the shell cache on macOS. On Linux, supply the prebuilt 
 Hermes bytecode, pass its matching host compiler with `--hermesc PATH`. The adapter checks the bytecode version
 and refreshes Expo Constants when the shell includes its resource bundle. Frostline checks the existing native
 Mach-O signatures during add. An HTTPS push tries binary patches against the previous successful build in the same shell cache entry. A CI suite that manages its own simulator launches can use
-`_rn-push NAME --shell PATH --hermesc PATH --stage-only --shared` from a CI account authorized to add shared apps.
+`_rn-push NAME --shell PATH --hermesc PATH --stage-only`, from the account whose suite uses the app (`--shared` is refused
+on a team box).
 
 Native dependency detection uses installed package versions. Pass an explicit `--native-input` for local code
 or patches that change a native package without changing its package version.

@@ -79,6 +79,11 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	}
 	src := *args.Source
 	force, shared := isSet(args.Force), isSet(args.Shared)
+	if shared {
+		if refusal := h.Store.SharedRefusal(); refusal != nil {
+			return h.refuse(c, started, refusal)
+		}
+	}
 	keep := ""
 	if args.Name != nil {
 		keep = *args.Name

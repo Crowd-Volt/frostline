@@ -92,6 +92,8 @@ What does not work, and what behaves differently from what you may expect. The q
 
 ## Team boxes and isolation
 
+- **No shared apps.** `app add --shared` (and `rn push --stage-only --shared`) is refused on a team box: every member has
+  their own app list. Each member adds the app themselves. Sharing an app across accounts is not built yet.
 - **Team members are trusted.** Each member runs their own core, state (`~/.local/state/frostline`), apps, devices and
   serve under their own Unix account. The OS separates members like shell accounts on a shared host (uids, home folders,
   private core sockets, per-member user slices): it does not defend against a member with root or a kernel exploit, and

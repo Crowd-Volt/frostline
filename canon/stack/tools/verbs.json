@@ -8290,7 +8290,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "multi-user box: add it for everyone (default: under your name, you/NAME)",
+     "help": "refused on a team box: every member adds their own apps",
      "metavar": null,
      "const": true
     },

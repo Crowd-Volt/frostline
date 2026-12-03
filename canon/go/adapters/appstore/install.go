@@ -28,6 +28,26 @@ import (
 type Store struct {
 	Book  ports.AppBook
 	State string
+	// TeamFile is the team box's membership record, "" for teamFile (a test names another).
+	TeamFile string
+}
+
+// teamFile is where a team box keeps its membership record (written by its arbiter alone); a box without it is one account's.
+const teamFile = "/etc/frostline/team.json"
+
+// SharedRefusal refuses `add --shared` on a team box: every account there has a registry of its own, so an app filed as shared
+// would be seen by the account that added it and nobody else. A record that cannot be looked at refuses too.
+func (s Store) SharedRefusal() *ports.AppError {
+	path := s.TeamFile
+	if path == "" {
+		path = teamFile
+	}
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return &ports.AppError{Class: "usage",
+		What: "--shared is not available on a team box: every member has their own apps, so nobody else would see this one",
+		Next: "each member adds the app themselves: frostline app add PATH"}
 }
 
 // staleStaging is how long a staging folder may go untouched before the core, starting, takes it for a dead add's.

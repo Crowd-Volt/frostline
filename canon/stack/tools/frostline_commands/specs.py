@@ -1130,7 +1130,7 @@ class AddArgs:
         False,
         "--shared",
         action="store_true",
-        help="multi-user box: add it for everyone (default: under your name, you/NAME)",
+        help="refused on a team box: every member adds their own apps",
     )
     source_sig: str | None = flag(None, "--source-sig", visibility=Visibility.HIDDEN)
     from_name: str | None = flag(None, "--from-name", visibility=Visibility.HIDDEN)

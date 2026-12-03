@@ -25,6 +25,7 @@ type fakeStore struct {
 	existing   map[string]lifecycle.InstalledApp
 	kept       map[string]*lifecycle.AppInfo
 	same       map[string]*lifecycle.AppInfo
+	noShared   *ports.AppError
 	installErr error
 	stageErr   error
 	grows      []int64 // what Stage asks room for, in order, as an archive file unpacking does
@@ -35,6 +36,8 @@ type fakeStore struct {
 	marked     []string
 	closed     bool
 }
+
+func (s *fakeStore) SharedRefusal() *ports.AppError { return s.noShared }
 
 type fakeStaged struct{ s *fakeStore }
 
@@ -386,5 +389,21 @@ func TestAnExpansionThatDoesNotFitIsNoRoom(t *testing.T) {
 	_, _ = handler.Handle(t.Context(), archiveCall(t, 1<<20)) // the store's raw error is a failure of the service; appstore turns ErrNoRoom into a refusal
 	if len(h.store.growErrs) != 1 || !errors.Is(h.store.growErrs[0], ports.ErrNoRoom) {
 		t.Fatalf("got %v", h.store.growErrs)
+	}
+}
+
+// A team box takes no `add --shared`: the member is told before anything is reserved or copied.
+func TestAMemberOfATeamBoxIsToldToAddTheirOwnApp(t *testing.T) {
+	h := &addHarness{store: &fakeStore{noShared: &ports.AppError{Class: "usage", What: "no shared apps here", Next: "each member adds the app themselves"}}}
+	reply, out, _ := h.call(t, member, `{"source":"/x/Probe.app","shared":true}`, wire.OutputJSON)
+	o := decode(t, out)
+	if next, _ := o["next"].(string); reply.Code == 0 || o["error"] != "usage" || !strings.Contains(next, "each member adds the app themselves") {
+		t.Fatalf("code %d, said %s", reply.Code, out)
+	}
+	if len(h.reserved) != 0 || h.store.staged.Copy != nil || h.store.plan != nil {
+		t.Fatalf("reserved %v, plan %+v", h.reserved, h.store.plan)
+	}
+	if reply, out, _ = h.call(t, member, `{"source":"/x/Probe.app"}`, wire.OutputJSON); reply.Code != 0 {
+		t.Fatalf("their own add: code %d, said %s", reply.Code, out)
 	}
 }
