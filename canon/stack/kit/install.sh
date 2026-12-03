@@ -902,10 +902,18 @@ mem_mib=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo); mem=$(awk '/MemTo
 if [ "$mem_mib" -ge "$WARN_MEM_MIB" ]; then ok "memory" "${mem} GiB"
 elif [ "$mem_mib" -ge "$FLOOR_MEM_MIB" ]; then warn "memory" "${mem} GiB (works; 12 GiB or more is recommended, 16 GiB is the tested size)"
 else bad "memory" "${mem} GiB (needs an 8 GiB machine or larger)"; fi
+# runtime_here STATE [POINTER]: the sealed runtime is on this machine: in the shared store (root's, named in /etc/frostline/store,
+# where an installed box keeps it; the account's state only has the mount point) or still in a state from before the store.
+runtime_here() {
+  local store root
+  store=$(cat -- "${2:-/etc/frostline/store}" 2>/dev/null) || store=/var/lib/frostline-store
+  for root in "$1" "$store"; do [ ! -d "$root/cache/runtimes/ios-26.5-23F77-arm64" ] || return 0; done
+  return 1
+}
 dfp="$STATE"; while [ ! -e "$dfp" ] && [ "$dfp" != / ]; do dfp=$(dirname "$dfp"); done   # canon4.26: STATE may be its own disk
 free_gb=$(df --output=avail -BG "$dfp" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
 if [ -n "$IMAGE" ] && [ "$IMAGE" != - ] && [ ! -r "$IMAGE" ]; then bad "image" "$IMAGE is not a readable file"; fi
-if [ -d "$STATE/cache/runtimes/ios-26.5-23F77-arm64" ]; then need_gb=20; why_gb="the runtime is already here; launches need about 5 GB each"
+if runtime_here "$STATE"; then need_gb=20; why_gb="the runtime is already here; launches need about 5 GB each"
 elif [ -n "$IMAGE" ]; then need_gb=13; why_gb="the 8.7 GB runtime image, 3.2 GB derived inputs, plus a launch"
 else need_gb=$FLOOR_DISK_GB; why_gb="17 GB runtime, about 18 GB more while setting up, plus launches"; fi
 # alpha-4.38.5 team box: 21 GB free against the 20 GB floor. The prune that follows an install comes too late for an upgrade

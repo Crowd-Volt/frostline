@@ -1,7 +1,9 @@
 """The machine floors are stated once: kit/install.sh's block and frostline_hostcheck.py's two memory numbers must agree,
 and the installer must refuse, warn and accept at the sizes the block says (setup 5 of canon4.37.9)."""
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -35,6 +37,33 @@ class Floors(unittest.TestCase):
         self.assertIn('need_gb=$FLOOR_DISK_GB', INSTALL)
         self.assertNotIn('need_gb=80', INSTALL)
         self.assertNotIn('needs 15 GiB', INSTALL)
+
+    def test_a_runtime_in_the_shared_store_is_here_so_an_update_asks_for_launch_space_only(self) -> None:
+        # 12-02, webgl-01: on a store-layout box the check saw no runtime in the account's state and asked 45 GB on every update
+        function = re.search(r'^runtime_here\(\) \{\n.*?^\}\n', INSTALL, re.S | re.M)
+        assert function
+        self.assertIn('if runtime_here "$STATE"; then need_gb=20', INSTALL)
+        with tempfile.TemporaryDirectory() as d:
+            state, store, pointer = Path(d, 'state'), Path(d, 'store'), Path(d, 'pointer')
+            (state / 'cache/runtimes').mkdir(parents=True)   # the empty mount point the namespace binds over
+            pointer.write_text(f'{store}\n')
+
+            def here() -> bool:
+                return subprocess.run(['bash', '-c', function.group(0) + 'runtime_here "$1" "$2"', '_', str(state), str(pointer)],
+                                      check=False).returncode == 0
+
+            self.assertFalse(here())
+            (store / 'cache/runtimes/ios-26.5-23F77-arm64').mkdir(parents=True)
+            self.assertTrue(here())
+            (store / 'cache/runtimes/ios-26.5-23F77-arm64').rmdir()
+            (state / 'cache/runtimes/ios-26.5-23F77-arm64').mkdir()
+            self.assertTrue(here())
+
+    def test_the_disk_check_looks_for_the_runtime_setup_installs(self) -> None:
+        # SEC-1965 H3: were the default runtime to move, the old one on a machine would lower the floor for a download of the new
+        import frostline_setup as S
+
+        self.assertIn(f'"$root/cache/runtimes/{S.DEFAULT_KEY}"', INSTALL)
 
     def test_setup_does_not_refuse_a_machine_the_installer_accepted(self):
         # the installer reads `df -BG` (GiB, rounded up): a reading of FLOOR_DISK_GB means more than FLOOR_DISK_GB - 1 GiB.
