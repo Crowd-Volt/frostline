@@ -12598,7 +12598,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "a safety stop: the take ends when what it has written passes this (default: sized from the duration and frame rate, with 2 GB reserved on disk; native uses the device pacing rate and keeps a 4 GB cap when the duration is omitted; the raw frames the device writes count unless --release-raw frees them: 12.6 MB each at 3x). What a frame costs: the 402x874 screen is 1.4 MB raw at 1x, 5.6 MB at 2x, 12.6 MB at 3x (PNG files are about a third of that; --native writes every presented frame raw first). A screen that moves all the time presents 60 frames a second: 3x fills 4096 MB in about 5 app seconds, 40000 MB in 53. Native preflight budgets the raw writes even with --release-raw. --fps reduces kept frames and video.",
+     "help": "a safety stop: the take ends when what it has written passes this (default: sized from the duration and frame rate, with 2 GB reserved on disk; native uses the device pacing rate and keeps a 4 GB cap when the duration is omitted; the raw frames the device writes count: 12.6 MB each at 3x). What a frame costs: the 402x874 screen is 1.4 MB raw at 1x, 5.6 MB at 2x, 12.6 MB at 3x (PNG files are about a third of that; --native writes every presented frame raw first). A screen that moves all the time presents 60 frames a second: 3x fills 4096 MB in about 5 app seconds, 40000 MB in 53. Native preflight budgets the raw writes. --fps reduces kept frames and video.",
      "metavar": null,
      "const": null
     },
@@ -12611,7 +12611,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "keep at most N presented frames per APP second (one per 1000/N ms of app time, whatever the time scale): 15 fps for 95 s is 1425 frames. The rest are not written or encoded. With --native the device still writes every present raw, so --fps thins the video, not the raw file that --max-mb counts. Not with --every",
+     "help": "keep at most N presented frames per APP second (one per 1000/N ms of app time, whatever the time scale): 15 fps for 95 s is 1425 frames. The rest are not written or encoded. With --native the device still writes every present raw, so --fps thins the video, not the raw file that --max-mb counts",
      "metavar": "N",
      "const": null
     },
