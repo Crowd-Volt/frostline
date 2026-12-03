@@ -92,6 +92,25 @@ def install_nilaway(cache, host, env):
     return target / 'nilaway'
 
 
+def host_name():
+    arch = {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}[platform.machine()]
+    return f'{platform.system().lower()}-{arch}'
+
+
+def cache_dir(env):
+    """Where the pinned tools are kept (this gate's, and canon/ci/test_tools.py's)."""
+    cache = Path(env.get('XDG_CACHE_HOME') or Path(env.get('HOME') or Path.home()) / '.cache') / 'frostline-go-gate'
+    cache.mkdir(parents=True, exist_ok=True)
+    return cache
+
+
+def toolchain(cache):
+    """The pinned Go toolchain's bin folder, downloaded and checked against its digest the first time."""
+    host = host_name()
+    url = f'https://go.dev/dl/go{GO}.{host}.tar.gz'
+    return install(cache, f'go{GO}-{host}', url, CHECKSUMS[host][0], 'go') / 'bin'
+
+
 class Steps:
     """Runs the gate's commands. With `buffered`, several run at once: each command's output is kept in a file and printed
     in one block when it ends, so the logs of two lanes never interleave. After a failure no further step starts."""
@@ -207,13 +226,10 @@ def short_tmpdir():
 
 
 def check(mode):
-    arch = {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}[platform.machine()]
-    system = platform.system().lower()
-    host = f'{system}-{arch}'
-    go_sum, lint_sum = CHECKSUMS[host]
-    cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'frostline-go-gate'
-    cache.mkdir(parents=True, exist_ok=True)
-    go = install(cache, f'go{GO}-{host}', f'https://go.dev/dl/go{GO}.{system}-{arch}.tar.gz', go_sum, 'go') / 'bin'
+    host = host_name()
+    lint_sum = CHECKSUMS[host][1]
+    cache = cache_dir(os.environ)
+    go = toolchain(cache)
     env = dict(os.environ, PATH=str(go) + os.pathsep + os.environ['PATH'],
                GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='-mod=vendor', CGO_ENABLED='1')
     for key in ('GOROOT', 'GOOS', 'GOARCH'):

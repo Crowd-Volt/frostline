@@ -122,7 +122,7 @@ func TestSignerKeepsItsFilesUnderTheHiddenDirectoryAndChecksTheKey(t *testing.T)
 // The directory the signer uses must be one nsguard hides from every device tree (they run as the service uid, so file modes
 // do not keep them out of the state root). Reading the list from the python source breaks this test when either side moves.
 func TestSignerDirectoryIsInNsguardsMandatoryHides(t *testing.T) {
-	src, err := os.ReadFile("../../stack/tools/frostline_nsguard.py")
+	src, err := os.ReadFile("../../../stack/tools/frostline_nsguard.py")
 	if err != nil {
 		t.Skipf("the kit tools are not beside this tree: %v", err)
 	}

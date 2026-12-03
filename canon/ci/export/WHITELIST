@@ -13,6 +13,7 @@ canon/LABEL
 canon/ci/FAST-LANE.md
 canon/ci/cli_quality.py
 canon/ci/cli_quality_baseline.json
+canon/ci/expected_skips.json
 canon/ci/export.py
 canon/ci/export/EMAILS-REVIEWED
 canon/ci/export/FINDINGS-REVIEWED
@@ -25,6 +26,7 @@ canon/ci/pr_check.py
 canon/ci/release.py
 canon/ci/release_check.py
 canon/ci/scrub_check.py
+canon/ci/test_tools.py
 canon/ci/tests/
 canon/remote/
 canon/extensions/rn/

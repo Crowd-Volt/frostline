@@ -117,11 +117,11 @@ class Room(Tree):
                 mock.patch.object(Path, 'read_text', read_text):
             return PC.budget_default(list(argv), {'FROSTLINE_PR_CHECK_ON_RUNNER': '1'} if env is None else env)
 
-    def test_only_a_full_check_on_a_runner_with_a_gate_to_run_and_free_memory_gets_the_larger_budget(self):
+    def test_a_full_check_with_a_gate_to_run_gets_the_gate_budget_and_on_a_free_runner_the_larger_one(self):
         self.assertEqual(self.budget(), PC.OVERLAP_MEM_MAX)
         self.assertEqual(self.budget(argv=['--profile', 'p.json']), PC.OVERLAP_MEM_MAX)
-        self.assertEqual(self.budget(env={}), PC.MEM_MAX)                       # not a runner: the shared box keeps 3 GB
-        self.assertEqual(self.budget(free_gib=13), PC.MEM_MAX)
+        self.assertEqual(self.budget(env={}), PC.GATE_MEM_MAX)                  # not a runner: the gate still has to fit
+        self.assertEqual(self.budget(free_gib=16), PC.GATE_MEM_MAX)
         self.assertEqual(self.budget(paths=['canon/docs/X.md']), PC.MEM_MAX)    # no gate, nothing to overlap
         for argv in (['--tests'], ['--lint'], ['--suite', 's'], ['--suite=s'], ['--changed'], ['--affected']):
             self.assertEqual(self.budget(argv=argv), PC.MEM_MAX, argv)
@@ -141,6 +141,7 @@ class Room(Tree):
 
     def test_the_ordinary_budget_is_too_small_to_overlap(self):
         self.assertLess(PC.size_arg(PC.MEM_MAX), PC.OVERLAP_NEEDS)
+        self.assertLess(PC.size_arg(PC.GATE_MEM_MAX), PC.OVERLAP_NEEDS)
         self.assertGreater(PC.size_arg(PC.OVERLAP_MEM_MAX), PC.OVERLAP_NEEDS)
 
     def test_the_pool_takes_a_smaller_share_while_the_gate_runs_beside_it(self):

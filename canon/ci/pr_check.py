@@ -51,9 +51,9 @@ FROSTLINE_PR_CHECK_BUDGET=off runs without a budget (a box of your own, or the m
 The Go gate (2026-11-26). It runs for a change to the Go tree, a worker built from it or the Code Mode inputs, and for every
 release (FROSTLINE_KIT_RELEASE). go-pins.sh, inside it, builds the pinned binaries twice when an input of one changed, for a
 release and when git cannot say what changed. canon/go/tools/check.py runs lint, pins and tests in lanes at once when the
-memory it can reach holds them. A full check on a runner with 14 GB free asks for 7 GB (2 GB of scratch) and runs the gate
-beside the suites when each running check has 8 CPUs; every other check keeps the budget below and runs them in turn
-(measurements: canon/valtools/release-driver/budget/OVERLAP.md).
+memory it can reach holds them. A full check that runs the gate asks for 4400M and runs the gate and the suites in turn;
+on a runner with 17 GB free it asks for 10 GB (2 GB of scratch) and runs them side by side when each running check has 8
+CPUs; a check without the gate keeps the budget below (measurements: canon/valtools/release-driver/budget/OVERLAP.md).
 
 `--wait` is the form for a lane that has nothing else to do while it runs (and for `run_in_background`): it queues, runs, keeps the
 whole output in a log file and prints at most 15 lines: PASS or FAIL with the time, the failing tests, the RERUN-PASSED names and the log
@@ -62,6 +62,10 @@ path. Same exit status. Nothing needs polling: start it once, read it once (lane
 One test file without the whole check: `pr_check.py --suite DIR --only test_name` (same private TMPDIR, no slot, and
 its last line says it is not the check of record). Use it instead of `python3 -m unittest`, which leaves its temporary
 folders in /tmp when it is interrupted.
+
+Nothing is skipped quietly (2026-12-03). Go, node and the Code Mode worker come with the check (canon/ci/test_tools.py:
+pinned, in the Go gate's cache), so no test lacks them; without one the check exits 2. Every test that skips is counted
+with its reason, and on a check runner a reason that canon/ci/expected_skips.json does not list fails the check.
 
 What it runs
 - Lint: ruff correctness rules across all lint roots. The CLI tree also runs locked Ruff lint and format checks and ty
@@ -159,6 +163,7 @@ RUFF_VERSION = '0.17.5'
 # Host tools and Python modules the tests call (the same ones the installer puts on a Frostline box). Missing one makes
 # tests error for a reason that is not the pull request's.
 HOST_TOOLS = {'zstd': 'sudo apt-get install -y zstd'}
+EXPECTED_SKIPS = REPO / 'canon/ci/expected_skips.json'
 HOST_MODULES = {'PIL': 'sudo apt-get install -y python3-pil', 'numpy': 'sudo apt-get install -y python3-numpy'}
 
 SUITE_TIMEOUT = 900
@@ -546,6 +551,7 @@ def run_units(result_path, names):
         else:
             not_rerunnable += 1                          # setUpClass, setUpModule, a module that does not import
     Path(result_path).write_text(json.dumps({'ran': res.testsRun, 'failed': failed, 'not_rerunnable': not_rerunnable,
+                                             'skipped': [[test.id(), ' '.join(str(why).split())[:300]] for test, why in res.skipped],
                                              'seconds': seconds, 'tests': per_test, 'classes': classes, 'parts': parts,
                                              'made': {n: t for n, t in made.items() if os.path.lexists(os.path.join(tmp, n))}}))
     return 0 if res.wasSuccessful() else 1
@@ -1257,6 +1263,45 @@ def print_profile(runs, top=30, dump=None):
         say(f'PR-CHECK profile written to {dump}')
 
 
+def test_tools():
+    """canon/ci/test_tools.py as a module, or None where this file stands alone (a fixture repository without the Go tree)."""
+    path = REPO / 'canon/ci/test_tools.py'
+    if not (path.is_file() and (REPO / 'canon/go/tools/check.py').is_file()):
+        return None
+    spec = importlib.util.spec_from_file_location('frostline_test_tools', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def skip_report(skipped, enforce):
+    """skipped: {(suite, test id): reason}. Says how many tests did not run and why; a reason that EXPECTED_SKIPS does not list
+    is a tool the box lacks or a new skip nobody agreed to -> 1 on a check runner (`enforce`), a warning elsewhere."""
+    if not EXPECTED_SKIPS.is_file():
+        return 0
+    listed = [row['reason'] for row in json.loads(EXPECTED_SKIPS.read_text())['skips']]
+    counts, unlisted = {}, []
+    for (suite, test), why in sorted(skipped.items()):
+        known = next((reason for reason in listed if why.startswith(reason)), None)
+        if known is None:
+            unlisted.append(f'  {suite}: {test}: {why[:160]}')
+        else:
+            counts[known] = counts.get(known, 0) + 1
+    if counts:
+        say(f'PR-CHECK skips: {sum(counts.values())} tests did not run, each for a reason listed in '
+            f'{EXPECTED_SKIPS.relative_to(REPO)}: ' + '; '.join(f'{n} x {reason}' for reason, n in sorted(counts.items())))
+    if not unlisted:
+        return 0
+    head = (f'{len(unlisted)} tests skipped for a reason {EXPECTED_SKIPS.relative_to(REPO)} does not list '
+            f'(give the box the tool, or list the reason with why)')
+    say(('PR-CHECK tests FAIL skips: ' if enforce else 'PR-CHECK WARNING ') + head)
+    for line in unlisted[:60]:
+        say(line)
+    if len(unlisted) > 60:
+        say(f'  ... and {len(unlisted) - 60} more')
+    return int(enforce)
+
+
 def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=None, record_impact=None):
     """-> (rc, rerun_passed: [(suite, name)], leftovers: [(suite, entry, test)])."""
     missing = [f'{t} (get it: {how})' for t, how in HOST_TOOLS.items() if not shutil.which(t)]
@@ -1286,6 +1331,9 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
             sr.done = finish_suite(sr)
             say(sr.done[1])
     run_jobs(runs, own_slot)
+    skipped = {(sr.suite, test): why for sr in runs for job in sr.jobs + sr.retries if job.kind == 'units'
+               for test, why in (job.res.get('rec') or {}).get('skipped', [])}
+    rc = max(rc, skip_report(skipped, bool(os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER'))))
     for sr in runs:
         failed, _line, rerun_passed, leftovers = sr.done
         reruns += [(sr.suite, t) for t in rerun_passed]
@@ -1410,14 +1458,15 @@ def go_check(env, *, do_lint, do_tests):
 
 
 # ---- the Go gate beside the Python suites ----------------------------------------------------------------------------------
-# MEASURED 2026-11-26 on the arm64 runners, memory the kernel cannot reclaim: the gate's two lanes together about 4.1 GiB
-# (nilaway 2.3, go test -race 1.7, go-pins 0.1), the Python suites alone 1.75 GiB. Under the 3 GB budget the three run one
-# after the other. A full check on a runner with the room gets OVERLAP_MEM_MAX and runs the gate beside the suites; the
-# figures are in canon/valtools/release-driver/budget/OVERLAP.md.
-OVERLAP_MEM_MAX = '7G'
+# MEASURED 2026-12-03 on arm64, 8 CPUs, cold Go cache: nilaway and go test -race are each killed under 3 GB and pass under
+# 4400M, so a full check that runs the gate asks for GATE_MEM_MAX (too little for the gate's two lanes at once: they run one
+# after the other). A whole check with the gate beside the suites peaked at 6.9 and 8.2 GB. A full check on a runner with the
+# room gets OVERLAP_MEM_MAX; the figures are in canon/valtools/release-driver/budget/OVERLAP.md.
+GATE_MEM_MAX = '4400M'
+OVERLAP_MEM_MAX = '10G'
 OVERLAP_SCRATCH_MAX = '2G'               # the lanes' Go work folders live at once: 825 MB measured, too near SCRATCH_MAX
-OVERLAP_NEEDS = int(6.0 * 2**30)         # headroom inside this check's own cgroup before it overlaps
-OVERLAP_HOST_FREE = int(14 * 2**30)      # MemAvailable on the box before a check asks for the larger budget
+OVERLAP_NEEDS = int(8.5 * 2**30)         # headroom inside this check's own cgroup before it overlaps
+OVERLAP_HOST_FREE = int(17 * 2**30)      # MemAvailable on the box before a check asks for the larger budget
 OVERLAP_CPUS = 8                         # CPUs per running check: below this the gate and the suites only slow each other
 
 
@@ -1430,19 +1479,19 @@ def go_tools():
 
 
 def budget_default(argv, env):
-    """The MemoryMax this check asks for when FROSTLINE_PR_CHECK_MEM_MAX does not say: OVERLAP_MEM_MAX for a full check on a
-    runner that will run the Go gate and has the memory free, else MEM_MAX."""
+    """The MemoryMax this check asks for when FROSTLINE_PR_CHECK_MEM_MAX does not say: MEM_MAX without the Go gate;
+    OVERLAP_MEM_MAX for a full check on a runner that has the memory free; GATE_MEM_MAX for any other full check with it."""
     full = not any(a.split('=', 1)[0] in ('--lint', '--tests', '--suite', '--only', '--changed', '--affected', '--record-impact')
                    for a in argv)
-    if not (full and env.get('FROSTLINE_PR_CHECK_ON_RUNNER') and (REPO / 'canon/go/tools/check.py').is_file()):
+    if not (full and (REPO / 'canon/go/tools/check.py').is_file()) or go_plan(env, do_lint=True, do_tests=True) is None:
         return MEM_MAX
+    if not env.get('FROSTLINE_PR_CHECK_ON_RUNNER'):
+        return GATE_MEM_MAX
     try:
         free = int(re.search(r'^MemAvailable:\s+(\d+) kB', Path('/proc/meminfo').read_text(), re.M).group(1)) * 1024
     except (OSError, AttributeError):
-        return MEM_MAX
-    if free < OVERLAP_HOST_FREE or go_plan(env, do_lint=True, do_tests=True) is None:
-        return MEM_MAX
-    return OVERLAP_MEM_MAX
+        return GATE_MEM_MAX
+    return OVERLAP_MEM_MAX if free >= OVERLAP_HOST_FREE else GATE_MEM_MAX
 
 
 def scratch_default(mem_default):
@@ -2681,6 +2730,14 @@ def main(argv=None):
         env.pop('FROSTLINE_PR_CHECK_RUN_DIR', None)   # this run's folder: a nested check a test starts makes its own (inside this budget)
         env.pop(RUNNER_ENV, None)                    # a local fallback must also keep nested fixture checks local
         env.pop('FROSTLINE_PR_CHECK_REQUIRE_RUNNER', None)
+        test_env = env
+        tools = test_tools() if do_tests else None
+        if tools:
+            try:
+                test_env = tools.provide(env)   # before the Go gate: a check that cannot run says so at once
+            except tools.Missing as e:
+                say(f'PR-CHECK CANNOT RUN: {e}. Nothing was tested.')
+                return 2
         beside = None
         if (do_lint or do_tests) and not (a.suite or a.only or a.changed or a.affected):
             plan = go_plan(env, do_lint=do_lint, do_tests=do_tests) if do_lint and do_tests and a.record_impact is None else None
@@ -2698,7 +2755,7 @@ def main(argv=None):
                                                 else _mkdirs(IMPACT_DIR))
                 TRACE['git_dirs'] = ti().git_dirs(REPO)
             try:
-                trc, reruns, left = tests(suites, env, scratch, only, own_slot=bool(slot) or bool(os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD')),
+                trc, reruns, left = tests(suites, test_env, scratch, only, own_slot=bool(slot) or bool(os.environ.get('FROSTLINE_PR_CHECK_SLOT_HELD')),
                                           record=a.record_durations, profile=a.profile,
                                           record_impact=target if a.record_impact is not None else None)
             finally:

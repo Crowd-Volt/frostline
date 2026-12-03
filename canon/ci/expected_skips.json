@@ -1,0 +1,45 @@
+{
+ "_doc": "Why a test may skip in a check. pr_check counts every skip; on a check runner a reason that no line here starts fails the check. Add a line only with why the runner cannot have what the test needs; a tool that can be fetched belongs in canon/ci/test_tools.py instead. Remove a line when its tests run.",
+ "skips": [
+  {
+   "reason": "needs clang-19",
+   "why": "the pool has no LLVM 19; installing it is a design decision that is still open"
+  },
+  {
+   "reason": "needs root (the privileges are real)",
+   "why": "the check runs unprivileged; these cases run as root by hand"
+  },
+  {
+   "reason": "needs root (publish renames into root's folders)",
+   "why": "the check runs unprivileged; these cases run as root by hand"
+  },
+  {
+   "reason": "requires a live LocalSend fixture",
+   "why": "needs a running service and its cgroup, which only a lab has"
+  },
+  {
+   "reason": "no ffmpeg/ffprobe here",
+   "why": "ffmpeg is not installed on the pool; the case checks a real encode"
+  },
+  {
+   "reason": "RLIMIT_NOFILE too low for fd >= 1024",
+   "why": "the runner's open-file limit is 1024"
+  },
+  {
+   "reason": "FROSTLINE_ANCHOR_IMAGES_",
+   "why": "needs Apple runtime images, which never leave a lab"
+  },
+  {
+   "reason": "3 GB sparse files are over pr_check's scratch budget",
+   "why": "run by hand without pr_check"
+  },
+  {
+   "reason": "needs runtime/arm-workqueue/incremental_admission.py",
+   "why": "the file was never merged into main"
+  },
+  {
+   "reason": "needs root and the installer's account",
+   "why": "runs the extraction as root and the installer account, which only a lab has"
+  }
+ ]
+}
