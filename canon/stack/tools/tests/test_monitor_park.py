@@ -178,6 +178,20 @@ def shape(rows, kid):
     return out
 
 
+def log_for(launch: "Launch", seconds: float) -> None:
+    """one diagnostic line every half second, as an idle device writes them"""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        launch.log('frostline-tick t=1\n')
+        time.sleep(0.5)
+
+
+def switches(pid: int) -> int:
+    """voluntary context switches of every thread of pid: how often it went to sleep"""
+    return sum(int(status.read_text().split('\nvoluntary_ctxt_switches:')[1].split()[0])
+               for status in Path(f'/proc/{pid}/task').glob('*/status'))
+
+
 @unittest.skipIf(worker_binary() is None, 'no Go toolchain')
 class ParkedMonitor(unittest.TestCase):
     maxDiff = None
@@ -194,6 +208,30 @@ class ParkedMonitor(unittest.TestCase):
         self.assertEqual((end['reason'], end['unique_frames'], end['eval_seen']), ('explicit-keepalive-release', 3, True))
         last = [r for r in go_rows if r['event'] == 'bootstrap-count'][-1]
         self.assertEqual((last['diagnosticd'], last['replies']), (2, 3))
+
+    def test_an_idle_device_that_only_logs_lets_the_monitor_rest(self) -> None:
+        """density 12-04: new stderr counted as activity, and an idle device logs about two diagnostic lines a second, so the
+        monitor passed every 80 ms for as long as the device lived. Its stderr watch still reads each line at once"""
+        with self.subTest(go=True):
+            self.rests_while_logged(worker_binary(), 55)   # at the 80 ms period: about 100 wakeups a second
+        with self.subTest(go=False):
+            self.rests_while_logged(None, 15)              # at the 80 ms period: about 25
+
+    def rests_while_logged(self, go: "Path | None", most_per_s: int) -> None:
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
+            L = Launch(Path(td), 60, go)
+            try:
+                self.assertTrue(L.first_ui(), L.rows())
+                if go:
+                    self.assertTrue(wait_for(lambda: comm(L.p.pid) == 'frostline-resid'), (Path(td) / 'monitor.stderr').read_text())
+                log_for(L, 6.5)   # past the 5 s after the last new frame
+                before, t0 = switches(L.p.pid), time.monotonic()
+                log_for(L, 4)
+                self.assertLess((switches(L.p.pid) - before) / (time.monotonic() - t0), most_per_s)
+                L.log('frostline-milestone name=late-line\n')
+                self.assertTrue(wait_for(lambda: L.has(lambda r: r.get('marker') == 'ms:late-line'), timeout=0.6, step=0.02))
+            finally:
+                L.close()
 
     def test_rows_are_python_json_byte_for_byte(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:

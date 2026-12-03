@@ -306,7 +306,8 @@ count_pending = b''
 last_cpu = 0.0
 last_scan = 0.0
 last_full_frame = 0.0
-last_change = time.monotonic()   # a frame change, new stderr or a new process: the loop stays at its fast period for ACTIVE_S
+last_change = time.monotonic()   # a frame change or a new process: the loop stays at its fast period for ACTIVE_S. Not new
+# stderr: its watch wakes the loop anyway, and an idle device logs about two diagnostic lines a second (it never rested)
 frame_key = None
 reason = 'bound'
 # lab 4 L4-0242 (idle devices) + tooling r32: after the first UI frame and ACTIVE_S without a change, sleep IDLE_SLEEP_S
@@ -391,7 +392,7 @@ def drain_stderr():
     """Read what the run's stderr.log gained since the last read, count its complete lines and emit each marker first seen in it, in
     file order (the plain markers and the ms: milestones share one offset order). Called every pass and once more after the loop
     ends, so the last bytes written before the monitor's end are never left unread (active density r2 review)."""
-    global stderr_offset, pending, count_pending, diag_total, reply_total, eval_at, last_change
+    global stderr_offset, pending, count_pending, diag_total, reply_total, eval_at
     if stderr is None:
         return
     try:
@@ -402,7 +403,6 @@ def drain_stderr():
         chunk = b''
     if not chunk:
         return
-    last_change = time.monotonic()
     count_data = count_pending + chunk
     lines = count_data.split(b'\n')
     count_pending = lines.pop()

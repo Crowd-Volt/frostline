@@ -684,9 +684,8 @@ var (
 	bsDiag  = []byte("service=com.apple.diagnosticd ")
 )
 
-func (m *monitorPark) takeStderr(chunk []byte, now float64) {
-	m.st.StderrOffset += int64(len(chunk))
-	m.st.LastChange = now
+func (m *monitorPark) takeStderr(chunk []byte) {
+	m.st.StderrOffset += int64(len(chunk)) // not activity: see monitor.py's last_change
 	countData := append(m.countPending, chunk...)
 	lines := bytes.Split(countData, []byte{'\n'})
 	m.countPending = append([]byte(nil), lines[len(lines)-1]...)
@@ -831,7 +830,7 @@ func (m *monitorPark) loop() (code int) {
 			return m.back("end", "")
 		}
 		if chunk := m.readStderr(); len(chunk) > 0 {
-			m.takeStderr(chunk, now)
+			m.takeStderr(chunk)
 		}
 		waitS := monFastWaitS
 		if now-st.LastChange > monActiveS {
