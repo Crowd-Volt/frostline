@@ -1,0 +1,313 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 2 Dec 2026 22:45:43 +0000
+Subject: [PATCH] fix(libsystem_kernel): a thread suspend leaves a Mach
+ semaphore wait waiting, as in XNU (D297)
+
+What: a semaphore wait (semaphore_wait, semaphore_timedwait, their wait-and-signal forms, and __semwait_signal through
+them) that the server aborted while the only interrupts its thread took were Darling's own (a thread_suspend or a
+server-to-client call: SIGNAL_SIGEXC_SUSPEND, SIGNAL_S2C) waits again, a timed one with what is left of one deadline
+taken at entry (saturated as clock_absolutetime_interval_to_deadline does). A guest signal handler that ran at any point
+since the trap's entry still ends the wait. After a send the server aborted that is KERN_ABORTED and nothing more is
+sent: XNU has completed the trap before the handler runs (osfmk/kern/sync_sema.c semaphore_wait_continue,
+THREAD_INTERRUPTED), so a count the handler posts stays and a semaphore it destroys does not change the result. Before a
+send, a count already there is taken, else KERN_ABORTED (semaphore_wait_internal); the count read at entry is checked
+again right before every send. Only a handler counts: an ignored or default-ignored signal, SIGCONT and a dropped one
+leave the wait waiting (bsd/kern/kern_sig.c psignal_internal calls thread_abort_safely only for a signal it delivers). A
+wait-and-signal whose send came back EINTR is sent again whole (neither half ran); one the server aborted repeats only
+the wait. Each thread counts the two kinds in its own static TSD slots (__PTK_DARLING_KEY3/KEY4); a thread without its
+own TSD base counts nothing and keeps the old result.
+
+Why: Darling delivers thread_suspend as a signal and the server ends the interrupted wait THREAD_INTERRUPTED. On XNU a
+suspended thread stays in its wait. JavaScriptCore suspends every mutator thread for each GC stack scan, so WebKit's 15
+s sync wait for its GPU process came back KERN_ABORTED, which WebKit reads as a timeout, and a WebGL page lost its
+context on every cold shader compile.
+
+Evidence: guest probe mach_wait_suspend in the core build gate, two runs per arm: without D297 22 cases fail (the first
+thread_suspend ends a 5 s semaphore_timedwait KERN_ABORTED after 72 ms; usleep(600 ms) returns after 72 ms); with the
+first D297 an ignored, a default-ignored signal and SIGCONT each ended a wait KERN_ABORTED (3 fail); with this one all
+pass. Host probe run_semaphore_restart_test.sh (this section against a scripted server, a guest handler at every hook
+point): 11 failures on the first D297 (a guest signal in the restart gap swallowed, a wait-and-signal EINTR dropping its
+signal half, a wrapped deadline timing out at once, a second deadline per restart); 16 more on the second, which sent a
+zero-timeout wait after a signal-aborted one (a count the handler posted taken, KERN_TERMINATED after the handler
+destroyed the semaphore, KERN_OPERATION_TIMED_OUT after a handler outran the deadline); 0 with this one. Lab (measured
+before that last change, which touches only the guest-signal path), three.js r149 WebGL page with antialias, cold shader
+caches: before D297 the main thread's 15 s semaphore_timedwait came back KERN_ABORTED after 496-588 ms with one
+emulation interrupt and no guest signal and the page lost its context (2 of 4); with this D297 6 of 6 cold visits kept
+rendering (1440-1620 frames, err=0), the same wait restarted after 509-515 ms, and no wait returned KERN_ABORTED.
+---
+ .../src/linux_premigration/signal/sigexc.c    |   7 +
+ .../xnu_syscall/bsd/impl/signal/sigaction.c   |   2 +
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 177 ++++++++++++++----
+ 3 files changed, 149 insertions(+), 37 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+index 79256fc..e8f39c0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+@@ -185,9 +185,11 @@ void sigexc_setup(void)
+ }
+ 
+ extern int __lab3_irq_depth;   /* lab 3 v52 L3-0295 (mach_traps.c) */
++extern void __fl_wait_irq_note(int guest_signal);   /* Frostline D297 (mach_traps.c) */
+ 
+ void sigrt_handler(int signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
+ {
++	__fl_wait_irq_note(0);   /* Frostline D297: a suspend or a server-to-client call */
+ 	__atomic_add_fetch(&__lab3_irq_depth, 1, __ATOMIC_ACQ_REL);   /* lab 3 v52 L3-0295 */
+ 	int status = dserver_rpc_interrupt_enter();
+ 
+@@ -340,6 +342,10 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
+ 		return;
+ 	}
+ 
++	/* Frostline D297: the server aborts a Mach wait at interrupt_enter, but only a guest handler ends an XNU wait (psignal_internal
++	 * calls thread_abort_safely only for a signal it delivers): ignored and default-ignored signals, SIGCONT and dropped ones
++	 * leave the wait waiting, so this interrupt is the emulation's until a handler is called below */
++	__fl_wait_irq_note(0);
+ 	__atomic_add_fetch(&__lab3_irq_depth, 1, __ATOMIC_ACQ_REL);   /* lab 3 v52 L3-0295 */
+ 	int status = dserver_rpc_interrupt_enter();
+ 
+@@ -412,6 +418,7 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
+ 			LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */,
+ 				&set, NULL, sizeof(linux_sigset_t));
+ 
++			__fl_wait_irq_note(1);   /* Frostline D297: a guest handler runs, which ends a wait on XNU */
+ 			handler_linux_to_bsd(linux_signum, info, ctxt);
+ 		}
+ 		else
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
+index 750a8ff..6caa306 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
+@@ -174,7 +174,9 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
+ #endif
+ 
+ extern int __lab3_irq_depth;   /* lab 3 v52 L3-0295 (mach_traps.c) */
++extern void __fl_wait_irq_note(int guest_signal);   /* Frostline D297 (mach_traps.c) */
+ static void handler_linux_to_bsd_wrapper(int linux_signum, struct linux_siginfo* info, void* ctxt) {
++	__fl_wait_irq_note(1);   /* Frostline D297: a guest signal */
+ 	__atomic_add_fetch(&__lab3_irq_depth, 1, __ATOMIC_ACQ_REL);
+ 	dserver_rpc_interrupt_enter();
+ 	handler_linux_to_bsd(linux_signum, info, ctxt);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 822cc59..072561a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -760,37 +760,160 @@ kern_return_t semaphore_signal_thread_trap_impl(
+ 	return KERN_FAILURE;
+ }
+ 
+-kern_return_t semaphore_wait_trap_impl(
+-				mach_port_name_t wait_name)
++/*
++ * Frostline D297: a thread suspend leaves a semaphore wait waiting, as on XNU.
++ *
++ * Darling delivers thread_suspend (thread_hold) and its server-to-client calls to a guest thread as real-time signals
++ * (SIGNAL_SIGEXC_SUSPEND, SIGNAL_S2C). A thread blocked in a Mach wait enters an interrupt for one, and the server ends the
++ * wait THREAD_INTERRUPTED, so a semaphore wait returned KERN_ABORTED. On XNU a suspended thread stays in its wait and runs
++ * no user code until it is resumed (thread_hold never clears a wait). JavaScriptCore suspends every mutator thread for each
++ * GC stack scan, so WebKit's 15 s sync wait for its GPU process came back KERN_ABORTED (read as a timeout) and a WebGL page
++ * lost its context.
++ *
++ * Each thread counts its interrupts in two static TSD slots of its own (Darling's __PTK_DARLING_KEY3 and KEY4, 203 and
++ * 204 in pthread/tsd_private.h; KEY0-2 are xtrace and the per-thread cwd): the emulation's, and a guest signal handler's.
++ * Only a handler counts as a guest signal: XNU's psignal_internal (bsd/kern/kern_sig.c) calls thread_abort_safely for a
++ * signal it will deliver, never for an ignored or default-ignored one or a bare SIGCONT, so sigexc_handler counts those as
++ * the emulation's. A wait the server aborted while only the emulation's interrupts happened waits again:
++ * - A guest handler that ran at any point since the trap's entry ends the wait. After a send the server aborted, that is
++ *   KERN_ABORTED and nothing more is sent: XNU has completed the trap before the handler runs (osfmk/kern/sync_sema.c
++ *   semaphore_wait_continue, THREAD_INTERRUPTED), so a count the handler posts stays and a semaphore it destroys does not
++ *   change the result. Before a send, it ends as XNU's THREAD_ABORTSAFE wait begins (semaphore_wait_internal): a count
++ *   already there is taken, else KERN_ABORTED. The count read at entry is checked again right before every send, so a
++ *   handler that runs between a restart's decision and its send is not lost.
++ * - A wait-and-signal whose send came back EINTR never reached the server, so neither half ran: it is sent again whole. One
++ *   the server aborted has signalled already (XNU signals before it blocks) and repeats only the wait.
++ * - A timed wait restarts with what is left of one deadline taken at entry, saturated as XNU's
++ *   clock_absolutetime_interval_to_deadline saturates it; past it, the wait has timed out.
++ * A thread without its own TSD base (dyld's first steps) counts nothing and keeps the old result.
++ */
++extern void* sys_thread_lookup_tsd_base(void);
++#define FL_WAIT_IRQ_EMULATION_SLOT 203   /* __PTK_DARLING_KEY3 */
++#define FL_WAIT_IRQ_SIGNAL_SLOT 204      /* __PTK_DARLING_KEY4 */
++_Static_assert(sizeof(void*) == sizeof(uint64_t), "D297 counts in 64-bit TSD slots");
++
++static inline uint64_t* fl_wait_irq_slot(int slot)
+ {
+-	int code = dserver_rpc_semaphore_wait(wait_name);
++	void** base = (void**) sys_thread_lookup_tsd_base();
++	return base ? (uint64_t*) &base[slot] : (uint64_t*) 0;
++}
+ 
++/* sigexc.c, sigaction.c: this thread took an interrupt (an atomic add: a nested handler may land mid-update) */
++__attribute__((visibility("hidden"))) void __fl_wait_irq_note(int guest_signal)
++{
++	uint64_t* slot = fl_wait_irq_slot(guest_signal ? FL_WAIT_IRQ_SIGNAL_SLOT : FL_WAIT_IRQ_EMULATION_SLOT);
++	if (slot)
++		__atomic_fetch_add(slot, 1, __ATOMIC_RELAXED);
++}
++
++static uint64_t fl_wait_irq_count(int slot)
++{
++	uint64_t* p = fl_wait_irq_slot(slot);
++	return p ? __atomic_load_n(p, __ATOMIC_RELAXED) : 0;
++}
++
++static kern_return_t fl_sem_code(int code, const char* what)
++{
+ 	if (code < 0) {
+ 		if (code == -LINUX_EINTR) {
+ 			return KERN_ABORTED;
+ 		}
+-		__simple_printf("semaphore_wait failed (internally): %d\n", code);
++		__simple_printf("%s failed (internally): %d\n", what, code);
+ 		__simple_abort();
+ 	}
+-
+ 	return code;
+ }
+ 
+-kern_return_t semaphore_wait_signal_trap_impl(
+-				mach_port_name_t wait_name,
+-				mach_port_name_t signal_name)
++/* one semaphore wait trap, from its entry */
++struct fl_sem_wait {
++	const char* what;
++	mach_port_name_t wait_name, signal_name;
++	bool signal_pending;     /* a wait-and-signal whose signal half has not reached the server yet */
++	bool timed;
++	unsigned int sec;        /* a timed wait's next send */
++	clock_res_t nsec;
++	uint64_t deadline;       /* on the clock the server times Mach waits with (device time, ns); UINT64_MAX: never */
++	uint64_t guest_signals;  /* the thread's guest handler count at entry */
++};
++
++static int fl_sem_send(const struct fl_sem_wait* w, unsigned int sec, clock_res_t nsec)
+ {
+-	int code = dserver_rpc_semaphore_wait_signal(wait_name, signal_name);
++	if (w->signal_pending)
++		return w->timed ? dserver_rpc_semaphore_timedwait_signal(w->wait_name, w->signal_name, sec, nsec)
++			: dserver_rpc_semaphore_wait_signal(w->wait_name, w->signal_name);
++	return w->timed ? dserver_rpc_semaphore_timedwait(w->wait_name, sec, nsec) : dserver_rpc_semaphore_wait(w->wait_name);
++}
+ 
+-	if (code < 0) {
+-		if (code == -LINUX_EINTR) {
+-			return KERN_ABORTED;
++/* a guest handler ran inside the trap before the server had this wait: it ends after its signal half, taking a count already
++ * there (a send with a zero timeout never blocks) */
++static kern_return_t fl_sem_interrupted(struct fl_sem_wait* w)
++{
++	int code;
++	w->timed = true;
++	do
++		code = fl_sem_send(w, 0, 0);
++	while (code == -LINUX_EINTR);
++	kern_return_t kr = fl_sem_code(code, w->what);
++	return kr == KERN_OPERATION_TIMED_OUT ? KERN_ABORTED : kr;
++}
++
++/* what is left of a timed wait's deadline as its next SEC.NSEC; false when nothing is */
++static bool fl_sem_left(struct fl_sem_wait* w)
++{
++	if (w->deadline == UINT64_MAX)
++		return true;   /* saturated: the wait never times out, and the first send's timeout serves again */
++	uint64_t now = mach_absolute_time();
++	if (now >= w->deadline)
++		return false;
++	uint64_t sec = (w->deadline - now) / 1000000000ull;
++	w->sec = sec > UINT32_MAX ? UINT32_MAX : (unsigned int) sec;
++	w->nsec = (clock_res_t) ((w->deadline - now) % 1000000000ull);
++	return true;
++}
++
++static kern_return_t fl_sem_wait(const char* what, mach_port_name_t wait_name, mach_port_name_t signal_name, bool signal,
++				bool timed, unsigned int sec, clock_res_t nsec)
++{
++	struct fl_sem_wait w = { what, wait_name, signal_name, signal, timed, sec, nsec, UINT64_MAX,
++		fl_wait_irq_count(FL_WAIT_IRQ_SIGNAL_SLOT) };
++	if (timed) {
++		uint64_t interval = (uint64_t) sec * 1000000000ull + (uint64_t) (nsec > 0 ? nsec : 0);
++		if (__builtin_add_overflow(mach_absolute_time(), interval, &w.deadline))
++			w.deadline = UINT64_MAX;
++	}
++	for (;;) {
++		uint64_t emulation = fl_wait_irq_count(FL_WAIT_IRQ_EMULATION_SLOT);
++		if (fl_wait_irq_count(FL_WAIT_IRQ_SIGNAL_SLOT) != w.guest_signals)   /* the last read before the send */
++			return fl_sem_interrupted(&w);
++		int code = fl_sem_send(&w, w.sec, w.nsec);
++		if (code == KERN_ABORTED)
++			w.signal_pending = false;   /* the server ran the signal half before it blocked */
++		else if (code != -LINUX_EINTR)
++			return fl_sem_code(code, what);
++		if (fl_wait_irq_count(FL_WAIT_IRQ_SIGNAL_SLOT) != w.guest_signals)   /* only a signal half still to run is sent */
++			return w.signal_pending ? fl_sem_interrupted(&w) : KERN_ABORTED;
++		if (fl_wait_irq_count(FL_WAIT_IRQ_EMULATION_SLOT) == emulation)
++			return KERN_ABORTED;   /* no interrupt this thread counted (no TSD base): the old result */
++		if (w.timed && !fl_sem_left(&w)) {
++			if (!w.signal_pending)
++				return KERN_OPERATION_TIMED_OUT;
++			w.sec = 0;   /* the signal half still runs, then a wait that cannot block */
++			w.nsec = 0;
+ 		}
+-		__simple_printf("semaphore_wait_signal failed (internally): %d\n", code);
+-		__simple_abort();
+ 	}
++}
+ 
+-	return code;
++kern_return_t semaphore_wait_trap_impl(
++				mach_port_name_t wait_name)
++{
++	return fl_sem_wait("semaphore_wait", wait_name, MACH_PORT_NULL, false, false, 0, 0);
++}
++
++kern_return_t semaphore_wait_signal_trap_impl(
++				mach_port_name_t wait_name,
++				mach_port_name_t signal_name)
++{
++	return fl_sem_wait("semaphore_wait_signal", wait_name, signal_name, true, false, 0, 0);
+ }
+ 
+ kern_return_t semaphore_timedwait_trap_impl(
+@@ -798,17 +921,7 @@ kern_return_t semaphore_timedwait_trap_impl(
+ 				unsigned int sec,
+ 				clock_res_t nsec)
+ {
+-	int code = dserver_rpc_semaphore_timedwait(wait_name, sec, nsec);
+-
+-	if (code < 0) {
+-		if (code == -LINUX_EINTR) {
+-			return KERN_ABORTED;
+-		}
+-		__simple_printf("semaphore_timedwait failed (internally): %d\n", code);
+-		__simple_abort();
+-	}
+-
+-	return code;
++	return fl_sem_wait("semaphore_timedwait", wait_name, MACH_PORT_NULL, false, true, sec, nsec);
+ }
+ 
+ kern_return_t semaphore_timedwait_signal_trap_impl(
+@@ -817,17 +930,7 @@ kern_return_t semaphore_timedwait_signal_trap_impl(
+ 				unsigned int sec,
+ 				clock_res_t nsec)
+ {
+-	int code = dserver_rpc_semaphore_timedwait_signal(wait_name, signal_name, sec, nsec);
+-
+-	if (code < 0) {
+-		if (code == -LINUX_EINTR) {
+-			return KERN_ABORTED;
+-		}
+-		__simple_printf("semaphore_timedwait_signal failed (internally): %d\n", code);
+-		__simple_abort();
+-	}
+-
+-	return code;
++	return fl_sem_wait("semaphore_timedwait_signal", wait_name, signal_name, true, true, sec, nsec);
+ }
+ 
+ kern_return_t clock_sleep_trap_impl(
+-- 
+2.43.0
+

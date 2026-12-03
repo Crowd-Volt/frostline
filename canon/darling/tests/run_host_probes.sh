@@ -19,6 +19,7 @@ probes=(
     run_getdirentries_test.sh
     run_libkqueue_dirwatch_test.sh
     run_rpc_retry_controllen_test.sh
+    run_semaphore_restart_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in

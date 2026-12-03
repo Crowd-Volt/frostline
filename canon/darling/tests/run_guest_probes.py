@@ -24,6 +24,7 @@ PROBES = (
     "mach_stub_calls",
     "kqueue_closestress",
     "kqueue_deferred_delete",
+    "mach_wait_suspend",
 )
 
 
