@@ -311,7 +311,7 @@ class InstallScript(unittest.TestCase):
                 [
                     "bash",
                     "-c",
-                    'prune_retired_kits(){ echo "prune $*"; }\ndf(){ echo 33G; }\nwarn(){ echo "$2"; }\n'
+                    'prune_retired_kits(){ echo "prune $*"; }\nprune_shared_caches(){ :; }\ndf(){ echo 33G; }\nwarn(){ echo "$2"; }\n'
                     + block
                     + 'echo "free $free_gb"\n',
                 ],

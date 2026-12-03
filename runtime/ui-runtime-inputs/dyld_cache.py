@@ -107,9 +107,11 @@ def note_kit(root, gen_key, home=None):
             data = json.loads(path.read_text())
         except (OSError, ValueError):
             data = {}
-        if (data.get(kid) or {}).get('key') == gen_key:
+        old = data.get(kid) or {}
+        if old.get('key') == gen_key:
             return kid
-        data[kid] = {'key': gen_key, 'at': time.time(), 'home': str(home)}
+        keys = [gen_key] + [k for k in old.get('keys') or [old.get('key')] if k and k != gen_key]   # frostline_store prune keeps them
+        data[kid] = {'key': gen_key, 'keys': keys[:KEEP_GENERATIONS], 'at': time.time(), 'home': str(home)}
         tmp = path.with_name(path.name + '.%d.tmp' % os.getpid())
         tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
         os.replace(tmp, path)

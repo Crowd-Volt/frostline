@@ -816,9 +816,14 @@ def refresh_ns(uid: int, gid: int, name: str) -> int:
     parts = store_parts(
         store_view(root, uid, rows), store_view(root, uid, rows, own=True)
     )
-    known = set(rec.get("parts") or [])
+    had = set(rec.get("parts") or [])
+    present = {rel for rel, _ in parts}
+    # a published key that was pruned is gone with its mount: the same key published again is mounted again
+    known = {rel for rel in had if rel in present or not rel.startswith(STORE_KEYED)}
     new = [(rel, src) for rel, src in parts if rel not in known]
     if not new:
+        if known != had:
+            write_record(uid, dict(rec, parts=sorted(known)))
         return 0
     prepare_as_account(
         uid, gid, name, str(rec["real_state"]), new
@@ -848,12 +853,15 @@ def refresh_ns(uid: int, gid: int, name: str) -> int:
             "the service could not mount the account's new views (journalctl -u frostline-nsd)",
             "build",
         )
-    rec["parts"] = sorted(known | {rel for rel, _ in new})
+    write_record(uid, dict(rec, parts=sorted(known | {rel for rel, _ in new})))
+    return len(new)
+
+
+def write_record(uid: int, rec: dict[str, Any]) -> None:
     tmp = record_file(uid) + ".new"
     with open(tmp, "w") as f:
         json.dump(rec, f)
     os.replace(tmp, record_file(uid))
-    return len(new)
 
 
 def ensure_ns(
@@ -940,10 +948,7 @@ def _build_and_bind(
             holder=holder,
             holder_start=start_time(holder),
         )
-        tmp = record_file(uid) + ".new"
-        with open(tmp, "w") as f:
-            json.dump(record, f)
-        os.replace(tmp, record_file(uid))
+        write_record(uid, record)
         os.write(ack_w, b"K")
         return record
     finally:
@@ -1661,6 +1666,32 @@ def op_refresh(
         return {"ok": True, "mounted": refresh_ns(uid, pw.pw_gid, pw.pw_name)}
 
 
+def op_store_prune(
+    conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
+) -> Reply:
+    """The account's published shared caches that no installed kit and no running device uses (frostline_store.prune_published):
+    listed, and removed only with `dry_run: false`. Root's files, so the account asks; root names the uid."""
+    uid = peer.uid
+    if peer.uid == 0:
+        uid = req.get("uid")
+        if not isinstance(uid, int) or uid <= 0:
+            raise Refused("root names the account: {uid: N}")
+    root = store_root()
+    if not root:
+        return {"ok": True, "accounts": []}
+    import frostline_store
+
+    try:
+        return frostline_store.prune_published(
+            Path(root),
+            uid,
+            prefix=None,
+            dry_run=req.get("dry_run") is not False,
+        )
+    except frostline_store.Unsafe as error:
+        raise Refused(str(error), "store") from error
+
+
 def op_selftest(
     conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
 ) -> Reply:
@@ -1906,6 +1937,7 @@ OPS: dict[str, Op] = {
     "ns.down": Op(op_down, lambda p: p.uid == 0 or not p.device),
     "ns.refresh": Op(op_refresh, lambda p: p.uid == 0 or not p.device),
     "ns.selftest": Op(op_selftest, lambda p: _not_root(p) and not p.device),
+    "store.prune": Op(op_store_prune, lambda p: p.uid == 0 or not p.device),
     "mount": Op(op_mount, _not_root),
     "spawn": Op(op_spawn, _not_root, fds=True),  # the kind-specific rule is in op_spawn
 }

@@ -21,6 +21,8 @@ folder, at the paths the seals and cache keys were made for.
              systemd unit per account (frostline-store@UID.service) makes it at boot, before the account's manager starts.
   detach     the reverse (an account removed from the box).
   check      what is in the store, and whether anything under it is writable by anyone but root.
+  prune      remove the published shared caches that no installed kit admitted and no running device uses (install.sh, around an
+             update; `frostline gc` asks the namespace service for the caller's own).
 
 A kit update runs `build` again (derive makes what the new kit needs; what is unchanged stays) and `publish` for the account.
 Nothing here is ever copied: a copy of a built layer has other inodes and its seal no longer matches (REPORT-tenancy-p0 §9.5).
@@ -30,6 +32,7 @@ import argparse
 import collections
 import dataclasses
 import fcntl
+import hashlib
 import json
 import os
 import pwd
@@ -42,7 +45,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import NoReturn
+from typing import NoReturn, cast
 
 DEFAULT_STORE = "/var/lib/frostline-store"
 POINTER = Path("/etc/frostline/store")
@@ -935,6 +938,339 @@ def publish(args: argparse.Namespace) -> int:
     return 1 if refused else 0
 
 
+# ---- prune: published shared caches nothing uses ----------------------------------------------------------------------------
+# A kit change publishes a new ~3 GB dyld shared cache; the old one stayed for good (lab 3: 55 -> 15 GB free in one round): the
+# account cannot touch it (root's, mounted read-only) and its own prune never sees it. A published cache goes when no kit on this
+# machine admitted it (kit-generations.json, which dyld_cache.note_kit keeps in the account's state) and no process leases or
+# maps it. The account writes that record, and it only ever decides about the account's own published caches.
+PRUNE_LOCK_WAIT_S = 30
+KITS_FILE = "kit-generations.json"
+MANIFEST_MAX = 16 << 20  # a KIT-MANIFEST.sha256 is far smaller
+MAPPED_KEY = re.compile(r"/protected/dyld/([0-9a-f]{64})/")
+
+
+def kit_layout(prefix: str | None, kits: str | None) -> tuple[Path, Path]:
+    """(PREFIX, the folder of versioned kits) of the install this tool belongs to (install.sh: KITS="$PREFIX-kits")."""
+    parent = kit_dir().parent
+    if prefix is None:
+        prefix = (
+            str(parent).removesuffix("-kits")
+            if parent.name.endswith("-kits")
+            else "/opt/frostline"
+        )
+    return Path(prefix), Path(kits or f"{prefix}-kits")
+
+
+def manifest_bytes(home: Path) -> bytes | None:
+    """The KIT-MANIFEST.sha256 of `home`, or None. Root reads it under the store's lock, so only a regular file of a bounded size
+    counts: a link is not followed, and a pipe or a device cannot block or fill memory."""
+    try:
+        fd = os.open(home / "KIT-MANIFEST.sha256", FILEFLAGS)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read(MANIFEST_MAX + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return data if len(data) <= MANIFEST_MAX else None
+
+
+def installed_kits(prefix: Path, kits: Path) -> set[str]:
+    """The ids (dyld_cache.kit_id) of every kit on this machine that can still launch: the active one, its rollback targets, and
+    every folder of KITS (a retired kit stays there while a process uses it). None of these is a folder an account writes."""
+    homes = [kit_dir(), prefix, Path(f"{prefix}.prev")]
+    try:
+        homes += list(kits.iterdir())
+    except OSError:
+        pass  # an unversioned install
+    ids = set()
+    for home in homes:
+        manifest = manifest_bytes(home)
+        if manifest is not None:
+            ids.add("manifest:" + hashlib.sha256(manifest).hexdigest())
+    return ids
+
+
+def admissions(kfd: int) -> dict[str, object] | None:
+    """The account's {kit id: {key, keys}} record, read through its folder without following links; {} when it was never written,
+    None when it cannot be trusted to mean anything."""
+    try:
+        fd = os.open(KITS_FILE, FILEFLAGS, dir_fd=kfd)
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(os.dup(fd), "rb") as handle:
+            data = json.loads(handle.read(1 << 20))
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        os.close(fd)
+    return data if isinstance(data, dict) else None
+
+
+def admitted_keys(records: dict[str, object], kits: set[str]) -> set[str]:
+    keys: set[str] = set()
+    for kit in kits:
+        entry = records.get(kit)
+        if isinstance(entry, dict):
+            more = entry.get("keys")
+            for key in [entry.get("key"), *(more if isinstance(more, list) else [])]:
+                if isinstance(key, str):
+                    keys.add(key)
+    return keys
+
+
+def mapped() -> tuple[set[str], set[tuple[int, int, int]]]:
+    """(cache keys some process maps by name, (major, minor, inode) of every mapped file) of the whole machine."""
+    keys: set[str] = set()
+    files: set[tuple[int, int, int]] = set()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/maps", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue  # it ended
+        keys.update(MAPPED_KEY.findall(text))
+        for line in text.splitlines():
+            fields = line.split(None, 5)
+            if len(fields) > 4 and fields[4] != "0":
+                major, _, minor = fields[3].partition(":")
+                files.add((int(major, 16), int(minor, 16), int(fields[4])))
+    return keys, files
+
+
+def tree_files(dfd: int, name: str) -> list[os.stat_result]:
+    out = []
+    for _, _, names, fd in os.fwalk(name, dir_fd=dfd):
+        out += [os.stat(n, dir_fd=fd, follow_symlinks=False) for n in names]
+    return out
+
+
+def freed_bytes(trees: list[list[os.stat_result]]) -> int:
+    """What removing these trees gives back: a file counts once, and only when all its names go (carried caches share files)."""
+    names: collections.Counter[tuple[int, int]] = collections.Counter()
+    info = {}
+    for files in trees:
+        for st in files:
+            names[st.st_dev, st.st_ino] += 1
+            info[st.st_dev, st.st_ino] = st
+    return sum(
+        st.st_blocks * 512 for key, st in info.items() if names[key] >= st.st_nlink
+    )
+
+
+def prune_account(
+    store: Path,
+    uid: int,
+    state: Path,
+    kits: set[str],
+    stagefd: int,
+    dry_run: bool,
+) -> dict[str, object] | None:
+    """One account's published dyld caches; the caller holds the store's lock. None: it has none."""
+    try:
+        dfd = open_chain(own_dir(store, uid) / "protected/dyld", OWNER[0])
+    except Unsafe:
+        return None
+    kfd = -1
+    removed: list[str] = []
+    kept: dict[str, str] = {}
+    trees: list[list[os.stat_result]] = []
+    try:
+        names = sorted(
+            n
+            for n in os.listdir(dfd)
+            if HEX64.fullmatch(n)
+            and stat.S_ISDIR(os.stat(n, dir_fd=dfd, follow_symlinks=False).st_mode)
+        )
+        if not names:
+            return None
+        report: dict[str, object] = {"uid": uid, "removed": removed, "kept": kept}
+        try:
+            kfd = open_chain(state / "protected/dyld", uid)
+            # the account's own namespace lock: no admission or carry of a generation while one is judged and removed
+            lock_bounded(kfd, PRUNE_LOCK_WAIT_S, "the account's shared-cache folder")
+        except Unsafe as error:
+            kept.update(dict.fromkeys(names, f"the account's state: {error}"))
+            return dict(report, bytes=0)
+        records = admissions(kfd)
+        if records is None or not kits:
+            why = "no installed kit was found" if records is not None else None
+            kept.update(
+                dict.fromkeys(names, why or f"the account's {KITS_FILE} is unreadable")
+            )
+            return dict(report, bytes=0)
+        wanted = admitted_keys(records, kits) & set(names)
+        for name in wanted:
+            kept[name] = "an installed kit uses it"
+        if not wanted:
+            newest = max(names, key=lambda n: os.stat(n, dir_fd=dfd).st_mtime_ns)
+            kept[newest] = (
+                "the newest: no installed kit has admitted one yet, and the next launch carries it forward"
+            )
+        by_name, by_inode = mapped()
+        for name in names:
+            if name in kept:
+                continue
+            lease = try_lock(name, dfd, DIRFLAGS)
+            if lease is None:
+                kept[name] = "leased by a running device"
+                continue
+            try:
+                files = tree_files(dfd, name)
+                # a file with other names is a carried one: removing this name takes nothing from who maps another
+                if name in by_name or any(
+                    (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino) in by_inode
+                    for st in files
+                    if st.st_nlink == 1
+                ):
+                    kept[name] = "mapped by a running process"
+                    continue
+                if not dry_run:
+                    stage = f"prune.{uid}.{name}"
+                    os.rename(name, stage, src_dir_fd=dfd, dst_dir_fd=stagefd)
+                    try:
+                        # the account's empty mount point: removing it from here also detaches the mount in its namespaces
+                        os.rmdir(name, dir_fd=kfd)
+                    except OSError:
+                        pass  # none, or the account has its own copy in it
+                    if not remove_tree(stagefd, stage):
+                        kept[name] = (
+                            "could not be removed (left in the store's staging folder)"
+                        )
+                        continue
+                removed.append(name)
+                trees.append(files)
+            except OSError as error:
+                kept[name] = f"{type(error).__name__}: {error}"
+            finally:
+                os.close(lease)
+        return dict(report, bytes=freed_bytes(trees))
+    finally:
+        for fd in (kfd, dfd):
+            if fd >= 0:
+                os.close(fd)
+
+
+def account_home_state(uid: int) -> Path | None:
+    """Where the account's state is: what its namespace was made for, else the default place under its home."""
+    import frostline_nsd
+
+    record = frostline_nsd.read_record(uid)
+    if record and record.get("real_state"):
+        return Path(str(record["real_state"]))
+    try:
+        return Path(pwd.getpwuid(uid).pw_dir) / ".local/state/frostline"
+    except KeyError:
+        return None
+
+
+def prune_published(
+    store: Path,
+    only: int | None = None,
+    states: dict[int, Path] | None = None,
+    prefix: str | None = None,
+    kits: str | None = None,
+    dry_run: bool = False,
+) -> dict[str, object]:
+    """Every account's published dyld caches (or `only` one's) that no installed kit and no running device uses."""
+    top = Path(f"{store}.a")
+    accounts: list[dict[str, object]] = []
+    if top.is_dir():
+        layout = kit_layout(prefix, kits)
+        lock = os.open(top / ".lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            lock_bounded(lock, LOCK_WAIT_S, "the store")  # never beside a publish
+            (top / ".stage").mkdir(mode=0o700, exist_ok=True)
+            stagefd = os.open(top / ".stage", DIRFLAGS)
+            try:
+                if not dry_run:
+                    for leftover in os.listdir(stagefd):
+                        remove_tree(stagefd, leftover)
+                found = (
+                    [only]
+                    if only is not None
+                    else sorted(int(n) for n in os.listdir(top) if n.isdigit())
+                )
+                for uid in found:
+                    state = (states or {}).get(uid) or account_home_state(uid)
+                    if state is None:
+                        continue  # an account that is gone: its folder is the administrator's to delete
+                    report = prune_account(
+                        store,
+                        uid,
+                        state,
+                        installed_kits(*layout),
+                        stagefd,
+                        dry_run,
+                    )
+                    if report:
+                        accounts.append(report)
+                        if report["removed"] and not dry_run:
+                            refresh_namespace(uid)
+            finally:
+                os.close(stagefd)
+        finally:
+            os.close(lock)
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "count": sum(len(cast("list[str]", a["removed"])) for a in accounts),
+        "gb": round(sum(int(str(a["bytes"])) for a in accounts) / 1e9, 2),
+        "accounts": accounts,
+    }
+
+
+def prune(args: argparse.Namespace) -> int:
+    require_root()
+    states = {}
+    if args.state:
+        try:
+            states[pwd.getpwnam(args.account).pw_uid] = Path(args.state)
+        except (KeyError, TypeError):
+            die("--state names the state of --account NAME")
+    try:
+        out = prune_published(
+            store_dir(args.store),
+            args.uid,
+            states,
+            args.prefix,
+            args.kits,
+            args.dry_run,
+        )
+    except Unsafe as error:
+        die(str(error))
+    print(json.dumps(out))
+    return 0
+
+
+def ask_to_prune(dry_run: bool) -> dict[str, object] | None:
+    """`frostline gc`'s half, in the account's namespace: its published caches are root's, so the namespace service is asked. None:
+    nothing to say (no namespace on this machine, or the account has published nothing)."""
+    if not os.path.exists("/etc/frostline/userns.json"):
+        return None
+    import frostline_nsproto
+
+    try:
+        reply = frostline_nsproto.call("store.prune", {"dry_run": dry_run}, timeout=600)
+    except (OSError, EOFError, ValueError, frostline_nsproto.ProtocolError) as error:
+        return {"error": f"the namespace service did not answer: {error}"}
+    if not reply.get("ok"):
+        return {"error": str(reply.get("err"))}
+    return reply if reply.get("accounts") else None
+
+
 UNIT = "frostline-store@%d.service"
 UNIT_TEXT = """# Frostline: the account's read-only view of the shared store (frostline_store.py attach). Written by install.sh.
 [Unit]
@@ -1108,6 +1444,13 @@ def main(argv: list[str]) -> int:
     d.add_argument("--account")
     d.add_argument("--uid", type=int)
     sub.add_parser("check")
+    r = sub.add_parser("prune")
+    r.add_argument("--uid", type=int, help="only this account's published caches")
+    r.add_argument("--account", help="whose state --state names")
+    r.add_argument("--state")
+    r.add_argument("--prefix")
+    r.add_argument("--kits")
+    r.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     return {
         "build": build,
@@ -1115,6 +1458,7 @@ def main(argv: list[str]) -> int:
         "attach": attach,
         "detach": detach,
         "check": check,
+        "prune": prune,
     }[args.cmd](args)
 
 

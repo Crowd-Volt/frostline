@@ -120,6 +120,9 @@ What does not work, and what behaves differently from what you may expect. The q
 - The `--prefix` folder's parent folders must be owned by root and writable only by root, with no symlink in the path.
 - Each kit keeps its own runtime views (about 0.5 GB each). Setup, `update` and the daily cleanup remove old ones.
   `frostline gc --dry-run` shows what else can go.
+- A kit change also leaves a published shared cache (about 3 GB) in the shared store. `update` removes the ones no installed
+  kit or running device uses (the rollback kit's stays), and so does `frostline gc --yes` for your own. Releases up to
+  4.38.12 never removed them.
 
 ## Report a bug
 

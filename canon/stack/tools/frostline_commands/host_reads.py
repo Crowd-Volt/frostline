@@ -192,6 +192,13 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             "folders": stale[:8],
             "rule": "a private copy of a folder a member named, an hour old or more: its call is gone",
         }
+    caches: dict[str, Any] = {}
+    if (
+        host.INSTALLED
+    ):  # the published shared caches are root's: its service judges them
+        import frostline_store
+
+        caches = frostline_store.ask_to_prune(not a.yes) or {}
     if a.yes:
         done, refused = GC.remove(pl["remove"], host.RUNS, launch_r, names, protected)
         st = os.statvfs(host.R if host.R.exists() else "/")
@@ -240,6 +247,18 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             out["next"] = (
                 "frostline gc --yes   (removes the {:.1f} GB of raw frames a killed native take left in {})".format(
                     orphans["gb"], host.R / "tmp"
+                )
+            )
+    if caches:
+        out["shared_caches"] = caches
+        total_key = "freed_gb" if a.yes else "would_free_gb"
+        out[total_key] = round(
+            float(str(out[total_key])) + float(str(caches.get("gb", 0))), 2
+        )
+        if not a.yes and caches.get("count"):
+            out["next"] = (
+                "frostline gc --yes   (removes this list and {count} shared caches no kit uses, {gb} GB)".format(
+                    **caches
                 )
             )
     return out

@@ -4,13 +4,18 @@ Run: python3 -m unittest canon/stack/tools/tests/test_store.py"""
 
 import contextlib
 import fcntl
+import hashlib
 import importlib.util
 import io
 import json
+import mmap
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from collections.abc import Callable, Generator
 from pathlib import Path
@@ -287,6 +292,180 @@ class Published(unittest.TestCase):
 def inode(path: Path) -> tuple[int, int]:
     st = os.lstat(path)
     return st.st_dev, st.st_ino
+
+
+ADMITTED, OLD, SPARE = "a" * 64, "b" * 64, "c" * 64
+
+# a whole prune in a child with 1 GiB of address space: a read that blocks ends at the timeout, one that eats memory in MemoryError
+BOUNDED_PRUNE = """
+import json, os, resource, sys
+from pathlib import Path
+resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+sys.path.insert(0, sys.argv[1])
+import frostline_store as S
+S.OWNER = (os.getuid(), os.getgid())
+d = Path(sys.argv[2])
+print(json.dumps(S.prune_published(d / "store", only=os.getuid(), states={os.getuid(): d / "state"},
+                                   prefix=str(d / "frostline"), kits=str(d / "frostline-kits"), dry_run=True)))
+"""
+
+
+class Prune(unittest.TestCase):
+    """the published caches of kits that are gone (a kit change left ~3 GB each for good)"""
+
+    def setUp(self) -> None:
+        self.d = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.uid = os.getuid()
+        self.store = self.d / "store"
+        self.own = self.d / f"store.a/{self.uid}/protected/dyld"
+        self.stage = self.d / "store.a/.stage"
+        self.state = self.d / "state"
+        self.mounts = self.state / "protected/dyld"
+        for folder in (self.own, self.stage, self.mounts):
+            folder.mkdir(parents=True)
+        for number, key in enumerate((ADMITTED, OLD, SPARE)):
+            (self.own / key).mkdir()
+            (self.own / key / "dyld_sim_shared_cache_arm64").write_bytes(b"x" * 8192)
+            os.utime(self.own / key, ns=(number, number))
+            (self.mounts / key).mkdir()
+        self.kit = self.d / "frostline-kits/new"
+        self.kit.mkdir(parents=True)
+        (self.kit / "KIT-MANIFEST.sha256").write_text("new kit\n")
+        self.kid = "manifest:" + hashlib.sha256(b"new kit\n").hexdigest()
+        owner = mock.patch.object(S, "OWNER", (self.uid, os.getgid()))
+        owner.start()
+        self.addCleanup(owner.stop)
+
+    def record(self, doc: object) -> None:
+        (self.mounts / S.KITS_FILE).write_text(json.dumps(doc))
+
+    def prune(self, dry_run: bool = False) -> dict[str, Any]:
+        kits = S.installed_kits(self.d / "frostline", self.kit.parent)
+        fd = os.open(self.stage, S.DIRFLAGS)
+        try:
+            out = S.prune_account(self.store, self.uid, self.state, kits, fd, dry_run)
+            assert out is not None
+            return out
+        finally:
+            os.close(fd)
+
+    def left(self) -> list[str]:
+        return sorted(p.name for p in self.own.iterdir())
+
+    def test_what_no_installed_kit_admitted_goes_with_its_mount_point(self) -> None:
+        self.record(
+            {self.kid: {"key": ADMITTED}, "manifest:gone": {"key": OLD, "keys": [OLD]}}
+        )
+        out = self.prune()
+        self.assertEqual(out["removed"], [OLD, SPARE])
+        self.assertEqual(self.left(), [ADMITTED])
+        self.assertEqual(
+            sorted(p.name for p in self.mounts.iterdir() if p.is_dir()), [ADMITTED]
+        )
+        self.assertEqual(list(self.stage.iterdir()), [])
+        self.assertGreater(out["bytes"], 0)
+
+    def test_every_key_an_installed_kit_admitted_stays(self) -> None:
+        self.record({self.kid: {"key": ADMITTED, "keys": [ADMITTED, OLD]}})
+        self.assertEqual(self.prune()["removed"], [SPARE])
+
+    def test_a_dry_run_lists_and_changes_nothing(self) -> None:
+        self.record({self.kid: {"key": ADMITTED}})
+        self.assertEqual(self.prune(dry_run=True)["removed"], [OLD, SPARE])
+        self.assertEqual(self.left(), [ADMITTED, OLD, SPARE])
+
+    def test_a_leased_generation_stays(self) -> None:
+        self.record({self.kid: {"key": ADMITTED}})
+        lease = os.open(self.own / OLD, S.DIRFLAGS)
+        self.addCleanup(os.close, lease)
+        fcntl.flock(lease, fcntl.LOCK_SH)
+        out = self.prune()
+        self.assertEqual(out["removed"], [SPARE])
+        self.assertEqual(out["kept"][OLD], "leased by a running device")
+
+    def test_a_mapped_generation_stays(self) -> None:
+        self.record({self.kid: {"key": ADMITTED}})
+        with open(self.own / OLD / "dyld_sim_shared_cache_arm64", "rb") as handle:
+            with mmap.mmap(handle.fileno(), 0, prot=mmap.PROT_READ):
+                out = self.prune()
+        self.assertEqual(out["removed"], [SPARE])
+        self.assertEqual(out["kept"][OLD], "mapped by a running process")
+
+    def test_with_no_admission_by_an_installed_kit_the_newest_stays(self) -> None:
+        self.record({"manifest:gone": {"key": ADMITTED}})
+        self.assertEqual(self.prune()["removed"], [ADMITTED, OLD])
+        self.assertEqual(self.left(), [SPARE])
+
+    def test_a_record_that_cannot_be_read_keeps_everything(self) -> None:
+        (self.mounts / S.KITS_FILE).symlink_to("/etc/hostname")
+        self.assertEqual(self.prune()["removed"], [])
+        self.assertEqual(self.left(), [ADMITTED, OLD, SPARE])
+
+    def test_no_installed_kit_keeps_everything(self) -> None:
+        self.record({self.kid: {"key": ADMITTED}})
+        shutil.rmtree(self.kit)
+        self.assertEqual(self.prune()["removed"], [])
+
+    def planted(self, plant: Callable[[Path], None]) -> None:
+        """`plant` a manifest in the account's state and in a folder of KITS, then prune: it returns, and only the real kit counts."""
+        for home in (self.state / "kits/prev", self.kit.parent / "odd"):
+            home.mkdir(parents=True)
+            plant(home / "KIT-MANIFEST.sha256")
+        empty = "manifest:" + hashlib.sha256(b"").hexdigest()
+        self.record({self.kid: {"key": ADMITTED}, empty: {"key": SPARE}})
+        self.assertEqual(self.bounded_removed(), [OLD, SPARE])
+
+    def bounded_removed(self) -> list[str]:
+        """The keys a dry run of the whole prune would remove, from a child bounded in time and memory."""
+        child = subprocess.run(
+            [sys.executable, "-B", "-c", BOUNDED_PRUNE, str(TOOLS), str(self.d)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(child.returncode, 0, child.stderr[-2000:])
+        return list(json.loads(child.stdout)["accounts"][0]["removed"])
+
+    def test_a_pipe_for_a_manifest_does_not_block(self) -> None:
+        self.planted(os.mkfifo)
+
+    def test_a_manifest_linked_to_an_endless_device_is_not_read(self) -> None:
+        self.planted(lambda path: os.symlink("/dev/zero", path))
+
+    def test_an_oversized_manifest_is_not_loaded(self) -> None:
+        def plant(path: Path) -> None:
+            with open(path, "wb") as handle:
+                handle.truncate(2 << 30)  # sparse
+
+        self.planted(plant)
+
+    def test_a_linked_manifest_and_one_in_the_account_state_do_not_count(self) -> None:
+        own, linked = self.state / "kits/prev", self.kit.parent / "linked"
+        own.mkdir(parents=True)
+        linked.mkdir()
+        (own / "KIT-MANIFEST.sha256").write_text("own\n")
+        (self.d / "elsewhere").write_text("linked\n")
+        (linked / "KIT-MANIFEST.sha256").symlink_to(self.d / "elsewhere")
+        self.record(
+            {
+                self.kid: {"key": ADMITTED},
+                "manifest:" + hashlib.sha256(b"own\n").hexdigest(): {"key": OLD},
+                "manifest:" + hashlib.sha256(b"linked\n").hexdigest(): {"key": SPARE},
+            }
+        )
+        self.assertEqual(self.bounded_removed(), [OLD, SPARE])
+
+    def test_a_shared_file_counts_once_and_only_when_all_its_names_go(self) -> None:
+        def entry(inode: int, names: int) -> types.SimpleNamespace:
+            return types.SimpleNamespace(
+                st_dev=1, st_ino=inode, st_nlink=names, st_blocks=8
+            )
+
+        self.assertEqual(S.freed_bytes([[entry(1, 2)]]), 0)
+        self.assertEqual(
+            S.freed_bytes([[entry(1, 2)], [entry(1, 2), entry(2, 1)]]), 2 * 8 * 512
+        )
 
 
 class LinkedKeys(unittest.TestCase):

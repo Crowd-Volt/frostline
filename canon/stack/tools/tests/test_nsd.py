@@ -240,6 +240,7 @@ class Who(unittest.TestCase):
             "ns.up",
             "ns.down",
             "ns.refresh",
+            "store.prune",
             "ns.selftest",
             "mount",
             "spawn",
@@ -247,7 +248,7 @@ class Who(unittest.TestCase):
             self.assertTrue(self.allowed(op, peer()), op)
 
     def test_a_device_process_may_not_make_or_end_a_namespace(self) -> None:
-        for op in ("ns.up", "ns.down", "ns.refresh", "ns.selftest"):
+        for op in ("ns.up", "ns.down", "ns.refresh", "ns.selftest", "store.prune"):
             self.assertFalse(self.allowed(op, peer(device=True)), op)
         self.assertTrue(
             self.allowed("mount", peer(device=True))

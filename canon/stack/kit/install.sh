@@ -766,6 +766,27 @@ prune_retired_kits() {   # prune_retired_kits KEEP_PREV [KEEP_ID]: removes the r
   done < <(printf '%s\n' "$answer" | python3 -I -c "$KIT_SWITCH_PY" held)
 }
 
+# A kit change leaves the replaced kit's published shared cache (about 3 GB) in the store. What no installed kit and no running device
+# uses is removed (frostline_store.py prune) by the INCOMING kit's tool: the installed one may predate it. Never fails the install.
+prune_shared_caches() {   # prune_shared_caches KIT_DIR_OR_TAR   (STATE, PREFIX, KITS, ACCOUNT from the installer)
+  local t="" tool="$1/stack/tools/frostline_store.py" answer store
+  store=$(cat -- /etc/frostline/store 2>/dev/null) || store=/var/lib/frostline-store
+  [ -d "$store.a" ] || return 0
+  if [ ! -d "$1" ]; then
+    t=$(mktemp -d /run/frostline-prune.XXXXXX) || return 0
+    tar -xf "$1" -C "$t" --no-same-owner --wildcards '*stack/tools/*.py' 2>/dev/null || true
+    tool="$t/stack/tools/frostline_store.py"
+  fi
+  if grep -q '^def prune_published' "$tool" 2>/dev/null; then   # a rollback runs this installer over a kit from before it
+    if answer=$(python3 -B -E -s "$tool" prune --prefix "$PREFIX" --kits "$KITS" --account "$ACCOUNT" --state "$STATE" 2>&1); then
+      log "shared caches: $answer"
+      printf '%s\n' "$answer" | tail -1 | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d["count"] and print("%d no installed kit or running device uses removed, %s GB" % (d["count"], d["gb"]))' |
+        while IFS= read -r answer; do ok "shared caches" "$answer"; done || true
+    else log "shared caches: $answer"; warn "shared caches" "the unused ones could not be removed (see the log)"; fi
+  fi
+  [ -z "$t" ] || rm -rf -- "$t"
+}
+
 stop_old_cache_session() {   # stop_old_cache_session AGENT_DIR SVC_USER KEEP_KIT   (STATE, PREFIX, KITS, ROOT_UID from the installer)
   local out line bin sid kit
   local -a roots
@@ -996,6 +1017,8 @@ while True:
     p = os.path.dirname(p)
 '
 others_can_write() { python3 -I -c "$OTHERS_CAN_WRITE_PY" "$1" "${SUDO_UID:-0}"; }
+# before the disk check: what earlier kit changes left behind comes back first
+if [ "$FAIL" -eq 0 ] && [ "$MODE" = install ] && [ -e "$PREFIX" ]; then prune_shared_caches "$KIT"; fi
 dfp="$STATE"; while [ ! -e "$dfp" ] && [ "$dfp" != / ]; do dfp=$(dirname "$dfp"); done   # canon4.26: STATE may be its own disk
 free_gb=$(df --output=avail -BG "$dfp" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
 if [ -n "$IMPORT_FROM" ]; then   # setup runs from /, so the path it is given is the resolved one
@@ -1023,6 +1046,7 @@ else need_gb=$FLOOR_DISK_GB; why_gb="17 GB runtime, about 18 GB more while setti
 if [ "$MODE" = install ] && [ "$FAIL" -eq 0 ] && [ "$free_gb" -lt "$need_gb" ] && [ -L "$PREFIX" ] && [ -d "$KITS" ]; then
   short_gb=$free_gb
   prune_retired_kits 1 "$KIT_ID"
+  prune_shared_caches "$KIT"   # the caches of the kits just removed
   free_gb=$(df --output=avail -BG "$dfp" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
   # said on the terminal: a team update runs again in its own unit and starts the log afresh
   warn "retired kits" "only ${short_gb} GB were free, so the retired kits no process uses were removed first: ${free_gb} GB free now"
@@ -1869,6 +1893,7 @@ if [ -L "$PREFIX" ] && [ -d "$KITS" ]; then
 fi
 if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then
   prune_retired_kits "$KEEP_PREV"
+  prune_shared_caches "$(readlink -f -- "$PREFIX")"
 fi
 ELAPSED=$(( $(date +%s) - T0 ))
 newver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or "")' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)

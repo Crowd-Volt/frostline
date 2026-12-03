@@ -588,6 +588,10 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
         lines.append(_ok(ui, 'Removed %d records, freed %.2f GB' % (o.get('removed') or 0, o.get('freed_gb') or 0)))
         for x in (o.get('refused') or [])[:10]:
             lines.append('  left alone: %s  (%s)' % (x.get('path'), x.get('why')))
+    c = o.get('shared_caches') or {}
+    if c:
+        lines.append('shared caches no installed kit or device uses: %s' % (c.get('error') or '%d %s, %.2f GB' % (
+            c.get('count') or 0, 'can go' if o.get('dry_run') else 'removed', c.get('gb') or 0)))
     k = o.get('kept') or {}
     lines.append('kept: %d pinned, %d in use (live or a device\'s last run), %d newest, %d too recent' % (
         len(k.get('pinned') or []), len(k.get('in_use') or []), k.get('newest') or 0, k.get('recent') or 0))

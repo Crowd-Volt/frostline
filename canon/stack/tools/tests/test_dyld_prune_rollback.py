@@ -89,6 +89,14 @@ class PruneRollback(unittest.TestCase):
         self.assertIn(Path('/opt/frostline.prev'), paths)
         self.assertIn((self.base / 'state').resolve() / 'kits' / 'prev', paths)
 
+    def test_a_kit_keeps_the_record_of_the_keys_it_admitted(self) -> None:
+        # `frostline_store.py prune` keeps every published cache an installed kit admitted, not only its last
+        home = self.kits['kit1']
+        for i in (2, 3, 2, 4):
+            DC.note_kit(self.root, gen_key(i), home)
+        entry = json.loads((self.root / DC.KITS_FILE).read_text())[DC.kit_id(home)]
+        self.assertEqual(entry['keys'], [gen_key(4), gen_key(2), gen_key(3)])
+
     def test_note_kit_never_raises(self):
         self.assertIsNone(DC.note_kit(self.base / 'missing-root', gen_key(4), self.base / 'not-a-kit'))
         self.assertIsNone(DC.note_kit(self.root, gen_key(4), self.base / 'not-a-kit'))

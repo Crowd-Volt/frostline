@@ -788,7 +788,7 @@ GC = Command[GcArgs, Host, Result](
     args_type=GcArgs,
     handler=LazyHandler("host_reads", "gc"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="what Frostline keeps on disk that can go (old run and launch records), how much it frees, what each record folder holds, free space against the floor; removes only with --yes, never a pinned or live run",
+    summary="what Frostline keeps on disk that can go (old run and launch records, shared caches no installed kit uses), how much it frees, what each record folder holds, free space against the floor; removes only with --yes, never a pinned or live run",
     examples=(
         "frostline gc --dry-run",
         "frostline gc --dry-run --older-than 24 --keep 5",
