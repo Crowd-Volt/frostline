@@ -262,7 +262,10 @@ class CacheDisable(unittest.TestCase):
             helper = {'os': os, 'json': json, 'Path': Path}   # lane net-replay r2: installed_launch's child-env file step
             exec(compile(ast.Module(body=[block(LAUNCH, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'child_env_to_file')],
                                     type_ignores=[]), '<child_env_to_file>', 'exec'), helper)
+            names = block(LAUNCH, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'launch_names')
+            exec(compile(ast.Module(body=[names], type_ignores=[]), '<launch_names>', 'exec'), helper)
             ctx: dict[str, Any] = dict(os=os, Path=Path, json=json, time=time, secrets=secrets, stat=stat, child_env_to_file=helper['child_env_to_file'],
+                       launch_names=helper['launch_names'],
                        FL_HOME=root, FL_STATE=root, FL_CACHE=root, flags=flags,
                        launch_prefix=launch_prefix,
                        args=NS(app_directory='fake.app', app_seconds=1, build_record=str(build_record),

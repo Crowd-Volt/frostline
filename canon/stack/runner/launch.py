@@ -209,6 +209,22 @@ TEST_ROUTE_EXCEPTIONS = ('services_auto', 'services', 'sharegroup', 'indiummetal
                          'car', 'xct_label', 'locprewarm')
 
 
+def launch_names():
+    """(unit, name) of this launch, on both routes: the supervisor (or a bare run.sh) recorded the unit before launch.py ran,
+    and `down`, run.sh's stop and "is this pid the app's" all go by it, so no route names a unit of its own"""
+    import frostline_unit as FUN
+    unit = os.environ.get('FROSTLINE_LAUNCH_UNIT') or FUN.new_name()
+    if not FUN.NAME.fullmatch(unit):
+        raise SystemExit('frostline: not a launch unit name: %r' % unit)
+    return unit, 'app-h85-I-' + unit[len(FUN.PREFIX):]
+
+
+def lab_launcher_named(source):
+    """the lab launcher (the frozen one names an `F-DNS` unit of its own) naming its unit and run folder as launch_names does"""
+    return sub1(source, "label='app-h85-F-DNS-'+time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+secrets.token_hex(3)\n",
+                'label=%r\n' % launch_names()[1], 'launch unit name')
+
+
 def test_route_parity(xct_mode, tokens):
     """lab 2 t148: True when this launch hosts the default route's demand jobs: an app launch (xct_mode None), or a test run with an
     app (hosted, ui) unless notestparity. lab 2 t149 (root, 11-18): on by default for hosted and UI test runs (MEASURED lab 2, kit
@@ -642,6 +658,7 @@ def main():
         # TasksMax counts threads across the app, darlingserver, DisplayHost and the daemons; 256 refused clone() (EAGAIN)
         # in workloop dispatcher bursts. MemoryMax above stays the backstop. (integrator decision)
         definitions['LAUNCHER'] = sub1(definitions['LAUNCHER'], "'--property=TasksMax=256'", "'--property=TasksMax=4096'", 'TasksMax')
+        definitions['LAUNCHER'] = lab_launcher_named(definitions['LAUNCHER'])
         launcher = {'__name__': 'fastloop_launcher_definition'}
         exec(compile(definitions['LAUNCHER'], 'launcher.py', 'exec'), launcher)
         worker = launcher['WORKER_SOURCE']
@@ -1874,12 +1891,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
              '--icu-input', d['icu']['path'], '--icu-receipt', d['icu']['receipt_sha256'],
              '--textinputui-input', d['textinputui']['path'], '--textinputui-receipt', d['textinputui']['receipt_sha256'],
              '--prebuilt-store', str(FL_HOME / 'prebuilt')]
-    # The unit's name is the supervisor's, recorded in the session before run.sh started: `down` ends the launch by it.
-    import frostline_unit as FUN
-    unit = os.environ.get('FROSTLINE_LAUNCH_UNIT') or FUN.new_name()
-    if not FUN.NAME.fullmatch(unit):
-        raise SystemExit('frostline: not a launch unit name: %r' % unit)
-    name = 'app-h85-I-' + unit[len(FUN.PREFIX):]
+    unit, name = launch_names()
     # Controller files are host records. The native run below demoapp-launch is guest-writable.
     controllers = FL_STATE / 'controller-runs'
     controllers.mkdir(mode=0o700, exist_ok=True)
