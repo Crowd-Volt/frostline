@@ -70,7 +70,7 @@ func encode(cat *schema.Catalog, g *schema.Grammar, path string, args schema.Raw
 				for _, t := range tokens {
 					separate = separate || strings.HasPrefix(t, "-")
 				}
-			} else if err := plainTokens(a, tokens); err != nil {
+			} else if err := plainTokens(a, a.KindIn(args), tokens); err != nil {
 				return nil, err
 			}
 			positionals = append(positionals, tokens...)
@@ -145,7 +145,7 @@ func flagged(a *schema.Argument, flag string, tokens []string) ([]string, error)
 	if len(tokens) == 1 {
 		return []string{flag + "=" + tokens[0]}, nil
 	}
-	if err := plainTokens(a, tokens); err != nil {
+	if err := plainTokens(a, a.IOKind, tokens); err != nil {
 		return nil, err
 	}
 	return append([]string{flag}, tokens...), nil
@@ -161,10 +161,11 @@ func argparseNegative(t string) bool {
 // plainTokens refuses a token that stands alone on the command line (a positional, or one value of a multi-value option)
 // and that the CLI could read as something else: one led by "-" (an option to argparse, or to the CLI's global-option
 // scan, which reads the flat argv before the verb's parser does) unless argparse itself takes it as a negative number,
-// and the end-of-options marker. A lone hyphen is a positional in argparse and names stdin/stdout.
-func plainTokens(a *schema.Argument, tokens []string) error {
+// and the end-of-options marker. A lone hyphen is a positional in argparse and names stdin/stdout, for an argument that is a
+// file for these arguments (kind, which io_when may give it).
+func plainTokens(a *schema.Argument, kind schema.IOKind, tokens []string) error {
 	for _, t := range tokens {
-		if t == "-" && (a.IOKind == schema.InFile || a.IOKind == schema.OutFile) {
+		if t == "-" && (kind == schema.InFile || kind == schema.OutFile) {
 			continue
 		}
 		if strings.HasPrefix(t, "-") && !argparseNegative(t) {

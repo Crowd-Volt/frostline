@@ -477,7 +477,7 @@ class TypedBroker(unittest.TestCase):
                 "to": {"x": 40, "y": 60},
                 "holdMs": 500,
             },
-            {"kind": "multitouch", "plan": "input/touches.json"},
+            {"kind": "multitouch", "planFile": "input/touches.json"},
         ):
             with self.subTest(gesture=gesture):
                 reply = self.call(broker, "gesture", **gesture)
@@ -500,6 +500,40 @@ class TypedBroker(unittest.TestCase):
         self.cli.assert_not_called()
         refused = self.call(self.broker("drive", device="d9"), "frame.step")
         self.assertEqual(refused["error"], "scope")
+        self.cli.assert_not_called()
+
+    def test_a_gesture_plan_is_an_object_and_plan_file_names_a_staged_file(
+        self,
+    ) -> None:
+        broker = self.broker("drive")
+        fingers = [[{"t": 0, "x": 4, "y": 6}, [300, 40, 60]]]
+        for options, word in (
+            ({"planFile": "input/touches.json"}, "input/touches.json"),
+            ({"plan": {"fingers": fingers}}, "--plan-json={"),
+            ({"plan": fingers}, "--plan-json=[[{"),
+        ):
+            with self.subTest(options=options):
+                reply = self.call(broker, "gesture", kind="multitouch", **options)
+                self.assertTrue(reply["ok"], reply)
+                argv = " ".join(map(str, self.cli.call_args.args[0]))
+                self.assertIn(word, argv)
+        self.cli.reset_mock()
+        for text in ("input/touches.json", json.dumps({"fingers": fingers})):
+            with self.subTest(text=text):
+                reply = self.call(broker, "gesture", kind="multitouch", plan=text)
+                self.assertEqual(reply["error"], "usage", reply)
+                said = reply["message"][:400]  # what the script is shown
+                self.assertIn("planFile", said)
+                self.assertIn("not JSON.stringify", said)
+        for options in (
+            {},
+            {"plan": fingers, "planFile": "input/touches.json"},
+            {"planFile": fingers},
+            {"planFile": "../escape.json"},
+        ):
+            with self.subTest(options=options):
+                reply = self.call(broker, "gesture", kind="multitouch", **options)
+                self.assertEqual(reply["error"], "usage", reply)
         self.cli.assert_not_called()
 
     def test_catalog_methods_cannot_select_a_cli_only_route(self) -> None:

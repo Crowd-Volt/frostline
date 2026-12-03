@@ -61,6 +61,7 @@ func (d *still) Observe(ctx context.Context, scope ports.EvidenceRequest, _ mode
 }
 
 type box struct { //nolint:govet // read order
+	piped io.Reader // the caller's stdin
 	t       *testing.T
 	store   *fake.Store
 	clock   *fake.Clock
@@ -224,6 +225,9 @@ func (b *box) run(id string, argv ...string) *answer {
 	var stdin io.Reader
 	if b.field != nil {
 		stdin = strings.NewReader(b.field.stdin)
+	}
+	if b.piped != nil {
+		stdin = b.piped
 	}
 	var stdout bytes.Buffer
 	if served == nil {

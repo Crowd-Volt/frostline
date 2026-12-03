@@ -11,14 +11,15 @@ import (
 	"frostline/service"
 )
 
-// Gesture serves `gesture KIND`: `gesture drag X1 Y1 X2 Y2 [--hold-ms N]` is the held drag of Swipe, `gesture multitouch FILE` is
-// Multitouch. `gesture pinch X Y SCALE` is the Python core's (GestureRoute sends it there).
+// Gesture serves `gesture KIND`: `gesture drag X1 Y1 X2 Y2 [--hold-ms N]` is the held drag of Swipe, `gesture multitouch PLAN` is
+// Multitouch, `gesture rotate X Y DEGREES` is two fingers turning. `gesture pinch X Y SCALE` is the Python core's (GestureRoute
+// sends it there).
 type Gesture struct{ verbs *Verbs }
 
 // Gesture returns the gesture handler.
 func (v *Verbs) Gesture() *Gesture { return &Gesture{verbs: v} }
 
-// GestureRoute decides which implementation serves one gesture: the Python core pinches, the Go core drags and plays paths.
+// GestureRoute decides which implementation serves one gesture: the Python core pinches, the Go core does the rest.
 func GestureRoute(args service.Args, _ map[string]string) (service.Impl, error) {
 	typed, ok := typedArgs[schema.GestureArgs](args)
 	if !ok {
@@ -56,13 +57,21 @@ func (h *Gesture) Handle(ctx context.Context, request Request) (Reply, error) {
 	if args.Kind != nil {
 		kind = *args.Kind
 	}
+	if args.PlanJson != nil && kind != "multitouch" {
+		return Reply{}, refusal("frostline gesture --help", "--plan-json goes with gesture multitouch")
+	}
+	if args.Distance != nil && kind != "rotate" {
+		return Reply{}, refusal("frostline gesture --help", "--distance goes with gesture rotate")
+	}
 	switch kind {
+	case "rotate":
+		return h.rotate(ctx, request, args)
 	case "drag":
 		return h.drag(ctx, request, args)
 	case "multitouch":
 		return (&Multitouch{verbs: h.verbs}).handle(ctx, request, args)
 	}
-	return Reply{}, refusal("frostline gesture --help", "gesture is pinch, drag or multitouch")
+	return Reply{}, refusal("frostline gesture --help", "gesture is pinch, drag, rotate or multitouch")
 }
 
 // drag is `swipe X1 Y1 X2 Y2 --hold-ms N`: a held finger, then the move, at constant speed.

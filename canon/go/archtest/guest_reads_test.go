@@ -102,7 +102,7 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/record_session.go:recordBootID",              // host: the kernel's boot id
 		"cmd/frostline-core/main.go:readFirstLine",                       // host: the core's own configuration files
 		"cmd/frostline-core/output.go:sweepPrivateIO",                    // host: the core-owned private IO folder
-		"service/verbs/input/multitouch.go:readGesture",                  // host: the caller's own input descriptor, bounded
+		"service/verbs/input/multitouch.go:readGestureFile",              // host: the caller's own input descriptor, bounded
 		"cmd/frostline-core/output.go:stageInput",                        // host: the caller's own input descriptor, bounded
 		"adapters/appstore/bundle.go:bundlePath",                         // host: a staged app's link, lstat and readlink under the private staging folder
 		"adapters/appstore/bundle.go:checkBundleLinks",                   // host: the staged app under the private staging folder

@@ -879,6 +879,13 @@ class SwipeArgs:
         metavar="DUR",
         help="with --hold-ms: keep the finger at X2 Y2 this long before lifting",
     )
+    fingers: int | None = flag(
+        None,
+        "--fingers",
+        metavar="2|3",
+        help="2 or 3 fingers side by side, 50 points apart across the travel (default: one finger)",
+        convert=int,
+    )
     no_settle: bool = flag(
         False,
         "--no-settle",
@@ -895,6 +902,7 @@ SWIPE = Command[SwipeArgs, Host, Result](
     examples=(
         "frostline swipe 200 700 200 200   (scroll down)",
         "frostline swipe 105 165 186 110 500 --hold-ms 300 --after 15s   (hold, drag, then keep it there)",
+        "frostline swipe 200 600 200 200 --fingers 2   (two fingers scroll)",
     ),
 )
 
@@ -1027,20 +1035,20 @@ class GestureArgs:
     kind: str | None = flag(
         None,
         "kind",
-        choices=("pinch", "drag", "multitouch"),
-        help="pinch X Y SCALE [--ms N]: two fingers around (X, Y), scale > 1 zooms in, < 1 out; drag X1 Y1 X2 Y2 [--hold-ms N]: hold at X1 Y1, then drag to X2 Y2; multitouch PATHS.json: up to 5 fingers from a list of [t_ms, x, y] samples",
+        choices=("pinch", "drag", "rotate", "multitouch"),
+        help="pinch X Y SCALE [--ms N]: two fingers around (X, Y), scale > 1 zooms in, < 1 out; drag X1 Y1 X2 Y2 [--hold-ms N]: hold at X1 Y1, then drag to X2 Y2; rotate X Y DEGREES [--distance PT] [--ms N]: two fingers around (X, Y) turn, DEGREES > 0 clockwise; multitouch PATHS.json, - (stdin) or --plan-json JSON: up to 5 fingers from a list of [t_ms, x, y] or {t, x, y} samples",
     )
     values: tuple[str, ...] = flag(
         (),
         "values",
         nargs="*",
-        help="the kind's coordinates (points), or the paths file of multitouch",
+        help="the kind's coordinates (points), or the paths file of multitouch (- reads it from stdin)",
     )
     ms: int | float | str = flag(
         600,
         "--ms",
         convert=Converter.MILLISECONDS,
-        help="pinch: duration in ms of app time (default 600), or 1.5s, wall:8s",
+        help="pinch and rotate: duration in ms of app time (default 600), or 1.5s, wall:8s",
     )
     hold_ms: int | None = flag(
         None,
@@ -1048,6 +1056,19 @@ class GestureArgs:
         metavar="N",
         help="drag: keep the finger still at X1 Y1 this many ms of app time before it moves (default 1000)",
         convert=int,
+    )
+    distance: float | None = flag(
+        None,
+        "--distance",
+        metavar="PT",
+        help="rotate: points between the two fingers (default 120)",
+        convert=float,
+    )
+    plan_json: str | None = flag(
+        None,
+        "--plan-json",
+        metavar="JSON",
+        help='multitouch: the plan itself, {"fingers": [...], "frame_ms": N} or the list of fingers',
     )
     no_settle: bool = flag(
         False,
@@ -1062,12 +1083,14 @@ GESTURE = Command[GestureArgs, Host, Result](
     args_type=GestureArgs,
     handler=LazyHandler("input", "gesture"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="a two-finger pinch, a drag after a hold, or fingers from a paths file",
+    summary="a two-finger pinch or rotation, a drag after a hold, or fingers from a plan",
     examples=(
         "frostline gesture pinch 201 437 1.5   (zoom in at the point)",
         "frostline gesture pinch 201 437 0.5 --ms 800",
         "frostline gesture drag 105 165 186 110 --hold-ms 800",
+        "frostline gesture rotate 201 437 90   (two fingers turn a quarter turn clockwise)",
         "frostline gesture multitouch paths.json",
+        "frostline gesture multitouch --plan-json '[[[0,150,400],[300,90,400]],[[0,250,400],[300,310,400]]]'",
     ),
 )
 

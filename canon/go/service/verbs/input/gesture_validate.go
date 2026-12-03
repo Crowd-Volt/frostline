@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+
+	"frostline/domain/gesture"
 )
 
 const (
@@ -43,7 +46,7 @@ func validateGesture(raw []byte) error {
 		if fingers > 5 {
 			return errGesture
 		}
-		first, last, err := gestureFinger(dec)
+		first, last, err := gestureFinger(dec, fingers)
 		if err != nil {
 			return err
 		}
@@ -60,46 +63,30 @@ func gestureDelimiter(dec *json.Decoder, delimiter json.Delim) bool {
 	return err == nil && tok == delimiter
 }
 
-func gestureFinger(dec *json.Decoder) (float64, float64, error) {
+// gestureFinger reads one finger's samples and answers its first and last time. A refusal names the finger and the sample,
+// both counted from 1.
+func gestureFinger(dec *json.Decoder, finger int) (float64, float64, error) {
+	whole := fmt.Errorf("%w (finger %d)", errGesture, finger)
 	if !gestureDelimiter(dec, '[') {
-		return 0, 0, errGesture
+		return 0, 0, whole
 	}
 	count := 0
 	first, last := 0.0, math.Inf(-1)
 	for dec.More() {
 		count++
-		if count > maxFingerSamples {
-			return 0, 0, errGesture
-		}
-		at, ok := gestureSample(dec)
-		if !ok || at < last {
-			return 0, 0, errGesture
+		var raw json.RawMessage
+		err := dec.Decode(&raw)
+		sample, ok := gesture.ParseSample(raw)
+		if count > maxFingerSamples || err != nil || !ok || sample.TMS < last {
+			return 0, 0, fmt.Errorf("%w (sample %d of finger %d)", errGesture, count, finger)
 		}
 		if count == 1 {
-			first = at
+			first = sample.TMS
 		}
-		last = at
+		last = sample.TMS
 	}
 	if count < 2 || !gestureDelimiter(dec, ']') {
-		return 0, 0, errGesture
+		return 0, 0, whole
 	}
 	return first, last, nil
-}
-
-func gestureSample(dec *json.Decoder) (float64, bool) {
-	if !gestureDelimiter(dec, '[') {
-		return 0, false
-	}
-	var at float64
-	for i := range 3 {
-		token, err := dec.Token()
-		n, ok := token.(float64)
-		if err != nil || !ok || math.IsNaN(n) || math.IsInf(n, 0) {
-			return 0, false
-		}
-		if i == 0 {
-			at = n
-		}
-	}
-	return at, gestureDelimiter(dec, ']')
 }

@@ -34,6 +34,9 @@ func CheckFD(kind FDKind, f *os.File) error {
 	return nil
 }
 
+// ErrInputTooLarge refuses an input over its size limit, wherever it was read from.
+var ErrInputTooLarge = refuse("input exceeds its size limit")
+
 // Quarantine copies a checked input once into dst, a private file of the service's: at most limit bytes, read at offsets
 // (the caller's file position is untouched), and refused when the file's size or modification time changed during the
 // copy. Validate and use only the copy; never re-read or map the caller's descriptor.
@@ -46,7 +49,7 @@ func Quarantine(dst io.Writer, src *os.File, limit int64) (int64, error) {
 		return 0, refuse("input is not a regular file")
 	}
 	if before.Size() > limit {
-		return 0, refuse("input exceeds its size limit")
+		return 0, ErrInputTooLarge
 	}
 	n, err := io.Copy(dst, io.NewSectionReader(src, 0, before.Size()+1))
 	if err != nil {

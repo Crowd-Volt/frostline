@@ -74,7 +74,7 @@ func TestAGestureTooLongForItsFramePeriodIsResampledAndSaysSo(t *testing.T) {
 func TestAGestureThatIsNotOneIsRefusedWithItsShape(t *testing.T) {
 	five := `[[0,1,1],[1,2,2]]`
 	for _, body := range []string{`{"fingers": []}`, `[[[0, 1, 2], [5, 1]]]`, `[[[0, 1, 1], [-5, 2, 2]]]`, `not json`, `[[[1.0]]]`, `[]`, `[[]]`, `[3]`,
-		`[[[0, 1, "a"], [5, 1, 2]]]`, `[[{"x": 100, "y": 300, "t": 0}, {"x": 100, "y": 200, "t": 300}]]`,
+		`[[[0, 1, "a"], [5, 1, 2]]]`, `[[{"x": 100, "y": 300, "t": 0}, {"x": 100, "y": 200}]]`,
 		`[` + strings.Join([]string{five, five, five, five, five, five}, ",") + `]`} {
 		b := gestureBox(t, body)
 		got := b.run("m", "gesture", "multitouch", "/tmp/bad.json")

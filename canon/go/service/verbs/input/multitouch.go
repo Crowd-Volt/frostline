@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,7 +17,7 @@ import (
 	"frostline/service"
 )
 
-// Multitouch serves `gesture multitouch FILE`: the fingers a file names, played as one plan. A finger is its samples in time order
+// Multitouch serves `gesture multitouch FILE | - | --plan-json JSON`: the fingers a file, stdin or the argument names, played as one plan. A finger is its samples in time order
 // (t_ms, x, y in interface points); the plan has a touch frame every frame_ms with every finger in contact in it, and a
 // stationary stretch merges into one keep-alive frame every 250 ms, so a hold of any length fits. semantics "xctest" plays the
 // paths as XCTest's pointer paths are played instead.
@@ -25,12 +26,69 @@ type Multitouch struct{ verbs *Verbs }
 // Multitouch returns the multitouch handler.
 func (v *Verbs) Multitouch() *Multitouch { return &Multitouch{verbs: v} }
 
-// maxGestureBytes bounds a gesture file.
+const multitouchUsage = "gesture multitouch takes PATHS.json, - (stdin) or --plan-json JSON"
+
+// maxGestureBytes bounds a gesture, from a file or inline.
 const maxGestureBytes = 16 << 20
 
-// readGesture is the bytes of the gesture file a caller handed over: a regular file of at most maxGestureBytes, copied out of the
-// descriptor under the per-caller copy limit, and checked to be a gesture before anything parses it.
-func (v *Verbs) readGesture(ctx context.Context, call *service.Request) ([]byte, error) {
+// readGesture is the bytes of the gesture the call carries, at most maxGestureBytes and checked to be a gesture before anything
+// parses it: --plan-json's text, stdin for "-", else the file the caller handed over. Only the last reads a file.
+func (v *Verbs) readGesture(ctx context.Context, call *service.Request, args *schema.GestureArgs) ([]byte, error) {
+	inline := args.PlanJson != nil
+	if err := onePlan(args); err != nil {
+		return nil, err
+	}
+	var raw []byte
+	var err error
+	switch {
+	case inline:
+		if len(*args.PlanJson) > maxGestureBytes {
+			err = wire.ErrInputTooLarge
+		} else {
+			raw = []byte(*args.PlanJson)
+		}
+	case args.Values[0] == "-":
+		raw, err = readStdinGesture(call.Stdin)
+	default:
+		raw, err = v.readGestureFile(ctx, call)
+	}
+	if errors.Is(err, wire.ErrInputTooLarge) {
+		return nil, refusal("frostline help gesture", "gesture multitouch: input exceeds its size limit (%d MiB)", maxGestureBytes>>20)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := validateGesture(raw); err != nil {
+		return nil, refusal("frostline help gesture", "gesture multitouch: %s. %s", strings.TrimPrefix(err.Error(), "invalid gesture: "), gesture.Shape)
+	}
+	return raw, nil
+}
+
+// onePlan is that the call names exactly one place the plan comes from.
+func onePlan(args *schema.GestureArgs) error {
+	if (args.PlanJson != nil && len(args.Values) != 0) || (args.PlanJson == nil && len(args.Values) != 1) {
+		return refusal("frostline gesture --help", multitouchUsage)
+	}
+	return nil
+}
+
+// readStdinGesture is the caller's stdin, read only as far as one byte past the cap.
+func readStdinGesture(stdin io.Reader) ([]byte, error) {
+	if stdin == nil {
+		return nil, refusal("frostline gesture --help", multitouchUsage)
+	}
+	raw, err := io.ReadAll(io.LimitReader(stdin, maxGestureBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read the gesture from stdin: %w", err)
+	}
+	if len(raw) > maxGestureBytes {
+		return nil, wire.ErrInputTooLarge
+	}
+	return raw, nil
+}
+
+// readGestureFile is the bytes of the gesture file: a regular file copied out of the descriptor under the per-caller copy limit.
+func (v *Verbs) readGestureFile(ctx context.Context, call *service.Request) ([]byte, error) {
 	if call.InputFile == nil {
 		return nil, refusal("frostline gesture multitouch FILE", "gesture multitouch needs a gesture file")
 	}
@@ -50,9 +108,6 @@ func (v *Verbs) readGesture(ctx context.Context, call *service.Request) ([]byte,
 	})
 	if err != nil {
 		return nil, err
-	}
-	if err := validateGesture(body.Bytes()); err != nil {
-		return nil, refusal("frostline help gesture", "gesture multitouch: %s. %s", strings.TrimPrefix(err.Error(), "invalid gesture: "), gesture.Shape)
 	}
 	return body.Bytes(), nil
 }
@@ -86,13 +141,14 @@ type multitouchReply struct { //nolint:govet // wire key order
 
 // handle plans the gesture and sends it once.
 func (h *Multitouch) handle(ctx context.Context, request Request, args *schema.GestureArgs) (Reply, error) {
-	if err := supported("gesture multitouch", request.Call.Args.Flags()); err != nil {
+	if err := supported("gesture multitouch", request.Call.Args.Flags(), "--plan-json"); err != nil {
 		return Reply{}, err
 	}
-	if len(args.Values) != 1 {
-		return Reply{}, refusal("frostline gesture --help", "gesture multitouch takes PATHS.json")
+	if err := onePlan(args); err != nil {
+		return Reply{}, err
 	}
-	options := common{hard: args.Deadline, noSettle: set(args.NoSettle)}
+	options := common{hard: args.Deadline, noSettle: set(args.NoSettle),
+		expect: conditionsOf(args.ExpectVisible, nil, nil, nil, args.ExpectTimeout, nil)}
 	ctx, cancel := deadline(ctx, options)
 	defer cancel()
 	device, early, err := h.verbs.open(ctx, request, options)
@@ -100,7 +156,7 @@ func (h *Multitouch) handle(ctx context.Context, request Request, args *schema.G
 		return Reply{Early: early}, err
 	}
 	o := &device
-	raw, err := h.verbs.readGesture(ctx, request.Call)
+	raw, err := h.verbs.readGesture(ctx, request.Call, args)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -116,13 +172,9 @@ func (h *Multitouch) handle(ctx context.Context, request Request, args *schema.G
 		return Reply{}, refusal("", "multitouch: semantics is frames (default) or xctest")
 	}
 	display := o.device.Call.Geometry
-	paths := make([][]gesture.Sample, len(parsed.Paths))
+	paths := onDisplay(display, parsed.Paths)
 	first, last := parsed.Paths[0][0].TMS, parsed.Paths[0][len(parsed.Paths[0])-1].TMS
-	for i, f := range parsed.Paths {
-		for _, s := range f {
-			x, y := display.DisplayPoint(display.Orientation, s.X, s.Y)
-			paths[i] = append(paths[i], gesture.Sample{TMS: s.TMS, X: x, Y: y})
-		}
+	for _, f := range parsed.Paths {
 		first, last = min(first, f[0].TMS), max(last, f[len(f)-1].TMS)
 	}
 	width, height := float64(display.Width), float64(display.Height)
@@ -159,4 +211,17 @@ func (h *Multitouch) handle(ctx context.Context, request Request, args *schema.G
 	}
 	body.end(o.footer(&out))
 	return reply, nil
+}
+
+// onDisplay turns paths in interface points into the display points the injector takes.
+func onDisplay(display model.Geometry, paths [][]gesture.Sample) [][]gesture.Sample {
+	out := make([][]gesture.Sample, len(paths))
+	for i, f := range paths {
+		out[i] = make([]gesture.Sample, len(f))
+		for k, s := range f {
+			x, y := display.DisplayPoint(display.Orientation, s.X, s.Y)
+			out[i][k] = gesture.Sample{TMS: s.TMS, X: x, Y: y}
+		}
+	}
+	return out
 }

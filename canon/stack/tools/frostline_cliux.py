@@ -300,7 +300,8 @@ EXAMPLES = {
     'status': ['frostline status --json'],
     'device': ['frostline device list', 'frostline device types', 'frostline --device d2 up MyApp'],
     'gesture': ['frostline gesture pinch 201 437 1.5', 'frostline gesture pinch 201 437 0.5 --ms 800',
-                'frostline gesture drag 105 165 186 110 --hold-ms 800', 'frostline gesture multitouch paths.json'],
+                'frostline gesture drag 105 165 186 110 --hold-ms 800', 'frostline gesture rotate 201 437 90',
+                'frostline gesture multitouch paths.json'],
     'key': ['frostline key return', 'frostline key back', 'frostline key back --expect-visible "Home"'],
     'relaunch': ['frostline relaunch', 'frostline relaunch --clear-state'],
     'setup': ['frostline setup --status --json', 'frostline setup --derive --xctest-platform /var/tmp/Xcode.app'],
@@ -514,7 +515,7 @@ SUMMARIES = {
     'tap': 'tap a label, a point, or visible text with --text',
     'swipe': 'swipe from one point to another over MS (app time)', 'record': 'record every presented frame (and a video with --video)',
     'type': 'type text into the focused field',
-    'key': 'press a key or chord (return, escape, ctrl+left), or go back with key back', 'gesture': 'pinch, drag after a hold, or multitouch from a paths file',
+    'key': 'press a key or chord (return, escape, ctrl+left), or go back with key back', 'gesture': 'pinch, rotate, drag after a hold, or multitouch from a plan',
     'logs': "the app's logs: JS console, native stderr, stdout",
     'relaunch': 'restart the app process on the running device', 'doctor': 'check this machine: kit, namespace service, systemd --user, CPUs, disk',
 }

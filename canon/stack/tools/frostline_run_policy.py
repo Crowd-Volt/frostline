@@ -108,12 +108,12 @@ VERBS = {
     "swipe": (
         "drive",
         ["N", "N", "N", "N", "N"],
-        {"--hold-ms": "N", "--after": "W", "--curve": "W"},
+        {"--hold-ms": "N", "--after": "W", "--curve": "W", "--fingers": "N"},
     ),
     "gesture": (
         "drive",
         ["W", "PI", "N", "N", "N", "N"],
-        {"--ms": "N", "--hold-ms": "N"},
+        {"--ms": "N", "--hold-ms": "N", "--distance": "N", "--plan-json": "J"},
     ),
     "type": (
         "drive",

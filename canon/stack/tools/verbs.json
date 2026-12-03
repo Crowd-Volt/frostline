@@ -156,7 +156,7 @@
      {"name": "_ocr", "help": "==SUPPRESS==", "metavar": "_ocr"},
      {
       "name": "gesture",
-      "help": "a two-finger pinch, a drag after a hold, or fingers from a paths file",
+      "help": "a two-finger pinch or rotation, a drag after a hold, or fingers from a plan",
       "metavar": "gesture"
      },
      {
@@ -477,6 +477,12 @@
      "\"gone\""
     ],
     "Point": {"x": "number", "y": "number"},
+    "GesturePlan": [
+     {"fingers": "GestureFingers", "frame_ms?": "integer", "semantics?": ["\"frames\"", "\"xctest\""]},
+     "GestureFingers"
+    ],
+    "GestureSample": [{"t": "number", "x": "number", "y": "number"}, "[number, number, number]"],
+    "GestureFingers": "GestureSample[][]",
     "Rect": {"x": "number", "y": "number", "w": "number", "h": "number"},
     "RegionTarget": ["string", "Rect", {"label": "string"}, {"id": "string"}, {"rect": "Rect"}],
     "TapTarget": ["string", "Point", {"label": "string"}, {"ref": "string"}, {"id": "string"}, {"text": "string"}],
@@ -2268,7 +2274,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": "the screen commands to run while watching, one after the other, separated by \";\" (1 to 12; tap, type, key, swipe, wait), e.g. --during 'tap \"Settings\"; wait \"General\"'",
+     "help": "the screen commands to run while watching, one after the other, separated by \";\" (1 to 12; tap, type, key, swipe, gesture (a plan only as --plan-json), wait), e.g. --during 'tap \"Settings\"; wait \"General\"'",
      "metavar": "STEPS",
      "const": null
     },
@@ -3188,7 +3194,8 @@
    "core_route": "public",
    "examples": [
     "frostline swipe 200 700 200 200   (scroll down)",
-    "frostline swipe 105 165 186 110 500 --hold-ms 300 --after 15s   (hold, drag, then keep it there)"
+    "frostline swipe 105 165 186 110 500 --hold-ms 300 --after 15s   (hold, drag, then keep it there)",
+    "frostline swipe 200 600 200 200 --fingers 2   (two fingers scroll)"
    ],
    "args": [
     {
@@ -3306,6 +3313,19 @@
      "required": false,
      "help": "with --hold-ms: keep the finger at X2 Y2 this long before lifting",
      "metavar": "DUR",
+     "const": null
+    },
+    {
+     "name": "fingers",
+     "flags": ["--fingers"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "2 or 3 fingers side by side, 50 points apart across the travel (default: one finger)",
+     "metavar": "2|3",
      "const": null
     },
     {
@@ -3429,31 +3449,31 @@
    "cli": {
     "prog": "frostline swipe",
     "description": null,
-    "epilog": "examples:\n  frostline swipe 200 700 200 200   (scroll down)\n  frostline swipe 105 165 186 110 500 --hold-ms 300 --after 15s   (hold, drag, then keep it there)",
+    "epilog": "examples:\n  frostline swipe 200 700 200 200   (scroll down)\n  frostline swipe 105 165 186 110 500 --hold-ms 300 --after 15s   (hold, drag, then keep it there)\n  frostline swipe 200 600 200 200 --fingers 2   (two fingers scroll)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1, 2, 3, 4, 5]},
-     {"title": "options", "description": null, "members": [0, 6, 7, 8, 9, 17]},
+     {"title": "options", "description": null, "members": [0, 6, 7, 8, 9, 10, 18]},
      {
       "title": "expectation (the command fails, exit 16, with a screenshot, unless this happens after it)",
       "description": null,
-      "members": [10, 11]
+      "members": [11, 12]
      },
      {
       "title": "waiting (an input returns once the screen has changed and is still again; --no-settle returns once it is delivered, and the next call on the device waits for the screen)",
       "description": null,
-      "members": [12, 13, 14, 15, 16]
+      "members": [13, 14, 15, 16, 17]
      }
     ],
     "mutex": []
    },
    "agent": {
     "path": "swipe",
-    "doc": "Swipe between points in interface coordinates.",
-    "keywords": "scroll pan flick page",
+    "doc": "Swipe between points in interface coordinates, with one finger, or 2 or 3 (fingers) side by side 50 pt apart across the travel.",
+    "keywords": "scroll pan flick page two three finger",
     "args": {
      "x1": "number",
      "y1": "number",
@@ -3461,6 +3481,7 @@
      "y2": "number",
      "ms?": "integer",
      "curve?": ["\"linear\"", "\"ease\"", "\"pan\""],
+     "fingers?": ["2", "3"],
      "holdMs?": "integer",
      "settle?": "boolean",
      "expect?": "Conditions"
@@ -3483,6 +3504,7 @@
       "--expect-timeout": "W",
       "--no-settle": "F",
       "--curve": "W",
+      "--fingers": "N",
       "--hold-ms": "N",
       "--after": "W"
      }
@@ -3817,6 +3839,7 @@
     "screen": true,
     "shared_box": "member",
     "stdin": false,
+    "stdin_when": {"values": ["-"]},
     "default_deadline_s": 60,
     "serve_scope": ["drive"]
    },
@@ -3840,7 +3863,9 @@
     "frostline gesture pinch 201 437 1.5   (zoom in at the point)",
     "frostline gesture pinch 201 437 0.5 --ms 800",
     "frostline gesture drag 105 165 186 110 --hold-ms 800",
-    "frostline gesture multitouch paths.json"
+    "frostline gesture rotate 201 437 90   (two fingers turn a quarter turn clockwise)",
+    "frostline gesture multitouch paths.json",
+    "frostline gesture multitouch --plan-json '[[[0,150,400],[300,90,400]],[[0,250,400],[300,310,400]]]'"
    ],
    "args": [
     {
@@ -3861,11 +3886,11 @@
      "flags": [],
      "action": "store",
      "type": "str",
-     "choices": ["pinch", "drag", "multitouch"],
+     "choices": ["pinch", "drag", "rotate", "multitouch"],
      "nargs": null,
      "default": null,
      "required": true,
-     "help": "pinch X Y SCALE [--ms N]: two fingers around (X, Y), scale > 1 zooms in, < 1 out; drag X1 Y1 X2 Y2 [--hold-ms N]: hold at X1 Y1, then drag to X2 Y2; multitouch PATHS.json: up to 5 fingers from a list of [t_ms, x, y] samples",
+     "help": "pinch X Y SCALE [--ms N]: two fingers around (X, Y), scale > 1 zooms in, < 1 out; drag X1 Y1 X2 Y2 [--hold-ms N]: hold at X1 Y1, then drag to X2 Y2; rotate X Y DEGREES [--distance PT] [--ms N]: two fingers around (X, Y) turn, DEGREES > 0 clockwise; multitouch PATHS.json, - (stdin) or --plan-json JSON: up to 5 fingers from a list of [t_ms, x, y] or {t, x, y} samples",
      "metavar": null,
      "const": null
     },
@@ -3878,7 +3903,7 @@
      "nargs": "*",
      "default": [],
      "required": false,
-     "help": "the kind's coordinates (points), or the paths file of multitouch",
+     "help": "the kind's coordinates (points), or the paths file of multitouch (- reads it from stdin)",
      "metavar": null,
      "const": null,
      "io_when": {"arg": "kind", "kinds": {"multitouch": "in-file"}}
@@ -3892,7 +3917,7 @@
      "nargs": null,
      "default": 600,
      "required": false,
-     "help": "pinch: duration in ms of app time (default 600), or 1.5s, wall:8s",
+     "help": "pinch and rotate: duration in ms of app time (default 600), or 1.5s, wall:8s",
      "metavar": null,
      "const": null
     },
@@ -3907,6 +3932,32 @@
      "required": false,
      "help": "drag: keep the finger still at X1 Y1 this many ms of app time before it moves (default 1000)",
      "metavar": "N",
+     "const": null
+    },
+    {
+     "name": "distance",
+     "flags": ["--distance"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "rotate: points between the two fingers (default 120)",
+     "metavar": "PT",
+     "const": null
+    },
+    {
+     "name": "plan_json",
+     "flags": ["--plan-json"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "multitouch: the plan itself, {\"fingers\": [...], \"frame_ms\": N} or the list of fingers",
+     "metavar": "JSON",
      "const": null
     },
     {
@@ -3978,35 +4029,37 @@
    "cli": {
     "prog": "frostline gesture",
     "description": null,
-    "epilog": "examples:\n  frostline gesture pinch 201 437 1.5   (zoom in at the point)\n  frostline gesture pinch 201 437 0.5 --ms 800\n  frostline gesture drag 105 165 186 110 --hold-ms 800\n  frostline gesture multitouch paths.json",
+    "epilog": "examples:\n  frostline gesture pinch 201 437 1.5   (zoom in at the point)\n  frostline gesture pinch 201 437 0.5 --ms 800\n  frostline gesture drag 105 165 186 110 --hold-ms 800\n  frostline gesture rotate 201 437 90   (two fingers turn a quarter turn clockwise)\n  frostline gesture multitouch paths.json\n  frostline gesture multitouch --plan-json '[[[0,150,400],[300,90,400]],[[0,250,400],[300,310,400]]]'",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1, 2]},
-     {"title": "options", "description": null, "members": [0, 3, 4, 5, 9]},
+     {"title": "options", "description": null, "members": [0, 3, 4, 5, 6, 7, 11]},
      {
       "title": "expectation (the command fails, exit 16, with a screenshot, unless this happens after it)",
       "description": null,
-      "members": [6, 7]
+      "members": [8, 9]
      },
      {
       "title": "waiting (an input returns once the screen has changed and is still again; --no-settle returns once it is delivered, and the next call on the device waits for the screen)",
       "description": null,
-      "members": [8]
+      "members": [10]
      }
     ],
     "mutex": []
    },
    "agent": {
     "path": "gesture",
-    "doc": "Pinch, drag after a hold, or play a caller-owned multi-touch plan.",
-    "keywords": "pinch zoom drag drop multitouch two finger long press",
+    "doc": "Pinch, drag after a hold, rotate with two fingers, or play a multi-touch plan. rotate: degrees > 0 turns clockwise; the fingers are distance points apart (default 120). multitouch: plan is the object itself, never JSON.stringify of it: {fingers: [[sample, ...], ...]} or just that list; a sample is {t, x, y} (t in ms) or [t_ms, x, y]; up to 5 fingers and 64 KiB. planFile instead names a staged file.",
+    "keywords": "pinch zoom drag drop rotate twist turn multitouch two three finger long press",
     "args": [
      {"kind": "\"pinch\"", "center": "Point", "scale": "number", "durationMs?": "integer", "expect?": "Conditions"},
      {"kind": "\"drag\"", "fromPoint": "Point", "to": "Point", "holdMs?": "integer", "expect?": "Conditions"},
-     {"kind": "\"multitouch\"", "plan": "string"}
+     {"kind": "\"rotate\"", "center": "Point", "degrees": "number", "distance?": "number", "durationMs?": "integer", "expect?": "Conditions"},
+     {"kind": "\"multitouch\"", "plan": "GesturePlan", "expect?": "Conditions"},
+     {"kind": "\"multitouch\"", "planFile": "string", "expect?": "Conditions"}
     ],
     "reply": "FrostlineAction",
     "custom": "gesture"
@@ -4033,8 +4086,35 @@
      "cli": ["gesture", "multitouch"],
      "scope": "drive",
      "pos": ["PI"],
-     "flags": {"--no-settle": "F"},
-     "min_pos": 1,
+     "flags": {
+      "--plan-json": "J",
+      "--no-settle": "F",
+      "--expect-visible": "T+",
+      "--expect-gone": "T+",
+      "--expect-change": "F",
+      "--expect-navigated": "F",
+      "--expect-contains": "F",
+      "--expect-timeout": "W"
+     },
+     "min_pos": 0,
+     "pos_first": true
+    },
+    "gesture-rotate": {
+     "cli": ["gesture", "rotate"],
+     "scope": "drive",
+     "pos": ["N", "N", "N"],
+     "flags": {
+      "--distance": "N",
+      "--ms": "N",
+      "--no-settle": "F",
+      "--expect-visible": "T+",
+      "--expect-gone": "T+",
+      "--expect-change": "F",
+      "--expect-navigated": "F",
+      "--expect-contains": "F",
+      "--expect-timeout": "W"
+     },
+     "min_pos": 3,
      "pos_first": true
     },
     "gesture-pinch": {

@@ -1,6 +1,7 @@
 package gesture
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"slices"
@@ -315,7 +316,7 @@ func Frames(steps []Step) int {
 
 // Shape is what a gesture file looks like, as every usage refusal about one says.
 const Shape = `A gesture is {"fingers": [FINGER, ...], "frame_ms": 16} or just the list of fingers; a finger is its samples in time order, ` +
-	`each [t_ms, x, y]: for example {"fingers": [[[0, 100, 300], [300, 100, 200]]]} is one finger moving up 100 points in 300 ms.`
+	`each [t_ms, x, y] or {"t": t_ms, "x": x, "y": y}: for example {"fingers": [[[0, 100, 300], [300, 100, 200]]]} is one finger moving up 100 points in 300 ms.`
 
 // Gesture is a decoded gesture file.
 type Gesture struct {
@@ -362,26 +363,57 @@ func ParseGesture(raw []byte) (Gesture, error) {
 		}
 		path := make([]Sample, 0, len(samples))
 		for m, s := range samples {
-			var triple []any
-			dec := json.NewDecoder(strings.NewReader(string(s)))
-			dec.UseNumber()
-			bad := dec.Decode(&triple) != nil || len(triple) != 3
-			var v [3]float64
-			for i := 0; !bad && i < 3; i++ {
-				num, isNumber := triple[i].(json.Number)
-				x, err := num.Float64()
-				bad = !isNumber || err != nil
-				v[i] = x
+			sample, ok := ParseSample(s)
+			if !ok {
+				return Gesture{}, usagef("multitouch: sample %d of finger %d is %s, not [t_ms, x, y] or {t, x, y} (three numbers). %s",
+					m+1, n+1, clip(string(s)), Shape)
 			}
-			if bad {
-				return Gesture{}, usagef("multitouch: sample %d of finger %d is %s, not [t_ms, x, y] (three numbers). %s", m+1, n+1,
-					clip(string(s)), Shape)
-			}
-			path = append(path, Sample{TMS: v[0], X: v[1], Y: v[2]})
+			path = append(path, sample)
 		}
 		out.Paths = append(out.Paths, path)
 	}
 	return out, nil
+}
+
+// ParseSample reads one sample, [t_ms, x, y] or {"t": t_ms, "x": x, "y": y}: those three finite numbers and nothing else, each
+// object key once. It is the one definition of a sample: the check before parsing and the parser both use it.
+func ParseSample(raw []byte) (Sample, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	open, err := dec.Token()
+	if err != nil || (open != json.Delim('[') && open != json.Delim('{')) {
+		return Sample{}, false
+	}
+	var values [3]*float64
+	for i := 0; dec.More(); i++ {
+		slot := i
+		if open == json.Delim('{') {
+			key, err := dec.Token()
+			name, ok := key.(string)
+			if err != nil || !ok {
+				return Sample{}, false
+			}
+			slot = slices.Index([]string{"t", "x", "y"}, name)
+		}
+		token, err := dec.Token()
+		n, ok := token.(float64)
+		if err != nil || !ok {
+			return Sample{}, false
+		}
+		switch {
+		case slot == 0 && values[0] == nil:
+			values[0] = &n
+		case slot == 1 && values[1] == nil:
+			values[1] = &n
+		case slot == 2 && values[2] == nil:
+			values[2] = &n
+		default:
+			return Sample{}, false
+		}
+	}
+	if _, err := dec.Token(); err != nil || values[0] == nil || values[1] == nil || values[2] == nil {
+		return Sample{}, false
+	}
+	return Sample{TMS: *values[0], X: *values[1], Y: *values[2]}, true
 }
 
 // clip is json.dumps(sample)[:60], the sample as Python prints it.

@@ -409,7 +409,7 @@ ARG_KEYS = {
     'record': 'target path seconds scale video',
     'tap': 'ref label text x y contains index wait scroll hold_ms settle',
     'type': 'into text submit clear via settle',
-    'swipe': 'x1 y1 x2 y2 ms curve hold_ms settle', 'key': 'name count hold_ms settle',
+    'swipe': 'x1 y1 x2 y2 ms curve fingers hold_ms settle', 'key': 'name count hold_ms settle',
     'wait': 'label gone contains still ms timeout or_after',
     'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff allLabels raw',
     'device_open_url': 'url wait', 'logs': 'source tail grep since_last',
@@ -678,6 +678,8 @@ class Broker:
                 if curve not in ('linear', 'ease', 'pan'):
                     raise ValueError('curve must be linear, ease or pan')
                 argv += ['--curve', curve]
+            if args.get('fingers') is not None:
+                argv += ['--fingers', str(_int(args['fingers'], 'fingers', 2, 3))]
             if args.get('hold_ms') is not None:
                 argv += ['--hold-ms', str(_int(args['hold_ms'], 'hold_ms', 1, 60000))]
             return argv, '%g,%g->%g,%g' % (x1, y1, x2, y2), 'action'
@@ -1536,6 +1538,8 @@ class Broker:
                     raise MalformedCall('operation is not allowed by the run broker')
                 typed_path = path   # only a validated method makes its refusals the script's to catch
                 args = args['options']
+                if typed_path == 'gesture' and isinstance(args, dict) and isinstance(args.get('plan'), str):
+                    raise TypedArgsError(typed_path, 'refused plan: pass the object itself, not JSON.stringify(...); a staged file is planFile')
                 if (bad := CODE.mismatch(args, spec['args'])) is not None:
                     key = VERBS.shown_key(bad) if bad else 'options'
                     raise TypedArgsError(typed_path, f'refused {key}', [key])

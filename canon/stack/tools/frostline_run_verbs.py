@@ -6,6 +6,7 @@ import math
 import os
 import re
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -126,7 +127,8 @@ def value_for(kind: str, value: object, root: Path) -> str:
     if (
         not isinstance(value, str)
         or not value
-        or len(value) > MAX_TEXT
+        # "J" is a JSON document: the run's request limit already bounds it
+        or (kind != "J" and len(value) > MAX_TEXT)
         or any(ord(c) < 32 for c in value)
     ):
         raise ValueError("expected bounded text without control characters")
@@ -644,9 +646,19 @@ DRAG_HOLD_MS = 1000
 def gesture_args(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """the route and its arguments of one d.gesture({kind, ...}) call"""
     kind = args["kind"]
-    if kind == "multitouch":
-        return "gesture-multitouch", {"pos": [args["plan"]]}
     flags = condition_flags(args.get("expect", {}), prefix="expect-")
+    if kind == "multitouch":
+        if "planFile" in args:  # a staged file
+            return "gesture-multitouch", {"pos": [args["planFile"]], "flags": flags}
+        flags["plan-json"] = script_json(args["plan"], separators=(",", ":"))
+        return "gesture-multitouch", {"pos": [], "flags": flags}
+    if kind == "rotate":
+        if "durationMs" in args:
+            flags["ms"] = args["durationMs"]
+        if "distance" in args:
+            flags["distance"] = args["distance"]
+        pos = [args["center"]["x"], args["center"]["y"], args["degrees"]]
+        return "gesture-rotate", {"pos": pos, "flags": flags}
     if kind == "pinch":
         pos = [args["center"]["x"], args["center"]["y"], args["scale"]]
         if "durationMs" in args:
@@ -672,13 +684,13 @@ def watch_duration(value: object, unit: str) -> float:
     return amount
 
 
-WATCH_STEP_VERBS = ("tap", "type", "key", "swipe", "wait")
+WATCH_STEP_VERBS = ("tap", "type", "key", "swipe", "gesture", "wait")
 WATCH_MAX_STEPS = 12
 
 
 def watch_steps(text: str) -> list[dict[str, Any]]:
     """`watch --during "tap Save; wait Done"`: the steps, each a CLI command line without the word frostline, as typed calls.
-    A step is one of tap, type, key, swipe or wait on this device, as the caller; `;` inside quotes belongs to the step."""
+    A step is one of tap, type, key, swipe, gesture or wait on this device, as the caller; `;` inside quotes belongs to the step."""
     import shlex
 
     lexer = shlex.shlex(text, posix=True, punctuation_chars=";")
@@ -706,7 +718,12 @@ def watch_step(words: list[str]) -> dict[str, Any]:
         raise ValueError(
             f"--during {verb}: a step is {', '.join(WATCH_STEP_VERBS)} (up, down and relaunch would change the session being watched)"
         )
-    route = routes()[verb]
+    step = verb
+    if verb == "gesture":
+        step, words = f"gesture-{words[1] if len(words) > 1 else ''}", words[1:]
+        if step not in routes():
+            raise ValueError("--during gesture takes pinch, drag, rotate or multitouch")
+    route = routes()[step]
     kinds = route["flags"]
     pos: list[Any] = []
     flags: dict[str, Any] = {}
@@ -733,11 +750,13 @@ def watch_step(words: list[str]) -> dict[str, Any]:
                 raise ValueError(f"--during {verb} {name} needs a value")
         if kind.endswith("+"):
             flags.setdefault(key, []).append(value)
-        elif kind.startswith("N"):
+        elif kind.startswith("N") and (verb, name) != ("gesture", "--ms"):
             try:
                 number = float(value)
             except ValueError as error:
                 raise ValueError(f"--during {verb} {name} takes a number") from error
+            if not math.isfinite(number):
+                raise ValueError(f"--during {verb} {name} takes a finite number")
             flags[key] = int(number) if number == int(number) else number
         else:
             flags[key] = value
@@ -747,7 +766,37 @@ def watch_step(words: list[str]) -> dict[str, Any]:
         and all(re.fullmatch(r"-?[0-9]+(\.[0-9]+)?", str(p)) for p in pos)
     ):
         pos = [float(p) for p in pos]
-    return {"name": verb, "args": {"pos": pos, "flags": flags}}
+    if step == "gesture-multitouch" and (pos or "plan-json" not in flags):
+        raise ValueError(
+            "--during gesture multitouch takes the plan inline, --plan-json JSON: a watch step reads no file"
+        )
+    return {"name": step, "args": {"pos": pos, "flags": flags}}
+
+
+# what a script is written with
+script_json = functools.partial(json.dumps, allow_nan=False)
+
+
+def inline_plan(raw: str) -> dict[str, Any] | list[Any]:
+    """a watch step's --plan-json: within the 64 KiB one request carries, shallow, and every number finite"""
+    if len(raw.encode()) > 64 * 1024:
+        raise ValueError("--plan-json is larger than 64 KiB")
+    try:
+        plan = json.loads(raw)
+    except RecursionError as error:
+        raise ValueError("--plan-json nests too deeply") from error
+    if not isinstance(plan, (dict, list)):
+        raise ValueError("--plan-json takes a JSON object or list")
+    level: list[Any] = [plan]
+    for _ in range(8):  # {"fingers": [[[t, x, y]]]} is 5 levels with its numbers
+        numbers = [v for v in level if isinstance(v, (int, float))]
+        if not all(abs(n) <= sys.float_info.max for n in numbers):
+            raise ValueError("--plan-json takes finite numbers")
+        nested = [v for v in level if isinstance(v, (dict, list))]
+        level = [c for v in nested for c in (v.values() if isinstance(v, dict) else v)]
+    if level:
+        raise ValueError("--plan-json nests too deeply")
+    return plan
 
 
 def watch_action(step: dict[str, Any]) -> str:
@@ -778,9 +827,9 @@ def watch_action(step: dict[str, Any]) -> str:
             target = {"ref" if is_ref(pos[0]) else "label": pos[0]}
         return (
             "d.tap("
-            + json.dumps(target)
+            + script_json(target)
             + ","
-            + json.dumps(rename(fields, {"hold-ms": "holdMs"}))
+            + script_json(rename(fields, {"hold-ms": "holdMs"}))
             + ")"
         )
     if name == "wait" and flags.get("still") and not pos:
@@ -791,20 +840,57 @@ def watch_action(step: dict[str, Any]) -> str:
                 {"or-after": "orAfter"},
             ),
         }
-        return "d.wait(" + json.dumps(still) + ")"
+        return "d.wait(" + script_json(still) + ")"
     if (
         name == "wait"
         and len(pos) == 1
         and not flags.get("still")
         and "for" not in flags
     ):
-        return "d.wait(" + json.dumps(pos[0]) + "," + json.dumps(fields) + ")"
+        return "d.wait(" + script_json(pos[0]) + "," + script_json(fields) + ")"
     if name == "type" and len(pos) == 1:
-        return "d.type(" + json.dumps(pos[0]) + "," + json.dumps(fields) + ")"
+        return "d.type(" + script_json(pos[0]) + "," + script_json(fields) + ")"
     if name == "key" and len(pos) == 1:
         if "hold-ms" in fields:
             fields["holdMs"] = fields.pop("hold-ms")
-        return "d.key(" + json.dumps(pos[0]) + "," + json.dumps(fields) + ")"
+        return "d.key(" + script_json(pos[0]) + "," + script_json(fields) + ")"
     if name == "swipe" and 4 <= len(pos) <= 5 and not fields:
-        return "d.swipe(" + ", ".join(map(json.dumps, pos)) + ")"
-    raise ValueError("watch plans take tap, type, key, swipe and wait steps")
+        return "d.swipe(" + ", ".join(map(script_json, pos)) + ")"
+    if name == "swipe" and 4 <= len(pos) <= 5 and set(fields) == {"fingers"}:
+        points = dict(zip(("x1", "y1", "x2", "y2", "ms"), pos, strict=False))
+        return "d.swipe(" + script_json(points | fields) + ")"
+    if name.startswith("gesture-"):
+        return "d.gesture(" + script_json(watch_gesture(name[8:], pos, fields)) + ")"
+    raise ValueError("watch plans take tap, type, key, swipe, gesture and wait steps")
+
+
+def watch_gesture(kind: str, pos: list[Any], fields: dict[str, Any]) -> dict[str, Any]:
+    """one `gesture KIND ...` step's d.gesture options"""
+    out: dict[str, Any] = {"kind": kind}
+    if "expect" in fields:
+        out["expect"] = fields.pop("expect")
+    if kind == "multitouch":
+        out["plan"] = inline_plan(fields.pop("plan-json"))
+    else:
+        count = {"pinch": 3, "drag": 4, "rotate": 3}[kind]
+        if len(pos) != count:
+            raise ValueError(f"--during gesture {kind} takes {count} numbers")
+        values = [float(p) for p in pos]
+        if not all(map(math.isfinite, values)):
+            raise ValueError(f"--during gesture {kind} takes finite numbers")
+        points = [{"x": values[i], "y": values[i + 1]} for i in (0, 2) if i + 1 < count]
+        if kind == "drag":
+            out["fromPoint"], out["to"] = points
+        else:
+            out["center"] = points[0]
+            out["scale" if kind == "pinch" else "degrees"] = values[2]
+        names = {"ms": "durationMs", "hold-ms": "holdMs", "distance": "distance"}
+        for flag, name in names.items():
+            if flag in fields:
+                value = fields.pop(flag)
+                out[name] = watch_duration(value, "ms") if flag == "ms" else value
+        if "durationMs" in out:
+            out["durationMs"] = int(out["durationMs"])
+    if fields:
+        raise ValueError(f"--during gesture {kind}: no option --{next(iter(fields))}")
+    return out

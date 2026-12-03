@@ -38,6 +38,7 @@ type swipeCall struct { //nolint:govet // read order
 	ease     string
 	from, to [2]float64
 	options  common
+	fingers  int // --fingers: 1 without it
 }
 
 func parseSwipe(call *service.Request) (swipeCall, error) {
@@ -45,11 +46,21 @@ func parseSwipe(call *service.Request) (swipeCall, error) {
 	if !ok {
 		return swipeCall{}, &model.InvalidValue{Field: "swipe arguments"}
 	}
-	if err := supported("swipe", call.Args.Flags(), "--curve", "--hold-ms", "--after"); err != nil {
+	if err := supported("swipe", call.Args.Flags(), "--curve", "--hold-ms", "--after", "--fingers"); err != nil {
 		return swipeCall{}, err
 	}
 	out := swipeCall{hold: args.HoldMs, after: args.After, options: common{hard: args.Deadline, noSettle: set(args.NoSettle),
 		expect: conditionsOf(args.ExpectVisible, nil, nil, nil, args.ExpectTimeout, nil)}}
+	out.fingers = 1
+	if args.Fingers != nil {
+		if *args.Fingers != 2 && *args.Fingers != 3 {
+			return out, refusal("frostline swipe --help", "--fingers is 2 or 3 (one finger without it; gesture multitouch takes up to 5)")
+		}
+		if args.HoldMs != nil || args.After != nil {
+			return out, refusal("frostline help gesture", "a drag after a hold has one finger; for several use gesture multitouch")
+		}
+		out.fingers = int(*args.Fingers)
+	}
 	points := []*float64{args.X1, args.Y1, args.X2, args.Y2}
 	for _, value := range points {
 		if value == nil {
@@ -112,7 +123,10 @@ func durationText(ms float64) string {
 }
 
 // swipeLimit keeps a swipe within 16 ms to 60 s of app time.
-func swipeLimit(parsed gesture.Time, scale int64) error {
+func swipeLimit(parsed gesture.Time, scale int64) error { return durationLimit("swipe", parsed, scale) }
+
+// durationLimit is swipeLimit in the words of the gesture it bounds.
+func durationLimit(what string, parsed gesture.Time, scale int64) error {
 	if parsed.AppMS >= swipeMinMS-1e-9 && parsed.AppMS <= gesture.SwipeMaxMS+1e-9 {
 		return nil
 	}
@@ -120,7 +134,7 @@ func swipeLimit(parsed gesture.Time, scale int64) error {
 	if scale > 1 {
 		both = fmt.Sprintf("%s of app time = %s on the host at time scale %d", durationText(parsed.AppMS), durationText(parsed.WallMS), scale)
 	}
-	return refusal(timeHelp, "swipe duration must be %s..%s of app time; '%s' is %s", durationText(swipeMinMS),
+	return refusal(timeHelp, "%s duration must be %s..%s of app time; '%s' is %s", what, durationText(swipeMinMS),
 		durationText(gesture.SwipeMaxMS), parsed.Given, both)
 }
 
@@ -137,6 +151,7 @@ type swipeReply struct { //nolint:govet // wire key order
 	Duration int64          `json:"duration_ms"`
 	Ease     string         `json:"ease"`
 	Kick     *kick          `json:"kick"`
+	Fingers  int            `json:"fingers,omitempty"` // only with --fingers
 	Plan     model.PlanID   `json:"plan"`
 	Injector string         `json:"injector"`
 	*Watched
@@ -240,8 +255,14 @@ func (h *Swipe) serve(ctx context.Context, request Request, parsed *swipeCall) (
 		return h.drag(ctx, o, parsed, from, to, [4]float64{x0, y0, x1, y1}, moveMS)
 	}
 	plan := gesture.Swipe{X0: x0, Y0: y0, X1: x1, Y1: y1, MS: moveMS, Ease: parsed.ease, NoKick: parsed.noKick}
-	steps, err := plan.Plan()
-	if err != nil {
+	var steps []gesture.Step
+	if parsed.fingers > 1 {
+		steps, err = fingerSteps(display, gesture.Swipe{X0: from[0], Y0: from[1], X1: to[0], Y1: to[1], MS: moveMS, Ease: parsed.ease,
+			NoKick: parsed.noKick}, parsed.fingers)
+		if err != nil {
+			return Reply{}, err
+		}
+	} else if steps, err = plan.Plan(); err != nil {
 		return Reply{}, asRefusal(err)
 	}
 	kicked, err := plan.Kicked()
@@ -263,6 +284,9 @@ func (h *Swipe) serve(ctx context.Context, request Request, parsed *swipeCall) (
 	}
 	body := &swipeReply{OK: true, From: numbers(from), To: numbers(to), Duration: moveMS, Ease: ease, Plan: out.plan,
 		Injector: out.injector(), Watched: out.watched}
+	if parsed.fingers > 1 {
+		body.Fingers = parsed.fingers
+	}
 	if kicked {
 		body.Kick = &kick{PT: gesture.KickPoints, MS: gesture.KickMS}
 	}
@@ -273,6 +297,24 @@ func (h *Swipe) serve(ctx context.Context, request Request, parsed *swipeCall) (
 	}
 	body.end(o.footer(&out))
 	return reply, nil
+}
+
+// fingerSteps is the plan of a swipe by several fingers, given in interface points. Every finger must go down on the screen.
+func fingerSteps(display model.Geometry, swipe gesture.Swipe, fingers int) ([]gesture.Step, error) {
+	paths, err := swipe.Paths(fingers)
+	if err != nil {
+		return nil, asRefusal(err)
+	}
+	width, height := display.Bounds(model.SpaceInterface)
+	for _, path := range paths {
+		if at := path[0]; at.X < 0 || at.X >= float64(width) || at.Y < 0 || at.Y >= float64(height) {
+			return nil, refusal("frostline look   (the frames of what is on screen, in points)",
+				"swipe --fingers %d: a finger would go down outside the %dx%d screen at %.0f,%.0f (fingers are %d points apart, across the travel)",
+				fingers, width, height, at.X, at.Y, gesture.FingerSpacing)
+		}
+	}
+	steps, err := gesture.FitPaths(onDisplay(display, paths), float64(display.Width), float64(display.Height))
+	return steps, asRefusal(err)
 }
 
 // noMovement says what a swipe that changed nothing probably was.

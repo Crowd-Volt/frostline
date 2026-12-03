@@ -193,6 +193,9 @@ def mismatch(value: object, shape: object) -> str | None:
     assert isinstance(shape, str)
     if shape in surface()["types"]:
         return mismatch(value, surface()["types"][shape])
+    if shape == "GestureSample[][]":
+        # a finger may hold thousands of samples: the box checks them with the rules it checks a gesture file with
+        return None if isinstance(value, list) else ""
     if shape.endswith("[]"):
         return (
             None

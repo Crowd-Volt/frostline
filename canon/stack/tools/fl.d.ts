@@ -15,6 +15,9 @@ type Orientation = "portrait" | "upside-down" | "landscape-left" | "landscape-ri
 type MotionChannel = "cx" | "cy" | "w" | "h" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot";
 type MotionField = "t" | "x" | "y" | "w" | "h" | "cx" | "cy" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot" | "tx" | "ty" | "hidden" | "gone";
 type Point = { x: number; y: number };
+type GesturePlan = { fingers: GestureFingers; frame_ms?: number; semantics?: "frames" | "xctest" } | GestureFingers;
+type GestureSample = { t: number; x: number; y: number } | [number, number, number];
+type GestureFingers = GestureSample[][];
 type Rect = { x: number; y: number; w: number; h: number };
 type RegionTarget = string | Rect | { label: string } | { id: string } | { rect: Rect };
 type TapTarget = string | Point | { label: string } | { ref: string } | { id: string } | { text: string };
@@ -103,14 +106,14 @@ interface FrostlineDevice {
   /** Enter text in a field or the current focus. */
   type(text: string, options?: { into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions }): FrostlineAction;
   type(options: { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions }): FrostlineAction;
-  /** Swipe between points in interface coordinates. */
-  swipe(options: { x1: number; y1: number; x2: number; y2: number; ms?: number; curve?: "linear" | "ease" | "pan"; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
+  /** Swipe between points in interface coordinates, with one finger, or 2 or 3 (fingers) side by side 50 pt apart across the travel. */
+  swipe(options: { x1: number; y1: number; x2: number; y2: number; ms?: number; curve?: "linear" | "ease" | "pan"; fingers?: 2 | 3; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
   swipe(x1: number, y1: number, x2: number, y2: number, ms?: number): FrostlineAction;
   /** Press or hold a key or chord. d.key("back") goes back one screen: the navigation bar's back button, else the edge swipe. */
   key(options: { name: string; count?: number; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
   key(name: string, options?: { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
-  /** Pinch, drag after a hold, or play a caller-owned multi-touch plan. */
-  gesture(options: { kind: "pinch"; center: Point; scale: number; durationMs?: number; expect?: Conditions } | { kind: "drag"; fromPoint: Point; to: Point; holdMs?: number; expect?: Conditions } | { kind: "multitouch"; plan: string }): FrostlineAction;
+  /** Pinch, drag after a hold, rotate with two fingers, or play a multi-touch plan. rotate: degrees > 0 turns clockwise; the fingers are distance points apart (default 120). multitouch: plan is the object itself, never JSON.stringify of it: {fingers: [[sample, ...], ...]} or just that list; a sample is {t, x, y} (t in ms) or [t_ms, x, y]; up to 5 fingers and 64 KiB. planFile instead names a staged file. */
+  gesture(options: { kind: "pinch"; center: Point; scale: number; durationMs?: number; expect?: Conditions } | { kind: "drag"; fromPoint: Point; to: Point; holdMs?: number; expect?: Conditions } | { kind: "rotate"; center: Point; degrees: number; distance?: number; durationMs?: number; expect?: Conditions } | { kind: "multitouch"; plan: GesturePlan; expect?: Conditions } | { kind: "multitouch"; planFile: string; expect?: Conditions }): FrostlineAction;
   /** To wait for anything, use d.wait. A label: d.wait("Home") or d.wait({label, gone, contains, timeout}). A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, nor does an animation that never pauses and stays in place on up to two thirds of the screen (after 3 s), and then the reply says what moves (animating, moving_labels, still_region), so check those before you act. A screen that keeps moving fails with code timeout, and every answer about motion lists each place that keeps changing in changing ({kind: small|area|screen, rect, changes, labels}): wait for the label you need, or leave a rect out. Pass orAfter to go on after that many seconds and learn what moves (still is judged the same way either way). A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout). */
   wait(options: { label: string; gone?: boolean; contains?: boolean; timeout?: number } | { still: true; ms?: number; orAfter?: number; timeout?: number } | { ms: number }): FrostlineWait;
   wait(label: string, options?: { gone?: boolean; contains?: boolean; timeout?: number }): FrostlineWait;

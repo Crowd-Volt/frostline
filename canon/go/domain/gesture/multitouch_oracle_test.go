@@ -95,9 +95,9 @@ func TestGestureFileRefusalsShowTheShape(t *testing.T) {
 		{`[]`, "multitouch: no fingers. " + gesture.Shape},
 		{`{"fingers": 3}`, "multitouch: no fingers. " + gesture.Shape},
 		{`[[]]`, "multitouch: finger 1 is not a list of samples. " + gesture.Shape},
-		{`[[[0, 1, 2], [5, 1]]]`, "multitouch: sample 2 of finger 1 is [5, 1], not [t_ms, x, y] (three numbers). " + gesture.Shape},
-		{`[[[0, 1, 2], ["5", 1, 3]]]`, `multitouch: sample 2 of finger 1 is ["5", 1, 3], not [t_ms, x, y] (three numbers). ` + gesture.Shape},
-		{`[[[0, true, 2], [5, 1, 3]]]`, "multitouch: sample 1 of finger 1 is [0, true, 2], not [t_ms, x, y] (three numbers). " + gesture.Shape},
+		{`[[[0, 1, 2], [5, 1]]]`, "multitouch: sample 2 of finger 1 is [5, 1], not [t_ms, x, y] or {t, x, y} (three numbers). " + gesture.Shape},
+		{`[[[0, 1, 2], ["5", 1, 3]]]`, `multitouch: sample 2 of finger 1 is ["5", 1, 3], not [t_ms, x, y] or {t, x, y} (three numbers). ` + gesture.Shape},
+		{`[[[0, true, 2], [5, 1, 3]]]`, "multitouch: sample 1 of finger 1 is [0, true, 2], not [t_ms, x, y] or {t, x, y} (three numbers). " + gesture.Shape},
 	} {
 		_, err := gesture.ParseGesture([]byte(tc.file))
 		sameRefusal(t, tc.file, tc.want, err)

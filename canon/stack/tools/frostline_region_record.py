@@ -36,7 +36,7 @@ def add_watch_arguments(parser: argparse.ArgumentParser) -> None:
         required=True,
         metavar="STEPS",
         help='the screen commands to run while watching, one after the other, separated by ";" (1 to 12; tap, type, key, swipe, '
-        'wait), e.g. --during \'tap "Settings"; wait "General"\'',
+        'gesture (a plan only as --plan-json), wait), e.g. --during \'tap "Settings"; wait "General"\'',
     )
     parser.add_argument(
         "--frames",
