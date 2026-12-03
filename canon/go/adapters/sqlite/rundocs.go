@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"frostline/ports"
 )
@@ -41,30 +42,33 @@ func (s *Store) PutRunDoc(ctx context.Context, run string, kind ports.RunDocKind
 	if kind == ports.RunBoot { // the boot record is a table of its own: a core of an older kit reads it there
 		return s.PutBoot(ctx, run, doc)
 	}
-	now := s.opts.Now().UnixMilli()
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		var had int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM run_docs WHERE run_id = ? AND kind = ?`, run, string(kind)).Scan(&had); err != nil {
-			return fmt.Errorf("sqlite: put run %s %s: %w", kind, run, err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO run_docs (run_id, kind, doc, updated) VALUES (?, ?, ?, ?)
-			ON CONFLICT (run_id, kind) DO UPDATE SET doc = excluded.doc, updated = excluded.updated`, run, string(kind), string(doc), now); err != nil {
-			return fmt.Errorf("sqlite: put run %s %s: %w", kind, run, err)
-		}
-		if had != 0 { // a replace: the table did not grow
-			return nil
-		}
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM run_docs`).Scan(&n); err != nil {
-			return fmt.Errorf("sqlite: count run documents: %w", err)
-		}
-		if n > MaxRunDocs {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM run_docs WHERE (run_id, kind) IN (SELECT run_id, kind FROM run_docs ORDER BY updated LIMIT ?)`, n-MaxRunDocs); err != nil {
-				return fmt.Errorf("sqlite: trim run documents: %w", err)
-			}
-		}
+	now := s.opts.Now()
+	return s.tx(ctx, func(tx *sql.Tx) error { return putRunDocTx(ctx, tx, run, string(kind), doc, now) })
+}
+
+// putRunDocTx writes one run document inside tx and drops the oldest past MaxRunDocs.
+func putRunDocTx(ctx context.Context, tx *sql.Tx, run, kind string, doc []byte, now time.Time) error {
+	var had int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM run_docs WHERE run_id = ? AND kind = ?`, run, kind).Scan(&had); err != nil {
+		return fmt.Errorf("sqlite: put run %s %s: %w", kind, run, err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO run_docs (run_id, kind, doc, updated) VALUES (?, ?, ?, ?)
+		ON CONFLICT (run_id, kind) DO UPDATE SET doc = excluded.doc, updated = excluded.updated`, run, kind, string(doc), now.UnixMilli()); err != nil {
+		return fmt.Errorf("sqlite: put run %s %s: %w", kind, run, err)
+	}
+	if had != 0 { // a replace: the table did not grow
 		return nil
-	})
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM run_docs`).Scan(&n); err != nil {
+		return fmt.Errorf("sqlite: count run documents: %w", err)
+	}
+	if n > MaxRunDocs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM run_docs WHERE (run_id, kind) IN (SELECT run_id, kind FROM run_docs ORDER BY updated LIMIT ?)`, n-MaxRunDocs); err != nil {
+			return fmt.Errorf("sqlite: trim run documents: %w", err)
+		}
+	}
+	return nil
 }
 
 // RunDoc returns the run's document of that kind. found is false when the run has none.

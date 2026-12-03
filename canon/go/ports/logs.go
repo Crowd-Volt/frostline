@@ -35,7 +35,7 @@ type LogRun struct {
 	Changed float64
 }
 
-// RunLaunch is what the store recorded of a run's launch, beside the run's owner: where the app's logs are and the device it ran
+// RunLaunch is what the store recorded of a run's launch: where the app's logs are and the device it ran
 // on. It is how a run stays readable after its device's next `up`.
 type RunLaunch struct {
 	AppRun model.GuestPath
@@ -55,7 +55,7 @@ type LogHost interface {
 	RunOwner(ctx context.Context, run string) (string, error)
 	// RunDocReader is the store's documents about a run (the keys it holds, ...).
 	RunDocReader
-	// RunLaunch is the recorded launch of a run. found is false when none is recorded for the run's present owner, or its app-run
+	// RunLaunch is the recorded launch of a run. found is false when none is recorded for the run, or its app-run
 	// folder is gone or is a later one of the same name.
 	RunLaunch(ctx context.Context, run string) (launch RunLaunch, found bool, err error)
 	// Runs lists the run folders newest first; a name beginning with a dot is no run.

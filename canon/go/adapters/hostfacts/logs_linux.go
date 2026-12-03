@@ -114,7 +114,7 @@ func (h *LogReads) RunOwner(ctx context.Context, run string) (string, error) {
 	return owner, nil
 }
 
-// launchBook is a store that keeps, beside a run's owner, which app-run folder its launch got, as the core's does.
+// launchBook is a store that keeps, per run, which app-run folder its launch got, as the core's does.
 type launchBook interface {
 	RunLaunch(ctx context.Context, run string) (launch, device string, recorded time.Time, found bool, err error)
 }

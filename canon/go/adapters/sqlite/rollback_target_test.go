@@ -200,7 +200,7 @@ func TestTheFrozenDecoderRefusesWhatStoppedTheOldCore(t *testing.T) {
 }
 
 // The target's own statements on the owners table, FROZEN (alpha-4.38.6, adapters/sqlite/owners.go): they must run against the
-// database this core migrated, and what they change must not leave a run's launch to an owner it was not recorded for.
+// database this core migrated, and they leave a run's launch, which they do not know of, as it was.
 const (
 	rollbackOwner    = `SELECT owner FROM owners WHERE kind = ? AND name = ?`
 	rollbackSetOwner = `INSERT INTO owners (kind, name, owner, updated) VALUES (?, ?, ?, ?)
@@ -216,7 +216,9 @@ func TestTheRollbackTargetKeepsOwnersOverARecordedLaunch(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "state.sqlite")
 	store := open(t, path, sqlite.Options{})
-	owned(t, store, "alice", "r1", "r2", "r3")
+	for _, run := range []string{"r1", "r2", "r3"} {
+		must(t, store.SetOwner(ctx, sqlite.OwnerRun, run, "alice"))
+	}
 	for i, run := range []string{"r1", "r2", "r3"} {
 		launched(t, store, fmt.Sprintf("d%d", i), run, appRunOf("L"+run), boxState)
 	}
@@ -255,9 +257,9 @@ func TestTheRollbackTargetKeepsOwnersOverARecordedLaunch(t *testing.T) {
 		}
 	}
 
-	// back on this core: bob never reads what alice's launch wrote
+	// back on this core: the launches are still there
 	again := open(t, path, sqlite.Options{})
-	for run, want := range map[string]string{"r1": "", "r2": "Lr2@d1", "r3": "", "r4": ""} {
+	for run, want := range map[string]string{"r1": "Lr1@d0", "r2": "Lr2@d1", "r3": "Lr3@d2", "r4": ""} {
 		if got := recorded(t, again, run); got != want {
 			t.Errorf("%s after a rollback and back: %q, want %q", run, got, want)
 		}

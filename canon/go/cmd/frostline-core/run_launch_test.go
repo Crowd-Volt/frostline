@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"frostline/adapters/sqlite"
 	"frostline/domain/principal"
 )
 
@@ -21,8 +20,6 @@ func TestOnlyTheBoxsWriteRecordsARunsLaunch(t *testing.T) {
 	}{
 		"the box": {"d1", "r1", serviceUser, true},
 	} {
-		must(t, store.SetOwner(t.Context(), sqlite.OwnerRun, c.run, "ada"))
-		must(t, store.SetOwner(t.Context(), sqlite.OwnerDevice, c.device, "ada"))
 		doc := jsonArg(t, map[string]string{"id": "s-" + c.run, "state": "launching", "run": filepath.Join(state, "runs", c.run),
 			"app_run": filepath.Join(state, "demoapp-launch", "r", "L-"+c.run)})
 		if out, _ := sessionCall(t, h, c.as, jsonArg(t, map[string]string{"action": "put", "device": c.device, "doc": doc})); out.Code != 0 {

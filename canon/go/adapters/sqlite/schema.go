@@ -147,9 +147,8 @@ func migrations() []migration {
 			statements:  []string{`ALTER TABLE operations ADD COLUMN gesture TEXT NOT NULL DEFAULT ''`},
 		},
 		{
-			// Where a run's app logs are, beside its owner (runlaunch.go). An older core names the owners columns it reads and
-			// writes, and the new ones have defaults, so the floor stays 3. launch_owner is the owner the record was written
-			// under: an older core that gives the run another owner voids it without knowing of it.
+			// Where a run's app logs were, as columns beside its owner. Unused since the launch became a run document (runlaunch.go);
+			// kept because a schema only grows and an older core names these columns. They have defaults, so the floor stays 3.
 			version:     9,
 			compatFloor: 3,
 			statements: []string{

@@ -73,8 +73,7 @@ func (s *Store) SetOwner(ctx context.Context, kind OwnerKind, name, owner string
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO owners (kind, name, owner, updated) VALUES (?, ?, ?, ?)
-		ON CONFLICT (kind, name) DO UPDATE SET owner = excluded.owner, updated = excluded.updated,
-		launch = '', launch_device = '', launch_owner = '', launched = 0`, // a new claim is a new launch of the name
+		ON CONFLICT (kind, name) DO UPDATE SET owner = excluded.owner, updated = excluded.updated`,
 		string(kind), name, owner, s.opts.Now().UnixMilli())
 	if err != nil {
 		return fmt.Errorf("sqlite: set owner of %s %s: %w", kind, name, err)
