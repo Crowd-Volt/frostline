@@ -29,8 +29,7 @@ func nonNil[T any](v []T) []T {
 	return v
 }
 
-// stepArgv is the command line of one hidden step on the target's device. An admin's --force (the owner gate) goes last: the CLI
-// reads it before the verb. No device is the solo session by name (--solo: a caller of a shared box would else get their own
+// stepArgv is the command line of one hidden step on the target's device. No device is the solo session by name (--solo: a caller of a shared box would else get their own
 // default device's) only when solo says the verb's scope decided that (`down`'s). A launch step with no device gets no flag: the CLI
 // then means the caller's own default device on a team box, and the one session of a box with no accounts (REVIEW-1799 B1); it
 // never means the whole box because the caller named nothing.
@@ -50,9 +49,6 @@ func stepArgv(t ports.RunAs, step, phase string, flags []string, solo bool) []st
 		argv = append(argv, phase)
 	}
 	argv = append(argv, flags...)
-	if t.Force {
-		argv = append(argv, "--force")
-	}
 	return argv
 }
 

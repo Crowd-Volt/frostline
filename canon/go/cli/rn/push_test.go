@@ -58,9 +58,9 @@ cp "$HBC_SOURCE" "$out"
 n=$((n+1))
 echo $n > "$REC/count"
 printf '%s\n' "$@" > "$REC/args$n"
-cp "$2/main.jsbundle" "$REC/bundle$n"
-[ -x "$2/native" ] && echo yes > "$REC/exec$n"
-(cd "$2" && find assets EXConstants.bundle -type f 2>/dev/null | sort) > "$REC/files$n"
+cp "$3/main.jsbundle" "$REC/bundle$n"
+[ -x "$3/native" ] && echo yes > "$REC/exec$n"
+(cd "$3" && find assets EXConstants.bundle -type f 2>/dev/null | sort) > "$REC/files$n"
 echo "front $n"
 echo "front log $n" >&2
 exit "$(sed -n "${n}p" "$REC/codes")"
@@ -127,11 +127,11 @@ func TestPushUsesPathsAndOnlyCachesAfterSuccess(t *testing.T) {
 		t.Fatal("the shell's Mach-O must keep its execute bit")
 	}
 	args := r.front(t, "1")
-	if len(args) != 6 || args[0] != "push" || args[2] != "--name" || args[3] != "Demo" || args[4] != "--base" || args[5] != r.shell {
+	if len(args) != 5 || args[0] != "app" || args[1] != "add" || args[3] != "--name" || args[4] != "Demo" {
 		t.Fatalf("front args %v", args)
 	}
-	if _, err := os.Stat(args[1]); !os.IsNotExist(err) {
-		t.Fatalf("the working copy %s must be gone", args[1])
+	if _, err := os.Stat(args[2]); !os.IsNotExist(err) {
+		t.Fatalf("the working copy %s must be gone", args[2])
 	}
 
 	if code, _, _ = r.push(t, o); code != 0 || len(ptCachedApps(t, r.cache)) != 1 {
@@ -148,10 +148,6 @@ func TestPushUsesPathsAndOnlyCachesAfterSuccess(t *testing.T) {
 	cached := ptCachedApps(t, r.cache)
 	if len(cached) != 1 || ptReadScratch(t, filepath.Join(r.cache, strings.TrimSuffix(cached[0], "Info.plist")+"main.jsbundle")) != bundle1 {
 		t.Fatalf("the cache must hold the last pushed shell: %v", cached)
-	}
-	// with a cached shell the base is the cache's own copy, and --shell is no longer needed
-	if args = r.front(t, "3"); args[5] == r.shell || !strings.HasPrefix(args[5], r.cache+"/") {
-		t.Fatalf("base %q", args[5])
 	}
 
 	o.StageOnly = true

@@ -448,7 +448,7 @@ func TestDownAllStopsEveryDeviceBySession(t *testing.T) {
 	if reply.Err != nil || obj["ok"] != true || obj["count"] != float64(2) || obj["teardown"] != "complete" || obj["stable_views_released"] == nil {
 		t.Fatalf("down --all: %+v %v", reply.Err, obj)
 	}
-	if len(h.stopper.targets) == 0 || h.stopper.targets[0].Force {
+	if len(h.stopper.targets) == 0 {
 		t.Fatalf("the all-begin ran for %+v", h.stopper.targets)
 	}
 	rows, _ := obj["stopped"].([]any)

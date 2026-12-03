@@ -82,7 +82,7 @@ func TestSoloIsNamedOnlyForAStop(t *testing.T) {
 		{name: "relaunch", as: ports.RunAs{Device: "alice", RunOwnerOnly: true}, want: "--run-owner-only --device alice _runtime relaunch",
 			do: func(r Runtime, as ports.RunAs) { _, _ = r.Relaunch(t.Context(), as, &ports.RelaunchSpec{}) }},
 		{name: "stop, no device", as: ports.RunAs{Solo: true}, want: "--solo _runtime down", do: func(r Runtime, as ports.RunAs) { _ = r.End(t.Context(), as) }},
-		{name: "stop on a device", as: ports.RunAs{Device: "alice", Force: true, Solo: true}, want: "--device alice _runtime down --force",
+		{name: "stop on a device", as: ports.RunAs{Device: "alice", Solo: true}, want: "--device alice _runtime down",
 			do: func(r Runtime, as ports.RunAs) { _ = r.End(t.Context(), as) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

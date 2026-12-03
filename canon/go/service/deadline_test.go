@@ -61,5 +61,4 @@ type flagsOnly []string
 
 func (f flagsOnly) Argv() []string  { return f }
 func (f flagsOnly) Flags() []string { return f }
-func (flagsOnly) Force() bool       { return false }
 func (flagsOnly) Sub() string       { return "" }

@@ -47,9 +47,9 @@ func TestPollVerdictIsUpPollVerdict(t *testing.T) {
 func TestForceIsTheOwnerGatesUnlessClearStateTakesIt(t *testing.T) {
 	t.Parallel()
 	yes, demo := true, "Demo"
-	owner := &schema.UpArgs{Force: &yes, Target: &demo}
-	if spec := bootSpec(owner); spec.Force != nil {
-		t.Fatalf("the owner gate's --force reached the launch's own words: %v", *spec.Force)
+	alone := &schema.UpArgs{Force: &yes, Target: &demo}
+	if spec := bootSpec(alone); spec.Force != nil {
+		t.Fatalf("a --force with nothing to force reached the launch's own words: %v", *spec.Force)
 	}
 	keychain := &schema.UpArgs{Force: &yes, ClearState: &yes, Target: &demo}
 	if spec := bootSpec(keychain); spec.Force == nil || !*spec.Force {

@@ -268,7 +268,6 @@ func TestBlobUsePinsAgainstEviction(t *testing.T) {
 type blobArgs []string
 
 func (a blobArgs) Argv() []string { return a }
-func (blobArgs) Force() bool      { return false }
 func (blobArgs) Sub() string      { return "" }
 func (blobArgs) Flags() []string  { return nil }
 func (blobArgs) String() string   { return "" }

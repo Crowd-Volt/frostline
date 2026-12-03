@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,8 +16,6 @@ import (
 type Args interface {
 	// Argv is the canonical argument vector after the verb name, for the legacy adapter.
 	Argv() []string
-	// Force is the call's --force (an admin acting on another member's device).
-	Force() bool
 	// Sub is the verb's action ("data list" → "list"), when it has one.
 	Sub() string
 	// Flags are the raw flags the setup/update look-only rule reads.
@@ -275,7 +272,6 @@ func subcommand(g *schema.Grammar, fields schema.RawArgs) (string, error) {
 }
 
 func (a schemaArgs) Argv() []string { return a.argv }
-func (a schemaArgs) Force() bool    { return string(bytes.TrimSpace(a.raw["force"])) == "true" }
 func (a schemaArgs) Sub() string {
 	var s string
 	if json.Unmarshal(a.raw["action"], &s) != nil {

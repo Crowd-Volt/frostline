@@ -158,12 +158,10 @@ func (r *Reads) answerLaunch(c *service.Request, cmd string, started time.Time, 
 	return r.reply(c, cmd, started, res, func(m status.Marks) []string { return lines(m, res) })
 }
 
-// launchTarget is who the steps run as: the caller (the service for the service's own call), with the call's environment. An
-// admin's --force (the owner gate: act on another account's device) goes to the steps beside the verb's own words.
-func launchTarget(c *service.Request, args service.Args) ports.RunAs {
+// launchTarget is who the steps run as: the caller (the service for the service's own call), with the call's environment.
+func launchTarget(c *service.Request) ports.RunAs {
 	t := target(c, string(c.Device))
 	t.Env = c.Env
-	t.Force = args.Force()
 	return t
 }
 
@@ -178,8 +176,8 @@ func launchSecrets(values map[string]string) (map[string]string, error) {
 	return values, nil
 }
 
-// bootSpec is the call's typed arguments as the runtime's launch: `--force` stays only where it is the verb's own (with
-// --clear-state, beside the keychain words), else it is the owner gate's and went with the target.
+// bootSpec is the call's typed arguments as the runtime's launch: `--force` stays only where it means something (with
+// --clear-state, beside the keychain words).
 func bootSpec(a *schema.UpArgs) ports.BootSpec {
 	spec := ports.BootSpec{App: a.App, Appearance: a.Appearance, AutoAllowAlerts: a.AutoAllowAlerts,
 		ClearState: a.ClearState, Cpus: a.Cpus, Deadline: a.Deadline, Dev: a.Dev, DeviceType: a.DeviceType, Doctor: a.Doctor,
@@ -212,7 +210,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if !ok {
 		return service.Reply{}, failure(wire.CodeUsage, "up takes no arguments of that kind")
 	}
-	tgt := launchTarget(c, c.Args)
+	tgt := launchTarget(c)
 	if f := h.slotRoom(ctx, tgt); f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
@@ -444,7 +442,7 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	if !ok {
 		return service.Reply{}, failure(wire.CodeUsage, "relaunch takes no arguments of that kind")
 	}
-	tgt := launchTarget(c, c.Args)
+	tgt := launchTarget(c)
 	spec := relaunchSpec(args)
 	if c.InputFile != nil {
 		upload := ports.BootSpec{App: args.App}

@@ -285,15 +285,9 @@ func (p *pushPlan) update(ctx context.Context, cli CLI, cache string, stdout, st
 		return 0, err
 	}
 	pushLog(stderr, "native unchanged → JS-only (%d files, %.1f KB)\n", size.files, float64(size.bytes)/1024)
-	args := []string{"push", app, "--name", p.Name}
+	args := []string{"app", "add", app, "--name", p.Name} // a second add of a name replaces the first
 	if p.StageOnly {
-		args = []string{"app", "add", app, "--name", p.Name, "--no-warm"}
-	} else {
-		base := shell
-		if len(shells) == 1 {
-			base = shells[0]
-		}
-		args = append(args, "--base", base)
+		args = append(args, "--no-warm")
 	}
 	if p.Shared {
 		args = append(args, "--shared")

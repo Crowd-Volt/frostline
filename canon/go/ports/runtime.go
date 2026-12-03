@@ -22,7 +22,6 @@ type Runtime interface {
 type RunAs struct {
 	Env    map[string]string
 	Device string // "" is the caller's own default device, or the solo device when Solo says so
-	Force  bool   // an admin's --all stops every device of the box, others' too: the runtime is told it may (the owner gate)
 	// Solo names the box's solo session when Device is "": a stop's scope decides it (`down`); a launch never asks for it.
 	Solo bool
 	// RunOwnerOnly is a Code Mode call's mark: the runtime rechecks that the run it reads is the caller's own.
@@ -83,7 +82,7 @@ type BootSpec struct {
 	Doctor          *bool    `json:"doctor,omitempty"`
 	Ephemeral       *bool    `json:"ephemeral,omitempty"`
 	ExecHost        *bool    `json:"exec_host,omitempty"`
-	Force           *bool    `json:"force,omitempty"` // the keychain words' own --force (with ClearState); never the owner gate (RunAs.Force)
+	Force           *bool    `json:"force,omitempty"` // the keychain words' own --force (with ClearState)
 	FromDevice      *string  `json:"from_device,omitempty"`
 	Idle            *string  `json:"idle,omitempty"`
 	KeepKeychain    *bool    `json:"keep_keychain,omitempty"`

@@ -50,7 +50,6 @@ type downOpts struct {
 	timeout  float64
 	wait     bool
 	noRefill bool
-	force    bool // set for the children of an admin's --all: they act on other accounts' devices (stock's children skipped the owner gate)
 }
 
 func (o downOpts) words(ask lifecycle.DownAsk) ports.StopSpec {
@@ -251,7 +250,7 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 // wait for the supervisor, the end of the record, the rest of the teardown, and the background build's hold at the end.
 func (h *Down) one(ctx context.Context, c *service.Request, device string, ask lifecycle.DownAsk, o downOpts, started time.Time) (map[string]any, error) {
 	tgt, words, key := target(c, device), o.words(ask), device
-	tgt.Force, tgt.Solo = o.force, true
+	tgt.Solo = true
 	if key == "" {
 		key = soloKey
 	}

@@ -353,8 +353,7 @@ func (h *Test) reserveInputs(ctx context.Context, c *service.Request, s *stage) 
 }
 
 // words is the call's canonical command line without the words the core replaces (those that name the caller's paths and
-// the run, and the products path) and without the owner gate's --force (it stays only with --clear-state, where it is the
-// verb's own).
+// the run, and the products path); --force stays only where it means something (with --clear-state).
 func words(argv []string, drop []string, force bool, target string) []string {
 	out := make([]string, 0, len(argv))
 	for _, a := range argv {
@@ -435,7 +434,7 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	if (isSet(args.Keychain) || isSet(args.KeepKeychain)) && !isSet(args.ClearState) {
 		return h.refuse(c, started, cliFail("usage", "--keychain / --keep-keychain / --force go with --clear-state", nil))
 	}
-	tgt := launchTarget(c, c.Args)
+	tgt := launchTarget(c)
 	if !list && tgt.Device == "" {
 		device, failed := h.pickDevice(ctx)
 		if failed != nil {
@@ -828,7 +827,7 @@ func sendTree(ctx context.Context, c *service.Request, slot string, dir string, 
 // headless answers `test xctest --headless`: the logic bundle runs with the device's XCTest agent, the device chosen or started by
 // the runner (--up). What the runner said on stderr is the answer, and its exit is the verb's.
 func (h *Test) headless(ctx context.Context, c *service.Request, started time.Time, args *schema.TestXctestHeadlessArgs) (service.Reply, error) {
-	tgt := launchTarget(c, c.Args)
+	tgt := launchTarget(c)
 	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
 		return h.refuse(c, started, failureOf(err))
 	}
