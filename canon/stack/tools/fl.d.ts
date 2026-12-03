@@ -164,21 +164,21 @@ interface FrostlineMotionNamespace {
    * Example: d.motion.analyze({"element": "EaseInOut"})
    * Example: d.motion.analyze({"element": "EaseInOut", "capture": "out/tap-motion", "channel": "cx", "plot": "out/curve.png"})
    */
-  analyze(options: { element: string; capture?: string; channel?: MotionChannel; plot?: string }): FrostlineMotion;
-  analyze(element: string, options?: { capture?: string; channel?: MotionChannel; plot?: string }): FrostlineMotion;
+  analyze(options: { element: string; capture?: string | { capture: string }; channel?: MotionChannel; plot?: string }): FrostlineMotion;
+  analyze(element: string, options?: { capture?: string | { capture: string }; channel?: MotionChannel; plot?: string }): FrostlineMotion;
   /**
    * Measure missed frames. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned.
    * Example: d.motion.stutter()
    * Example: d.motion.stutter({"capture": "out/tap-motion", "element": "Badge"})
    */
-  stutter(options?: { capture?: string; element?: string }): FrostlineMotion;
+  stutter(options?: { capture?: string | { capture: string }; element?: string }): FrostlineMotion;
   /**
    * Read sampled values for a label or layer ID. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned. Every selects every Nth sample and t is always returned.
    * Example: d.motion.timeline({"element": "Badge", "every": 1, "fields": ["t", "x"]})
    * Example: d.motion.timeline({"element": "Badge", "capture": "out/tap-motion"})
    */
-  timeline(options: { element: string; capture?: string; every?: number; fields?: MotionField[] }): FrostlineMotion;
-  timeline(element: string, options?: { capture?: string; every?: number; fields?: MotionField[] }): FrostlineMotion;
+  timeline(options: { element: string; capture?: string | { capture: string }; every?: number; fields?: MotionField[] }): FrostlineMotion;
+  timeline(element: string, options?: { capture?: string | { capture: string }; every?: number; fields?: MotionField[] }): FrostlineMotion;
 }
 
 interface FrostlineNetNamespace {

@@ -1,0 +1,224 @@
+// Generated from verbs.json for the pre-run type check: one signature per method. fl.d.ts is the documented surface.
+type Appearance = "light" | "dark";
+type Orientation = "portrait" | "upside-down" | "landscape-left" | "landscape-right" | "face-up" | "face-down";
+type MotionChannel = "cx" | "cy" | "w" | "h" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot";
+type MotionField = "t" | "x" | "y" | "w" | "h" | "cx" | "cy" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot" | "tx" | "ty" | "hidden" | "gone";
+type Point = { x: number; y: number };
+type GesturePlan = { fingers: GestureFingers; frame_ms?: number; semantics?: "frames" | "xctest" } | GestureFingers;
+type GestureSample = { t: number; x: number; y: number } | [number, number, number];
+type GestureFingers = GestureSample[][];
+type Rect = { x: number; y: number; w: number; h: number };
+type RegionTarget = string | Rect | { label: string } | { id: string } | { rect: Rect };
+type TapTarget = string | Point | { label: string } | { ref: string } | { id: string } | { text: string };
+type Conditions = { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number };
+type FrostlineRegionTarget = string | FrostlineRect | { label: string } | { id: string } | { rect: FrostlineRect };
+interface FrostlineMotionMove { channel: string; class: string; duration_s: number; overshoot_pct: number; curve?: string; residual_rms: number }
+interface FrostlineWatch extends FrostlineResult {
+  frames: number; times_ms: number[]; present_times_ms: number[]; clock: string; time_scale: number; settled: boolean; frame_exact: boolean;
+  presented: number | null; expected_presented: number | null; missed_presentations: number | null; held_strip_samples: number;
+  window_ms: number; image_attached: boolean; image: { w: number; h: number; pixel_scale: number; claude_tokens: number };
+  motion: { layer?: number; moves: FrostlineMotionMove[]; tracking_gaps: number; held_frames?: number; missed_app_ticks?: number; no_track_reason?: string };
+  ended_where_expected: boolean | null;
+}
+type FrostlineLogSource = "js" | "native" | "app-stdout";
+interface FrostlineJsLog { message: string; kind?: string; level?: string }
+type FrostlineLogs = FrostlineResult & { truncated: boolean } & ({ source: "js"; lines: FrostlineJsLog[] } | { source: "native" | "app-stdout"; lines: string[] });
+interface FrostlineProbePhase { state: string; ms?: number }
+interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }
+interface FrostlinePreviousInput { cmd: string; id?: string; settled?: boolean; settle_ms?: number; settle_note?: string; effect?: { screen_changed?: boolean; tree_changed?: boolean | null; navigated?: boolean | null; target_hittable?: boolean | null; covered?: boolean | null; target?: string; note?: string } }
+interface FrostlineResult { ok: true; run_elapsed_ms: number; call_ms: number; previous_input?: FrostlinePreviousInput; [key: string]: unknown }
+interface FrostlineErrorReply { ok: false; error?: string; message?: string; [key: string]: unknown }
+interface FrostlineRect { x: number; y: number; w: number; h: number }
+interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
+interface FrostlineRow { ref?: string; label?: string; role?: string; c?: [number, number]; [key: string]: unknown }
+interface FrostlineRows extends FrostlineResult { rows: FrostlineRow[]; diff?: { added: FrostlineRow[]; removed: FrostlineRow[] } }
+interface FrostlineTree extends FrostlineResult { nodes: { [key: string]: unknown }[]; truncated?: boolean; ax_skipped?: number; ax_budget_hit?: boolean; screen: [number, number]; run_elapsed_ms: number }
+interface FrostlineArtifact {
+  id: string;
+  kind: "screenshot" | "recording" | "take" | "snapshot" | "report" | "output";
+  bytes: number;
+  created: string;
+  run: string;
+}
+interface FrostlineArtifactRange { offset?: number; length?: number }
+interface FrostlineArtifactPage { ok: true; artifacts: FrostlineArtifact[]; next: string | null }
+interface FrostlineArtifactChunk {
+  ok: true; artifact: FrostlineArtifact; offset: number; bytes: number; data_b64: string; next: number | null;
+}
+interface FrostlineArtifacts {
+  list(options?: { cursor?: string; limit?: number }): FrostlineArtifactPage;
+  read(id: string, options?: { range?: FrostlineArtifactRange }): FrostlineArtifactChunk;
+}
+interface FrostlineTeardownResource { kind: "runtime-processes" | "private-mounts" | "supervisor" | "exec" | "device"; pid?: number; count?: number; device?: string | null }
+interface FrostlineTeardown extends FrostlineLifecycle { teardown: "complete" | "already-stopped"; remaining_resources: FrostlineTeardownResource[] }
+interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number }
+interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }
+interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
+interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
+interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown }
+interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number }
+interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }
+interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moves?: FrostlineMotionMove[]; samples?: number; timeline?: { t: number; [field: string]: number | boolean | null }[]; hitch_count?: number; hitches?: { t_s: number; gap_ms: number; missed: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
+interface FrostlineMotionCapture extends FrostlineMotion { capture: string }
+interface FrostlineProbe extends FrostlineResult { origin: string; http_status: number; dns: FrostlineProbePhase | null; tcp: FrostlineProbePhase | null; tls: FrostlineProbePhase | null }
+interface FrostlineNetStatus extends FrostlineResult { address?: string; forwards?: { id: string; name?: string; port: number; reach: string; target_health?: string; localhost_mapped?: boolean }[]; ended?: { id: string; why?: string; ended_at?: number }[] }
+interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "off"; entries?: number; served?: number; misses?: number }
+interface FrostlineState extends FrostlineResult { snapshot?: string; snapshots?: { name: string; bundle_id?: string; bytes: number }[]; count?: number; bytes?: number; device?: string; removed?: string }
+interface FrostlineEnvironment extends FrostlineResult { device?: string; interface?: string | number; appearance?: Appearance; applied_scenes?: number }
+interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
+interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string }[]; truncated: boolean }
+interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
+
+type UpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean };
+type UpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean };
+type RelaunchOptions = { clearState?: boolean };
+type OnArguments = { name: string };
+type LookOptions = { image?: boolean; labels?: number; allLabels?: boolean; raw?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean };
+type WatchOptions = { target: RegionTarget; during: () => void; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect };
+type TapOptions = { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; expect?: Conditions };
+type TypeArguments = { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions };
+type TypeOptions = { into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions };
+type SwipeArguments = { x1: number; y1: number; x2: number; y2: number; ms?: number; curve?: "linear" | "ease" | "pan"; fingers?: 2 | 3; holdMs?: number; settle?: boolean; expect?: Conditions };
+type KeyArguments = { name: string; count?: number; holdMs?: number; settle?: boolean; expect?: Conditions };
+type KeyOptions = { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions };
+type WaitOptions = { gone?: boolean; contains?: boolean; timeout?: number };
+type ExpectOptions = { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number };
+type LogsOptions = { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean };
+type FrameFreezeOptions = { hz?: number };
+type FrameStepOptions = { count?: number; hz?: number; output?: string };
+type MotionStartOptions = { layers?: number; frames?: number; maxMiB?: number };
+type MotionStopOptions = { output?: string; maxMiB?: number };
+type MotionAnalyzeArguments = { element: string; capture?: string | { capture: string }; channel?: MotionChannel; plot?: string };
+type MotionAnalyzeOptions = { capture?: string | { capture: string }; channel?: MotionChannel; plot?: string };
+type MotionStutterOptions = { capture?: string | { capture: string }; element?: string };
+type MotionTimelineArguments = { element: string; capture?: string | { capture: string }; every?: number; fields?: MotionField[] };
+type MotionTimelineOptions = { capture?: string | { capture: string }; every?: number; fields?: MotionField[] };
+type NetProbeArguments = { url: string; timeout?: number };
+type NetProbeOptions = { timeout?: number };
+type NetForwardOptions = { port: number; to?: string; end?: boolean };
+type StateClearArguments = { app: string };
+type StateSaveOptions = { name: string; app: string; replace?: boolean };
+type StateRestoreArguments = { name: string };
+type StatePushOptions = { app: string; source: string; destination?: string; to?: "documents" | "files" | "home" };
+type StateRmArguments = { name: string };
+type DeviceRotateArguments = { orientation: Orientation };
+type DeviceAppearanceArguments = { style: Appearance };
+type DeviceOpenUrlArguments = { url: string; wait?: number };
+type DeviceOpenUrlOptions = { wait?: number };
+type DeviceListOptions = { all?: boolean };
+type TestXctestArguments = { project: string; target?: string; xctestrun?: string; timeout?: number; junit?: string };
+type TestXctestOptions = { target?: string; xctestrun?: string; timeout?: number; junit?: string };
+type TestFlowArguments = { file: string; output?: string; strict?: boolean };
+type TestFlowOptions = { output?: string; strict?: boolean };
+type ArtifactsListOptions = { cursor?: string; limit?: number };
+type ArtifactsReadArguments = { id: string; range?: { offset?: number; length?: number } };
+type ArtifactsReadOptions = { range?: { offset?: number; length?: number } };
+
+interface FrostlineDevice {
+  up(app: UpArguments | string, options?: UpOptions): FrostlineLifecycle;
+  down(options?: Record<string, never>): FrostlineTeardown;
+  relaunch(options?: RelaunchOptions): FrostlineLifecycle;
+  status(options?: Record<string, never>): FrostlineLifecycle;
+  on(name: OnArguments | string): FrostlineDevice;
+  look(options?: LookOptions): FrostlineLook;
+  watch(options: WatchOptions): FrostlineWatch;
+  tap(target: TapTarget | TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean } | number, options?: TapOptions | number): FrostlineAction;
+  type(text: TypeArguments | string, options?: TypeOptions): FrostlineAction;
+  swipe(x1: SwipeArguments | number, y1?: number, x2?: number, y2?: number, ms?: number): FrostlineAction;
+  key(name: KeyArguments | string, options?: KeyOptions): FrostlineAction;
+  gesture(options: { kind: "pinch"; center: Point; scale: number; durationMs?: number; expect?: Conditions } | { kind: "drag"; fromPoint: Point; to: Point; holdMs?: number; expect?: Conditions } | { kind: "rotate"; center: Point; degrees: number; distance?: number; durationMs?: number; expect?: Conditions } | { kind: "multitouch"; plan: GesturePlan; expect?: Conditions } | { kind: "multitouch"; planFile: string; expect?: Conditions }): FrostlineAction;
+  wait(predicate: () => unknown, options?: { timeout?: number; every?: number }): FrostlineWait;
+  wait(label: { label: string; gone?: boolean; contains?: boolean; timeout?: number } | { still: true; ms?: number; orAfter?: number; timeout?: number } | { ms: number } | string | { still: true; ms?: number; or_after?: number; timeout?: number }, options?: WaitOptions): FrostlineWait;
+  expect(options: ExpectOptions): FrostlineAction;
+  logs(options?: LogsOptions): FrostlineLogs;
+  autopsy(options?: Record<string, never>): FrostlineAutopsy;
+  readonly frame: FrostlineFrameNamespace;
+  readonly motion: FrostlineMotionNamespace;
+  readonly net: FrostlineNetNamespace;
+  readonly state: FrostlineStateNamespace;
+  readonly device: FrostlineDeviceNamespace;
+  readonly test: FrostlineTestNamespace;
+  readonly artifacts: FrostlineArtifactsNamespace;
+}
+declare const d: FrostlineDevice;
+
+interface FrostlineFrameNamespace {
+  freeze(options?: FrameFreezeOptions): FrostlineFrame;
+  step(options?: FrameStepOptions): FrostlineFrame;
+  resume(options?: Record<string, never>): FrostlineFrame;
+  // Advanced
+  status(options?: Record<string, never>): FrostlineFrame;
+}
+
+interface FrostlineMotionNamespace {
+  start(options?: MotionStartOptions): FrostlineMotion;
+  stop(options?: MotionStopOptions): FrostlineMotionCapture;
+  analyze(element: MotionAnalyzeArguments | string, options?: MotionAnalyzeOptions): FrostlineMotion;
+  stutter(options?: MotionStutterOptions): FrostlineMotion;
+  timeline(element: MotionTimelineArguments | string, options?: MotionTimelineOptions): FrostlineMotion;
+}
+
+interface FrostlineNetNamespace {
+  probe(url: NetProbeArguments | string, options?: NetProbeOptions): FrostlineProbe;
+  status(options?: Record<string, never>): FrostlineNetStatus;
+  forward(options: NetForwardOptions): FrostlineResult;
+}
+
+interface FrostlineStateNamespace {
+  list(options?: Record<string, never>): FrostlineState;
+  clear(app: StateClearArguments | string): FrostlineState;
+  save(options: StateSaveOptions): FrostlineState;
+  restore(name: StateRestoreArguments | string): FrostlineState;
+  push(options: StatePushOptions): FrostlineState;
+  // Advanced
+  rm(name: StateRmArguments | string): FrostlineState;
+}
+
+interface FrostlineDeviceNamespace {
+  rotate(orientation: DeviceRotateArguments | Orientation): FrostlineEnvironment;
+  appearance(style: DeviceAppearanceArguments | Appearance): FrostlineEnvironment;
+  openUrl(url: DeviceOpenUrlArguments | string, options?: DeviceOpenUrlOptions): FrostlineOpenUrl;
+  list(options?: DeviceListOptions): FrostlineDevices;
+}
+
+interface FrostlineTestNamespace {
+  xctest(project: TestXctestArguments | string, options?: TestXctestOptions): FrostlineTest;
+  flow(file: TestFlowArguments | string, options?: TestFlowOptions): FrostlineTest;
+}
+
+interface FrostlineArtifactsNamespace {
+  list(options?: ArtifactsListOptions): FrostlineArtifactPage;
+  read(id?: ArtifactsReadArguments | string, options?: ArtifactsReadOptions): FrostlineArtifactChunk;
+}
+
+type FrostlineNamespace = "frame" | "motion" | "net" | "state" | "device" | "test" | "artifacts";
+interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }
+interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced"; types?: string }
+interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }
+declare function search(query?: string | FrostlineSearchOptions): FrostlineSearchPage;
+
+interface FrostlineSelection<T> extends ReadonlyArray<T> { readonly items: T[]; readonly total: number; readonly omitted: number; readonly complete: boolean }
+interface FrostlineDeltaRow { role: string; label: string; id?: string; selected?: boolean; checked?: boolean; heading?: boolean; disabled?: boolean; value?: string; placeholder?: string; keyboard?: boolean }
+interface FrostlineMatch { role: string; label: string; c: number[]; id: string | null; selected: boolean; checked: boolean | null; heading: boolean; disabled: boolean; value: string | null; placeholder: string | null; keyboard: boolean }
+interface FrostlineAlertAction { label: string; c: number[]; ref(): string }
+interface FrostlineAlert { kind: "dialog" | "system"; title: string; error: boolean; text: FrostlineSelection<string>; actions: FrostlineSelection<FrostlineAlertAction>; action(label: string): FrostlineAlertAction }
+interface FrostlineDiff { complete: boolean; changed: {before: FrostlineDeltaRow; after: FrostlineDeltaRow}[]; added: FrostlineDeltaRow[]; removed: FrostlineDeltaRow[] | null; omitted: { changed: number; added: number; removed: number | null } }
+interface FrostlineSnapshot {
+  readonly complete: boolean; readonly source_truncated: boolean; readonly ax_skipped: number; readonly ax_budget_hit: boolean;
+  /** Up to 200 cleaned visible nodes in screen order. Rows and centers are read-only. */
+  all(max?: number): ReadonlyArray<Readonly<Omit<FrostlineMatch, "c"> & { c: readonly number[] }>>;
+  /** Filters are combined. ID is exact; text and contains fold case and quotes. */
+  find(options?: { role?: string; id?: string; text?: string; text_re?: string; contains?: string; disabled?: boolean; selected?: boolean; checked?: boolean; keyboard?: boolean; max?: number }): FrostlineSelection<FrostlineMatch>;
+  visible_text(max?: number): FrostlineSelection<string>;
+  diff(previous: FrostlineSnapshot, max?: number): FrostlineDiff;
+  alerts(max?: number): FrostlineSelection<FrostlineAlert>;
+}
+declare const fl: {
+  snapshot(): FrostlineSnapshot;
+  /** Returns the first truthy match, or null at the swipe limit or on an unchanged screen. Directions refer to the content to reveal. */
+  scroll_until<T>(predicate: (snapshot: FrostlineSnapshot) => T, options?: { dir?: "down" | "up" | "left" | "right"; max_swipes?: number; settle_ms?: number }): NonNullable<T> | null;
+  /** Dismisses at most max alerts by exact, verified action labels. */
+  dismiss_alerts(allow?: readonly string[], max?: number): string[];
+  /** Optionally check recent JS and native logs, or new entries when the script already read that source. issues says what was wrong. incomplete says why the check could not be conclusive (a truncated tree, skipped accessibility nodes, truncated logs). It stays within timeout app seconds (default 20): each log read is skipped, and reported, once the budget is spent. */
+  assert_clean(options?: { check_logs?: boolean; timeout?: number }): { ok: boolean; issues: string[]; incomplete: string[]; elapsed_ms: number };
+};

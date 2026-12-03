@@ -4616,7 +4616,8 @@
      "label: string, options?: { gone?: boolean; contains?: boolean; timeout?: number }",
      "predicate: () => unknown, options?: { timeout?: number; every?: number }",
      "options: { still: true; ms?: number; or_after?: number; timeout?: number }"
-    ]
+    ],
+    "apart": ["predicate: () => unknown, options?: { timeout?: number; every?: number }"]
    },
    "routes": {
     "wait": {
@@ -5517,7 +5518,7 @@
    "agent": {
     "path": "motion.analyze",
     "doc": "Fit animation curves for a label or layer ID. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned. Channel selects one curve, such as cx for horizontal center.",
-    "args": {"element": "string", "capture?": "string", "channel?": "MotionChannel", "plot?": "string"},
+    "args": {"element": "string", "capture?": ["string", {"capture": "string"}], "channel?": "MotionChannel", "plot?": "string"},
     "reply": "FrostlineMotion",
     "route": "motion",
     "selector": "analyze",
@@ -5527,7 +5528,7 @@
      {"element": "EaseInOut"},
      {"element": "EaseInOut", "capture": "out/tap-motion", "channel": "cx", "plot": "out/curve.png"}
     ],
-    "overloads": ["element: string, options?: { capture?: string; channel?: MotionChannel; plot?: string }"]
+    "overloads": ["element: string, options?: { capture?: string | { capture: string }; channel?: MotionChannel; plot?: string }"]
    }
   },
   "motion stutter": {
@@ -5563,7 +5564,7 @@
    "agent": {
     "path": "motion.stutter",
     "doc": "Measure missed frames. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned.",
-    "args": {"capture?": "string", "element?": "string"},
+    "args": {"capture?": ["string", {"capture": "string"}], "element?": "string"},
     "reply": "FrostlineMotion",
     "optional": true,
     "route": "motion",
@@ -5609,7 +5610,7 @@
    "agent": {
     "path": "motion.timeline",
     "doc": "Read sampled values for a label or layer ID. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned. Every selects every Nth sample and t is always returned.",
-    "args": {"element": "string", "capture?": "string", "every?": "integer", "fields?": "MotionField[]"},
+    "args": {"element": "string", "capture?": ["string", {"capture": "string"}], "every?": "integer", "fields?": "MotionField[]"},
     "reply": "FrostlineMotion",
     "route": "motion",
     "selector": "timeline",
@@ -5619,7 +5620,7 @@
      {"element": "Badge", "every": 1, "fields": ["t", "x"]},
      {"element": "Badge", "capture": "out/tap-motion"}
     ],
-    "overloads": ["element: string, options?: { capture?: string; every?: number; fields?: MotionField[] }"]
+    "overloads": ["element: string, options?: { capture?: string | { capture: string }; every?: number; fields?: MotionField[] }"]
    }
   },
   "net probe": {
