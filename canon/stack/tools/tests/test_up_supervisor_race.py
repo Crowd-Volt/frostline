@@ -7,7 +7,7 @@ to failed because /proc/<pid>/cmdline did not show the supervise command at that
 Run: python3 -m unittest canon/stack/tools/tests/test_up_supervisor_race.py
 """
 import os
-import signal
+import subprocess
 import sys
 import time
 import unittest
@@ -114,23 +114,20 @@ class SupervisorGrace(unittest.TestCase):
 
     def test_real_supervise_cmdline_still_matches(self):
         sid = 'sid-3'
-        pid = os.fork()
-        if pid == 0:
-            try:
-                os.execvp(sys.executable, [sys.executable, '-c', 'import time; time.sleep(30)', str(HERE / 'frostline.py'),
-                                           '_supervise', sid])
-            finally:
-                os._exit(1)
+        child = subprocess.Popen([sys.executable, '-c', 'import time; print(flush=True); time.sleep(30)', str(HERE / 'frostline.py'),
+                                  '_supervise', sid], stdout=subprocess.PIPE)
+        assert child.stdout is not None
         try:
-            deadline = time.time() + 5
-            s = {'id': sid, 'supervisor_pid': pid}                        # no supervisor_t: the command-line rule only
-            while not F.supervisor_alive(s) and time.time() < deadline:
-                time.sleep(0.01)
+            # Wait for the child's own code, not for supervisor_alive(): while an execve is in flight the command line reads
+            # empty, which counts as alive for ANY session id (_pid_in_exec), so the second assertion below saw True.
+            self.assertEqual(child.stdout.readline(), b'\n')
+            s = {'id': sid, 'supervisor_pid': child.pid}                  # no supervisor_t: the command-line rule only
             self.assertTrue(F.supervisor_alive(s))
             self.assertFalse(F.supervisor_alive(dict(s, id='another-sid')))
         finally:
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+            child.kill()
+            child.wait()
+            child.stdout.close()
 
 
 class UpPoll(unittest.TestCase):

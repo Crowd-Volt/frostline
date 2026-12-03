@@ -120,36 +120,41 @@ func openDB(ctx context.Context, path string, opts *Options, chain func() []migr
 	return s, nil
 }
 
-// busyWait is how long a connection waits for a lock another one holds; busyRetry is how often connect tries again inside it.
+// busyWait is how long a statement waits for a lock another connection holds; openWait is how long an open waits behind the
+// other openers, trying again every busyRetry. A new database's switch to WAL, each migration and the core store's boot
+// reconcile are done by one process at a time, and on a loaded box that queue is longer than one statement's wait.
 const (
 	busyWait  = 2 * time.Second
+	openWait  = 30 * time.Second
 	busyRetry = 5 * time.Millisecond
 )
 
 // connect makes the pool's first connection, which applies the DSN's pragmas. Switching a database that is not in WAL mode yet
 // (a new one) is the one lock busy_timeout does not cover: the connection holds a read lock while it asks for the exclusive one,
 // so SQLite answers SQLITE_BUSY at once instead of calling the busy handler (waiting there could deadlock). Processes that open
-// a new database together therefore try again here, for as long as busy_timeout waits for every other lock. The mode is in the
-// file after the first success, so a later open does not meet this.
+// a new database together therefore try again here (whileBusy). The mode is in the file after the first success, so a later
+// open does not meet this.
 func connect(ctx context.Context, db *sql.DB) error {
-	deadline, cancel := context.WithTimeout(ctx, busyWait)
+	if err := whileBusy(ctx, db.PingContext); err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	return nil
+}
+
+// whileBusy runs do again while it answers SQLITE_BUSY, for up to openWait.
+func whileBusy(ctx context.Context, do func(context.Context) error) error {
+	deadline, cancel := context.WithTimeout(ctx, openWait)
 	defer cancel()
 	var last error
 	err := sampler.Until(deadline, sampler.Retry, busyRetry, func(context.Context) (bool, error) {
-		last = db.PingContext(ctx) // the caller's context: a try that started is not cut short by the retry window
-		if busy(last) {
-			return false, nil
-		}
-		if last != nil {
-			return true, fmt.Errorf("connect: %w", last)
-		}
-		return true, nil
+		last = do(ctx) // the caller's context: a try that started is not cut short by the retry window
+		return !busy(last), nil
 	})
-	if err != nil && ctx.Err() == nil && busy(last) {
-		return fmt.Errorf("connect: %w", last) // the window ran out: the database stayed locked, say so, not "deadline"
+	if last != nil && (err == nil || ctx.Err() == nil) {
+		return last // its own failure; or the window ran out and the database stayed locked: say so, not "deadline"
 	}
 	if err != nil {
-		return fmt.Errorf("connect: %w", err)
+		return fmt.Errorf("wait for the lock: %w", err)
 	}
 	return nil
 }

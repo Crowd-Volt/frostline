@@ -327,16 +327,24 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(call.args[0][-5:-2], ['down', '--session', session_id])
         self.assertLess(record['seconds'], 5)
 
+    @staticmethod
+    def watchdogs() -> set[threading.Thread]:
+        return {t for t in threading.enumerate() if 'watchdog' in t.name}
+
+    def assert_no_watchdog_left(self, before: set[threading.Thread]) -> None:
+        """Only the threads started since `before` count, each joined: a count also fell when a thread an earlier test left
+        ended mid-test, and the equality failed under load (2026-12-03)."""
+        started = self.watchdogs() - before
+        for thread in started:
+            thread.join(30)
+        self.assertEqual([t.name for t in started if t.is_alive()], [])
+
     def test_a_build_that_raises_still_stops_its_watchdog_and_releases_the_lock(self) -> None:
-        before = len([t for t in threading.enumerate() if 'watchdog' in t.name])
+        before = self.watchdogs()
         with mock.patch.object(F, '_bg_cache_diagnostics', side_effect=RuntimeError('boom')), self.assertRaises(RuntimeError):
             self.adoption(alive=[True, True, False])
         self.assertFalse(F._bg_busy())
-        for _ in range(100):
-            if len([t for t in threading.enumerate() if 'watchdog' in t.name]) <= before:
-                break
-            time.sleep(0.05)
-        self.assertEqual(len([t for t in threading.enumerate() if 'watchdog' in t.name]), before)
+        self.assert_no_watchdog_left(before)
 
     def test_setup_worker_records_the_admission_of_a_warm_up_that_ended_by_itself(self) -> None:
         result, launched, _ = self.adoption(alive=[True, True, False], cache={'state': 'admitted', 'key': 'k1'},
@@ -347,16 +355,9 @@ class CacheFailure(unittest.TestCase):
 
     def test_a_finished_build_leaves_no_watchdog_thread_behind(self) -> None:
         # REVIEW-1559 r2: a leaked watchdog kept calling the globally patched time.sleep of later tests
-        def watchdogs() -> list[str]:
-            return [t.name for t in threading.enumerate() if 'watchdog' in t.name]
-
-        before = len(watchdogs())
+        before = self.watchdogs()
         self.adoption(alive=[True, True, False])
-        for _ in range(100):
-            if len(watchdogs()) <= before:
-                break
-            time.sleep(0.05)
-        self.assertEqual(len(watchdogs()), before)
+        self.assert_no_watchdog_left(before)
 
     def test_setup_worker_takes_down_a_warm_up_that_outlives_its_bound(self) -> None:
         past = F.time.time() - 300

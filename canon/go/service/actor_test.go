@@ -430,10 +430,10 @@ func TestACrashedLoopIsRebuiltAroundTheCallsStillRunning(t *testing.T) {
 	if e := <-waited; e == nil || e.Code != wire.CodeServiceRestarting || e.Effect != wire.EffectNone {
 		t.Fatalf("the waiter heard %v", e)
 	}
+	after := d.inspect("d1") // the loop answers this only after its rebuild: the waiter was answered during it
 	if got, _ := cause.Load().(error); !errors.Is(got, errDeviceRestarted) || !watchEnded.Load() {
 		t.Fatalf("the running call was not cancelled (%v) or its watch not ended", got)
 	}
-	after := d.inspect("d1")
 	if !slices.Equal(after.Running, []string{"m1"}) || len(after.Waiting) != 0 || after.Watcher != "m1" || after.Holder != "m1" {
 		t.Fatalf("the rebuilt device lost the running call: %+v", after)
 	}

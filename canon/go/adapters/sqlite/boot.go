@@ -26,7 +26,7 @@ func (s *Store) reconcileBoot(ctx context.Context) error {
 	if current == "" {
 		return &model.InvalidValue{Field: "kernel boot ID"}
 	}
-	return s.tx(ctx, func(tx *sql.Tx) error {
+	reconcile := func(tx *sql.Tx) error {
 		var previous string
 		err := tx.QueryRowContext(ctx, `SELECT boot_id FROM host_boot WHERE singleton = 1`).Scan(&previous)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -44,7 +44,10 @@ func (s *Store) reconcileBoot(ctx context.Context) error {
 			return fmt.Errorf("sqlite: write journal boot ID: %w", writeErr)
 		}
 		return nil
-	})
+	}
+	// Part of every open, so it waits behind the other openers as the WAL switch and the migrations do. Running it again is
+	// safe: it writes only while the stored boot ID differs.
+	return whileBusy(ctx, func(ctx context.Context) error { return s.tx(ctx, reconcile) })
 }
 
 func (s *Store) endPriorBoot(ctx context.Context, tx *sql.Tx) error {

@@ -49,7 +49,7 @@ static const struct fl_ts_page2 *pg;
 static long long last_mono, last_real;
 static _Atomic long long g_max;
 static _Atomic int stop;
-struct res { long long reads, back_self, back_cross, back_real, max_back_ns; };
+struct res { _Atomic long long reads; long long back_self, back_cross, back_real, max_back_ns; };
 static long long now(int clk) { struct timespec t; clock_gettime(clk, &t); return (long long)t.tv_sec * 1000000000LL + t.tv_nsec; }
 static void *run(void *arg) {
     struct res *r = arg; long long prev = 0, prev_real = 0;
@@ -68,11 +68,22 @@ static void *run(void *arg) {
     }
     return NULL;
 }
+/* The reader runs until told to stop, never for a span of wall time: "ready" once every thread has read, then for each
+   "more K" line "ok" once every thread has read K more times. A thread that cannot make a read ends the program (exit 3). */
+static struct res r[4];
+static void await_reads(long long k) {
+    long long from[4]; for (int i = 0; i < 4; i++) from[i] = atomic_load(&r[i].reads);
+    long long end = now(CLOCK_MONOTONIC) + 120000000000LL;
+    for (int i = 0; i < 4; i++) while (atomic_load(&r[i].reads) - from[i] < k) { if (now(CLOCK_MONOTONIC) > end) exit(3); usleep(200); }
+}
 int main(int argc, char **argv) {
     int fd = open(argv[1], O_RDONLY); pg = mmap(0, 4096, PROT_READ, MAP_SHARED, fd, 0); close(fd);
-    double secs = atof(argv[2]); struct res r[4] = {0}; pthread_t t[4];
+    pthread_t t[4];
     for (int i = 0; i < 4; i++) pthread_create(&t[i], NULL, run, &r[i]);
-    usleep((useconds_t)(secs * 1e6)); atomic_store(&stop, 1);
+    await_reads(1); puts("ready"); fflush(stdout);
+    char line[64]; long long k;
+    while (fgets(line, sizeof line, stdin) && sscanf(line, "more %lld", &k) == 1) { await_reads(k); puts("ok"); fflush(stdout); }
+    atomic_store(&stop, 1);
     long long reads = 0, bs = 0, bc = 0, br = 0, mb = 0;
     for (int i = 0; i < 4; i++) { pthread_join(t[i], NULL); reads += r[i].reads; bs += r[i].back_self; bc += r[i].back_cross; br += r[i].back_real; if (r[i].max_back_ns > mb) mb = r[i].max_back_ns; }
     printf("{\"reads\": %lld, \"back_self\": %lld, \"back_cross\": %lld, \"back_real\": %lld, \"max_back_ns\": %lld, \"fallbacks\": %llu}\n", reads, bs, bc, br, mb, fl_ts_page_fallback_count);
@@ -142,6 +153,49 @@ int main(int argc, char **argv) {
 '''
 
 
+class PausingClock:
+    """`time` for one writer, whose test-only stall (a sleep of STALL inside a switch) lasts until the test has seen what it
+    needs. Every other sleep of the writer is a real one."""
+    STALL = 3600.0
+
+    def __init__(self):
+        self.paused, self.release = threading.Event(), threading.Event()
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def sleep(self, seconds):
+        if seconds != self.STALL:
+            return time.sleep(seconds)
+        self.paused.set()
+        if not self.release.wait(60):
+            raise AssertionError('the paused writer was never released')
+        self.release.clear()
+        self.paused.clear()
+
+
+class Reader:
+    """the C reader on one page"""
+    def __init__(self, binary, page):
+        self.proc = subprocess.Popen([str(binary), str(page)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert self.proc.stdout.readline() == 'ready\n', self.proc.wait()
+
+    def more(self, k):
+        """Returns once every thread has made k more reads."""
+        self.proc.stdin.write('more %d\n' % k)
+        self.proc.stdin.flush()
+        assert self.proc.stdout.readline() == 'ok\n', self.proc.wait()
+
+    def result(self):
+        out, _ = self.proc.communicate(timeout=150)
+        assert self.proc.returncode == 0, self.proc.returncode
+        return json.loads(out)
+
+    def cpu_seconds(self):
+        f = Path('/proc/%d/stat' % self.proc.pid).read_text().rsplit(')', 1)[1].split()
+        return (int(f[11]) + int(f[12])) / os.sysconf('SC_CLK_TCK')
+
+
 @unittest.skipUnless(shutil.which('cc') and SERIES, 'needs a C compiler and the D251 series patch')
 class DeviceReaderRace(unittest.TestCase):
     @classmethod
@@ -157,63 +211,79 @@ class DeviceReaderRace(unittest.TestCase):
     def tearDownClass(cls):
         cls.d.cleanup()
 
-    def race(self, secs, writer):
-        d = Path(tempfile.mkdtemp(dir=self.d.name))
-        page = time_page_class()(d / 'page', 1, time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME))
-        self.addCleanup(page.close)
-        page._arm(wait=True)
-        proc = subprocess.Popen([str(self.reader), str(d / 'page'), str(secs)], stdout=subprocess.PIPE, text=True)
-        time.sleep(0.05)
-        switches = writer(page, secs - 0.1)
-        out, _ = proc.communicate(timeout=secs + 30)
-        return json.loads(out), switches
+    def page_and_reader(self):
+        page = self.fresh_page()
+        page._arm(wait=True)   # the switches under test find step slices asked for long enough ago
+        reader = Reader(self.reader, page.path)
+        self.addCleanup(reader.proc.wait)
+        self.addCleanup(reader.proc.kill)
+        return page, reader
+
+    def paused_switch(self, page, n, stall_at):
+        """Start a switch and return with the writer held at `stall_at`: (the clock to release it with, its thread)."""
+        clock = type(page)._switch.__globals__['time'] = PausingClock()   # this page's class alone (time_page_class)
+        page.stall_at, page.stall_s = stall_at, clock.STALL
+        writer = threading.Thread(target=page.switch, args=(n,))
+        writer.start()
+        self.addCleanup(clock.release.set)
+        self.assertTrue(clock.paused.wait(60), 'the writer reached its pause')
+        return clock, writer
+
+    def finish(self, clock, writer):
+        clock.release.set()
+        writer.join(60)
+        self.assertFalse(writer.is_alive())
 
     def test_no_backward_step_switching_every_millisecond(self):
-        def writer(page, secs):
-            t_end, k, ns = time.monotonic() + secs, 0, (1, 6, 64, 2, 1, 8)
-            while time.monotonic() < t_end:
+        page, reader = self.page_and_reader()
+        enough, made = threading.Event(), []
+        def write():
+            k, ns = 0, (1, 6, 64, 2, 1, 8)
+            while k < 600 or not enough.is_set():
                 page.switch(ns[k % len(ns)])
                 k += 1
-                time.sleep(0.001)
-            return k
-        r, k = self.race(3.0, writer)
-        self.assertGreater(k, 300)
+                time.sleep(0.001)   # the cadence under test, not a wait for anything
+            made.append(k)
+        writer = threading.Thread(target=write)
+        writer.start()
+        self.addCleanup(writer.join, 60)
+        self.addCleanup(enough.set)
+        reader.more(2500)   # every thread read this often while the writer was switching
+        enough.set()
+        writer.join(60)
+        r = reader.result()
+        self.assertGreaterEqual(made[0], 600)
         self.assertGreater(r['reads'], 10000)
-        self.assertEqual((r['back_self'], r['back_cross'], r['back_real']), (0, 0, 0), (r, k))
+        self.assertEqual((r['back_self'], r['back_cross'], r['back_real']), (0, 0, 0), (r, made))
 
     def test_a_writer_paused_after_the_cap_blocks_nobody_and_nothing_steps_back(self):
-        def writer(page, secs):
-            page.stall_s, page.stall_at = 0.3, 2   # paused with the cap written, before the new segment, three times
-            for n in (6, 1, 8):
-                page.switch(n)
-            page.stall_s = 0
-            return 3
-        r, k = self.race(1.5, writer)
-        self.assertGreater(r['reads'], 10000, 'readers ran while the writer was paused')
+        page, reader = self.page_and_reader()
+        for n in (6, 1, 8):   # paused with the cap written, before the new segment, three times
+            clock, writer = self.paused_switch(page, n, 2)
+            reader.more(1000)   # readers ran while the writer was paused
+            self.finish(clock, writer)
+        r = reader.result()
+        self.assertGreater(r['reads'], 10000)
         self.assertEqual((r['back_self'], r['back_cross'], r['back_real']), (0, 0, 0), r)
 
     def test_a_writer_paused_before_the_cap_leaves_readers_asleep_not_spinning(self):
-        d = Path(tempfile.mkdtemp(dir=self.d.name))
-        page = time_page_class()(d / 'page', 1, time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME))
-        self.addCleanup(page.close)
-        page._arm(wait=True)
-        proc = subprocess.Popen([str(self.reader), str(d / 'page'), '1.5'], stdout=subprocess.PIPE, text=True)
-        time.sleep(0.4)
-        def cpu():
-            f = Path('/proc/%d/stat' % proc.pid).read_text().rsplit(')', 1)[1].split()
-            return (int(f[11]) + int(f[12])) / os.sysconf('SC_CLK_TCK')
-        th = threading.Thread(target=lambda: (page.__setattr__('stall_at', 1), page.__setattr__('stall_s', 0.6), page.switch(6)))
-        c0 = cpu(); th.start(); time.sleep(0.5); c1 = cpu(); th.join()
-        r = json.loads(proc.communicate(timeout=30)[0])
-        self.assertLess(c1 - c0, 0.5, '4 readers used %.2f CPU-s in 0.5 s while waiting: they spin' % (c1 - c0))
+        page, reader = self.page_and_reader()
+        clock, writer = self.paused_switch(page, 6, 1)
+        reader.more(2)   # at least one read of every thread began and ended inside the pause
+        c0, t0 = reader.cpu_seconds(), time.monotonic()
+        time.sleep(0.5)   # the span the CPU use is measured over
+        used, span = reader.cpu_seconds() - c0, time.monotonic() - t0
+        self.finish(clock, writer)
+        r = reader.result()
+        self.assertLess(used, span, '4 readers used %.2f CPU-s in %.2f s while waiting: they spin' % (used, span))
         self.assertGreater(r['fallbacks'], 0, r)
         self.assertEqual((r['back_self'], r['back_cross'], r['back_real']), (0, 0, 0), r)
 
     def test_a_page_that_never_settles_returns_last_good_values(self):
-        def writer(page, secs):
-            os.pwrite(page.fd, struct.pack('<2q', -1, -1), page.OFF_PEND)
-            return 0
-        r, _ = self.race(0.65, writer)
+        page, reader = self.page_and_reader()
+        os.pwrite(page.fd, struct.pack('<2q', -1, -1), page.OFF_PEND)
+        reader.more(3)   # every read after the first of these found the page unsettled and still returned
+        r = reader.result()
         self.assertGreater(r['fallbacks'], 4, r)
         self.assertEqual((r['back_self'], r['back_cross'], r['back_real']), (0, 0, 0), r)
 

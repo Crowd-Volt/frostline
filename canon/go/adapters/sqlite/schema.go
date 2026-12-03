@@ -243,7 +243,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		if m.version <= version {
 			continue
 		}
-		err := s.tx(ctx, func(tx *sql.Tx) error {
+		apply := func(tx *sql.Tx) error {
 			// Another process that opened the same database may have applied it since the version was read above: the
 			// transaction holds the write lock, so this read is the truth.
 			var current int
@@ -266,8 +266,8 @@ func (s *Store) migrate(ctx context.Context) error {
 				return fmt.Errorf("sqlite: migration %d: %w", m.version, err)
 			}
 			return nil
-		})
-		if err != nil {
+		}
+		if err := whileBusy(ctx, func(ctx context.Context) error { return s.tx(ctx, apply) }); err != nil {
 			return err
 		}
 	}

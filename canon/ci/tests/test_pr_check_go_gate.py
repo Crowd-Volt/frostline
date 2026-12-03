@@ -199,7 +199,7 @@ class Beside(unittest.TestCase):
 
             def running():
                 try:
-                    return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+                    return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] not in ('Z', 'X')   # X: being reaped
                 except OSError:
                     return False
             while running() and time.monotonic() < deadline:

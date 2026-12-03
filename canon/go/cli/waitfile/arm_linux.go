@@ -15,7 +15,12 @@ import (
 // armInotify watches the folder the path lives in (or the nearest one above it that exists, when the path's own folders are not
 // made yet): a file made, finished or moved into place wakes the wait, which then looks at the path once. Whoever writes the
 // file is the user's own tool; the watch tells us when it did, and the look decides what it wrote.
-func armInotify(ctx context.Context, path string) (func(context.Context, time.Duration) bool, func()) {
+func armInotify(_ context.Context, path string) (func(context.Context, time.Duration) bool, func()) {
+	return armLooking(path, foreignLook)
+}
+
+// armLooking is armInotify with its longest wait between two looks given.
+func armLooking(path string, look time.Duration) (func(context.Context, time.Duration) bool, func()) {
 	folder := filepath.Dir(path)
 	for {
 		if info, err := os.Stat(folder); err == nil && info.IsDir() {
@@ -38,12 +43,12 @@ func armInotify(ctx context.Context, path string) (func(context.Context, time.Du
 	}
 	if child := nextBelow(folder, path); child != "" { // a folder made between the stat and the watch: its events were not seen
 		watch.Close()
-		return armInotify(ctx, path)
+		return armLooking(path, look)
 	}
 	wait := func(ctx context.Context, within time.Duration) bool {
 		waiter.Reset()
 		waiter.Add(watch.Fd(), unix.POLLIN)
-		if _, err := waiter.Wait(ctx, time.Now().Add(min(within, foreignLook))); err != nil { // NFS and the like send no events
+		if _, err := waiter.Wait(ctx, time.Now().Add(min(within, look))); err != nil { // NFS and the like send no events
 			return false
 		}
 		watch.Drain()

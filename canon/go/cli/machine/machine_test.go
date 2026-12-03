@@ -141,8 +141,8 @@ case "$1 $2" in
 "net forward")
   case "$4" in --end) rm -f $S/fwd-$3; echo '{"ok":true}';; *) next; echo "$n $n.5" > $S/fwd-$3; echo "{\"ok\":true,\"forward\":{\"id\":\"$3\",\"pid\":$n,\"since\":$n.5}}";; esac;;
 "rn up")
-  if [ -e $S/slow-up ]; then trap 'echo "{\"ok\":false,\"error\":\"rn\",\"message\":\"interrupted while the RN session started\"}"; exit 130' TERM; sleep 1 & wait $!; fi
-  if [ -e $S/deaf-up ]; then trap '' TERM; sleep 1; fi
+  if [ -e $S/slow-up ]; then trap 'echo "{\"ok\":false,\"error\":\"rn\",\"message\":\"interrupted while the RN session started\"}"; exit 130' TERM; : > $S/armed; sleep 1 & wait $!; fi
+  if [ -e $S/deaf-up ]; then trap '' TERM; : > $S/armed; sleep 1; fi
   next; echo $n > $S/keeper
   echo "{\"ok\":true,\"keeper_pid\":$n,\"run\":\"/state/run-$n\"}";;
 "rn status")
@@ -342,14 +342,18 @@ func TestTheEndWaitsForACallStillRunning(t *testing.T) {
 			session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
 			answered := make(chan *codemode.Record, 1)
 			go func() { answered <- session.Call(t.Context(), codemode.ToolRN, upCall()) }()
-			deadline := time.Now().Add(5 * time.Second)
-			for len(lines(t, log)) < 1 || lines(t, log)[0] == "" {
+			// The call says when its TERM handling is in place: after a fixed 200 ms a loaded box had not reached the `trap` yet and
+			// the end killed a call that was to ignore it ("the session ended before rn finished").
+			deadline := time.Now().Add(time.Minute)
+			for {
+				if _, err := os.Stat(filepath.Join(dir, "armed")); err == nil {
+					break
+				}
 				if time.Now().After(deadline) {
 					t.Fatal("rn up never started")
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			time.Sleep(200 * time.Millisecond) // it is inside its second now
 			session.End(t.Context())
 			select {
 			case got := <-answered:
