@@ -130,6 +130,44 @@ class Ratchet(unittest.TestCase):
         self.save(ledger)
         self.check(1, f'{SMALL}: left "port" but the file still exists')
 
+    def reclassify(self, lines=10, reason='root ruling: never ported'):
+        ledger = self.ledger()
+        ledger['port'].pop(SMALL, None)
+        ledger['ops'][SMALL] = 'a runtime engine behind a seam'
+        ledger['reclassified'] = [{'path': SMALL, 'lines': lines, 'reason': reason}]
+        self.save(ledger)
+        return ledger
+
+    def test_a_recorded_reclassification_moves_a_port_file_to_ops_and_drops_the_baseline(self):
+        self.reclassify()
+        self.check(0, 'PORT LOC 100, 1 files')
+
+    def test_a_reclassification_needs_the_recorded_count_and_a_reason(self):
+        self.reclassify(lines=9)
+        self.check(1, 'bad "reclassified" entry', f'{SMALL}: left "port"')
+        self.reclassify(reason=' ')
+        self.check(1, 'bad "reclassified" entry')
+
+    def test_a_reclassification_must_land_in_ops(self):
+        ledger = self.reclassify()
+        del ledger['ops'][SMALL]
+        self.save(ledger)
+        self.check(1, 'bad "reclassified" entry', f'{SMALL}: new Python file')
+
+    def test_an_old_reclassification_buys_nothing_and_is_append_only(self):
+        self.reclassify()
+        self.commit('reclassify')
+        self.base = self.git('rev-parse', 'HEAD').strip()
+        ledger = self.ledger()
+        del ledger['port'][BIG]
+        ledger['ops'][BIG] = 'also not really'
+        ledger['reclassified'].append(ledger['reclassified'][0])
+        self.save(ledger)
+        self.check(1, f'{BIG}: left "port"')
+        ledger['reclassified'] = []
+        self.save(ledger)
+        self.check(1, '"reclassified" is append only')
+
     def raised(self, lines, kind):
         self.write(BIG, 100 + lines)
         ledger = self.ledger()

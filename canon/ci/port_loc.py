@@ -8,6 +8,8 @@ canon/ci/port_ledger.json records:
            why it is not PORT. canon/extensions holds no Python since `rn` moved into the Go front (#1729): its markers,
            observer source and examples are data, so a new Python file there is refused like anywhere else
   raises   the permitted growth: {"lines": N, "kind": "fix" | "security", "reason": "..."}; append only
+  reclassified  a root ruling that a PORT file is not PORT: {"path": P, "lines": N, "reason": "..."}; append only.
+           The file leaves "port" for "ops" in the same change, N is its recorded count, and the baseline drops by N
 
   python3 canon/ci/port_loc.py [--since REV]   PORT LOC, files left, and the change since REV (the weekly number)
   python3 canon/ci/port_loc.py --check         the gate pr_check runs
@@ -124,14 +126,28 @@ def record_findings(root, ledger):
 
 def base_findings(root, ledger, previous, cap=FIX_CAP):
     """The ledger against the one at the merge base: a change cannot just write itself a higher number."""
-    findings = [f'{path}: left "port" but the file still exists; a PORT file leaves the list only when it is deleted'
-                for path in sorted(set(previous['port']) - set(ledger['port'])) if (root / path).is_file()]
-    forgotten = set(previous['port']) | set(previous['retired'])
-    forgotten -= set(ledger['port']) | set(ledger['retired'])
-    findings += [f'{path}: keep it under "retired"' for path in sorted(forgotten)]
-
     def keys(entries):
         return Counter(json.dumps(entry, sort_keys=True) for entry in entries)
+
+    findings = []
+    if keys(previous.get('reclassified', [])) - keys(ledger.get('reclassified', [])):
+        findings.append('"reclassified" is append only: an earlier entry was changed or removed')
+    moved = {}
+    for entry in (keys(ledger.get('reclassified', [])) - keys(previous.get('reclassified', []))).elements():
+        entry = json.loads(entry)
+        path = entry.get('path')
+        if (path not in previous['port'] or entry.get('lines') != previous['port'][path] or path in ledger['port']
+                or path not in ledger['ops'] or not str(entry.get('reason', '')).strip()):
+            findings.append(f'bad "reclassified" entry {entry}: need a path that was in "port", its recorded "lines", '
+                            'the path moved to "ops" in this change, and a reason')
+        else:
+            moved[path] = entry['lines']
+    findings += [f'{path}: left "port" but the file still exists; a PORT file leaves the list only when it is deleted '
+                 'or root reclassifies it ("reclassified")'
+                 for path in sorted(set(previous['port']) - set(ledger['port']) - set(moved)) if (root / path).is_file()]
+    forgotten = set(previous['port']) | set(previous['retired'])
+    forgotten -= set(ledger['port']) | set(ledger['retired']) | set(moved)
+    findings += [f'{path}: keep it under "retired"' for path in sorted(forgotten)]
 
     if keys(previous['raises']) - keys(ledger['raises']):
         findings.append('"raises" is append only: an earlier entry was changed or removed')
