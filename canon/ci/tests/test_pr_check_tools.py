@@ -30,9 +30,9 @@ class Skips(unittest.TestCase):
         return rc, out.getvalue()
 
     def test_a_listed_reason_is_counted_and_passes(self):
-        rc, out = self.report({('s', 't.A.test_a'): 'needs clang-19 (a lab)'}, True)
+        rc, out = self.report({('s', 't.A.test_a'): 'needs root (the privileges are real)'}, True)
         self.assertEqual(rc, 0, out)
-        self.assertIn('1 x needs clang-19', out)
+        self.assertIn('1 x needs root', out)
 
     def test_an_unlisted_reason_fails_on_a_runner_and_warns_elsewhere(self):
         skipped = {('s', 't.A.test_a'): 'no Go toolchain'}
@@ -49,7 +49,7 @@ class Skips(unittest.TestCase):
         self.assertTrue(rows)
         for row in rows:
             self.assertTrue(row['reason'] and row['why'], row)
-        for tool in ('Go toolchain', 'node', 'goru'):   # these come with the check: skipping for them is never expected
+        for tool in ('Go toolchain', 'node', 'goru', 'clang'):   # the check or the runner has these: skipping for them is never expected
             self.assertFalse([r for r in rows if tool in r['reason']], tool)
 
     def test_a_skip_is_recorded_with_its_reason(self):

@@ -2,10 +2,6 @@
  "_doc": "Why a test may skip in a check. pr_check counts every skip; on a check runner a reason that no line here starts fails the check. Add a line only with why the runner cannot have what the test needs; a tool that can be fetched belongs in canon/ci/test_tools.py instead. Remove a line when its tests run.",
  "skips": [
   {
-   "reason": "needs clang-19",
-   "why": "the pool has no LLVM 19; installing it is a design decision that is still open"
-  },
-  {
    "reason": "needs root (the privileges are real)",
    "why": "the check runs unprivileged; these cases run as root by hand"
   },
