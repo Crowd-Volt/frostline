@@ -1,7 +1,7 @@
-From 356e233507e3a88d31dea7c8031cff29477c69e7 Mon Sep 17 00:00:00 2001
+From bb9d166f9e252643815491a83051772efb41c786 Mon Sep 17 00:00:00 2001
 From: Frostline indium wave2 <noreply@frostline.invalid>
 Date: Wed, 2 Dec 2026 17:42:18 +0000
-Subject: [PATCH 74/74] feat(indium): visibility results through occlusion
+Subject: [PATCH 74/75] feat(indium): visibility results through occlusion
  queries
 
 setVisibilityResultMode threw "not supported" and the layer never called it,
@@ -23,7 +23,7 @@ pool lifetime); lab/probes/encoderprobe on a device for the counts.
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  private-include/indium/device.private.hpp     |   8 +
- private-include/indium/dynamic-vk.hpp         |   7 +
+ private-include/indium/dynamic-vk.hpp         |   6 +
  .../indium/render-command-encoder.private.hpp |  21 ++
  src/indium/device.cpp                         |  23 ++
  src/indium/regenerate-visibility-resolve.sh   |  17 ++
@@ -32,7 +32,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  src/indium/visibility-resolve.ll              |  89 ++++++++
  test/run-air-tests.sh                         |  17 +-
  .../visibility-results/visibility-results.cpp | 164 +++++++++++++++
- 10 files changed, 607 insertions(+), 9 deletions(-)
+ 10 files changed, 606 insertions(+), 9 deletions(-)
  create mode 100644 src/indium/regenerate-visibility-resolve.sh
  create mode 100644 src/indium/visibility-resolve-air.hpp
  create mode 100644 src/indium/visibility-resolve.ll
@@ -65,10 +65,10 @@ index 08d5bf7..0205027 100644
  		/**
  		 * Held around every submission to and presentation on `graphicsQueue()`.
 diff --git a/private-include/indium/dynamic-vk.hpp b/private-include/indium/dynamic-vk.hpp
-index 62ba510..b56fdfd 100644
+index 62ba510..0c2a43d 100644
 --- a/private-include/indium/dynamic-vk.hpp
 +++ b/private-include/indium/dynamic-vk.hpp
-@@ -100,6 +100,13 @@ namespace Indium {
+@@ -100,6 +100,12 @@ namespace Indium {
  			_macro(vkCmdDispatch) \
  			_macro(vkCmdDraw) \
  			_macro(vkCmdDrawIndirect) \
@@ -77,7 +77,6 @@ index 62ba510..b56fdfd 100644
 +			_macro(vkResetQueryPool) \
 +			_macro(vkCmdBeginQuery) \
 +			_macro(vkCmdEndQuery) \
-+			_macro(vkGetQueryPoolResults) \
 +			_macro(vkCmdCopyQueryPoolResults) \
  			_macro(vkCmdDrawIndexedIndirect) \
  			_macro(vkCmdDispatchIndirect) \
@@ -202,7 +201,7 @@ index 0000000..e53f2cc
 +	echo "}"
 +} > "$here/visibility-resolve-air.hpp"
 diff --git a/src/indium/render-command-encoder.cpp b/src/indium/render-command-encoder.cpp
-index 916c1db..510439a 100644
+index 916c1db..a62f36e 100644
 --- a/src/indium/render-command-encoder.cpp
 +++ b/src/indium/render-command-encoder.cpp
 @@ -11,6 +11,7 @@
@@ -217,7 +216,7 @@ index 916c1db..510439a 100644
  };
  
  Indium::PrivateRenderCommandEncoder::~PrivateRenderCommandEncoder() {
-+	// pools of an encoder that never ended its encoding (an ended one handed them to the completion handler)
++	// the pools stay with the encoder, which the command buffer holds until it is destroyed: ended or dropped, they go here
 +	for (auto pool: _visibilityPools) {
 +		DynamicVK::vkDestroyQueryPool(_privateDevice->device(), pool, nullptr);
 +	}

@@ -1,0 +1,205 @@
+From b4ce74265b9a3dc6aa48d10f1bb5e5f2b54f8084 Mon Sep 17 00:00:00 2001
+From: Frostline indium wave4 <noreply@frostline.invalid>
+Date: Wed, 2 Dec 2026 23:56:01 +0000
+Subject: [PATCH] fix(iridium): size a byte-typed threadgroup argument by the
+ type it is accessed as
+
+ggml's kernels declare one `threadgroup char*` and cast it to the type they
+compute in (`(threadgroup float*) shmem`). With opaque pointers the cast
+leaves no instruction, so the argument was a Workgroup array of char and the
+first float access was refused ("getelementptr reinterprets threadgroup
+memory"). When every load, store and getelementptr through such an argument
+uses one wider type, declare the array with that type; the host's length is in
+bytes and Indium divides it by the stride it is told. Mixed types and any
+other use keep the declared type and are refused as before.
+---
+ src/iridium/air.cpp | 119 ++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 115 insertions(+), 4 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index d9de10a..2322603 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -4,6 +4,7 @@
+ #include <map>
+ #include <set>
+ #include <unordered_map>
++#include <unordered_set>
+ #include <iridium/air.hpp>
+ #include <iridium/bits.hpp>
+ #include <iridium/spirv.hpp>
+@@ -1774,6 +1775,76 @@ static bool airIsThreadgroupBuffer(LLVMValueRef parameterOperand) {
+ 	return space && DynamicLLVM::LLVMIsAConstantInt(space) && DynamicLLVM::LLVMConstIntGetZExtValue(space) == 3;
+ }
+ 
++static LLVMTypeRef unwrapSingleFieldStruct(LLVMTypeRef type, size_t* depth = nullptr) {
++	size_t n = 0;
++	while (type && DynamicLLVM::LLVMGetTypeKind(type) == LLVMStructTypeKind &&
++		DynamicLLVM::LLVMCountStructElementTypes(type) == 1) {
++		auto elem = DynamicLLVM::LLVMStructGetTypeAtIndex(type, 0);
++		if (!elem) break;
++		type = elem;
++		++n;
++	}
++	if (depth) *depth = n;
++	return type;
++}
++
++// The one wider type every access through a byte-typed threadgroup argument uses, or null. ggml declares one
++// `threadgroup char*` and casts it to the type it computes in (`(threadgroup float*) shmem`); with opaque pointers the cast
++// leaves only the type of the loads, stores and getelementptrs. A logical SPIR-V array cannot be read as another type, so
++// such an argument is an array of that type (the host's length is in bytes either way). Mixed types, calls and any other
++// use keep the declared type, and the access that disagrees is refused as before.
++static LLVMTypeRef threadgroupByteArgumentType(LLVMValueRef argument) {
++	LLVMTypeRef found = nullptr;
++	std::vector<LLVMValueRef> pending { argument };
++	std::unordered_set<LLVMValueRef> seen { argument };
++	auto isByte = [](LLVMTypeRef type) {
++		return DynamicLLVM::LLVMGetTypeKind(type) == LLVMIntegerTypeKind && DynamicLLVM::LLVMGetIntTypeWidth(type) == 8;
++	};
++	auto isAllowedScalar = [](LLVMTypeRef type) {
++		auto kind = DynamicLLVM::LLVMGetTypeKind(type);
++		if (kind == LLVMHalfTypeKind || kind == LLVMFloatTypeKind) return true;
++		if (kind == LLVMIntegerTypeKind) {
++			unsigned w = DynamicLLVM::LLVMGetIntTypeWidth(type);
++			return w == 16 || w == 32 || w == 64;
++		}
++		return false;
++	};
++	while (!pending.empty()) {
++		auto pointer = pending.back();
++		pending.pop_back();
++		for (auto use = DynamicLLVM::LLVMGetFirstUse(pointer); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++			auto user = DynamicLLVM::LLVMGetUser(use);
++			if (!DynamicLLVM::LLVMIsAInstruction(user)) return nullptr;
++			LLVMTypeRef type = nullptr;
++			bool follow = false;
++			switch (DynamicLLVM::LLVMGetInstructionOpcode(user)) {
++				case LLVMLoad: type = DynamicLLVM::LLVMTypeOf(user); break;
++				case LLVMStore:
++					if (DynamicLLVM::LLVMGetOperand(user, 0) == pointer) return nullptr;
++					type = DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(user, 0));
++					break;
++				case LLVMGetElementPtr:
++					type = DynamicLLVM::LLVMGetGEPSourceElementType(user);
++					if (isByte(type)) type = nullptr; // a byte offset says nothing about the element
++					follow = true;
++					break;
++				case LLVMPHI: case LLVMSelect: follow = true; break;
++				default: return nullptr;
++			}
++			if (type) {
++				type = unwrapSingleFieldStruct(type);
++				auto kind = DynamicLLVM::LLVMGetTypeKind(type);
++				bool ok = isAllowedScalar(type) || (kind == LLVMVectorTypeKind && isAllowedScalar(DynamicLLVM::LLVMGetElementType(type)));
++				if (!ok) return nullptr;
++				if (found && found != type) return nullptr;
++				found = type;
++			}
++			if (follow && seen.insert(user).second) pending.push_back(user);
++		}
++	}
++	return found;
++}
++
+ // lab 3 v71 (L3-0374): an access through an object's first member at offset 0. LLVM drops a leading zero struct-field or
+ // array-element step ("getelementptr [16 x Row], ptr %grid" for Grid { [16 x Row] }, "store <4 x float>, ptr %m" for
+ // { [2 x <4 x float>] }) because the address is the same. A logical object (local, constant, threadgroup) has no address to
+@@ -2367,9 +2438,26 @@ static Iridium::SPIRV::ResultID threadgroupElementGEP(Iridium::SPIRV::Builder& b
+ 	auto signed64Type = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, true));
+ 	SPIRV::ResultID step = SPIRV::ResultIDInvalid;
+ 	std::vector<SPIRV::ResultID> prefix;
++	size_t skip = 0;
+ 	auto sourceInfo = builder.reverseLookupType(llvmTypeToSPIRVType(builder, llSource));
++	size_t unwrapDepth = 0;
++	auto unwrapped = unwrapSingleFieldStruct(llSource, &unwrapDepth);
+ 	if (llvmTypeToSPIRVType(builder, llSource) == view.elementType) {
+ 		step = indices[0];
++	} else if (unwrapDepth > 0 && llvmTypeToSPIRVType(builder, unwrapped) == view.elementType) {
++		// single-field storage wrapper (e.g. __msl::hstore1 { half }, __msl::s16store { i16 }): same layout as its member
++		while (skip < unwrapDepth && 1 + skip < indices.size()) {
++			auto op = DynamicLLVM::LLVMGetOperand(inst, unsigned(2 + skip));
++			if (!DynamicLLVM::LLVMIsAConstantInt(op) || DynamicLLVM::LLVMConstIntGetZExtValue(op) != 0) break;
++			++skip;
++		}
++		if (1 + skip < indices.size() && skip < unwrapDepth) {
++			throw ImpossibleResultID("getelementptr reinterprets threadgroup memory");
++		}
++		step = indices[0];
++		if (1 + skip == indices.size()) {
++			resultType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Workgroup, view.elementType, 8));
++		}
+ 	} else if (sourceInfo && view.elementSize != 0 && allocationSize(*sourceInfo) == view.elementSize &&
+ 		firstMemberPath(builder, view.elementType, llvmTypeToSPIRVType(builder, llSource), prefix)) {
+ 		// the element's first member, as big as the element: the first index still counts elements
+@@ -2386,7 +2474,7 @@ static Iridium::SPIRV::ResultID threadgroupElementGEP(Iridium::SPIRV::Builder& b
+ 	builder.setResultType(index, signed64Type);
+ 	std::vector<SPIRV::ResultID> chain { index };
+ 	chain.insert(chain.end(), prefix.begin(), prefix.end());
+-	chain.insert(chain.end(), indices.begin() + 1, indices.end());
++	chain.insert(chain.end(), indices.begin() + 1 + skip, indices.end());
+ 	auto resID = builder.encodeAccessChain(resultType, view.object, chain);
+ 	if (tlsElementViews && chain.size() == 1) {
+ 		(*tlsElementViews)[resID] = IridiumElementView { view.object, index, view.elementType, view.elementSize };
+@@ -4758,10 +4846,13 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				throw ImpossibleResultID("threadgroup memory argument without a type, a size or a valid index");
+ 			}
+ 			LayoutFreeScope layoutFree(true);
+-			auto elementType = spirvTypeForAIRTypeName(builder, _module.get(), llvmMDStringToStringView(typeNameNode), llparam, elementSize);
++			auto accessed = elementSize == 1 ? threadgroupByteArgumentType(llparam) : nullptr;
++			auto elementType = accessed ? llvmTypeToSPIRVType(builder, accessed)
++				: spirvTypeForAIRTypeName(builder, _module.get(), llvmMDStringToStringView(typeNameNode), llparam, elementSize);
+ 			auto element = builder.reverseLookupType(elementType);
+ 			size_t stride = element ? allocationSize(*element) : elementSize;
+-			SPIRV::Type arrayTypeInst(SPIRV::Type::ArrayTag {}, elementType, 1, stride, element ? element->alignment : std::max<size_t>(elementAlignment, 1));
++			size_t align = element ? element->alignment : std::max<size_t>(elementAlignment, 1);
++			SPIRV::Type arrayTypeInst(SPIRV::Type::ArrayTag {}, elementType, 1, stride, align);
+ 			arrayTypeInst.layoutFree = true;
+ 			arrayTypeInst.arrayLengthSpecID = kThreadgroupSpecBase + uint32_t(location);
+ 			auto arrayType = builder.declareType(arrayTypeInst);
+@@ -4775,7 +4866,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			builder.associateExistingResultID(first, llparamVal);
+ 			builder.setResultType(first, elementPtrType);
+ 			elementViews[first] = IridiumElementView { var, zero, elementType, stride };
+-			funcInfo.threadgroupArguments.push_back(ThreadgroupArgumentInfo { location, stride, elementAlignment, kThreadgroupSpecBase + uint32_t(location) });
++			funcInfo.threadgroupArguments.push_back(ThreadgroupArgumentInfo { location, stride, align, kThreadgroupSpecBase + uint32_t(location) });
+ 		} else if (kind == "air.buffer" || kind == "air.visible_function_table") {
+ 			// find the location index info
+ 			size_t infoIdx = 0;
+@@ -6314,6 +6405,18 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 									return true;
+ 								}()) {
+ 								break;
++							} else if (auto targetType = builder.reverseLookupType(opType.targetType);
++								loadType && targetType &&
++								((loadType->backingType == SPIRV::Type::BackingType::Integer || loadType->backingType == SPIRV::Type::BackingType::FloatingPoint) &&
++								 (targetType->backingType == SPIRV::Type::BackingType::Integer || targetType->backingType == SPIRV::Type::BackingType::FloatingPoint) &&
++								 loadType->size == targetType->size)) {
++								// LLVM O2 lowers pure half/float copies to same-width integer loads; bitcast the loaded value
++								auto raw = builder.encodeLoad(opType.targetType, op, 0);
++								builder.setResultType(raw, opType.targetType);
++								auto resID = builder.encodeBitcast(type, raw);
++								builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++								builder.setResultType(resID, type);
++								break;
+ 							} else {
+ 								std::string at;
+ 								if (auto printed = DynamicLLVM::LLVMPrintValueToString(inst)) { at = printed; DynamicLLVM::LLVMDisposeMessage(printed); }
+@@ -6426,6 +6529,14 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 									return true;
+ 								}()) {
+ 								break;
++							} else if (auto targetType = builder.reverseLookupType(opType.targetType);
++								valueType && targetType &&
++								((valueType->backingType == SPIRV::Type::BackingType::Integer || valueType->backingType == SPIRV::Type::BackingType::FloatingPoint) &&
++								 (targetType->backingType == SPIRV::Type::BackingType::Integer || targetType->backingType == SPIRV::Type::BackingType::FloatingPoint) &&
++								 valueType->size == targetType->size)) {
++								// LLVM O2 lowers pure half/float copies to same-width integer stores; bitcast before storing
++								val = builder.encodeBitcast(opType.targetType, val);
++								builder.setResultType(val, opType.targetType);
+ 							} else {
+ 								std::string at;
+ 								if (auto printed = DynamicLLVM::LLVMPrintValueToString(inst)) { at = printed; DynamicLLVM::LLVMDisposeMessage(printed); }
+-- 
+2.43.0
+

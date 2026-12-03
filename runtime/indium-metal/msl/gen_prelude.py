@@ -45,6 +45,7 @@ typedef signed char int8_t; typedef unsigned char uint8_t; typedef short int16_t
 typedef int int32_t; typedef unsigned int uint32_t; typedef long int64_t; typedef unsigned long uint64_t;
 """)
 VTYPES = ["float", "int", "uint", "char", "uchar", "long", "ulong"] + ([] if HALF_IS_FLOAT else ["half"]) + ([] if SHORT_IS_INT else ["short", "ushort"])
+w("typedef short __msl_real_short; typedef unsigned short __msl_real_ushort;")   # Metal's 16-bit width, for function constants
 if SHORT_IS_INT:
     w("#ifndef FLMSL_REVERSE_BITS_TYPECHECK\n#define short int\ntypedef uint ushort;\n#else\ntypedef unsigned short ushort;\n#endif")
 else:
@@ -175,6 +176,25 @@ void __air_workgroup_barrier(uint) __asm__("air.wg.barrier") __attribute__((conv
 FLMSL_INLINE __attribute__((convergent)) void threadgroup_barrier(mem_flags flags) { __air_workgroup_barrier(uint(flags)); }
 }""")
 
+# SIMD-group functions (MSL 6.9) as Apple's AIR intrinsics, which Iridium translates for scalars: air.simd_<op>[.<s|u>].<type>.
+# Vector forms apply the scalar one per component, with the same lanes. half is float, short/ushort are int/uint here.
+w("namespace metal {")
+w("void __air_simdgroup_barrier(uint) __asm__(\"air.simdgroup.barrier\") __attribute__((convergent, noduplicate));")
+w("FLMSL_INLINE __attribute__((convergent)) void simdgroup_barrier(mem_flags flags) { __air_simdgroup_barrier(uint(flags)); }")
+simd_types = [("float", "f32"), ("int", "s.i32"), ("uint", "u.i32")]
+simd_unary = ["sum", "product", "min", "max", "prefix_inclusive_sum", "prefix_exclusive_sum", "prefix_inclusive_product", "prefix_exclusive_product", "broadcast_first"]
+simd_indexed = ["shuffle", "shuffle_up", "shuffle_down", "shuffle_xor", "broadcast"]
+for op in simd_unary + ["and", "or", "xor"] + simd_indexed:
+    lane, use = (", uint lane", ", lane") if op in simd_indexed else ("", "")
+    for t, k in simd_types:
+        if t == "float" and op in ("and", "or", "xor"):
+            continue
+        w(f"{t} __air_simd_{op}_{t}({t}{', uint' if lane else ''}) __asm__(\"air.simd_{op}.{k}\") __attribute__((convergent));")
+        w(f"FLMSL_INLINE __attribute__((convergent)) {t} simd_{op}({t} x{lane}) {{ return __air_simd_{op}_{t}(x{use}); }}")
+        for n in (2, 3, 4):
+            parts = ", ".join(f"__air_simd_{op}_{t}(x[{i}]{use})" for i in range(n))
+            w(f"FLMSL_INLINE __attribute__((convergent)) {t}{n} simd_{op}({t}{n} x{lane}) {{ return ({t}{n})({parts}); }}")
+w("}")
 # AIR intrinsic declarations and the metal:: wrappers
 w("namespace metal {")
 UN = ["floor", "ceil", "trunc", "round", "rint", "fract", "sqrt", "rsqrt", "exp", "exp2", "log", "log2", "sin", "cos",
@@ -650,14 +670,21 @@ if HALF_IS_FLOAT:
     w("struct hstore1 { __msl_real_half v; hstore1() = default; hstore1(const hstore1&) = default; hstore1& operator=(const hstore1&) = default;"
       " FLMSL_INLINE hstore1(const __constant hstore1& o) : v(o.v) {}"
       " FLMSL_INLINE float __f() const { return (float)v; } FLMSL_INLINE float __f() const __constant { return (float)v; } FLMSL_INLINE operator float() const { return (float)v; } FLMSL_INLINE operator float() const __constant { return (float)v; }"
-      " FLMSL_INLINE hstore1& operator=(float f) { v = (__msl_real_half)f; return *this; } };")
+      " FLMSL_INLINE hstore1& operator=(float f) { v = (__msl_real_half)f; return *this; }"
+      + "".join(f" FLMSL_INLINE hstore1& operator{o}=(float f) {{ v = (__msl_real_half)((float)v {o} f); return *this; }}" for o in "+-*/") + " };")
     for n in (2, 3, 4):
         w(f"struct hstore{n} {{ __msl_real_half{n} v; hstore{n}() = default; hstore{n}(const hstore{n}&) = default; hstore{n}& operator=(const hstore{n}&) = default;"
           f" FLMSL_INLINE hstore{n}(const __constant hstore{n}& o) : v(o.v) {{}}"
           f" FLMSL_INLINE float{n} __f() const {{ return __builtin_convertvector(v, float{n}); }} FLMSL_INLINE float{n} __f() const __constant {{ return __builtin_convertvector(v, float{n}); }}"
           f" FLMSL_INLINE operator float{n}() const {{ return __builtin_convertvector(v, float{n}); }}"
           f" FLMSL_INLINE operator float{n}() const __constant {{ return __builtin_convertvector(v, float{n}); }}"
-          f" FLMSL_INLINE hstore{n}& operator=(float{n} f) {{ v = __builtin_convertvector(f, __msl_real_half{n}); return *this; }} }};")
+          f" FLMSL_INLINE float operator[](int i) const {{ return (float)v[i]; }}"
+          f" FLMSL_INLINE float operator[](int i) const __constant {{ return (float)v[i]; }}"
+          f" FLMSL_INLINE hstore{n}& operator=(float{n} f) {{ v = __builtin_convertvector(f, __msl_real_half{n}); return *this; }}"
+          + "".join(f" FLMSL_INLINE hstore{n}& operator{o}=(float{n} f) {{ v = __builtin_convertvector(__builtin_convertvector(v, float{n}) {o} f, __msl_real_half{n}); return *this; }}" for o in "+-*/") + " };")
+    for n in (2, 3, 4):   # floatN(halfPointer[i]), and a half4 element among constructor arguments
+        w(f"template<> struct vtr<hstore{n}> {{ static constexpr int n = {n}; typedef float e; static constexpr bool vec = true; }};")
+        w(f"template<class V> FLMSL_INLINE V cvt(hstore{n} a) {{ float{n} v = a; return __builtin_convertvector(v, V); }}")
     w("// lab 3 v131: packed_halfN storage in buffer structs: N 16-bit halves, alignment 2 (Metal's packed layout). packed_halfN")
     w("// is packed_floatN in compute code; a struct field of it took 4N bytes, so DemoApp's MoonShadowInstance was 44 bytes")
     w("// instead of Metal's 32 and instances[i] read past the buffer (a fault in llvmpipe's vertex fetch).")
@@ -671,14 +698,20 @@ if HALF_IS_FLOAT:
           f" FLMSL_INLINE phstore{n}(const __constant phstore{n}& o) : {copyc} {{}}"
           f" FLMSL_INLINE float{n} __f() const {{ {tof} }} FLMSL_INLINE float{n} __f() const __constant {{ {tof} }}"
           f" FLMSL_INLINE operator float{n}() const {{ {tof} }} FLMSL_INLINE operator float{n}() const __constant {{ {tof} }}"
-          f" FLMSL_INLINE phstore{n}& operator=(float{n} f) {{ {assign} return *this; }} }};")
+          f" FLMSL_INLINE float operator[](int i) const {{ return ((float{n})*this)[i]; }}"
+          f" FLMSL_INLINE float operator[](int i) const __constant {{ return ((float{n})*this)[i]; }}"
+          f" FLMSL_INLINE phstore{n}& operator=(float{n} f) {{ {assign} return *this; }}"
+          + "".join(f" FLMSL_INLINE phstore{n}& operator{o}=(float{n} f) {{ float{n} t = (float{n})*this {o} f; *this = t; return *this; }}" for o in "+-*/") + " };")
+        w(f"template<> struct vtr<phstore{n}> {{ static constexpr int n = {n}; typedef float e; static constexpr bool vec = true; }};")
+        w(f"template<class V> FLMSL_INLINE V cvt(phstore{n} a) {{ float{n} v = a; return __builtin_convertvector(v, V); }}")
     w("// lab 3 v131: 16-bit storage behind buffer pointers. short/ushort are computed as 32-bit (SHORT_IS_INT), so a")
     w("// `device const ushort *grid` was read with a 4-byte stride: wrong values, and past the buffer at large indices")
     w("// (DemoApp's venue-pack look reads a ushort light grid). flmslc retypes such pointers and references to these.")
     for name, st, ct in (("u16store", "uint16_t", "uint"), ("s16store", "int16_t", "int")):
         w(f"struct {name} {{ {st} v; {name}() = default; {name}(const {name}&) = default; {name}& operator=(const {name}&) = default;"
           f" FLMSL_INLINE {name}(const __constant {name}& o) : v(o.v) {{}} FLMSL_INLINE operator {ct}() const {{ return v; }}"
-          f" FLMSL_INLINE operator {ct}() const __constant {{ return v; }} FLMSL_INLINE {name}& operator=({ct} x) {{ v = ({st})x; return *this; }} }};")
+          f" FLMSL_INLINE operator {ct}() const __constant {{ return v; }} FLMSL_INLINE {name}& operator=({ct} x) {{ v = ({st})x; return *this; }}"
+          + "".join(f" FLMSL_INLINE {name}& operator{o}=({ct} x) {{ v = ({st})(({ct})v {o} x); return *this; }}" for o in "+-*/") + " };")
     # lab 3 v136: shortN/ushortN fields of buffer structs. A `short2 pos_scale[2]` member took 8 bytes per element (int2), so
     # MapLibre 6.31's SymbolInstance was 88 bytes instead of Metal's 44 and every instanced label read the wrong record (the
     # map's street and place names never drew). Metal's layout: short2 4 bytes (align 4), short3 and short4 8 (align 8).
@@ -695,9 +728,32 @@ if HALF_IS_FLOAT:
               f" FLMSL_INLINE {name}{n}(const __constant {name}{n}& o) : {copyc} {{}}"
               f" FLMSL_INLINE {ct}{n} __f() const {{ {tov} }} FLMSL_INLINE {ct}{n} __f() const __constant {{ {tov} }}"
               f" FLMSL_INLINE operator {ct}{n}() const {{ {tov} }} FLMSL_INLINE operator {ct}{n}() const __constant {{ {tov} }}"
-              f" FLMSL_INLINE {name}{n}& operator=({ct}{n} f) {{ {assign} return *this; }} }};")
+              f" FLMSL_INLINE {ct} operator[](int i) const {{ return (({ct}{n})*this)[i]; }}"
+              f" FLMSL_INLINE {ct} operator[](int i) const __constant {{ return (({ct}{n})*this)[i]; }}"
+              f" FLMSL_INLINE {name}{n}& operator=({ct}{n} f) {{ {assign} return *this; }}"
+              + "".join(f" FLMSL_INLINE {name}{n}& operator{o}=({ct}{n} f) {{ {ct}{n} t = ({ct}{n})*this {o} f; *this = t; return *this; }}" for o in "+-*/") + " };")
             w(f"template<> struct vtr<{name}{n}> {{ static constexpr int n = {n}; typedef {ct} e; static constexpr bool vec = true; }};")
             w(f"template<class V> FLMSL_INLINE V cvt({name}{n} a) {{ {ct}{n} v = a; return __builtin_convertvector(v, V); }}")
+    # half matrices in memory (MSL table 2.5): halfCxR is C columns of halfR storage, so half3x3 is 24 bytes and half4x4
+    # 32, aligned as one column. Computation is the float matrix: the conversions and operator[] need no source rewrite. A
+    # constant column reads as floatR; a device or thread column is the hstoreR itself, so element writes reach memory.
+    for c in (2, 3, 4):
+        for r in (2, 3, 4):
+            H, M, C = f"hmat{c}x{r}", f"metal::float{c}x{r}", f"float{r}"
+            value = f"return {M}(" + ", ".join(f"columns[{i}].__f()" for i in range(c)) + ");"
+            store = " ".join(f"columns[{i}] = m.columns[{i}];" for i in range(c))
+            copy = f"for (int i = 0; i < {c}; i++) columns[i].v = o.columns[i].v;"
+            # columns are copied one by one: a defaulted copy is a memcpy, which Iridium does not translate between buffers
+            copy_from = f"FLMSL_INLINE {H}(const {H}& o) {{ {copy} }}"
+            w(f"struct {H} {{ hstore{r} columns[{c}]; {H}() = default; {copy_from} FLMSL_INLINE {H}& operator=(const {H}& o) {{ {copy} return *this; }}"
+              f" FLMSL_INLINE {H}(const __constant {H}& o) {{ {copy} }}"
+              f" FLMSL_INLINE {H}({M} m) {{ {store} }}"
+              f" FLMSL_INLINE operator {M}() const {{ {value} }} FLMSL_INLINE operator {M}() const __constant {{ {value} }}"
+              f" FLMSL_INLINE {C} operator[](int i) const {{ return columns[i].__f(); }}"
+              f" FLMSL_INLINE {C} operator[](int i) const __constant {{ return columns[i].__f(); }}"
+              f" FLMSL_INLINE hstore{r}& operator[](int i) {{ return columns[i]; }}"
+              f" FLMSL_INLINE {H}& operator=({M} m) {{ {store} return *this; }}"
+              f" FLMSL_INLINE {H}& operator=(const __constant {H}& o) {{ {copy} return *this; }} }};")
     w("} // namespace __msl")
 # vec<T, N> is the ext vector type itself, so N is deducible from a vec<float, N> parameter (Rive's floatBitsToUint)
 w("namespace metal { template<class T, int N> using vec = T __attribute__((ext_vector_type(N))); }")

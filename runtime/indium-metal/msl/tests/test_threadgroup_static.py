@@ -33,9 +33,9 @@ class StaticWorkgroup(unittest.TestCase):
     self.assertEqual(valid.returncode,0,valid.stderr)
     self.assertIn('i32 2, i32 3, i32 '+str(size)+', i32 '+str(alignment),(d/'compile/air.ll').read_text())
 
- def test_unknown_pointer_extent_is_refused_by_function_and_parameter(self):
+ def test_unknown_array_extent_is_refused_by_function_and_parameter(self):
   for use in ('scratch[lane]','scratch[2]'):
-   source='#include <metal_stdlib>\nusing namespace metal;\nkernel void unknownExtent(device float*out [[buffer(0)]],uint lane [[thread_index_in_threadgroup]],threadgroup float* scratch [[threadgroup(0)]]){out[lane]='+use+';}'
+   source='#include <metal_stdlib>\nusing namespace metal;\nkernel void unknownExtent(device float*out [[buffer(0)]],uint lane [[thread_index_in_threadgroup]],threadgroup float scratch[4] [[threadgroup(0)]]){out[lane]='+use+';}'
    with self.assertRaisesRegex(m.UnsupportedThreadgroupMemory,'allocation extent.*scratch.*unknownExtent'):
     m.compile_msl(source)
 
@@ -51,7 +51,7 @@ class StaticWorkgroup(unittest.TestCase):
 
 
  def test_refusal_lists_every_entry_omitted_with_the_source_module(self):
-  source='#include <metal_stdlib>\nusing namespace metal;\nkernel void good(device float*out [[buffer(0)]]){out[0]=1;}\nkernel void bad(threadgroup float* scratch){scratch[0]=1;}'
+  source='#include <metal_stdlib>\nusing namespace metal;\nkernel void good(device float*out [[buffer(0)]]){out[0]=1;}\nkernel void bad(threadgroup float scratch[4]){scratch[0]=1;}'
   with self.assertRaises(m.UnsupportedThreadgroupMemory) as caught:
    m.compile_msl(source)
   self.assertEqual(caught.exception.functions,['good','bad'])

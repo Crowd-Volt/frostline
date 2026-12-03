@@ -420,8 +420,95 @@ def dialect_identifiers(source):
         if match['word'] in _DIALECT_WORDS else match[0], source)
 
 
-HALF_FIELD = re.compile(r'^(\s*(?:const\s+)?)half([234]?)(?=\s+[A-Za-z_])')
-HALF_ARRAY = re.compile(r'\barray<\s*half([234]?)\s*,')
+# <simd/simd.h> names the 16-bit vectors and matrices again: `typedef half2 simd_half2;`. The storage rewrites take such a
+# spelling (also `simd::`) for the type it is a typedef of. These are ordinary identifiers, so a source that declares one
+# of them as anything else loses it: the rewrites leave that name alone and the audit refuses it where it shapes memory.
+_SIMD16_NAME = r'(?:(?:vector|simd)_(?:half|u?short)[234]|(?:matrix|simd)_half[234]x[234])'
+_SIMD16_TYPEDEF = re.compile(r'\btypedef\s+((?:half|u?short)[234]|half[234]x[234])\s+((?:vector|simd|matrix)_\1)\s*;')
+_SIMD16_USING = re.compile(r'\busing\s+::\s*' + _SIMD16_NAME + r'\s*;')
+# the optional simd.h part in front of a built-in 16-bit spelling; _sub16 checks the whole name
+_SIMD = r'(?P<simd>(?:::\s*)?(?:simd\s*::\s*)?(?:vector|simd|matrix)_)?'
+_METAL = r'(?:metal\s*::\s*(?!(?:vector|simd|matrix)_))?'
+_QUALIFIER_WORDS = {'const', 'volatile', 'constant', 'device', 'thread', 'threadgroup', 'threadgroup_imageblock', 'ray_data',
+                    'object_data', 'static', 'constexpr', 'inline', 'extern', 'mutable', 'signed', 'unsigned', 'restrict',
+                    '__restrict'}
+
+
+_BEFORE_EXPRESSION = ('return', 'case', 'else', 'do', 'sizeof', 'alignof')
+
+
+def _without_simd_header(masked):
+    """`masked` without simd.h's own declarations of its 16-bit names."""
+    blank = lambda m: re.sub(r'[^\n]', ' ', m[0])
+    return _SIMD16_USING.sub(blank, _SIMD16_TYPEDEF.sub(blank, masked))
+
+
+def _declares(masked, name):
+    """Whether `name` may be declared in `masked` (as a type, variable, member, parameter, enumerator ...). It reads
+    tokens, so it answers yes whenever the tokens around an occurrence could be a declaration."""
+    token = re.compile(r'(?:[A-Za-z_]\w*|\.\.\.|::|\S)\s*$')
+    for m in re.finditer(r'\b' + name + r'\b', masked):
+        at = m.start()
+        while True:
+            before = token.search(masked, max(0, at - 200), at)
+            prev = before[0].strip() if before else ''
+            if prev not in _QUALIFIER_WORDS:
+                break
+            at = before.start()
+        if prev in ('struct', 'union', 'class', 'enum', 'typename', 'using'):
+            return True
+        if re.search(r'\busing\s+(?!namespace\b)(?:[A-Za-z_]\w*\s*::\s*)+$', masked[max(0, m.start() - 200):m.start()]):
+            return True
+        if not re.match(r'\s*(?:[;=,()\[\]{}>]|:(?!:)|(?:__attribute__|alignas|asm|__asm__)\b)', masked[m.end():m.end() + 200]):
+            continue
+        after = masked[m.end():m.end() + 200].lstrip()
+        if after.startswith('('):
+            # `int name(5);` declares it; after anything else `name(` constructs or converts
+            if re.fullmatch(r'[A-Za-z_]\w*', prev) and prev not in _BEFORE_EXPRESSION:
+                return True
+            continue
+        if prev == '(':
+            opener = token.search(masked, max(0, before.start() - 200), before.start())
+            word = opener[0].strip() if opener else ''
+            if re.fullmatch(r'[A-Za-z_]\w*', word) and word not in _BEFORE_EXPRESSION:
+                return True
+            if word not in ('sizeof', 'alignof', '<') and re.match(r'\)\s*[;=\[]', after):
+                return True   # `int *(name) = 0;`: no cast ends here
+        elif prev == ',' and after.startswith('>') or prev in ('*', '&', '>', ',', '{', '}', ')', '[', ']', '...'):
+            return True
+        elif re.fullmatch(r'[A-Za-z_]\w*', prev) and prev not in _BEFORE_EXPRESSION:
+            return True
+    return False
+
+
+def simd16_names(src):
+    """The simd.h 16-bit names that, in this source, mean only what simd.h declares them as."""
+    masked = _mask_code(src)
+    names = {m.group(2) for m in _SIMD16_TYPEDEF.finditer(masked) if re.fullmatch(_SIMD16_NAME, m.group(2))}
+    rest = _without_simd_header(masked)
+    return frozenset(n for n in names if not _declares(rest, n))
+
+
+def _is_16bit(match, simd16):
+    """A match of a 16-bit spelling counts when it is the built-in name, or one of `simd16`."""
+    return not match['simd'] or re.sub(r'.*::\s*', '', match['simd']) + match['type'] in simd16
+
+
+def _sub16(pattern, replace, text, simd16):
+    return pattern.sub(lambda m: replace(m) if _is_16bit(m, simd16) else m[0], text)
+
+
+def _builtin_16bit_type(ty, simd16):
+    """A field's type with simd.h's 16-bit names read as the types they are typedefs of. For classifying only: the
+    source keeps its spelling."""
+    return re.sub(r'(?<![\w:])' + _SIMD + r'(?P<type>(?:half|u?short)[234](?:x[234])?)\b',
+                  lambda m: m['type'] if _is_16bit(m, simd16) else m[0], ty)
+
+
+HALF_FIELD = re.compile(r'^(?P<lead>\s*(?:const\s+)?)' + _SIMD + r'(?P<type>half(?P<n>[234]?))(?=\s+[A-Za-z_])')
+HALF_ARRAY = re.compile(r'\barray<\s*' + _SIMD + r'(?P<type>half(?P<n>[234]?))\s*,')
+HALF_MATRIX_FIELD = re.compile(r'^(?P<lead>\s*(?:const\s+)?)' + _SIMD + r'(?P<type>half(?P<c>[234])x(?P<r>[234]))(?=\s+[A-Za-z_])')   # Metal: C columns of halfR
+HALF_MATRIX_ARRAY = re.compile(r'\barray<\s*' + _SIMD + r'(?P<type>half(?P<c>[234])x(?P<r>[234]))\s*,')
 PACKED_HALF_FIELD = re.compile(r'^(\s*(?:const\s+)?)packed_half([234])(?=\s+[A-Za-z_])')   # lab 3 v131
 
 
@@ -435,7 +522,8 @@ def name_typedef_records(src):
         end = match_close(src, m.end() - 1, '{', '}')
         alias = re.match(r'\s*([A-Za-z_]\w*)\s*;', src[end + 1:])
         if alias:
-            edits.append((m.end() - 1, alias.group(1) + ' '))
+            # `typedef struct{` has no space to keep the name apart from the keyword
+            edits.append((m.end() - 1, ('' if src[m.end() - 2].isspace() else ' ') + alias.group(1) + ' '))
     for at, text in reversed(edits):
         src = src[:at] + text + src[at:]
     return src
@@ -478,12 +566,16 @@ def record_copy_declarations(src):
     return src
 
 
-def half_storage(src, structs):
+ASSIGNED = re.compile(r'\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)')
+
+
+def half_storage(src, structs, simd16=None):
     """lab 3 v55 L3-0307: half/halfN fields (and array<halfN, K>) of structs that are not stage in/out get Metal's 16-bit
     storage (::__msl::hstoreN), so buffer blocks keep Metal's field offsets while half is computed as float. Field
     declarations only (no member functions); stage structs (any field with an attribute) are left alone."""
     if not HALF_IS_FLOAT:
         return src
+    simd16 = simd16_names(src) if simd16 is None else simd16
     io = {n for n, fields in structs.items() if any(f.get('attrs') for f in fields)}
     edits = []
     for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?(?:([A-Za-z_]\w*)\s*)?\{', src):
@@ -504,8 +596,10 @@ def half_storage(src, structs):
             pos = start + len(piece)
             if '(' in piece or piece.strip().startswith(('struct', 'union', 'enum', 'static', 'using', 'typedef')):
                 continue
-            new = HALF_FIELD.sub(lambda h: f'{h.group(1)}::__msl::hstore{h.group(2) or 1}', piece)
-            new = HALF_ARRAY.sub(lambda h: f'array<::__msl::hstore{h.group(1) or 1},', new)
+            new = _sub16(HALF_MATRIX_FIELD, lambda h: f'{h["lead"]}::__msl::hmat{h["c"]}x{h["r"]}', piece, simd16)
+            new = _sub16(HALF_MATRIX_ARRAY, lambda h: f'array<::__msl::hmat{h["c"]}x{h["r"]},', new, simd16)
+            new = _sub16(HALF_FIELD, lambda h: f'{h["lead"]}::__msl::hstore{h["n"] or 1}', new, simd16)
+            new = _sub16(HALF_ARRAY, lambda h: f'array<::__msl::hstore{h["n"] or 1},', new, simd16)
             new = PACKED_HALF_FIELD.sub(lambda h: f'{h.group(1)}::__msl::phstore{h.group(2)}', new)   # lab 3 v131
             if new != piece:
                 edits.append((start, pos, new))
@@ -516,30 +610,35 @@ def half_storage(src, structs):
     out = ''.join(out)
     # reads of a scalar/vector half field go through __f() (the float value): `u->c.xy`, `x * u->d` then compile as on a half.
     # Names that are also fields of another struct with another type are left to the conversion operator.
-    other = {f['name'] for fields in structs.values() for f in fields if not re.fullmatch(r'(?:const\s+)?(?:packed_)?half[234]?', f['type'] or '') or f.get('array')}
+    is_half = lambda f: re.fullmatch(r'(?:const\s+)?(?:packed_)?half[234]?', _builtin_16bit_type(f['type'] or '', simd16))
+    other = {f['name'] for fields in structs.values() for f in fields if not is_half(f) or f.get('array')}
     other |= {f['name'] for n in io for f in structs[n]}
     names = sorted({f['name'] for n, fields in structs.items() if n not in io for f in fields
-                    if re.fullmatch(r'(?:const\s+)?(?:packed_)?half[234]?', f['type'] or '') and not f.get('array')} - other)
+                    if is_half(f) and not f.get('array')} - other)
     if names:
-        out = re.sub(r'(->|\.)(\s*)(' + '|'.join(map(re.escape, names)) + r')\b(?!\s*\()', lambda h: h.group(0) + '.__f()', out)
+        out = re.sub(
+            r'(->|\.)(\s*)(' + '|'.join(map(re.escape, names)) + r')\b(?!\s*\()',
+            lambda h: h.group(0) if ASSIGNED.match(out, h.end()) else h.group(0) + '.__f()',
+            out,
+        )
     return out
 
 
 
-SHORT_FIELD = re.compile(r'^(\s*(?:const\s+)?)(u?)short([234]?)(?=\s+[A-Za-z_])')   # lab 3 v136
-SHORT_ARRAY = re.compile(r'\barray<\s*(u?)short([234]?)\s*,')
+SHORT_FIELD = re.compile(r'^(?P<lead>\s*(?:const\s+)?)' + _SIMD + r'(?P<type>(?P<u>u?)short(?P<n>[234]?))(?=\s+[A-Za-z_])')   # lab 3 v136
+SHORT_ARRAY = re.compile(r'\barray<\s*' + _SIMD + r'(?P<type>(?P<u>u?)short(?P<n>[234]?))\s*,')
 SHORT_TYPE = re.compile(r'(?:const\s+)?u?short([234]?)')
 SHORT_ARRAY_TYPE = re.compile(r'(?:const\s+)?array<\s*u?short([234])\s*,.*>')
-ASSIGNED = re.compile(r'\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)')
 
 
-def short_fields(src, structs):
+def short_fields(src, structs, simd16=None):
     """lab 3 v136: short/ushort/shortN/ushortN fields (C arrays and array<> too) of structs that are not stage in/out get
     Metal's 16-bit storage (::__msl::s16storeN / u16storeN), as half_storage does for half: short is computed as int
     (SHORT_IS_INT), so `short2 pos_scale[2]` took 16 bytes and MapLibre's SymbolInstance (44 bytes in Metal) was read as 88.
     Reads of a vector field, or of an element of a vector array field, go through __f() (the 32-bit vector)."""
     if not SHORT_IS_INT:
         return src
+    simd16 = simd16_names(src) if simd16 is None else simd16
     io = {n for n, fields in structs.items() if any(f.get('attrs') for f in fields)}
     edits = []
     for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?(?:([A-Za-z_]\w*)\s*)?\{', src):
@@ -560,8 +659,8 @@ def short_fields(src, structs):
             pos = start + len(piece)
             if '(' in piece or piece.strip().startswith(('struct', 'union', 'enum', 'static', 'using', 'typedef')):
                 continue
-            new = SHORT_FIELD.sub(lambda h: f'{h.group(1)}::__msl::{h.group(2) and "u" or "s"}16store{h.group(3)}', piece)
-            new = SHORT_ARRAY.sub(lambda h: f'array<::__msl::{h.group(1) and "u" or "s"}16store{h.group(2)},', new)
+            new = _sub16(SHORT_FIELD, lambda h: f'{h["lead"]}::__msl::{h["u"] or "s"}16store{h["n"]}', piece, simd16)
+            new = _sub16(SHORT_ARRAY, lambda h: f'array<::__msl::{h["u"] or "s"}16store{h["n"]},', new, simd16)
             if new != piece:
                 edits.append((start, pos, new))
     if not edits:
@@ -572,8 +671,9 @@ def short_fields(src, structs):
     out.append(src[p:])
     out = ''.join(out)
     plain = [(n, f) for n, fields in structs.items() if n not in io for f in fields]
-    vec = lambda f: re.fullmatch(r'(?:const\s+)?u?short[234]', f['type'] or '')
-    arr = lambda f: (vec(f) and f.get('array')) or SHORT_ARRAY_TYPE.fullmatch(f['type'] or '')
+    plain_type = lambda f: _builtin_16bit_type(f['type'] or '', simd16)
+    vec = lambda f: re.fullmatch(r'(?:const\s+)?u?short[234]', plain_type(f))
+    arr = lambda f: (vec(f) and f.get('array')) or SHORT_ARRAY_TYPE.fullmatch(plain_type(f))
     other_v = {f['name'] for fields in structs.values() for f in fields if not (vec(f) and not f.get('array'))}
     other_v |= {f['name'] for n in io for f in structs[n]}
     other_a = {f['name'] for fields in structs.values() for f in fields if not arr(f)} | {f['name'] for n in io for f in structs[n]}
@@ -598,19 +698,550 @@ def short_fields(src, structs):
     return ''.join(res)
 
 
-SHORT_POINTER = re.compile(r'\b((?:device|constant|threadgroup)\s+(?:const\s+)?)(u?)short(\s*[*&])')
+SHORT_POINTER = re.compile(r'\b(?P<lead>(?:device|constant|threadgroup)\s+(?:(?:const|volatile)\s+)*)' + _METAL + _SIMD
+                           + r'(?P<type>(?P<u>u?)short(?P<n>[234]?))(?=\s*(?:(?:const|volatile)\s*)*[*&])')
 
 
-def short_storage(src):
-    """lab 3 v131: pointers/references to short or ushort in device, constant or threadgroup memory point at 16-bit storage
-    (::__msl::s16store / u16store, converting to and from int / uint), so indexing keeps Metal's 2-byte stride while
-    short is computed as int (SHORT_IS_INT)."""
+def short_storage(src, simd16=None):
+    """lab 3 v131: pointers/references to short/ushort (scalar and vector) in device, constant or threadgroup memory
+    point at 16-bit storage (::__msl::s16storeN / u16storeN, converting to and from int / uint), so indexing keeps
+    Metal's 16-bit stride while short is computed as int (SHORT_IS_INT)."""
     if not SHORT_IS_INT:
         return src
-    return SHORT_POINTER.sub(lambda m: m.group(1) + '::__msl::' + ('u' if m.group(2) else 's') + '16store' + m.group(3), src)
+    simd16 = simd16_names(src) if simd16 is None else simd16
+    return _sub16(SHORT_POINTER, lambda m: m['lead'] + '::__msl::' + (m['u'] or 's') + '16store' + m['n'], src, simd16)
+
+HALF_POINTER = re.compile(r'\b(?P<lead>(?:device|constant|threadgroup)\s+(?:(?:const|volatile)\s+)*)' + _METAL + _SIMD
+                          + r'(?P<type>(?P<packed>packed_)?half(?P<n>[234]?))(?=\s*(?:(?:const|volatile)\s*)*[*&])')
+
+
+HALF_MATRIX_POINTER = re.compile(r'\b(?P<lead>(?:device|constant)\s+(?:(?:const|volatile)\s+)*)' + _METAL + _SIMD
+                                 + r'(?P<type>half(?P<c>[234])x(?P<r>[234]))(?=\s*(?:(?:const|volatile)\s*)*[*&])')
+
+
+def half_pointers(src, simd16=None):
+    """Pointers and references to half, halfN or packed_halfN in device, constant or threadgroup memory point at 16-bit
+    storage (::__msl::hstoreN / phstoreN), as short_storage does for short: half is computed as float, so a
+    `device const half *` was read with a 4-byte stride."""
+    if not HALF_IS_FLOAT:
+        return src
+    simd16 = simd16_names(src) if simd16 is None else simd16
+    src = _sub16(HALF_MATRIX_POINTER, lambda m: f'{m["lead"]}::__msl::hmat{m["c"]}x{m["r"]}', src, simd16)
+    return _sub16(HALF_POINTER, lambda m: m['lead'] + '::__msl::' + ('phstore' if m['packed'] and m['n'] else 'hstore') + (m['n'] or '1'), src, simd16)
+
+
+# a 16-bit type's name -> its Metal (size, alignment); the computed types are 32-bit, so sizeof would report twice Metal's
+NARROW_SIZE = re.compile(r'\b(?P<op>sizeof|alignof)\s*\(\s*' + _METAL + _SIMD
+                         + r'(?P<type>(?P<packed>packed_)?(?P<base>half|u?short)(?P<n>[234]?)(?P<rows>x[234])?)\s*\)')
+
+
+def narrow_sizes(src, simd16=None):
+    simd16 = simd16_names(src) if simd16 is None else simd16
+
+    def size(m):
+        op, packed, base, n, rows = m.group('op', 'packed', 'base', 'n', 'rows')
+        if base == 'half' and not HALF_IS_FLOAT or base != 'half' and not SHORT_IS_INT:
+            return m.group(0)
+        if rows:   # halfCxR: C columns, each a halfR (MSL table 2.5)
+            if packed or base != 'half' or not n:
+                return m.group(0)
+            column = 2 * (4 if rows == 'x3' else int(rows[1]))
+            return f'((size_t){column if op == "alignof" else column * int(n)})'
+        lanes = int(n or 1)
+        if op == 'alignof' and packed:
+            return '((size_t)2)'
+        return f'((size_t){2 * (lanes if packed or lanes != 3 else 4)})'
+    return _sub16(NARROW_SIZE, size, src, simd16)
+
+
+def _strip_attr_parens(text):
+    """Remove `alignas(...)` and `__attribute__((...))` with arbitrarily nested parentheses."""
+    out, pos = [], 0
+    for m in re.finditer(r'\b(?:alignas|__attribute__)\s*\(', text):
+        if m.start() < pos:
+            continue
+        out.append(text[pos:m.start()])
+        end = match_close(text, m.end() - 1, '(', ')')
+        out.append(' ')
+        pos = end + 1
+    out.append(text[pos:])
+    return ''.join(out)
+
+
+_WIDENED_NARROW_PAT = r'(?:packed_)?(?:half[234]?|u?short[234]?)|half[234]x[234]|(?:vector|simd)_(?:half|u?short)[234]|(?:matrix|simd)_half[234]x[234]'
+_WIDENED_NARROW_RE = re.compile(r'\b(?:' + _WIDENED_NARROW_PAT + r')\b')
+# prelude names that are 16-bit in Metal with no 16-bit word in the source: the MSL table 6.6 half constants (macros the
+# prelude defines after preprocessing) and the unpack functions that return halfN
+_HIDDEN_HALF_RE = re.compile(r'\b(?:M_(?:E|LOG2E|LOG10E|LN2|LN10|PI|PI_2|PI_4|1_PI|2_PI|2_SQRTPI|SQRT2|SQRT1_2)_H'
+                             r'|unpack_[su]norm(?:4x8|2x16)_to_half)\b')
+# the 16-bit storage the rewrites above produce: a source that has one mentioned a 16-bit type
+_NARROW_STORE_RE = re.compile(r'\b__msl\s*::\s*(?:p?hstore|hmat|[su]16store)')
+
+
+def _mask_code(src):
+    return _DIALECT_TOKENS.sub(lambda m: re.sub(r'[^\n]', ' ', m[0]) if m.group('quoted') else m[0], src)
+
+
+def _brace_depths(masked):
+    depths = [0] * (len(masked) + 1)
+    d = 0
+    for i, ch in enumerate(masked):
+        depths[i] = d
+        if ch == '{':
+            d += 1
+        elif ch == '}':
+            d = max(0, d - 1)
+    depths[len(masked)] = d
+    return depths
+
+
+def _scan_stmt_end(masked, start):
+    """Return (end_semicolon_index, saw_brace) for a typedef/using statement, or (-1, saw_brace)."""
+    i, n = start, len(masked)
+    paren = angle = brace = 0
+    saw_brace = False
+    while i < n:
+        ch = masked[i]
+        if ch == '(':
+            paren += 1
+        elif ch == ')':
+            paren = max(0, paren - 1)
+        elif ch == '{':
+            brace += 1
+            saw_brace = True
+        elif ch == '}':
+            brace = max(0, brace - 1)
+        elif ch == '<' and paren == 0 and brace == 0:
+            angle += 1
+        elif ch == '>' and paren == 0 and brace == 0 and angle > 0:
+            angle -= 1
+        elif ch == ';' and paren == 0 and brace == 0 and angle == 0:
+            return i, saw_brace
+        i += 1
+    return -1, saw_brace
+
+
+_TEXTURE_ARGS = re.compile(r'\b((?:texture(?:1d|2d|3d|cube)|depth(?:2d|cube))(?:_ms)?(?:_array)?|texture_buffer)\s*<[^<>]*>')
+_MEM_SPACE = r'(?:device|constant|threadgroup|threadgroup_imageblock|ray_data|object_data)'
+_CV = r'(?:const|volatile|signed|unsigned|restrict|__restrict)'
+# `typename a::b<c<d>>::` before a name
+_NS = (r'(?:(?:typename\s+)?(?:::)?\s*(?:(?:template\s+)?[A-Za-z_]\w*\s*'
+       r'(?:<[^<>;{}]*(?:<[^<>;{}]*(?:<[^<>;{}]*>)?[^<>;{}]*>[^<>;{}]*)*>\s*)?::\s*)*)')
+
+
+def _drop_textures(text):
+    """texture2d<half> and friends name a channel type, not a memory layout."""
+    return _TEXTURE_ARGS.sub(r'\1 ', text)
+
+
+def _alternation(pat, names):
+    return '(?:' + '|'.join([pat, *map(re.escape, sorted(names))] if pat else map(re.escape, sorted(names))) + r')\b'
+
+
+def narrow_alias_names(masked, pat=_WIDENED_NARROW_PAT, seed=()):
+    """Names that a typedef, using or enum base gives to something that mentions a 16-bit type (or another such name).
+    Nothing is expanded or renamed: the audit only refuses these names where memory is laid out from them."""
+    defs = []   # (declared names, text they are defined from)
+    for m in re.finditer(r'\b(typedef|using)\b', masked):
+        end, _ = _scan_stmt_end(masked, m.end())
+        stmt = masked[m.end():end if end >= 0 else len(masked)]
+        if re.match(r'\s*(?:(?:const|volatile)\s+)*(?:struct|union|class|enum)\b[^;()]*\{', stmt):
+            continue   # a record definition: its fields are audited
+        if m.group(1) == 'using':
+            u = re.match(r'\s*([A-Za-z_]\w*)\s*(?:\[\[.*?\]\]\s*)?=(.*)', stmt, re.S)
+            if u:
+                defs.append(([u.group(1)], u.group(2)))
+            continue
+        decl = _strip_attr_parens(re.sub(r'\[\[.*?\]\]', ' ', stmt, flags=re.S))
+        declared = re.findall(r'\(\s*(?:[A-Za-z_]\w*\s*::\s*)?[*&]+\s*(?:const\s+)?([A-Za-z_]\w*)', decl)
+        declared = declared or re.findall(r'\(\s*([A-Za-z_]\w*)\s*\)\s*\(', decl)   # typedef R (Name)(...)
+        if not declared:
+            flat = decl
+            while True:   # `typedef half (H);` declares H: parentheses around a name alone are dropped
+                flat, n = re.subn(r'<[^<>]*>|\[[^\[\]]*\]', ' ', flat)
+                flat, k = re.subn(r'\(\s*([A-Za-z_]\w*)\s*\)(?!\s*\()', r' \1 ', flat)
+                if not n + k:
+                    break
+            for part in split_top(flat, ','):
+                ids = re.findall(r'[A-Za-z_]\w*', part.split('(')[0])
+                if ids:
+                    declared.append(ids[-1])
+        defs.append((declared, stmt))
+    for m in re.finditer(r'\benum\s+(?:(?:class|struct)\s+)?([A-Za-z_]\w*)\s*:(?!:)([^{;]+)', masked):
+        defs.append(([m.group(1)], m.group(2)))
+    names = set(seed)
+    while True:
+        one = re.compile(r'\b' + _alternation(pat, names))
+        more = {n for declared, text in defs if one.search(_drop_textures(text)) for n in declared} - names
+        more = {n for n in more if not (pat and re.fullmatch(pat, n))}
+        if not more:
+            return names
+        names |= more
+
+
+def _paren_depth(masked):
+    depths, d = [], 0
+    for ch in masked:
+        if ch == ')':
+            d -= 1
+        depths.append(d)
+        if ch == '(':
+            d += 1
+    return depths
+
+
+def _template_args(masked, lt):
+    """The text between the '<' at lt and its '>', or None where '<' reads as a comparison."""
+    i, depth, paren = lt + 1, 1, 0
+    while i < len(masked):
+        ch = masked[i]
+        if ch in ';{}':
+            return None
+        if ch == '(':
+            paren += 1
+        elif ch == ')':
+            if paren == 0:
+                return None
+            paren -= 1
+        elif paren == 0:
+            if ch in '&|' and masked[i:i + 2] in ('&&', '||'):
+                return None
+            if ch == '<':
+                depth += 1
+            elif ch == '>':
+                depth -= 1
+                if depth == 0:
+                    return masked[lt + 1:i]
+        i += 1
+    return None
+
+
+def memory_uses(masked, name, ignore_templates=()):
+    """Where the type pattern `name` shapes memory outside a record body: (reason, text) pairs. `masked` has no comments,
+    strings or texture channel arguments."""
+    # `enum E` names an enum again; an alias template's arguments follow its name
+    t = r'(?:\benum\s+)?' + _NS + name + r'(?:\s*<[^<>;{}]*(?:<[^<>;{}]*>[^<>;{}]*)*>)?'
+    cv = r'(?:\s*\b' + _CV + r'\b)*'
+    space = r'\b' + _MEM_SPACE + r'\b'
+    prefix = space + cv + r'\s*(?<![\w])' + t + cv
+    postfix = r'(?<![\w])' + t + cv + r'\s*' + space + cv
+    for rx in (prefix, postfix):
+        m = re.search(rx + r'\s*(?:[*&]|\(\s*[*&])', masked)
+        if m:
+            yield 'memory pointer/reference', m.group(0)
+    m = re.search(r'\(\s*(?:\b' + _CV + r'\b\s*)*' + t + cv + r'\s*\*(?:\s|\*|\bconst\b)*\)', masked)
+    if m:
+        yield 'pointer cast', m.group(0)
+    depths = None
+    for rx in (prefix, postfix):
+        for m in re.finditer(rx + r'\s*(?:\b[A-Za-z_]\w*\s*)?\[(?!\[)', masked):
+            depths = depths or _paren_depth(masked)
+            if depths[m.start()] > 0:
+                yield 'array parameter', m.group(0)
+    m = re.search(r'\b(?:sizeof|alignof)\s*\(\s*(?:\b' + _CV + r'\b\s*)*(?<![\w])' + t, masked)
+    if m:
+        yield 'sizeof/alignof', m.group(0)
+    word = re.compile(r'\b' + name)
+    values = {'static_cast', 'const_cast', 'reinterpret_cast', 'as_type'}
+    skip = {'if', 'else', 'for', 'while', 'switch', 'case', 'return', 'do', 'sizeof', 'alignof', 'operator', 'template'}
+    for tm in re.finditer(r'(?<![\w])([A-Za-z_]\w*)\s*<', masked):
+        tname = tm.group(1)
+        if tname in skip or tname in ignore_templates:
+            continue
+        if tname == 'make' and masked[:tm.start()].rstrip().endswith('::__msl::'):
+            continue
+        args = _template_args(masked, tm.end() - 1)
+        if args is None:
+            continue
+        for nm in word.finditer(args):
+            after = args[nm.end():].lstrip()
+            if tname in values:
+                # a cast to a value is arithmetic; a cast to a pointer or reference outside thread memory is a layout
+                if re.match(r'(?:const\s*|volatile\s*)*[*&]', after) and not re.search(r'\bthread\b', args):
+                    yield 'pointer cast', f'{tname}<{args}>'
+            elif not after.startswith('('):
+                yield 'template argument', f'{tname}<{args}>'
+    for tm in re.finditer(r'\btemplate\s*<', masked):
+        args = _template_args(masked, tm.end() - 1)
+        for param in split_top(args or '', ','):
+            if '=' in param and word.search(param.split('=', 1)[1]):
+                yield 'template default argument', param
+
+
+def _records(masked):
+    """Every struct/class/union definition: (kind, name or None, '{', '}'), whatever stands between the keyword and the
+    brace (final, [[attributes]], alignas, __attribute__, specialisation arguments, a base clause)."""
+    for m in re.finditer(r'\b(struct|class|union)\b', masked):
+        if re.search(r'\benum\s*$', masked[:m.start()]):
+            continue
+        i, name, n = m.end(), None, len(masked)
+        while i < n:
+            if masked[i].isspace():
+                i += 1
+            elif masked.startswith('[[', i):
+                i = masked.index(']]', i) + 2
+            elif (a := re.compile(r'(?:alignas|__attribute__|__declspec)\s*\(').match(masked, i)):
+                i = match_close(masked, a.end() - 1, '(', ')') + 1
+            elif (w := re.compile(r'[A-Za-z_]\w*').match(masked, i)):
+                if w.group(0) != 'final':
+                    name = w.group(0)
+                i = w.end()
+            elif masked.startswith('::', i):
+                i += 2
+            elif masked[i] == '<':
+                args = _template_args(masked, i)
+                if args is None:
+                    break
+                i += len(args) + 2
+            elif masked[i] == ':':
+                while i < n and masked[i] not in '{;':
+                    i += 1
+                break
+            else:
+                break
+        if i < n and masked[i] == '{':
+            yield m.group(1), name, i, match_close(masked, i, '{', '}')
+
+
+def _parenthesised_declarator(masked, start, paren, record):
+    """Whether the '(' at `paren`, in the member declaration begun at `start`, wraps a declarator (`half (a);`) and not a
+    parameter list: only a type stands before it (or the ',' of a declarator list), only a name (with array bounds) is
+    inside, and it is not `record`'s constructor."""
+    end = match_close(masked, paren, '(', ')')
+    if not re.fullmatch(r'[\s()*&]*[A-Za-z_]\w*[\s()]*(?:\[[^\[\]]*\][\s()]*)*', masked[paren + 1:end]):
+        return False
+    if not re.match(r'\s*(?:[;,={\[]|__attribute__\b|alignas\b)', masked[end + 1:]):
+        return False
+    head = re.sub(r'\b_Pragma\s*\([^()]*\)|\[\[.*?\]\]|\b(?:public|private|protected)\s*:(?!:)', ' ',
+                  _strip_attr_parens(masked[start:paren]), flags=re.S)
+    head = re.sub(r'\b(?:' + '|'.join(_QUALIFIER_WORDS) + r'|typename)\b', ' ', head).strip()
+    if head.rstrip('*& \t\n').endswith(','):
+        return True
+    kind = re.fullmatch(r'(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*([A-Za-z_]\w*)(?:\s*<.*>(?:\s*::\s*[A-Za-z_]\w*)*)?[\s*&]*', head, re.S)
+    return bool(kind) and kind.group(1) != record
+
+
+def _data_members(masked, b, e, record=None):
+    """The member declarations of the record body between b and e that are data: member functions (whose bodies need no
+    ';' after them) are left out, so the field that follows one is seen."""
+    i = start = b + 1
+    function = initialised = False
+    while i < e:
+        ch = masked[i]
+        if ch == ';':
+            if not function:
+                yield masked[start:i]
+            start, function, initialised = i + 1, False, False
+        elif ch == '=':
+            initialised = True
+        elif (t := re.compile(r'(?<![\w])template\s*<').match(masked, i)):
+            args = _template_args(masked, t.end() - 1)   # a member template's defaults are not initialisers
+            if args is None:
+                raise CompileError('cannot read a member template of a record')
+            i = t.end() + len(args)
+        elif ch == '(':
+            before = re.search(r'([A-Za-z_]\w*)\s*$', masked[start:i])
+            if (not initialised and not (before and before.group(1) in ('alignas', '__attribute__', 'decltype', '__typeof__', '_Pragma', 'sizeof'))
+                    and not masked[i + 1:].lstrip().startswith(('*', '&'))
+                    and not _parenthesised_declarator(masked, start, i, record)):
+                function = True
+            i = match_close(masked, i, '(', ')')
+        elif ch == '[':
+            i = match_close(masked, i, '[', ']')
+        elif ch == 'o' and re.compile(r'operator\b').match(masked, i) and not (masked[i - 1].isalnum() or masked[i - 1] == '_'):
+            function = True
+        elif ch == '{':
+            i = match_close(masked, i, '{', '}')
+            if function and not masked[i + 1:].lstrip().startswith((',', '{')):
+                start, function, initialised = i + 1, False, False
+        i += 1
+    if not function and masked[start:e].strip():
+        yield masked[start:e]
+
+
+def _field_text(piece):
+    """A data member's declaration without access labels and generated pragmas; None for what is not layout."""
+    p = re.sub(r'\b_Pragma\s*\([^()]*\)', ' ', piece).strip()
+    p = re.sub(r'^(?:(?:public|private|protected)\s*:(?!:)\s*)+', '', p)
+    if not p or re.match(r'(?:using|typedef|friend|static|static_assert|template)\b', p):
+        return None
+    if re.match(r'enum\b[^{]*\{', p):
+        head, rest = p.split('{', 1)
+        declarators = rest.rsplit('}', 1)[-1].strip()
+        if not declarators:
+            return None
+        p = f'{head} {declarators}'   # `enum F : short { Z } z;` is a field too
+    elif re.match(r'(?:struct|union|class|enum)\b', p) and ('{' in p or re.fullmatch(
+            r'(?:enum(?:\s+(?:class|struct))?|struct|union|class)\s+[A-Za-z_]\w*\s*(?::(?!:)[\w:\s]+)?', p)):
+        return None   # a nested definition or declaration; `enum E a;` is a field
+    return re.sub(r'\[\[.*?\]\]', ' ', _strip_attr_parens(declarator_without_initializer(p)), flags=re.S)
+
+
+def _without_simd_declarators(field):
+    """A field's text without simd.h 16-bit names that name the member (`int vector_half2;`) and so are not its type."""
+    return re.sub(r'(?P<before>\w\s+|[>*&\],]\s*)\b' + _SIMD16_NAME + r'\b(?=\s*(?:\[[^\[\]]*\]\s*)*(?:,|:(?!:)|$))',
+                  lambda m: m['before'], field)
+
+
+def refuse_unsupported_narrow(metal_body, structs):
+    """After the 16-bit rewrites: refuse a surviving 16-bit type, or a typedef/using name for one, where it would lay
+    memory out as 32-bit float/int. This reads tokens and only ever refuses; it covers the shapes below, not every way
+    C++ can name a type (a template parameter deduced from a 16-bit value is not seen)."""
+    if not (HALF_IS_FLOAT or SHORT_IS_INT):
+        return
+    masked = _drop_textures(_mask_code(metal_body))
+    aliases = set()
+    written = _without_simd_header(masked)
+    if _WIDENED_NARROW_RE.search(written) or _HIDDEN_HALF_RE.search(written) or _NARROW_STORE_RE.search(written):
+        # a decltype can name a 16-bit type with none of these words in it: where it shapes memory it is refused
+        out, pos = [], 0
+        for m in re.finditer(r'\b(?:decltype|__decltype|__typeof__|__typeof)\s*\(', masked):
+            if m.start() < pos:
+                continue
+            end = match_close(masked, m.end() - 1, '(', ')')
+            out.append(masked[pos:m.start()]); out.append(' __flmsl_decltype '); pos = end + 1
+        out.append(masked[pos:])
+        masked = ''.join(out)
+        if pos:
+            aliases.add('__flmsl_decltype')
+    aliases = narrow_alias_names(masked, seed=aliases)
+    narrow = _alternation(_WIDENED_NARROW_PAT, aliases)
+    word = re.compile(r'\b' + narrow)
+
+    def what(found):
+        if _WIDENED_NARROW_RE.search(found):
+            return '16-bit'
+        used = sorted(a for a in aliases if re.search(r'\b' + re.escape(a) + r'\b', found))
+        return f'16-bit type alias ({", ".join(used)})'
+
+    for reason, found in memory_uses(masked, narrow):
+        raise CompileError(f'unsupported {what(found)} {reason}: {" ".join(found.split())[:120]}')
+
+    records = []   # (kind, names, [field text])
+    for kind, name, b, e in _records(masked):
+        names = {name} if name else set()
+        alias = re.match(r'\s*([A-Za-z_]\w*)\s*;', masked[e + 1:])
+        head = masked[:b]
+        if alias and re.search(r'\btypedef\b[^;{}()]*$', head):
+            names.add(alias.group(1))
+        records.append((kind, names, [f for f in map(_field_text, _data_members(masked, b, e, name)) if f]))
+
+    # A stage struct (fields with attributes, and no [[id(n)]] of an argument buffer) computes half as float: it is not
+    # memory. One that is also used as memory has no layout that serves both.
+    attributed = {n for n, fields in structs.items() if any(f.get('attrs') for f in fields)}
+    stage = {n for n in attributed if not any(key == 'id' for f in structs[n] for key, _ in f.get('attrs') or ())}
+    while True:
+        lost = set()
+        for n in stage:
+            also = {n} | narrow_alias_names(masked, re.escape(n))
+            one = _alternation('', also)
+            if (next(memory_uses(masked, one, ignore_templates=('mesh', 'patch_control_point')), None)
+                    or any(re.search(r'\b' + one, f) for _, names, fields in records if not names & stage for f in fields)):
+                lost.add(n)
+        if not lost:
+            break
+        stage -= lost
+
+    for kind, names, fields in records:
+        if kind == 'struct' and names & stage:
+            continue
+        for f in fields:
+            m = word.search(_without_simd_declarators(f))
+            if m:
+                raise CompileError(f'unsupported {what(f)} field in {kind} {sorted(names)[0] if names else "<anonymous>"}: {" ".join(f.split())[:120]}')
+
 
 def strip_type(t):
     return ' '.join(w for w in t.split() if w not in ('const', 'device', 'constant', 'thread', 'threadgroup'))
+
+
+# MSL type of a function constant -> the 16-bit types the source cannot name (prelude), and the AIR type of its global,
+# which Iridium sizes the supplied bytes by (so it is Metal's width, not the widened compute type)
+FC_TYPES = {'bool': 'i8', 'char': 'i8', 'uchar': 'i8', 'int8_t': 'i8', 'uint8_t': 'i8', 'short': 'i16', 'ushort': 'i16', 'int16_t': 'i16',
+            'uint16_t': 'i16', 'int': 'i32', 'uint': 'i32', 'int32_t': 'i32', 'uint32_t': 'i32', 'long': 'i64', 'ulong': 'i64',
+            'int64_t': 'i64', 'uint64_t': 'i64', 'half': 'half', 'float': 'float'}
+FC_STORAGE = {'bool': 'uchar', 'short': '__msl_real_short', 'int16_t': '__msl_real_short', 'ushort': '__msl_real_ushort',
+              'uint16_t': '__msl_real_ushort', 'half': '__msl_real_half'}
+FC_DECL = re.compile(r'\b(?:const\s+)?constant\s+(?:const\s+)?(' + '|'.join(FC_TYPES) + r')\s+([A-Za-z_]\w*)\s*'
+                     r'\[\[\s*function_constant\s*\(([^\[\]]*)\)\s*\]\]\s*;')
+
+
+def function_constants(src):
+    """`constant T name [[function_constant(i)]];` becomes an external global in Metal's width plus a derived
+    `constant T name = (T)__flmsl_fc_name;` global so clang handles all lexical scoping and shadowing natively,
+    and is_function_constant_defined(name) becomes the AIR intrinsic over that external global.
+    Returns the source and [(name, llvm type, index expression)]."""
+    masked = _mask_code(src)
+    depths = _brace_depths(masked)
+    found = []
+    seen = set()
+    edits = []
+
+    for m in FC_DECL.finditer(masked):
+        ty, name, index = m.groups()
+        if depths[m.start()] != 0:
+            raise CompileError(f'function_constant {name} must be declared at file scope')
+        if name in seen:
+            raise CompileError(f'duplicate function_constant {name}')
+        seen.add(name)
+        found.append((name, FC_TYPES[ty], index.strip()))
+        # bool storage is uchar so the static initializer normalizes any non-zero byte via `icmp ne i8, 0`
+        init = f'((bool)(__flmsl_fc_{name} != 0))' if ty == 'bool' else f'(({ty})__flmsl_fc_{name})'
+        repl = (f'extern constant {FC_STORAGE.get(ty, ty)} __flmsl_fc_{name};\n'
+                f'constant {ty} {name} __asm__("__flmsl_fcv_{name}") = {init};\n')
+        edits.append((m.start(), m.end(), repl))
+
+    if edits:
+        out, pos = [], 0
+        for a, b, txt in edits:
+            out.append(src[pos:a]); out.append(txt); pos = b
+        out.append(src[pos:])
+        src = ''.join(out)
+        masked = _mask_code(src)
+        depths = _brace_depths(masked)
+
+    # Refuse unsupported [[function_constant(...)]] declarations outside parameter lists (entry params are refused in plan()).
+    paren = 0
+    for i, ch in enumerate(masked):
+        if ch == '(':
+            paren += 1
+        elif ch == ')':
+            paren = max(0, paren - 1)
+        elif ch == '[' and masked[i:i + 2] == '[[' and paren == 0:
+            end = masked.find(']]', i + 2)
+            if end >= 0 and re.search(r'\bfunction_constant\b', masked[i + 2:end]):
+                raise CompileError('unsupported function_constant declaration')
+
+    if not found:
+        return src, found
+
+    # is_function_constant_defined(name) takes the derived global's address as written, so clang does the name lookup;
+    # bind_function_constant_queries then points each query at the constant's external global in the IR.
+    return FC_QUERY + src, found
+
+
+FC_QUERY = ('extern "C" bool __flmsl_fc_defined(const constant void*) __asm__("air.is_function_constant_defined");\n'
+            'namespace metal { template<class T> __attribute__((always_inline)) inline bool '
+            'is_function_constant_defined(const constant T& c) { return __flmsl_fc_defined(&c); } }\n'
+            'using metal::is_function_constant_defined;\n')
+_FC_CALL = re.compile(r'(\bcall\b[^\n]*?@air\.is_function_constant_defined\()([^\n]*?)(\)(?:\s*#\d+)?[^\n()]*)$', re.M)
+
+
+def bind_function_constant_queries(ir, constants):
+    """Each air.is_function_constant_defined call must name a function constant's derived global; it is replaced by the
+    external global Iridium knows. Anything else (a local or parameter that hides the constant) is refused."""
+    derived = {f'@__flmsl_fcv_{name}': f'@__flmsl_fc_{name}' for name, _, _ in constants}
+
+    def bind(m):
+        operand = re.search(r'(@[\w.$]+)\s*$', m.group(2))
+        if not operand or operand.group(1) not in derived:
+            raise CompileError('is_function_constant_defined needs the name of a function constant')
+        return f'{m.group(1)}ptr addrspace(2) noundef {derived[operand.group(1)]}{m.group(3)}'
+    ir, bound = _FC_CALL.subn(bind, ir)
+    queries = [l for l in ir.splitlines() if '@air.is_function_constant_defined' in l and not l.startswith('declare ')]
+    if len(queries) != bound:
+        raise CompileError('cannot read an is_function_constant_defined query in the compiled module')
+    return ir
 
 
 # ---------------------------------------------------------------- AIR wrapper generation
@@ -619,6 +1250,7 @@ class Gen:
         self.evals = []  # (global, C++ expression)
         self.md = []
         self.member_layouts = {}
+        self.constants = []  # function constants: (name, llvm type, eval global of the index)
 
     def ev(self, expr):
         g = f'__flmsl_e{len(self.evals)}'
@@ -641,14 +1273,18 @@ def texel_name(t):
     return CANON.get(t, t) if t in ('half', 'short', 'ushort') else t
 
 
+def _buffer_arg(ty, asp, loc, name, access, gen):
+    """Build one air.buffer metadata descriptor keeping the un-widened Metal type name for reflection_type_name."""
+    base = re.sub(r'\b(metal|simd)::', '', ty)
+    return dict(kind='buffer', ty=f'ptr addrspace({asp})', asp=asp, loc=gen.ev(loc), size=gen.ev(f'sizeof({ty})'),
+                align=gen.ev(f'alignof({ty})'), tname=base, name=name, access=access)
+
+
 def resource_param(e, an, ty, quals, name, gen):
     """the AIR argument for one [[buffer]], [[texture]] or [[sampler]] declaration"""
     if 'buffer' in an:
         asp = 2 if 'constant' in quals else 1
-        base = re.sub(r'\b(metal|simd)::', '', ty)
-        tname = metal_name(base) if metal_type(base) else base
-        return dict(kind='buffer', ty=f'ptr addrspace({asp})', loc=gen.ev(an['buffer']), asp=asp, size=gen.ev(f'sizeof({ty})'),
-                    align=gen.ev(f'alignof({ty})'), tname=tname, name=name, access='air.read' if 'const' in quals else 'air.read_write')
+        return _buffer_arg(ty, asp, an['buffer'], name, 'air.read' if 'const' in quals else 'air.read_write', gen)
     if 'texture' in an:
         m = re.fullmatch(r'(?:metal::)?(\w+)\s*<\s*(\w+)\s*(?:,\s*(?:metal::)?(?:access::)?(\w+)\s*)?>', ty)
         if not m:
@@ -698,6 +1334,10 @@ def reflection_type_name(ty, size):
     match = re.fullmatch(r'(packed_)?([a-z0-9_]+?)([234])?', ty)
     if match and match[2] in SCALARS:
         prefix, base, width = match[1] or '', match[2], match[3] or ''
+        if base == 'int16_t':
+            base = 'short'
+        elif base == 'uint16_t':
+            base = 'ushort'
         if base == 'half':
             count = int(width or 1)
             half_size = 2 * (4 if count == 3 and not prefix else count)
@@ -859,6 +1499,12 @@ def implicit_slots(e, structs):
     return out
 
 
+# the compute built-ins Iridium reads as AIR parameters of the same name
+COMPUTE_BUILTINS = ('thread_position_in_grid', 'thread_position_in_threadgroup', 'threadgroup_position_in_grid', 'thread_index_in_threadgroup',
+                    'threads_per_grid', 'threads_per_threadgroup', 'threadgroups_per_grid', 'dispatch_threads_per_threadgroup',
+                    'thread_index_in_simdgroup', 'threads_per_simdgroup', 'simdgroup_index_in_threadgroup', 'simdgroups_per_threadgroup')
+
+
 def plan(entries, structs, gen, aliases=None):
     """decide each entry's AIR parameters; numbers needing clang (indices, sizes, offsets) become eval globals"""
     for e in entries:
@@ -873,25 +1519,36 @@ def plan(entries, structs, gen, aliases=None):
         implicit = implicit_slots(e, structs)
         for parameter_index, p in enumerate(e['params']):
             an = dict(p['attrs'])
+            if 'function_constant' in an:
+                raise CompileError(f'{e["name"]}: function_constant attribute on parameter {p["name"]} is not supported')
             ty = strip_type(p['type'])
             if id(p) in implicit:
                 k, n = implicit[id(p)]
                 an[k] = n
             if 'threadgroup' in p['quals']:
+                # the slot an unindexed parameter takes: its place among the entry's threadgroup parameters
+                slot = an.get('threadgroup') or str(sum('threadgroup' in q['quals'] for q in e['params'][:parameter_index]))
                 reason = None
                 if e['stage'] != 'kernel':
                     reason = 'threadgroup storage requires a kernel'
-                elif p['ref'] != '&' or p.get('array'):
-                    reason = 'threadgroup pointer/array parameter has no known allocation extent'
+                elif p['ref'] not in ('&', '*') or p.get('array'):
+                    reason = 'threadgroup array parameter has no known allocation extent'
                 elif set(an) - {'threadgroup'}:
                     reason = 'unsupported threadgroup parameter attributes'
+                elif p['ref'] == '*':
+                    # its length is the host's setThreadgroupMemoryLength:atIndex:, so it is an AIR threadgroup argument
+                    # (a buffer in address space 3), which Iridium sizes per dispatch
+                    idx = len(e['air'])
+                    e['air'].append(_buffer_arg(ty, 3, slot, p['name'], 'air.read_write', gen))
+                    e['bind'].append(('direct', idx))
+                    continue
                 else:
                     reason = threadgroup_shape(ty, structs, aliases or {})
                 if reason:
                     raise UnsupportedThreadgroupMemory([entry['name'] for entry in entries], f'{reason} ({p["name"]}, kernel {e["name"]})')
                 symbol = f'__flmsl_workgroup_{e["name"]}_{parameter_index}'
                 item = dict(symbol=symbol, probe=symbol + '_type', source_type=ty, name=p['name'],
-                            parameter_index=parameter_index, slot=gen.ev(an.get('threadgroup') or str(len(e['workgroup']))),
+                            parameter_index=parameter_index, slot=gen.ev(slot),
                             size=gen.ev(f'sizeof({ty})'), align=gen.ev(f'alignof({ty})'))
                 e['workgroup'].append(item)
                 e['bind'].append(('threadgroup', item))
@@ -932,11 +1589,8 @@ def plan(entries, structs, gen, aliases=None):
             elif 'buffer' in an:
                 asp = 2 if 'constant' in p['quals'] else 1
                 idx = len(e['air'])
-                base = re.sub(r'\b(metal|simd)::', '', ty)
-                tname = metal_name(base) if metal_type(base) else base
-                e['air'].append(dict(kind='buffer', ty=f'ptr addrspace({asp})', loc=gen.ev(an['buffer']), asp=asp,
-                                     size=gen.ev(f'sizeof({ty})'), align=gen.ev(f'alignof({ty})'), tname=tname, name=p['name'],
-                                     access='air.read' if 'const' in p['quals'] else 'air.read_write'))
+                e['air'].append(_buffer_arg(ty, asp, an['buffer'], p['name'],
+                                            'air.read' if 'const' in p['quals'] else 'air.read_write', gen))
                 e['bind'].append(('direct', idx))
             elif 'texture' in an:
                 idx = len(e['air'])
@@ -959,7 +1613,7 @@ def plan(entries, structs, gen, aliases=None):
                 e['bind'].append(('direct', idx))
             else:
                 # lab 3 v131: point_coord (a point sprite's [0,1] coordinate; Iridium 0050 reads air.point_coord): DemoApp's map-3d stars
-                builtin = next((k for k in ('vertex_id', 'instance_id', 'front_facing', 'thread_position_in_grid', 'thread_position_in_threadgroup', 'threadgroup_position_in_grid', 'thread_index_in_threadgroup', 'position', 'point_coord') if k in an), None)
+                builtin = next((k for k in ('vertex_id', 'instance_id', 'front_facing', 'position', 'point_coord') + COMPUTE_BUILTINS if k in an), None)
                 if not builtin:
                     raise CompileError(f'{e["name"]}: parameter {p["name"]} has no supported attribute {p["attrs"]}')
                 idx = len(e['air'])
@@ -1020,6 +1674,20 @@ def gen_wrappers(entries, vals, gen):
     workgroup_nodes = []
     for e in entries:
         air = e['air']
+        tg_slots = set()
+        for item in e['workgroup']:
+            slot = V(item['slot'])
+            if slot < 0 or slot > 30 or slot in tg_slots:
+                raise UnsupportedThreadgroupMemory([entry['name'] for entry in entries],
+                    f'invalid or duplicate threadgroup slot {slot} ({item["name"]}, kernel {e["name"]})')
+            tg_slots.add(slot)
+        for a in air:
+            if a['kind'] == 'buffer' and a['asp'] == 3:
+                slot = V(a['loc'])
+                if slot < 0 or slot > 30 or slot in tg_slots:
+                    raise UnsupportedThreadgroupMemory([entry['name'] for entry in entries],
+                        f'invalid or duplicate threadgroup slot {slot} ({a["name"]}, kernel {e["name"]})')
+                tg_slots.add(slot)
         for item in e['workgroup']:
             symbol = item['symbol']
             lines.append(f'@{symbol} = internal addrspace(3) global {item["llvm_type"]} undef, align {V(item["align"])}')
@@ -1160,9 +1828,12 @@ def gen_wrappers(entries, vals, gen):
                     return gen.mdnode('!{' + ', '.join(fields) + '}')
                 members = a.get('members', [])
                 reflection = '!"air.struct_type_info", ' + member_node(members) + ', ' if members else ''
+                bsize = V(a['size'])
+                btname = reflection_type_name(a['tname'], bsize)
+                bnm = f'!"air.arg_type_name", !"{btname}", !"air.arg_name", !"{a["name"]}"'
                 pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.buffer", !"air.location_index", i32 {V(a["loc"])}, i32 1, !"{a["access"]}", '
-                                         f'!"air.address_space", i32 {a["asp"]}, !"air.arg_type_size", i32 {V(a["size"])}, '
-                                         f'!"air.arg_type_align_size", i32 {V(a["align"])}, {reflection}{nm}}}'))
+                                         f'!"air.address_space", i32 {a["asp"]}, !"air.arg_type_size", i32 {bsize}, '
+                                         f'!"air.arg_type_align_size", i32 {V(a["align"])}, {reflection}{bnm}}}'))
             elif k == 'texture':
                 pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.texture", !"air.location_index", i32 {V(a["loc"])}, i32 1, '
                                          f'!"air.{a["access"]}", {nm}}}'))
@@ -1180,8 +1851,15 @@ def gen_wrappers(entries, vals, gen):
                 pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.{k}", {nm}}}'))
         root = gen.mdnode(f'!{{ptr @{e["name"]}, !{{{", ".join(onodes)}}}, !{{{", ".join(pnodes)}}}}}')
         roots[e['stage']].append(root)
+    constant_nodes = []
+    for name, ty, index in gen.constants:
+        symbol = f'__flmsl_fc_{name}'
+        lines.append(f'@{symbol} = addrspace(2) externally_initialized constant {ty} {"0.0" if ty in ("float", "half") else "0"}')
+        constant_nodes.append(gen.mdnode(f'!{{ptr addrspace(2) @{symbol}, !"{ty}", !"{name}", i32 {V(index)}}}'))
     lines.append('attributes #900 = { nounwind }')
     named = [f'!air.{s} = !{{{", ".join(r)}}}' for s, r in roots.items() if r]
+    if constant_nodes:
+        named.append('!air.function_constants = !{' + ', '.join(constant_nodes) + '}')
     if workgroup_nodes:
         named.append('!flmsl.threadgroup = !{' + ', '.join(workgroup_nodes) + '}')
     named.append(f'!air.version = !{{{gen.mdnode("!{i32 2, i32 6, i32 0}")}}}')
@@ -1368,6 +2046,64 @@ def wide_int_lanes(ir):
 NO_LOOP_IDIOM = ['-disable-loop-idiom-memset', '-disable-loop-idiom-memcpy']
 NO_LOOP_IDIOM_CLANG = [x for f in NO_LOOP_IDIOM for x in ('-mllvm', f)]
 
+def promote_global_ctors(ir):
+    """Iridium 0005 executes functions in section "air.static_init" and ignores @llvm.global_ctors.
+    Move every surviving ctor from @llvm.global_ctors into section "air.static_init" and strip the ctor list.
+    Refuse rather than silently dropping a ctor if parsing or section attachment fails."""
+    ctors = []
+
+    def collect(match):
+        line = match.group(0)
+        count_m = re.search(r'\[\s*(\d+)\s+x\b', line)
+        if not count_m:
+            raise CompileError(f'promote_global_ctors: unrecognized @llvm.global_ctors declaration: {line.strip()[:120]}')
+        expected = int(count_m.group(1))
+        if expected == 0 or 'zeroinitializer' in line:
+            return ''
+        entries = re.findall(
+            r'\{\s*i32\s+\d+\s*,\s*ptr\s+(null|@(?:[A-Za-z0-9_.$]+|"[^"]+"))\s*,\s*ptr\s+([^}]+?)\s*\}',
+            line,
+        )
+        if len(entries) != expected:
+            raise CompileError(f'promote_global_ctors: expected {expected} ctor entries, parsed {len(entries)}')
+        for fn, data in entries:
+            if data.strip() != 'null':
+                raise CompileError(f'promote_global_ctors: comdat/associated global ctor data ({data.strip()}) is unsupported')
+            if fn != 'null':
+                ctors.append(fn[1:])
+        return ''
+
+    ir = re.sub(r'^@llvm\.global_ctors\s*=\s*appending global [^\n]*\n?', collect, ir, flags=re.M)
+    if '@llvm.global_ctors' in ir:
+        raise CompileError('promote_global_ctors: unsupported @llvm.global_ctors form survived')
+    if not ctors:
+        return ir
+    for name in dict.fromkeys(ctors):
+        pat = re.compile(r'^(define\b[^\n]*@' + re.escape(name) + r'\([^\n]*?)(?=\s*(?:![A-Za-z_]|section\b|\{))', re.M)
+        attached = [False]
+
+        def attach(m):
+            head = m.group(1)
+            line_end = ir.find('\n', m.start())
+            line = ir[m.start():line_end if line_end >= 0 else len(ir)]
+            sec = re.search(r'\bsection\s+"([^"]*)"', line)
+            if sec:
+                if sec.group(1) != 'air.static_init':
+                    raise CompileError(f'promote_global_ctors: ctor @{name} already has section "{sec.group(1)}"')
+                attached[0] = True
+                return head
+            attached[0] = True
+            return head + ' section "air.static_init"'
+
+        ir, n = pat.subn(attach, ir, count=1)
+        if n != 1 or not attached[0]:
+            raise CompileError(f'promote_global_ctors: could not attach section "air.static_init" to @{name}')
+        verify = re.search(r'^define\b[^\n]*@' + re.escape(name) + r'\([^\n]*section "air\.static_init"[^\n]*$', ir, re.M)
+        if not verify:
+            raise CompileError(f'promote_global_ctors: section "air.static_init" missing after rewrite for @{name}')
+    return ir
+
+
 def _finish_module(w, entries, inline_resources=False):
     linked = open(f'{w}/linked.ll').read()
     lowered = _inline_resource_wrappers(linked) if inline_resources else linked
@@ -1386,10 +2122,13 @@ def _finish_module(w, entries, inline_resources=False):
         if line.startswith('flmslc: warning:'):
             print(line, file=sys.stderr)
     out = open(f'{w}/opt.ll').read()
+    out = promote_global_ctors(out)
     out = workgroup_geps(out)
     out = wide_int_lanes(out)   # lab 3 v131: no i128 lane reads for Iridium
     out = out.replace('spir_func ', '').replace('spir_kernel ', '')
     out = re.sub(r'^\s*call void @llvm\.lifetime\.(?:start|end)\.[^\n]*\n', '', out, flags=re.M)
+    # clang emits invariant.start/end markers for static initializers (derived function constants); pure optimizer hints
+    out = re.sub(r'^\s*(?:%[\w.]+\s*=\s*)?(?:tail )?call [^\n]*@llvm\.invariant\.(?:start|end)\.[^\n]*\n', '', out, flags=re.M)
     # lab 3 v131: alias-scope markers the inliner leaves (no code; Iridium translates no call to them)
     out = re.sub(r'^\s*(?:tail )?call void @llvm\.experimental\.noalias\.scope\.decl\([^\n]*\n', '', out, flags=re.M)
     out = re.sub(r'^target datalayout = .*$', f'target datalayout = "{AIR_DL}"', out, flags=re.M)
@@ -1478,6 +2217,14 @@ def float_literals(text):
     return ''.join(p if i % 2 else _FLOAT_LITERAL.sub(r'\1f', p) for i, p in enumerate(parts))
 
 
+def narrow_layouts(code, structs, simd16=None):
+    """Give 16-bit fields, pointers and sizeof/alignof Metal's layout (half and short are computed as 32-bit)."""
+    simd16 = simd16_names(code) if simd16 is None else simd16
+    code = short_fields(half_storage(code, structs, simd16), structs, simd16)   # lab 3 v136: short_fields
+    code = short_storage(code, simd16)   # lab 3 v131
+    return narrow_sizes(half_pointers(code, simd16), simd16)
+
+
 def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None, options=None):
     t = {}
     t0 = time.time()
@@ -1515,6 +2262,9 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
         # GNU attributes on entry points (Rive exports its entry points with visibility("default")) carry nothing AIR needs
         pre = re.sub(r'__attribute__\s*\(\(\s*visibility\s*\(\s*"[^"]*"\s*\)\s*\)\)', ' ', pre)
         pre = float_literals(pre)
+        pre, constants = function_constants(pre)
+        if constants and object_only:
+            raise CompileError('function constants need a whole library (-c cannot specialise them)')
         refuse_namespaced_threadgroup(pre)
         structs = find_structs(pre)
         entries = find_entries(pre)
@@ -1522,7 +2272,9 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
             raise CompileError('no vertex, fragment or kernel function')
         gen = Gen()
         plan(entries, structs, gen, workgroup_aliases(pre))
-        body = record_copy_declarations(rewrite(pre, entries))
+        gen.constants = [(name, ty, gen.ev(index)) for name, ty, index in constants]
+        declared = rewrite(pre, entries)
+        body = record_copy_declarations(declared)
         escape_identifiers = dialect_identifiers(body) != body
         storage = 'constant' if escape_identifiers else '__constant'
         evaluations = '\n'.join(f'extern "C" {storage} long {g} = (long)({x});' for g, x in gen.evals)
@@ -1530,76 +2282,76 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
             evaluations = '#pragma clang diagnostic push\n#pragma clang diagnostic ignored "-Weverything"\n' + evaluations + '\n#pragma clang diagnostic pop'
         body += '\n' + evaluations + '\n' + (workgroup_probes(entries) + '\n' if any(e['workgroup'] for e in entries) else '')
         t1 = time.time()
-        # lab 3 v55 L3-0307: half fields of buffer structs in Metal's 16-bit layout; a source that does not compile that way
-        # (e.g. a swizzle on such a field) compiles as before
-        hbody = short_storage(short_fields(half_storage(body, structs), structs))   # lab 3 v131: short_storage, v136: short_fields
-        for k, text in enumerate([hbody, body] if hbody != body else [body]):
-            original_text = text
-            text = dialect_identifiers(text) if escape_identifiers else text
-            open(f'{w}/rewritten.metal', 'w').write(text)
-            try:
-                command = [CLANG, '-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16',
-                           '-cl-no-stdinc', '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', *NO_LOOP_IDIOM_CLANG, '-Wno-everything', '-include', PRELUDE,
-                           '-S', '-emit-llvm', f'{w}/rewritten.metal', '-o', f'{w}/impl.ll']
-                if options is not None:
-                    command.remove('-Wno-everything')
-                    command[command.index(PRELUDE)] = os.path.basename(PRELUDE)
-                    source_warnings = list(options.warnings)
-                    if not options.source_warning_errors:
-                        source_warnings = [flag for flag in source_warnings if flag != '-Werror' and not flag.startswith('-Werror=')] + ['-Wno-error']
-                    command[1:1] = ['-isystem', os.path.dirname(PRELUDE), '-Wno-unknown-attributes', *source_warnings]
-                    if options.math_mode == 'safe' or options.fp32_functions == 'precise': command.remove('-cl-fast-relaxed-math')
-                    if options.diagnostics:
-                        diagnostic_source = f'{w}/source.dia'
-                        command[1:1] = ['--serialize-diagnostics', diagnostic_source]
-                if escape_identifiers: command[1:1] = ['-fms-extensions']
-                if re.search(r'\breverse_bits\b', pre):
-                    # Preserve native short types solely for overload diagnostics. No IR
-                    # from this check is used: normal code generation still widens short.
-                    check = command[:]
-                    check.remove('-S'); check.remove('-emit-llvm')
-                    at = check.index('-o'); del check[at:at+2]
-                    if '--serialize-diagnostics' in check:
-                        at = check.index('--serialize-diagnostics'); del check[at:at+2]
-                    check[1:1] = ['-fsyntax-only', '-DFLMSL_REVERSE_BITS_TYPECHECK=1']
-                    for _round in range(4):
-                        try:
-                            run(check)
-                            break
-                        except CompileError as error:
-                            if 'reverse_bits: 16-bit source arguments are not supported' in str(error):
-                                raise
-                            # lab 3 v118 (Fox 2): the check sees the half/float twins (srgb_to_linear ...) the compile below
-                            # merges; merge them here first, as that loop does, instead of failing the whole library
-                            if 'redefinition of' in str(error) and _round < 3 and drop_redefinitions(f'{w}/rewritten.metal', command):
-                                t['redefinitions_dropped'] = t.get('redefinitions_dropped', 0) + 1
-                                continue
-                            # lab 3 v118: native 16-bit types also break things unrelated to reverse_bits (SceneKit's
-                            # texture3d<ushort>/texture1d<ushort> exist only as the widened uint forms); those are not this
-                            # check's question, and the compile below reports any real error
-                            if 'reverse_bits' not in str(error):
-                                t['reverse_bits_check'] = 'inconclusive'
-                                break
-                            raise CompileError('reverse_bits: cannot verify source integer width before short widening\n' + str(error)) from error
-                first_error = None
-                for _round in range(4):
-                    try:
-                        result = run(command)
-                        break
-                    except CompileError as error:
-                        first_error = first_error or error
-                        # a source that still fails after its twins are dropped reports the compiler's original error
-                        if 'redefinition of' not in str(error) or _round == 3 or not drop_redefinitions(f'{w}/rewritten.metal', command):
-                            raise first_error
+        # 16-bit half/short struct fields, pointers, and Metal sizeof/alignof. Refuse rather than silently falling
+        # back to 32-bit float/int layouts when a source uses a construct the 16-bit storage wrappers do not support.
+        # which simd.h names count is read from the author's declarations: the generated layout globals repeat field names
+        simd16 = simd16_names(declared)
+        metal_body = narrow_layouts(body, structs, simd16)
+        # the audit reads the author's declarations, without the copy constructors and layout globals generated above
+        refuse_unsupported_narrow(narrow_layouts(declared, structs, simd16), structs)
+        text = dialect_identifiers(metal_body) if escape_identifiers else metal_body
+        open(f'{w}/rewritten.metal', 'w').write(text)
+        command = [CLANG, '-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16',
+                   '-cl-no-stdinc', '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', *NO_LOOP_IDIOM_CLANG, '-Wno-everything', '-include', PRELUDE,
+                   '-S', '-emit-llvm', f'{w}/rewritten.metal', '-o', f'{w}/impl.ll']
+        if options is not None:
+            command.remove('-Wno-everything')
+            command[command.index(PRELUDE)] = os.path.basename(PRELUDE)
+            source_warnings = list(options.warnings)
+            if not options.source_warning_errors:
+                source_warnings = [flag for flag in source_warnings if flag != '-Werror' and not flag.startswith('-Werror=')] + ['-Wno-error']
+            command[1:1] = ['-isystem', os.path.dirname(PRELUDE), '-Wno-unknown-attributes', *source_warnings]
+            if options.math_mode == 'safe' or options.fp32_functions == 'precise': command.remove('-cl-fast-relaxed-math')
+            if options.diagnostics:
+                diagnostic_source = f'{w}/source.dia'
+                command[1:1] = ['--serialize-diagnostics', diagnostic_source]
+        if escape_identifiers: command[1:1] = ['-fms-extensions']
+        if re.search(r'\breverse_bits\b', pre):
+            # Preserve native short types solely for overload diagnostics. No IR
+            # from this check is used: normal code generation still widens short.
+            check = command[:]
+            check.remove('-S'); check.remove('-emit-llvm')
+            at = check.index('-o'); del check[at:at+2]
+            if '--serialize-diagnostics' in check:
+                at = check.index('--serialize-diagnostics'); del check[at:at+2]
+            check[1:1] = ['-fsyntax-only', '-DFLMSL_REVERSE_BITS_TYPECHECK=1']
+            for _round in range(4):
+                try:
+                    run(check)
+                    break
+                except CompileError as error:
+                    if 'reverse_bits: 16-bit source arguments are not supported' in str(error):
+                        raise
+                    # lab 3 v118 (Fox 2): the check sees the half/float twins (srgb_to_linear ...) the compile below
+                    # merges; merge them here first, as that loop does, instead of failing the whole library
+                    if 'redefinition of' in str(error) and _round < 3 and drop_redefinitions(f'{w}/rewritten.metal', command):
                         t['redefinitions_dropped'] = t.get('redefinitions_dropped', 0) + 1
-                if options is not None and result.stderr: sys.stderr.write(result.stderr)
-                t['half_storage'] = 'metal' if original_text is hbody and hbody != body else ('fallback' if k else 'none')
+                        continue
+                    # lab 3 v118: native 16-bit types also break things unrelated to reverse_bits (SceneKit's
+                    # texture3d<ushort>/texture1d<ushort> exist only as the widened uint forms); those are not this
+                    # check's question, and the compile below reports any real error
+                    if 'reverse_bits' not in str(error):
+                        t['reverse_bits_check'] = 'inconclusive'
+                        break
+                    raise CompileError('reverse_bits: cannot verify source integer width before short widening\n' + str(error)) from error
+        first_error = None
+        for _round in range(4):
+            try:
+                result = run(command)
                 break
-            except CompileError:
-                if k or hbody == body:
-                    raise
+            except CompileError as error:
+                first_error = first_error or error
+                # a source that still fails after its twins are dropped reports the compiler's original error
+                if 'redefinition of' not in str(error) or _round == 3 or not drop_redefinitions(f'{w}/rewritten.metal', command):
+                    raise first_error
+                t['redefinitions_dropped'] = t.get('redefinitions_dropped', 0) + 1
+        if options is not None and result.stderr: sys.stderr.write(result.stderr)
+        t['half_storage'] = 'none' if metal_body == body else 'metal'
         t['clang'] = time.time() - t1
         ll = open(f'{w}/impl.ll').read()
+        if constants:
+            ll = bind_function_constant_queries(ll, constants)
+            open(f'{w}/impl.ll', 'w').write(ll)
         vals = parse_impl(ll, entries)
         if any(e['workgroup'] for e in entries):
             ll = extract_workgroup_types(ll, entries, vals)

@@ -43,4 +43,13 @@ typedef float3x4 matrix_float3x4; typedef float3x4 simd_float3x4;
 typedef float4x2 matrix_float4x2; typedef float4x2 simd_float4x2;
 typedef float4x3 matrix_float4x3; typedef float4x3 simd_float4x3;
 typedef float4x4 matrix_float4x4; typedef float4x4 simd_float4x4;
+// flmslc gives the 16-bit names Metal's storage; C++ code may also write them as simd::.
+namespace simd {
+using ::vector_short2; using ::simd_short2; using ::vector_short3; using ::simd_short3; using ::vector_short4; using ::simd_short4;
+using ::vector_ushort2; using ::simd_ushort2; using ::vector_ushort3; using ::simd_ushort3; using ::vector_ushort4; using ::simd_ushort4;
+using ::vector_half2; using ::simd_half2; using ::vector_half3; using ::simd_half3; using ::vector_half4; using ::simd_half4;
+using ::matrix_half2x2; using ::simd_half2x2; using ::matrix_half2x3; using ::simd_half2x3; using ::matrix_half2x4; using ::simd_half2x4;
+using ::matrix_half3x2; using ::simd_half3x2; using ::matrix_half3x3; using ::simd_half3x3; using ::matrix_half3x4; using ::simd_half3x4;
+using ::matrix_half4x2; using ::simd_half4x2; using ::matrix_half4x3; using ::simd_half4x3; using ::matrix_half4x4; using ::simd_half4x4;
+}
 #endif

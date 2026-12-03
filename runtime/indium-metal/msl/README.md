@@ -77,13 +77,38 @@ flmslc.py serve <cache>                          (host process, outside the app)
   group/other-writable, and the file's SHA-256 matches `meta.json`, whose `source_sha256` names this `flmsl-plugin.cpp`.
   Never built into, or read from, the cache. `FLMSL_PLUGIN` is for the developer CLI (`flmslc.py compile`) only.
 - **`half` is computed as `float`.** MSL lets half vectors mix with float scalars (`half4 * opacity`); clang's vector
-  rules refuse it. Stage I/O typed `half` becomes `float` in the interface (Iridium widens half there anyway). Buffers
-  that hold `half` would need a storage type: not handled (MapLibre's buffers are float).
+  rules refuse it. Stage I/O typed `half` becomes `float` in the interface (Iridium widens half there anyway). In
+  memory it stays 16-bit: struct fields, and pointers and references in `device`, `constant` or `threadgroup`, use a
+  storage type (`__msl::hstoreN` / `phstoreN`; `hmatCxR` for `halfCxR`, C columns of `halfR`, so `half3x3` is 24 bytes
+  and `half4x4` 32, MSL table 2.5), and `sizeof`/`alignof` of a 16-bit type report Metal's. `simd.h`'s `vector_halfN`,
+  `matrix_halfCxR` and `vector_shortN` names (also `simd::`) are typedefs of the builtin types and get the same storage,
+  unless the source declares the name as something else: then it is left alone, and refused where it shapes memory.
+  Known refusals: `static_cast<vector_half4>(int4)` (write `static_cast<half4>` or `vector_half4(x)`), and a swizzle on
+  an element of a pointer to these types (convert first: `float4(p[1]).x`).
+- **Refused rather than laid out at 32 bits.** No identifier in a source is renamed or expanded. A `typedef`, `using`
+  or enum-base name for a 16-bit type compiles where it is only a value, and is refused where it shapes memory (pointer,
+  reference, array parameter, record field, template argument or default, `sizeof`, pointer cast). The same holds for the
+  16-bit names themselves where no storage type was put: array parameters, fields of records written `final`,
+  `[[attribute]]`, `alignas` or specialised, fields after a member function, `decltype`, and a struct with field
+  attributes (a stage struct) that is also used as memory. The audit reads tokens and covers these shapes, not every way
+  C++ can name a type: **a template parameter deduced from a 16-bit value, then used as a pointer type, is not seen**
+  and loads 32 bits.
+- **Function constants** (`constant T x [[function_constant(i)]]`, scalar T) become externally initialised AIR globals in
+  Metal's width with `!air.function_constants`, which Iridium specialises (`bool` storage is `uchar` normalized with
+  `!= 0` so any non-zero truthy byte reads as true; derived global initialisers in `@llvm.global_ctors` are moved to
+  `section "air.static_init"`;
+  `is_function_constant_defined` queries are rebound to the external global in the IR). Entry-parameter `[[function_constant(fc)]]` attributes and `-c` are refused.
+- **SIMD-group functions** (`simd_sum`, shuffles, prefix sums, broadcasts, `simdgroup_barrier`; float, int, uint) are
+  Apple's `air.simd_*`; vector forms apply the scalar one per component. No quad-group forms, ballots or votes.
+- **`threadgroup T*` parameters** are AIR threadgroup arguments, sized by `setThreadgroupMemoryLength:atIndex:`, with
+  narrow `air.arg_type_name` preserved and duplicate or out-of-range (`0..30`) slots refused.
+- `tests/test_compute_execution.py` runs kernels on the host Indium build through `tests/mslrun.cpp`
+  (`FL_METAL_MSLRUN`) and checks values; `tests/test_ggml_ir.py` checks IR and refusals with clang-19 alone.
 - **`short`/`ushort` are computed as 32-bit integers.** lavapipe's aarch64 JIT (LLVM 20) aborts on 16-bit integer
   vectors ("Cannot select: v4i16 = bitcast", in Rive's fragment shader and in MapLibre's `short2` vertex fetch, M).
-  Stage I/O and buffers of MapLibre and Rive hold no 16-bit integers in memory; a buffer of `short` would need a storage
-  type (not handled). Libraries Apple's compiler built (precompiled metallibs) keep their 16-bit code: Iridium L3-0261
-  widens only the vertex fetch.
+  In memory, struct fields and `device`/`constant`/`threadgroup` scalar and vector pointers use 16-bit storage
+  (`__msl::s16storeN` / `u16storeN`). Libraries Apple's compiler built (precompiled metallibs) keep their 16-bit code:
+  Iridium L3-0261 widens only the vertex fetch.
 - **bool vectors** are `int` vectors (OpenCL C++ has no bool vectors; comparisons give 0/-1 lanes).
 - **bool varyings** are `uint` in the interface (Vulkan has no bool Input/Output), `i8` in the struct.
 - **Constant samplers** (`constexpr sampler s(coord::normalized, filter::linear)`) are packed into the 64-bit state

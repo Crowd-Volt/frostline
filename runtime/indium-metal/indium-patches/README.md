@@ -77,6 +77,7 @@
 | 0072 | indium wave 2 | Iridium: `bool(x)` conversions, `texture<short|ushort>` arguments with 16-bit reads and writes, `extract_bits` of a 16-bit base (unsigned and signed), a constant texel written to a texture (Harbeth, LOVE, RetroArch). Test: `test/census-gaps` |
 | 0073 | indium wave 2 | Indium + layer: indirect draws, indexed indirect draws and indirect dispatch (`vkCmd*Indirect`; after upstream bad00b4). The layer answered nothing for the three selectors, so GPU-driven draws were silently missing. Device check: `../lab/probes/encoderprobe` |
 | 0074 | indium wave 2, 3 | Indium + layer: visibility results through Vulkan occlusion queries (it threw, and the layer never called it, so the result buffer read as "nothing visible"). The GPU folds the queries into the result buffer with a hand-written AIR kernel (`src/indium/visibility-resolve.ll`). Tests: `test/visibility-results`, and `../lab/probes/encoderprobe` on a device |
+| 0075 | indium wave 4 | Iridium: a `threadgroup char*` argument that is only accessed as one wider type (ggml's shared scratch, cast to `float*`) is sized as an array of that type; it was refused as a reinterpretation. |
 
 The upstream-form copies (subjects in upstream's style, one directory per PR) are in `../upstream/`.
 0010–0014 (lab 3 v44) take Rive's Metal library from 3 to 11 of 17 functions; upstream form: `../upstream/rive-translation/` (PR 5).
