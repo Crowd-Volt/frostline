@@ -59,6 +59,8 @@ const rootUsage = "usage: frostline VERB [options]   (frostline help; frostline 
 
 type parser struct {
 	catalog *schema.Catalog
+	// tapWord is tap's first positional as typed: a lone number is a label, and "007" must stay "007"
+	tapWord string
 	result  Result
 	options Options
 }
@@ -114,6 +116,10 @@ func Parse(catalog *schema.Catalog, argv []string, options Options) (Result, err
 	delete(values, "cmd")
 	if failure != nil {
 		return p.result, p.diagnostic(failure, args)
+	}
+	// a point is two numbers: one number alone, with no --text, is the label to tap (`tap 1` on a PIN pad)
+	if _, number := values["x"].(float64); number && values != nil && p.tapWord != "" && values["y"] == nil && values["text"] == nil {
+		values["x"] = p.tapWord
 	}
 	p.result.Args = make(schema.RawArgs, len(values))
 	for name, value := range values {
@@ -286,6 +292,9 @@ func (p *parser) parse(g *schema.Grammar, name string, args []string) (map[strin
 			return ""
 		}
 		value, problem := convert(a, raw)
+		if a.Type == "tap_target" && len(raw) > 0 {
+			p.tapWord = raw[0]
+		}
 		if problem != "" {
 			return "argument " + a.DisplayName() + ": " + problem
 		}

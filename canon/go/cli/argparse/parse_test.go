@@ -69,3 +69,30 @@ func TestLookWithAPathPointsToScreenshot(t *testing.T) {
 		t.Fatalf("a flag typo took the file hint: %+v", usage)
 	}
 }
+
+// A PIN pad's keys are labels that read as numbers (`tap-label 1` was how they were tapped): a number alone is the label,
+// as typed; two numbers are a point.
+func TestALoneNumberIsTapsLabelAndTwoAreAPoint(t *testing.T) {
+	t.Parallel()
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		x, y string
+		line []string
+	}{
+		{`"1"`, "null", []string{"tap", "1"}},
+		{`"007"`, "null", []string{"tap", "007", "--wait", "5"}},
+		{"1", "2", []string{"tap", "1", "2"}},
+		{`"Sign in"`, "null", []string{"tap", "Sign in"}},
+	} {
+		parsed, err := Parse(&catalog, c.line, Options{})
+		if err != nil {
+			t.Fatalf("%q: %v", c.line, err)
+		}
+		if x, y := string(parsed.Args["x"]), string(parsed.Args["y"]); x != c.x || y != c.y {
+			t.Errorf("%q: x %s y %s, want x %s y %s", c.line, x, y, c.x, c.y)
+		}
+	}
+}

@@ -494,20 +494,39 @@ def tree(dev, adir=None, tag=None, timeout=60, raw=False, all_nodes=False, hit=F
     return r
 
 
-def find(dev, label, contains=False, wait=0, timeout=60):
-    """the visible nodes labelled LABEL, polled for up to WAIT seconds: {'ok': True, 'matches': [rows]} or the not-found failure
-    with the labels on screen ('visible'); the matches carry their frames, which `wait LABEL` (one node) does not list"""
+def find(dev, label, contains=False, wait=0, timeout=60, count=1, drawn_in=None):
+    """The visible nodes labelled LABEL, polled for up to WAIT seconds: {'ok': True, 'matches': [rows]} or the not-found failure
+    with the labels on screen ('visible'). It holds what the removed `find` and `tap-label --drawn` did and `wait` and `tap` do
+    not (#1952): a node's label, text or identifier equal to LABEL, else containing it (3 or more characters); the text just
+    typed counts; with `drawn_in` (a folder for the screenshot) a match must also be drawn, by ink in its frame or by OCR (L4-0138)."""
     end = time.time() + float(wait or 0)
+    want = fold_label(label)
     while True:
-        t = tree(dev, None, None, min(60, max(5, timeout)))
-        rows = t.get('nodes') or []
-        hits = [n for n in rows if n.get('c') and (fold_label(n['label']) == fold_label(label) or
-                                                    (contains and fold_label(label) in fold_label(n['label'])))]
-        if hits:
+        t = tree(dev, None, None, min(60, max(5, timeout)), raw=True)
+        nodes = [n for n in t.get('nodes') or [] if n.get('vis') and n.get('c')]
+        rows = compact_rows(nodes)
+
+        def named(match):
+            return compact_rows([n for n in nodes if any(match(fold_label(n[k])) for k in ('label', 'text', 'id') if n.get(k))])
+
+        hits = named((lambda name: want in name) if contains else (lambda name: name == want))
+        if not hits and not contains and len(want) >= 3:
+            hits = named(lambda name: want in name)
+        error = 'no visible node labelled %r' % label
+        if hits and drawn_in is not None:
+            inked = [n for n, ink in zip(hits, shot_drawn(dev, drawn_in, hits)) if ink is not False]
+            if not inked and not ocr_has(dev, label):
+                error = '%r is in the look --raw but not drawn' % label
+                hits = []
+            else:
+                hits = inked or hits
+        if len(hits) >= count:
             return {'ok': True, 'matches': hits}
         if not t.get('ok') or time.time() >= end:
-            return {'ok': False, 'error': t.get('error') or 'not-found', 'message': t.get('message') or 'no visible node labelled %r' % label,
-                    'visible': [n['label'] for n in rows][:60]}
+            if hits:
+                error = '%d visible match(es) for %r, want %d' % (len(hits), label, count)
+            return {'ok': False, 'error': t.get('error') or 'not-found', 'message': t.get('message') or error,
+                    'matches': hits, 'visible': [n['label'] for n in rows][:60]}
         time.sleep(0.4)
 
 
@@ -748,7 +767,7 @@ def run_step(dev, st, adir, remaining):
             r = _run_step(dev, st, adir, t_end - time.time())
             if not r['ok'] and k == 'tap_label' and i:   # the label left the screen: the earlier tap may have worked
                 r = dict(r, ok=True, error=None)
-            c = fl(dev, ['wait', st['until'], '--timeout', st.get('until_wait', 6)], min(30, max(5, t_end - time.time())))
+            c = find(dev, st['until'], False, st.get('until_wait', 6), min(30, max(5, t_end - time.time())))
             if c.get('ok'):
                 return dict(r, ok=r['ok'], tries=i + 1)
             if t_end - time.time() < 10:
@@ -760,11 +779,11 @@ def run_step(dev, st, adir, remaining):
         # lead's link off the screen (MEASURED t43-b first try)
         tries = int(st.get('tries', 4))
         for i in range(tries):
-            c = fl(dev, ['wait', st['until'], '--timeout', 0], 30)
+            c = find(dev, st['until'], False, 0, 30)
             if c.get('ok'):
                 return {'step': k, 'arg': st[k], 'ok': True, 'tries': i, 'error': None}
             r = _run_step(dev, st, adir, t_end - time.time())
-            c = fl(dev, ['wait', st['until'], '--timeout', st.get('until_wait', 3)], min(30, max(5, t_end - time.time())))
+            c = find(dev, st['until'], False, st.get('until_wait', 3), min(30, max(5, t_end - time.time())))
             if c.get('ok'):
                 return dict(r, ok=True, tries=i + 1)
             if t_end - time.time() < 10:
@@ -1260,15 +1279,15 @@ def _run_step(dev, st, adir, remaining):
                 break
             time.sleep(1)
     elif k in ('tap_label', 'expect'):
-        args = ['tap' if k == 'tap_label' else 'wait', v] + (['--contains'] if st.get('contains') else []) + \
-               (['--wait' if k == 'tap_label' else '--timeout', st['wait']] if st.get('wait') else []) + \
-               (['--index', st['index']] if 'index' in st and k == 'tap_label' else [])
-        if k == 'expect' and st.get('count'):   # "count": N = at least N visible matches, which `wait` does not list: read them
-            r = find(dev, v, bool(st.get('contains')), st.get('wait'), min(60 + float(st.get('wait') or 0), remaining))
-            if r.get('ok') and len(r.get('matches') or []) < int(st['count']):
-                r = dict(r, ok=False, error='%d visible match(es) for %r, want %d' % (len(r.get('matches') or []), v, int(st['count'])))
-        else:
-            r = fl(dev, args, min(60 + float(st.get('wait') or 0), remaining))
+        # the match, waited for as `tap-label` and `find` waited (find() above): `expect` is that wait; `tap_label` then taps it.
+        # "count": N = at least N visible matches (a typed value AND the row it produced, lab 4 L4-0149)
+        waited = time.time()
+        need = int(st['count']) if k == 'expect' and st.get('count') else int(st.get('index', 0)) + 1
+        r = find(dev, v, bool(st.get('contains')), st.get('wait'), min(60 + float(st.get('wait') or 0), remaining), count=need,
+                 drawn_in=adir if st.get('drawn', True) else None)
+        if r.get('ok') and k == 'tap_label':
+            args = ['tap', v] + (['--contains'] if st.get('contains') else []) + (['--index', st['index']] if 'index' in st else [])
+            r = fl(dev, args, min(60, max(5, remaining - (time.time() - waited))))
         if not r.get('ok') and r.get('visible'):
             row['visible'] = r['visible'][:20]
     elif k == 'swipe':   # L4-0152: "ms" (or the list's 5th value)
