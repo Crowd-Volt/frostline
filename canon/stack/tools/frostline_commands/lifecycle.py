@@ -1229,7 +1229,7 @@ def test_step(a: argparse.Namespace, host: Host) -> Result:
     argv = json.loads(a.argv)
     if a.phase == "headless":
         return _headless_step(argv, host)
-    ta = host.parser().parse_args(["test", "xctest", *argv])
+    ta = host.parser().parse_args(["test", *argv])  # argv starts at `xctest`
     if a.phase == "list":
         return _cmd_test(host, ta, None, ft, None)
     import frostline_exec as FX

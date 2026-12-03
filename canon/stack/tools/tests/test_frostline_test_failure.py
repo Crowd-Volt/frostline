@@ -42,6 +42,7 @@ class TestFailureResult(unittest.TestCase):
             runner.mkdir()
             (runner / "stdout.log").write_text(console)
             argv = [
+                "xctest",   # the core's canonical words start with the action
                 str(root),
                 "--xctestrun",
                 str(xr),
