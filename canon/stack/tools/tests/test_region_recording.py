@@ -76,6 +76,12 @@ def assert_center(
     test.assertEqual(rgba[at : at + 4], bytes(expected))
 
 
+TOKEN = {
+    "name": "fixture",
+    "hash": "f" * 64,
+}  # a delegated token comes with its name and credential id
+
+
 class Regions(unittest.TestCase):
     def setUp(self) -> None:
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -572,10 +578,10 @@ class WatchBridge(unittest.TestCase):
             capture_images=True,
             journal=False,
             goru_bin=str(_worker()),
-            token_policy={"scopes": ["drive"], "devices": ["fake"]},
+            token_policy={"scopes": ["drive"], "devices": ["fake"], **TOKEN},
         )
         self.assertTrue(result["ok"], result)
-        self.assertEqual(calls, ["start-ready", "tap", "wait-stable", "stop"])
+        self.assertEqual(calls, ["start-ready", "tap", "wait", "stop"])
         self.assertEqual(
             json.loads(result["stdout"]), {"ok": True, "frames": 8, "attached": True}
         )
@@ -588,19 +594,19 @@ class WatchBridge(unittest.TestCase):
 
         fail_tap = True
         calls.clear()
-        plan = scratch / "actions.json"
-        plan.write_text('[{"name":"tap","args":{"pos":["Go"]}}]')
         output = io.StringIO()
 
-        def execute(argv: list[str], json_out: bool, interactive: bool) -> None:
+        def execute(
+            argv: list[str], json_out: bool, interactive: bool, *, inline_script: str
+        ) -> None:
             result = run.run_script(
-                argv[2],
+                inline_script,
                 backend,
                 device="fake",
                 capture_images=True,
                 journal=False,
                 goru_bin=str(_worker()),
-                token_policy={"scopes": ["drive"], "devices": ["fake"]},
+                token_policy={"scopes": ["drive"], "devices": ["fake"], **TOKEN},
             )
             self.assertTrue(
                 result["ok"], result
@@ -611,9 +617,7 @@ class WatchBridge(unittest.TestCase):
             mock.patch.object(client, "run_as_caller", side_effect=execute),
             redirect_stdout(output),
         ):
-            rc = client.watch_as_caller(
-                ["--element", "Card", "--during", str(plan)], False
-            )
+            rc = client.watch_as_caller(["Card", "--during", 'tap "Go"'], False)
         self.assertEqual(rc, 2)
         failed = json.loads(output.getvalue())
         self.assertEqual(failed["error"], "not-found")
@@ -623,7 +627,7 @@ class WatchBridge(unittest.TestCase):
             [{"ok": False, "error": "not-found", "message": "Go is not visible"}],
         )
         self.assertEqual(
-            calls, ["start-ready", "tap", "wait-stable", "stop"]
+            calls, ["start-ready", "tap", "wait", "stop"]
         )  # a caught miss no longer skips the settle
         self.assertEqual(len(failed["_images"]), 1)
         self.assertTrue(
@@ -639,7 +643,7 @@ class WatchBridge(unittest.TestCase):
             device="fake",
             capture_images=True,
             journal=False,
-            token_policy={"scopes": ["install"], "devices": ["fake"]},
+            token_policy={"scopes": ["install"], "devices": ["fake"], **TOKEN},
         )
         self.assertEqual(installed_only.handle(request)["error"], "scope")
         broker = run.Broker(

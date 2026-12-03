@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -486,7 +487,8 @@ class TestFindingsAndEmails(Fixture):
         self.assertTrue([f for f in r['findings'] if f['rule'] == 'stale-review'])
         # a line for a scanner that did not run cannot be judged stale
         reviewed = ex.load_reviewed('gitleaks generic-api-key %s a hash\n' % ('1' * 64))
-        r = self.secrets({'f.txt': b'nothing\n'}, reviewed)
+        with mock.patch.object(ex, 'find_scanner', return_value=(None, 'not here')):
+            r = self.secrets({'f.txt': b'nothing\n'}, reviewed)
         self.assertFalse([f for f in r['findings'] if f['rule'] == 'stale-review'])
 
     def test_a_malformed_review_line_is_refused(self):

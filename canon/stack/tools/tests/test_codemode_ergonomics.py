@@ -495,7 +495,9 @@ class WorkerScriptBody(unittest.TestCase):
         calls = []
 
         def exec_cli(argv: list[str], run_id: str, **_: object) -> dict:
-            calls.append(argv[1])
+            calls.append(
+                " ".join(argv[1:3]) if argv[1] in ("net", "device") else argv[1]
+            )
             if argv[1] == "status":
                 return {"ok": True, "state": "ready"}
             return {"ok": False, "cmd": argv[1], "error": "timeout"}
@@ -519,7 +521,15 @@ class WorkerScriptBody(unittest.TestCase):
             json.loads(result["stdout"]), {"errors": ["timeout"] * 5, "state": "ready"}
         )
         self.assertEqual(
-            calls, ["net", "rotate", "appearance", "open-url", "devices", "status"]
+            calls,
+            [
+                "net probe",
+                "device rotate",
+                "device appearance",
+                "device open-url",
+                "device list",
+                "status",
+            ],
         )
 
 

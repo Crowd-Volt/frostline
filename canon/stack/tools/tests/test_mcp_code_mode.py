@@ -284,7 +284,7 @@ class WorkerPictures(unittest.TestCase):
         self,
     ) -> None:
         cli = mock.Mock(return_value={"ok": True, "state": "ready", "rows": []})
-        policy = {"scopes": ["drive"], "devices": ["d2"]}
+        policy = {"scopes": ["drive"], "devices": ["d2"], **TOKEN}
 
         def invoke(
             argv: list[str], input_data: bytes | None
@@ -308,7 +308,7 @@ class WorkerPictures(unittest.TestCase):
             const up = d.up({app: 'Settings'});
             const look = d.look();
             let denied;
-            try { d.device.trustAddRoot({certificate: 'input/test.pem'}); }
+            try { d.state.rm({name: 'fixture'}); }   // an admin-scope operation
             catch (e) { denied = {ok: e.reply.ok, error: e.code, message: e.message}; }
             const tap = d.tap({x: 10, y: 20});
             const down = d.down();
@@ -319,13 +319,12 @@ class WorkerPictures(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         up, look, denial, tap, down = json.loads(result["stdout"])
         self.assertTrue(all([up, look, tap, down]))
-        self.assertEqual(
+        self.assertEqual((denial["ok"], denial["error"]), (False, "scope"), denial)
+        self.assertTrue(
+            denial["message"].startswith(
+                "state-rm requires admin permission. This token holds drive."
+            ),
             denial,
-            {
-                "ok": False,
-                "error": "scope",
-                "message": "trust-add-root requires admin permission",
-            },
         )
         self.assertEqual(
             [c.args[0][3] for c in cli.call_args_list], ["up", "look", "tap", "down"]

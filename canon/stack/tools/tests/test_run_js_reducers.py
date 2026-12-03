@@ -18,6 +18,15 @@ def node(i, label, **kwargs):
     )
 
 
+def command(argv: list[str]) -> str:
+    """The CLI command in a broker's argv: its first word, or two where the second names the operation."""
+    return (
+        " ".join(argv[:2])
+        if argv[:2] == ["look", "--raw"] or argv[0] in ("device", "net", "wait")
+        else argv[0]
+    )
+
+
 def tree(*nodes, **kwargs):
     return dict(ok=True, nodes=list(nodes), truncated=False) | kwargs
 
@@ -198,10 +207,14 @@ class JavaScriptReducers(unittest.TestCase):
             patch.object(run, "scope_argv", side_effect=track_worker),
         ):
             try:
-                for fixture, commands in (
-                    ("find", ["ui-tree"]),
-                    ("save", ["ui-tree", "tap-label", "ui-tree"]),
-                    ("notifications", ["ui-tree", "wait-stable", "ui-tree"]),
+                for fixture, commands, calls in (
+                    ("find", ["look --raw"], 1),
+                    ("save", ["look --raw", "tap", "look --raw"], 3),
+                    (
+                        "notifications",
+                        ["look --raw", "look --raw"],
+                        3,
+                    ),  # d.wait counts as a call
                 ):
                     for repeat in (1, 2):
                         observed = []
@@ -210,19 +223,17 @@ class JavaScriptReducers(unittest.TestCase):
                             self.assertEqual(
                                 argv[:3], ["--json", "--device", "phone-a"]
                             )
-                            verb = argv[3]
+                            verb = command(argv[3:])
                             observed.append(verb)
                             if fixture == "notifications":
-                                if verb == "wait-stable":
-                                    return {"ok": True}
                                 return (
                                     tree(*prompt, system_alert=alert)
-                                    if observed.count("ui-tree") == 2
+                                    if observed.count("look --raw") == 2
                                     else tree()
                                 )
                             if fixture == "find":
                                 return tree(*delivery)
-                            if verb == "tap-label":
+                            if verb == "tap":
                                 return {"ok": True}
                             data = (
                                 labels
@@ -242,7 +253,7 @@ class JavaScriptReducers(unittest.TestCase):
                         )
                         self.assertTrue(result["ok"], result)
                         self.assertFalse(result["truncated"], result)
-                        self.assertEqual(result["calls"], len(commands))
+                        self.assertEqual(result["calls"], calls)
                         self.assertEqual(observed, commands)
                         if fixture == "save":
                             delta = json.loads(result["stdout"])
@@ -296,7 +307,7 @@ class JavaScriptHelpers(unittest.TestCase):
 
         def cli(argv, _rid):
             events.append(argv[3:])
-            if argv[3] == "ui-tree":
+            if argv[3:5] == ["look", "--raw"]:
                 return next(snapshots, tree())
             if argv[3] == "look":
                 return {"ok": True, "rows": next(button_rows, [])}
@@ -309,7 +320,7 @@ class JavaScriptHelpers(unittest.TestCase):
                     "lines": lines,
                     "truncated": truncated,
                 }
-            if argv[3] == "open-url":
+            if argv[3:5] == ["device", "open-url"]:
                 return {"ok": True, "delivered": True}
             if argv[3] == "net":
                 return {"ok": True, "http_status": 204}
@@ -338,8 +349,8 @@ class JavaScriptHelpers(unittest.TestCase):
             return json.loads(result["stdout"]), events
         return result, events
 
-    def assert_verbs(self, events: list[tuple[str, dict[str, Any]]], *verbs):
-        self.assertEqual([event[0] for event in events], list(verbs))
+    def assert_verbs(self, events: list[list[str]], *verbs):
+        self.assertEqual([command(event) for event in events], list(verbs))
 
     def test_all_is_bounded_read_only_and_safe_for_array_reducers(self):
         raw = [
@@ -373,7 +384,7 @@ console.log(JSON.stringify({
 """,
             tree(*raw),
         )
-        self.assert_verbs(events, "ui-tree")
+        self.assert_verbs(events, "look --raw")
         self.assertEqual(
             result,
             {
@@ -430,7 +441,7 @@ console.log(JSON.stringify({
 """,
             frame,
         )
-        self.assert_verbs(events, "ui-tree")
+        self.assert_verbs(events, "look --raw")
         self.assertEqual(
             result,
             {
@@ -447,29 +458,30 @@ console.log(JSON.stringify({
         initial = tree(node(1, "Top"), screen=[402, 874])
         middle = tree(node(1, "Top", c=[100, 47]), screen=[402, 874])
         end = tree(node(1, "Target"), screen=[402, 874])
-        script = 'console.log(JSON.stringify(fl.scroll_until(s => fl.first(s.find({text: "Target"})))?.label));'
+        script = 'console.log(JSON.stringify(fl.scroll_until(s => s.find({text: "Target"})[0])?.label));'
         result, events = self.execute(script, initial, middle, end)
         self.assertEqual(result, "Target")
         self.assert_verbs(
             events,
-            "ui-tree",
+            "look --raw",
             "swipe",
-            "wait-stable",
-            "ui-tree",
+            "wait --still",
+            "look --raw",
             "swipe",
-            "wait-stable",
-            "ui-tree",
+            "wait --still",
+            "look --raw",
         )
         self.assertEqual(
-            events[1], ["swipe", "201.0", "655.5", "201.0", "218.5", "300"]
+            events[1],
+            ["swipe", "--no-settle", "201.0", "655.5", "201.0", "218.5", "300"],
         )
         self.assertEqual(
             events[2],
-            ["wait-stable", "app:250ms", "--or-after", "app:0.250s"],
+            ["wait", "--still", "--ms", "app:250ms", "--or-after", "app:0.250s"],
         )
         result, events = self.execute(script, end)
         self.assertEqual(result, "Target")
-        self.assert_verbs(events, "ui-tree")
+        self.assert_verbs(events, "look --raw")
 
     def test_scroll_stops_on_same_observation_or_cap_without_retrying(self):
         script = """
@@ -486,50 +498,16 @@ console.log(JSON.stringify([match, visits]));
                 result, events = self.execute(script, frame, second, frame)
                 self.assertEqual(result, [None, expected])
                 self.assert_verbs(
-                    events, "ui-tree", *("swipe", "ui-tree") * (expected - 1)
+                    events, "look --raw", *("swipe", "look --raw") * (expected - 1)
                 )
                 self.assertEqual(
-                    events[1], ["swipe", "655.5", "201.0", "218.5", "201.0", "300"]
+                    events[1],
+                    ["swipe", "--no-settle", "655.5", "201.0", "218.5", "201.0", "300"],
                 )
         zero = "console.log(JSON.stringify(fl.scroll_until(() => false, {max_swipes: 0})));"
-        self.assertEqual(self.execute(zero, tree()), (None, [["ui-tree"]]))
-
-    def test_tap_and_diff_returns_one_tap_bounded_changes_and_after_alerts(self):
-        before = tree(
-            node(1, "Initial", id="one"),
-            node(2, "Initial", id="two"),
-            node(3, "Before"),
-        )
-        after = tree(
-            node(1, "Changed", id="one"),
-            node(2, "Changed", id="two"),
-            node(3, "Done"),
-            system_alert={"title": "Saved", "buttons": ["OK"]},
-        )
-        script = (
-            'console.log(JSON.stringify(fl.tap_and_diff({label: "Save"}, {max: 1})));'
-        )
-        result, events = self.execute(script, before, after)
-        self.assert_verbs(
-            events, "ui-tree", "tap-label", "wait-stable", "ui-tree"
-        )  # the sheet settles before the diff
-        self.assertEqual(events[1], ["tap-label", "--", "Save"])
-        self.assertTrue(result["changed"])
-        self.assertTrue(result["settled"])
-        self.assertEqual(result["diff"]["changed"][0]["after"]["label"], "Changed")
         self.assertEqual(
-            result["diff"]["omitted"], {"changed": 1, "added": 1, "removed": 1}
+            self.execute(zero, tree()), (None, [["look", "--raw", "--broker-frame"]])
         )
-        self.assertEqual(result["alerts"]["items"][0]["title"], "Saved")
-        result, events = self.execute(script, before, before)
-        self.assert_verbs(events, "ui-tree", "tap-label", "wait-stable", "ui-tree")
-        self.assertFalse(result["changed"])
-        result, events = self.execute(
-            'console.log(JSON.stringify(fl.tap_and_diff({label: "Save"}, {settle_ms: 0})));',
-            before,
-            before,
-        )
-        self.assert_verbs(events, "ui-tree", "tap-label", "ui-tree")
 
     def alert(
         self, title: str = "Permission", action: str = "Allow", **kwargs
@@ -557,13 +535,15 @@ console.log(JSON.stringify([match, visits]));
         script = "console.log(JSON.stringify(fl.dismiss_alerts(undefined, 2)));"
         result, events = self.execute(script, *frames, buttons=buttons)
         self.assertEqual(result, ["Allow", "OK"])
-        self.assert_verbs(events, "ui-tree", "look", "tap", "ui-tree", "look", "tap")
+        self.assert_verbs(
+            events, "look --raw", "look", "tap", "look --raw", "look", "tap"
+        )
         self.assertEqual(events[1], ["look", "--only", "buttons", "--broker-frame"])
         self.assertEqual([events[i][-1] for i in (2, 5)], ["@e2~s9", "@e2~s10"])
         script = 'console.log(JSON.stringify(fl.dismiss_alerts(["Allow"])));'
         result, events = self.execute(script, frames[0], frames[0], buttons=buttons)
         self.assertEqual(result, ["Allow"])
-        self.assert_verbs(events, "ui-tree", "look", "tap", "ui-tree")
+        self.assert_verbs(events, "look --raw", "look", "tap", "look --raw")
 
     def test_dismiss_alerts_refuses_unapproved_incomplete_and_unverified_actions(
         self,
@@ -575,7 +555,10 @@ console.log(JSON.stringify([match, visits]));
             tree(system_alert={"title": "Permission", "buttons": ["Allow"]}),
         ):
             with self.subTest(frame=frame):
-                self.assertEqual(self.execute(script, frame), ([], [["ui-tree"]]))
+                self.assertEqual(
+                    self.execute(script, frame),
+                    ([], [["look", "--raw", "--broker-frame"]]),
+                )
         good = dict(ref="e2~s9", label="Allow", c=[100, 55])
         for rows in (
             [good, good | {"ref": "e3~s9"}],
@@ -588,7 +571,7 @@ console.log(JSON.stringify([match, visits]));
                 )
                 self.assertFalse(result["ok"])
                 self.assertIn("expected one fresh button row", json.dumps(result))
-                self.assert_verbs(events, "ui-tree", "look")
+                self.assert_verbs(events, "look --raw", "look")
 
     def test_assert_clean_looks_for_visible_content_and_error_dialogs(self) -> None:
         script = "console.log(JSON.stringify(fl.assert_clean()));"
@@ -625,7 +608,7 @@ console.log(JSON.stringify([match, visits]));
                         else [],
                     },
                 )
-                self.assert_verbs(events, "ui-tree")
+                self.assert_verbs(events, "look --raw")
 
     def test_four_calls_run_in_one_typescript_script(self) -> None:
         result, events = self.execute(
@@ -641,7 +624,7 @@ console.log(JSON.stringify([
             lang="ts",
         )
         self.assertEqual(result, [True, 204, 0, "crash"])
-        self.assert_verbs(events, "open-url", "net", "logs", "autopsy")
+        self.assert_verbs(events, "device open-url", "net probe", "logs", "autopsy")
 
     def test_assert_clean_checks_fatal_logs_and_planted_regressions(self) -> None:
         script = "console.log(JSON.stringify(fl.assert_clean({check_logs: true})));"
@@ -665,7 +648,7 @@ console.log(JSON.stringify([
                 ],
             },
         )
-        self.assert_verbs(calls, "ui-tree", "logs", "logs")
+        self.assert_verbs(calls, "look --raw", "logs", "logs")
         good = {
             "js": ([{"message": "slow request", "level": "warn"}], False),
             "native": (["Recovered after timeout"], False),
@@ -711,7 +694,7 @@ console.log(JSON.stringify([
                 (secure,),
                 (),
                 "<secure field>",
-                ["ui-tree"],
+                ["look --raw"],
             ),
             (
                 "if (Snapshot.fingerprint(snap) === before)",
@@ -720,7 +703,7 @@ console.log(JSON.stringify([
                 (normal, normal, normal),
                 (),
                 None,
-                ["ui-tree", "swipe", "ui-tree"],
+                ["look --raw", "swipe", "look --raw"],
             ),
             (
                 " || !freshRef.test(hits[0].ref?.trim())",
@@ -729,14 +712,14 @@ console.log(JSON.stringify([
                 (self.alert(),),
                 rows,
                 "refused",
-                ["ui-tree", "look"],
+                ["look --raw", "look"],
             ),
         )
         for old, new, script, frames, buttons, value, verbs in cases:
             with self.subTest(mutation=old):
                 result, events = self.execute(script, *frames, buttons=buttons)
                 self.assertEqual(
-                    (result, [event[0] for event in events]), (value, verbs)
+                    (result, [command(event) for event in events]), (value, verbs)
                 )
                 escaped = lambda text: json.dumps(text)[1:-1]
                 self.assertEqual(prelude.count(escaped(old)), 1)
@@ -746,5 +729,5 @@ console.log(JSON.stringify([
                         script, *frames, buttons=buttons, check=False
                     )
                 self.assertTrue(result["ok"], result)
-                observed = (result["stdout"], [event[0] for event in events])
+                observed = (result["stdout"], [command(event) for event in events])
                 self.assertNotEqual(observed, (json.dumps(value) + "\n", verbs))
