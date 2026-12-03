@@ -8,15 +8,10 @@ set to their own uid. Run: python3 -m unittest canon/stack/tools/tests/test_root
 import hashlib
 import importlib.util
 import io
-import json
 import os
-import signal
 import stat
-import subprocess
 import sys
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -204,84 +199,6 @@ class F3ImageMountUmountRemove(_Image):
         self.assertFalse((self.state / 'images' / (KEY + '.sqsh')).exists())
 
 
-class F4KillrunPidfd(unittest.TestCase):
-    def test_signals_only_through_pidfds(self):
-        src = (TOOLS / 'killrun.py').read_text()
-        self.assertNotIn('os.kill(', src)
-        self.assertIn('signal.pidfd_send_signal(fd, sig)', src)
-        self.assertIn('os.pidfd_open(p)', src)
-        body = src[src.index('def pin('):src.index('def scan(')]
-        self.assertLess(body.index('pidfd_open'), body.index('real_uid(p)'))   # uid read after the process is pinned
-
-    def test_kills_the_launch_and_nothing_else(self):
-        with tempfile.TemporaryDirectory() as d:
-            os.chmod(d, 0o700)
-            d = os.path.realpath(d)
-            root = d + '/dn-00000000/p'
-            nap = [sys.executable, '-c', 'import time; time.sleep(60)']
-            mine = subprocess.Popen(nap + [root])
-            other = subprocess.Popen(nap + [d + '/dn-11111111/p'])
-            time.sleep(0.3)
-            try:
-                r = subprocess.run([sys.executable, '-B', str(TOOLS / 'killrun.py'), '--state', d, 'TERM', root],
-                                   capture_output=True, text=True, timeout=60)
-                self.assertIn('TERM %d ' % mine.pid, r.stdout, r.stdout + r.stderr)
-                self.assertIn('killrun survivors: none', r.stdout, r.stdout + r.stderr)
-                self.assertIsNotNone(mine.wait(timeout=10))
-                self.assertIsNone(other.poll())
-            finally:
-                for p in (mine, other):
-                    if p.poll() is None:
-                        p.kill()
-                        p.wait()
-
-    def test_a_pid_that_exits_after_the_scan_is_never_signalled(self):
-        """the pidfd outlives the pid: once the found process is gone, sends fail with ESRCH instead of reaching a reuser"""
-        p = subprocess.Popen(['sleep', '60'])
-        fd = os.pidfd_open(p.pid)
-        p.kill()
-        p.wait()
-        with self.assertRaises(ProcessLookupError):
-            signal.pidfd_send_signal(fd, signal.SIGTERM)
-        os.close(fd)
-
-
-class F5StallsnapFullIds(unittest.TestCase):
-    def setUp(self):
-        self.ss = load('stallsnap_r4', TOOLS / 'stallsnap.py')
-        self.ss.UID, self.ss.GID = os.getuid(), os.getgid()
-
-    def test_own_process_accepted_and_read_through_the_fd(self):
-        fd = self.ss.proc_fd(os.getpid())
-        self.assertIsNotNone(fd)
-        os.close(fd)
-        t = self.ss.snap_threads(os.getpid())
-        self.assertGreaterEqual(t['threads'], 1)
-        self.assertTrue(t['maps'])
-
-    def test_any_differing_id_refused(self):
-        """a setuid-root program the caller started has ruid = caller but euid/suid = 0: modelled by a gid that differs"""
-        self.ss.GID = os.getgid() + 1
-        self.assertIsNone(self.ss.proc_fd(os.getpid()))
-        self.assertEqual(self.ss.snap_threads(os.getpid()), {'gone': True})
-        self.ss.GID = os.getgid()
-        if os.getuid() != 0:
-            self.assertIsNone(self.ss.proc_fd(1))   # root's
-
-    def test_all_four_ids_and_dumpable(self):
-        src = (TOOLS / 'stallsnap.py').read_text()
-        self.assertIn("ids.get('Uid') == [UID] * 4 and ids.get('Gid') == [GID] * 4 and os.fstat(fd).st_uid == UID", src)
-        self.assertIn("rd_at(b, 'syscall', user=True)", src)
-        self.assertIn("rd_at(pfd, 'maps', 4 << 20, user=True)", src)
-        self.assertNotIn("rd('/proc/", src)
-
-    def test_gone_process(self):
-        p = subprocess.Popen(['sleep', '60'])
-        p.kill()
-        p.wait()
-        self.assertIsNone(self.ss.proc_fd(p.pid))
-
-
 class F6BindReadOnlyBeforeAttach(unittest.TestCase):
     def setUp(self):
         self.fm = load('frostline_mount_r4b', TOOLS / 'frostline_mount.py')
@@ -321,35 +238,6 @@ class F6BindReadOnlyBeforeAttach(unittest.TestCase):
         self.assertIn('MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV', body)
         self.assertNotIn('AT_RECURSIVE', body)
         self.assertNotIn('MS_REMOUNT', src)
-
-
-class F7Bounds(unittest.TestCase):
-    def test_fifo_output_refused_without_hanging(self):
-        ss = load('stallsnap_r4c', TOOLS / 'stallsnap.py')
-        with tempfile.TemporaryDirectory() as d:
-            os.mkfifo(d + '/summary.json')
-            dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
-            t0 = time.monotonic()
-            try:
-                with self.assertRaises(OSError):
-                    ss.write_at(dfd, 'summary.json', '{}')
-            finally:
-                os.close(dfd)
-            self.assertLess(time.monotonic() - t0, 2)
-
-    def test_capture_skips_a_fifo_and_goes_on(self):
-        src = (TOOLS / 'stallsnap.py').read_text()
-        body = src[src.index('def capture('):src.index('def run_file(')]
-        self.assertNotIn('write_at(', body)
-        self.assertIn("write_soft(dfd, 'summary.json'", body)
-
-    def test_deadline_caps(self):
-        self.assertIn('min(float(argv[2]), 90000)', (TOOLS / 'stallsnap.py').read_text())
-        env = dict(os.environ, SUDO_UID=str(os.getuid() or 1000), SUDO_GID=str(os.getgid()))
-        r = subprocess.run(['bash', str(TOOLS / 'sigtrace.sh'), str(os.getpid()), '90001', '/tmp/x'], env=env,
-                           capture_output=True, text=True, timeout=30)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn('at most 90000', r.stderr)
 
 
 if __name__ == '__main__':

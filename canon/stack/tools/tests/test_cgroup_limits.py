@@ -574,9 +574,10 @@ class LaunchExecStopPost(unittest.TestCase):
                         'runtime_base_layer_receipt': 'b' * 64, 'additions_receipt': '5' * 64,
                         'namespace': str(state), 'view_ls_bundles': True, 'ls_view_rules': 'rules'}
             stable_key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-            host = cmd.index('host')
-            self.assertEqual(cmd[host + 1:host + 5],
-                             [str(state), str(state / 'dn-12345678/p'), stable_key, '/usr/bin/sudo'])
+            launcher = str(root / 'kit/stack/tools/frostline_launch.py')
+            args = cmd.index('--', cmd.index(launcher)) + 1   # what `supervise` hands frostline_tree.py host
+            self.assertEqual(cmd[args:args + 4],
+                             [str(state), str(state / 'dn-12345678/p'), stable_key, str(root / 'kit/stack/tools/frostline_launch.py')])
 
     def test_launch_in_the_launchers_namespace_has_no_sudo_and_no_new_privs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -626,6 +627,9 @@ class LaunchExecStopPost(unittest.TestCase):
             self.assertTrue(prop.startswith('--property=ExecStopPost=-:'), prop)
             self.assertNotIn('\r', prop)
             words = _parse_systemd_exec_words(prop[len('--property=ExecStopPost=-:'):])
+            # systemd runs it outside the account's namespace: it joins first
+            self.assertEqual(words[:3], [str(fl_home / 'stack/tools/frostline_launch.py'), 'enter', '--'])
+            words = words[3:]
             expected_tool = str(fl_home / 'stack/tools/frostline_cgroup.py')
             self.assertEqual(words[:5], ['/usr/bin/python3', '-B', '-I', expected_tool, '--stop-post'])
             self.assertTrue(words[5].startswith(str(fl_state / 'controller-runs')))

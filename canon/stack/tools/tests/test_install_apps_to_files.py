@@ -146,7 +146,7 @@ class Which(unittest.TestCase):
 
     def test_only_a_rollback_below_the_records_exports(self) -> None:
         self.assertEqual(
-            self.run_switch(True, False), ["sudo -n -u svc python3 -I -c PY /state"]
+            self.run_switch(True, False), ["as_user svc python3 -I -c PY /state"]
         )
         for old, new in ((True, True), (False, False), (False, True)):
             self.assertEqual(self.run_switch(old, new), [], (old, new))

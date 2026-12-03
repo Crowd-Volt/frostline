@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -286,26 +285,6 @@ func TestForwardWordsMakeTheFrontsArgv(t *testing.T) {
 	back, err := ParseForwardWords(w.Argv())
 	if err != nil || back != w {
 		t.Fatalf("the words do not survive serve's hop: %+v %v", back, err)
-	}
-}
-
-// Without the launcher's unit the agent starts through the kit's Python client, as the account, with the kit's own variables and
-// no sudo anywhere in the command.
-func TestAgentCommandFallsBackToTheLegacyClient(t *testing.T) {
-	if _, err := os.Stat("/etc/systemd/user/frostline-core.service"); err == nil {
-		t.Skip("this box runs the core under the launcher: agentCommand would start it")
-	}
-	path, args, env := agentCommand("/kit", "/state", []string{"--device", "d1", "forward", "agent", "--id", "a", "--port", "1"})
-	if path != "/usr/bin/python3" || strings.Join(args, " ") != "-B /kit/stack/tools/frostline_client.py --device d1 forward agent --id a --port 1" {
-		t.Fatalf("command %s %v", path, args)
-	}
-	if !slices.Contains(env, "FROSTLINE_HOME=/kit") || !slices.Contains(env, "FROSTLINE_STATE=/state") || !slices.Contains(env, "FROSTLINE_WRAPPER=/usr/local/bin/frostline") {
-		t.Fatalf("env %v", env)
-	}
-	for _, word := range append(args, path) {
-		if strings.Contains(word, "sudo") {
-			t.Fatalf("a sudo in the agent's command: %v", args)
-		}
 	}
 }
 

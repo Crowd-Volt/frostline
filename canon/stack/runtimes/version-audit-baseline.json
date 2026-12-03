@@ -141,12 +141,6 @@
     "digest": "be60750fbef52e47991da306858543ba0855e5471dfb38a5172554549f4cad34"
    }
   },
-  "canon/stack/tools/frostline_human.py": {
-   "offset": {
-    "count": 4,
-    "digest": "c4a0a45a33cb4a21671d417228787bf0f9f533cb5e1c6c5fb5f5c1106c3dffff"
-   }
-  },
   "canon/stack/tools/frostline_mcpimg.py": {
    "offset": {
     "count": 1,
@@ -213,12 +207,6 @@
    "offset": {
     "count": 11,
     "digest": "43dd7eaed5779db9c5ae874f658175107e941d84f410b974dd15581d0e9412ca"
-   }
-  },
-  "canon/stack/tools/frostline_users.py": {
-   "offset": {
-    "count": 1,
-    "digest": "edea69bcccbd3fc856846741f5fc04a7c98b0ca2a678876f86b22cb536931d57"
    }
   },
   "canon/stack/tools/frostline_watch.py": {

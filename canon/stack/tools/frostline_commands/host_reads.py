@@ -101,39 +101,11 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
 
 
 def _threads(H: Host, seconds: float) -> Result:
-    """canon4.7 H09: a thread and darlingserver microthread snapshot of the running session (RUN/stallsnap/<n>-manual/), asked of the
-    snapshotter the supervisor started."""
-    import time
-
-    s = H.read_session()
-    if not s or s.get("state") in ("ended", "failed"):
-        raise H.Fail("no-session", "no running session")
-    snaps = Path(s["run"]) / "stallsnap"
-    before = {p.name for p in snaps.glob("*")} if snaps.is_dir() else set()
-    H.stall_request(s, "manual")
-    deadline = time.time() + seconds
-    while time.time() < deadline:
-        new = (
-            [
-                p
-                for p in snaps.glob("*")
-                if p.name not in before and (p / "done").exists()
-            ]
-            if snaps.is_dir()
-            else []
-        )
-        if new:
-            summ = json.loads((new[0] / "summary.json").read_text())
-            return {
-                "ok": True,
-                "snapshot": str(new[0]),
-                "processes": summ.get("processes"),
-                "darlingserver_microthreads": summ.get("darlingserver_microthreads"),
-            }
-        time.sleep(0.25)
+    """Thread snapshots needed root ptrace of the device's processes; Frostline runs as the account, so there is no snapshotter."""
     raise H.Fail(
-        "timeout",
-        f"no snapshot within {seconds:.0f} s (is stallsnap running? see RUN/stallsnap.log)",
+        "unsupported",
+        "thread snapshots need root and are not available: Frostline runs as your account",
+        next="frostline doctor --last",
     )
 
 

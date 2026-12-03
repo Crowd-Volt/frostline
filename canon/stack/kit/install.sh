@@ -7,7 +7,7 @@
 #
 # Frostline runs as YOU. There is no service user and no sudo rule: the core is a systemd user service (lingering on) of the
 # account that installed it, its state is ~/.local/state/frostline, and its socket is $XDG_RUNTIME_DIR/frostline/core.sock. Root is
-# needed here only for packages, kernel settings, the kit under /opt and the runtime image mount.
+# needed here only for packages, kernel settings, the kit under /opt and the shared store.
 #
 # Options:
 #   --kit FILE        the kit archive (.tar or .tar.zst, defaults to the newest kit next to this script)
@@ -16,9 +16,6 @@
 #   --user NAME       the account Frostline is installed for (default: the account that ran sudo; a root install names one)
 #   --state DIR       the account's state root, FROSTLINE_STATE (default ~NAME/.local/state/frostline; never under /run or /tmp)
 #   --no-setup        skip `frostline setup` (the iOS runtime from Apple, about 12 min) at the end
-#   --image FILE      canon4.26 (CI): set the runtime up from a kit-pinned runtime image (`frostline setup --export-image`
-#                     on a set-up machine) instead of downloading it: about 13 GB of disk instead of 80, mounted read-only;
-#                     - reads it from stdin (curl URL | sudo ./install.sh --yes --image -), so it is on disk only once
 #   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead)
 #   --keep-prev       on an upgrade, keep the previous kit (PREFIX-kits/prev) even when no device uses it any more
 #   --single-owner    one person (or one CI job) owns every device on this box: start the kernel's page merging (ksmd) at
@@ -57,7 +54,7 @@ set -euo pipefail
 
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
-TEAM=0; BOX_SLOTS=24; LOWPORTS=1; VERBOSE=0; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""
+TEAM=0; BOX_SLOTS=24; LOWPORTS=1; VERBOSE=0; ASK=0; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -68,7 +65,6 @@ while [ $# -gt 0 ]; do
     --user) ACCOUNT="$2"; shift ;;
     --kit) KIT="$2"; shift ;;
     --no-setup) RUN_SETUP=0 ;;
-    --image) IMAGE="$2"; shift ;;
     --no-prewarm) PREWARM=0 ;;
     --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
     --single-owner) SINGLE_OWNER=1 ;;   # lab 5 r34: KSM page merging of devices (root's ruling: single-owner boxes only)
@@ -86,8 +82,6 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-# canon4.26: --image - keeps the streamed image on fd 3; nothing else in the installer may read it
-if [ "$IMAGE" = - ]; then exec 3<&0 0</dev/null; fi
 if [ -z "$MODE" ]; then
   if [ -t 0 ] && [ -t 1 ]; then MODE=install; ASK=1
   else echo "install.sh: pass --yes to install without a terminal (or --check to only report)" >&2; exit 2; fi
@@ -137,9 +131,31 @@ if ! bad_prefix=$(prefix_parents_ok "$PREFIX"); then
   echo "install.sh: --prefix $PREFIX is refused: $bad_prefix. Every folder above the kit prefix must be root-owned and writable only by root (default /opt/frostline)" >&2; exit 2
 fi
 # The account's user manager: units of its own, owned and run by it. The installer reaches it as root with the account's own
-# bus address (no password, no sudo rule): this is also how it asks for the core to be held, restarted and enabled.
-user_ctl() { sudo -n -u "$ACCOUNT" -H env XDG_RUNTIME_DIR="/run/user/$ACCOUNT_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$ACCOUNT_UID/bus" systemctl --user "$@"; }
-as_account() { sudo -n -u "$ACCOUNT" -H env XDG_RUNTIME_DIR="/run/user/$ACCOUNT_UID" "$@"; }
+# bus address (no password): this is also how it asks for the core to be held, restarted and enabled.
+# user_cmd USER: sets AS to the prefix that runs a program as USER with a clean environment (runuser, never sudo -u: nothing
+# the runtime starts may see a caller identity of root's) in a session of its own: no process of the account's has the admin's
+# terminal as its controlling terminal (it could type into it).
+user_cmd() {
+  local h; h=$(getent passwd "$1" 2>/dev/null | cut -d: -f6)
+  AS=(setsid -w runuser -u "$1" -- env -i -C / HOME="${h:-/}" USER="$1" LOGNAME="$1" SHELL=/bin/sh PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}")
+}
+# The account gets no descriptor of the installer's but its own three, and none of those is the admin's terminal (a process it
+# leaves behind could read what the admin types next, or write on the screen): a terminal on stdin becomes /dev/null, a
+# terminal on stdout or stderr a pipe of its own, so what a caller captures or pipes stays as it was. The install lock is
+# closed too. umask 022, whatever the administrator's is.
+as_user() {
+  local -a AS; user_cmd "$1"; shift
+  ( umask 022; set -o pipefail
+    if [ -n "${install_lock:-}" ]; then exec {install_lock}>&-; fi
+    if [ -t 0 ]; then exec </dev/null; fi
+    if [ -t 1 ] && [ -t 2 ]; then "${AS[@]}" "$@" 2>&1 | cat
+    elif [ -t 1 ]; then "${AS[@]}" "$@" | cat
+    elif [ -t 2 ]; then { "${AS[@]}" "$@" 2>&1 1>&3 3>&- | cat >&2; } 3>&1
+    else exec "${AS[@]}" "$@"
+    fi )
+}
+as_account() { as_user "$ACCOUNT" XDG_RUNTIME_DIR="/run/user/$ACCOUNT_UID" "$@"; }
+user_ctl() { as_account DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$ACCOUNT_UID/bus" systemctl --user "$@"; }
 # the box's old service-user layout (4.38 and older): the facts that mean this install moves it. See "5. the service-user layout".
 OLD_LAYOUT=0
 if [ -e /etc/frostline/user ] || [ -e /etc/sudoers.d/frostline ] || [ -e /etc/systemd/system/frostline-core.service ]; then OLD_LAYOUT=1; fi
@@ -735,15 +751,16 @@ stop_old_cache_session() {   # stop_old_cache_session AGENT_DIR SVC_USER KEEP_KI
   local root_list; root_list=$(python3 -I -c "$KIT_SWITCH_PY" roots "$PREFIX" "$KITS" "$ROOT_UID") || root_list=""
   [ -z "$root_list" ] || mapfile -t roots <<< "$root_list"
   [ "${#roots[@]}" -gt 0 ] || { echo "warning: no root-owned kit directory to take the old warm-up from: left to end by itself"; return 0; }
-  local doc; doc=$(sudo -n -u "$2" -H python3 -I -c "$BG_SESSION_DOC_PY" "${OLD_STATE:-$STATE}") || { echo "warning: could not read the shared-cache warm-up session"; return 0; }
+  local doc; doc=$(as_user "$2" python3 -I -c "$BG_SESSION_DOC_PY" "${OLD_STATE:-$STATE}") || { echo "warning: could not read the shared-cache warm-up session"; return 0; }
   out=$(printf '%s' "$doc" | python3 -I -c "$STOP_BG_SESSION_PY" "$1" "$2" "$3" "$ROOT_UID" "${roots[@]}") || { echo "warning: could not read the shared-cache warm-up session"; return 0; }
   printf '%s\n' "$out" | grep -v '^STOP' || true
   line=$(printf '%s\n' "$out" | grep '^STOP' | head -n 1 || true)
   [ -n "$line" ] || return 0
   bin=$(printf '%s' "$line" | cut -f2); sid=$(printf '%s' "$line" | cut -f3); kit=$(printf '%s' "$line" | cut -f4)
-  # As the other service-user calls above: sudo -H with the caller identity and the kit and state named explicitly, so the kit that
-  # runs is the old one whatever FROSTLINE_HOME the installer inherited; a new session and no stdin, so no terminal of the admin.
-  if timeout 240 setsid -w sudo -n -u "$2" -H env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND -u FROSTLINE_CALLER -u FROSTLINE_DEVICE \
+  # The account's clean environment with the kit and state named explicitly, so the kit that runs is the old one whatever
+  # FROSTLINE_HOME the installer inherited; a new session and no stdin, so no terminal of the admin.
+  local -a AS; user_cmd "$2"
+  if timeout 240 "${AS[@]}" \
       FROSTLINE_HOME="$kit" FROSTLINE_STATE="${OLD_STATE:-$STATE}" FROSTLINE_OUTPUT=json "$bin" --device bgcache down --session "$sid" \
       --why "kit update: the old kit warm-up" < /dev/null; then
     echo "stopped the old kit warm-up $sid"
@@ -912,9 +929,7 @@ runtime_here() {
 }
 dfp="$STATE"; while [ ! -e "$dfp" ] && [ "$dfp" != / ]; do dfp=$(dirname "$dfp"); done   # canon4.26: STATE may be its own disk
 free_gb=$(df --output=avail -BG "$dfp" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
-if [ -n "$IMAGE" ] && [ "$IMAGE" != - ] && [ ! -r "$IMAGE" ]; then bad "image" "$IMAGE is not a readable file"; fi
 if runtime_here "$STATE"; then need_gb=20; why_gb="the runtime is already here; launches need about 5 GB each"
-elif [ -n "$IMAGE" ]; then need_gb=13; why_gb="the 8.7 GB runtime image, 3.2 GB derived inputs, plus a launch"
 else need_gb=$FLOOR_DISK_GB; why_gb="17 GB runtime, about 18 GB more while setting up, plus launches"; fi
 # alpha-4.38.5 team box: 21 GB free against the 20 GB floor. The prune that follows an install comes too late for an upgrade
 # that is short of space, so such an upgrade prunes first: never the active kit, the rollback target or the kit being installed.
@@ -1373,13 +1388,13 @@ print("app records written to files: %d" % n)
 apps_for_old_kit(){ # OLD_KIT_DIR NEW_KIT_DIR: the kit being replaced has the records in the store, the kit being activated reads files
   grep -aq app_records "$1/libexec/frostline-core" 2>/dev/null || return 0
   ! grep -aq app_records "$2/libexec/frostline-core" 2>/dev/null || return 0
-  doit "App records to files for $(basename -- "$2")" sudo -n -u "$RUN_ACCOUNT" python3 -I -c "$APPS_TO_FILES_PY" "$RUN_STATE"
+  doit "App records to files for $(basename -- "$2")" as_user "$RUN_ACCOUNT" python3 -I -c "$APPS_TO_FILES_PY" "$RUN_STATE"
 }
 old_kit=''; new_kit=''; [ "$KIT_DIR" != 1 ] || new_kit=$KIT
 if [ "$PHASE" = apply ] && [ -e "$PREFIX" ]; then old_kit=$(readlink -f -- "$PREFIX"); fi
 [ -z "$old_kit" ] || refuse_store_crossing "$old_kit" "$new_kit"   # before anything is touched
 if [ "$OLD_LAYOUT" = 1 ] && [ "$PHASE" = apply ]; then   # the old service user's devices: all down before the layout moves
-  if live=$(sudo -n -u "$OLD_SVC" python3 -I -c "$OLD_LAYOUT_LIVE_PY" "$OLD_STATE" store members 2>/dev/null); then
+  if live=$(as_user "$OLD_SVC" python3 -I -c "$OLD_LAYOUT_LIVE_PY" "$OLD_STATE" store members 2>/dev/null); then
     [ -z "$live" ] || { bad "devices up" "the old layout moves only with every device down (frostline down --all); up now: ${live//$'\n'/ }"; exit 1; }
   else bad "devices up" "the old layout's session records could not be read ($OLD_STATE), so it is not moved"; exit 1; fi
 fi
@@ -1431,7 +1446,7 @@ if [ "$UPGRADE" = 1 ]; then
   if [ -f /etc/systemd/user/frostline-readahead.service ]; then
     doit "Stop runtime page prefetch" user_ctl stop frostline-readahead.service
   fi
-  doit "Clear the previous kit's boot replay selection" sudo -n -u "$RUN_ACCOUNT" rm -f -- "$RUN_STATE/protected/readahead/.gen-last.json"
+  doit "Clear the previous kit's boot replay selection" as_user "$RUN_ACCOUNT" rm -f -- "$RUN_STATE/protected/readahead/.gen-last.json"
   # root ruling 9: running devices are not stopped; they keep their kit. Only an unversioned kit's devices are, once.
   if [ "$LEGACY" = 1 ]; then
     doit "Stop the running Frostline (once: unversioned kit)" systemctl stop "user@$RUN_UID.service"
@@ -1489,7 +1504,7 @@ move_old_layout() {
   if [ "$OLD_TEAM" = 1 ]; then   # every member's apps and data, each copied by the member it is for (frostline_migrate_team.py)
     # nothing of the service user's may run while its tree is read: the old units are off now, so a device that was started since the check
     # (the sudo rule lived until a moment ago) is stopped, and the copy refuses to read a tree that something still writes
-    if live=$(sudo -n -u "$OLD_SVC" python3 -I -c "$OLD_LAYOUT_LIVE_PY" "$OLD_STATE" store members 2>/dev/null) && [ -n "$live" ]; then echo "devices came up during the plan: ${live//$'\n'/ }" >&2; return 1; fi
+    if live=$(as_user "$OLD_SVC" python3 -I -c "$OLD_LAYOUT_LIVE_PY" "$OLD_STATE" store members 2>/dev/null) && [ -n "$live" ]; then echo "devices came up during the plan: ${live//$'\n'/ }" >&2; return 1; fi
     # `sudo -u frostline frostline down --all` (what the procedure says) leaves the service user's session manager and its bus behind:
     # nothing of a device is left (checked above), so the manager goes with the old units
     loginctl terminate-user "$OLD_SVC" >/dev/null 2>&1 || true
@@ -1515,7 +1530,7 @@ move_old_layout() {
     [ -d "$OLD_STATE/$u" ] && [ ! -L "$OLD_STATE/$u" ] || continue
     as_account test ! -e "$STATE/$u" && as_account test ! -L "$STATE/$u" || continue   # never over what the account already has
     as_account rm -rf -- "$STATE/$u.moving" && as_account mkdir -m 0700 -- "$STATE/$u.moving" || return 1
-    sudo -n -u "$OLD_SVC" tar --sparse -C "$OLD_STATE" -cf - -- "$u" | as_account tar --strip-components=1 --no-same-owner --no-same-permissions -C "$STATE/$u.moving" -xf - || return 1
+    as_user "$OLD_SVC" tar --sparse -C "$OLD_STATE" -cf - -- "$u" | as_account tar --strip-components=1 --no-same-owner --no-same-permissions -C "$STATE/$u.moving" -xf - || return 1
     as_account chmod 0700 -- "$STATE/$u.moving" && as_account mv -T -- "$STATE/$u.moving" "$STATE/$u" || return 1
   done
   echo "moved: $MOVE_DIRS from $OLD_STATE to $STATE (the old state is untouched)"
@@ -1574,16 +1589,14 @@ if [ "$PHASE" = apply ]; then
 fi
 
 # ---- 6b. the account's device namespace (the kit's launcher) ------------------------------------------------------------
-# A kit that ships the no-root launcher (stack/tools/frostline_launch.py) gives the account its own user+mount namespace for the
-# core and its devices: root only prepares the host once here (the AppArmor profile that lets the launcher make a namespace, the
-# empty mount points it binds over, ports 80 and up). A kit without it runs the core directly. USERNS_OK says which one this install is.
-USERNS_OK=0
-if [ "$PHASE" = apply ] && [ -f "$PREFIX/install/userns-setup.sh" ] && [ -f "$PREFIX/stack/tools/frostline_launch.py" ]; then
+# The kit's launcher gives the account its own mount namespace for the core and its devices: root only prepares the host once here
+# (the namespace service's units, the empty mount points it binds over, ports 80 and up).
+if [ "$PHASE" = apply ]; then
+  [ -f "$PREFIX/install/userns-setup.sh" ] && [ -f "$PREFIX/stack/tools/frostline_launch.py" ] \
+    || { bad "kit" "this kit has no device namespace launcher: install a current kit"; exit 1; }
   doit "The account's device namespace" bash "$PREFIX/install/userns-setup.sh" --account "$ACCOUNT" --kits "$KITS" --kit "$(readlink -f -- "$PREFIX")" $([ "$LOWPORTS" = 1 ] || echo --no-low-ports)
-  USERNS_OK=1
   # The runtime, its derived inputs and the machine record are built ONCE, by root, into the shared store the account's namespace
   # mounts read-only (frostline_store.py build); the account's view of it must exist before its namespace (and so its core) starts.
-  [ -z "$IMAGE" ] || { bad "image" "--image is not supported with the shared store yet"; exit 1; }
   log "RUN frostline_store.py build"
   if ! python3 -B "$PREFIX/stack/tools/frostline_store.py" build --min-free-gb "$SETUP_KEEP_FREE_GB"; then
     printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
@@ -1606,8 +1619,8 @@ install_user_units() {
   for f in $units; do
     [ -f "$kit/install/systemd/$f" ] || { echo "the kit has no unit $f" >&2; return 1; }
     sed -e "s|@PREFIX@|$kit|g" "$kit/install/systemd/$f" > "/etc/systemd/user/$f.new" || return 1
-    # in the account's device namespace the core is started by the launcher, which execs it in place (socket fd and pid kept)
-    if [ "$f" = frostline-core.service ] && [ "$USERNS_OK" = 1 ]; then
+    # the core is started by the launcher in the account's device namespace, which execs it in place (socket fd and pid kept)
+    if [ "$f" = frostline-core.service ]; then
       sed -i -e "s|^ExecStart=.*|ExecStart=$kit/stack/tools/frostline_launch.py core --state %h/.local/state/frostline -- serve|" "/etc/systemd/user/$f.new" || return 1
     fi
     chmod 0644 "/etc/systemd/user/$f.new" && mv -f -- "/etc/systemd/user/$f.new" "/etc/systemd/user/$f" || return 1
@@ -1650,28 +1663,6 @@ else
   doit "Release the Frostline core switch lock" rm -f /etc/frostline/core-switch.lock
   warn "systemd" "the kit has no frostline-core units: the core is not installed"
 fi
-# canon4.26: a runtime image (setup --import-image) is mounted again at boot by the kit's mount helper (root, loop, ro). The unit is
-# root's and runs before any user manager; the folder the image lives in is root's too (the shared store). It is written only
-# when the kit's helper has the verb.
-if [ -d "$STATE/images" ] || [ -n "$IMAGE" ]; then
-  if [ "$PHASE" = preflight ] || grep -q "image-boot" "$PREFIX/stack/tools/frostline_mount.py" 2>/dev/null; then
-    IMG_UNIT="[Unit]
-Description=Frostline: mount the runtime image read-only
-After=local-fs.target
-RequiresMountsFor=$STATE
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-boot
-
-[Install]
-WantedBy=multi-user.target
-"
-    doit "Runtime image mount at boot" sh -c "printf '%s' '$IMG_UNIT' > /etc/systemd/system/frostline-image.service && systemctl daemon-reload && systemctl enable frostline-image.service"
-  fi
-fi
-
 # ---- 8. runtime: setup prints its own progress (one line per stage) ----------------------------------------------------
 if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   # A shared stable view outlives its devices, and the mount helper never lets a launch replace a view others may use: an update
@@ -1679,19 +1670,13 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   # ones no launch uses (best effort: the tool always exits 0; a launch that still finds the path held keeps its private view).
   # Never fatal: a rollback runs this with the OLDER kit's tool (PREFIX already points at the target), which does not know the flag
   # (or stable roots at all), and the release is best effort in any case.
-  doit "Release unused shared stable views" sh -c 'sudo -n -u "$1" -H env -u SUDO_USER python3 -B "$2" --release-stable || true' _ "$ACCOUNT" "$PREFIX/stack/tools/frostline_views.py"
+  release_stable_views(){ as_account python3 -B "$PREFIX/stack/tools/frostline_views.py" --release-stable || true; }
+  doit "Release unused shared stable views" release_stable_views
   echo
   log "RUN frostline setup"
   setup_since=$(date +%s)
-  if [ "$USERNS_OK" = 1 ]; then   # inside the account's namespace: the state path every cache key holds is /var/lib/frostline
-    setup_ok(){ sudo -n -u "$ACCOUNT" -H env FROSTLINE_OUTPUT=human "$WRAP" setup $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v); }
-  elif [ -n "$IMAGE" ]; then   # canon4.26: root reads the image; setup hands it to the mount helper, which checks the kit pin
-    sud=(sudo -n -u "$ACCOUNT" -H env FROSTLINE_OUTPUT=human "$WRAP" setup --cache-dir "$STATE/cache" --import-image - --min-free-gb 1)
-    [ "$PREWARM" = 1 ] || sud+=(--no-prewarm); [ "$VERBOSE" = 1 ] && sud+=(-v)
-    if [ "$IMAGE" = - ]; then setup_ok(){ "${sud[@]}" <&3; }; else setup_ok(){ "${sud[@]}" < "$IMAGE"; }; fi   # - : streamed in (CI)
-  else
-    setup_ok(){ sudo -n -u "$ACCOUNT" -H env FROSTLINE_OUTPUT=human ${FROSTLINE_SETUP_CACHE:+FROSTLINE_SETUP_CACHE=$FROSTLINE_SETUP_CACHE} "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb $SETUP_KEEP_FREE_GB $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v); }
-  fi
+  # inside the account's namespace: the state path every cache key holds is /var/lib/frostline
+  setup_ok(){ as_account env FROSTLINE_OUTPUT=human "$WRAP" setup $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v); }
   if ! setup_ok; then
     [ -n "$PKG_PID" ] && wait "$PKG_PID"
     printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
@@ -1700,44 +1685,43 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
   if [ -n "${METAL_PID:-}" ]; then wait "$METAL_PID"; cat "$LOG.metal" >> "$LOG" 2>/dev/null; rm -f "$LOG.metal"   # canon4.22 (optional)
     [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
-  doit "Self-test" sudo -n -u "$ACCOUNT" -H "$WRAP" selftest --json
-  if [ "$USERNS_OK" = 1 ]; then   # the views and shared caches the account's first launches built move into the store (root's, read-only to it)
-    # `publish` moves a key only when nothing uses it (a mount would follow the rename and show root's 0700 files). This install's
-    # own users end first, in order: the background pass setup started (by the pid in its holder file; it must go before its
-    # session, or it launches the next one), then its warm-up session on bgcache (`down`: the cgroup empties and the launch's
-    # mounts go), then the stable simulator roots no launch uses, which are in the account's namespace (through the launcher, as
-    # the account, no sudo identity). Then publish, once: what a person's own device still uses stays in the account's state
-    # (publish reports it as kept; no device is ever ended for this). The pass that was stopped is started again.
-    publish_views() {
-      local rc agent="$STATE/frostline-agent" app=''
-      # A rollback publishes with the older kit's tool. One from before linked keys would refuse a carried shared cache, delete it
-      # and fail: nothing is published then. What stays in the account's state works as it is.
-      if ! grep -q '^def left_behind' "$PREFIX/stack/tools/frostline_store.py" 2>/dev/null; then
-        echo "note: this kit's publish predates linked shared caches: the account's views and caches stay in its own state"
-        return 0
-      fi
-      # the app of the pass that is running or about to (it records its pid before it holds its lock); empty: none to restart
-      app=$(as_account python3 -I -c "$BG_PASS_APP_PY" "$agent" 2>/dev/null || true)
-      if [ -e "$agent/bgcache.holder" ] || [ -L "$agent/bgcache.holder" ]; then
-        python3 -I -c "$STOP_BG_PY" "$agent/bgcache.holder" "$ACCOUNT" "" || return 1
-      fi
-      OLD_STATE='' stop_old_cache_session "$agent" "$ACCOUNT" ""   # this kit's state, whatever layout was moved from
-      sudo -n -u "$ACCOUNT" -H env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND "$PREFIX/stack/tools/frostline_launch.py" enter -- /usr/bin/python3 -B "$PREFIX/stack/tools/frostline_views.py" --release-stable || true
-      python3 -B "$PREFIX/stack/tools/frostline_store.py" publish --account "$ACCOUNT"; rc=$?
-      if [ "$rc" = 0 ]; then python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"; rc=$?; fi
-      [ -z "$app" ] || as_account env FROSTLINE_OUTPUT=json "$WRAP" _cache-kick --app "$app" \
-        || echo "warning: the shared-cache pass was not started again: the first launch starts it"
-      return "$rc"
-    }
-    doit "The account's own views in the store" publish_views
-  fi
+  doit "Self-test" as_account "$WRAP" selftest --json
+  # the views and shared caches the account's first launches built move into the store (root's, read-only to it)
+  # `publish` moves a key only when nothing uses it (a mount would follow the rename and show root's 0700 files). This install's
+  # own users end first, in order: the background pass setup started (by the pid in its holder file; it must go before its
+  # session, or it launches the next one), then its warm-up session on bgcache (`down`: the cgroup empties and the launch's
+  # mounts go), then the stable simulator roots no launch uses, which are in the account's namespace (through the launcher, as
+  # the account, no sudo identity). Then publish, once: what a person's own device still uses stays in the account's state
+  # (publish reports it as kept; no device is ever ended for this). The pass that was stopped is started again.
+  publish_views() {
+    local rc agent="$STATE/frostline-agent" app=''
+    # A rollback publishes with the older kit's tool. One from before linked keys would refuse a carried shared cache, delete it
+    # and fail: nothing is published then. What stays in the account's state works as it is.
+    if ! grep -q '^def left_behind' "$PREFIX/stack/tools/frostline_store.py" 2>/dev/null; then
+      echo "note: this kit's publish predates linked shared caches: the account's views and caches stay in its own state"
+      return 0
+    fi
+    # the app of the pass that is running or about to (it records its pid before it holds its lock); empty: none to restart
+    app=$(as_account python3 -I -c "$BG_PASS_APP_PY" "$agent" 2>/dev/null || true)
+    if [ -e "$agent/bgcache.holder" ] || [ -L "$agent/bgcache.holder" ]; then
+      python3 -I -c "$STOP_BG_PY" "$agent/bgcache.holder" "$ACCOUNT" "" || return 1
+    fi
+    OLD_STATE='' stop_old_cache_session "$agent" "$ACCOUNT" ""   # this kit's state, whatever layout was moved from
+    as_account "$PREFIX/stack/tools/frostline_launch.py" enter -- /usr/bin/python3 -B "$PREFIX/stack/tools/frostline_views.py" --release-stable || true
+    python3 -B "$PREFIX/stack/tools/frostline_store.py" publish --account "$ACCOUNT"; rc=$?
+    if [ "$rc" = 0 ]; then python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"; rc=$?; fi
+    [ -z "$app" ] || as_account env FROSTLINE_OUTPUT=json "$WRAP" _cache-kick --app "$app" \
+      || echo "warning: the shared-cache pass was not started again: the first launch starts it"
+    return "$rc"
+  }
+  doit "The account's own views in the store" publish_views
   if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then optional_after_install   # canon4.35 r8: detached, after everything above
     printf '  %s%s%s %-30s %sstarted (%s); log: %s%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "${sm[*]} ${vm[*]} ${bm[*]}" "$LOG.optional" "$N"; fi
 elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5, about 12 min) + selftest"
 else
   say INFO "runtime" "skipped (--no-setup); later: frostline setup"
   if [ "$PHASE" = apply ] && [ -f "$STATE/machine.json" ] && [ -f "$PREFIX/stack/tools/frostline_setup.py" ]; then
-    doit "Base-layer custody" sudo -n -u "$ACCOUNT" -H env FROSTLINE_HOME="$(readlink -f "$PREFIX")" FROSTLINE_STATE="$STATE" /usr/bin/nice -n 19 /usr/bin/python3 -B "$(readlink -f "$PREFIX")/stack/tools/frostline_setup.py" --refresh-custody --json
+    doit "Base-layer custody" as_account env FROSTLINE_HOME="$(readlink -f "$PREFIX")" FROSTLINE_STATE="$STATE" /usr/bin/nice -n 19 /usr/bin/python3 -B "$(readlink -f "$PREFIX")/stack/tools/frostline_setup.py" --refresh-custody --json
   fi
 fi
 

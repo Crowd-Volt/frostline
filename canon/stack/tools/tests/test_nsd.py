@@ -394,7 +394,6 @@ class Programs(unittest.TestCase):
         for bad in (
             {"LD_PRELOAD": "/x.so"},
             {"LD_LIBRARY_PATH": "/x"},
-            {"SUDO_UID": "0"},
             {"FROSTLINE_NSGUARD": "0"},
             {"FROSTLINE_NSGUARD_HIDDEN": "/"},
             {"A=B": "x"},
@@ -420,20 +419,6 @@ class Programs(unittest.TestCase):
             {"A": "1"},
         )
         self.assertEqual(env, {"PATH": "/usr/bin", "A": "1"})
-
-    def test_a_sudo_callers_identity_is_dropped(self) -> None:
-        # `sudo -u rowan frostline setup` (the installer) made SUDO_UID=0 the "caller" of killrun.py inside the account's namespace
-        env = N.clean_env(
-            {
-                "SUDO_UID": "0",
-                "SUDO_USER": "root",
-                "SUDO_GID": "0",
-                "SUDO_COMMAND": "x",
-                "HOME": "/h",
-            },
-            {},
-        )
-        self.assertEqual(env, {"HOME": "/h"})
 
 
 class MountDrop(unittest.TestCase):

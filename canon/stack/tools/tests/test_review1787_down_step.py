@@ -144,7 +144,7 @@ class TheStepActsOnTheStoresRecordOnly(unittest.TestCase):
                 out = lifecycle.down_step(_args("finish", sid="a-own"), host)
             self.assertEqual(out["session"], "a-own")
             self.assertEqual(
-                host.killrun.call_args.args[0]["id"], "a-own"
+                host.reap_leftovers.call_args.args[0]["id"], "a-own"
             )  # the device's own record, from the store
             self.assertTrue(victim.exists())
 

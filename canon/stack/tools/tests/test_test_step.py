@@ -113,8 +113,9 @@ class TheDeviceStageIsVisibleToTheGuardedTree(unittest.TestCase):
             for _, base, parts, _ in guard.hide_list(1000, "/home/x", "/state")
             if base == "/state"
         }
-        self.assertIn("core-io", hidden)
-        self.assertNotIn(named[0], hidden)
+        self.assertNotIn(
+            named[0], hidden | {"core-io"}
+        )  # core-io is masked by the unit's supervisor
 
 
 class TheHeadlessStepCatchesWhatTheWorkerPrints(unittest.TestCase):

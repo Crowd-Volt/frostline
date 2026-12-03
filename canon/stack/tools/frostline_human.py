@@ -82,7 +82,7 @@ def strip_global_flags(argv):
 
 def mcp_install_line(device=None):
     import re
-    user = os.environ.get('FROSTLINE_CALLER') or os.environ.get('SUDO_USER') or os.environ.get('USER') or 'you'
+    user = os.environ.get('FROSTLINE_CALLER') or os.environ.get('USER') or 'you'
     device = device or user
     if device == 'frostline' or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]*', device):
         device = 'you'
@@ -91,7 +91,7 @@ def mcp_install_line(device=None):
 
 def mcp_line(cfg):
     """The one line that connects an agent (Claude Code) to this box."""
-    user = os.environ.get('FROSTLINE_CALLER') or os.environ.get('SUDO_USER') or os.environ.get('USER') or 'you'
+    user = os.environ.get('FROSTLINE_CALLER') or os.environ.get('USER') or 'you'
     if user == 'frostline':
         user = 'you'
     return 'claude mcp add frostline -- ssh %s@%s frostline mcp' % (user, connect_host())

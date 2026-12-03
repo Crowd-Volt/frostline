@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Timeline + CPU + perf monitor for one Frostline launch.
+"""Timeline + CPU monitor for one Frostline launch.
 
 Read-only on the observed processes (perf_event_open only). Writes only its own
 output directory. UI detection starts only after the app logs
@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 import signal
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -270,7 +269,6 @@ scanner = Scanner()
 
 seen = {}
 cpu_last = {}
-perf_started = set()
 frame_last = None
 unique_frames = {}
 markers_seen = set()
@@ -537,14 +535,6 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
         last_change = now
         emit(event='proc', pid=pid, comm=st['comm'], started_epoch=round(st['start'], 3),
              since_monitor_s=round(st['start'] - T0, 3), cmdline=st['cmdline'])
-        if False:
-            perf_started.add(pid)
-            tag = 'mldr-%d' % pid if st['comm'] == 'mldr' else 'darlingserver-%d' % pid
-            cmd = ['sudo', '-n', '/usr/bin/perf', 'record', '-g', '-F', '99',
-                   '-o', str(OUT / ('perf-%s.data' % tag)), '-p', str(pid), '--', 'sleep', '420']
-            with (OUT / ('perf-%s.spawn.log' % tag)).open('a') as lf:
-                subprocess.Popen(cmd, stdout=lf, stderr=lf, start_new_session=True)
-            emit(event='perf-start', comm=st['comm'], pid=pid, tag=tag)
     if now - last_cpu >= (CPU_IDLE_S if ui_first is not None and time.time() - ui_first > CPU_FAST_S else 1.0):
         last_cpu = now
         for pid in list(seen):

@@ -40,12 +40,13 @@ class ReleaseDeadMountsTests(unittest.TestCase):
             )
         return calls
 
-    def test_the_view_goes_before_the_prefix_it_is_in(self) -> None:
+    def test_one_unmount_of_the_prefix_takes_the_view_with_it(self) -> None:
         view = self.prefix / "runtime-resources"
         self.assertEqual(
             self.release([self.prefix, view, self.state / "sr-1/p"]),
-            [["helper", "umount", str(view)], ["helper", "umount", str(self.prefix)]],
+            [["helper", "umount", str(self.prefix)]],
         )
+        self.assertEqual(self.release([view]), [["helper", "umount", str(view)]])
 
     def test_only_what_is_mounted_is_unmounted(self) -> None:
         self.assertEqual(self.release([]), [])
@@ -116,63 +117,6 @@ class EndedSessionTests(ReleaseDeadMountsTests):
     def test_a_session_that_ended_clean_costs_no_inspection(self) -> None:
         self.assertEqual(self.clear([self.state / "sr-1"]), 0)
         self.assertEqual(self.clear([self.prefix], {"id": "no-prefix"}), 0)
-
-
-class CoreReleaseRetriesTests(unittest.TestCase):
-    """lab 5, 12-01: right after killrun saw no process, the last of a killed launch can still be leaving its prefix busy: the first umount
-    fails and `down --all --wait` answered cleanup-failed (private-mounts) where a second down, a moment later, was clean."""
-
-    def release(self, busy_for: int) -> int:
-        calls = {"n": 0}
-
-        def release(*_: object) -> None:
-            calls["n"] += 1
-
-        def mounted(*_: object) -> bool:
-            return calls["n"] <= busy_for
-
-        with (
-            mock.patch.object(shutdown, "release_dead_mounts", release),
-            mock.patch.object(shutdown, "has_mounts", mounted),
-            mock.patch.object(core.time, "sleep"),
-            mock.patch.object(
-                core.time, "monotonic", side_effect=iter(range(0, 10**6, 1))
-            ),
-            mock.patch.object(core, "INSTALLED", True, create=True),
-            mock.patch.object(core, "in_namespace", return_value=True),
-        ):
-            core.release_dead_mounts({"id": "s1"})
-        return calls["n"]
-
-    def test_it_asks_again_until_the_mounts_are_gone(self) -> None:
-        self.assertEqual(self.release(0), 1)
-        self.assertEqual(self.release(3), 4)
-
-    def test_it_gives_up_after_ten_seconds(self) -> None:
-        self.assertEqual(
-            self.release(10**6), 10
-        )  # the clock advances one second a look
-
-
-class ReapKillsTheLaunchUnitTests(unittest.TestCase):
-    """killrun's listing goes by argv and environment; the launch unit is what a device cannot leave, so in the account's own namespace
-    reap_leftovers ends it first, even when the listing finds nothing (a session whose supervisor died)."""
-
-    def reap(self, in_namespace: bool) -> mock.Mock:
-        kill = mock.Mock()
-        with (
-            mock.patch.object(core, "in_namespace", return_value=in_namespace),
-            mock.patch.object(core, "cgroup_kill_launch_unit", kill),
-            mock.patch.object(core, "killrun", return_value=[]),
-        ):
-            self.assertEqual(core.reap_leftovers({"id": "s1"}), ([], []))
-        return kill
-
-    def test_the_unit_is_killed_in_the_namespace(self) -> None:
-        self.reap(True).assert_called_once_with({"id": "s1"})
-
-    def test_a_box_without_the_namespace_is_left_as_it_was(self) -> None:
-        self.reap(False).assert_not_called()
 
 
 class OwnerRecordTests(unittest.TestCase):

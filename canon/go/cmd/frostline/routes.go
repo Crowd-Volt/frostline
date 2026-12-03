@@ -48,11 +48,8 @@ func kitEnvironment(kit string) []string {
 
 // executeLegacyCaller runs a verb the core does not serve through the kit's Python client, as this account.
 func executeLegacyCaller(kit string, argv []string) int {
-	if path, args, env, ok := local.InNamespace(kit, local.StateDir(), argv); ok {
-		return execute(path, args, env)
-	}
-	path, args := local.LegacyClient(kit, argv)
-	return execute(path, args, kitEnvironment(kit))
+	path, args, env := local.InNamespace(kit, local.StateDir(), argv)
+	return execute(path, args, env)
 }
 
 func (app *frontend) routeCaller(ctx context.Context, kit string, raw, argv []string, device wire.DeviceID, jsonMode bool) (int, bool) {

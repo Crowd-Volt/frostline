@@ -1,8 +1,7 @@
-"""Doctor shows the namespace sudoers check on the host and after a failed launch."""
+"""Doctor shows the device namespace check on the host and after a failed launch."""
 import argparse
 import contextlib
 import io
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,38 +28,28 @@ class NamespaceDoctor(unittest.TestCase):
                                'def libc(): return None\n'
                                f'def landlock_abi(_): return {abi}\n')
 
-    def test_probes_only_the_namespace_command_and_names_the_installer(self):
-        with mock.patch.object(HC.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)) as sudo:
-            failed = HC.launch_namespace_check(self.cfg)
-        self.assertEqual(sudo.call_args.args[0], ['/usr/bin/sudo', '-n', '-l', '/usr/bin/python3', '-B', str(self.helper),
-                                                  'run', '--', '/usr/bin/env', 'true'])
-        self.assertEqual(failed['status'], 'fail')
-        self.assertIn('frostline_nsguard.py', failed['saw'])
-        self.assertIn('sudo bash %s/install/install.sh --yes --kit /path/to/frostline-kit.tar --no-setup' % self.root, failed['fix'])
+    def test_asks_the_kernel_only_and_runs_no_command(self):
         self.write_helper(6)
-        with mock.patch.object(HC.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+        with mock.patch.object(HC.subprocess, 'run') as run:
             check = HC.launch_namespace_check(self.cfg)
+        run.assert_not_called()
         self.assertEqual(check['status'], 'ok')
-        self.assertIn('cannot create or change mounts', check['saw'])
+        self.assertIn('scopes signals', check['saw'])
 
     def test_broken_installed_helper_recommends_reinstall(self) -> None:
         for broken in ('def broken(:\n', 'import missing_namespace_helper_dependency\n', ''):
             with self.subTest(broken=broken):
                 self.helper.write_text(broken)
-                with mock.patch.object(HC.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
-                    check = HC.launch_namespace_check(self.cfg)
+                check = HC.launch_namespace_check(self.cfg)
                 self.assertEqual(check['status'], 'fail')
                 self.assertIn('cannot load the installed namespace helper', check['saw'])
                 self.assertEqual(check['fix'], 'reinstall the kit')
 
     def test_older_abi_warns_what_the_kernel_can_protect(self) -> None:
         self.write_helper(5)
-        with mock.patch.object(HC.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
-            check = HC.launch_namespace_check(self.cfg)
+        check = HC.launch_namespace_check(self.cfg)
         self.assertEqual(check['status'], 'warn')
-        self.assertIn('private files and memory', check['saw'])
-        self.assertIn('Signals to those processes are not blocked', check['saw'])
-        self.assertIn('cannot create or change mounts', check['saw'])
+        self.assertIn('signals to processes outside the device tree are not blocked', check['saw'])
 
     def test_plain_doctor_after_failed_launch_keeps_host_finding(self):
         run = self.root / 'run'

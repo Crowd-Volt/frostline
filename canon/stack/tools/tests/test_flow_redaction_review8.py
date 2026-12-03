@@ -66,7 +66,7 @@ class SecretTyping(unittest.TestCase):
                     mock.patch.object(F, 'Flock', return_value=contextlib.nullcontext()), \
                     mock.patch.object(F, 'counter_get', return_value=0), mock.patch.object(F, 'counter_set'), \
                     mock.patch.object(F, 'counter_path', return_value=fr/'context'), \
-                    mock.patch.object(F, 'app_pid', return_value=1), mock.patch.object(F, 'stall_request'), \
+                    mock.patch.object(F, 'app_pid', return_value=1), \
                     mock.patch.object(F, 'send_plan', side_effect=no_time):
                 with self.assertRaises(F._FlowStop):
                     runner.step({'n': 1, 'cmd': 'inputText', 'arg': '${S}'}, M.Env({'S': secret}), '')

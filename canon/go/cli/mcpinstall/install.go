@@ -36,7 +36,7 @@ var deviceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
 // ConnectLine is what `frostline mcp --connect` prints on the box: the command a member runs on their own machine.
 func ConnectLine(getenv func(string) string) string {
 	user := "you"
-	for _, key := range []string{"FROSTLINE_CALLER", "SUDO_USER", "USER"} {
+	for _, key := range []string{"FROSTLINE_CALLER", "USER"} {
 		if value := getenv(key); value != "" {
 			user = value
 			break

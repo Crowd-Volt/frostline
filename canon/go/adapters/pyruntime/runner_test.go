@@ -29,7 +29,7 @@ func TestCallerCannotReachTheCoresAuthority(t *testing.T) {
 	r := wrapper(t, `env | sort`)
 	var out bytes.Buffer
 	req := &Request{Stdout: &out, Stderr: &out, Output: "json",
-		Env: map[string]string{"SUDO_USER": "mallory", "SUDO_UID": "0", "FROSTLINE_GATED": "1",
+		Env: map[string]string{"FROSTLINE_GATED": "1",
 			"FROSTLINE_CORE_IO_DIR": "/tmp/x", "FROSTLINE_CORE_NONDUMPABLE": "0", CoreStepEnv: "1", "FROSTLINE_HOME": "/home/bob/kit", "PATH": "/home/bob/bin",
 			"FROSTLINE_DEVICE": "bob"}}
 	res, err := r.Run(context.Background(), req)
@@ -43,7 +43,7 @@ func TestCallerCannotReachTheCoresAuthority(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, env)
 		}
 	}
-	for _, bad := range []string{CoreStepEnv + "=", "SUDO_UID=", "FROSTLINE_GATED=", "FROSTLINE_CORE_IO_DIR=", "FROSTLINE_CORE_NONDUMPABLE=0", "SUDO_USER=", "FROSTLINE_DEVICE="} {
+	for _, bad := range []string{CoreStepEnv + "=", "FROSTLINE_GATED=", "FROSTLINE_CORE_IO_DIR=", "FROSTLINE_CORE_NONDUMPABLE=0", "FROSTLINE_DEVICE="} {
 		if strings.Contains(env, bad) {
 			t.Errorf("caller value %q reached the CLI", bad)
 		}
@@ -184,8 +184,8 @@ func TestPreStartRefusalDoesNotAllocateStdinPipes(t *testing.T) {
 }
 
 func TestCaptureReturnsWhatTheStepPrintedWithNoCallerNamed(t *testing.T) {
-	r := wrapper(t, `echo "{\"as\":\"${SUDO_USER:-nobody}\",\"argv\":\"$*\"}"`)
-	out, err := r.Capture(context.Background(), []string{"_warm-app", "--app", "/x.app"}, map[string]string{"SUDO_USER": "mallory"})
+	r := wrapper(t, `echo "{\"as\":\"${FROSTLINE_GATED:-nobody}\",\"argv\":\"$*\"}"`)
+	out, err := r.Capture(context.Background(), []string{"_warm-app", "--app", "/x.app"}, map[string]string{"FROSTLINE_GATED": "mallory"})
 	if err != nil || string(out) != "{\"as\":\"nobody\",\"argv\":\"_warm-app --app /x.app\"}\n" {
 		t.Fatalf("out %q, err %v", out, err)
 	}

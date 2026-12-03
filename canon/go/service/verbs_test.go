@@ -21,7 +21,7 @@ func TestManifestAndAllowlistFromTheCompiledSchema(t *testing.T) {
 		t.Fatal("alias stop")
 	}
 	keep, err := EnvKeepFromSchema(cat.EnvKeep)
-	if err != nil || !keep.Allowed("FROSTLINE_OUTPUT") || keep.Allowed("SUDO_USER") {
+	if err != nil || !keep.Allowed("FROSTLINE_OUTPUT") || keep.Allowed("PATH") {
 		t.Fatal(err)
 	}
 	dec := SchemaDecoders(cat)

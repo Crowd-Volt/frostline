@@ -3,7 +3,7 @@
 The Python process does its work up to the point where it would only wait, then execs the verified Go binary in the same
 PID with a sealed handoff record (a memfd that only this PID holds). The PID, its parent and children, its fds (the device's
 LAUNCH.lock), cgroup, affinity and namespace are kernel state the exec keeps, so every reader of the PID (session.json,
-`ps`, `down`, killrun, systemd) sees no change. The Go worker execs back into the same Python entry point with a resume
+`ps`, `down`, systemd) sees no change. The Go worker execs back into the same Python entry point with a resume
 record for the end of life.
 
 Design: a private note (go-device-worker lane, 2026-11-21).

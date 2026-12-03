@@ -33,7 +33,7 @@ const brokerFrameMax = 64 << 10
 // member's serve: the socket is the member's (0600, in its runtime directory), and the peer's uid is the broker's and its cgroup is
 // the member's serve user unit. It runs exactly one program, the member's own front verb `--device D forward agent ...`, with the
 // words checked again here (ParseForwardWords): serve's words never pass through. The agent runs as the member, in the member's
-// device namespace when the account's core runs under the launcher (cli/local.InNamespace), with no sudo and no root helper: a
+// device namespace (cli/local.InNamespace), with no sudo and no root helper: a
 // forward on a team box asks the root arbiter for its lease itself (ARBITER.md).
 //
 // It owns the end of a forward. When the connection to serve closes, or serve half-closes it, the agent's input is closed at
@@ -61,15 +61,9 @@ func MemberCgroup(uid int) string {
 	return "0::/user.slice/user-" + id + ".slice/user@" + id + ".service/app.slice/frostline-serve.service"
 }
 
-// agentCommand is how the member's own forward agent starts: inside the namespace of the account's core when it runs under the
-// launcher, else through the kit's Python client as the account (a box without the launcher). Neither path has sudo.
+// agentCommand is how the member's own forward agent starts: inside the namespace of the account's core. No sudo.
 func agentCommand(kit, state string, argv []string) (path string, args, env []string) {
-	if launcher, launcherArgs, launcherEnv, ok := clilocal.InNamespace(kit, state, argv); ok {
-		return launcher, launcherArgs, launcherEnv
-	}
-	path, args = clilocal.LegacyClient(kit, argv)
-	env = append(os.Environ(), "FROSTLINE_HOME="+kit, "FROSTLINE_STATE="+state, "FROSTLINE_WRAPPER=/usr/local/bin/frostline")
-	return path, args, env
+	return clilocal.InNamespace(kit, state, argv)
 }
 
 // Serve accepts connections until ctx ends.

@@ -14,7 +14,7 @@ A namespace is removed only when ALL hold (otherwise it is kept and counted):
   - its name is dn-[0-9a-f]{8} (task7-dn-[0-9a-f]{8}) directly under the root, it is a directory, not a symlink, and is
     owned by the caller's uid;
   - no mount point is at or below it (/proc/self/mountinfo): a mounted view or tmpfs is never walked;
-  - no process has an argv token equal to it or under it (killrun.py's ownership rule), or a cwd/root under it;
+  - no process has an argv token equal to it or under it (an argv ownership rule), or a cwd/root under it;
   - stale only: it and its p/ were last modified at least FROSTLINE_NS_PRUNE_MIN_AGE_S ago (default 1800), so a
     namespace another tool has just created and not yet started anything in is never taken;
   - stale only: it is not the prefix namespace of a frostline session whose supervisor is alive (passed with --keep).

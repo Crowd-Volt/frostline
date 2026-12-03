@@ -5,7 +5,6 @@
 - `frostline doctor`'s new guard row (missing rules -> fail with the one-line fix; unreadable -> warn, never a guess);
 - the installer's uninstall of exactly those units, and the units' ConditionPathExists on the helper.
 The watcher's own latency is measured in `fwd_guard_ns.py` S8 (real nft, real netlink, in a namespace)."""
-import json
 import os
 import sys
 import tempfile
@@ -24,7 +23,6 @@ def _clean_tmp_dirs():
     for d in _TEMP_DIRS:
         _sh.rmtree(d, ignore_errors=True)
 import unittest
-from argparse import Namespace
 from pathlib import Path
 from unittest import mock
 
@@ -33,7 +31,6 @@ TOOLS = os.path.join(HERE, '..')
 KIT = os.path.join(HERE, '..', '..', 'kit')
 sys.path.insert(0, TOOLS)
 import frostline_forward_lease as FL  # noqa: E402
-import frostline_hostcheck as HC  # noqa: E402
 
 
 class GuardCheck(unittest.TestCase):
@@ -185,47 +182,6 @@ class GuardInspect(unittest.TestCase):
         self.assertFalse(out['removed'])
 
 
-class DoctorGuard(unittest.TestCase):
-    def cfg(self, verb=True):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        stack = Path(tmp.name) / 'stack'
-        (stack / 'tools').mkdir(parents=True)
-        (stack / 'tools' / 'frostline_mount.py').write_text(
-            'if argv == [%r]: pass\n' % 'forward-guard' if verb else '# no guard\n')
-        return Namespace(installed=True, stack=stack, state=Path(tmp.name) / 'state')
-
-    def test_a_missing_guard_is_a_fail_with_the_one_line_fix(self):
-        cfg = self.cfg()
-        with mock.patch.object(HC, '_unit_active', lambda n: 'active'), \
-             mock.patch.object(HC.subprocess, 'run', lambda *a, **k: Namespace(stdout=json.dumps({'table': False, 'rules': 0, 'ok': False, 'expected': 3}))):
-            row = HC.guard_check(cfg)
-        self.assertEqual(row['status'], 'fail')
-        self.assertIn('restart frostline-forward-guard.service', row['fix'])
-        self.assertIn('no table', row['saw'])
-
-    def test_an_active_guard_is_ok_and_an_inactive_unit_is_a_warn(self):
-        cfg = self.cfg()
-        payload = json.dumps({'table': True, 'rules': 3, 'ok': True, 'expected': 3})
-        with mock.patch.object(HC, '_unit_active', lambda n: 'active'), \
-             mock.patch.object(HC.subprocess, 'run', lambda *a, **k: Namespace(stdout=payload)):
-            self.assertEqual(HC.guard_check(cfg)['status'], 'ok')
-        with mock.patch.object(HC, '_unit_active', lambda n: 'inactive' if 'timer' in n else 'active'), \
-             mock.patch.object(HC.subprocess, 'run', lambda *a, **k: Namespace(stdout=payload)):
-            row = HC.guard_check(cfg)
-        self.assertEqual(row['status'], 'warn')
-        self.assertIn('timer', row['saw'])
-
-    def test_a_refused_inspection_is_a_warn_not_a_guess(self):
-        cfg = self.cfg()
-        with mock.patch.object(HC, '_unit_active', lambda n: 'active'), \
-             mock.patch.object(HC.subprocess, 'run', lambda *a, **k: Namespace(stdout='')):
-            row = HC.guard_check(cfg)
-        self.assertEqual(row['status'], 'warn')
-        self.assertIn('cannot be inspected', row['saw'])
-
-    def test_a_kit_without_the_guard_is_not_reported(self):
-        self.assertIsNone(HC.guard_check(self.cfg(verb=False)))
 
 
 if __name__ == '__main__':

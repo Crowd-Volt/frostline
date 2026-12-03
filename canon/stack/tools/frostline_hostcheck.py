@@ -8,7 +8,6 @@ import fcntl
 import json
 import os
 import platform
-import shlex
 import shutil
 import socket
 import struct
@@ -151,112 +150,28 @@ def procmap_query_check(release=None, maps='/proc/self/maps', ioctl=fcntl.ioctl)
 
 
 def launch_namespace_check(cfg):
+    """The Landlock guard of a device tree: the namespace service applies it (frostline_nsd.py), the kernel's ABI bounds it."""
     import importlib.util
 
     nsg = Path(cfg.stack) / 'tools/frostline_nsguard.py'
     if not cfg.installed or not nsg.is_file():
         return None
-    import frostline_config
-    if frostline_config.store_trust().active():   # tenancy P2: the account's own namespace (frostline_launch.py): no sudo helper to find
+    try:
+        spec = importlib.util.spec_from_file_location('frostline_installed_nsguard', nsg)
+        if spec is None or spec.loader is None:
+            raise ImportError('cannot load the installed namespace helper')
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
         try:
-            spec = importlib.util.spec_from_file_location('frostline_installed_nsguard', nsg)
-            if spec is None or spec.loader is None:
-                raise ImportError('cannot load the installed namespace helper')
-            helper = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(helper)
             abi = helper.landlock_abi(helper.libc())
-        except Exception as error:   # noqa: BLE001 - reported
-            return _check('launch namespace', 'fail', f'the Landlock guard of the device tree is unavailable: {error}',
-                          'boot a Linux kernel with Landlock enabled')
-        if abi < 6:
-            return _check('launch namespace', 'warn', f"the account's own user namespace is up. Landlock ABI {abi}: signals to processes outside "
-                          'the device tree are not blocked', 'boot a Linux kernel with Landlock ABI 6 or later')
-        return _check('launch namespace', 'ok', f"the account's own user namespace (no sudo, no capability in a device tree). Landlock ABI {abi} scopes signals.")
-    import pwd
-    svc = pwd.getpwuid(os.geteuid()).pw_name
-    try:
-        probe = subprocess.run(['/usr/bin/sudo', '-n', '-l', '/usr/bin/python3', '-B', str(nsg),
-                                'run', '--', '/usr/bin/env', 'true'], capture_output=True, text=True, timeout=10)
-        if probe.returncode == 0:
-            try:
-                spec = importlib.util.spec_from_file_location('frostline_installed_nsguard', nsg)
-                if spec is None or spec.loader is None:
-                    raise ImportError('cannot load the installed namespace helper')
-                helper = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(helper)
-                try:
-                    abi = helper.landlock_abi(helper.libc())
-                except helper.Refused as error:
-                    return _check('launch namespace', 'fail', str(error), 'boot a Linux kernel with Landlock enabled')
-            except Exception:
-                return _check('launch namespace', 'fail', 'cannot load the installed namespace helper', 'reinstall the kit')
-            if abi < 6:
-                return _check('launch namespace', 'warn',
-                              f'Landlock ABI {abi} blocks access to private files and memory of processes outside the device tree. '
-                              'Signals to those processes are not blocked, and guests can signal DisplayHost and each other. '
-                              'Processes in the tree cannot create or change mounts.',
-                              'boot a Linux kernel with Landlock ABI 6 or later to block those signals')
-            return _check('launch namespace', 'ok', f'helper allowed through sudo. Landlock ABI {abi} scopes signals. '
-                          'Processes in the tree cannot create or change mounts.')
-        saw = 'sudo does not allow stack/tools/frostline_nsguard.py for %s' % svc
-    except (OSError, subprocess.TimeoutExpired):
-        saw = 'could not check the namespace helper through sudo for %s' % svc
-    args = ['sudo', 'bash', str(Path(cfg.home) / 'install/install.sh'), '--yes',
-            '--kit', '/path/to/frostline-kit.tar', '--no-setup']
-    for option, path, default in (('--prefix', cfg.home, '/opt/frostline'), ('--state', cfg.state, '/var/lib/frostline'),
-                                  ('--user', svc, 'frostline')):
-        if str(path) != default:
-            args.extend([option, str(path)])
-    return _check('launch namespace', 'fail', saw, shlex.join(args))
-
-
-def _unit_active(name):
-    try:
-        p = subprocess.run(['systemctl', 'is-active', name], capture_output=True, text=True, timeout=10)
-        return (p.stdout or '').strip() or 'unknown'
-    except (OSError, subprocess.TimeoutExpired):
-        return 'unknown'
-
-
-def guard_check(cfg):
-    """review 16 (lab 5 r24): is the device-address forward guard effective on this box? A host that looks healthy while
-    the guard is missing (an admin's flush before the watcher ran, a stopped unit, a removed table) is what this reports.
-    Only on an installed kit whose helper has the guard; the rules are read through the guard's own helper, the one
-    command the service user may sudo, so an inspection that is not allowed says so instead of guessing."""
-    if not getattr(cfg, 'installed', False):
-        return None
-    import frostline_config
-    if frostline_config.store_trust().active():   # tenancy P2: no root forward guard in the account's own namespace
-        return None
-    mount = Path(cfg.stack) / 'tools' / 'frostline_mount.py'
-    try:
-        if 'forward-guard' not in mount.read_text(errors='replace'):
-            return None
-    except OSError:
-        return None
-    units = {'frostline-forward-guard.service': _unit_active('frostline-forward-guard.service'),
-             'frostline-forward-guard-monitor.service': _unit_active('frostline-forward-guard-monitor.service'),
-             'frostline-forward-guard.timer': _unit_active('frostline-forward-guard.timer')}
-    inactive = [u for u, st in units.items() if st != 'active']
-    try:
-        p = subprocess.run(['sudo', '-n', '/usr/bin/python3', '-B', str(mount), 'forward-guard', '--check'],
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
-        rules = json.loads(p.stdout.strip().splitlines()[-1]) if p.stdout.strip() else None
-    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-        rules = None
-    if not isinstance(rules, dict):
-        return _check('forward guard', 'warn', 'the guard rules cannot be inspected (sudo refused the guard helper)',
-                      'run frostline doctor as the admin, or check /etc/sudoers.d/frostline has the helper lines')
-    if rules.get('ok'):
-        if inactive:
-            return _check('forward guard', 'warn',
-                          'the guard rules are present (%d) but not active: %s' % (rules.get('rules', 0), ', '.join(inactive)),
-                          'sudo systemctl enable --now frostline-forward-guard.service frostline-forward-guard-monitor.service frostline-forward-guard.timer')
-        return _check('forward guard', 'ok', 'table ip frostline_forward: %d guard rules; unit, monitor and timer active' % rules.get('rules', 0))
-    saw = ('no table ip frostline_forward' if not rules.get('table') else
-           '%d of %d guard rules in table ip frostline_forward' % (rules.get('rules', 0), rules.get('expected', 3)))
-    return _check('forward guard', 'fail', 'the device-address guard is not in force (%s)' % saw,
-                  'sudo systemctl restart frostline-forward-guard.service   (or: sudo /usr/bin/python3 -B %s forward-guard)' % mount)
+        except helper.Refused as error:
+            return _check('launch namespace', 'fail', str(error), 'boot a Linux kernel with Landlock enabled')
+    except Exception:   # noqa: BLE001 - reported
+        return _check('launch namespace', 'fail', 'cannot load the installed namespace helper', 'reinstall the kit')
+    if abi < 6:
+        return _check('launch namespace', 'warn', f"the account's own namespace is up. Landlock ABI {abi}: signals to processes outside "
+                      'the device tree are not blocked', 'boot a Linux kernel with Landlock ABI 6 or later')
+    return _check('launch namespace', 'ok', f"the account's own namespace (no capability in a device tree). Landlock ABI {abi} scopes signals.")
 
 
 def serve_port_check(
@@ -541,21 +456,6 @@ def run(cfg, read_session=None):
                       'Pillow and numpy present' if not miss else 'missing %s: frostline flow cannot check drawn content' % ' and '.join(miss),
                       None if not miss else 'sudo apt install python3-pil python3-numpy'))
     if cfg.installed:
-        import frostline_config
-        if frostline_config.store_trust().active():   # tenancy P2: teardown is this account's own killrun; no sudo rule exists or is needed
-            out.append(_check('teardown helper', 'ok', "this account's own processes (killrun.py runs as the account in its namespace)"))
-        else:
-            p = subprocess.run(['sudo', '-n', '-l'], capture_output=True, text=True)
-            ok = 'killrun.py' in p.stdout
-            out.append(_check('teardown helper', 'ok' if ok else 'warn', 'sudo rule for killrun present' if ok else 'no sudo rule for killrun',
-                              None if ok else 'sudo ./install.sh --yes --kit KIT.tar   (writes /etc/sudoers.d/frostline)'))
-        # review 16 (lab 5 r24): the device-address forward guard's effective state (installed kits that ship it)
-        try:
-            guard = guard_check(cfg)
-            if guard:
-                out.append(guard)
-        except Exception:   # noqa: BLE001 - advisory
-            pass
         try:
             ports = serve_port_check()
             if ports:

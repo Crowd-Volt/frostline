@@ -182,7 +182,7 @@ class LauncherHook(unittest.TestCase):
         sup = src[src.index('def cmd_supervise('):src.index('def supervise_tail(')]
         self.assertLess(sup.index("update(prefix=prefix, frames=prefix + '/frames', state='launching')"),
                         sup.index('_frame_logs_start(prefix, run)'))
-        self.assertLess(sup.index('_frame_logs_start(prefix, run)'), sup.index("tools/stallsnap.py"),
+        self.assertLess(sup.index('_frame_logs_start(prefix, run)'), sup.index("first_ui = None"),
                         'the follower must run during the boot wait, where the stalls happen')
         tail = src[src.index('def supervise_tail('):src.index('def exec_busy(')]
         self.assertIn('frame_logs=_frame_logs_finish()', tail)

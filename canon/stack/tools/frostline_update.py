@@ -539,7 +539,7 @@ def cmd_list(args, cfg):
 # ------------------------------------------------------------------------------------------------ installed route (canon4.34)
 #
 # On an installed box the kit is root-owned (/opt/frostline: /etc/frostline/home), the service user's only root rules name
-# files under it (the mount helper, killrun) and the `frostline` wrapper runs it. A kit unpacked anywhere else can launch
+# files under it (the mount helper) and the `frostline` wrapper runs it. A kit unpacked anywhere else can launch
 # nothing (MEASURED lab 4 t65: "--stable-simulator-root needs the generation view": the mount helper is not elevated there).
 # So on that route `update` runs as the admin and hands the switch to the new kit's own installer, the upgrade in place canon
 # uses every round (stop the service user's manager, old kit to /opt/frostline.prev, unpack, keep the state, setup reuses the

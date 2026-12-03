@@ -35,24 +35,18 @@ RECENT_S = 3600
 STALE_BUILD_S = 3600
 
 
-# root ruling 9 / REVIEW-1430 F2: the sudo rules name each resolved kit directory, never the /opt/frostline link; the helper
-# is this kit's own (resolved), so a flip of the link mid-call never mixes kits.
+# the helper is this kit's own (resolved), so a flip of the /opt/frostline link mid-call never mixes kits.
 INSTALLED_HELPER = os.path.realpath('/opt/frostline/stack/tools/frostline_mount.py')
 
 
 def _umount_commands():
-    """the unmount forms a launch uses (launch.py: FROSTLINE_VIEW_UMOUNT = the installed kit's root helper; the lab route:
-    sudo -n umount -l), in the order to try."""
+    """the unmount forms a launch uses (launch.py: FROSTLINE_VIEW_UMOUNT), then the installed kit's helper, which asks the
+    namespace service."""
     out = []
     if os.environ.get('FROSTLINE_VIEW_UMOUNT'):
         out.append(json.loads(os.environ['FROSTLINE_VIEW_UMOUNT']))
-    if os.path.exists('/etc/frostline/userns.json'):   # tenancy P2: inside the account's launcher namespace: no sudo, the holder unmounts
-        if os.path.isfile(INSTALLED_HELPER):
-            out.append(['/usr/bin/python3', '-B', INSTALLED_HELPER, 'umount', '-l'])
-        return out
     if os.path.isfile(INSTALLED_HELPER):
-        out.append(['sudo', '-n', '/usr/bin/python3', '-B', INSTALLED_HELPER, 'umount', '-l'])
-    out.append(['sudo', '-n', 'umount', '-l'])
+        out.append(['/usr/bin/python3', '-B', INSTALLED_HELPER, 'umount', '-l'])
     return out
 NS = re.compile(r'/(dn|sr)-[0-9a-f]{8}/')
 LIVE_NS_S = 600

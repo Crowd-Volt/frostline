@@ -569,7 +569,6 @@ class Admission(unittest.TestCase):
                 overlay.require_local(True, env={})
             read.return_value = b"1001\n"
             for env in (
-                {"SUDO_USER": "admin"},
                 {"FROSTLINE_JOURNAL_VIA": "mcp"},
                 {"FROSTLINE_REMOTE_REQUEST": "1"},
                 {"FROSTLINE_SERVE_CHILD": "1"},

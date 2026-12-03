@@ -447,7 +447,7 @@ class CapturePass(unittest.TestCase):
                 )
             return "{}\n", "", 0, None
 
-        caller = {"SUDO_USER": "member", "FROSTLINE_CALLER": "member", "KEEP": "1"}
+        caller = {"FROSTLINE_CALLER": "member", "KEEP": "1"}
         with mock.patch.multiple(
             F,
             _wait_fg_quiet=lambda deadline: True,
@@ -461,7 +461,6 @@ class CapturePass(unittest.TestCase):
         )
         self.assertTrue(seen)
         for env in seen:
-            self.assertNotIn("SUDO_USER", env)
             self.assertNotIn("FROSTLINE_CALLER", env)
             self.assertEqual(env["KEEP"], "1")
         self.assertEqual(json.loads((self.ra_dir / F.KBD_LAST).read_text())["tries"], 1)

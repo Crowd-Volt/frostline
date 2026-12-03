@@ -183,8 +183,7 @@ class Echo(unittest.TestCase):
             fr = Path(d)
             with patch.object(F, 'frames', return_value=fr), patch.object(F, 'Flock', return_value=nullcontext()), \
                  patch.object(F, 'counter_get', return_value=0), patch.object(F, 'counter_set'), \
-                 patch.object(F, 'counter_path', return_value=fr/'context'), patch.object(F, 'app_pid', return_value=1), \
-                 patch.object(F, 'stall_request'):
+                 patch.object(F, 'counter_path', return_value=fr/'context'), patch.object(F, 'app_pid', return_value=1):
                 with self.assertRaises(F.Fail):
                     F.send_plan({'context': 1}, F.plan_text_keys(F.hid_keys('Ab')), timeout=0, retry=False, sensitive=True)
             self.assertFalse(list(fr.glob('frostline-input-plan-*')))

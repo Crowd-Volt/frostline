@@ -1202,7 +1202,7 @@ def tree_environment(raw: object) -> dict[str, str]:
             or "\0" in v
         ):
             raise Refused("tree_env must map names to strings")
-        if k.startswith(("LD_", "SUDO_", "FROSTLINE_NSGUARD")):
+        if k.startswith(("LD_", "FROSTLINE_NSGUARD")):
             raise Refused(f"tree_env may not set {k}")
         size += len(k) + len(v) + 2
     if size > MAX_TREE_ENV_BYTES:
@@ -1318,7 +1318,7 @@ def prepare_tree(uid: int, home: str) -> list[str]:
     os.unshare(
         CLONE_NEWIPC
     )  # the account session's SysV shared memory and queues (X, a browser) are not the device's
-    hidden = ng.hide(lc, uid, home, STATE_TARGET, personal=True)
+    hidden = ng.hide(lc, uid, home, STATE_TARGET)
     hidden = hidden + hide_group_access(ng)
     mount_private_ptys()
     for private in (
@@ -1398,11 +1398,9 @@ def apply_redirects(cwd: str | None, stdout: str | None, stderr: str | None) -> 
 
 
 def clean_env(env: dict[str, str], extra: dict[str, str]) -> dict[str, str]:
-    """The caller's environment minus what changes how the next program loads code (LD_*: the dynamic loader; PYTHON*) and what names
-    a sudo caller (SUDO_*: the installer runs the account's `frostline setup` through `sudo -u`, so root's SUDO_UID=0 reached the
-    runtime's helpers, which read it as "the caller": killrun.py refused its own state folder and no prewarm device could be
-    cleaned up), plus ours. Nothing the service starts runs through sudo."""
-    out = {k: v for k, v in env.items() if not k.startswith(("LD_", "PYTHON", "SUDO_"))}
+    """The caller's environment minus what changes how the next program loads code (LD_*: the dynamic loader; PYTHON*), plus
+    ours."""
+    out = {k: v for k, v in env.items() if not k.startswith(("LD_", "PYTHON"))}
     out.update(extra)
     return out
 

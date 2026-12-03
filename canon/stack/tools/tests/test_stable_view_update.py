@@ -11,6 +11,7 @@ import fcntl
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -326,7 +327,7 @@ class UpdateAndDownRelease(unittest.TestCase):
     def test_the_installer_releases_before_setup_and_never_fails_on_it(self) -> None:
         release = INSTALL.index('doit "Release unused shared stable views"')
         self.assertLess(release, INSTALL.index('log "RUN frostline setup"'))
-        self.assertIn("--release-stable", INSTALL[release : release + 300])
+        self.assertIn("--release-stable", INSTALL[release - 300 : release])
         self.assertIn(
             "return 0   # best effort", (TOOLS / "frostline_views.py").read_text()
         )
@@ -336,20 +337,26 @@ class UpdateAndDownRelease(unittest.TestCase):
     ) -> None:
         # A rollback runs the step with the target (older) kit's frostline_views.py: argparse exits 2 on --release-stable.
         line = next(
-            row
+            row.strip()
             for row in INSTALL.splitlines()
-            if 'doit "Release unused shared stable views"' in row
+            if row.strip().startswith("release_stable_views(){")
         )
-        snippet = line.split("sh -c '", 1)[1].split("' _", 1)[0]
-        self.assertIn("|| true", snippet)
+        self.assertIn("|| true", line)
         with tempfile.TemporaryDirectory() as tmp:
             old_tool = Path(tmp) / "frostline_views.py"
             old_tool.write_text(
                 "import argparse\nap = argparse.ArgumentParser()\nap.add_argument('--dry-run')\nap.parse_args()\n"
             )
-            plain = snippet.replace('sudo -n -u "$1" -H env -u SUDO_USER ', "")
+            tools = Path(tmp) / "stack/tools"
+            tools.mkdir(parents=True)
+            old_tool.rename(tools / "frostline_views.py")
             ran = subprocess.run(
-                ["sh", "-c", plain, "_", "frostline", str(old_tool)],
+                [
+                    "bash",
+                    "-c",
+                    'as_account() { "$@"; }\n' + line + "\nrelease_stable_views",
+                ],
+                env={**os.environ, "PREFIX": tmp},
                 capture_output=True,
                 text=True,
             )

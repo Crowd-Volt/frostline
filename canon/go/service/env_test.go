@@ -22,13 +22,13 @@ func TestTheKitAllowlistLoadsAndKeepsTheNeverListOut(t *testing.T) {
 			t.Errorf("%s allowed", n)
 		}
 	}
-	if err := k.Check(map[string]string{"NO_COLOR": "1", "SUDO_USER": "root"}); !errors.Is(err, ErrEnv) {
+	if err := k.Check(map[string]string{"NO_COLOR": "1", "PATH": "/x"}); !errors.Is(err, ErrEnv) {
 		t.Fatal(err)
 	}
 }
 
 func TestAnAllowlistThatNamesANeverVariableIsRefused(t *testing.T) {
-	for _, bad := range []string{`["SUDO_USER"]`, `["FROSTLINE_*"]`, `["LD_*"]`, `["lower"]`, `["A","A_B*"]`, `{"a":1}`} {
+	for _, bad := range []string{`["PATH"]`, `["FROSTLINE_*"]`, `["LD_*"]`, `["lower"]`, `["A","A_B*"]`, `{"a":1}`} {
 		if _, err := ParseEnvKeep([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
 		}

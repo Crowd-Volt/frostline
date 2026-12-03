@@ -34,7 +34,6 @@ HANDOFF_LIMIT = 1 << 20
 HANDOFF_SEALS = fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
 TOOLS = Path(__file__).resolve().parent
 TEST_ENV = (
-    "SUDO_USER",
     "FROSTLINE_GATED",
     "FROSTLINE_DEVICE",
     "FROSTLINE_EXEC_SLOTS",
@@ -182,11 +181,6 @@ def launch_stable_view_key(
     return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
 
 
-def in_namespace() -> bool:
-    """True inside an account's launcher namespace (frostline_launch.py): no sudo here, the holder makes the mounts."""
-    return os.path.exists("/etc/frostline/userns.json")
-
-
 class ViewMounts:
     def __init__(self, state: Path, prefix: Path, stable_key: str | None) -> None:
         self.state = state
@@ -229,42 +223,10 @@ class ViewMounts:
         return [result.returncode, result.stderr[-2000:].decode(errors="replace")]
 
     def mount(self, argv: list[str]) -> subprocess.CompletedProcess[bytes]:
-        if in_namespace():
-            import frostline_launch
+        import frostline_launch
 
-            code, err = frostline_launch.mount_request(argv)
-            return subprocess.CompletedProcess(argv, code, b"", err.encode())
-        helper = str(TOOLS / "frostline_mount.py")
-        if argv[0] == "mount":
-            command = [
-                "/usr/bin/sudo",
-                "-n",
-                "/usr/bin/python3",
-                "-B",
-                helper,
-                "mount",
-                "--bind",
-                "-o",
-                "ro",
-                *argv[-2:],
-            ]
-        else:
-            command = [
-                "/usr/bin/sudo",
-                "-n",
-                "/usr/bin/python3",
-                "-B",
-                helper,
-                "umount",
-                argv[-1],
-            ]
-        return subprocess.run(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            timeout=25,
-        )
+        code, err = frostline_launch.mount_request(argv)
+        return subprocess.CompletedProcess(argv, code, b"", err.encode())
 
     def serve(self, channel: socket.socket) -> None:
         try:
@@ -281,17 +243,18 @@ class ViewMounts:
         packet(channel, response)
 
 
+def only_the_tree_operation(argv: list[str]) -> None:
+    """The launcher's supervisor holds CAP_SYS_ADMIN (ambient) for its child alone, and the child is the launcher's `tree`."""
+    if (
+        argv[1:2] != ["tree"]
+        or Path(argv[0]).name != "frostline_launch.py"
+        or Path(argv[0]).resolve().parent != TOOLS
+    ):
+        raise ValueError("the supervisor starts only the launcher's tree operation")
+
+
 def host(state: Path, controller: Path, views: ViewMounts, argv: list[str]) -> int:
-    if in_namespace():
-        # the launcher's supervisor holds CAP_SYS_ADMIN (ambient) for its child alone, and the child is the launcher's `tree`
-        if (
-            argv[1:2] != ["tree"]
-            or Path(argv[0]).name != "frostline_launch.py"
-            or Path(argv[0]).resolve().parent != TOOLS
-        ):
-            raise ValueError("the supervisor starts only the launcher's tree operation")
-    else:
-        set_process_flag(PR_SET_DUMPABLE, 0, "cannot disable supervisor dumpability")
+    only_the_tree_operation(argv)
     with (
         endpoint(state, controller, listen=True) as listener,
         contextlib.ExitStack() as stack,

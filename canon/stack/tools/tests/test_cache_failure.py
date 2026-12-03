@@ -25,8 +25,7 @@ def words(argv: list[str], stdin: str | None = None) -> list[str]:
 
 MEMBER = 'cache-fixture-member'
 ATTRIBUTION = {
-    'SUDO_USER': MEMBER, 'SUDO_UID': '1005', 'SUDO_GID': '1005',
-    'SUDO_COMMAND': 'frostline up example', 'FROSTLINE_CALLER': MEMBER,
+    'FROSTLINE_CALLER': MEMBER,
 }
 CANARY_WARM_APP = '/var/lib/frostline/cache/runtimes/ios-26.5-23F77-arm64/RuntimeRoot/Applications/Preferences.app'
 CANARY_BUSY = ('Preferences is already running on device bgcache (started 10:26, ends by 10:49). '
@@ -130,7 +129,7 @@ class CacheFailure(unittest.TestCase):
         (cg / f'{unit}.service').mkdir(parents=True)
         session = {'run': str(self.root / 'run-x'), 'id': 'bgcache-1'}
         (self.root / 'run-x' / 'run').mkdir(parents=True)
-        (self.root / 'run-x' / 'run' / 'launch.stdout').write_text(f'{{"unit": "{unit}"}}\n')
+        session['unit'] = unit
         self.assertIsNone(F._bb().oom_kill(session, cg))
         (cg / f'{unit}.service' / 'memory.events').write_text('low 0\nhigh 0\nmax 9\noom 1\noom_kill 1\n')
         (cg / f'{unit}.service' / 'memory.max').write_text('5800000000\n')
@@ -140,7 +139,7 @@ class CacheFailure(unittest.TestCase):
         ctl = self.root / 'ctl'
         ctl.mkdir()
         (ctl / 'unit-cgroup.json').write_text(json.dumps({'cgroup': {'memory': {'oom_kill': 1, 'max': 5, 'peak': 6}}}))
-        (self.root / 'run-x' / 'run' / 'launch.stdout').write_text(f'{{"unit": "{unit}"}}\n{{"controller": "{ctl}"}}\n')
+        (self.root / 'run-x' / 'run' / 'launch.stdout').write_text(f'{{"controller": "{ctl}"}}\n')
         gone = F._bb().oom_kill(session, self.root / 'none')
         self.assertIsNotNone(gone)
         self.assertEqual((gone or {}).get('kills'), 1)
@@ -154,7 +153,7 @@ class CacheFailure(unittest.TestCase):
             child = spawn.call_args.kwargs['env']
             self.assertFalse(ATTRIBUTION.keys() & child.keys())
             self.assertEqual(child['FROSTLINE_OUTPUT'], 'json')
-            self.assertEqual(F.os.environ['SUDO_USER'], MEMBER)
+            self.assertEqual(F.os.environ['FROSTLINE_CALLER'], MEMBER)
 
 
     def test_warm_wait_reuses_a_cache_admitted_for_the_active_kit(self) -> None:

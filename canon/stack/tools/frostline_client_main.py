@@ -60,7 +60,6 @@ SVC = os.environ.get('FROSTLINE_SERVICE_USER') or _recorded_service_user()
 BIN = os.path.join(HOME, 'bin/frostline')
 FRONT = os.path.join(HOME, 'libexec/frostline-client/frostline-linux-arm64')
 # lab 3 v50: never whatever `sudo` is first on PATH (swift-build's bin/ has a refusing stub; MEASURED by the build stream)
-SUDO = next((s for s in ('/usr/bin/sudo', '/bin/sudo', '/usr/local/bin/sudo') if os.access(s, os.X_OK)), '/usr/bin/sudo')
 sys.path.insert(0, os.path.join(HOME, 'stack/tools'))
 
 

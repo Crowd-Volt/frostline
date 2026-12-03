@@ -9,7 +9,7 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
-import frostline_hostcheck as H   # noqa: E402
+import frostline_hostcheck as H  # noqa: E402
 
 INSTALL = (TOOLS.parent / 'kit/install.sh').read_text()
 
@@ -74,7 +74,7 @@ class Floors(unittest.TestCase):
         ask = row['dmg_bytes'] + row['runtime_bytes'] * 1.05
         least_free = (shell_number('FLOOR_DISK_GB') - 1) * 1024 ** 3
         self.assertGreaterEqual(least_free - ask, shell_number('SETUP_KEEP_FREE_GB') * 1e9)
-        self.assertIn('--min-free-gb $SETUP_KEEP_FREE_GB', INSTALL)
+        self.assertIn('--min-free-gb "$SETUP_KEEP_FREE_GB"', INSTALL)
         self.assertNotIn('--min-free-gb 30', INSTALL)
 
 

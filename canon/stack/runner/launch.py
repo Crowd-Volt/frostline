@@ -14,11 +14,9 @@ import importlib.util
 import json
 import os
 import re
-import secrets
 import stat
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 # canon4.10 H13: installed mode. FROSTLINE_HOME = the unpacked kit (read-only code), FROSTLINE_STATE = writable state
@@ -1876,7 +1874,12 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
              '--icu-input', d['icu']['path'], '--icu-receipt', d['icu']['receipt_sha256'],
              '--textinputui-input', d['textinputui']['path'], '--textinputui-receipt', d['textinputui']['receipt_sha256'],
              '--prebuilt-store', str(FL_HOME / 'prebuilt')]
-    name = 'app-h85-I-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(3)
+    # The unit's name is the supervisor's, recorded in the session before run.sh started: `down` ends the launch by it.
+    import frostline_unit as FUN
+    unit = os.environ.get('FROSTLINE_LAUNCH_UNIT') or FUN.new_name()
+    if not FUN.NAME.fullmatch(unit):
+        raise SystemExit('frostline: not a launch unit name: %r' % unit)
+    name = 'app-h85-I-' + unit[len(FUN.PREFIX):]
     # Controller files are host records. The native run below demoapp-launch is guest-writable.
     controllers = FL_STATE / 'controller-runs'
     controllers.mkdir(mode=0o700, exist_ok=True)
@@ -1926,26 +1929,12 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     (ctl / 'launch.json').write_text(json.dumps(plan, indent=2) + '\n')
     (ctl / 'worker.py').write_text(INSTALLED_WORKER)
     worker_script = str(ctl / 'worker.py')
-    worker = ['/usr/bin/python3', '-B', '-I', worker_script]
-    unit = 'ios-linux-app-h85-I-' + name[len('app-h85-I-'):]
     uenv = dict(os.environ)
     if not uenv.get('XDG_RUNTIME_DIR') and Path('/run/user/%d' % os.getuid()).is_dir():
-        uenv['XDG_RUNTIME_DIR'] = '/run/user/%d' % os.getuid()   # sudo -u frostline: no login session
-    # lab 3 v142 (F1): the whole launch tree (worker, runner, app, DNS front, MSL service) runs in frostline_nsguard's mount
-    # namespace: the service user's own unguarded listeners (user manager, session bus, agents, system bus, dispatcher,
-    # viewer state) are not visible there. Through sudo (install.sh), never skipped: a box without the entry refuses here.
-    # tenancy P2: inside the account's own launcher namespace (/etc/frostline/userns.json exists) there is no sudo: the unit's
-    # supervisor joins that namespace (frostline_launch.py supervise) and its child makes the tree's mount namespace (tree).
-    personal = FC.store_trust().active()
+        uenv['XDG_RUNTIME_DIR'] = '/run/user/%d' % os.getuid()   # no login session
+    # The whole launch tree (worker, runner, app, DNS front, MSL service) runs in the namespace service's tree mount namespace:
+    # the unit's first process asks the service to `supervise`, and its child asks for the `tree`.
     LAUNCHER = str(FL_HOME / 'stack/tools/frostline_launch.py')
-    if personal:
-        NSGUARD = [LAUNCHER, 'tree']
-    else:
-        NSGUARD = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_nsguard.py'), 'tree', '--']
-        probe = subprocess.run(['/usr/bin/sudo', '-n', '-l'] + NSGUARD[2:] + ['/usr/bin/env', 'true'], capture_output=True, text=True, timeout=20)
-        if probe.returncode:
-            raise SystemExit('frostline: the launch namespace helper is not allowed through sudo on this box (%s); run the kit\'s '
-                             'install.sh again (it adds the sudoers entry for stack/tools/frostline_nsguard.py)' % (probe.stderr or probe.stdout).strip()[-200:])
     bg = []
     if os.environ.get('FROSTLINE_BACKGROUND_BUILD') == '1':   # canon4.16: the background shared-cache build yields to the user's apps
         bg = ['--property=CPUWeight=idle']   # MemoryHigh measured worse (build +8%, the shared runtime pages it charged were reclaimed)
@@ -1958,30 +1947,24 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
         cleanup = ['/usr/bin/python3', '-B', '-I', str(FL_HOME / 'stack/tools/frostline_overlay.py'),
                    'cleanup', str(ctl)]
         cgroup_post.append('--property=ExecStopPost=-:' + ' '.join(map(_systemd_exec_arg, cleanup)))
-    if personal:
-        # The user's systemd manager runs these outside the namespace, where the state folder is not at its usual path: each
-        # one joins the namespace first (and has no capability there).
-        cgroup_post = [_ns_stop_post(LAUNCHER, value) for value in cgroup_post]
-        # no_new_privs for the whole unit: the core's admission tells a device process from the account's own by it
-        unit_paths = ['--property=NoNewPrivileges=yes']
-        # a team box counts a device against its member's and the box's slots: ask now so `up` says no before it prepares anything;
-        # the supervise below is where the service enforces it (two ups can pass this together, only one gets the last slot)
-        room = subprocess.run([LAUNCHER, 'slots'], capture_output=True, text=True, timeout=30)
-        if room.returncode == 3:
-            raise SystemExit('frostline: ' + (room.stderr.strip() or 'no free device slot'))
-        label = os.environ.get('FROSTLINE_DEVICE', '')   # a plain name, as the service wants it, or none
-        label = ['--device', label] if label[:1].isalnum() and len(label) <= 64 and all(c.isalnum() or c in '._-' for c in label) else []
-        unit_start = [LAUNCHER, 'supervise', '--cwd', str(ctl), '--stdout', str(ctl / 'worker.stdout'),
-                      '--stderr', str(ctl / 'worker.stderr'), *label, '--']
-        # the tree is the service's own program (frostline_tree.py tree): the launcher passes it only the worker script, its arguments
-        # and its environment
-        unit_cmd = unit_start + host_args + NSGUARD + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)] + ['--', worker_script, *worker_args]
-    else:
-        unit_paths = ['--property=WorkingDirectory=' + str(ctl), '--property=StandardOutput=append:' + str(ctl / 'worker.stdout'),
-                      '--property=StandardError=append:' + str(ctl / 'worker.stderr')]
-        unit_cmd = tree_helper + ['host', *host_args] + NSGUARD + ['/usr/bin/env', *['%s=%s' % kv for kv in env.items()],
-                                                                  *tree_helper, 'tree', *worker, *worker_args]
-    # nsguard supplies its own clean environment. Keep its namespace and domain markers.
+    # The user's systemd manager runs these outside the namespace, where the state folder is not at its usual path: each one
+    # joins the namespace first (and has no capability there).
+    cgroup_post = [_ns_stop_post(LAUNCHER, value) for value in cgroup_post]
+    # no_new_privs for the whole unit: the core's admission tells a device process from the account's own by it
+    unit_paths = ['--property=NoNewPrivileges=yes']
+    # a team box counts a device against its member's and the box's slots: ask now so `up` says no before it prepares anything;
+    # the supervise below is where the service enforces it (two ups can pass this together, only one gets the last slot)
+    room = subprocess.run([LAUNCHER, 'slots'], capture_output=True, text=True, timeout=30)
+    if room.returncode == 3:
+        raise SystemExit('frostline: ' + (room.stderr.strip() or 'no free device slot'))
+    label = os.environ.get('FROSTLINE_DEVICE', '')   # a plain name, as the service wants it, or none
+    label = ['--device', label] if label[:1].isalnum() and len(label) <= 64 and all(c.isalnum() or c in '._-' for c in label) else []
+    unit_start = [LAUNCHER, 'supervise', '--cwd', str(ctl), '--stdout', str(ctl / 'worker.stdout'),
+                  '--stderr', str(ctl / 'worker.stderr'), *label, '--']
+    # the tree is the service's own program (frostline_tree.py tree): the launcher passes it only the worker script, its
+    # arguments and its environment
+    unit_cmd = (unit_start + host_args + [LAUNCHER, 'tree'] + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)]
+                + ['--', worker_script, *worker_args])
     run_unit = lambda extra: subprocess.run(
         ['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
          '--property=RuntimeMaxSec=%d' % max(1620, args.app_seconds + 240), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,

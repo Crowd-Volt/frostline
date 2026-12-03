@@ -30,14 +30,12 @@ class BelowSession(unittest.TestCase):
     def test_installed_launch_unit_decides_by_cgroup(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
-            (Path(d) / 'run').mkdir()
             own = Path('/proc/self/cgroup').read_text().splitlines()[-1].rsplit('/', 1)[-1]
             unit = own[:-len('.service')] if own.endswith('.service') else 'not-this-' + own
-            (Path(d) / 'run/launch.stdout').write_text('{"controller": "/x", "unit": "%s", "installed": true}\n' % unit)
-            s = {'run': d, 'runsh_pid': 1}
+            s = {'run': d, 'runsh_pid': 1, 'unit': unit}   # the supervisor records the unit when it spawns the launch
             self.assertEqual(FRU.launch_unit(s), unit)
             self.assertEqual(FRU.below_session(s, os.getpid()), own.endswith('.service'))
-            (Path(d) / 'run/launch.stdout').write_text('{"controller": "/x", "unit": "ios-linux-app-h85-I-elsewhere"}\n')
+            s['unit'] = 'ios-linux-app-h85-I-elsewhere'
             self.assertFalse(FRU.below_session(s, os.getpid()))   # a process outside the unit's cgroup
 
 

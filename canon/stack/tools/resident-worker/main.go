@@ -17,7 +17,7 @@ func logf(format string, args ...any) {
 }
 
 func usage() int {
-	fmt.Fprintln(os.Stderr, "usage: frostline-resident launch-worker --sha256 PIN | supervise SID --handoff-fd N --handoff-sha256 HEX | dnssd-hold --handoff-fd N --handoff-sha256 HEX -- ARGV... | runner|monitor|stallsnap --handoff-fd N --handoff-sha256 HEX -- ARGV...")
+	fmt.Fprintln(os.Stderr, "usage: frostline-resident launch-worker --sha256 PIN | supervise SID --handoff-fd N --handoff-sha256 HEX | dnssd-hold --handoff-fd N --handoff-sha256 HEX -- ARGV... | runner|monitor --handoff-fd N --handoff-sha256 HEX -- ARGV...")
 	return 2
 }
 
@@ -71,8 +71,6 @@ func main() {
 		os.Exit(runnerMain(os.Args[2:]))
 	case "monitor":
 		os.Exit(monitorMain(os.Args[2:]))
-	case "stallsnap":
-		os.Exit(stallsnapMain(os.Args[2:]))
 	case "framelogs-once": // tests and scripts: one copy now, the same output as frostline_framelogs.py FRAMES OUT
 		if len(os.Args) != 6 {
 			os.Exit(usage())

@@ -5,10 +5,6 @@
 # additions from the canon3 recipe ($RECIPE, verified against $RECIPE_SHA). APP_SECONDS (600|1380),
 # CANON3_VARIANT and CANON3_CENSUS come from drive.py.
 set -u
-# tenancy P2: inside the account's own launcher namespace (/etc/frostline/userns.json) there is no sudo and no root helper: the same
-# command runs as the account (killrun signals the account's own processes, the mount helper asks the namespace's holder for the
-# same three verbs). Outside it, sudo is sudo.
-if [ -e /etc/frostline/userns.json ]; then sudo() { [ "${1:-}" != -n ] || shift; "$@"; }; fi
 RUN="$1"; BOUND="${2:-600}"; CACHE="${3:-off}"
 OVERLAY=()
 if [ -n "${4:-}" ]; then
@@ -23,12 +19,10 @@ if [ -n "${FROSTLINE_HOME:-}" ]; then
   DNS_BUILD_PY="$FROSTLINE_HOME/frostline/runtime/arm-dnssd/build.py"
   DNS_ARCHIVE="${FROSTLINE_CACHE:-$R/cache}/upstream/mDNSResponder-641cdf73ef46e1824895cbc44ad8ac7647da2479.tar.gz"
   export ARM_RUNTIME_OUTPUT_ROOT="$R"
-  KILLRUN="sudo -n python3 -B $STACK/tools/killrun.py --state $R"
 else
   STACK=/run/ios-linux-lab-1000/frostline-canon3/stack; cd "$R/fastloop-speed" || exit 2
   DNS_BUILD_PY="$R/tool/fastloop-app5-taskBfix/runtime-verdict10/arm-dnssd/build.py"
   DNS_ARCHIVE="$R/arm-dnssd/verdict10-fresh2/product/upstream.tar.gz"
-  KILLRUN="sudo -n python3 -B $STACK/tools/killrun.py"
 fi
 mkdir -p "$RUN"; rm -f "$RUN/timeline.jsonl" "$RUN/wrapper-phase.jsonl" "$RUN/phases.jsonl"
 NS="dn-$(python3 -c 'import secrets;print(secrets.token_hex(4))')"
@@ -43,9 +37,9 @@ echo "prefix=$PREFIX"
 # disappears at unmount (no per-launch disk growth). STOPGAP (lab 4's label): this shell owns the mount lifecycle and SIGKILL
 # skips its EXIT trap; removal plan: the launch unit's private mount namespace or the supervisor owns the mount.
 PREFIX_TMPFS=0
-# canon4.11: an installed kit mounts through its path-checked helper (sudoers); the lab keeps sudo -n mount/umount
+# canon4.11: an installed kit mounts through its path-checked helper (it asks the namespace service); the lab keeps sudo -n mount/umount
 if [ -n "${FROSTLINE_HOME:-}" ]; then
-  MNT_HELPER=(sudo -n /usr/bin/python3 -B "$FROSTLINE_HOME/stack/tools/frostline_mount.py")
+  MNT_HELPER=(/usr/bin/python3 -B "$FROSTLINE_HOME/stack/tools/frostline_mount.py")
   do_tmpfs(){ "${MNT_HELPER[@]}" tmpfs "$PREFIX" "$PREFIX_BYTES" 2>/dev/null; }
   do_umount(){ "${MNT_HELPER[@]}" umount "$1" 2>/dev/null; }
 else
@@ -108,7 +102,7 @@ for i in $(seq 1 30); do
   held5353 || break
   sleep 1
 done
-if held5353; then echo "UDP/5353 still held by this user:"; sudo -n ss -lunp 2>/dev/null | grep ':5353 '; exit 6; fi
+if held5353; then echo "UDP/5353 still held by this user:"; ss -lunp 2>/dev/null | grep ':5353 '; exit 6; fi
 fi
 
 # canon4.6 H08: the DNS-SD build runs while the front starts and the precheck runs (it only needs PREFIX); the launch
@@ -181,10 +175,10 @@ echo "monitor-exit=$?"
 # the launcher returns once the app unit is started; the app uses the front until the monitor bound ends
 stop_front
 
-# Stop the instrumented run (measurement already captured). canon4.1 H03: only this launch's processes, selected by
-# their argv tokens under this run's private paths ($PREFIX, $R/$NS, $BUILD_OUT) and their descendants
-# (stack/tools/killrun.py); no pkill by name or pattern. (canon4 also stopped a fastloop "perf record" and "sleep 420"
-# that canon's run.sh never starts; dropped.)
+# Stop the instrumented run (measurement already captured). Every device process of this launch is in its launch unit, whose name
+# the supervisor recorded before this shell started (FROSTLINE_LAUNCH_UNIT): the unit is ended by its cgroup, nothing is
+# searched for by argv or name.
+UNIT="${FROSTLINE_LAUNCH_UNIT:-}"
 # canon4.9 H11 + P81: tell the runner this is a teardown, so it skips its 60 s wait for a relaunch request, and the periodic
 # app-data saves stop (lab 3 v163: in the run's host-owned control folder, not the prefix)
 # Standby restore and bind take the same control-directory lock.
@@ -208,42 +202,12 @@ PY
   [ -n "$CLAIM_STORE" ] && export FROSTLINE_APP_DATA_STORE="$CLAIM_STORE" && echo "claim app data store: $CLAIM_STORE"
 fi
 # canon4.25 goal 1 (lab 3 v55 L3-0308): cfprefsd writes dirty preferences only on its 10 s tick or when it gets SIGTERM
-# (_CFPrefsSynchronizer synchronizeForDaemonTermination), so a value set in the last 10 s before down was lost to the KILL
-# below. TERM this launch's own cfprefsd first (its PIDs from killrun's list of this launch's processes; the program path
-# ends in /cfprefsd) and give it up to 1 s to write; the app data save then sees the values.
-if [ -n "${FROSTLINE_APP_DATA_STORE:-}" ] && [ "${FROSTLINE_CFPREFS_FLUSH:-on}" != off ]; then
-  CFP=""
-  for p in $($KILLRUN --list LIST "$PREFIX" "$R/$NS" 2>/dev/null | awk '$1=="owned"{print $2}'); do
-    tr '\0' '\n' < /proc/$p/cmdline 2>/dev/null | grep -qx '.*/usr/sbin/cfprefsd' && CFP="$CFP $p"
-  done
-  for p in $CFP; do kill -TERM "$p" 2>/dev/null; done
-  for i in $(seq 1 20); do left=""; for p in $CFP; do [ -d /proc/$p ] && left="$left $p"; done; [ -z "$left" ] && break; sleep 0.05; done
-  echo "cfprefsd flush: term=[$CFP] left=[$left]"
+# (_CFPrefsSynchronizer synchronizeForDaemonTermination), so a value set in the last 10 s before down was lost to the kill
+# below. TERM this launch's own cfprefsd first and give it up to 1 s to write; the app data save then sees the values.
+if [ -n "${FROSTLINE_APP_DATA_STORE:-}" ] && [ "${FROSTLINE_CFPREFS_FLUSH:-on}" != off ] && [ -n "$UNIT" ]; then
+  python3 -B "$STACK/tools/frostline_unit.py" term "$UNIT" usr/sbin/cfprefsd 2>&1 | tail -3
 fi
-$KILLRUN KILL "$PREFIX" "$R/$NS" 2>&1 | tail -3
-# canon4.9 H11: stop this run's private DNS-SD daemon next. The runner inside the app unit waits for it to exit (its
-# record), so waiting for the unit first was a circular wait that only the 60 s timeout broke (every down took ~80 s).
-# TERM first so serve.py can finish its lifecycle record, then KILL. It also holds host UDP/5353, which the next
-# fresh build refuses to share.
-$KILLRUN TERM "$BUILD_OUT" 2>&1 | tail -3
-[ -n "${FROSTLINE_DEVICE:-}${FROSTLINE_SHARE_5353:-}" ] || for i in $(seq 1 10); do ss -lun 2>/dev/null | grep -q ':5353 ' || break; sleep 0.5; done   # L4-0097: solo only
-$KILLRUN KILL "$BUILD_OUT" "$PREFIX" "$R/$NS" 2>&1 | tail -3
-# Then wait only while THIS run's app unit is still active (its name is in launch.stdout) and clear its failed state.
-# The old loop waited for any listed ios-linux-app-h85 unit; a killed unit stays listed (failed) until reset.
-UNIT=$(grep -o '"unit": "ios-linux-app-h85[^"]*"' "$RUN/launch.stdout" 2>/dev/null | head -1 | cut -d'"' -f4)
-for i in $(seq 1 120); do
-  if [ -n "$UNIT" ]; then
-    case "$(systemctl --user is-active "$UNIT" 2>/dev/null)" in (active|activating|deactivating|reloading) ;; (*) break;; esac
-  else
-    systemctl --user list-units --state=active,activating,deactivating --no-legend 2>/dev/null | grep -q 'ios-linux-app-h85' || break
-  fi
-  sleep 0.5
-done
-[ -n "$UNIT" ] && systemctl --user reset-failed "$UNIT" 2>/dev/null
-[ -n "${FROSTLINE_DEVICE:-}${FROSTLINE_SHARE_5353:-}" ] || for i in $(seq 1 120); do   # L4-0097: solo only (other devices keep 5353 held)
-  ss -lun 2>/dev/null | grep -q ':5353 ' || break
-  sleep 0.5
-done
+[ -n "$UNIT" ] && python3 -B "$STACK/tools/frostline_unit.py" stop "$UNIT" 2>&1 | tail -3
 # canon4.10 (lab 4 gap 11): the lab launcher's read-only observers for THIS launch (unit names derived from the paths it
 # printed) end with the launch instead of at their own 680/690 s bound. Exact unit names only.
 for o in $(awk '$1=="OBSERVER"{print "ios-linux-obs-" substr($2, match($2, /[^/]+$/))} $1=="OWNED_PORTRAIT_FRAME_OBSERVER"{print "ios-linux-opobs85-" substr($2, match($2, /[^/]+$/))}' "$RUN/launch.stdout" 2>/dev/null); do
@@ -251,5 +215,5 @@ for o in $(awk '$1=="OBSERVER"{print "ios-linux-obs-" substr($2, match($2, /[^/]
 done
 phase cleanup-done
 echo "--- leftover processes"
-$KILLRUN --list LIST "$PREFIX" "$R/$NS" "$BUILD_OUT"; true
+[ -n "$UNIT" ] && python3 -B "$STACK/tools/frostline_unit.py" list "$UNIT"; true
 echo "prefix=$PREFIX"

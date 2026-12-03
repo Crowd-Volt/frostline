@@ -16,12 +16,13 @@ from pathlib import Path
 from unittest import mock
 
 import frostline_shutdown as shutdown
+import frostline_unit as FUN
 import session_store_fake as SSF
 from _scratch import scratch_dir
 from frostline_commands import up_effects
 from test_wait import F
 
-KILLRUN = F.killrun  # the real one: setUp stands a fake in for it
+REAP = F.reap_leftovers  # the real one
 
 
 class UpOverADeadSupervisor(unittest.TestCase):
@@ -37,7 +38,6 @@ class UpOverADeadSupervisor(unittest.TestCase):
             self.process(name) for name in ("run.sh", "darlingserver", "DisplayHost")
         ]
         self.survivors: set[int] = set()
-        self.helper_listings = 0  # how many listings after a kill still show a helper that is on its way out
         self.signalled: list[int] = []
         gone = subprocess.Popen(["true"])
         gone.wait()
@@ -45,6 +45,7 @@ class UpOverADeadSupervisor(unittest.TestCase):
             "id": "was",
             "state": "booting",
             "prefix": str(self.prefix),
+            "unit": FUN.new_name(),
             "boot_id": F._boot_id(),
             "supervisor_pid": gone.pid,
             "t_up": 1.0,
@@ -62,7 +63,6 @@ class UpOverADeadSupervisor(unittest.TestCase):
             _DEV_ARG="d1",
             INSTALLED=True,
             create=True,
-            killrun=self.killrun,
             release_dead_mounts=self.unmount,
             stop_execs=lambda sid=None: [],
             _ls_prep_wait=lambda *_a, **_k: None,
@@ -75,6 +75,9 @@ class UpOverADeadSupervisor(unittest.TestCase):
         )
         patches.start()
         self.addCleanup(patches.stop)
+        stand_in = mock.patch.object(FUN, "stop", self.stop_unit)
+        stand_in.start()
+        self.addCleanup(stand_in.stop)
         census = mock.patch.object(
             shutdown,
             "mount_census",
@@ -102,9 +105,9 @@ class UpOverADeadSupervisor(unittest.TestCase):
     def alive(self) -> list[int]:
         return [p.pid for p in self.orphans if p.poll() is None]
 
-    def killrun(self, s: dict, sig: str | None, **_: object) -> list[str]:
-        """killrun.py's part, over this test's own processes only: those of the session's prefix, by exact PID"""
-        self.assertEqual(s["prefix"], str(self.prefix))
+    def stop_unit(self, unit: str, **_: object) -> tuple[list[str], list[str]]:
+        """frostline_unit.stop's part, over this test's own processes only: the dead session's unit, by exact PID"""
+        self.assertEqual(unit, self.record["unit"])
         with (
             open(self.device / "LAUNCH.lock") as other,
             self.assertRaises(BlockingIOError),
@@ -112,17 +115,13 @@ class UpOverADeadSupervisor(unittest.TestCase):
             fcntl.flock(
                 other, fcntl.LOCK_EX | fcntl.LOCK_NB
             )  # only ever under the device lock
-        if sig:
-            for child in self.orphans:
-                if child.poll() is None and child.pid not in self.survivors:
-                    self.signalled.append(child.pid)
-                    child.send_signal(signal.SIGKILL)
-                    child.wait()
-        left = [f"owned {pid}" for pid in self.alive()]
-        if not sig and self.signalled and self.helper_listings:
-            self.helper_listings -= 1
-            left.append("owned 0 sudo -n python3 -B killrun.py --list LIST")
-        return left
+        found = [f"owned {pid}" for pid in self.alive()]
+        for child in self.orphans:
+            if child.poll() is None and child.pid not in self.survivors:
+                self.signalled.append(child.pid)
+                child.send_signal(signal.SIGKILL)
+                child.wait()
+        return found, [f"owned {pid}" for pid in self.alive()]
 
     def unmount(self, _s: dict) -> None:
         self.assertEqual(self.alive(), [], "never under a live process")
@@ -166,15 +165,6 @@ class UpOverADeadSupervisor(unittest.TestCase):
                     (sorted(self.signalled), self.at_preflight),
                     (sorted(pids), ([], [])),
                 )
-
-    def test_a_teardown_helper_that_is_listed_as_it_ends_does_not_refuse_the_up(
-        self,
-    ) -> None:
-        # lab 5 case 5A: `down` listed the dying runner's own `killrun --list`, and nothing stayed
-        SSF.put(self.device, self.record)
-        self.helper_listings = 1
-        self.up()
-        self.assertEqual(self.at_preflight, ([], []))
 
     def test_what_cannot_be_removed_refuses_the_up_and_keeps_the_record(self) -> None:
         SSF.put(self.device, self.record)
@@ -292,17 +282,15 @@ class UpOverADeadSupervisor(unittest.TestCase):
         self.assertIn("frostline --device d1 down", str(raised.exception.extra["next"]))
         self.assertEqual(self.open_fds(), before)
 
-    def test_a_kill_helper_that_hangs_ends_in_cleanup_failed(self) -> None:
+    def test_a_unit_that_cannot_be_asked_ends_in_cleanup_failed(self) -> None:
         # REVIEW-1756 N2: `up` runs it under the device lock
-        def hangs(argv: list[str], **kwargs: object) -> None:
-            self.assertIsInstance(kwargs.get("timeout"), (int, float), "unbounded")
-            raise subprocess.TimeoutExpired(argv, 1)
-
         with (
-            mock.patch.object(F.subprocess, "run", hangs),
+            mock.patch.object(
+                FUN, "stop", side_effect=subprocess.TimeoutExpired("systemctl", 1)
+            ),
             self.assertRaises(F.Fail) as raised,
         ):
-            KILLRUN(self.record, None)
+            REAP(self.record)
         self.assertEqual(raised.exception.kind, "cleanup-failed")
         self.assertFalse(
             raised.exception.extra["shutdown_resources"]["cleanup_verified"]

@@ -34,7 +34,7 @@ class Wording(unittest.TestCase):
 
 
     def test_connect_line_uses_a_name(self):
-        with mock.patch.dict(os.environ, {'FROSTLINE_CONNECT_HOST': 'team-box', 'SUDO_USER': 'dogfood'}):
+        with mock.patch.dict(os.environ, {'FROSTLINE_CONNECT_HOST': 'team-box', 'USER': 'dogfood'}):
             self.assertEqual(H.mcp_line(None), 'claude mcp add frostline -- ssh dogfood@team-box frostline mcp')
         with mock.patch.dict(os.environ, {'FROSTLINE_CONNECT_HOST': ''}), mock.patch.object(H.Path, 'read_text', side_effect=OSError), \
                 mock.patch.object(subprocess, 'run', return_value=mock.Mock(returncode=0, stdout=json.dumps(

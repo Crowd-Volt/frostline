@@ -422,31 +422,27 @@ class CoreService(unittest.TestCase):
 class TheAccountsDeviceNamespace(unittest.TestCase):
     """A kit that ships the launcher gets the account's own namespace; a kit without it runs the core directly."""
 
-    def test_the_unit_runs_the_core_directly_unless_the_launcher_is_set_up(
-        self,
-    ) -> None:
-        unit = (KIT / "systemd/frostline-core.service").read_text()
-        self.assertIn("ExecStart=@PREFIX@/libexec/frostline-core serve\n", unit)
+    def test_the_core_unit_always_runs_through_the_launcher(self) -> None:
         block = INSTALL[pos("install_user_units() {") :]
         block = block[: block.index("\n}\n")]
-        at = block.index('[ "$USERNS_OK" = 1 ]')
+        at = block.index('[ "$f" = frostline-core.service ]; then')
         self.assertIn(
             "frostline_launch.py core --state %h/.local/state/frostline -- serve",
             block[at:],
         )
         self.assertLess(block.index("@PREFIX@"), at)
 
-    def test_the_namespace_is_prepared_by_root_before_the_units_and_only_for_a_kit_with_the_launcher(
+    def test_the_namespace_is_prepared_by_root_before_the_units_and_a_kit_without_it_is_refused(
         self,
     ) -> None:
         setup = INSTALL.index(
             'doit "The account\'s device namespace" bash "$PREFIX/install/userns-setup.sh"'
         )
-        self.assertIn(
-            '-f "$PREFIX/stack/tools/frostline_launch.py"', INSTALL[setup - 300 : setup]
-        )
-        self.assertLess(INSTALL.index("USERNS_OK=0"), setup)
+        before = INSTALL[setup - 400 : setup]
+        self.assertIn('-f "$PREFIX/stack/tools/frostline_launch.py"', before)
+        self.assertIn("exit 1", before)
         self.assertLess(setup, INSTALL.index('doit "Frostline core service (user unit'))
+        self.assertNotIn("USERNS_OK", INSTALL)
 
     def test_the_store_is_built_before_setup_and_published_after_the_self_test(
         self,
@@ -476,8 +472,8 @@ class TheAccountsDeviceNamespace(unittest.TestCase):
         rc: int | None = None,
     ) -> list[str]:
         """The installer's publish_views, run by bash with every command it calls replaced by a recorder."""
-        start = INSTALL.index("    publish_views() {")
-        body = INSTALL[start : INSTALL.index("\n    }\n", start) + 7]
+        start = INSTALL.index("  publish_views() {")
+        body = INSTALL[start : INSTALL.index("\n  }\n", start) + 5]
         script = (
             r"""
 python3() { case "$*" in
@@ -486,8 +482,7 @@ python3() { case "$*" in
   *"frostline_store.py attach"*) echo attach >> "$CALLS" ;;
 esac; }
 stop_old_cache_session() { echo "down-session OLD_STATE=[$OLD_STATE]" >> "$CALLS"; }
-sudo() { case "$*" in *--release-stable*) echo release-stable >> "$CALLS" ;; esac; }
-as_account() { case "$*" in *_cache-kick*) echo "kick ${!#}" >> "$CALLS" ;; *PASS*) echo "$APP" ;; esac; }
+as_account() { case "$*" in *--release-stable*) echo release-stable >> "$CALLS" ;; *_cache-kick*) echo "kick ${!#}" >> "$CALLS" ;; *PASS*) echo "$APP" ;; esac; }
 sleep() { echo sleep >> "$CALLS"; }
 STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD_STATE=/var/lib/old
 """

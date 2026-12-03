@@ -32,7 +32,6 @@ class TextTimeoutNext(unittest.TestCase):
                 mock.patch.object(F, 'counter_get', side_effect=lambda s, k: counter[k]), \
                 mock.patch.object(F, 'counter_set', side_effect=lambda s, k, v: counter.__setitem__(k, v)), \
                 mock.patch.object(F, 'app_pid', return_value=1234), \
-                mock.patch.object(F, 'stall_request'), \
                 mock.patch.object(F.os, 'rename', side_effect=fake_rename):
             with self.assertRaises(F.Fail) as cm:
                 F.text_cmd({}, 'tree', timeout=0.05)

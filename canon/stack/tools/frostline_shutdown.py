@@ -129,22 +129,23 @@ def release_dead_mounts(
     unmount: list[str],
     run: Callable[..., object] = subprocess.run,
 ) -> None:
-    """Unmount the two mounts of a session whose runner died before it could (run.sh unmounts in its EXIT trap, which a
-    SIGKILL skips: an OOM kill at a limit, a restart of the service user's manager, `frostline team remove`). Without this
-    they stay until a reboot. The caller has verified that no process of the session runs. unmount is the argv of the kit
-    mount helper's umount verb, which takes one path and checks it again. In run.sh's order: the view at the prefix, then
-    the prefix's own tmpfs.
-    What is only in that tmpfs goes with it, app data newer than the last periodic save too (as a reboot would lose it).
-    A failure is not raised: inspect() then still says that mounts remain."""
+    """Unmount what a session whose runner died before it could (run.sh unmounts in its EXIT trap, which a SIGKILL skips: an OOM
+    kill at a limit, a restart of the user's manager) left mounted; without this it stays until a reboot. The caller has verified
+    that the launch unit is empty, so one unmount does it: the mount helper detaches the prefix's tmpfs with everything mounted
+    below it (the view at runtime-resources too); a launch with no tmpfs has only the view. unmount is the argv of the kit mount
+    helper's umount verb, which takes one path and checks it again. What is only in that tmpfs goes with it, app data newer
+    than the last periodic save too (as a reboot would lose it). A failure is not raised: inspect() then still says that mounts
+    remain."""
     try:
         prefix = private_root(state, session) / 'p'
         mounted = {row['target'] for row in mount_census()}
     except (OSError, ValueError, KeyError, TypeError):
         return
-    for target in (prefix / 'runtime-resources', prefix):
+    for target in (prefix, prefix / 'runtime-resources'):
         if str(target) in mounted:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 run([*unmount, str(target)], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+            return
 
 
 def inspect(state, session, app_run, runtime_stopped, custody=True):

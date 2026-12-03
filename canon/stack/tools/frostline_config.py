@@ -1,6 +1,6 @@
 """frostline_config.py (canon4.11 H13): one resolver for the paths, the mode and the host resources of a frostline box.
 
-Every tool (frostline, MCP, test, killrun, monitor, launch.py) asks this module instead of carrying its own lab defaults
+Every tool (frostline, MCP, test, monitor, launch.py) asks this module instead of carrying its own lab defaults
 (PATCH-AUDIT ranks 1 and 10: "resolve machine paths/config once"; "use the actual allowed host resources").
 
 Mode

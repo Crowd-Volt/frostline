@@ -58,7 +58,9 @@ def snippet(name: str) -> str:
 def old_kit_fn() -> str:
     m = re.search(r'^stop_old_cache_session\(\) \{[^\n]*\n.*?^\}\n', install_text(), re.S | re.M)
     assert m, 'stop_old_cache_session not found in install.sh'
-    return m.group(0)
+    user = re.search(r'^user_cmd\(\) \{[^\n]*\n.*?^as_user\(\) \{.*?^\}\n', install_text(), re.S | re.M)
+    assert user, 'user_cmd not found in install.sh'
+    return user.group(0) + m.group(0)
 
 
 class StateDirs(unittest.TestCase):
@@ -578,8 +580,8 @@ class StopOldCacheSession(unittest.TestCase):
     def run_glue(self, keep: str = '', roots: list[Path] | None = None) -> subprocess.CompletedProcess[str]:
         shims = self.t / 'shims'   # `timeout` and `setsid` run sudo as a program, so a shell function would not do
         shims.mkdir(exist_ok=True)
-        (shims / 'sudo').write_text('#!/bin/sh\nshift 4\nexec "$@"\n')   # sudo -n -u USER -H COMMAND...
-        (shims / 'sudo').chmod(0o755)
+        (shims / 'runuser').write_text('#!/bin/sh\nshift 3\nexec "$@"\n')   # runuser -u USER -- COMMAND...
+        (shims / 'runuser').chmod(0o755)
         roots = [self.kit.resolve()] if roots is None else roots
         script = (f'KIT_SWITCH_PY=\'import os; print(os.environ["TEST_ROOTS"], end="")\'\nSTOP_BG_SESSION_PY=$1\nBG_SESSION_DOC_PY=$5\n{old_kit_fn()}\n'
                   'stop_old_cache_session "$2" "$3" "$4"')
@@ -641,9 +643,10 @@ class StopOldCacheSession(unittest.TestCase):
 
     def test_installer_starts_it_without_the_admins_terminal(self) -> None:
         fn = old_kit_fn()
-        self.assertIn('setsid -w sudo -n -u "$2" -H env -u SUDO_USER', fn)
+        self.assertIn('AS=(setsid -w runuser -u "$1" -- env -i ', fn)
+        self.assertIn('timeout 240 "${AS[@]}"', fn)
         self.assertIn('< /dev/null', fn)
-        self.assertNotIn('runuser', fn)
+        self.assertNotIn('sudo', fn)
 
     def test_installer_calls_it_outside_the_holder_check(self) -> None:
         text = install_text()

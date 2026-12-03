@@ -1,8 +1,8 @@
 // Package pyruntime is the one adapter to the Python runtime: ports.Runtime over one typed request per call, and the process
 // runner every call of the core into Python goes through. The runner runs a verb through the Python CLI, one process per call, as
 // the account the core runs as: the kit's wrapper ($PREFIX/bin/frostline) with a fixed environment. It holds no policy: decode
-// and authorization already ran in the service. It only builds the environment the Python CLI relies on (the caller's SUDO_*
-// variables never reach it: the CLI reads none, and no caller is named to it) and streams the process's I/O.
+// and authorization already ran in the service. It only builds the environment the Python CLI relies on and streams the
+// process's I/O.
 package pyruntime
 
 import (
@@ -108,13 +108,13 @@ type Result struct {
 // FROSTLINE_DEVICE too: the call's device member is the one normalized target, and the CLI would otherwise read the
 // variable when the call names no device.
 func stripped(name string) bool {
-	return strings.HasPrefix(name, "SUDO_") || name == "FROSTLINE_GATED" || name == "FROSTLINE_CORE_IO_DIR" ||
+	return name == "FROSTLINE_GATED" || name == "FROSTLINE_CORE_IO_DIR" ||
 		name == "FROSTLINE_CORE_NONDUMPABLE" || name == CoreStepEnv ||
 		name == "FROSTLINE_DEVICE"
 }
 
 // Environ is the process environment: the account's fixed variables, the wrapper's, the caller's allowlisted variables and the output
-// mode. A caller's SUDO_*, FROSTLINE_GATED and FROSTLINE_CORE_IO_DIR are dropped.
+// mode. A caller's FROSTLINE_GATED and FROSTLINE_CORE_IO_DIR are dropped.
 func (r *Runner) Environ(req *Request) []string {
 	env := map[string]string{}
 	for k, v := range req.Env {

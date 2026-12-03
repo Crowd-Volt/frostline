@@ -1,14 +1,23 @@
 package local
 
 import (
-	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
-func TestWithoutSudoDropsTheSudoCallersIdentity(t *testing.T) {
-	got := withoutSudo([]string{"HOME=/h", "SUDO_UID=0", "SUDO_USER=root", "SUDO_GID=0", "SUDO_COMMAND=x", "PATH=/usr/bin", "NOSUDO_X=1"})
-	want := []string{"HOME=/h", "PATH=/usr/bin", "NOSUDO_X=1"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
+// Every box has one model: a verb the core does not serve runs through the kit's launcher, never beside it.
+func TestInNamespaceRunsThroughTheKitLauncher(t *testing.T) {
+	kit := t.TempDir()
+	path, args, env := InNamespace(kit, "/state", []string{"doctor"})
+	if path != kit+"/stack/tools/frostline_launch.py" {
+		t.Fatalf("path %s", path)
+	}
+	want := "enter -- /usr/bin/python3 -B " + kit + "/stack/tools/frostline_client.py doctor"
+	if strings.Join(args, " ") != want {
+		t.Fatalf("args %v", args)
+	}
+	if !slices.Contains(env, "FROSTLINE_HOME="+kit) || !slices.Contains(env, "FROSTLINE_STATE=/var/lib/frostline") {
+		t.Fatalf("env %v", env)
 	}
 }

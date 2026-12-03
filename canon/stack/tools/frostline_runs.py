@@ -274,13 +274,8 @@ WATCHDOG_NEXT = ('frostline ps   (fewer devices, takes or builds at once on this
 
 
 def launch_unit(s):
-    """the systemd unit this session's launch runs in (installed kits: run/launch.stdout's controller row, host-owned), or None"""
-    try:
-        text = (Path(s['run']) / 'run' / 'launch.stdout').read_text(errors='replace')
-    except (OSError, KeyError, TypeError):
-        return None
-    units = re.findall(r'"unit": "([A-Za-z0-9_.@:-]+)"', text)
-    return units[-1] if units else None
+    """the systemd unit this session's launch runs in, as the supervisor recorded it when it spawned the launch, or None"""
+    return s.get('unit')
 
 
 def below_session(s, pid):

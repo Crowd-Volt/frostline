@@ -102,8 +102,6 @@ def build(args: argparse.Namespace) -> int:
         FROSTLINE_STATE=STATE_TARGET,
         FROSTLINE_OUTPUT="human",
     )
-    for name in ("SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_COMMAND"):
-        env.pop(name, None)
     base = [
         "/usr/bin/python3",
         "-B",

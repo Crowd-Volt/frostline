@@ -1149,7 +1149,6 @@ def _pool_discard(
             "ended",
             "failed",
         ):  # as down: the teardown did not finish in time
-            fl.killrun(cur, "KILL")
             cur["state"], cur["ended"] = "ended", time.time()
             with contextlib.suppress(fl.Fail):  # the supervisor finished it first
                 fl.write_session(cur, fields=("state", "ended"))

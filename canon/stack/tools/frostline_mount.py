@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """frostline_mount.py (canon4.11): the installed kit's privileged mount helper, run as root through one sudoers entry
-(install.sh), like killrun.py. It replaces lab 4's `sudo -n mount` STOPGAP (L4-0039 tmpfs prefix, L4-0052 read-only view)
+(install.sh). It replaces lab 4's `sudo -n mount` STOPGAP (L4-0039 tmpfs prefix, L4-0052 read-only view)
 with exactly two mount shapes, both inside the frostline state root and owned by the calling user:
 
   mount --bind -o ro VIEW TARGET   VIEW   = STATE/protected/views/<64 hex>/runtime-resources (a directory)
@@ -583,8 +583,8 @@ def mount_verb(argv: list[str], state: Path, uid: int, gid: int) -> int:
 
 
 def main(argv):
-    if os.geteuid() != 0 and os.path.exists('/etc/frostline/userns.json'):   # tenancy P2: the account's namespace holder mounts
-        import frostline_launch
+    import frostline_launch
+    if os.geteuid() != 0 and frostline_launch.inside_namespace():   # the one mode check: the namespace service mounts for the account
         return frostline_launch.mount_client(argv)
     if os.geteuid() != 0:
         refuse('must run as root (sudo)')

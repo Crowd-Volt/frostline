@@ -7,7 +7,7 @@
                                                            (+ stable frame); --doctor = live probes (stall snapshots, signal trace)
                                                            and a doctor report at down
   frostline snapshot [--timeout S]                         thread snapshot of the session's processes (RUN/stallsnap/)
-  frostline down                                           PID-scoped teardown of this session (H03 killrun roots)
+  frostline down                                           end this session: its launch unit by cgroup, then its mounts
   frostline status
   frostline screenshot [PATH|-]                            402x874 PNG ('-' = PNG bytes on stdout, JSON on stderr)
   frostline tap X Y [--hold MS]                            points (= pixels at 1x)
@@ -1605,22 +1605,6 @@ def plan_text_keys(keys, hold_ms=None, gap_ms=40):
     return out
 
 
-def stall_request(s, trigger, **detail):
-    """canon4.7 H09: ask stack/tools/stallsnap.py (started by the supervisor) for a thread + microthread snapshot.
-    Automatic triggers use their first occurrence only; the snapshotter caps the rest."""
-    try:
-        run = Path(s['run'])
-        marker = run / ('stallsnap-%s.sent' % trigger)
-        if trigger != 'manual' and marker.exists():
-            return None
-        (run / 'stallsnap.req').write_text(json.dumps(dict(detail, trigger=trigger, wall=time.time())))
-        if trigger != 'manual':
-            marker.write_text('')
-        return str(run / 'stallsnap')
-    except (OSError, KeyError):
-        return None
-
-
 INPUT_COMMANDS = {
     'tap', 'tap-label', 'swipe', 'pinch', 'multitouch',
     'key', 'type', 'back', 'rotate', 'appearance', 'posture', 'open-url', 'relaunch',
@@ -1698,7 +1682,6 @@ def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=
                 if pinned_frames is None:
                     if not app_pid(s):
                         raise Fail('gone', ERR.app_gone(s, DEVICE)[0], plan=n, **ERR.app_gone(s, DEVICE)[1])
-                    stall_request(s, 'plan-timeout', plan=n)
                 raise Fail('timeout', 'no injector result for plan %d' % n, plan=n)
             if pinned_frames is not None and not (type(value.get('status')) is str and 0 < len(value['status']) <= 64):
                 raise Fail('device-failed', 'the injector result for plan %d has no usable status' % n, plan=n)
@@ -1952,7 +1935,6 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
     if pinned_frames is None:
         if not app_pid(s):
             raise Fail('gone', ERR.app_gone(s, DEVICE)[0], text_cmd=n, **ERR.app_gone(s, DEVICE)[1])
-        stall_request(s, 'text-timeout', text_cmd=n, verb=verb)
     # lab 2 t135 (DOGFOOD-2 N2): say which side stopped and what to do. soak 11-25: and where the time went. A read nearly
     # always timed out still queued behind the app's main thread (median queue 3.3 s, the walk 0.13 s).
     stall = text_cmd_stall(fr, n, clock() - waited_from, timeout)
@@ -4328,7 +4310,7 @@ def _warm_cli():
         _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
         app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder,
         app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
-        device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone, killrun=killrun,
+        device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone,
         launch_controller_done=launch_controller_done, live_sessions=live_sessions, own_app_run=own_app_run,
         parser=parser, phases=phases, read_session=read_session, reap_leftovers=reap_leftovers, release_dead_mounts=release_dead_mounts, stage_app=stage_app,
         stop_by_brief=stop_by_brief, stop_run=stop_run, supervisor_alive=supervisor_alive,
@@ -4665,7 +4647,6 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
     from frostline_shutdown import wait_for_launch_stop
 
     errors = []
-    launcher_root = str(run / 'run')
 
     def remember_prefix() -> None:
         try:
@@ -4681,8 +4662,8 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
     def escalate(sig):
         remember_prefix()
         try:
-            killrun(s, sig, extra_roots=(launcher_root,))
-        except (Fail, OSError, subprocess.TimeoutExpired) as error:
+            reap_leftovers(s)
+        except Fail as error:
             errors.append(f'{sig}: {error}')
             update(launcher_cleanup_errors=list(errors))
 
@@ -4712,7 +4693,7 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
         try:
             remember_prefix()
             _supervise_end(s, proc, stop_file, update, terminal_state='ended' if stopped else 'failed',
-                           extra_roots=(launcher_root,), wait_timeout=5)
+                           require_clean=True, wait_timeout=5)
         except (Fail, OSError, subprocess.TimeoutExpired) as error:
             cleanup_failed = True
             errors.append(f'teardown: {error}')
@@ -4818,7 +4799,12 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         env.pop('FROSTLINE_GEO_CACHE_DIR', None)
         run_argv += ['off', overlay_source]
     started = time.monotonic()
-    proc = subprocess.Popen(run_argv,
+    import frostline_unit as FUN
+    # root ruling 5: the launch unit is named and recorded before anything is spawned, so `down` finds it even when run.sh or
+    # this supervisor is killed at any point after
+    env['FROSTLINE_LAUNCH_UNIT'] = unit = FUN.new_name()
+    update(unit=unit)
+    proc = subprocess.Popen(FUN.in_helper_scope(unit, 'run', run_argv),
                             stdout=runlog, stderr=runlog, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     update(runsh_pid=proc.pid)
     def launch_prefix() -> str | None:
@@ -4851,8 +4837,9 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
             counter_path(s, name).unlink()
         except OSError:
             pass
-    subprocess.Popen(['bash', str(CANON / 'tools/sample.sh'), prefix, str(run / 'sample.jsonl'), '15'],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+    subprocess.Popen(FUN.in_helper_scope(unit, 'sample', ['bash', str(CANON / 'tools/sample.sh'), prefix, str(run / 'sample.jsonl'), '15']),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True,
+                     env=env)
     _frame_logs_start(prefix, run)   # frames/*.stderr follow into RUN/frames-logs from here on (they are gone at teardown)
     if s.get('standby'):   # lab 3 v193 (Wave 2C): state standby until an `up` claims the device (v197: no flag), then on as a normal up
         if not _supervise_standby(s, proc, stop_file, update):
@@ -4860,20 +4847,6 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         s = read_session() or s   # the claim named the app
         app = s.get('app')
         env['APP_MATCH'] = '%s/%s' % (app['app_name'], app['executable'])
-    # canon4.7 H09: stall snapshots (first plan/text timeout, no first UI at +90 s, relaunch without app, on request)
-    # and the optional signal trace. Both are bounded by the session length and exit with run.sh.
-    bound = str(s['app_seconds'] + 300)
-    # tenancy P2: stallsnap (ptrace of the device's processes) and sigtrace (bpftrace) are root diagnostics: an account in its own
-    # launcher namespace has neither the right nor sudo, so they do not run there (the stall snapshot files are simply absent)
-    if not in_namespace():
-        subprocess.Popen(['sudo', '-n', 'python3', '-B', str(CANON / 'tools/stallsnap.py'), prefix, str(run), bound, str(proc.pid),
-                          env.get('APP_MATCH', 'DemoAppDev.app/DemoAppDev')],
-                         stdout=open(run / 'stallsnap.log', 'ab'), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    if (s.get('sigtrace') or s.get('doctor')) and not in_namespace():   # lab 2 H11 --doctor also turns the signal trace on
-        sig = subprocess.Popen(['sudo', '-n', 'bash', str(CANON / 'tools/sigtrace.sh'), str(proc.pid), bound, str(run / 'sigtrace.txt')],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
-        update(sigtrace_pid=sig.pid)
     tl_path = run / 'run' / 'timeline.jsonl'
     first_ui = None
     deadline = (_claim_ui_deadline(s, time.time()) if (s.get('standby') or {}).get('claimed_at')   # lab 3 v198 (P2-9)
@@ -5336,23 +5309,20 @@ def _record_dead_app(s, update, known_pid=None):
     return pid
 
 
-def _supervise_end(s, proc, stop_file, update, *, terminal_state='ended', extra_roots=(), wait_timeout=240):
-    """The supervisor's end of life after its loop (run.sh exited, or the stop path ran): wait for run.sh, reap the launch's
-    leftovers, record state=ended."""
+def _supervise_end(s, proc, stop_file, update, *, terminal_state='ended', require_clean=False, wait_timeout=240):
+    """The supervisor's end of life after its loop (run.sh exited, or the stop path ran): wait for run.sh, end whatever the
+    launch left, record state=ended."""
     import frostline_runs as FRU
-    kw = {'extra_roots': extra_roots} if extra_roots else {}
     try:
-        try:
+        with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=wait_timeout)
-        except subprocess.TimeoutExpired:
-            killrun(s, 'KILL', **kw)
     finally:
-        left, reaped = reap_leftovers(s, **kw)   # lab 3 v53 L3-0299
+        left, reaped = reap_leftovers(s)
     if not left:
         release_dead_mounts(s)
     from frostline_forward import listing
     listing(_forward_dir())
-    if extra_roots and left:
+    if require_clean and left:
         raise Fail('cleanup-failed', 'launch processes survived cleanup', leftover=left)
     update(state=terminal_state, ended=time.time(), runsh_exit=proc.poll(), leftover=left, reaped=reaped, frame_logs=_frame_logs_finish(),
            reason=s.get('reason') or ('down' if stop_file.exists() else
@@ -5855,65 +5825,23 @@ def _exec_idle_check(s, stop_file, update):
         stop_file.write_text(str(time.time()))
 
 
-def roots(s):
-    prefix = s.get('prefix')
-    if not prefix:
-        return []
-    ns = os.path.dirname(prefix)
-    return [prefix, ns, str(R / 'arm-dnssd' / ('task7-' + os.path.basename(ns)))]
-
-
-def reap_leftovers(s, *, extra_roots=()):
-    """lab 3 v53 L3-0299: the launch's processes still alive after its teardown (killrun --list: argv roots, descendants, and
-    the device's __mldr_vchroot environment entry) are killed by exact PID, then listed again; returns (left, reaped)."""
-    kw = {"extra_roots": extra_roots} if extra_roots else {}
-    if in_namespace():   # the launch unit is the boundary of a device: what a dead supervisor left in it goes, whatever its argv says
-        cgroup_kill_launch_unit(s)
-    left = killrun(s, None, **kw)
-    if not left:
-        return left, []
-    killrun(s, 'KILL', **kw)
-    return killrun(s, None, **kw), left
-
-
-def in_namespace():
-    """tenancy P2: inside the account's own launcher namespace (frostline_launch.py): there is no sudo and no root helper here"""
-    return FC.store_trust().active()
-
-
-def cgroup_kill_launch_unit(s):
-    """tenancy P2: stop everything in the session's launch unit at once (the supervisor, the tree, the app, darlingserver): its
-    cgroup.kill, which the account owns. Best effort; killrun below still signals what the launch's roots name."""
+def reap_leftovers(s):
+    """End the launch by cgroup (root ruling 5): its unit and the scopes of the helpers the supervisor started outside it,
+    waiting until they are empty. -> (what is left, what was still running)"""
+    import frostline_unit as FUN
     try:
-        unit = re.search(r'"unit": "([^"]+)"', (Path(s['run']) / 'run' / 'launch.stdout').read_text(errors='replace')).group(1)
-        rel = subprocess.run(['systemctl', '--user', 'show', '-p', 'ControlGroup', '--value', unit], capture_output=True, text=True,
-                             timeout=10).stdout.strip()
-        if rel.startswith('/') and unit in rel:
-            with open('/sys/fs/cgroup' + rel + '/cgroup.kill', 'w') as f:
-                f.write('1')
-    except (OSError, AttributeError, KeyError, subprocess.TimeoutExpired):
-        pass
+        reaped, left = FUN.stop(s.get('unit'))
+    except (OSError, subprocess.SubprocessError) as error:
+        raise _cleanup_unverified(s, error) from error
+    return left, reaped
 
 
-def killrun(s, sig, *, extra_roots=()):
-    rs = roots(s) + list(extra_roots)
-    if not rs:
-        return []
-    if sig == 'KILL' and in_namespace():
-        cgroup_kill_launch_unit(s)
-    argv = ([] if in_namespace() else ['sudo', '-n']) + ['python3', '-B', str(CANON / 'tools/killrun.py')] + (['--state', str(R)] if INSTALLED else []) + (['--list', 'LIST'] if sig is None else [sig]) + rs
-    try:   # past killrun.py's own waits (140 s); a D-state process can block it under the device lock
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=180)
-    except subprocess.TimeoutExpired:
-        p = subprocess.CompletedProcess(argv, 124)
-    if p.returncode:
-        raise Fail('cleanup-failed', 'launch cleanup could not be verified; runtime processes may remain',
-                   session=s.get('id'), operation=sig or 'LIST', returncode=p.returncode,
-                   shutdown_resources={'runtime_stopped': None, 'private_mounts': 'unknown',
-                       'retained_shared_caches': [], 'errors': ['process-inspection-or-signal-failed'],
-                       'cleanup_verified': False},
-                   next='ask the administrator to check cleanup helper permissions and retry down')
-    return [l for l in p.stdout.splitlines() if l.startswith(('owned', sig or 'owned'))][:40]
+def _cleanup_unverified(s, error):
+    return Fail('cleanup-failed', 'launch cleanup could not be verified; runtime processes may remain',
+                session=s.get('id'), detail=str(error)[:200],
+                shutdown_resources={'runtime_stopped': None, 'private_mounts': 'unknown', 'retained_shared_caches': [],
+                                    'errors': ['process-inspection-or-signal-failed'], 'cleanup_verified': False},
+                next='frostline down   (retry), then frostline doctor')
 
 
 _FRAME_LOGS = None   # this supervisor's follower of the device's service logs (frostline_framelogs.FrameLogs)
@@ -5941,7 +5869,7 @@ def _frame_logs_finish():
 
 def stop_run(s, proc, monitor_signalled=False):
     """End the launch early the way the app bound does: stop this run's frame monitor (exact argv: monitor.py PREFIX
-    RUN/run ...), so run.sh continues into its own PID-scoped cleanup (stop_front, killrun on the run's roots).
+    RUN/run ...), so run.sh continues into its own cleanup (stop_front, the launch unit ended by its cgroup).
     MONITOR_SIGNALLED (go-device-worker r4): the parked supervisor already took the last log copy and sent that SIGTERM."""
     _frame_logs_finish()   # the last copy of the device's service logs, before the teardown removes the prefix
     prefix = s.get('prefix')
@@ -5958,7 +5886,7 @@ def stop_run(s, proc, monitor_signalled=False):
     try:
         proc.wait(timeout=180)
     except subprocess.TimeoutExpired:
-        killrun(s, 'KILL')
+        reap_leftovers(s)
 
 
 SERVICES_LEARNED = AGENT_ROOT / 'services-learned.json'   # canon4.19 goal 4
@@ -6039,13 +5967,7 @@ def release_dead_mounts(s: dict) -> None:
     if not globals().get('INSTALLED', True):
         return
     import frostline_shutdown as shutdown
-    unmount = ([] if in_namespace() else ['sudo', '-n']) + ['/usr/bin/python3', '-B', str(CANON / 'tools/frostline_mount.py'), 'umount']
-    end = time.monotonic() + 10   # measured (lab 5, an orphaned device): one pass freed the view and left the prefix; the next freed it
-    while True:
-        shutdown.release_dead_mounts(R, s, unmount)
-        if not shutdown.has_mounts(R, s) or time.monotonic() >= end:
-            return
-        time.sleep(0.25)
+    shutdown.release_dead_mounts(R, s, ['/usr/bin/python3', '-B', str(CANON / 'tools/frostline_mount.py'), 'umount'])
 
 
 def reap_dead_session(s):
@@ -6069,9 +5991,6 @@ def clear_dead_session(s):
     if not (s.get('orphaned') or s.get('leftover') or mounted()):
         return
     _, left, reaped = reap_dead_session(s)
-    if left:   # lab 5 case 5A: a helper of the dying runner's own teardown can be listed as it ends; a second pass says what stays
-        _, left, again = reap_dead_session(s)
-        reaped += again
     note_stop(s, dict(stop_requester('a new `up` on this device', 'up'), action='stop', session=s['id'], reaped=reaped, leftover=left))
     if left or mounted():
         raise Fail('cleanup-failed', 'processes or mounts of the earlier session %s on this device could not be removed: '
@@ -6085,11 +6004,12 @@ def shutdown_resources(s, left=None):
     runtime_stopped = None
     errors = []
     try:
-        if roots(s):
-            runtime_stopped = not (killrun(s, None) if left is None else left)
+        if s.get('unit'):
+            import frostline_unit as FUN
+            runtime_stopped = not (FUN.inspect(s['unit']) if left is None else left)
         else:
             errors.append('process-roots-unavailable')
-    except (Fail, OSError):
+    except (OSError, subprocess.SubprocessError):
         errors.append('process-inspection-unavailable')
     run = own_app_run(s)
     if run and ((s.get('boot_id') and s['boot_id'] != _boot_id())
@@ -13546,8 +13466,7 @@ def _bg_cpus():
 def _cache_worker_env(**settings: str) -> dict[str, str]:
     # These jobs use reserved service devices and private runtime/app inputs.
     env = dict(os.environ, FROSTLINE_OUTPUT='json', OS_ACTIVITY_MODE='disable', **settings)
-    for key in ('FROSTLINE_DEVICE', 'FROSTLINE_CALLER', 'SUDO_USER', 'SUDO_UID', 'SUDO_GID', 'SUDO_COMMAND',
-                'FROSTLINE_READAHEAD_TRACE'):
+    for key in ('FROSTLINE_DEVICE', 'FROSTLINE_CALLER', 'FROSTLINE_READAHEAD_TRACE'):
         env.pop(key, None)
     return env
 
@@ -14250,10 +14169,7 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
     tries = (int(last.get('tries') or 0) if last.get('generation') == key else 0) + 1
     row: dict[str, Any] = {'generation': key, 'tries': tries, 'why': why, 'started': time.time()}
     _ra_json_edit(KBD_LAST[:-5], lambda _: dict(row, state='recording'), dict)
-    # the pass acts as the service user, not as whoever's `down` started it: a member's SUDO_USER made `up` check the runtime's
-    # Settings against that member's read rights and refuse it (MEASURED lab 3, 11-25: "on a shared box an input must be in your
-    # own stage or readable by you")
-    drop = ('FROSTLINE_DYLD_CACHE_GENERATE', 'FROSTLINE_READAHEAD_TRACE', 'SUDO_USER', 'FROSTLINE_CALLER')
+    drop = ('FROSTLINE_DYLD_CACHE_GENERATE', 'FROSTLINE_READAHEAD_TRACE', 'FROSTLINE_CALLER')
     env = {k: v for k, v in env.items() if k not in drop}
     name = 'kbd-' + time.strftime('%Y%m%dT%H%M%S', time.gmtime())
     out, _, rc, err = _bg_launch([*me, *_UP_STEP], env, 520, stdin=_up_request(

@@ -107,7 +107,7 @@ class LatePrefix(unittest.TestCase):
                     ),
                     8,
                 )
-            reap.assert_called_once_with(session, extra_roots=(str(run / "run"),))
+            reap.assert_called_once_with(session)
             self.assertEqual(session["state"], "failed")
             self.assertEqual(session["prefix"], "/device/prefix")
 
@@ -148,14 +148,12 @@ class LatePrefix(unittest.TestCase):
                 mock.patch.object(shutdown.os, "killpg", side_effect=PermissionError),
                 mock.patch.object(
                     core,
-                    "killrun",
+                    "reap_leftovers",
                     side_effect=[
                         core.Fail("cleanup-failed", "TERM survivors"),
-                        [],
+                        ([], []),
+                        ([], []),
                     ],
-                ) as service_kill,
-                mock.patch.object(
-                    core, "reap_leftovers", return_value=([], [])
                 ) as reap,
             ):
                 self.assertEqual(
@@ -164,10 +162,7 @@ class LatePrefix(unittest.TestCase):
                     ),
                     0,
                 )
-            self.assertEqual(
-                [call.args[1] for call in service_kill.call_args_list], ["TERM", "KILL"]
-            )
-            reap.assert_called_once()
+            self.assertEqual(reap.call_count, 3)  # each escalation, then the end
             self.assertEqual(session["state"], "ended")
             self.assertEqual(
                 session["launcher_cleanup_errors"], ["TERM: TERM survivors"]
@@ -190,13 +185,11 @@ class LatePrefix(unittest.TestCase):
                 ),
                 mock.patch.object(
                     core,
-                    "killrun",
-                    side_effect=core.Fail("cleanup-failed", "KILL survivors"),
-                ),
-                mock.patch.object(
-                    core,
                     "reap_leftovers",
-                    side_effect=core.Fail("cleanup-failed", "still live"),
+                    side_effect=[
+                        core.Fail("cleanup-failed", "KILL survivors"),
+                        core.Fail("cleanup-failed", "still live"),
+                    ],
                 ) as reap,
             ):
                 self.assertEqual(
@@ -205,7 +198,7 @@ class LatePrefix(unittest.TestCase):
                     ),
                     8,
                 )
-            reap.assert_called_once()
+            self.assertEqual(reap.call_count, 2)
             self.assertEqual(
                 (session["state"], session["failure_kind"]),
                 ("failed", "failed-cleanup"),

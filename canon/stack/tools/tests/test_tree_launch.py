@@ -552,26 +552,31 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             # what the handler hands its worker as standard input is the record, not the caller's input
             self.assertEqual(stderr.read(), b'{"id": "s-1"}')
 
-    def test_mount_uses_existing_sudo_helper_and_only_host_callsite(self) -> None:
+    def test_a_view_mount_is_asked_of_the_namespace_service_and_only_by_the_host(
+        self,
+    ) -> None:
         launch = (tree.TOOLS.parent / "runner/launch.py").read_text()
         install = (tree.TOOLS.parent / "kit/install.sh").read_text()
         self.assertNotIn("frostline_tree.py", install)
         self.assertNotIn("frostline_mount.py", launch)
-        with mock.patch.object(tree.subprocess, "run") as run:
+        import frostline_launch
+
+        with mock.patch.object(
+            frostline_launch, "mount_request", return_value=(0, "")
+        ) as ask:
             views = tree.ViewMounts(Path("/state"), Path("/state/dn-12345678/p"), None)
             views.mount(["umount", str(views.target)])
-        self.assertEqual(
-            run.call_args.args[0],
-            [
-                "/usr/bin/sudo",
-                "-n",
-                "/usr/bin/python3",
-                "-B",
-                str(tree.TOOLS / "frostline_mount.py"),
-                "umount",
-                str(views.target),
-            ],
-        )
+        ask.assert_called_once_with(["umount", str(views.target)])
+
+    def test_the_supervisor_starts_only_the_launchers_tree_operation(self) -> None:
+        tree.only_the_tree_operation([str(tree.TOOLS / "frostline_launch.py"), "tree"])
+        for argv in (
+            ["/bin/sh", "tree"],
+            [str(tree.TOOLS / "frostline_launch.py"), "enter"],
+            ["/tmp/frostline_launch.py", "tree"],
+        ):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                tree.only_the_tree_operation(argv)
 
     def test_namespaces_and_read_only_view_survive_mount_channel_close(self) -> None:
         self.namespace_fixture("run")
@@ -826,7 +831,15 @@ def fixture_host(state: Path) -> int:
         "child",
         str(state),
     ]
-    with mock.patch.dict(os.environ, env):
+    # as the namespace service starts it: nothing in the tree reaches the supervisor's /proc entries
+    tree.set_process_flag(
+        tree.PR_SET_DUMPABLE, 0, "cannot disable supervisor dumpability"
+    )
+    # the fixture stands unshare in for the launcher's `tree` operation
+    with (
+        mock.patch.dict(os.environ, env),
+        mock.patch.object(tree, "only_the_tree_operation"),
+    ):
         return tree.host(state, state, views, argv)
 
 

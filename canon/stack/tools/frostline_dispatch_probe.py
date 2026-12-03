@@ -54,7 +54,6 @@ def sample(
 def environment(state: str) -> dict[str, str]:
     # An empty state root keeps the probe independent from live devices.
     env = {k: v for k, v in os.environ.items() if not k.startswith("FROSTLINE_")}
-    env.pop("SUDO_USER", None)
     return dict(
         env, FROSTLINE_HOME=state, FROSTLINE_STATE=state, FROSTLINE_OUTPUT="json"
     )
