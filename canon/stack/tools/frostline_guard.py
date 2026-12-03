@@ -58,7 +58,7 @@ DEFAULT_S = {
     'device claim': 30, 'doctor': 300, 'autopsy': 30, 'report': 600, 'app remove': 120, 'state clear': 120,
     'state list': 300, 'state save': 300, 'state restore': 300, 'state rm': 300, 'device trust': 120, 'device untrust': 120,
     'tap': 60, 'swipe': 60, 'gesture': 60, 'key': 60,
-    'type': 120, 'device rotate': 60, 'motion': 300, 'state push': 600,
+    'type': 120, 'device rotate': 60, 'motion': 300, 'state push': 600, '_prewarm': 300,
     'app add': None, 'test': None, 'flow': None, 'record': None, '_ls-prep': None, '_forward-agent': None, '_forward-ended': None, '_warm-app': None, '_runtime': None, '_test-step': None, '_record-capture': None,
 }
 GENERIC_S = 300
@@ -117,7 +117,7 @@ def limit_s(a, time_scale=1):
         return max(0.05, float(deadline))
     if hasattr(a, 'timeout'):
         return None   # the verb has its own --timeout and obeys it
-    d = DEFAULT_S.get(a.cmd, GENERIC_S)
+    d = DEFAULT_S.get(a.cmd, None if a.cmd.startswith('_') else GENERIC_S)   # a hidden job not listed is bounded by its starter: `_cache-build` waits for a quiet host, and a stopped one leaves its launch
     if d is None:
         return None
     return d + 2.0 * requested_ms(a) / 1000.0 * max(1, int(time_scale or 1))

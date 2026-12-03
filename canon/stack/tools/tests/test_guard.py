@@ -97,6 +97,14 @@ class Timeout(unittest.TestCase):
         with self.assertRaises(SystemExit):
             p.parse_args(['status', '--timeout', '7'])
 
+    def test_a_hidden_job_is_bounded_by_whoever_starts_it(self) -> None:
+        """Lab 7, 12-03: `_cache-build` was stopped at the public verbs' 300 s (#1952) and left its order recording on
+        bgcache for that launch's own bound. The two hidden names that were public verbs keep their limits."""
+        for name in ('_cache-build', '_cache-kick', '_order-check', '_views-gc', '_scrub'):
+            self.assertIsNone(G.limit_s(argparse.Namespace(cmd=name)), name)
+        self.assertEqual((G.limit_s(argparse.Namespace(cmd='_ocr')), G.limit_s(argparse.Namespace(cmd='_prewarm'))), (120, 300))
+        self.assertEqual(G.limit_s(argparse.Namespace(cmd='look')), G.GENERIC_S)
+
     def test_defaults(self):
         p = F.parser()
         self.assertEqual(G.limit_s(p.parse_args(['status'])), 30)

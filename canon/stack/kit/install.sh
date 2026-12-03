@@ -571,7 +571,7 @@ else:
 print(json.dumps(out))
 '
 STOP_BG_PY='
-import contextlib, fcntl, json, os, pwd, select, signal, stat, sys
+import contextlib, fcntl, json, os, pwd, select, signal, stat, sys, time
 holder, svc = sys.argv[1:3]
 keep_kit = sys.argv[3] if len(sys.argv) > 3 else ""
 KEPT = -1
@@ -602,10 +602,16 @@ def stop_holder():
         print("pid %d is not a cache job of the service user: left alone" % pid); return None
     if keep_kit and os.fsencode(os.path.join(keep_kit, "stack/tools/frostline.py")) in argv:
         print("kept pid %d for cache admission on retry" % pid); return KEPT
+    launches = []
     with contextlib.suppress(ProcessLookupError):
-        signal.pidfd_send_signal(pfd, signal.SIGTERM)
-        # Foreground launches can freeze the worker. Let it receive SIGTERM.
-        signal.pidfd_send_signal(pfd, signal.SIGCONT)
+        signal.pidfd_send_signal(pfd, signal.SIGSTOP)   # a stopped job starts no further launch while they are listed
+    try:
+        launches = launches_of(pid, uid)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            signal.pidfd_send_signal(pfd, signal.SIGTERM)
+            # Foreground launches can freeze the worker. Let it receive SIGTERM.
+            signal.pidfd_send_signal(pfd, signal.SIGCONT)
     poll = select.poll()
     poll.register(pfd, select.POLLIN)
     if not poll.poll(10000):
@@ -613,7 +619,45 @@ def stop_holder():
             signal.pidfd_send_signal(pfd, signal.SIGKILL)
         if not poll.poll(5000):
             sys.exit("the old shared-cache worker did not exit after SIGTERM and SIGKILL")
+    await_launches(launches)
     return pid
+
+
+def await_launches(fds):
+    # A launch outlives its job and goes on to bring a session up, which the take-down that follows misses while it is not
+    # recorded yet: an install then left that session on bgcache for its 23 minutes (lab 7, 12-03). Each gets 20 seconds
+    # to end by itself (a warm one is up in ten; a longer one is recorded by then). It is never signalled: a launch killed
+    # between starting its supervisor and recording it leaves a session no `down` of the installer finds (lab 7).
+    end = time.monotonic() + 20
+    for fd in fds:
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        poll.poll(max(0, int((end - time.monotonic()) * 1000)))
+        os.close(fd)
+
+
+def launches_of(job, uid):
+    # The pidfds of the launches a cache job is running: its own children that run `--device bgcache ... up`.
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            fd = os.pidfd_open(int(name))   # before the reads: the signal reaches the process they described, or none
+        except OSError:
+            continue
+        try:
+            with open("/proc/%s/stat" % name, "rb") as f:
+                parent = int(f.read().rsplit(b")", 1)[1].split()[1])
+            words = open("/proc/%s/cmdline" % name, "rb").read().split(b"\0")
+            ours = parent == job and os.stat("/proc/%s" % name).st_uid == uid and b"bgcache" in words and b"up" in words
+        except (OSError, ValueError, IndexError):
+            ours = False
+        if ours:
+            found.append(fd)
+        else:
+            os.close(fd)
+    return found
 
 
 pid = stop_holder()

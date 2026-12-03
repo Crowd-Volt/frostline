@@ -2,6 +2,7 @@
 background-job stop (install.sh STOP_BG_PY and frostline_update.STOP_BG_PY) signals only the service user's cache job, through
 a pidfd, and never follows a linked holder file. Runs unprivileged: the "service user" is the current user."""
 import argparse
+import contextlib
 import fcntl
 import getpass
 import json
@@ -183,6 +184,38 @@ class StopBackgroundJob(unittest.TestCase):
             r = self.run_stop(code, self.holder(p.pid))
             self.assertEqual(r.returncode, 0, (name, r.stderr))
             self.assertEqual(p.wait(timeout=10), -15, name)
+
+    def test_the_launch_a_cache_job_is_running_comes_up_before_the_stop_returns(self) -> None:
+        """Lab 7, 12-03: the job died, the take-down ran before its `up` had recorded a session, and the session that came
+        up sat on bgcache for 23 minutes. The launch is waited for, never signalled: one killed between its supervisor and
+        its record leaves a session the installer cannot take down."""
+        job = self.t / 'frostline.py'
+        job.write_text(
+            'import subprocess, sys, time\n'
+            'up = "import sys, time; time.sleep(2); open(sys.argv[1], \'w\').write(\'recorded\')"\n'
+            'kids = [subprocess.Popen([sys.executable, "-c", up, sys.argv[2], "--device", "bgcache", "_runtime", "up"]),\n'
+            '        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--device", "bgcache", "down"])]\n'
+            'print(kids[1].pid, flush=True)\n'
+            'time.sleep(60)\n')
+        for name, code in self.codes().items():
+            record = self.t / ('record-' + name)
+            with self.subTest(name), subprocess.Popen([sys.executable, str(job), '_cache-build', str(record)],
+                                                      stdout=subprocess.PIPE, text=True) as p:
+                assert p.stdout is not None
+                other = os.pidfd_open(int(p.stdout.readline()))
+                try:
+                    time.sleep(0.3)   # the children have their own command lines
+                    began = time.monotonic()
+                    r = self.run_stop(code, self.holder(p.pid))
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(p.wait(timeout=5), -signal.SIGTERM)
+                    self.assertEqual(record.read_text() if record.exists() else None, 'recorded', 'the launch ran to its end')
+                    self.assertLess(time.monotonic() - began, 15, 'only the launch is waited for, nothing else of the job')
+                    self.assertEqual(select.select([other], [], [], 0)[0], [], 'and nothing of the job but the job is signalled')
+                finally:
+                    with contextlib.suppress(ProcessLookupError):
+                        signal.pidfd_send_signal(other, signal.SIGKILL)
+                    os.close(other)
 
     def test_upgrade_releases_a_frozen_old_cache_job_before_the_next_waiter(self) -> None:
         self.reconcile_old_worker(keep_receipt=False)
