@@ -482,7 +482,7 @@ func TestFlowEnvDoesNotEnterLegacyArgvOrCallJournal(t *testing.T) {
 		if decodeErr != nil {
 			return decodeErr
 		}
-		argv := append([]string{"test", "--env-file=-"}, decoded.Argv()...)
+		argv := append([]string{"test"}, slices.Insert(decoded.Argv(), 1, "--env-file=-")...)
 		if strings.Contains(strings.Join(argv, " "), secret) {
 			return errors.New("explicit flow env value entered legacy argv")
 		}

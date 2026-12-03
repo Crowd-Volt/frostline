@@ -106,7 +106,7 @@ func TestFlowRunsTheEngineForTheCallerAndPassesItsExitStatus(t *testing.T) {
 	if got.Device != "mia-1" || !got.RunOwnerOnly || got.Cols != 90 || got.Output != "json" || got.WantOutput || got.WantPicture {
 		t.Errorf("step %+v", got)
 	}
-	if slices.Index(got.Args, "--env-file=-") != 0 || !slices.Contains(got.Args, "/home/mia/f/login.yaml") || !slices.Contains(got.Args, "--strict") {
+	if slices.Index(got.Args, "flow") != 0 || slices.Index(got.Args, "--env-file=-") != 1 || !slices.Contains(got.Args, "/home/mia/f/login.yaml") || !slices.Contains(got.Args, "--strict") {
 		t.Errorf("args %q", got.Args)
 	}
 	if want := "A=\"1\"\nPASS=\"p\"w\"\n"; h.runs.stdin != want {

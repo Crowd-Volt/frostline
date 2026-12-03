@@ -80,7 +80,7 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		if step.Stdin, err = flowEnvStdin(c.FlowEnv); err != nil {
 			return service.Reply{}, failure(wire.CodeUsage, err.Error())
 		}
-		step.Args = append([]string{"--env-file=-"}, step.Args...)
+		step.Args = slices.Insert(step.Args, 1, "--env-file=-") // after `flow`: `test` itself has no options
 	}
 	runCtx, stop := context.WithTimeout(ctx, flowWallTime)
 	defer stop()
