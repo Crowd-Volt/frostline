@@ -174,7 +174,7 @@ class SupervisionStart(_Box):
                     mock.patch.object(F, 'read_session', return_value={'id': 's1', 'run': d}):
                 with self.assertRaises(KeyError):   # the record of this test stops at the first launch field
                     F.cmd_supervise('s1')
-            self.assertTrue(state.is_dir())
+            self.assertEqual(state.stat().st_mode & 0o777, 0o700)
 
 
 class Rendering(_Box):

@@ -735,7 +735,7 @@ class Flock:
         self.cancelled = cancelled
 
     def __enter__(self):
-        STATE.mkdir(parents=True, exist_ok=True)
+        STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         if self.deadline is None:
             fcntl.flock(self.fd, fcntl.LOCK_EX)
@@ -2946,7 +2946,7 @@ def _another_device_text():
 def _lock_device(name):
     """lab 4 L4-0097: the device's own LAUNCH.lock (exclusive, non-blocking): fd or None"""
     set_device(name)
-    STATE.mkdir(parents=True, exist_ok=True)
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(LAUNCH_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -4769,7 +4769,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     s = read_session()
     assert s and s['id'] == sid, 'session mismatch'
     run = Path(s['run'])
-    STATE.mkdir(parents=True, exist_ok=True)   # `down`'s stop marker goes here; `add`'s launch can be a new account's first need of it
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)   # `down`'s stop marker goes here; `add`'s launch can be a new account's first need of it
     stop_file = STATE / ('stop-' + sid)
     if stop_file.exists():   # lab 3 v198 (REVIEW-1266 P1-4): a down or discard accepted before this supervisor ran: honour it
         supervisor_merge(sid, s, {'state': 'ended', 'ended': time.time(), 'reason': 'stopped before the launch started'})

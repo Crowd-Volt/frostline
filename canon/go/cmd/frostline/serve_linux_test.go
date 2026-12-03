@@ -257,6 +257,22 @@ func TestAStrangerOnATeamBoxIsToldBeforeTheCoreIsWoken(t *testing.T) {
 			t.Errorf("%v: code %d, woken %v, python %v, said %q", argv, code, woken, *python, said)
 		}
 	}
+	// Help needs no core: the front prints it, where the launcher that prints it for a member would refuse a stranger.
+	for _, argv := range [][]string{{}, {"help"}, {"--help"}, {"help", "up"}, {"help", "state", "clear", "--json"}} {
+		app, out, errs, python := serveApp(t, nil, 1001)
+		app.admin = serve.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "bob", nil }}
+		app.lookupEnv = func(string) (string, bool) { return "", false }
+		launched := false
+		app.legacy = func(string, []string) int { launched = true; return 1 }
+		code := app.run(context.Background(), argv)
+		want := "usage: frostline"
+		if len(argv) > 1 {
+			want += " " + argv[1]
+		}
+		if code != 0 || launched || len(*python) != 0 || !strings.Contains(out.String(), want) {
+			t.Errorf("%v: code %d, launched %v, out %q, err %q", argv, code, launched, out.String(), errs.String())
+		}
+	}
 	alice := &serve.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "alice", nil }}
 	bob := &serve.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "bob", nil }}
 	uid := func() int { return 1000 }

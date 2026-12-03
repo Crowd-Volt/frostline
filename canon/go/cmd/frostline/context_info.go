@@ -139,7 +139,7 @@ func (app *frontend) contextHelp(rc *remote.Resolved, words []string, jsonMode b
 	case "mcp":
 		return say(frontdocs.MCPHelp)
 	}
-	if !builtIn(&catalog, words[0]) {
+	if !catalog.Owns(words[0]) {
 		return writeCommandError(app.stdout, app.stderr, "help", jsonMode, render.ClientUsage,
 			"help "+words[0]+" is box-only: topic pages are text in the box's kit, and serve gives them to administrator tokens only",
 			"ssh YOU@"+host+" frostline help "+words[0], 2)

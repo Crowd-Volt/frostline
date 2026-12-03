@@ -107,7 +107,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if columns > 0 && columns <= 1000 {
 		tty.Cols = columns
 	}
-	opts := argparse.Options{Columns: tty.Cols, JSON: jsonOutput(tty.Stdout, app.getenv("FROSTLINE_OUTPUT"))}
+	opts := argparse.Options{Columns: tty.Cols, JSON: argparse.JSONOutput(tty.Stdout, app.getenv("FROSTLINE_OUTPUT"))}
 	session := app.getenv("FROSTLINE_SESSION")
 	if session != "" && !namedDevice(session, 14) {
 		_, _ = fmt.Fprintln(app.stderr, "frostline:", invalidSession)
@@ -171,6 +171,10 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		if code, handled := app.routeUpdate(ctx, tokens, contextName, jsonMode); handled {
 			return code
 		}
+	}
+	if help, asked := team.StrangerHelp(&app.admin, app.uid, command, tokens); asked && !dispatchOnly && app.remote == nil {
+		code, _ := argparse.Answer(&catalog, help, opts, app.stdout, app.stderr, tty.Stderr && app.getenv("NO_COLOR") == "")
+		return code
 	}
 	if command == "" || command == "-h" || command == "--help" || command == "--help-all" {
 		return app.legacy(kit, raw)
@@ -263,7 +267,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	if !dispatchOnly && app.remote == nil {
 		name, extensionArgs, extensionDevice, extensionJSON := extensionCommand(raw)
-		if len(extensionArgs) > 0 && name != "" && !builtIn(&catalog, name) && !reservedExtension(name) {
+		if len(extensionArgs) > 0 && name != "" && !catalog.Owns(name) && !reservedExtension(name) {
 			if extensionDevice == "" {
 				extensionDevice = wire.DeviceID(app.getenv("FROSTLINE_DEVICE"))
 			}
@@ -290,7 +294,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			return code
 		}
 	}
-	if status, known := schema.CoreRoute(catalog.RouteVerb(tokens)); app.remote == nil && status != schema.RoutePublic && (known || builtIn(&catalog, command)) {
+	if status, known := schema.CoreRoute(catalog.RouteVerb(tokens)); app.remote == nil && status != schema.RoutePublic && (known || catalog.Owns(command)) {
 		return app.legacy(kit, raw)
 	}
 	parsed, err := argparse.Parse(&catalog, argv, opts)
@@ -479,17 +483,6 @@ func terminal(file *os.File) (bool, int) {
 	return errno == 0, min(1000, int(size[1]))
 }
 
-func jsonOutput(stdoutTTY bool, mode string) bool {
-	switch strings.ToLower(mode) {
-	case "json":
-		return true
-	case "human", "plain":
-		return false
-	default:
-		return !stdoutTTY
-	}
-}
-
 func reservedExtension(name string) bool {
 	switch name {
 	case "context", "control", "dev", "exec", "flb", "job", "project", "push", "recipe", "restart-app", "rn", "svc":
@@ -497,10 +490,6 @@ func reservedExtension(name string) bool {
 	default:
 		return false
 	}
-}
-
-func builtIn(catalog *schema.Catalog, name string) bool {
-	return schema.IsOperationWord(name) || catalog.Parser(name) != nil
 }
 
 type installedKit string
