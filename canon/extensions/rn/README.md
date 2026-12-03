@@ -92,7 +92,7 @@ and drive scopes for a remote device. Register a simulator release shell with `f
 contains the embedded bundle and its asset directories.
 
 ```sh
-frostline --context ci add /path/to/MyApp.app --name MyApp --no-warm
+frostline --context ci app add /path/to/MyApp.app --name MyApp --no-warm
 frostline --context ci --device ci-1 _rn-push MyApp --shell /path/to/MyApp.app --entry-file index.js
 frostline --context ci --device ci-1 _rn-push MyApp --entry-file index.js
 ```

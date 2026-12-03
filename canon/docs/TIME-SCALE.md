@@ -21,11 +21,11 @@ table on the box.
 
 A fixed sleep is wrong twice under a time scale: too short on a slow step, N times too long everywhere else.
 
-- Input verbs (`tap`, `swipe`, `type`, `key`) return as soon as the input is delivered; the screen settles in the
-  background and the next call on the device waits for it and carries what happened as `previous_input`. With `--settle`,
-  `--expect-*` or `--strict` (and always for `back`) the call waits until the screen has changed and is still again and
-  says what happened in `effect` (`screen_changed`, `tree_changed`). `--strict` turns "nothing changed" into exit 18
-  (`no-effect`). `--no-wait` returns as soon as the input is delivered and never watches.
+- Input verbs (`tap`, `swipe`, `type`, `key`) wait for the screen to settle on the CLI and report what happened in
+  `effect` (`screen_changed`, `tree_changed`). Pass `--no-settle` (the default in Code Mode scripts, where `{settle: true}`
+  waits in the call) to return as soon as the input is delivered (`settled: false`); the next call waits for settle and
+  carries the result as `previous_input`. On `tap` and `test flow`, `--strict` turns "nothing changed" into exit 18
+  (`no-effect`).
 - `frostline expect --visible LABEL | --gone LABEL | --pixel COND | --change | --navigated` stops a drive at the step
   that did not happen: exit 16 (`expectation`) with a screenshot and the tree. The same checks ride on an action:
   `frostline tap 64 230 --expect-visible "Factory Town" --step fly`.
@@ -35,9 +35,9 @@ A fixed sleep is wrong twice under a time scale: too short on a slow step, N tim
 - Flows: timeouts and durations are app time. `frostline test flow FILE.yaml --strict` fails an input step that leaves the
   screen unchanged at its own row; a failed row carries `screenshot` (also `failure.screenshot` in the error).
 - Slow drags: `swipe --curve pan` slows to a stop (no fling). A slow or eased drag covers its first points quickly so
-  iOS reads a pan and not a long press; `--no-kick` keeps the resting start.
+  iOS reads a pan and not a long press.
 
-Exit codes a drive script can branch on: 15 `not-navigated` (`back` changed the screen but did not navigate), 16
+Exit codes a drive script can branch on: 15 `not-navigated` (`key back` changed the screen but did not navigate), 16
 `expectation`, 17 `still` (a recording in which nothing moved), 18 `no-effect`.
 
 ## Recording
@@ -51,12 +51,11 @@ present time on the app clock.
   so the clip has no dead lead-in. `record --status DIR` says what a running take is doing.
 - `summary.json`: `footage_s` (app seconds of motion), `fps` (the app's own present rate), `missed` (presented frames
   the recorder did not get; 0 is the goal).
-- Do not read the look --raw or take screenshots during a take: each read costs the app a frame.
+- Do not run `frostline look` or take screenshots during a take: each read costs the app a frame.
 
 ## Network and timers under a time scale
 
-MEASURED 2026-11-18 on a `--time-scale 16` device with the clock probe `canon/valtools/lab5-r7/tsprobe.c` (each line
-has the host clock and the device clocks):
+MEASURED on a `--time-scale 16` device with a clock probe (comparing host and device clocks):
 
 - Every clock the app reads runs at 1/N: MONOTONIC, REALTIME, gettimeofday, mach_absolute_time, CACurrentMediaTime and
   CFAbsoluteTime advanced 7017 ms while the host advanced 112273 ms.
@@ -66,8 +65,8 @@ has the host clock and the device clocks):
 
 So a healthy network looks N times faster to the app, never slower, and no clock was found that is not scaled.
 
-One thing does go wrong, and it is the network path, not the clocks (MEASURED 2026-11-18, lab 5 r8, `ss -tinp` on the
-app's sockets every 2 s plus the request probe, scale 16 against a scale 1 control on the same box in the same hour):
+One thing does go wrong, and it is the network path, not the clocks (MEASURED at scale 16 against a scale 1 control on
+the same box in the same hour):
 
 - At scale 1, 160 requests in 20 minutes: median 117 ms, slowest 2.3 s, none stalled.
 - At scale 16, 42 requests in 22 minutes: 7 never got a first byte and were cancelled by the app's 10 s abort timer (160
@@ -86,10 +85,8 @@ and home routers on a longer fuse. The general rule: **every timeout on the host
 time the app thinks it has.** NAT and firewall idle timers, a server's keep-alive timeout, a token that expires by the
 wall clock.
 
-Proof of the remedy (MEASURED, same kit and box, an insert that sets TCP keepalive in host time, 45 s idle, on the app's
-sockets): 39 requests in 22 minutes at scale 16, none stalled, slowest 5.1 host s; six sends on connections with no data
-for 305 to 382 s were all acknowledged. Darling patch D234 (4.38 core) does this in the socket layer whenever a time scale
-is set. On kits before it:
+Frostline sets host-time TCP keepalive (45 s idle) on the app's sockets whenever `--time-scale` is set (MEASURED: 39
+requests in 22 minutes at scale 16, 0 stalled, slowest 5.1 host s).
 
 What to do today:
 

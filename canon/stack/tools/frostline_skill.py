@@ -4,7 +4,7 @@
 
 # The reference guides (`frostline help TOPIC`). They live here, in a tool the kit already ships, so a tools-only release carries them;
 # tests/test_help_guides.py runs the documentation checker over this text as it does over SKILL.md.
-GUIDES_MD = r'''# Frostline reference guides (read with `frostline help TOPIC`; the MCP `help` tool takes `verb: TOPIC`)
+GUIDES_MD = r'''# Frostline reference guides (read with `frostline help TOPIC`)
 
 Moved out of SKILL.md so the page an agent reads on every turn stays short. Each `## guide: NAME` is one topic.
 
@@ -22,7 +22,7 @@ frostline record --stop /tmp/anim1                            # frames/, strip.p
 ```
 
 - Drawing is on the CPU, so frames can drop at real speed; `--time-scale N` (2..1000, 3..8 typical) lets every frame render.
-- `--slowmo N` captures strip + motion and requires matching `--time-scale N`. The installed CLI writes recordings where you have access. In execute, use `d.watch({target, during})` for region motion. Use `fl.artifacts.list()` and `fl.artifacts.read(id, {range: {offset: 0, length: 65536}})` across runs. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true`. To share MP4, add `--video-format mp4`. Add `--trim-idle 1.5` to cap individual still holds in the encoded video at 1.5 app seconds. The take keeps its original frame timings.
+- `--slowmo N` captures strip + motion and requires matching `--time-scale N`. The installed CLI writes recordings where you have access. In execute, use `d.watch({target, during})` for region motion. Use `d.artifacts.list()` and `d.artifacts.read(id, {range: {offset: 0, length: 65536}})` across runs. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true`. To share MP4, add `--video-format mp4`.
 - `frostline record /tmp/take --seconds 5 --strip` also writes a contact sheet (`--strip-every`, `--strip-count`). A `--native` take's summary has `pace` and `pace_line`: frames presented against a 60 fps motion, the longest hold, and the `--time-scale` to try.
 - Sound: `record --video` carries it. No sound = nothing captured.
 - Frame rate, memory and CPU: `frostline frame stats --seconds 5`. The app's own frame rate is there for an app that draws with Metal (games, Flutter), in every launch, with no flag; the `display` numbers are what the screen showed, not the app's rate.
@@ -40,7 +40,7 @@ frostline motion timeline /tmp/m --element "Card" --fields cx,cy,opacity
 frostline motion stutter /tmp/m                  # app-clock gaps during main-thread hitches
 ```
 
-- `--element` takes an accessibility label, text or identifier, or a layer id from `motion list`. Unlabelled layers (script-driven UIs, SwiftUI) show `within`: the nearest labelled ancestor.
+- `--element` takes an accessibility label, text or identifier, or a layer id from `motion stop`. Unlabelled layers (script-driven UIs, SwiftUI) show `within`: the nearest labelled ancestor.
 - `analyze` cuts each changing channel (cx, cy, w, h, opacity, sx, sy, rot) into moves and fits each: `linear`, `cubic-bezier` (control points, named when close to a standard curve) or `spring` (damping_ratio, response_s, overshoot_pct), with `duration_s`, `settle_s`, `residual_rms`; `truncated` when the export ended mid-move.
 - Motion driven on the main thread (JS, SwiftUI state) is sampled once per app frame; a main-thread hitch leaves a gap, which is what `stutter` reports. Layers per frame are capped at 2000 (`motion start --layers N`).
 
@@ -79,7 +79,7 @@ _12. MCP (an agent on your machine, the device on the box)_
 
 - On a laptop that has logged in, run `frostline mcp install --device NAME` (`frostline mcp --connect` on the box prints that line). It adds the server to Claude Code (with the agent skill), Codex and Cursor, whichever are there; `--dry-run` only shows the change. Restart the agent afterwards.
 - Without a laptop login, over ssh: `claude mcp add frostline -- ssh USER@BOX frostline mcp`.
-- The tools are `execute` (a JavaScript or TypeScript script against your device) and `search` (its operations and their types; the resource `frostline://run/fl.d.ts` has them all). There is no tool per CLI verb. A server started on a laptop login adds tools that run on the laptop, such as `forward`; its tool list names them.
+- The tools are `execute` (a JavaScript or TypeScript script against your device) and `search` (its operations and their types; the resource `frostline://run/fl.d.ts` has them all). There is no tool per CLI verb. A server started on a laptop login adds tools that run on the laptop, such as `net`; its tool list names them.
 - A call that fails throws a `FrostlineError` (`code`, `message`, `next`); catch what you can act on. Wait with `d.wait`, check with `d.expect` and `d.look`.
 - `execute({file: PATH})` runs a check file. With a laptop login the path is on the laptop; over ssh the server and the path are on the box.
 - One connection is one agent session. Calls that name no device go to `--device NAME`, or to the session's own device, which goes down 120 s after a disconnect (`--grace S`, `--keep`). Reconnect with `--session ID` within the grace.
@@ -89,9 +89,10 @@ _12. MCP (an agent on your machine, the device on the box)_
 
 _14. A shared box (several people)_
 
-- **Team members are trusted.** Team mode keeps members from tripping over each other (own devices, own apps, refusals
-  on others' devices), but any member's app or tool code can read shared state. Only add people you'd give admin access.
-- Your default device is yours and `add` files `you/NAME`. Device reads require ownership.
+- **Team members are trusted.** Each member runs their own core, state (`~/.local/state/frostline`), apps, devices and
+  serve under their own Unix account; the OS separates them like shell accounts on a shared host. Only add people you'd
+  give shell access on the box.
+- Your default device is yours and `frostline app add` installs into your own state. Device reads require ownership.
 
 ## guide: releases
 
@@ -101,8 +102,9 @@ _15. What ships in which release_
 
 | Since | Verbs and options |
 |---|---|
-| 4.37.6 | `wait --for`; `look`; `stats` (and `up --framestats`, which every launch made unnecessary later); `ps`; `down --all --wait`; `run show` / `run list`; `logs --run`, `--service`, `--launcher`; `gc`; `ui-tree --text`; `doctor` lists the disk floor and host tools; MCP `look`, `wait`, `stats`, `ps`, `down_all`, `run_show`, `run_list`, `gc_plan`; `--deadline` on every verb; `status` `progress` during a launch; a flow result says when it left its device up; `help first-hour` and MCP `first_hour`; `report` hides typed text and `--app-arg` values in the call record; `record --status`, `--start-on-motion`, `--min-frames`, `pace_line` in a native take's summary, `--stop` on an ended take; `--strict` / `--no-wait` / `--settle-timeout` on input verbs and `effect` in their result; `wait-stable --or-after`, `--region`, `--ignore`, `--whole`; `expect --pixel`; `flow --strict`; `up --timezone`; `ready_by: system-alert`; exit 17 `still`, 18 `no-effect` |
-| 4.37.5 | `expect`; `--expect-visible` / `--expect-gone` / `--expect-change` / `--expect-navigated` on input verbs; time units and `help time`; `help VERB`, `help --all`, `help --json`; `--timeout` on every verb; `up --minutes N` (1 to 1440); `record --native`; MCP `expect` and `help` |
+| 0.1 | One path per operation (CLI = Code Mode): `app add\|list\|remove`, `device list\|types\|claim\|open-url`, `state list\|clear\|save\|restore\|rm\|push`, `frame freeze\|step\|resume\|status\|stats`, `net forward\|probe\|status`, `test xctest\|flow`, `watch`, `gesture`, `token`, `doctor`, `autopsy`; old names are removed and print their replacement; one per-user core tenancy model (no service user) |
+| 4.37.6 | `wait --for`; `look`; `down --all --wait`; `run show` / `run list`; `logs --run`, `--service`, `--launcher`; `gc`; `--deadline` on every verb; `status` `progress` during a launch; `help first-hour`; `report` hides typed text and `--app-arg` values; `record --status`, `--start-on-motion`, `--min-frames`, `--stop` on an ended take; `tap --strict`; `test flow --strict`; `expect --pixel`; `up --timezone`; exit 17 `still`, 18 `no-effect` |
+| 4.37.5 | `expect`; `--expect-visible` / `--expect-gone` / `--expect-change` / `--expect-navigated` on input verbs; time units and `help time`; `help VERB`, `help --all`, `help --json`; `up --minutes N` (1 to 1440); `record --native` |
 | earlier | everything else on this page |
 
 Flow secrets are redacted from text and reports. Screenshots and videos can still show secret pixels.
@@ -138,9 +140,9 @@ frostline status --json                       # is the session still there, and 
 frostline report --out /tmp --json            # scrubbed .tar.gz bug bundle; prints its path
 ```
 
-- Every error says why and what to run next (`next`). A failed launch says the launcher's own last line. An `error` without `next`: `frostline status`, then `doctor`.
+- Every error says why and what to run next (`next`). A failed launch says the launcher's own last line. An `error` without `next`: `frostline status`, then `autopsy` or `doctor`.
 - `error: disk` (exit 9, free space is under the floor `doctor` shows): `frostline gc --dry-run`, then `frostline gc --yes` (`touch RUN/PINNED` keeps a run).
-- `doctor` lists the app's own errors first; known runtime noise comes last.
+- `autopsy` lists the app's own errors first; known runtime noise comes last.
 - `report` writes the bundle where you are (or `--out DIR`) as your file. It never uploads; give the path to the user.
 - A command that hangs: every verb takes `--deadline S` (wall seconds) and fails with `timeout` (exit 5) instead. `--deadline` is the whole command's host-seconds limit and the only option of its kind (it is not listed in each verb's help); on verbs that wait for a condition (`expect`, `wait`) `--timeout` is that condition's own limit. To bound an `--expect-*` check use `--expect-timeout`, a label wait `--wait`.
 ## guide: media

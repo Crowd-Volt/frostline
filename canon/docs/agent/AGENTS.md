@@ -34,6 +34,6 @@ For a React Native or Expo development build, run `frostline rn up MyApp --port 
 - `frostline help --json` lists every verb, option and example; `frostline help time` explains durations.
 - Never put secrets in argv or in your output; use `--secret` / `--secrets FILE`.
 - Write recordings and reports under `/tmp` (`record /tmp/take`, `report --out /tmp`).
-- Bugs: `frostline doctor`, then `frostline report --out /tmp`, and give the user the bundle path.
-- On a laptop login, `doctor`, `status`, `run show`, `stats` and `report` are box-only: use MCP `execute` or ssh.
+- Bugs: `frostline autopsy` and `frostline doctor`, then `frostline report --out /tmp`, and give the user the bundle path.
+- On a laptop login, `run`, `gc`, `watch`, `artifacts`, `setup`, `serve`, `team` and `token` are box-only: use MCP `execute` or ssh.
 - Known failures and limits: `/opt/frostline/docs/ALPHA-KNOWN-ISSUES.md`.

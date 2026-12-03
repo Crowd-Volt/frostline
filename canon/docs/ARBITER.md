@@ -103,7 +103,7 @@ A ceiling is the kernel's bound: a slice that is over its `MemoryMax` with nothi
 
 ### The shared-cache build (round 4)
 
-The build of a new cache key peaks above 17 GiB (lab 3, 12-01) in the member's own manager; a member's share of a 32 GiB box with four members is 7.5 GiB, which gave the launch unit 5.4 GiB, so the kernel killed the build (and the holder said `building` until the 1700 s bound of its launch ran out). The ceiling bounds a member's devices; the build is the box's one-time work and is asked for as such (`build.lease`, `frostline_buildlease.py`, a member operation of the same service):
+The build of a new cache key peaks above 17 GiB in the member's own manager; a member's share of a 32 GiB box with four members is 7.5 GiB, which gave the launch unit 5.4 GiB, so the kernel killed the build (and the holder said `building` until the 1700 s bound of its launch ran out). The ceiling bounds a member's devices; the build is the box's one-time work and is asked for as such (`build.lease`, `frostline_buildlease.py`, a member operation of the same service):
 
 * **One build at a time on the box**, whoever asks: an flock held by the service's worker for as long as the lease lasts. The others wait, told whose build runs first (`wait` and `status` show it as `waiting`).
 * **It starts when the box has the memory**: `MemAvailable` of at least 20 GiB (or 70% of a smaller box). Until then it waits, naming how much is free and who runs devices. The build's wait is bounded (40 minutes), then the build ends as `failed` with that message.

@@ -53,13 +53,13 @@ macOS runner, then its XCUITests and a scripted agent drive run on a hosted Linu
 
 This is a 0.1 preview. Compatibility, speed and density figures:
 
-<!-- 0.1 numbers: parity lane -->
+<!-- parity-board-01 -->
 
 What does not work yet: [canon/docs/ALPHA-KNOWN-ISSUES.md](canon/docs/ALPHA-KNOWN-ISSUES.md).
 
 ## Security
 
-Read [SECURITY.md](SECURITY.md) before installing on any machine with sensitive data: the installer runs as root, and simulator apps run without iOS sandbox confinement.
+Read [SECURITY.md](SECURITY.md) before installing on any machine with sensitive data: the installer runs as root, installs the root namespace service (`frostline-nsd`), and runs simulator apps without iOS sandbox confinement.
 
 ## Contributing
 

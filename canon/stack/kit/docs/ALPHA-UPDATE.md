@@ -18,7 +18,7 @@ if your sudo does.
 1. Refuses on a bad `--sha256` or a tarball that is not a sealed Frostline kit (nothing is installed).
 2. Stages the new kit in `/opt/frostline-kits` and points `/opt/frostline` at it. The installer stops
    the background cache worker and runtime prefetch for the switch. Running devices keep their kit after the one-time
-   migration to versioned installs. Setup reuses the shared state in `/var/lib/frostline`, including the iOS runtime, apps and app data.
+   migration to versioned installs. Setup reuses the sealed iOS runtime from the shared store and keeps each account's apps and app data in `~/.local/state/frostline`.
 3. Setup prepares the shared launch inputs for the active kit. The cache worker launches Settings with those inputs to
    build the shared cache. Team updates wait until the cache is admitted. If warming fails or times out, the installer
    restores the old active kit and its rollback target, keeps the staged kit for retry, and exits with

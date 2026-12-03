@@ -79,8 +79,8 @@ and each device takes about two vCPUs; for more parallelism use a matrix of runn
 
 Prepare once, capture, start ephemeral runners from it:
 - the Frostline kit installed with its installer, and `frostline wait --for cache-ready` done;
-- `fl-shard-1` .. `fl-shard-4` in `frostline-users` (`sudo useradd -m -s /bin/bash -G frostline-users fl-shard-N`),
-  and the runner account allowed `sudo -n -u fl-shard-N`;
+- `fl-shard-1` .. `fl-shard-4` added as team members (`sudo useradd -m -s /bin/bash fl-shard-N` and
+  `sudo frostline team add fl-shard-N`), and the runner account allowed `sudo -n -u fl-shard-N`;
 - the fixtures' stack (for example a docker compose project bound to localhost, with mock third-party services),
   seeded once into a template, plus the flow environment template with synthetic personas;
 - `reset-fixtures.sh` at its fixed path, root-owned;

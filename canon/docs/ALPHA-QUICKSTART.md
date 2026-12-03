@@ -71,12 +71,12 @@ The MCP server has two tools. There is no tool per command.
 - `search` finds operations and their TypeScript types. The resource `frostline://run/fl.d.ts` lists them all.
 
 A server started by `mcp install` (a laptop login) adds two tools that run on the laptop: `rn` (React Native with your
-local Metro) and `forward` (a backend on your laptop).
+local Metro) and `net` (a backend on your laptop).
 
 ```js
 d.up({app: "settings"});
 d.tap("General", {expect: {visible: "About"}});
-console.log(d.look().labels);
+console.log(d.look().labels.map((l) => l.label));
 ```
 
 A call that fails throws a `FrostlineError` with a `code` and a `message`. The script can catch what it can act on, such
@@ -136,14 +136,15 @@ frostline device list                             # your devices
 frostline down --all --wait              # stop them all and check that nothing is left
 ```
 
-A laptop's `frostline help` lists what runs there, and `frostline help VERB` shows its options. Other commands (for
-example `status`, `doctor`, `report`, `stats` and `run`) are **box-only for now**: the refusal prints the ssh form. On
-the box:
+A laptop's `frostline help` lists what runs there, and `frostline help VERB` shows its options. Commands such as
+`status`, `doctor`, `autopsy`, `report` and `frame stats` also run from a laptop. Box-only commands (`run`, `gc`,
+`watch`, `artifacts`, `setup`, `serve`, `team`, `token`, `device appearance|rotate|trust|untrust` and help topics other
+than `team`) print the `ssh` form on refusal. On the box:
 
 ```sh
-frostline doctor                  # check the machine
+frostline doctor                         # check the machine, kit and tools
 frostline status                         # state, time left, the background job
-frostline frame stats --seconds 5              # frame rate, memory and CPU for one window
+frostline frame stats --seconds 5        # frame rate, memory and CPU for one window
 frostline run check.ts                   # the same scripts that MCP execute runs
 frostline run show                       # what the last run was and how it ended
 frostline help --json                    # every command, option and exit code
@@ -171,7 +172,7 @@ animation as it runs, `record`, `d.watch` and `d.motion` need no freezing. From 
 `step`, `resume` and `status` need the admin scope, in the CLI and in `d.frame` alike; `frame stats` needs drive.
 
 **Clean state.** `frostline up MyApp --clear-state` (or `relaunch --clear-state`) erases the app's saved data and
-keychain items first; `--keep-keychain` keeps the keychain. Saved data otherwise survives `down` and `up`.
+keychain items first (`up --keep-keychain` keeps the keychain). Saved data otherwise survives `down` and `up`.
 
 **Devices.** On a team box your plain `up` uses your own device. `--device NAME`, or `export FROSTLINE_DEVICE=NAME`,
 picks another of yours. If two or more of yours are up, name one.
@@ -179,7 +180,7 @@ picks another of yours. If two or more of yours are up, name one.
 ### Tests (on the box; needs a Mac once)
 
 XCTest needs Xcode's XCTest files, which are not in the kit. Copy Xcode.app (26.6 or later) from a Mac and add them with
-the installer. `test --list` works without them.
+the installer. `frostline test xctest PATH --list` works without them.
 
 ```sh
 sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /var/tmp/Xcode.app    # once per machine
@@ -191,11 +192,12 @@ Maestro-style YAML flows run with `frostline test flow app.yaml` (a subset of Ma
 
 ### When something goes wrong
 
-From anywhere: `frostline device list`, `frostline look --raw`, `frostline look --out s.png`, `frostline logs --native --tail 40`.
+From anywhere: `frostline device list`, `frostline look --raw`, `frostline look --out s.png`, `frostline logs --native --tail 40`,
+`frostline autopsy`, `frostline doctor`, `frostline report --out /tmp`.
 On the box:
 
 ```sh
-frostline doctor                         # why the last launch failed
+frostline autopsy                        # why the last launch failed
 frostline logs --run last --native       # logs of a run that has ended
 frostline report --out /tmp              # one scrubbed .tar.gz bug bundle; it never uploads anything
 frostline gc --dry-run                   # disk: what can be removed (gc --yes removes it)
@@ -217,17 +219,21 @@ sudo bash ./install-RELEASE.sh --yes --team
 |---|---|
 | Add a person (the account must exist: `sudo adduser NAME`) | `sudo frostline team add NAME` |
 | New invite, or the old login expired | `sudo frostline team invite NAME` |
-| Withdraw an unused invite | `sudo frostline team invite --revoke ID` |
-| List people, remove one | `sudo frostline team ls`, `sudo frostline team remove NAME` |
-| Make somebody an admin | `sudo usermod -aG frostline-admin NAME` |
+| Withdraw an unused invite | `sudo frostline team invite --revoke ID NAME` |
+| List people or devices, remove a person | `sudo frostline team ls`, `sudo frostline team ls --devices`, `sudo frostline team remove NAME` |
+| Make somebody an admin, or set a device cap | `sudo frostline team set NAME --admin`, `sudo frostline team set NAME --slots 6` |
+| Set the box-wide device cap | `sudo frostline team box --slots 24` |
 
-**Team members are trusted.** Team mode keeps people out of each other's way: each has their own devices and apps, and a
-device's screen, tree, logs and recordings are readable by its owner. It is not a security boundary: a member's app or
-tool code can read shared state and take over other members' devices. Add only people you would give admin access.
+**Team members are trusted.** Each member runs their own core, state (`~/.local/state/frostline`), apps, devices and
+serve under their own Unix account. The OS separates members like shell accounts on a shared host: it does not defend
+against a member with root or a kernel exploit, and members share CPU, memory, disk and network. Add only people you
+would give shell access on the box.
 Details: [SECURITY.md](https://github.com/crowd-volt/frostline/blob/main/SECURITY.md).
 
-Each member has their own serve (a port from 7401 up). `team add` and `team invite` switch it on; upgrades restart the
-ones that are on. To switch one off: `sudo systemctl disable --now frostline-serve@NAME`.
+Each member has their own user unit `frostline-serve.service` (a port from 7401 up). `team add` and `team invite`
+switch it on; upgrades restart the ones that are on. To switch one off: as the member,
+`systemctl --user disable --now frostline-serve.service` (or as root,
+`sudo systemctl --machine=NAME@.host --user disable --now frostline-serve.service`).
 
 ### How a laptop reaches the box
 
@@ -235,17 +241,17 @@ The invite pins the serve's key, so a proxy that ends TLS in the middle cannot w
 connection to the serve.
 
 - **Tailnet.** Nothing to set up: the invite names the box's tailnet address.
-- **VPN or private network.** Name one address of the box, restart the serves and make a new invite. Open TCP
+- **VPN or private network.** Name one address of the box, restart each member's serve and make a new invite. Open TCP
   7401-7499 to your laptops only.
 
   ```sh
   echo 192.168.1.20 | sudo tee /etc/frostline/serve-listen    # root-owned; loopback, private, link-local or tailnet only
-  sudo systemctl restart 'frostline-serve@*'
+  sudo systemctl --machine=NAME@.host --user restart frostline-serve.service
   sudo frostline team invite NAME
   ```
 
-  If a serve does not come back, fix or remove the file, then, per member:
-  `sudo systemctl reset-failed frostline-serve@NAME && sudo systemctl restart frostline-serve@NAME`.
+  If a member's serve does not come back, fix or remove the file, then:
+  `sudo systemctl --machine=NAME@.host --user reset-failed frostline-serve.service && sudo systemctl --machine=NAME@.host --user restart frostline-serve.service`.
 - **ssh tunnel.** With no tailnet and no `serve-listen`, a serve listens on loopback.
 
   ```sh
@@ -269,7 +275,7 @@ connection to the serve.
 - Apps run in software on Linux. Some frameworks draw wrong or not at all; there is no camera.
 - Speed, density and compatibility figures for 0.1:
 
-<!-- 0.1 numbers: parity lane -->
+<!-- parity-board-01 -->
 
 - A laptop login covers driving devices, adding apps, forwarding and MCP. Some commands are box-only for now.
 - The macOS and Linux laptop programs ship in the kit; the install line has not been run end to end on a Mac yet.

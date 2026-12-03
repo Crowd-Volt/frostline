@@ -5,7 +5,7 @@ What does not work, and what behaves differently from what you may expect. The q
 
 ## Compatibility, speed and density
 
-<!-- 0.1 numbers: parity lane -->
+<!-- parity-board-01 -->
 
 ## Apps
 
@@ -35,9 +35,9 @@ What does not work, and what behaves differently from what you may expect. The q
 - **One serve port on a one-person box.** `frostline serve invite` uses port 7400; if another account's program holds it,
   no invite is made. A one-person box serves its tailnet address or loopback (ssh tunnel); for a VPN or private-network
   address use team mode.
-- **Some commands are box-only for now** (for example `status`, `doctor`, `report`, `stats`, `run`, `motion`, `frame`,
-  `snapshot` and most help topics). The refusal gives the reason and the ssh form. In MCP `execute`, the matching `d.*`
-  operations work where `search` lists them.
+- **Some commands are box-only for now** (`run`, `gc`, `watch`, `artifacts`, `setup`, `serve`, `team`, `token`,
+  `device appearance|rotate|trust|untrust`, and help topics other than `team`). The refusal gives the reason and the ssh
+  form. In MCP `execute`, the matching `d.*` operations work where `search` lists them.
 - An invite works once and for 24 hours. The login it makes lasts 90 days.
 - A command or option can be newer on the box than on the laptop: `frostline update` fetches the box's build.
 - The macOS install line has not been run end to end on a Mac yet.
@@ -66,13 +66,13 @@ What does not work, and what behaves differently from what you may expect. The q
 - A session ends after 23 minutes by default. `up --minutes` takes 1 to 1440.
 - **Capacity.** A box takes 5 devices for every 8 CPUs (`FROSTLINE_MAX_DEVICES`, set by the admin, changes it), and a new
   device needs about 2.5 GB of free memory. A full box refuses `up` with error `full` and lists the holders.
-- On a team box one member can have 3 devices up (`/etc/frostline/member-device-cap` changes it).
+- On a team box one member can have 6 devices up by default (24 box-wide; `sudo frostline team set NAME --slots N` and
+  `sudo frostline team box --slots N` change them).
 - A device that stays up for many hours slowly uses more memory. Stop it and start it again now and then.
 - If the simulator's server process dies, the session keeps its device until `frostline down`. `status` and `run show`
   say `ended` with the reason `server-died`.
-- `up` as root or as the `frostline` service user on a team box takes the box's single session, which blocks members'
-  launches until it ends. Run `up` from your own account.
-- **Frame stepping** (`frame`, `d.frame`, `take --frame-step`) works on every running device: no relaunch. A device
+- On a team box, only accounts added with `sudo frostline team add NAME` can run devices.
+- **Frame stepping** (`frame`, `d.frame`) works on every running device: no relaunch. A device
   started with `--variant noframestep` or `--time-scale`, a `frostline test xctest` run, or a box whose admin wrote `off` in
   `/etc/frostline/frame-step` answers `unsupported` with why and the next step. While the clock is frozen, `tap X Y`,
   `swipe` and `key` go out at the next step; commands that read the screen to act are refused. The box's own copies of
@@ -90,27 +90,27 @@ What does not work, and what behaves differently from what you may expect. The q
 
 ## Team boxes and isolation
 
-- **Team members are trusted.** Team mode gives each member their own devices and apps, and a device's reads are for its
-  owner. It is not a security boundary against a member's own code: every member's apps and tools run as one service
-  user, so that code can read shared state (other members' device records, saved app data, logs, and while a `test` runs
-  its test products and `--same-path` copies, plus the results of a `test --headless`, which the device must be able to
-  read) and stop their device processes. Add only people you would give admin access.
+- **Team members are trusted.** Each member runs their own core, state (`~/.local/state/frostline`), apps, devices and
+  serve under their own Unix account. The OS separates members like shell accounts on a shared host (uids, home folders,
+  private core sockets, per-member user slices): it does not defend against a member with root or a kernel exploit, and
+  members share CPU, memory, disk and network. Add only people you would give shell access on the box.
 - **The launch guard is not a hardened sandbox.** Run only apps and people you trust.
-- **Root helpers.** The service user can run five narrow helpers as root (see SECURITY.md). They check their arguments,
-  and member code is not known to reach root through them. They have had internal review, not an external audit.
+- **Root namespace service.** There is no `frostline` service user and no sudoers allow-list. One root service
+  (`frostline-nsd`, see SECURITY.md) prepares mount namespaces, enforces team slot caps and holds forward leases. It has
+  had internal review, not an external audit.
 - **A full firewall flush** (`nft flush ruleset`, which needs root) removes the device-address guard for a short time,
   usually well under a second, until it is put back. A connection in that window reaches an unprotected listener.
 - **Page merging (KSM)** is for single-owner boxes only (`install.sh --single-owner`). It saves memory between devices but
   is a timing side channel between them, so team boxes refuse it.
 - **FUSE `user_allow_other`:** keep it off in `/etc/fuse.conf` (the default). With it on, a FUSE mount in a launch folder
-  can make `frostline autopsy` and the runtime image helper wait forever. The installer warns.
+  can make `frostline autopsy` wait forever. The installer warns.
 
 ## Install, updates and disk
 
 - Requirements, and the machines that are refused: INSTALL.md.
 - An update that changes the runtime rebuilds the shared cache once. Launches are slower until it is done
   (`frostline wait --for cache-ready`).
-- The `--state` folder's parent folders must be owned by root and writable only by root, with no symlink in the path.
+- The `--prefix` folder's parent folders must be owned by root and writable only by root, with no symlink in the path.
 - Each kit keeps its own runtime views (about 0.5 GB each). Setup, `update` and the daily cleanup remove old ones.
   `frostline gc --dry-run` shows what else can go.
 

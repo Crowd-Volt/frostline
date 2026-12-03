@@ -7,7 +7,7 @@ description: Use when running an arm64 iOS simulator build on arm64 Linux with F
 
 ## The model
 
-Use your own device. In a shell, `export FROSTLINE_DEVICE=NAME` once or pass `--device NAME`. MCP `execute` takes `device`: the name of a device you started (`frostline --device NAME up APP`); left out, it is your session's own. In a script `d` is that device. `d.on("b")` (the same as `d.on({name: "b"})`) is another of yours, same API; it starts nothing by itself: `d.on("b").up("App")` starts it, `.down()` stops it. On a team box your device names are yours alone, only you can see, drive or stop them, and a cap (3 by default) limits how many run: "device cap reached (N)". Address the screen in points from the top-left. Durations are app time unless marked as wall time. Read `ok`, then `error` and `next` on failure.
+Use your own device. In a shell, `export FROSTLINE_DEVICE=NAME` once or pass `--device NAME`. MCP `execute` takes `device`: the name of a device you started (`frostline --device NAME up APP`); left out, it is your session's own. In a script `d` is that device. `d.on("b")` (the same as `d.on({name: "b"})`) is another of yours, same API; it starts nothing by itself: `d.on("b").up("App")` starts it, `.down()` stops it. On a team box your device names are yours alone, only you can see, drive or stop them, and slot caps (6/member, 24/box by default) limit how many run (`busy`/`full`). Address the screen in points from the top-left. Durations are app time unless marked as wall time. Read `ok`, then `error` and `next` on failure.
 
 ## Code mode first
 
@@ -20,7 +20,7 @@ Use MCP `execute` (on the box also `frostline run check.ts`) for anything with m
 - **Typing:** `d.type` types key by key (about 13 s a call, ASCII, exact for masked fields); `via: "text"` takes about 0.9 s and handles emoji and accents.
 - **Namespaces:** `d.watch({target, during})` checks a region while an action runs; `d.motion` (motion capture and analysis), `d.frame` (freeze, step exact frames: any running device; animations need no freeze: `record`, `d.watch`, `d.motion`, real time, frames can drop), `d.net` (probe, status), `d.state` (app data), `d.device` (rotation, appearance, URLs), `d.test` (XCTest, flows), `d.artifacts` (retained files).
 - **CLI only:** `frostline app add`, `record`, `artifacts save`, `report`. **MCP tools on a laptop login, run there:** `rn`, `net`.
-- **Laptop login:** CLI `run`, `status`, `doctor`, `report`, `autopsy` are box-only; use `execute` (`d.status`, `d.autopsy`) or ssh.
+- **Laptop login:** `run` and host/admin commands (plus `artifacts` and box-only help topics) are box-only; use `execute` or ssh (`frostline help` lists laptop commands).
 
 To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. `setTimeout` throws. A script call is the CLI path camelCased (`device open-url URL` is `d.device.openUrl(URL)`, `state push` is `d.state.push`); an option `fooBar` is `--foo-bar`, `expect: {visible}` is `--expect-visible`, and the one required string is the CLI's first positional. Three carry more than their name (the CLI waits for the screen itself; `--no-settle` skips that):
 
