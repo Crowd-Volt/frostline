@@ -123,7 +123,8 @@ def build(args: argparse.Namespace) -> int:
             str(kit / "stack/tools/frostline.py"),
             "setup",
             "--derive",
-        ],
+        ]
+        + (["--xctest-platform", args.xctest_platform] if args.xctest_platform else []),
     ]
     script = f'set -e; mount --bind "$1" {STATE_TARGET}; umask {BUILD_UMASK:03o}; cd /; "${{@:2}}"'
     rc = 0
@@ -1093,6 +1094,7 @@ def main(argv: list[str]) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build")
     b.add_argument("--min-free-gb", type=int, default=0)
+    b.add_argument("--xctest-platform")
     b.add_argument("setup_args", nargs="*")
     p = sub.add_parser("publish")
     p.add_argument("--account", required=True)

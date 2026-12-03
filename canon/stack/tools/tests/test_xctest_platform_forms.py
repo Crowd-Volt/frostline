@@ -4,6 +4,7 @@ with every place it looked at, and setup's hint table turns that into one line w
 Run: python3 -m unittest canon/stack/tools/tests/test_xctest_platform_forms.py"""
 from _scratch import scratch_dir
 import importlib.util
+import plistlib
 import sys
 import tempfile
 import unittest
@@ -45,6 +46,17 @@ class PlatformForms(unittest.TestCase):
         self.assertIn(str(empty / PLAT / 'Library/Frameworks'), msg)
         self.assertIn('Xcode.app (26.6 or later)', msg)
         self.assertTrue(msg[-600:].find('holds no iPhoneSimulator platform') >= 0)   # setup keeps the last 600 chars
+
+    def test_the_xcode_release_is_read_from_dtxcode_not_the_framework_version(self) -> None:
+        # XCTest.framework says 16.0 in every Xcode 26; a hosted macos-26 runner's Xcode 26.6 (17F113) was refused as "16.0"
+        info = self.dev / 'Library/Frameworks/XCTest.framework/Info.plist'
+        for dtxcode, release in (('2660', (26, 6)), ('2720', (27, 2)), ('2630', (26, 3))):
+            info.write_bytes(plistlib.dumps({'CFBundleShortVersionString': '16.0', 'DTXcode': dtxcode, 'DTXcodeBuild': '17F109'}))
+            self.assertEqual(D.xctest_version(self.dev), ('16.0', '17F109', release))
+        self.assertGreaterEqual((26, 6), D.XCT_MIN)
+        self.assertLess((26, 3), D.XCT_MIN)
+        info.unlink()
+        self.assertEqual(D.xctest_version(self.dev), (None, None, ()))
 
     def test_setup_hint_matches(self):
         src = (TOOLS / 'frostline_setup.py').read_text()

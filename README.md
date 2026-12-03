@@ -37,7 +37,7 @@ The full path, agent setup and limits: [canon/docs/ALPHA-QUICKSTART.md](canon/do
 release page, then:
 
 ```sh
-sha256sum -c SHA256SUMS && sudo bash ./install-RELEASE.sh --yes --keep-prev    # add --team for several people
+sha256sum -c --ignore-missing SHA256SUMS && sudo bash ./install-RELEASE.sh --yes --keep-prev    # add --team for several people
 frostline doctor
 frostline up settings
 frostline look --raw
@@ -45,6 +45,9 @@ frostline down --all --wait
 ```
 
 Details: [INSTALL.md](INSTALL.md).
+
+**You want iOS tests in CI.** Copy [the GitHub Actions workflow](canon/ci/examples/ios-on-linux/): your app is built on a
+macOS runner, then its XCUITests and a scripted agent drive run on a hosted Linux arm64 runner.
 
 ## Status and limits
 
@@ -56,7 +59,7 @@ What does not work yet: [canon/docs/ALPHA-KNOWN-ISSUES.md](canon/docs/ALPHA-KNOW
 
 ## Security
 
-Read [SECURITY.md](SECURITY.md) before installing on any machine with sensitive data: the installer runs as root, installs scoped `sudo` helpers, and runs simulator apps without iOS sandbox confinement.
+Read [SECURITY.md](SECURITY.md) before installing on any machine with sensitive data: the installer runs as root, and simulator apps run without iOS sandbox confinement.
 
 ## Contributing
 

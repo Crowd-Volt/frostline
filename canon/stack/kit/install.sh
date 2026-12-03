@@ -15,7 +15,12 @@
 #   --prefix DIR      code root, FROSTLINE_HOME (default /opt/frostline; root-owned, read-only)
 #   --user NAME       the account Frostline is installed for (default: the account that ran sudo; a root install names one)
 #   --state DIR       the account's state root, FROSTLINE_STATE (default ~NAME/.local/state/frostline; never under /run or /tmp)
-#   --no-setup        skip `frostline setup` (the iOS runtime from Apple, about 12 min) at the end
+#   --no-setup        install without the iOS runtime (no download); run the installer again without it to add the runtime
+#   --import-from PATH  take the runtime from files you got from Apple instead of downloading it: the runtime .dmg, an
+#                     exported .simruntime, or a RuntimeRoot folder. Every file is checked against the pinned manifest
+#   --xctest-platform DIR  your Xcode (26.6 or later, copied from a Mac: Xcode.app or its iPhoneSimulator.platform), for
+#                     `frostline test xctest`. To add or change it later: sudo bash /opt/frostline/install/install.sh --yes
+#                     --xctest-platform DIR
 #   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead)
 #   --keep-prev       on an upgrade, keep the previous kit (PREFIX-kits/prev) even when no device uses it any more
 #   --single-owner    one person (or one CI job) owns every device on this box: start the kernel's page merging (ksmd) at
@@ -54,7 +59,7 @@ set -euo pipefail
 
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
-TEAM=0; BOX_SLOTS=24; LOWPORTS=1; VERBOSE=0; ASK=0; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""
+TEAM=0; BOX_SLOTS=24; LOWPORTS=1; VERBOSE=0; ASK=0; IMPORT_FROM=""; XCTEST=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -65,6 +70,8 @@ while [ $# -gt 0 ]; do
     --user) ACCOUNT="$2"; shift ;;
     --kit) KIT="$2"; shift ;;
     --no-setup) RUN_SETUP=0 ;;
+    --import-from) IMPORT_FROM="$2"; shift ;;
+    --xctest-platform) XCTEST="$2"; shift ;;
     --no-prewarm) PREWARM=0 ;;
     --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
     --single-owner) SINGLE_OWNER=1 ;;   # lab 5 r34: KSM page merging of devices (root's ruling: single-owner boxes only)
@@ -77,7 +84,7 @@ while [ $# -gt 0 ]; do
     --force) FORCE=1 ;;
     -v|--verbose) VERBOSE=1 ;;
     --lab-validation) LABVAL=1 ;;
-    -h|--help) sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo pipefail$/{/^set /!s/^# \{0,1\}//p;}' "$0"; exit 0 ;;
     *) echo "install.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -128,7 +135,9 @@ prefix_parents_ok() {   # prefix_parents_ok PREFIX: prints why it is refused and
   return 0
 }
 if ! bad_prefix=$(prefix_parents_ok "$PREFIX"); then
-  echo "install.sh: --prefix $PREFIX is refused: $bad_prefix. Every folder above the kit prefix must be root-owned and writable only by root (default /opt/frostline)" >&2; exit 2
+  # a root-owned folder that only its mode disqualifies (GitHub-hosted runners ship /opt as 777): one command fixes it
+  case "$bad_prefix" in ("/"*" (owner uid $ROOT_UID, mode "*) prefix_fix=". Fix: sudo chmod go-w ${bad_prefix%% (*}" ;; (*) prefix_fix="" ;; esac
+  echo "install.sh: --prefix $PREFIX is refused: $bad_prefix. Every folder above the kit prefix must be root-owned and writable only by root (default /opt/frostline)$prefix_fix" >&2; exit 2
 fi
 # The account's user manager: units of its own, owned and run by it. The installer reaches it as root with the account's own
 # bus address (no password): this is also how it asks for the core to be held, restarted and enabled.
@@ -139,20 +148,32 @@ user_cmd() {
   local h; h=$(getent passwd "$1" 2>/dev/null | cut -d: -f6)
   AS=(setsid -w runuser -u "$1" -- env -i -C / HOME="${h:-/}" USER="$1" LOGNAME="$1" SHELL=/bin/sh PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}")
 }
-# The account gets no descriptor of the installer's but its own three, and none of those is the admin's terminal (a process it
-# leaves behind could read what the admin types next, or write on the screen): a terminal on stdin becomes /dev/null, a
-# terminal on stdout or stderr a pipe of its own, so what a caller captures or pipes stays as it was. The install lock is
-# closed too. umask 022, whatever the administrator's is.
+# The account gets no descriptor of the installer's: its stdin is /dev/null (a process it leaves behind could read what the
+# admin types next, or the rest of a script piped into root), unless the caller says AS_STDIN=1 for a pipe it made for this
+# program; its stdout and stderr are pipes of its own, never the terminal or root's install log, so what a caller captures or
+# redirects stays as it was. The install lock is closed too. umask 022, whatever the administrator's is.
+AS_STDIN=
 as_user() {
   local -a AS; user_cmd "$1"; shift
   ( umask 022; set -o pipefail
     if [ -n "${install_lock:-}" ]; then exec {install_lock}>&-; fi
-    if [ -t 0 ]; then exec </dev/null; fi
-    if [ -t 1 ] && [ -t 2 ]; then "${AS[@]}" "$@" 2>&1 | cat
-    elif [ -t 1 ]; then "${AS[@]}" "$@" | cat
-    elif [ -t 2 ]; then { "${AS[@]}" "$@" 2>&1 1>&3 3>&- | cat >&2; } 3>&1
-    else exec "${AS[@]}" "$@"
+    if [ "$AS_STDIN" != 1 ] || [ -t 0 ]; then exec </dev/null; fi
+    if [ /dev/fd/1 -ef /dev/fd/2 ]; then "${AS[@]}" "$@" 2>&1 | cat
+    else { "${AS[@]}" "$@" 2>&1 1>&3 3>&- | cat >&2 3>&-; } 3>&1 | cat
     fi )
+}
+# extract_account NAME: the system account root's setup runs 7-Zip as on a .dmg the caller named. Nothing else is ever its: no
+# login, no home, no group of anyone's. An account of that name that can log in is someone's, and refused.
+extract_account() {
+  local entry uid gid shell
+  if ! entry=$(getent passwd "$1"); then
+    useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$1" || return 1
+    entry=$(getent passwd "$1") || return 1
+  fi
+  IFS=: read -r _ _ uid gid _ _ shell <<< "$entry"
+  case "$shell" in */nologin|*/false) [ "$uid" != 0 ] && [ "$gid" != 0 ] && return 0 ;; esac
+  echo "the account $1 can log in or is root's: it is not the installer's. Remove it (userdel $1) and run the installer again" >&2
+  return 1
 }
 as_account() { as_user "$ACCOUNT" XDG_RUNTIME_DIR="/run/user/$ACCOUNT_UID" "$@"; }
 user_ctl() { as_account DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$ACCOUNT_UID/bus" systemctl --user "$@"; }
@@ -177,9 +198,11 @@ if [ "$MODE" = uninstall ]; then
     /etc/systemd/user/frostline-forward-broker.socket /etc/systemd/user/frostline-forward-broker.service
   user_ctl daemon-reload >/dev/null 2>&1 || true
   echo "install.sh: the core's user units are removed for $ACCOUNT"
-  echo "install.sh: the kit ($PREFIX, ${PREFIX}-kits), your state ($STATE) and /usr/local/bin/frostline stay; remove them by hand for a full uninstall."
+  echo "install.sh: the kit ($PREFIX, ${PREFIX}-kits), your state ($STATE), /usr/local/bin/frostline and the account frostline-extract stay; remove them by hand for a full uninstall."
   exit 0
 fi
+# run from the installed kit (PREFIX/install/install.sh), to add to it or to resume: that kit
+if [ -z "$KIT" ] && [ "$(realpath -q -- "$(dirname "$0")")" = "$(realpath -q -- "$PREFIX/install")" ]; then KIT=$(realpath -- "$PREFIX"); fi
 if [ -z "$KIT" ]; then   # the newest kit next to this script, then in the current directory
   KIT=$(ls -t -- "$(dirname "$0")"/frostline-kit-*.tar{,.zst} ./frostline-kit-*.tar{,.zst} 2>/dev/null | head -1 || true)
 fi
@@ -263,7 +286,7 @@ warn() { say WARN "$1" "${2:-}"; }
 PHASE=preflight
 doit() { # doit "what" cmd...: in the install phase run it (output to the log) and print one line; else report
   local d="$1"; shift
-  if [ "$PHASE" != apply ]; then would "$d" "$*"; return 0; fi
+  if [ "$PHASE" != apply ]; then if [ "$VERBOSE" = 1 ]; then would "$d" "$*"; else would "$d"; fi; return 0; fi
   local t=$(date +%s); log "RUN $d: $*"
   if [ "$VERBOSE" = 1 ]; then "$@" 2>&1 | tee -a "$LOG"; rc=${PIPESTATUS[0]}; else "$@" >> "$LOG" 2>&1; rc=$?; fi
   if [ "$rc" = 0 ]; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
@@ -927,8 +950,72 @@ runtime_here() {
   for root in "$1" "$store"; do [ ! -d "$root/cache/runtimes/ios-26.5-23F77-arm64" ] || return 0; done
   return 1
 }
+# others_can_write PATH: prints the first of PATH and its parents that an account other than root and the caller (SUDO_UID) can
+# change, and who: its owner, every account, or a group with such a member (a user's own group has none). A sticky parent such as
+# /tmp does not count for its write bits: others cannot rename what is below it.
+OTHERS_CAN_WRITE_PY='
+import grp, os, pwd, stat, sys
+path, trusted = sys.argv[1], {0, int(sys.argv[2])}
+def name(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return "uid %d" % uid
+def members(gid):
+    found = {p.pw_uid for p in pwd.getpwall() if p.pw_gid == gid}
+    try:
+        listed = grp.getgrgid(gid).gr_mem
+    except KeyError:
+        listed = []
+    for member in listed:
+        try:
+            found.add(pwd.getpwnam(member).pw_uid)
+        except KeyError:
+            pass
+    return found
+p = path
+while True:
+    s = os.lstat(p)
+    shut = p != path and s.st_mode & stat.S_ISVTX
+    why = None
+    if s.st_uid not in trusted:
+        why = "belongs to " + name(s.st_uid)
+    elif s.st_mode & 0o002 and not shut:
+        why = "can be written by every account"
+    elif s.st_mode & 0o020 and not shut:
+        others = sorted(members(s.st_gid) - trusted)
+        if others:
+            why = "can be written by " + ", ".join(map(name, others[:3]))
+        elif "system.posix_acl_access" in os.listxattr(p):
+            why = "has an access list that lets more accounts write"
+    if why:
+        print(p, why)
+        break
+    if p == "/":
+        break
+    p = os.path.dirname(p)
+'
+others_can_write() { python3 -I -c "$OTHERS_CAN_WRITE_PY" "$1" "${SUDO_UID:-0}"; }
 dfp="$STATE"; while [ ! -e "$dfp" ] && [ "$dfp" != / ]; do dfp=$(dirname "$dfp"); done   # canon4.26: STATE may be its own disk
 free_gb=$(df --output=avail -BG "$dfp" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
+if [ -n "$IMPORT_FROM" ]; then   # setup runs from /, so the path it is given is the resolved one
+  if import_real=$(realpath -e -- "$IMPORT_FROM" 2>/dev/null); then IMPORT_FROM=$import_real; ok "import" "$IMPORT_FROM"
+  else bad "import" "$IMPORT_FROM does not exist: pass the runtime .dmg, .simruntime or RuntimeRoot you got from Apple"; fi
+fi
+for src in "$IMPORT_FROM" "$XCTEST"; do   # what is imported is what every account of this box then runs
+  [ -n "$src" ] && [ -e "$src" ] || continue
+  loose=$(others_can_write "$(realpath -- "$src")") || loose="$src could not be checked"
+  [ -z "$loose" ] || warn "source" "$loose, so what is imported can be changed by more than root and you: import a copy that only root or you can write"
+done
+if [ -n "$XCTEST" ]; then
+  if [ "$RUN_SETUP" = 0 ]; then bad "xctest platform" "it is derived onto the runtime: drop --no-setup"
+  elif xct_real=$(realpath -e -- "$XCTEST" 2>/dev/null); then XCTEST=$xct_real; ok "xctest platform" "$XCTEST"
+  else bad "xctest platform" "$XCTEST does not exist: pass the iPhoneSimulator.platform/Developer folder of your Xcode"; fi
+  # adding it changes what the account's namespace mounts, so the namespace is made again: a device up in the old one could
+  # not be cleaned up from the new one (MEASURED: its `down` answered cleanup-failed)
+  live=$(as_account "$WRAP" ps --json 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("live",0))' 2>/dev/null) || live=0
+  [ "${live:-0}" = 0 ] || bad "devices up" "$live up: end them first (frostline down --all --wait)"
+fi
 if runtime_here "$STATE"; then need_gb=20; why_gb="the runtime is already here; launches need about 5 GB each"
 else need_gb=$FLOOR_DISK_GB; why_gb="17 GB runtime, about 18 GB more while setting up, plus launches"; fi
 # alpha-4.38.5 team box: 21 GB free against the 20 GB floor. The prune that follows an install comes too late for an upgrade
@@ -1095,14 +1182,6 @@ apply_sysctl_floors() {
       rc=1
     fi
   done
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    key=${line##*: }; key=${key%% = *}
-    for entry in "${floors[@]}"; do [ "${entry%% = *}" = "$key" ] && minimum=${entry##* = }; done
-    printf 'sysctl: %s is loaded after %s and sets a value below the floor (needs at least %s); it would lower the setting again at boot. Raise or remove it.\n' \
-      "$line" "$SYSCTL_FILE" "$minimum" >&2
-    rc=1
-  done < <(sysctl_later_overrides)
   [ "$changed" = 1 ] || echo "sysctl: nothing to change"
   return "$rc"
 }
@@ -1137,7 +1216,8 @@ CPU_MODEL=$(lscpu 2>/dev/null | awk -F: '/Model name/{gsub(/^ +/,"",$2);print $2
 if [ "$MODE" = install ] && [ "$ASK" = 1 ]; then
   echo
   echo "  It will install Frostline ${KIT_VER} into $PREFIX, keep its state in $STATE (account \"$ACCOUNT\"),"
-  [ "$RUN_SETUP" = 1 ] && echo "  then download Apple's iOS 26.5 simulator runtime (8.5 GB, anonymous) and check every file, then build this machine's shared cache once. About 12 minutes."
+  if [ "$RUN_SETUP" = 1 ] && [ -n "$IMPORT_FROM" ]; then echo "  then copy the iOS simulator runtime from $IMPORT_FROM and check every file, then build this machine's shared cache once."
+  elif [ "$RUN_SETUP" = 1 ]; then echo "  then download Apple's iOS 26.5 simulator runtime (8.5 GB, anonymous) and check every file, then build this machine's shared cache once. About 12 minutes."; fi
   printf "  Go ahead? [Y/n] "; read -r ans || ans=n
   case "$ans" in (''|y|Y|yes|YES) ;; (*) echo "  Nothing was changed."; exit 0;; esac
 fi
@@ -1231,6 +1311,12 @@ elif [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then say INFO "Shader c
 if [ ${#want[@]} -gt 0 ] || ! cmp -s "$SYSCTL_FILE" <(sysctl_config); then
   doit "Kernel settings (inotify, map count, pids)" apply_sysctl_floors
 fi
+# A line that another owner loads after Frostline's file wins at the next boot (GitHub's runner images pin two in /etc/sysctl.conf).
+# The values in force now are at the floors, so the install goes on; Frostline edits no file that is not its own.
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  warn "sysctl after a reboot" "$line is loaded after $SYSCTL_FILE and lowers that setting again at the next boot: raise or remove the line"
+done < <(sysctl_later_overrides)
 
 # ---- 4. the account and lingering --------------------------------------------------------------------------------------
 # Frostline runs in the account's own systemd user manager, which must run without a login: lingering. A person may turn it on for
@@ -1530,7 +1616,7 @@ move_old_layout() {
     [ -d "$OLD_STATE/$u" ] && [ ! -L "$OLD_STATE/$u" ] || continue
     as_account test ! -e "$STATE/$u" && as_account test ! -L "$STATE/$u" || continue   # never over what the account already has
     as_account rm -rf -- "$STATE/$u.moving" && as_account mkdir -m 0700 -- "$STATE/$u.moving" || return 1
-    as_user "$OLD_SVC" tar --sparse -C "$OLD_STATE" -cf - -- "$u" | as_account tar --strip-components=1 --no-same-owner --no-same-permissions -C "$STATE/$u.moving" -xf - || return 1
+    as_user "$OLD_SVC" tar --sparse -C "$OLD_STATE" -cf - -- "$u" | AS_STDIN=1 as_account tar --strip-components=1 --no-same-owner --no-same-permissions -C "$STATE/$u.moving" -xf - || return 1
     as_account chmod 0700 -- "$STATE/$u.moving" && as_account mv -T -- "$STATE/$u.moving" "$STATE/$u" || return 1
   done
   echo "moved: $MOVE_DIRS from $OLD_STATE to $STATE (the old state is untouched)"
@@ -1597,11 +1683,28 @@ if [ "$PHASE" = apply ]; then
   doit "The account's device namespace" bash "$PREFIX/install/userns-setup.sh" --account "$ACCOUNT" --kits "$KITS" --kit "$(readlink -f -- "$PREFIX")" $([ "$LOWPORTS" = 1 ] || echo --no-low-ports)
   # The runtime, its derived inputs and the machine record are built ONCE, by root, into the shared store the account's namespace
   # mounts read-only (frostline_store.py build); the account's view of it must exist before its namespace (and so its core) starts.
-  log "RUN frostline_store.py build"
-  if ! python3 -B "$PREFIX/stack/tools/frostline_store.py" build --min-free-gb "$SETUP_KEEP_FREE_GB"; then
-    printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
+  # what the store's machine record binds a namespace to: the kit, the runtime and the derived trees (empty before a first build)
+  store_inputs(){ python3 -I -c 'import json
+try:
+    m = json.load(open("/var/lib/frostline-store/machine.json"))
+    print(json.dumps([m.get(k) for k in ("kit_recipe_sha256", "runtime_base", "derived")], sort_keys=True))
+except (OSError, ValueError):
+    pass'; }
+  inputs_before=$(store_inputs)
+  doit "The account that unpacks a .dmg" extract_account frostline-extract
+  if [ "$RUN_SETUP" = 1 ]; then
+    log "RUN frostline_store.py build"
+    if ! python3 -B "$PREFIX/stack/tools/frostline_store.py" build --min-free-gb "$SETUP_KEEP_FREE_GB" \
+        ${XCTEST:+--xctest-platform "$XCTEST"} -- ${IMPORT_FROM:+--import-from "$IMPORT_FROM"}; then
+      printf '\n  %sNext:%s fix the problem above, then run the installer again (it resumes)\n' "$D" "$N"; exit 1
+    fi
   fi
   doit "The account's view of the shared store" python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"
+  # A namespace made before a build that changed them still holds the old machine.json (replaced by a rename), or none: the
+  # core starts in a fresh one. Devices up in the old one keep it until they end.
+  if [ "$(store_inputs)" != "$inputs_before" ]; then
+    doit "A fresh device namespace for $ACCOUNT" as_account "$PREFIX/stack/tools/frostline_launch.py" down
+  fi
 fi
 # ---- 7. the account's units: the core and the daily cleanup -----------------------------------------------------------
 # User units, in /etc/systemd/user (root's, read-only to everyone), enabled in the account's own manager. A restart drains
@@ -1717,9 +1820,9 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   doit "The account's own views in the store" publish_views
   if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then optional_after_install   # canon4.35 r8: detached, after everything above
     printf '  %s%s%s %-30s %sstarted (%s); log: %s%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "${sm[*]} ${vm[*]} ${bm[*]}" "$LOG.optional" "$N"; fi
-elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5, about 12 min) + doctor"
+elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5${IMPORT_FROM:+ from $IMPORT_FROM}) + doctor"
 else
-  say INFO "runtime" "skipped (--no-setup); later: frostline setup"
+  say INFO "runtime" "skipped (--no-setup); to add it, run this installer again without --no-setup"
   if [ "$PHASE" = apply ] && [ -f "$STATE/machine.json" ] && [ -f "$PREFIX/stack/tools/frostline_setup.py" ]; then
     doit "Base-layer custody" as_account env FROSTLINE_HOME="$(readlink -f "$PREFIX")" FROSTLINE_STATE="$STATE" /usr/bin/nice -n 19 /usr/bin/python3 -B "$(readlink -f "$PREFIX")/stack/tools/frostline_setup.py" --refresh-custody --json
   fi
@@ -1772,6 +1875,7 @@ newver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get(
 [ "$UPGRADE" = 1 ] && echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${newver:+ to $newver}${N}  ${D}(your apps and their data are kept)${N}"
 echo "${G}${OKM}${N} ${B}Frostline is installed${N}  ${D}($((ELAPSED/60))m $(printf %02d $((ELAPSED%60)))s)${N}"
 echo "  ${D}$ACCOUNT runs frostline directly; the core is $ACCOUNT's own user service (systemctl --user status frostline-core).${N}"
+[ "$RUN_SETUP" = 1 ] || echo "  ${D}No iOS runtime yet (--no-setup): nothing runs until you run this installer again without it.${N}"
 cat <<EOF
 
   Next:

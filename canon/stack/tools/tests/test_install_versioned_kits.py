@@ -384,6 +384,34 @@ class InstallScript(unittest.TestCase):
     def test_the_prefix_check_runs_before_anything(self) -> None:
         self.assertIn('if ! bad_prefix=$(prefix_parents_ok "$PREFIX"); then', INSTALL)
 
+    def test_a_refused_prefix_names_the_one_command_that_fixes_a_root_owned_folder(
+        self,
+    ) -> None:
+        # GitHub-hosted runners ship /opt as 777: the first thing a CI user sees
+        block = re.search(
+            r'^if ! bad_prefix=\$\(prefix_parents_ok "\$PREFIX"\); then\n.*?^fi\n',
+            INSTALL,
+            re.S | re.M,
+        )
+        assert block is not None
+
+        def refusal(why: str) -> "subprocess.CompletedProcess[str]":
+            script = f'ROOT_UID=0; PREFIX=/opt/frostline\nprefix_parents_ok(){{ echo "{why}"; return 1; }}\n'
+            return subprocess.run(
+                ["bash", "-c", script + block.group(0)], capture_output=True, text=True
+            )
+
+        out = refusal(
+            "/opt (owner uid 0, mode 777: must be root-owned and not writable by group or others)"
+        )
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("Fix: sudo chmod go-w /opt", out.stderr)
+        # another owner's folder is not fixed by a mode change: no command is offered
+        self.assertNotIn(
+            "chmod",
+            refusal("/home/x (owner uid 1000, mode 755: must be root-owned)").stderr,
+        )
+
     def wrapper_script(self) -> str:
         mark = re.search(r'^WRAP_MARK="[^\n]*"\n', INSTALL, re.M)
         ours = re.search(r"^ours\(\)\{[^\n]*\n", INSTALL, re.M)

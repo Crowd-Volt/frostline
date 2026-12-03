@@ -76,11 +76,20 @@ unless you pass `--force`.
 
 ## Using an existing runtime (`--import-from`)
 
-The source can be a `RuntimeRoot`, an `iOS 26.5.simruntime` bundle, a directory containing one, or a `.dmg` exported by
-Xcode. On a Mac, `xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64 -exportPath DIR`
-produces one (INFERRED; check `xcodebuild -help` on that Mac). The tree is copied (`cp -a --reflink=auto`) and goes
-through the same repair, verify and seal steps. Empty manifest directories missing from the source are created; they
-carry no content.
+On an installed box the runtime is in the shared store, which the installer writes:
+`sudo bash install.sh --yes --import-from SOURCE` (MEASURED 12-02 from the runtime `.dmg`, Apple's domains unreachable:
+every file matched, the shared-cache builder was kept, 15m 41s on a 4-vCPU VM).
+
+The source can be a `RuntimeRoot`, an `iOS 26.5.simruntime` bundle, a directory containing one, or Apple's runtime
+`.dmg`. Root never parses a `.dmg` you name: 7-Zip unpacks it as `frostline-extract`, a system account with no login
+that the installer creates, in process and network namespaces of its own, and root copies what it wrote into files of
+its own before using any. The file must be readable by every account (`chmod a+r`). The installer warns when an account
+other than root and you can change the file or a folder above it. On a Mac, `xcodebuild -downloadPlatform iOS
+-buildVersion 23F77 -architectureVariant arm64 -exportPath DIR` downloads it; with Xcode 26.4 and later it writes a
+`*.exportedBundle` folder, and the file to pass is the large `.dmg` in its `Restore/` folder (INFERRED from Apple's
+release notes and public reports, not run). Take the Apple silicon (`arm64`) variant: the universal one holds other
+files, which the verify refuses (INFERRED). A tree is copied (`cp -a --reflink=auto`); both go through the same repair,
+verify and seal steps. Empty manifest directories missing from the source are created; they carry no content.
 
 MEASURED: importing the Mac-copied runtime (`<the Mac-copied RuntimeRoot>`) took
 13.7 min under contention. It created 30 empty directories the Mac's delta copy had omitted (including `private/var`,

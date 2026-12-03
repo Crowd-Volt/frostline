@@ -198,20 +198,15 @@ def xct_runtime_file(rel):
 
 
 def xctest_version(root):
-    """(CFBundleShortVersionString, DTXcodeBuild) of the platform's XCTest.framework, or (None, None)"""
+    """(XCTest.framework's CFBundleShortVersionString, DTXcodeBuild, (major, minor) of the Xcode that shipped it) or (None, None, ()).
+    The Xcode release is DTXcode ("2660" is 26.6): the framework's own version is "16.0" in every Xcode 26."""
     import plistlib
     try:
         d = plistlib.load(open(Path(root) / 'Library/Frameworks/XCTest.framework/Info.plist', 'rb'))
-        return str(d.get('CFBundleShortVersionString') or ''), str(d.get('DTXcodeBuild') or '')
+        xcode = divmod(int(d.get('DTXcode') or 0) // 10, 10)
+        return str(d.get('CFBundleShortVersionString') or ''), str(d.get('DTXcodeBuild') or ''), xcode
     except (OSError, ValueError):
-        return None, None
-
-
-def _vtuple(v):
-    try:
-        return tuple(int(x) for x in v.split('.')[:2])
-    except (ValueError, AttributeError):
-        return (0,)
+        return None, None, ()
 
 
 def derived_xct_layout(layout, plat_root, version, build):
@@ -399,6 +394,9 @@ def main():
                          % (layer, recipe['runtime_base']['inventory_sha256'][:12]))
     out = STATE / 'derived'
     out.mkdir(parents=True, exist_ok=True)
+    if not os.access(out, os.W_OK):   # an installed account: the launch inputs are the shared store's, root's
+        raise SystemExit('derive: this install keeps its launch inputs in the shared store, which only the installer writes: sudo bash '
+                         f'{HOME}/install/install.sh --yes{f" --xctest-platform {a.xctest_platform.resolve()}" if a.xctest_platform else ""}')
     root = layer / 'RuntimeRoot'
     xcode = None
     xct_form = None   # lab 3 v58: 'pinned' (the kit's Xcode bytes) or 'derived' (another Xcode from 26.6 on, receipt made here)
@@ -408,14 +406,14 @@ def main():
     if a.xctest_platform:
         xlayout = json.loads((HOME / 'derive/additions-xct/layout.json').read_text())
         xcode = xctest_platform_files(a.xctest_platform, xlayout)
-        version, build = xctest_version(xcode['_root'])
+        version, build, release = xctest_version(xcode['_root'])
         pinned_hashes = {(e.get('h') or e['sha256']) for e in xlayout['entries'] if e.get('src') == 'xcode'}
         # C143: a complete platform includes the UI runner. Its receipt must include
         # that app even when the older kit's pinned XCTest layout predates UI tests.
         has_runner = (Path(xcode['_root']) / 'Library/Xcode/Agents/XCTRunner.app/Info.plist').is_file()
         if pinned_hashes <= set(xcode):
             xct_form = 'derived' if has_runner else 'pinned'
-        elif version and _vtuple(version) >= XCT_MIN and os.environ.get('FROSTLINE_XCT_DERIVED', '1') != '0':
+        elif release >= XCT_MIN and os.environ.get('FROSTLINE_XCT_DERIVED', '1') != '0':
             xct_form = 'derived'
         else:
             raise SystemExit('derive: --xctest-platform %s holds XCTest %s (%s); this kit takes Xcode 26.6 and later '

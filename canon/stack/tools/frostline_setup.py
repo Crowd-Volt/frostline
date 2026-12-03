@@ -34,6 +34,7 @@ import concurrent.futures
 import contextlib
 import errno
 import fcntl
+import grp
 import hashlib
 import http.client
 import importlib.util
@@ -44,6 +45,7 @@ from pathlib import Path, PurePosixPath
 from types import ModuleType
 import plistlib
 import posixpath
+import pwd
 import random
 import resource
 import shutil
@@ -490,13 +492,13 @@ def download(url_fn, dest, row, state, save_state, max_attempts=12):
 
 # ------------------------------------------------------------------------------------------------------- decrypt
 
-def run_capped(argv, logpath, env, cap=1 << 20, secret=None):
+def run_capped(argv, logpath, env, cap=1 << 20, secret=None, pass_fds: tuple[int, ...] = ()):
     """Run argv with stdout+stderr to a capped log. If the secret appears in the output it is redacted (and
     reported as such); it is never in argv or env."""
     t0 = time.monotonic()
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     with tempfile.TemporaryFile() as out:
-        p = subprocess.run(argv, stdout=out, stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL)
+        p = subprocess.run(argv, stdout=out, stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL, pass_fds=pass_fds)
         out.seek(0)
         data = out.read(cap + 1)
     redacted = False
@@ -682,29 +684,214 @@ def unpack_dmg(aa_path, member, dest, jobs):
 
 # ------------------------------------------------------------------------------------------------------ extract
 
-def extract_root(sevenz, dmg, volume_dir, prefix, logpath):
+# the installer's nologin account: nothing but 7-Zip on a .dmg the caller named ever runs as it
+EXTRACT_ACCOUNT = 'frostline-extract'
+# how deep the extractor's tree may go: Apple's runtime is under 30
+EXTRACT_DEPTH = 128
+
+
+def extractor_account() -> pwd.struct_passwd:
+    try:
+        pw = pwd.getpwnam(EXTRACT_ACCOUNT)
+    except KeyError:
+        raise SetupError(f'no account {EXTRACT_ACCOUNT} to unpack a .dmg as: run the installer of this kit, which creates it') from None
+    if pw.pw_uid == 0 or pw.pw_gid == 0 or not pw.pw_shell.endswith(('/nologin', '/false')):
+        raise SetupError(f'the account {EXTRACT_ACCOUNT} must be a system account that cannot log in: remove it and run the installer again')
+    try:
+        group = grp.getgrgid(pw.pw_gid)
+    except KeyError:
+        group = None
+    if (pw.pw_uid >= 1000 or group is None or group.gr_name != EXTRACT_ACCOUNT or set(group.gr_mem) - {EXTRACT_ACCOUNT}
+            or set(os.getgrouplist(EXTRACT_ACCOUNT, pw.pw_gid)) != {pw.pw_gid}):
+        raise SetupError(f'the account {EXTRACT_ACCOUNT} must be a system account in a group of its own and no other: '
+                         'remove it and run the installer again')
+    return pw
+
+
+def inside(base: Path | str, rel: str) -> Path:
+    """BASE/REL, refused when a link on the way leads anywhere else: the names below BASE came out of an archive."""
+    path = Path(base) / rel
+    if os.path.realpath(path) != os.path.normpath(os.path.join(os.path.realpath(base), rel)):
+        raise SetupError(f'{rel or "."} leads through a link out of its place in {base}')
+    return path
+
+
+def copy_bytes(src: int, dst: int) -> None:
+    try:
+        while os.copy_file_range(src, dst, 1 << 30):
+            pass
+    except OSError as error:
+        if error.errno not in (errno.EXDEV, errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise
+        while block := os.read(src, 1 << 22):   # both offsets are where the kernel's copy stopped
+            view = memoryview(block)
+            while view:
+                view = view[os.write(dst, view):]
+
+
+def take_tree(source: Path, out: Path, uid: int) -> dict[str, float]:
+    """What the extractor (UID, which has exited) left at SOURCE, as new files of the caller's at OUT. None of the extractor's own
+    inodes is kept: a descriptor or a socket may have carried one to another account, which could write it after any chown. Every
+    entry must be the extractor's own folder, link or singly-linked file; each source file goes as soon as it is copied, so the
+    disk holds the tree about once. The caller chooses every mode: folders are 0755, and a file is 0755 when any of its execute
+    bits is set and 0644 otherwise. Nothing else of the extractor's mode is kept, so no copy is writable by another account or
+    set-id; the seal then takes the final modes from the pinned manifest."""
+    started = time.monotonic()
+    done = {'files': 0, 'bytes': 0}
+    folder = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def refuse(rel: str, what: str) -> None:
+        raise SetupError(f'the extractor left {what}: {rel or "its output folder"}')
+
+    def owned(rel: str, s: os.stat_result) -> os.stat_result:
+        if s.st_uid != uid:
+            refuse(rel, f'something of uid {s.st_uid}')
+        return s
+
+    def times(s: os.stat_result) -> tuple[int, int]:
+        return s.st_atime_ns, s.st_mtime_ns
+
+    def file(src: int, dst: int, name: str, rel: str) -> None:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src)
+        try:
+            s = owned(rel, os.fstat(fd))
+            if not stat.S_ISREG(s.st_mode):
+                refuse(rel, 'something that is no file')
+            if s.st_nlink > 1:
+                refuse(rel, 'a file with another hard link')
+            new = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dst)
+            try:
+                copy_bytes(fd, new)
+                os.fchmod(new, 0o755 if s.st_mode & 0o111 else 0o644)
+                os.utime(new, ns=times(s))
+            finally:
+                os.close(new)
+            done['files'] += 1
+            done['bytes'] += s.st_size
+        finally:
+            os.close(fd)
+
+    def tree(src: int, dst: int, rel: str, depth: int) -> None:
+        s = owned(rel, os.fstat(src))
+        for name in os.listdir(src):
+            at = posixpath.join(rel, name)
+            entry = owned(at, os.stat(name, dir_fd=src, follow_symlinks=False))
+            if stat.S_ISDIR(entry.st_mode):
+                if depth >= EXTRACT_DEPTH:
+                    refuse(at, 'folders nested too deeply')
+                os.mkdir(name, 0o700, dir_fd=dst)
+                below = os.open(name, folder, dir_fd=src)
+                try:
+                    new = os.open(name, folder, dir_fd=dst)
+                    try:
+                        tree(below, new, at, depth + 1)
+                    finally:
+                        os.close(new)
+                finally:
+                    os.close(below)
+                with contextlib.suppress(OSError):
+                    os.rmdir(name, dir_fd=src)
+                continue
+            if stat.S_ISLNK(entry.st_mode):
+                os.symlink(os.readlink(name, dir_fd=src), name, dir_fd=dst)
+                os.utime(name, ns=times(entry), dir_fd=dst, follow_symlinks=False)
+            elif stat.S_ISREG(entry.st_mode):
+                file(src, dst, name, at)
+            else:
+                refuse(at, 'a special file')
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=src)
+        os.fchmod(dst, 0o755)
+        os.utime(dst, ns=times(s))
+
+    out.mkdir(exist_ok=True)
+    src = os.open(source, folder)
+    try:
+        dst = os.open(out, folder)
+        try:
+            tree(src, dst, '', 0)
+        finally:
+            os.close(dst)
+    finally:
+        os.close(src)
+    return {**done, 'seconds': time.monotonic() - started}
+
+
+def seven_zip(sevenz: Path | str, dmg: Path | str, out: Path | str, patterns: list[str], logpath: Path | str,
+              apart: Path | None = None) -> tuple[int, dict[str, object]]:
+    """7-Zip's `x` of the patterns from the .dmg into out (absent or empty). APART is for a .dmg the caller names
+    (--import-from, --runtime-tools-dmg): those bytes are anyone's, so root never parses them, and trusts nothing the program
+    that did leaves behind. 7-Zip runs as the account EXTRACT_ACCOUNT with no group or capability, in PID and network namespaces
+    of its own, into a folder below APART that only that account has; the program and the .dmg are descriptors root opened. What
+    it wrote is copied into files of root's own after it has exited (take_tree)."""
+    def argv(exe: Path | str, src: Path | str, dst: Path | str) -> list[str]:
+        return [str(exe), 'x', str(src), '-o' + str(dst), '-y', '-bso0', '-bsp0', '-bse1', *patterns]
+    env = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+    if apart is None or os.geteuid() != 0:
+        return run_capped(argv(sevenz, dmg, out), logpath, env)
+    pw = extractor_account()
+    fds, box = [], None
+    try:
+        fds = [os.open(sevenz, os.O_RDONLY), os.open(dmg, os.O_RDONLY)]
+        if not os.fstat(fds[1]).st_mode & stat.S_IROTH:
+            raise SetupError(f'{dmg} is unpacked without root and must be readable by every account: chmod a+r it')
+        box = Path(tempfile.mkdtemp(prefix='.extract-', dir=str(apart)))
+        os.symlink(f'/proc/self/fd/{fds[1]}', box / 'in.dmg')   # 7-Zip knows a .dmg by its name
+        os.chown(box, pw.pw_uid, pw.pw_gid)
+        code, meta = run_capped(['/usr/bin/unshare', '--pid', '--net', '--fork', '--kill-child', '--', '/usr/bin/setpriv',
+                                 f'--reuid={pw.pw_uid}', f'--regid={pw.pw_gid}', '--clear-groups', '--inh-caps=-all',
+                                 '--no-new-privs', '--', *argv(f'/proc/self/fd/{fds[0]}', box / 'in.dmg', box / 'out')],
+                                logpath, env, pass_fds=tuple(fds))
+        meta['extractor_uid'] = pw.pw_uid
+        if code in (0, 2):   # 2: finished, with links it refused; any other end publishes nothing
+            try:
+                made = os.lstat(box / 'out')
+            except FileNotFoundError:
+                made = None
+            if made is not None:
+                if not stat.S_ISDIR(made.st_mode):
+                    raise SetupError('the extractor left something other than a folder as its output')
+                meta['copy'] = take_tree(box / 'out', Path(out), pw.pw_uid)
+                fix_7z_absolute_links(out, box / 'out', str(out) + '/')   # as if 7-Zip had written into out itself
+        return code, meta
+    finally:
+        for fd in fds:
+            os.close(fd)
+        if box:
+            # The box was the extractor's, and a descriptor to it may be another account's by now: take it back, then remove it
+            # without a chmod by path (shutil.rmtree walks by descriptor and follows no link).
+            os.chown(box, 0, 0)
+            os.chmod(box, 0o700)
+            shutil.rmtree(box)
+
+
+def extract_root(sevenz, dmg, volume_dir, prefix, logpath, apart: Path | None = None):
+    """The runtime root from the .dmg, at volume_dir/prefix. A failure leaves no volume_dir."""
     if Path(volume_dir).exists():
         force_rmtree(volume_dir)
     Path(volume_dir).mkdir(parents=True)
-    code, meta = run_capped([str(sevenz), 'x', str(dmg), '-o' + str(volume_dir), '-y', '-bso0', '-bsp0', '-bse1',
-                             prefix + '/*'], logpath, {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
-    refused = []
-    other = []
-    for line in Path(logpath).read_text(errors='replace').splitlines():
-        if not line.strip():
-            continue
-        m = 'ERROR: Dangerous symbolic link path was ignored : '
-        if line.startswith(m):
-            refused.append(line[len(m):].split(' : ', 1)[0])
-        elif line.startswith(('ERROR', 'Error', 'Can not', 'Sub items Errors', 'Archives with Errors', 'Errors:')):
-            if not line.startswith(('Sub items Errors', 'Archives with Errors', 'Errors:')):
-                other.append(line)
-    if code not in (0, 2) or other or (code == 2 and not refused):
-        raise SetupError('7-Zip extraction failed (exit %d; %d unexpected errors; log %s)' % (code, len(other), logpath))
-    meta['refused_symlinks'] = len(refused)
-    root = Path(volume_dir) / prefix
-    if not (root / 'System/Library/CoreServices/SystemVersion.plist').is_file():
-        raise SetupError('extracted volume has no RuntimeRoot')
+    try:
+        code, meta = seven_zip(sevenz, dmg, volume_dir, [prefix + '/*'], logpath, apart)
+        refused = []
+        other = []
+        for line in Path(logpath).read_text(errors='replace').splitlines():
+            if not line.strip():
+                continue
+            m = 'ERROR: Dangerous symbolic link path was ignored : '
+            if line.startswith(m):
+                refused.append(line[len(m):].split(' : ', 1)[0])
+            elif line.startswith(('ERROR', 'Error', 'Can not', 'Sub items Errors', 'Archives with Errors', 'Errors:')):
+                if not line.startswith(('Sub items Errors', 'Archives with Errors', 'Errors:')):
+                    other.append(line)
+        if code not in (0, 2) or other or (code == 2 and not refused):
+            raise SetupError('7-Zip extraction failed (exit %d; %d unexpected errors; log %s)' % (code, len(other), logpath))
+        meta['refused_symlinks'] = len(refused)
+        root = inside(volume_dir, prefix)
+        if not (root / 'System/Library/CoreServices/SystemVersion.plist').is_file():
+            raise SetupError('extracted volume has no RuntimeRoot')
+    except BaseException:
+        force_rmtree(volume_dir)   # a failed or hostile image must not keep the store's disk
+        raise
     return root, meta
 
 
@@ -746,7 +933,7 @@ def load_manifest(row):
     return rows
 
 
-def fix_7z_absolute_links(root, volume_dir):
+def fix_7z_absolute_links(root, volume_dir, to: str = '/'):
     """7-Zip (Linux) extracts an absolute symlink '/X' as '<output dir>/X'. Strip that prefix so the link text is
     Apple's again (MEASURED 23F77: 178 of 317 links). Only links whose text starts with the output dir are touched."""
     pre = str(Path(volume_dir).resolve()) + '/'
@@ -760,7 +947,7 @@ def fix_7z_absolute_links(root, volume_dir):
                 for x in (pre, pre2):
                     if t.startswith(x):
                         os.unlink(p)
-                        os.symlink('/' + t[len(x):], p)
+                        os.symlink(to + t[len(x):], p)
                         fixed += 1
                         break
     return fixed
@@ -772,10 +959,10 @@ def restore_links(root, manifest):
     for rel, r in sorted(manifest.items()):
         if r[0] != 'l':
             continue
-        p = root / rel
+        p = inside(root, posixpath.dirname(rel)) / posixpath.basename(rel)
         if p.is_symlink() or p.exists():
             continue
-        if not p.parent.is_dir() or p.parent.is_symlink():
+        if not p.parent.is_dir():
             raise SetupError('cannot restore link (parent missing): ' + rel)
         target = r[3]
         dest = posixpath.normpath(posixpath.join(posixpath.dirname(rel), target))
@@ -991,6 +1178,7 @@ def publish(cache, key, staging, provenance):
     if final.exists():
         trash = rt / ('.old-%s-%d' % (key, os.getpid()))
         os.rename(final, trash)
+    os.chmod(staging, 0o755)   # private while it was written and checked
     os.rename(staging, final)
     layer_root_private(final)
     provenance['path'] = str(final)
@@ -1032,18 +1220,20 @@ def retarget_builder(data):
     return bytes(b), changes
 
 
-def extract_runtime_tools(row, sevenz, dmg, work):
+def extract_runtime_tools(row, sevenz, dmg, work, apart: Path | None = None):
     out = Path(work) / 'tools-extract'
     if out.exists():
         force_rmtree(out)
     out.mkdir(parents=True)
     prefix = row['volume_runtime_root'].rsplit('/', 1)[0]
-    code, meta = run_capped([str(sevenz), 'x', str(dmg), '-o' + str(out), '-y', '-bso0', '-bsp0', '-bse1',
-                             *[prefix + '/' + n for n in RUNTIME_TOOLS]], Path(work) / 'tools-extract.log',
-                            {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
-    if code != 0:
-        raise SetupError('runtime tools extraction failed (exit %d)' % code)
-    return out / prefix, meta
+    try:
+        code, meta = seven_zip(sevenz, dmg, out, [prefix + '/' + n for n in RUNTIME_TOOLS], Path(work) / 'tools-extract.log', apart)
+        if code != 0:
+            raise SetupError('runtime tools extraction failed (exit %d)' % code)
+        return inside(out, prefix), meta
+    except BaseException:
+        force_rmtree(out)
+        raise
 
 
 def runtime_tools(row, extracted, meta, layer, receipt_sha):
@@ -1067,15 +1257,17 @@ def runtime_tools(row, extracted, meta, layer, receipt_sha):
     staging.mkdir(mode=0o700)
     files, sources = {}, {}
     try:
-        for n in RUNTIME_TOOLS:
+        for n in RUNTIME_TOOLS:   # copied first, then checked: what is kept is what was hashed
             src = Path(extracted) / n
-            if src.stat().st_size != pins[n]['size'] or sha_file(src) != pins[n]['sha256']:
+            if not stat.S_ISREG(os.lstat(src).st_mode):
+                raise SetupError(f'runtime tool {n} is no plain file')
+            shutil.copyfile(src, staging / n, follow_symlinks=False)
+            if (staging / n).stat().st_size != pins[n]['size'] or sha_file(staging / n) != pins[n]['sha256']:
                 raise SetupError('runtime tool %s differs from the pinned manifest' % n)
             sources[n] = {'sha256': pins[n]['sha256'], 'bytes': pins[n]['size']}
-        builder, changes = retarget_builder((Path(extracted) / RUNTIME_TOOLS[0]).read_bytes())
+        builder, changes = retarget_builder((staging / RUNTIME_TOOLS[0]).read_bytes())
+        (staging / RUNTIME_TOOLS[0]).unlink()
         (staging / 'update_dyld_sim_shared_cache.sim').write_bytes(builder)
-        for n in RUNTIME_TOOLS[1:]:
-            shutil.copyfile(Path(extracted) / n, staging / n)
         for n in ('update_dyld_sim_shared_cache.sim',) + RUNTIME_TOOLS[1:]:
             (staging / n).chmod(0o555 if n.endswith('.sim') else 0o444)
             files[n] = {'sha256': sha_file(staging / n), 'bytes': (staging / n).stat().st_size}
@@ -1093,6 +1285,23 @@ def runtime_tools(row, extracted, meta, layer, receipt_sha):
         if staging.exists():
             force_rmtree(staging)
     return {'path': str(final), 'files': files}
+
+
+def discard_unpack(log_to: Path, staging: Path, work: 'Work', error: Exception) -> SetupError:
+    """After an unpack that failed: the partial tree goes and the log is kept beside the runtimes. The work folder goes too
+    unless it holds a download to resume, which is Apple's pinned bytes. Returns the error to raise."""
+    force_rmtree(staging)
+    force_rmtree(work.dir / 'volume')
+    log_from = work.dir / 'extract.log'
+    said = str(error)
+    if log_from.is_file():
+        os.replace(log_from, log_to)
+        said = said.replace(str(log_from), str(log_to))
+    if work.state.get('stage') is None:
+        force_rmtree(work.dir)
+        with contextlib.suppress(OSError):
+            work.dir.parent.rmdir()
+    return SetupError(said)
 
 
 def run_setup(a):
@@ -1130,20 +1339,28 @@ def run_setup(a):
                 prov['import_from'] = str(src)
                 if staging.exists():
                     force_rmtree(staging)
-                staging.mkdir()
+                staging.mkdir(mode=0o700)   # only root reaches the tree until publish: nothing writes it between verify and seal
                 need(cache, row['runtime_bytes'] * 1.1, min_free, 'import copy')
                 t = time.monotonic()
-                if src.suffix == '.dmg':
-                    tl = tools(cache, a.tools_dir)
-                    vol, meta = extract_root(tl['7zip'], src, work.dir / 'volume', row['volume_runtime_root'], work.dir / 'extract.log')
-                    os.rename(vol, staging / 'RuntimeRoot')
-                    force_rmtree(work.dir / 'volume')
-                    timings['extract'] = meta
-                else:
-                    p = subprocess.run(['cp', '-a', '--reflink=auto', str(src), str(staging / 'RuntimeRoot')],
-                                       stderr=subprocess.PIPE, text=True)
-                    if p.returncode:
-                        raise SetupError('copy failed: ' + p.stderr[-400:])
+                try:
+                    if src.suffix == '.dmg':   # the kit's own 7-Zip: an import asks the network for nothing
+                        sevenz = pinned_tool('7zip', load_tools_table()['tools']['7zip'], cache, a.tools_dir)
+                        vol, meta = extract_root(sevenz, src, work.dir / 'volume', row['volume_runtime_root'], work.dir / 'extract.log', cache)
+                        os.rename(vol, staging / 'RuntimeRoot')
+                        force_rmtree(work.dir / 'volume')
+                        timings['extract'] = meta
+                        try:   # the shared-cache builder, as a download keeps it: without it every launch runs uncached
+                            extracted, st['tools_meta'] = extract_runtime_tools(row, sevenz, src, work.dir, cache)
+                            st['tools_extracted'] = str(extracted)
+                        except (SetupError, OSError) as error:
+                            st['tools_error'] = str(error)
+                    else:
+                        p = subprocess.run(['cp', '-a', '--reflink=auto', str(src), str(staging / 'RuntimeRoot')],
+                                           stderr=subprocess.PIPE, text=True)
+                        if p.returncode:
+                            raise SetupError('copy failed: ' + p.stderr[-400:])
+                except (SetupError, OSError) as error:
+                    raise discard_unpack(rt / (key + '.extract-failed.log'), staging, work, error) from error
                 timings['import_copy'] = {'seconds': time.monotonic() - t}
             else:
                 prov['source'] = 'apple-mobileasset-anonymous'
@@ -1198,8 +1415,11 @@ def run_setup(a):
                     need(cache, row['runtime_bytes'] * 1.1, min_free, 'extract')
                     if staging.exists():
                         force_rmtree(staging)
-                    staging.mkdir()
-                    vol, meta = extract_root(tl['7zip'], dmg, work.dir / 'volume', row['volume_runtime_root'], work.dir / 'extract.log')
+                    staging.mkdir(mode=0o700)
+                    try:
+                        vol, meta = extract_root(tl['7zip'], dmg, work.dir / 'volume', row['volume_runtime_root'], work.dir / 'extract.log')
+                    except (SetupError, OSError) as error:
+                        raise discard_unpack(rt / (key + '.extract-failed.log'), staging, work, error) from error
                     os.rename(vol, staging / 'RuntimeRoot')
                     force_rmtree(work.dir / 'volume')
                     timings['extract'] = meta
@@ -1213,24 +1433,26 @@ def run_setup(a):
                     st['stage'] = 'verify'; _progress('verify')
                     work.save()
             root = staging / 'RuntimeRoot'
-            # Normalise ownership-independent permissions so every entry is readable for hashing.
-            for parent, dirs, files in os.walk(root):
-                for d in dirs:
-                    p = os.path.join(parent, d)
-                    if not os.path.islink(p):
-                        os.chmod(p, os.lstat(p).st_mode | 0o700)
-                for fn in files:
-                    p = os.path.join(parent, fn)
-                    s = os.lstat(p)
-                    if stat.S_ISREG(s.st_mode) and not s.st_mode & 0o400:
-                        os.chmod(p, s.st_mode | 0o600)
+            # Normalise ownership-independent permissions so every entry is readable for hashing. Never for an import: its names
+            # and modes came from elsewhere, root reads every one, and a chmod by path can be led through a swapped link.
+            if prov['source'] != 'import':
+                for parent, dirs, files in os.walk(root):
+                    for d in dirs:
+                        p = os.path.join(parent, d)
+                        if not os.path.islink(p):
+                            os.chmod(p, os.lstat(p).st_mode | 0o700)
+                    for fn in files:
+                        p = os.path.join(parent, fn)
+                        s = os.lstat(p)
+                        if stat.S_ISREG(s.st_mode) and not s.st_mode & 0o400:
+                            os.chmod(p, s.st_mode | 0o600)
             if prov['source'] != 'import' or str(prov.get('import_from', '')).endswith('.dmg'):
                 prov['absolute_symlinks_unprefixed'] = fix_7z_absolute_links(root, work.dir / 'volume')
             prov['restored_symlinks'] = restore_links(root, manifest)
             # Empty manifest directories absent from the tree (a Mac delta copy omits them) carry no content: create them.
             empty = sorted(rel for rel, r in manifest.items() if r[0] == 'd' and not os.path.lexists(root / rel))
             for rel in empty:
-                (root / rel).mkdir(parents=True, exist_ok=True)
+                inside(root, rel).mkdir(parents=True, exist_ok=True)
             prov['created_empty_dirs'] = len(empty)
             report, shas = verify_tree(root, manifest, row, jobs)
             timings['verify'] = {'seconds': report['seconds']}
@@ -1238,6 +1460,8 @@ def run_setup(a):
             prov['verification'] = report
             if not report['ok']:
                 atomic_write(work.dir / 'verification-failed.json', json.dumps(report, indent=1))
+                if prov['source'] == 'import':   # every import copies afresh: nothing in this tree is used again
+                    force_rmtree(staging)
                 raise SetupError('verification failed: %s' % json.dumps({k: report[k] for k in (
                     'missing', 'extra', 'type_mismatch', 'size_mismatch', 'sha256_mismatch', 'symlink_target_mismatch')}))
             t = time.monotonic()
@@ -3014,7 +3238,7 @@ def main(argv=None):
             receipt_sha = sha_file(layer / 'receipt.json')
             work = Path(tempfile.mkdtemp(prefix='.frostline-tools-', dir=str(layer.parent)))
             try:
-                extracted, meta = extract_runtime_tools(row, tools(cache, a.tools_dir)['7zip'], a.runtime_tools_dmg, work)
+                extracted, meta = extract_runtime_tools(row, tools(cache, a.tools_dir)['7zip'], a.runtime_tools_dmg, work, layer.parent)
                 res = runtime_tools(row, extracted, meta, layer, receipt_sha)
             finally:
                 force_rmtree(work)

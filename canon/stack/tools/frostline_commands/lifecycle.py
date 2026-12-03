@@ -1328,7 +1328,7 @@ def _cmd_test(
                 "usage",
                 "frostline test needs your Xcode's XCTest files on this machine (Xcode 26.6 or later, e.g. 27.2)",
                 why="They come from your Mac (Apple files are never in the kit).",
-                next="frostline setup --derive --xctest-platform /path/to/Xcode.app   (copied from a Mac; its "
+                next="sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /path/to/Xcode.app   (copied from a Mac; its "
                 "iPhoneSimulator.platform or that platform's Developer folder also work)",
             )
     # the core staged the products and names the .xctestrun inside them

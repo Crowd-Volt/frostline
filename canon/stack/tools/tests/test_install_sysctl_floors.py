@@ -140,10 +140,13 @@ else:
         )
         self.override.write_text("fs.inotify.max_user_instances = 256\n")
         out = self.install()
-        self.assertNotEqual(out.returncode, 0)
-        self.assertIn("fs.inotify.max_user_instances", out.stderr)
-        self.assertIn("256", out.stderr)
-        self.assertIn("8192", out.stderr)
+        # the floors are in force now (a hosted CI runner never reboots): the install goes on and names the line
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.live_values()["fs.inotify.max_user_instances"], 8192)
+        self.assertIn("sysctl after a reboot", out.stdout)
+        self.assertIn(
+            f"{self.override}:1: fs.inotify.max_user_instances = 256", out.stdout
+        )
 
     def test_satisfied_live_floors_leave_other_owners_settings_alone(self) -> None:
         """Reproduced: live floors met, an unrelated live queue limit of 65536 and a drop-in saying 32768. The old code

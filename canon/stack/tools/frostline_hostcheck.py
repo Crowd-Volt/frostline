@@ -66,6 +66,29 @@ CPU_FIX = ('this CPU cannot run Frostline: it lacks %s. Use an ARMv8.4-or-newer 
            'Neoverse N1 (AWS Graviton2, Ampere Altra) and Cortex-A7x boards do not work.')
 
 
+# the kernel floors kit/install.sh raises (its `chk` lines; tests/test_floors.py compares them)
+KERNEL_FLOORS = {'fs.inotify.max_user_watches': 262144, 'fs.inotify.max_user_instances': 8192, 'vm.max_map_count': 1048576,
+                 'kernel.pid_max': 4194304}
+
+
+def kernel_limits_check(root: str = '/proc/sys') -> dict[str, Any]:
+    """The floors in force now. The installer persists them, but a line another file loads later (a runner image's
+    /etc/sysctl.conf) lowers one again at the next boot: this is where that shows."""
+    low = {}
+    for key, floor in KERNEL_FLOORS.items():
+        try:
+            value = int(Path(root, *key.split('.')).read_text())
+        except (OSError, ValueError):
+            continue
+        if value < floor:
+            low[key] = (value, floor)
+    if not low:
+        return _check('kernel limits', 'ok', 'inotify, map count and pid floors met')
+    raised = ' '.join(f'{key}={floor}' for key, (_, floor) in low.items())
+    return _check('kernel limits', 'warn', ', '.join(f'{key} is {value} (needs {floor})' for key, (value, floor) in low.items()),
+                  f'sudo sysctl -w {raised}   (and raise or remove the lower line in /etc/sysctl.conf or /etc/sysctl.d, or it returns at boot)')
+
+
 def cpu_features(cpuinfo='/proc/cpuinfo'):
     """The first CPU's feature words and a readable model name from /proc/cpuinfo (arm64 layout)."""
     feats, impl, part = set(), None, None
@@ -372,6 +395,7 @@ def run(cfg, read_session=None):
     out.append(_check('memory', 'ok' if mem * 1024 >= WARN_MEM_MIB else 'warn' if mem * 1024 >= FLOOR_MEM_MIB else 'fail', '%.1f GiB' % mem,
                       None if mem * 1024 >= WARN_MEM_MIB else 'setup and a launch together need about 6 GiB; an 8 GiB machine is the '
                       'floor, 12 GiB or more is recommended, 16 GiB is the tested size'))
+    out.append(kernel_limits_check())
     try:
         free = shutil.disk_usage(state if state.exists() else '/').free / 1e9
     except OSError:

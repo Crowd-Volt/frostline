@@ -55,7 +55,7 @@ frostline test xctest path/to/test-products --target MyAppUITests --max-iteratio
 frostline test xctest --headless path/to/MyAppTests.xctest --only MyTests/testLogin   # logic bundle, no host app
 ```
 
-- Running tests needs Xcode's XCTest files **once per machine**, copied from a Mac with Xcode 26.6 or later: `frostline setup --derive --xctest-platform DIR`, where DIR is a copy of `Xcode.app`. Without them, only `--list`.
+- Running tests needs Xcode's XCTest files **once per machine**, copied from a Mac with Xcode 26.6 or later: `sudo bash /opt/frostline/install/install.sh --yes --xctest-platform DIR`, where DIR is a copy of `Xcode.app`. Without them, only `--list`.
 - Test products come from a Mac (`xcodebuild build-for-testing`) or a Linux build; you need the `.xctestrun`.
 - UI tests: first test ~2 min, later runs ~35 s. A UI session stops at 60 min, so split long suites: `--max-tests-per-session N|auto`. XCUITest sees and answers system alerts.
 - `--clear-state` works on `up`, `relaunch` and `test`; it also removes the app's keychain items (`--keep-keychain` keeps them).

@@ -19,7 +19,8 @@ by systemd on the first connection to /run/frostline-nsd/nsd.sock), which takes 
                                           worker script, its arguments and its environment are the caller's
   enter   [--cwd D --stdout F --stderr F] -- PROGRAM ARGS
                                           a kit tool (python3 + a file under <kit>/stack/tools) in the account's namespace, as the
-                                          account, with no capability: the Python verbs the core does not serve, a unit's ExecStopPost
+                                          account, with no capability: the Python verbs the core does not serve, a unit's ExecStopPost.
+                                          A caller outside a user session (a CI job) is run again as a unit of its user manager
   selftest | status | down
 
 Every process the service starts for one of these is the account's own, placed in the caller's cgroup (the unit that asked owns it),
@@ -30,9 +31,11 @@ process's status. frostline_nsd.py's header and canon/docs/LAUNCHER.md say what 
 import ctypes
 import json
 import os
+import re
 import select
 import signal
 import socket
+import subprocess
 import sys
 from typing import NoReturn
 
@@ -254,6 +257,88 @@ def finish(msg: dict[str, object]) -> int:
     return code if isinstance(code, int) else 2
 
 
+# ---- a caller outside a user session -------------------------------------------------------------------------------------------
+
+REENTERED = "FROSTLINE_ENTER_UNIT"
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def own_cgroup(path: str = "/proc/self/cgroup") -> str:
+    with open(path) as f:
+        return next((row[3:].strip() for row in f if row.startswith("0::")), "")
+
+
+def user_unit_argv(
+    args: list[str], unit: str, umask: int, names: list[str]
+) -> list[str]:
+    """systemd-run's argv for this launcher again, as a unit of the account's user manager. Environment variables are named only
+    (systemd-run reads their values from its own environment), so no value is ever in a command line."""
+    keep = sorted(
+        n
+        for n in names
+        if ENV_NAME.fullmatch(n) and not n.startswith(("LD_", "PYTHON", "SUDO_"))
+    )
+    return [
+        "/usr/bin/systemd-run",
+        "--user",
+        "--quiet",
+        "--pipe",
+        "--wait",
+        "--collect",
+        "--same-dir",
+        f"--unit={unit}",
+        f"--property=UMask={umask:04o}",
+        *[f"--setenv={n}" for n in keep],
+        "--",
+        os.path.realpath(__file__),
+        *args,
+    ]
+
+
+def from_a_user_session(args: list[str]) -> int:
+    """The service starts a kit tool only in a cgroup below /user.slice, the caller's own. A caller that is part of a system service
+    (a CI runner's job, an agent run by a system unit, the installer's `runuser`) therefore runs this launcher again as a unit of
+    its own user manager (lingering, which the installer turns on), with the same environment, folder, umask and standard
+    descriptors, and passes signals on to it."""
+    uid = os.getuid()
+    runtime = f"/run/user/{uid}"
+    if os.environ.get(REENTERED) or not os.path.exists(f"{runtime}/bus"):
+        raise Refused(
+            f"your processes are not in a user session and uid {uid} has no user manager to run in: "
+            f"sudo loginctl enable-linger {uid}, then run this again"
+        )
+    os.environ.update(
+        XDG_RUNTIME_DIR=runtime,
+        DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus",
+        **{REENTERED: "1"},
+    )
+    umask = os.umask(0)
+    os.umask(umask)
+    unit = f"frostline-enter-{os.getpid()}-{os.urandom(4).hex()}.service"
+    # a process group of its own: a signal to the caller's group must reach the unit through this program, not end systemd-run
+    child = subprocess.Popen(
+        user_unit_argv(args, unit, umask, list(os.environ)), preexec_fn=os.setpgrp
+    )
+
+    def pass_on(number: int, _frame: object) -> None:
+        subprocess.run(
+            [
+                "/usr/bin/systemctl",
+                "--user",
+                "kill",
+                "--kill-whom=main",
+                f"--signal={number}",
+                unit,
+            ],
+            stderr=subprocess.DEVNULL,
+        )
+
+    for sig in FORWARD:
+        signal.signal(sig, pass_on)
+    code = child.wait()
+    return code if code >= 0 else 128 - code
+
+
 # ---- the operations ------------------------------------------------------------------------------------------------------------
 
 
@@ -290,6 +375,9 @@ def op_supervise(args: list[str]) -> int:
 
 def op_enter(args: list[str]) -> int:
     opts, rest = parse_opts(args, ("cwd", "stdout", "stderr"))
+    if not own_cgroup().startswith("/user.slice/"):
+        return from_a_user_session(["enter", *args])
+    os.environ.pop(REENTERED, None)
     return run_through_service(
         "enter",
         rest,

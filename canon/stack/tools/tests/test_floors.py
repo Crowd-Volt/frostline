@@ -25,6 +25,21 @@ class Floors(unittest.TestCase):
         self.assertEqual(shell_number('FLOOR_MEM_MIB'), H.FLOOR_MEM_MIB)
         self.assertEqual(shell_number('WARN_MEM_MIB'), H.WARN_MEM_MIB)
 
+    def test_the_doctor_checks_the_kernel_floors_the_installer_raises(self) -> None:
+        self.assertEqual({k: int(v) for k, v in re.findall(r'^chk (\S+) (\d+)$', INSTALL, re.M)}, H.KERNEL_FLOORS)
+
+    def test_a_kernel_limit_under_its_floor_is_named_with_the_command(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            for key, floor in H.KERNEL_FLOORS.items():
+                path = Path(root, *key.split('.'))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f'{floor}\n')
+            self.assertEqual(H.kernel_limits_check(root)['status'], 'ok')
+            Path(root, 'vm', 'max_map_count').write_text('262144\n')
+            row = H.kernel_limits_check(root)
+            self.assertEqual(row['status'], 'warn')
+            self.assertIn('sudo sysctl -w vm.max_map_count=1048576', row['fix'])
+
     def test_an_8_gib_machine_passes_with_a_warning_and_a_12_gib_machine_without(self):
         # MemTotal of machines sold as 8, 12 and 16 GiB (about 3 % goes to the kernel and firmware), in MiB
         self.assertLess(shell_number('FLOOR_MEM_MIB'), 7.7 * 1024)

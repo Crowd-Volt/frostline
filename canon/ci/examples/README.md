@@ -1,4 +1,10 @@
-# Maestro flows on Frostline CI (example)
+# Frostline CI examples
+
+- [`ios-on-linux/`](ios-on-linux/): build an iOS app on a hosted macOS runner, run its XCUITests and an agent drive on a
+  hosted Linux arm64 runner. Start here.
+- Maestro flows on a self-hosted runner, below.
+
+## Maestro flows on Frostline CI
 
 `maestro-suite.yml` is a GitHub Actions workflow to copy into an app repository (as `.github/workflows/`) to run
 the app's Maestro flows per pull request on one ARM Linux runner with up to four Frostline devices. It is an

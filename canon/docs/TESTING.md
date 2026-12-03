@@ -6,21 +6,22 @@
 ## Once per machine: your Xcode's XCTest files
 
 Apple's XCTest and Swift Testing runtime files are never in the kit. Copy your Xcode's simulator platform from a Mac
-(`Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer`, about 60 MB without the SDKs) and run:
+(`Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer`, about 60 MB without the SDKs) and run
+(the installer writes the shared store; a first install takes the same flag):
 
 ```bash
-frostline setup --derive --xctest-platform /path/to/iPhoneSimulator.platform/Developer
+sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /path/to/iPhoneSimulator.platform/Developer
 ```
 
 Any Xcode from 26.6 on works (lab 3 v58):
 
-- **Xcode 26.6 (17F113)**: its files match the kit's pinned list byte for byte ("pinned" form).
-- **Xcode 27.x and later** (e.g. 27.2, 27B49 XCTest): derive reads the platform's `XCTest.framework` version, takes its
-  test runtime files (`Library/Frameworks/*.framework`, the `XC*` private frameworks, `Library/Xcode/Agents`, the
+- **Xcode 26.6 (17F113)** whose files match the kit's pinned list byte for byte: the "pinned" form.
+- **Any other Xcode from 26.6 on** (27.2, or a hosted `macos-26` runner's 26.6): derive reads the Xcode release from
+  `XCTest.framework`'s `DTXcode`, takes the platform's test runtime files (`Library/Frameworks/*.framework`, the `XC*` private frameworks, `Library/Xcode/Agents`, the
   `usr/lib` dylibs; not headers, docs or x86_64 interfaces) and makes their receipt on this machine ("derived" form).
   `machine.json` records `derived.additions-xct.xctest = {form, version, build, files}`.
 - An older Xcode is refused with its version named. `FROSTLINE_XCT_DERIVED=0` turns the derived form off (26.6 only).
-- Re-running `setup --derive` without `--xctest-platform` keeps whichever form you derived last; passing a different
+- Running the installer again without `--xctest-platform` (an update) keeps a "derived" form; passing a different
   platform replaces it.
 
 Bundles built against the 27.2 SDK (deployment target up to iOS 26.5) run on the 26.5 runtime. A bundle whose deployment
@@ -117,11 +118,10 @@ printed quoted; they were not counted before v58) and parameterized tests (one r
 
 ## UI tests (XCUITest)
 
-**Status (canon4.26 + lab 2 C101–C106): not passing yet.** A UI test target now finishes XCTest's initialization
-(the runner is sent to the background by a Home press) and runs its test methods. A test fails at its first
-`XCUIApplication().launch()`: the host runs one app per device, so the app under test is not started
-(`Failed to launch <bundle id>: Timed out attempting to launch app`). `frostline test xctest` exits 1 with `"finished": true`
-and each UI test method failed. Logic tests and app-hosted unit tests are unaffected.
+A UI-test target runs like any other. MEASURED 12-02: a SwiftUI app and its XCUITest built with `xcodebuild
+build-for-testing` on a hosted `macos-26` runner (Xcode 26.6) passed 1 of 1 on a hosted `ubuntu-24.04-arm` runner
+(2 vCPU) and on a 4-vCPU VM; `frostline test xctest` took 186 to 193 s, of which the test method was 7 s. The first UI test of
+a run carries that setup. A complete CI workflow: `canon/ci/examples/ios-on-linux/`.
 
 ### How to run one
 
@@ -155,24 +155,3 @@ No extra flag is needed. A target is a UI test target when its `.xctestrun` entr
 
 Variant tokens: `notestmanagerd` leaves the daemons out; `noaxserver` leaves the accessibility servers out. `logs.testmanagerd` mirrors the daemon's own log to
 `frames/testmanagerd.stderr` (diagnostic); `logs.axsystemwide` does the same for the system-wide server.
-
-### What works and what does not (lab 2 turn 48, measured)
-
-| Step | State |
-|---|---|
-| Runner launches, reads its UI configuration | works |
-| `XCUIInitializeForUITesting` connects to `testmanagerd` (daemon session) | works |
-| `testmanagerd` socket activation | works |
-| Automation Mode enabled | works |
-| Accessibility "loaded" notification | works (Frostline posts it from the app) |
-| System-wide accessibility server | works: `AXDisableAccessibilityOnTermination() returned kAXErrorSuccess`, "Finished loading AX" |
-| The app's own accessibility server, found by pid | works: the app checks it in, another process reads the app's elements through it |
-| Home press and backgrounding the runner | works: `testmanagerd`'s Home press (consumer page 0x0C, usage 0x40) reaches the host, the runner's scene goes to the background and its RunningBoard state follows; about 10 s per press (the press waits on a part of the HID protocol not served yet) |
-| `XCUIApplication().launch()` of the app under test | **missing**: the host runs one app per device; the app under test needs its own process, scene, display and touch routing in the same device |
-| Element queries (`debugDescription`, `buttons["…"]`) | not reached (they come after the launch) |
-| Taps, typing, swipes | arrive in the host as decoded events (same path as the Home press); not yet delivered to an app |
-
-Environment switches (runner environment): `FROSTLINE_IOHID_INJECTOR=0` keeps `testmanagerd` off the HID event system;
-`FROSTLINE_HOST_HOME=0` keeps the scene in the foreground on a Home press.
-
-Until the rest lands, keep UI targets out of CI gates that need a pass. Run unit and app-hosted tests as before.

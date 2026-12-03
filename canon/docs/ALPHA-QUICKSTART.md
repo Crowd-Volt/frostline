@@ -178,11 +178,11 @@ picks another of yours. If two or more of yours are up, name one.
 
 ### Tests (on the box; needs a Mac once)
 
-XCTest needs Xcode's XCTest files, which are not in the kit. Copy Xcode.app (26.6 or later) from a Mac, to a folder the
-`frostline` user can read. `test --list` works without them.
+XCTest needs Xcode's XCTest files, which are not in the kit. Copy Xcode.app (26.6 or later) from a Mac and add them with
+the installer. `test --list` works without them.
 
 ```sh
-frostline setup --derive --xctest-platform /var/tmp/Xcode.app    # once per machine
+sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /var/tmp/Xcode.app    # once per machine
 frostline test xctest path/to/test-products --list
 frostline test xctest path/to/test-products --junit out.xml
 ```
