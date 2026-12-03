@@ -47,6 +47,9 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
    public getters) and passed to `Library::newFunction(name, constants)`, cached per value set.
 5. **Indium object creation and submission are serialised.**
 
+6. **A queue's command buffers run in enqueue order** (`enqueue`, else `commit`), as Metal's do, whatever order they are
+   committed in; a buffer enqueued and never committed holds back the ones behind it, as on Metal.
+
 ## STOPGAPs
 
 - `FlutterMetalLayer` is turned off for this device, so Flutter uses CAMetalLayer. It needs `IOSurfaceCreate`, and this

@@ -660,6 +660,21 @@ static id<MTLBuffer> fl_vft_buffer(id<MTLVisibleFunctionTable> t) {
 - (void)fl_wait;
 - (void)fl_retain:(id)o;
 - (void)fl_snap:(id<MTLBuffer>)b offset:(NSUInteger)o length:(NSUInteger)n;
+- (void)fl_submit;         // hands the committed buffer to Indium: its queue, in Metal's execution order; runs no app code
+- (void)fl_afterSubmit;    // the completion that was due before fl_submit returned
+- (void)fl_runScheduled;   // the scheduled handlers, which may commit and wait
+@end
+// A place in a queue's execution order. It holds its buffer only once that is committed: an enqueued buffer the app
+// drops without committing is deallocated, and its place is given up. Both fields are guarded by the queue.
+@interface FLIOrderPlace : NSObject { @public FLICommandBuffer *_buffer; BOOL _abandoned; } @end
+@implementation FLIOrderPlace @end
+// Metal runs a queue's command buffers in the order they were enqueued (commit enqueues one that was not), whatever
+// order they are committed in. Before, a buffer ran when it was committed: a reader committed first read what its
+// enqueued-earlier writer had not written yet.
+@interface FLICommandQueue : FLIObject <MTLCommandQueue>
+- (void)fl_enqueue:(FLICommandBuffer *)c;
+- (void)fl_commit:(FLICommandBuffer *)c;
+- (void)fl_drain;
 @end
 // Metal command buffers retain the resources their commands reference until they complete (Impeller frees
 // textures and buffers right after commit). Encoders record what they touch into their command buffer.
@@ -762,6 +777,9 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 - (void)setFragmentSamplerStates:(id<MTLSamplerState> const *)s lodMinClamps:(const float *)a lodMaxClamps:(const float *)b withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setFragmentSamplerState:s[k] lodMinClamp:a[k] lodMaxClamp:b[k] atIndex:r.location + k]; }
 - (void)setViewports:(const MTLViewport *)v count:(NSUInteger)n { FLHIT(); if (n) [self setViewport:v[0]]; }
 - (void)setScissorRects:(const MTLScissorRect *)r count:(NSUInteger)n { FLHIT(); if (n) [self setScissorRect:r[0]]; }
+// Indium 0074: occlusion queries. Before, the selector answered nothing and the result buffer stayed zero, which an app
+// reads as "nothing visible" and culls its geometry.
+- (void)setVisibilityResultMode:(MTLVisibilityResultMode)m offset:(NSUInteger)o { FLHIT(); _e->setVisibilityResultMode(fl_cast<Indium::VisibilityResultMode>(m), o); }
 - (void)setCullMode:(MTLCullMode)m { FLHIT(); _e->setCullMode(fl_cast<Indium::CullMode>(m)); }
 - (void)setFrontFacingWinding:(MTLWinding)w { FLHIT(); _e->setFrontFacingWinding(fl_cast<Indium::Winding>(w)); }
 - (void)setTriangleFillMode:(MTLTriangleFillMode)m { FLHIT(); _e->setTriangleFillMode(fl_cast<Indium::TriangleFillMode>(m)); }
@@ -796,6 +814,15 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
                 instanceCount:(NSUInteger)n baseVertex:(NSInteger)bv baseInstance:(NSUInteger)bi {
     FLHIT(); REF(b); fl_draws++; _nd++; if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" i%lu", (unsigned long)c]; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o, n, bv, bi);
+}
+// Indium 0073: the GPU reads the draw's arguments from the buffer. Before, both selectors answered nothing and the draw was
+// silently missing (GPU-driven engines).
+- (void)drawPrimitives:(MTLPrimitiveType)t indirectBuffer:(id<MTLBuffer>)ib indirectBufferOffset:(NSUInteger)io {
+    FLHIT(); REF(ib); fl_draws++; _nd++; if (_plog && _seq.length < fl_plog_seq) [_seq appendString:@" d(indirect)"]; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), B(ib), io);
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
+               indirectBuffer:(id<MTLBuffer>)ib indirectBufferOffset:(NSUInteger)io {
+    FLHIT(); REF(b); REF(ib); fl_draws++; _nd++; if (_plog && _seq.length < fl_plog_seq) [_seq appendString:@" i(indirect)"]; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), fl_cast<Indium::IndexType>(it), B(b), o, B(ib), io);
 }
 @end
 
@@ -871,6 +898,9 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 - (void)setSamplerStates:(id<MTLSamplerState> const *)s withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setSamplerState:s[k] atIndex:r.location + k]; }
 - (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { FLHIT(); _e->dispatchThreadgroups({ g.width, g.height, g.depth }, { t.width, t.height, t.depth }); }
 - (void)dispatchThreads:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { FLHIT(); _e->dispatchThreads({ g.width, g.height, g.depth }, { t.width, t.height, t.depth }); }
+- (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)ib indirectBufferOffset:(NSUInteger)io threadsPerThreadgroup:(MTLSize)t {   // Indium 0073
+    FLHIT(); REF(ib); _e->dispatchThreadgroups(B(ib), io, { t.width, t.height, t.depth });
+}
 - (void)memoryBarrierWithScope:(MTLBarrierScope)s {}
 - (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u {}
 - (void)useResources:(const id<MTLResource> *)r count:(NSUInteger)n usage:(MTLResourceUsage)u {}
@@ -967,7 +997,12 @@ static bool fl_cb_order(void) {
 @implementation FLICommandBuffer {
     @public std::shared_ptr<Indium::CommandBuffer> _cb; id<MTLCommandQueue> _queue; NSMutableArray *_completed, *_scheduled, *_present;
     std::atomic<NSUInteger> _status; BOOL _committed; dispatch_group_t _done; double _commitMs; NSMutableSet *_refs;
-    BOOL _schedDone, _gpuDone;   // L3-0418: completion waits for the scheduled handlers (Metal's order)
+    @public FLIOrderPlace *_place;   // guarded by the queue
+    dispatch_group_t _scheduling;   // entered by commit, left once the scheduled handlers have run
+    NSThread *_handlerThread;   // the thread running them, whose waitUntilScheduled does not wait for itself
+    // L3-0418: completion waits for the scheduled handlers (Metal's order). _finishing: fl_finish is claimed, by whoever
+    // saw both done. _failed: Indium refused the commit
+    BOOL _schedDone, _gpuDone, _failed, _finishing;
     NSMutableArray *_signals;   // lab 3 v61 L3-0333: (shared event, value) pairs set at completion
     NSMutableDictionary *_userDictionary;
     @public NSMutableArray *_vsnap;   // L3-0392 diagnostic: [buffer, offset, bytes at encode] of small draws (pass log)
@@ -998,7 +1033,7 @@ static bool fl_cb_order(void) {
 - (CFTimeInterval)GPUEndTime { return 0; }
 - (void)pushDebugGroup:(NSString *)s {}
 - (void)popDebugGroup {}
-- (void)enqueue { [self fl_advance:MTLCommandBufferStatusEnqueued]; }
+- (void)enqueue { [(FLICommandQueue *)_queue fl_enqueue:self]; [self fl_advance:MTLCommandBufferStatusEnqueued]; }
 - (void)addScheduledHandler:(MTLCommandBufferHandler)h { FLHIT(); @synchronized (self) { [_scheduled addObject:[h copy]]; } }
 - (void)addCompletedHandler:(MTLCommandBufferHandler)h { FLHIT(); @synchronized (self) { [_completed addObject:[h copy]]; } }
 - (void)presentDrawable:(id<MTLDrawable>)d { FLHIT(); [_present addObject:d]; }
@@ -1039,6 +1074,7 @@ static bool fl_cb_order(void) {
     }
     rp.renderTargetWidth = p.renderTargetWidth; rp.renderTargetHeight = p.renderTargetHeight; rp.renderTargetArrayLength = p.renderTargetArrayLength;
     rp.defaultRasterSampleCount = p.defaultRasterSampleCount;
+    if (p.visibilityResultBuffer) { rp.visibilityResultBuffer = B(p.visibilityResultBuffer); [self fl_retain:p.visibilityResultBuffer]; }
     FLIRenderEncoder *e = [FLIRenderEncoder new]; e->_cb = self;
     if (fl_plog()) { static std::atomic<long> pn{0}; e->_plog = true; e->_pn = ++pn; e->_seq = [NSMutableString string]; }
     if (fl_trace || e->_plog) {
@@ -1114,34 +1150,97 @@ static bool fl_cb_order(void) {
 }
 - (void)commit {
     FLHIT();
-    @synchronized (self) { if (_committed) return; _committed = YES; }
+    @synchronized (self) {
+        if (_committed) return;
+        dispatch_group_enter(_done); if (!_scheduling) _scheduling = dispatch_group_create(); dispatch_group_enter(_scheduling);
+        _committed = YES;
+    }
     [self fl_advance:MTLCommandBufferStatusCommitted]; _commitMs = fl_now_ms();
     if (fl_plog_state.load() == 1) { static std::atomic<long> cn{0}; fl_plog_line("commit cb#%ld present=%lu", ++cn, (unsigned long)_present.count); }
-    dispatch_group_enter(_done);
-    NSArray *sched; @synchronized (self) { sched = [_scheduled copy]; }
+    [(FLICommandQueue *)_queue fl_commit:self];
+}
+- (void)dealloc {
+    FLIOrderPlace *place = _place;
+    if (place && !_committed) {   // enqueued and dropped: what was committed behind it must still run
+        FLICommandQueue *queue = (FLICommandQueue *)_queue;
+        @synchronized (queue) { place->_abandoned = YES; }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ [queue fl_drain]; });
+    }
+}
+- (void)fl_submit {
     FLICommandBuffer *me = self;   // retained until completion
     _cb->addCompletedHandler([me](std::shared_ptr<Indium::CommandBuffer>) { [me fl_gpuCompleted]; });
     try { FLLOCK; _cb->commit(); }
-    catch (const std::exception& e) { FLLOG("commit: %s", e.what()); @synchronized (self) { _schedDone = YES; } [self fl_finish]; return; }
+    catch (const std::exception& e) { FLLOG("commit: %s", e.what()); _failed = YES; return; }
     [self fl_advance:MTLCommandBufferStatusScheduled];
+    // one command buffer at a time on the GPU: a wait for Indium's completion, which needs no app code to run
+    if (fl_trace && getenv("FROSTLINE_INDIUM_SYNC")) { static std::atomic<long> n{0}; long k = ++n; _cb->waitUntilCompleted(); if (k <= 40) FLLOG("command buffer #%ld done (sync)", k); }
+    BOOL none; @synchronized (self) { none = !_scheduled.count; if (none) _schedDone = YES; }
+    if (none) dispatch_group_leave(_scheduling);
+}
+// The GPU can finish inside fl_submit: L3-0418 holds that completion back until the queue has left its drain.
+- (void)fl_afterSubmit {
+    BOOL fin;
+    @synchronized (self) {
+        if (_failed) { _schedDone = YES; fin = !_finishing; } else fin = _schedDone && _gpuDone && fl_cb_order() && !_finishing;
+        if (fin) _finishing = YES;
+    }
+    if (_failed) dispatch_group_leave(_scheduling);
+    if (fin) [self fl_finish];
+}
+- (void)fl_runScheduled {
+    NSArray *sched; @synchronized (self) { if (_schedDone) return; sched = [_scheduled copy]; _handlerThread = NSThread.currentThread; }
     for (MTLCommandBufferHandler h in sched) h(self);
     // L3-0418: if the GPU finished while the scheduled handlers ran (or before), completion is reported now, after them
-    BOOL fin; @synchronized (self) { _schedDone = YES; fin = _gpuDone && fl_cb_order(); }
+    BOOL fin; @synchronized (self) { _handlerThread = nil; _schedDone = YES; fin = _gpuDone && fl_cb_order() && !_finishing; if (fin) _finishing = YES; }
+    dispatch_group_leave(_scheduling);
     if (fin) [self fl_finish];
-    if (fl_trace && getenv("FROSTLINE_INDIUM_SYNC")) { static std::atomic<long> n{0}; long k = ++n; [self fl_wait]; if (k <= 40) FLLOG("command buffer #%ld done (sync)", k); }
 }
 - (void)fl_gpuCompleted {
-    BOOL now; @synchronized (self) { _gpuDone = YES; now = _schedDone || !fl_cb_order(); }
-    if (now) [self fl_finish];   // else commit reports it once its scheduled handlers have run
+    BOOL now; @synchronized (self) { _gpuDone = YES; now = (_schedDone || !fl_cb_order()) && !_finishing; if (now) _finishing = YES; }
+    if (now) [self fl_finish];   // else the queue or the scheduled handlers report it
 }
 - (void)fl_wait { if (_committed) dispatch_group_wait(_done, DISPATCH_TIME_FOREVER); }
-- (void)waitUntilScheduled { FLHIT(); }
+- (void)waitUntilScheduled {
+    FLHIT();
+    @synchronized (self) { if (!_committed || _handlerThread == NSThread.currentThread) return; }
+    dispatch_group_wait(_scheduling, DISPATCH_TIME_FOREVER);
+}
 - (void)waitUntilCompleted { FLHIT(); [self fl_wait]; }
 @end
 
-@interface FLICommandQueue : FLIObject <MTLCommandQueue>
-@end
-@implementation FLICommandQueue { @public std::shared_ptr<Indium::CommandQueue> _q; }
+@implementation FLICommandQueue { @public std::shared_ptr<Indium::CommandQueue> _q; NSMutableArray *_order; BOOL _draining; }
+- (void)fl_place:(FLICommandBuffer *)c {   // under @synchronized (self)
+    if (c->_place) return;
+    if (!_order) _order = [NSMutableArray array];
+    c->_place = [FLIOrderPlace new]; [_order addObject:c->_place];
+}
+- (void)fl_enqueue:(FLICommandBuffer *)c { @synchronized (self) { [self fl_place:c]; } }
+- (void)fl_commit:(FLICommandBuffer *)c {
+    @synchronized (self) { [self fl_place:c]; c->_place->_buffer = c; }
+    [self fl_drain];
+}
+// One thread at a time submits, from the head while it is committed; a commit made meanwhile is picked up by that loop.
+// No app code runs until the drain is over: a handler may commit another buffer of this queue and wait for it.
+- (void)fl_drain {
+    @synchronized (self) { if (_draining) return; _draining = YES; }
+    NSMutableArray *submitted = [NSMutableArray array];
+    for (;;) {
+        FLICommandBuffer *head = nil;
+        @synchronized (self) {
+            FLIOrderPlace *p;
+            while ((p = _order.firstObject) && p->_abandoned) [_order removeObjectAtIndex:0];
+            if (!p || !p->_buffer) { _draining = NO; break; }
+            head = p->_buffer; p->_buffer = nil;
+            [_order removeObjectAtIndex:0];
+        }
+        [head fl_submit];
+        [submitted addObject:head];
+    }
+    // first the completions already due, which wait for nothing; then the scheduled handlers, which may
+    for (FLICommandBuffer *c in submitted) [c fl_afterSubmit];
+    for (FLICommandBuffer *c in submitted) [c fl_runScheduled];
+}
 + (Protocol *)fl_protocol { return @protocol(MTLCommandQueue); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
 - (id<MTLCommandBuffer>)commandBuffer {

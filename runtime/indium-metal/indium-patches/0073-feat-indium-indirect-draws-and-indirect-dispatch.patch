@@ -1,0 +1,254 @@
+From 816733a7cacb01042ffbf8175093311cdb12358c Mon Sep 17 00:00:00 2001
+From: Frostline indium wave2 <noreply@frostline.invalid>
+Date: Wed, 2 Dec 2026 17:38:44 +0000
+Subject: [PATCH 73/74] feat(indium): indirect draws and indirect dispatch
+
+drawPrimitives and drawIndexedPrimitives with an indirect buffer become
+vkCmdDrawIndirect and vkCmdDrawIndexedIndirect, dispatchThreadgroups with one
+vkCmdDispatchIndirect (after a barrier, so an earlier dispatch of the encoder
+may write the arguments). Metal's argument structures have Vulkan's layout.
+Misaligned or out-of-bounds arguments do nothing. The layer answered nothing
+for these three selectors, so GPU-driven draws were silently missing. After
+darlinghq/indium bad00b4 (0BSD).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ include/indium/compute-command-encoder.hpp    |  3 +
+ include/indium/render-command-encoder.hpp     |  5 ++
+ .../indium/command-encoder.private.hpp        |  5 ++
+ .../compute-command-encoder.private.hpp       |  1 +
+ private-include/indium/dynamic-vk.hpp         |  3 +
+ .../indium/render-command-encoder.private.hpp |  4 ++
+ src/indium/compute-command-encoder.cpp        | 23 +++++++
+ src/indium/render-command-encoder.cpp         | 66 +++++++++++--------
+ 8 files changed, 82 insertions(+), 28 deletions(-)
+
+diff --git a/include/indium/compute-command-encoder.hpp b/include/indium/compute-command-encoder.hpp
+index 5bac563..58cce0d 100644
+--- a/include/indium/compute-command-encoder.hpp
++++ b/include/indium/compute-command-encoder.hpp
+@@ -47,6 +47,9 @@ namespace Indium {
+ 
+ 		virtual void dispatchThreadgroups(Size threadgroupsPerGrid, Size threadsPerThreadgroup) = 0;
+ 		virtual void dispatchThreads(Size threadsPerGrid, Size threadsPerThreadgroup) = 0;
++		// MTLDispatchThreadgroupsIndirectArguments (three 32-bit values), read by the GPU; misaligned or out of bounds
++		// arguments dispatch nothing.
++		virtual void dispatchThreadgroups(const std::shared_ptr<Buffer>& indirectBuffer, size_t indirectBufferOffset, Size threadsPerThreadgroup) = 0;
+ 
+ 		virtual void setImageblockSize(size_t width, size_t height) = 0;
+ 
+diff --git a/include/indium/render-command-encoder.hpp b/include/indium/render-command-encoder.hpp
+index ace2304..8d69889 100644
+--- a/include/indium/render-command-encoder.hpp
++++ b/include/indium/render-command-encoder.hpp
+@@ -44,6 +44,11 @@ namespace Indium {
+ 		virtual void drawIndexedPrimitives(PrimitiveType primitiveType, size_t indexCount, IndexType indexType, const std::shared_ptr<Buffer>& indexBuffer, size_t indexBufferOffset, size_t instanceCount, int64_t baseVertex, size_t baseInstance) = 0;
+ 		virtual void drawIndexedPrimitives(PrimitiveType primitiveType, size_t indexCount, IndexType indexType, const std::shared_ptr<Buffer>& indexBuffer, size_t indexBufferOffset, size_t instanceCount) = 0;
+ 		virtual void drawIndexedPrimitives(PrimitiveType primitiveType, size_t indexCount, IndexType indexType, const std::shared_ptr<Buffer>& indexBuffer, size_t indexBufferOffset) = 0;
++		// The GPU reads the arguments from indirectBuffer: MTLDrawPrimitivesIndirectArguments (four 32-bit values) and
++		// MTLDrawIndexedPrimitivesIndirectArguments (five) have the layout of Vulkan's. An offset that is not a multiple
++		// of 4 or arguments outside the buffer draw nothing.
++		virtual void drawPrimitives(PrimitiveType primitiveType, const std::shared_ptr<Buffer>& indirectBuffer, size_t indirectBufferOffset) = 0;
++		virtual void drawIndexedPrimitives(PrimitiveType primitiveType, IndexType indexType, const std::shared_ptr<Buffer>& indexBuffer, size_t indexBufferOffset, const std::shared_ptr<Buffer>& indirectBuffer, size_t indirectBufferOffset) = 0;
+ 
+ 		virtual void setVertexBytes(const void* bytes, size_t length, size_t index) = 0;
+ 		virtual void setVertexBuffer(const std::shared_ptr<Buffer>& buffer, size_t offset, size_t index) = 0;
+diff --git a/private-include/indium/command-encoder.private.hpp b/private-include/indium/command-encoder.private.hpp
+index 94fb5b0..ccd9b1c 100644
+--- a/private-include/indium/command-encoder.private.hpp
++++ b/private-include/indium/command-encoder.private.hpp
+@@ -19,6 +19,11 @@
+ #include <indium/dynamic-vk.hpp>
+ 
+ namespace Indium {
++	// whether `size` bytes of indirect arguments at `offset` can be read from `buffer` (Vulkan has no result otherwise)
++	inline bool indirectArgumentsFit(const std::shared_ptr<Buffer>& buffer, size_t offset, size_t size) {
++		return buffer && offset % 4 == 0 && offset <= buffer->length() && buffer->length() - offset >= size;
++	}
++
+ 	// Metal tracks hazards between the encoders of a command buffer: what one encoder writes,
+ 	// the next one sees. Vulkan commands in one command buffer are not ordered that way, so
+ 	// every encoder ends with a full memory dependency on everything recorded before it.
+diff --git a/private-include/indium/compute-command-encoder.private.hpp b/private-include/indium/compute-command-encoder.private.hpp
+index fd83268..9e6be00 100644
+--- a/private-include/indium/compute-command-encoder.private.hpp
++++ b/private-include/indium/compute-command-encoder.private.hpp
+@@ -52,6 +52,7 @@ namespace Indium {
+ 
+ 		virtual void dispatchThreadgroups(Size threadgroupsPerGrid, Size threadsPerThreadgroup) override;
+ 		virtual void dispatchThreads(Size threadsPerGrid, Size threadsPerThreadgroup) override;
++		virtual void dispatchThreadgroups(const std::shared_ptr<Buffer>& indirectBuffer, size_t indirectBufferOffset, Size threadsPerThreadgroup) override;
+ 
+ 		virtual void setImageblockSize(size_t width, size_t height) override;
+ 
+diff --git a/private-include/indium/dynamic-vk.hpp b/private-include/indium/dynamic-vk.hpp
+index 196143d..62ba510 100644
+--- a/private-include/indium/dynamic-vk.hpp
++++ b/private-include/indium/dynamic-vk.hpp
+@@ -99,6 +99,9 @@ namespace Indium {
+ 			_macro(vkCmdCopyImageToBuffer) \
+ 			_macro(vkCmdDispatch) \
+ 			_macro(vkCmdDraw) \
++			_macro(vkCmdDrawIndirect) \
++			_macro(vkCmdDrawIndexedIndirect) \
++			_macro(vkCmdDispatchIndirect) \
+ 			_macro(vkCmdDrawIndexed) \
+ 			_macro(vkCmdEndRenderPass) \
+ 			_macro(vkCmdFillBuffer) \
+diff --git a/private-include/indium/render-command-encoder.private.hpp b/private-include/indium/render-command-encoder.private.hpp
+index 59cab71..16fa957 100644
+--- a/private-include/indium/render-command-encoder.private.hpp
++++ b/private-include/indium/render-command-encoder.private.hpp
+@@ -39,6 +39,8 @@ namespace Indium {
+ 		ScratchArena _scratch;
+ 
+ 		void updateBindings();
++		// the pipeline of the primitive's topology class, the topology, strip restart and the bindings
++		void bindForDraw(PrimitiveType primitiveType);
+ 
+ 	public:
+ 		PrivateRenderCommandEncoder(std::shared_ptr<PrivateCommandBuffer> commandBuffer, const RenderPassDescriptor& descriptor);
+@@ -66,6 +68,8 @@ namespace Indium {
+ 		virtual void drawPrimitives(PrimitiveType primitiveType, size_t vertexStart, size_t vertexCount, size_t instanceCount) override;
+ 		virtual void drawPrimitives(PrimitiveType primitiveType, size_t vertexStart, size_t vertexCount) override;
+ 
++		virtual void drawPrimitives(PrimitiveType primitiveType, const std::shared_ptr<Buffer>& indirectBuffer, size_t indirectBufferOffset) override;
++		virtual void drawIndexedPrimitives(PrimitiveType primitiveType, IndexType indexType, const std::shared_ptr<Buffer>& indexBuffer, size_t indexBufferOffset, const std::shared_ptr<Buffer>& indirectBuffer, size_t indirectBufferOffset) override;
+ 		virtual void drawIndexedPrimitives(PrimitiveType primitiveType, size_t indexCount, IndexType indexType, const std::shared_ptr<Buffer>& indexBuffer, size_t indexBufferOffset, size_t instanceCount, int64_t baseVertex, size_t baseInstance) override;
+ 		virtual void drawIndexedPrimitives(PrimitiveType primitiveType, size_t indexCount, IndexType indexType, const std::shared_ptr<Buffer>& indexBuffer, size_t indexBufferOffset, size_t instanceCount) override;
+ 		virtual void drawIndexedPrimitives(PrimitiveType primitiveType, size_t indexCount, IndexType indexType, const std::shared_ptr<Buffer>& indexBuffer, size_t indexBufferOffset) override;
+diff --git a/src/indium/compute-command-encoder.cpp b/src/indium/compute-command-encoder.cpp
+index 3cf1591..0204d6e 100644
+--- a/src/indium/compute-command-encoder.cpp
++++ b/src/indium/compute-command-encoder.cpp
+@@ -107,6 +107,29 @@ void Indium::PrivateComputeCommandEncoder::dispatchThreadgroups(Size threadgroup
+ 	_savedFunctionResources.push_back(_functionResources);
+ };
+ 
++void Indium::PrivateComputeCommandEncoder::dispatchThreadgroups(const std::shared_ptr<Buffer>& indirectBuffer, size_t indirectBufferOffset, Size threadsPerThreadgroup) {
++	if (!_pso || !indirectArgumentsFit(indirectBuffer, indirectBufferOffset, sizeof(VkDispatchIndirectCommand))) {
++		return;
++	}
++	auto buf = _privateCommandBuffer.lock();
++	auto pipeline = _pso->createPipeline(threadsPerThreadgroup, _threadgroupMemoryLengths);
++	if (pipeline == VK_NULL_HANDLE) {
++		return;
++	}
++	_savedPipelines.push_back(pipeline);
++	DynamicVK::vkCmdBindPipeline(buf->commandBuffer(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
++	updateBindings();
++	// an earlier dispatch of this encoder may have written the arguments; Vulkan does not order that on its own
++	VkMemoryBarrier barrier {};
++	barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
++	barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
++	barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
++	DynamicVK::vkCmdPipelineBarrier(buf->commandBuffer(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
++	_keepAliveBuffers.push_back(indirectBuffer);
++	DynamicVK::vkCmdDispatchIndirect(buf->commandBuffer(), std::dynamic_pointer_cast<PrivateBuffer>(indirectBuffer)->buffer(), indirectBufferOffset);
++	_savedFunctionResources.push_back(_functionResources);
++};
++
+ void Indium::PrivateComputeCommandEncoder::dispatchThreads(Size threadsPerGrid, Size threadsPerThreadgroup) {
+ 	Size threadgroupsPerGrid {
+ 		threadsPerGrid.width / threadsPerThreadgroup.width,
+diff --git a/src/indium/render-command-encoder.cpp b/src/indium/render-command-encoder.cpp
+index 1cf46ff..916c1db 100644
+--- a/src/indium/render-command-encoder.cpp
++++ b/src/indium/render-command-encoder.cpp
+@@ -453,10 +453,7 @@ void Indium::PrivateRenderCommandEncoder::updateBindings() {
+ 	}
+ };
+ 
+-void Indium::PrivateRenderCommandEncoder::drawPrimitives(PrimitiveType primitiveType, size_t vertexStart, size_t vertexCount, size_t instanceCount, size_t baseInstance) {
+-	if (!_privatePSO) {
+-		return;
+-	}
++void Indium::PrivateRenderCommandEncoder::bindForDraw(PrimitiveType primitiveType) {
+ 	auto buf = _privateCommandBuffer.lock();
+ 
+ 	// bind the pipeline with the right topology class for this primitive
+@@ -483,6 +480,15 @@ void Indium::PrivateRenderCommandEncoder::drawPrimitives(PrimitiveType primitive
+ 
+ 	// TODO: avoid re-binding descriptors on every draw.
+ 	updateBindings();
++};
++
++void Indium::PrivateRenderCommandEncoder::drawPrimitives(PrimitiveType primitiveType, size_t vertexStart, size_t vertexCount, size_t instanceCount, size_t baseInstance) {
++	if (!_privatePSO) {
++		return;
++	}
++	auto buf = _privateCommandBuffer.lock();
++
++	bindForDraw(primitiveType);
+ 
+ 	DynamicVK::vkCmdDraw(buf->commandBuffer(), vertexCount, instanceCount, vertexStart, baseInstance);
+ 
+@@ -501,6 +507,33 @@ void Indium::PrivateRenderCommandEncoder::drawPrimitives(PrimitiveType primitive
+ 	drawPrimitives(primitiveType, vertexStart, vertexCount, 1);
+ };
+ 
++// Metal's indirect argument structures have the field order and widths of Vulkan's, so the buffer is handed over as is.
++void Indium::PrivateRenderCommandEncoder::drawPrimitives(PrimitiveType primitiveType, const std::shared_ptr<Buffer>& indirectBuffer, size_t indirectBufferOffset) {
++	if (!_privatePSO || !indirectArgumentsFit(indirectBuffer, indirectBufferOffset, sizeof(VkDrawIndirectCommand))) {
++		return;
++	}
++	auto buf = _privateCommandBuffer.lock();
++	bindForDraw(primitiveType);
++	_keepAliveBuffers.push_back(indirectBuffer);
++	DynamicVK::vkCmdDrawIndirect(buf->commandBuffer(), std::dynamic_pointer_cast<PrivateBuffer>(indirectBuffer)->buffer(), indirectBufferOffset, 1, sizeof(VkDrawIndirectCommand));
++	_savedFunctionResources.push_back(_functionResources[0]);
++	_savedFunctionResources.push_back(_functionResources[1]);
++};
++
++void Indium::PrivateRenderCommandEncoder::drawIndexedPrimitives(PrimitiveType primitiveType, IndexType indexType, const std::shared_ptr<Buffer>& indexBuffer, size_t indexBufferOffset, const std::shared_ptr<Buffer>& indirectBuffer, size_t indirectBufferOffset) {
++	if (!_privatePSO || !indexBuffer || !indirectArgumentsFit(indirectBuffer, indirectBufferOffset, sizeof(VkDrawIndexedIndirectCommand))) {
++		return;
++	}
++	auto buf = _privateCommandBuffer.lock();
++	bindForDraw(primitiveType);
++	_keepAliveBuffers.push_back(indexBuffer);
++	_keepAliveBuffers.push_back(indirectBuffer);
++	DynamicVK::vkCmdBindIndexBuffer(buf->commandBuffer(), std::dynamic_pointer_cast<PrivateBuffer>(indexBuffer)->buffer(), indexBufferOffset, indexTypeToVkIndexType(indexType));
++	DynamicVK::vkCmdDrawIndexedIndirect(buf->commandBuffer(), std::dynamic_pointer_cast<PrivateBuffer>(indirectBuffer)->buffer(), indirectBufferOffset, 1, sizeof(VkDrawIndexedIndirectCommand));
++	_savedFunctionResources.push_back(_functionResources[0]);
++	_savedFunctionResources.push_back(_functionResources[1]);
++};
++
+ void Indium::PrivateRenderCommandEncoder::setVertexBytes(const void* bytes, size_t length, size_t index) {
+ 	auto cmdBuf = _privateCommandBuffer.lock();
+ 	_functionResources[0].setBytes(cmdBuf->device(), _scratch, _keepAliveBuffers, bytes, length, index);
+@@ -611,30 +644,7 @@ void Indium::PrivateRenderCommandEncoder::drawIndexedPrimitives(PrimitiveType pr
+ 	}
+ 	auto buf = _privateCommandBuffer.lock();
+ 
+-	// bind the pipeline with the right topology class for this primitive
+-	VkPipeline pipeline = VK_NULL_HANDLE;
+-	switch (primitiveType) {
+-		case PrimitiveType::Point:
+-			pipeline = _privatePSO->pipelines()[0];
+-			break;
+-		case PrimitiveType::Line:
+-		case PrimitiveType::LineStrip:
+-			pipeline = _privatePSO->pipelines()[1];
+-			break;
+-		case PrimitiveType::Triangle:
+-		case PrimitiveType::TriangleStrip:
+-			pipeline = _privatePSO->pipelines()[2];
+-			break;
+-		default:
+-			throw BadEnumValue();
+-	}
+-	DynamicVK::vkCmdBindPipeline(buf->commandBuffer(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+-
+-	DynamicVK::vkCmdSetPrimitiveTopology(buf->commandBuffer(), primitiveTypeToVkPrimitiveTopology(primitiveType));
+-	DynamicVK::vkCmdSetPrimitiveRestartEnable(buf->commandBuffer(), (primitiveType == PrimitiveType::LineStrip || primitiveType == PrimitiveType::TriangleStrip) ? VK_TRUE : VK_FALSE);
+-
+-	// TODO: avoid re-binding descriptors on every draw.
+-	updateBindings();
++	bindForDraw(primitiveType);
+ 
+ 	// we need to keep this buffer alive until we complete the render
+ 	_keepAliveBuffers.push_back(indexBuffer);
+-- 
+2.43.0
+
