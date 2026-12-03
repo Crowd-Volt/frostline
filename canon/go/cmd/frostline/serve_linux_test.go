@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"frostline/cli/serve"
+	"frostline/cli/team"
 )
 
 func serveApp(t *testing.T, env map[string]string, uid int) (*frontend, *bytes.Buffer, *bytes.Buffer, *[]string) {
@@ -237,4 +238,35 @@ func adminTempFile(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// A team box's core is for members alone: the front says so itself, with the command that fixes it, and neither wakes the core's
+// socket for a stranger nor starts a setup that would run without one.
+func TestAStrangerOnATeamBoxIsToldBeforeTheCoreIsWoken(t *testing.T) {
+	roster := adminTempFile(t, `{"v":1,"box_slots":8,"members":{"alice":{"uid":1000,"port":7401,"net":1,"slots":4,"admin":true}}}`)
+	for _, argv := range [][]string{{"status"}, {"setup"}, {"mcp"}, {"up", "settings"}} {
+		app, out, errs, python := serveApp(t, nil, 1001)
+		app.admin = serve.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "bob", nil }}
+		app.lookupEnv = func(string) (string, bool) { return "", false }
+		woken := false
+		app.client.Wake = func(context.Context) error { woken = true; return nil }
+		code := app.run(context.Background(), argv)
+		said := out.String() + errs.String()
+		if code != 1 || woken || len(*python) != 0 || !strings.Contains(said, "bob is not a member of this team box") ||
+			!strings.Contains(said, "sudo frostline team add bob") {
+			t.Errorf("%v: code %d, woken %v, python %v, said %q", argv, code, woken, *python, said)
+		}
+	}
+	alice := &serve.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "alice", nil }}
+	bob := &serve.Admin{Owner: myUID(), TeamFile: roster, Account: func(int) (string, error) { return "bob", nil }}
+	uid := func() int { return 1000 }
+	for _, allowed := range []struct {
+		admin   *serve.Admin
+		command string
+		tokens  []string
+	}{{alice, "status", []string{"status"}}, {bob, "status", []string{"status", "--help"}}, {bob, "help", []string{"help"}}} {
+		if message, _, refused := team.StrangerRefusal(allowed.admin, uid, allowed.command, allowed.tokens); refused {
+			t.Errorf("%v refused: %s", allowed.tokens, message)
+		}
+	}
 }

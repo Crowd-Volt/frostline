@@ -83,7 +83,7 @@ own user manager). `team.remove NAME`: takes the member out of `team.json` FIRST
 **A refused slot answers at once.** `frostline up` asks `slot.status` (and `devices.list` for the caller's own devices) before it installs or stages anything
 (`go/adapters/slots`, `ports.SlotGate`), so a member at its cap or a box at its cap is told in milliseconds, not after the launch waited for a
 supervisor that never started: `busy` (the member's own cap; the answer names the limit, the counts and the devices it runs) or `full` (the box's), both
-exit 4 with `reason: slots`, `held`, `slots`, `box_held`, `box_slots`, `devices`; an account that is not a member gets `permission` and the command that adds it.
+exit 4 with `reason: slots`, `held`, `slots`, `box_held`, `box_slots`, `devices`; an account that is not a member gets `permission` and the command that adds it: the front says so for every core call and for `setup` before it wakes the account's core socket, and `team add` clears whatever an earlier try left failed.
 A device that is up already takes no new slot, so a repeat `up` of it is the launch's own answer. A box that is not a team, or a service that cannot be asked, has
 room by this check: the spawn below is the enforcement.
 

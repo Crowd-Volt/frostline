@@ -555,6 +555,16 @@ class Add(unittest.TestCase):
         self.assertEqual(len(restart), 1, calls)
         self.assertTrue(enable < restart[0] < first_setup, calls)
 
+    def test_units_a_call_before_joining_left_failed_are_reset_before_they_start(
+        self,
+    ) -> None:
+        calls = self.run_prepare(held=0)
+        reset = next(i for i, c in enumerate(calls) if " reset-failed " in c)
+        enable = next(i for i, c in enumerate(calls) if " enable --now " in c)
+        for unit in ("frostline-core.service", "frostline-core.socket"):
+            self.assertIn(unit, calls[reset].split())
+        self.assertLess(reset, enable, calls)
+
     def test_a_core_is_left_while_the_account_has_a_device_up(self) -> None:
         self.assertFalse(
             any(

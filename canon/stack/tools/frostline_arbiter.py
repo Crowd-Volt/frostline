@@ -1101,6 +1101,9 @@ def prepare_member(pw: pwd.struct_passwd) -> str:
         ) from e
     reapply_slices()
     done = systemctl_user(pw, "daemon-reload")
+    # A call made before the account joined: its core was refused at every start until the start limit failed the socket. A failed
+    # unit stays failed and keeps its count, so the join below would be refused too. Fails harmlessly for a unit that never ran.
+    systemctl_user(pw, "reset-failed", "frostline-core.service", *SERVE_UNITS)
     done = systemctl_user(pw, "enable", "--now", *SERVE_UNITS)
     if done.returncode:
         raise refused(f"starting {pw.pw_name}'s units failed: {_last(done)}", "units")

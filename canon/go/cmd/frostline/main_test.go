@@ -926,15 +926,15 @@ func TestSoloWithADeviceIsAUsageError(t *testing.T) {
 }
 
 func TestSoloAfterTheSeparatorIsNotTaken(t *testing.T) {
-	argv, solo := takeSolo([]string{"exec", "tool", "--solo"})
+	argv, solo := argparse.TakeSolo([]string{"exec", "tool", "--solo"})
 	if solo || len(argv) != 3 {
 		t.Fatalf("exec tool argument taken: %v %t", argv, solo)
 	}
-	argv, solo = takeSolo([]string{"status", "--", "--solo"})
+	argv, solo = argparse.TakeSolo([]string{"status", "--", "--solo"})
 	if solo || len(argv) != 3 {
 		t.Fatalf("argument after -- taken: %v %t", argv, solo)
 	}
-	argv, solo = takeSolo([]string{"status", "--solo"})
+	argv, solo = argparse.TakeSolo([]string{"status", "--solo"})
 	if !solo || len(argv) != 1 {
 		t.Fatalf("--solo not taken: %v %t", argv, solo)
 	}

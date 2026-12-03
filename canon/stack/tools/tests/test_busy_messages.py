@@ -133,7 +133,7 @@ class BackgroundBuildStarting(_Box):
     """canary 12-02, the first `up` after an update: the pass the installer had just restarted was starting, and one of its
     processes, forked after preflight read the build's processes, was refused as a launch nobody knows about"""
 
-    def preflight(self, *reads: bool) -> None:
+    def preflight(self, *reads: bool, uid: int | None = None) -> None:
         p = subprocess.Popen(['sleep', '30'])
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
@@ -147,16 +147,34 @@ class BackgroundBuildStarting(_Box):
                 mock.patch.object(F, 'auto_gc'), mock.patch.object(F.FC, 'min_free_gb', lambda cfg: 0), \
                 mock.patch.object(F.os, 'listdir', lambda path: [str(p.pid)] if path == '/proc' else listdir(path)), \
                 mock.patch.object(F, 'open', opened, create=True), \
+                mock.patch.object(F.os, 'getuid', return_value=os.getuid() if uid is None else uid), \
                 mock.patch.object(F, '_bg_processes', side_effect=lambda: sets.pop(0) if len(sets) > 1 else sets[0]):
             F.preflight()
 
     def test_a_process_the_build_forked_after_the_first_read_is_not_a_strange_launch(self) -> None:
         self.preflight(False, True)
 
+    def test_another_accounts_launch_does_not_refuse_this_one(self) -> None:
+        """a team box: another member's device, or the administrator's background pass, is its own core's"""
+        self.preflight(False, uid=os.getuid() + 1)
+
     def test_a_process_that_is_not_the_builds_is_still_refused(self) -> None:
         with self.assertRaises(F.Fail) as refused:
             self.preflight(False)
         self.assertEqual(refused.exception.kind, 'busy')
+
+
+class SupervisionStart(_Box):
+    def test_the_stop_marker_folder_is_there_before_the_launch(self) -> None:
+        """`add`'s launch on a new account came before anything made the account's agent folder: `down` could not write into it"""
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d) / 'frostline-agent'
+            with mock.patch.object(F, 'STATE', state), mock.patch.object(F.SS, 'hold'), \
+                    mock.patch.object(F.SS, 'drain'), mock.patch('atexit.register'), \
+                    mock.patch.object(F, 'read_session', return_value={'id': 's1', 'run': d}):
+                with self.assertRaises(KeyError):   # the record of this test stops at the first launch field
+                    F.cmd_supervise('s1')
+            self.assertTrue(state.is_dir())
 
 
 class Rendering(_Box):

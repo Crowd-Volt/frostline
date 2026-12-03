@@ -90,7 +90,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		argv = argv[2:]
 	}
 	raw := argv
-	argv, solo := takeSolo(argv)
+	argv, solo := argparse.TakeSolo(argv)
 	argv, contextName, contextOK := takeContext(argv)
 	_, explicitDevice := takeDevice(argv, "")
 	argv, device := takeDevice(argv, app.getenv("FROSTLINE_DEVICE"))
@@ -265,6 +265,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	if problem := deviceProblem(device, command); problem != "" {
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
+	}
+	if message, next, refused := team.StrangerRefusal(&app.admin, app.uid, command, tokens); refused && app.remote == nil {
+		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientPermission, message, next, 1)
 	}
 	if !dispatchOnly && app.remote == nil {
 		if code, handled := app.routeCaller(ctx, kit, raw, argv, device, opts.JSON); handled {
@@ -467,20 +470,6 @@ func jsonOutput(stdoutTTY bool, mode string) bool {
 	default:
 		return !stdoutTTY
 	}
-}
-
-// takeSolo removes the global --solo, stopping at "--" or "exec". (frostline_core._take_solo also looks past exec's own
-// value options up to its PROGRAM; exec is removed from the Go front, so stopping at it only fails closed.)
-func takeSolo(argv []string) ([]string, bool) {
-	for i, token := range argv {
-		if token == "--" || token == "exec" {
-			return argv, false
-		}
-		if token == "--solo" {
-			return append(append([]string{}, argv[:i]...), argv[i+1:]...), true
-		}
-	}
-	return argv, false
 }
 
 // soloServedByFront names the route when the front answers it itself, which cannot carry --solo to the core or Python.

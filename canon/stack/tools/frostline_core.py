@@ -2497,8 +2497,7 @@ def preflight():
         for p in os.listdir('/proc'):
             if p.isdigit() and int(p) not in bg:
                 try:
-                    # a build that is starting forks all the time: a process newer than the set read above is still its own
-                    if open('/proc/%s/comm' % p, 'rb').read().strip() == name and (DEVICE or int(p) not in _bg_processes()):
+                    if open('/proc/%s/comm' % p, 'rb').read().strip() == name and os.stat('/proc/%s' % p).st_uid == os.getuid() and (DEVICE or int(p) not in _bg_processes()):   # own processes only; a starting build forks new ones
                         busy_another_launch(name.decode(), p)   # L4-0247 (was: 'another launch is live (mldr pid N)')
                 except OSError:
                     pass
@@ -4765,6 +4764,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     s = read_session()
     assert s and s['id'] == sid, 'session mismatch'
     run = Path(s['run'])
+    STATE.mkdir(parents=True, exist_ok=True)   # `down`'s stop marker goes here; `add`'s launch can be a new account's first need of it
     stop_file = STATE / ('stop-' + sid)
     if stop_file.exists():   # lab 3 v198 (REVIEW-1266 P1-4): a down or discard accepted before this supervisor ran: honour it
         supervisor_merge(sid, s, {'state': 'ended', 'ended': time.time(), 'reason': 'stopped before the launch started'})

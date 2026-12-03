@@ -222,6 +222,21 @@ func (a *Admin) ListenSpec() (string, error) {
 	return spec, nil
 }
 
+// Stranger names the account of uid when this box is a team box that does not list it by that name and uid. A personal box, and
+// a record or name that cannot be read, answer false: whoever needs them says why.
+func (a *Admin) Stranger(uid int) (account string, stranger bool) {
+	team, err := ReadTeam(a.TeamPath(), a.Owner)
+	if err != nil {
+		return "", false
+	}
+	name, err := a.accountName(uid)
+	if err != nil {
+		return "", false
+	}
+	member, listed := team.Members[name]
+	return name, !listed || member.UID != uid
+}
+
 // ForAccount is what the box gives the serve of the account with this uid: its port (0 on a personal box) and the address to listen
 // on. spec is the --listen the caller gave; with none, a team box serves the admin's serve-listen address (the unit passes no
 // --listen: the file is how a team box serves a LAN or VPN address).
