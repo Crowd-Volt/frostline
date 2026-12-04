@@ -172,6 +172,7 @@ func (s semaphore) Release() { <-s }
 type Server struct {
 	perUID     map[uint32]int // connections, from accept to the end of the call
 	callsUID   map[uint32]int // calls other than store calls, from the decoded verb to the end of the call
+	upsUID     map[uint32]int // the `up` calls among them: each is a device being started (takeCall)
 	storesUID  map[uint32]int // store calls
 	diagUID    map[uint32]int // diagnostic calls (authz.Diagnostic)
 	admitting  semaphore
@@ -233,7 +234,7 @@ func NewServer(config *Config) (*Server, error) {
 	}
 	return &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads}, box: newBox(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
 		acceptDone: make(chan struct{}),
-		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, storesUID: map[uint32]int{}, diagUID: map[uint32]int{}, state: Starting}, nil
+		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, upsUID: map[uint32]int{}, storesUID: map[uint32]int{}, diagUID: map[uint32]int{}, state: Starting}, nil
 }
 
 // DeviceActors is how many devices have a live actor (tests: idle devices are retired, so it does not grow with names seen).
@@ -523,15 +524,22 @@ func (s *Server) takeSlot(uid uint32) bool {
 	return true
 }
 
-// takeCall holds the account's share for a decoded call: share calls (callShare), and besides them MaxStoreConns store calls,
+// takeCall holds the account's share for a decoded call: share calls (CallShare of its devices up and of the `up` calls in
+// flight, this one among them when it is an `up`: sixteen at once from no device up are not half refused, 12-04), and
+// besides them MaxStoreConns store calls,
 // which the tools of a running call make (a call never fails to read its own session because the account runs other calls),
 // and MaxDiagCalls diagnostic calls (`doctor` is what a user runs to learn why the box is busy, and `ps` is what the tools of a
 // running call ask: neither is refused because the account's own calls fill their share. 12-01 canary check 5, `doctor --host`
 // with four devices running; 12-02, the 8-device typing proof: a step's `ps` refused while its own 8 calls held the share).
-func (s *Server) takeCall(uid uint32, share int, store, diag bool) (release func(), ok bool) {
+// limit is the ceiling the call was held to.
+func (s *Server) takeCall(uid uint32, up int, starts, store, diag bool) (release func(), limit int, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, limit := s.callsUID, share
+	starting := 0
+	if starts {
+		starting = 1
+	}
+	held, limit := s.callsUID, CallShare(up+s.upsUID[uid]+starting)
 	switch {
 	case store:
 		held, limit = s.storesUID, MaxStoreConns
@@ -539,16 +547,20 @@ func (s *Server) takeCall(uid uint32, share int, store, diag bool) (release func
 		held, limit = s.diagUID, MaxDiagCalls
 	}
 	if uid != 0 && held[uid] >= limit {
-		return nil, false
+		return nil, limit, false
 	}
 	held[uid]++
+	s.upsUID[uid] += starting
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if s.upsUID[uid] -= starting; s.upsUID[uid] <= 0 {
+			delete(s.upsUID, uid)
+		}
 		if held[uid]--; held[uid] <= 0 {
 			delete(held, uid)
 		}
-	}, true
+	}, limit, true
 }
 
 // heldCalls is how many calls of its share uid holds now.
@@ -591,17 +603,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		return
 	}
 	store, diag := authz.StoreVerb(verb.Name), authz.Diagnostic(verb.Name)
-	share := MaxPerUID
+	up := 0
 	if !store && !diag {
-		share = s.callShare(p.UID)
+		up = s.devicesUp(p.UID)
 	}
-	releaseCall, ok := s.takeCall(p.UID, share, store, diag)
+	releaseCall, open, ok := s.takeCall(p.UID, up, verb.Name == "up", store, diag)
 	if !ok {
 		step(CeRefused)
-		open := map[bool]int{false: share, true: MaxStoreConns}[store]
-		if diag {
-			open = MaxDiagCalls
-		}
 		s.refuse(c, string(w.Verb), w.Output, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", open)))
 		return
 	}

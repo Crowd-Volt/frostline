@@ -20,23 +20,23 @@ type Sessions interface {
 const scopeReadLimit = 5 * time.Second
 
 // CallShare is how many calls an account with devicesUp devices may hold at once (root is exempt): two for each device,
-// at least MaxPerUID and at most MaxCallShare.
+// at least MaxPerUID and at most MaxCallShare. A device an `up` in flight is starting counts as one (takeCall).
 func CallShare(devicesUp int) int { return min(max(MaxPerUID, 2*devicesUp), MaxCallShare) }
 
-// callShare is the account's share now. The devices are counted only when the account already holds MaxPerUID calls; a
-// count that cannot be read leaves that.
-func (s *Server) callShare(uid uint32) int {
+// devicesUp is how many devices count toward the account's share now. They are counted only when the account already holds
+// MaxPerUID calls; before that, and when the count cannot be read, none are.
+func (s *Server) devicesUp(uid uint32) int {
 	if s.cfg.Sessions == nil || s.heldCalls(uid) < MaxPerUID {
-		return MaxPerUID
+		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), scopeReadLimit)
 	defer cancel()
 	up, err := s.cfg.Sessions.LiveDevices(ctx)
 	if err != nil {
 		s.cfg.Log.Warn("count the live devices", "uid", uid, "err", err)
-		return MaxPerUID
+		return 0
 	}
-	return CallShare(up)
+	return up
 }
 
 // timeScale is device's time scale, and 1 when no session record says one: the wait is then not scaled.
