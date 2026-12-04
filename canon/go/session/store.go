@@ -261,9 +261,9 @@ type Store struct {
 	current Current // which run each device runs now (WithCurrent); nil counts every claim as held
 	// launching is the launches of this core's view (WithCurrent): every store a WithCurrent made shares it with its folders' stores
 	launching *launches
-	root    string  // this caller's records: base, or a scope's folder under it
-	base    string  // every record of the account is here or in a scope folder under it (Owners)
-	uid     int
+	root      string // this caller's records: base, or a scope's folder under it
+	base      string // every record of the account is here or in a scope folder under it (Owners)
+	uid       int
 }
 
 // Current says which run a device runs now (its device record's session id) and whether that run is live: the core's reading
@@ -671,6 +671,96 @@ func (s *Store) Launched(id ID, device, run string) error {
 		return err
 	}
 	return nil
+}
+
+// Newest is a device's newest run as its record names it, and when that run's launch began; ok false while the device has no
+// record that says when its launch began.
+type Newest func(device string) (run string, began time.Time, ok bool)
+
+// SettleUnbound settles the claims no launch has settled (Run ""), of DEVICE or of every device for "": only a core that ended
+// mid-launch leaves one (REVIEW-2028b N1). A core runs it as it starts, before it serves. A claim is bound to the device's newest
+// run when that run's launch began after the claim and before this core did (born): the ended core's own launch, which stays its
+// session's. One whose newest run began otherwise (since: a person's up; before the claim: an earlier run) is dropped. One whose
+// device has no launch record yet is left, and named in WAITING, unless FINAL: the ended core's launch can still write its record,
+// and the caller settles it again then. It says how many it bound and dropped, and the first record it could not change (the
+// others are still settled).
+func (s *Store) SettleUnbound(born time.Time, device string, final bool, newest Newest) (bound, dropped int, waiting []string, err error) {
+	unlock, err := s.claims()
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	defer unlock()
+	for _, dir := range s.folders() {
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			continue
+		}
+		for _, entry := range entries {
+			id, isRecord := strings.CutSuffix(entry.Name(), ".json")
+			if !isRecord || !Valid(id) {
+				continue
+			}
+			unsettled := func(d Started) bool { return d.Run == "" && (device == "" || d.Name == device) }
+			record := s.readIn(dir, ID(id))
+			if record == nil || !slices.ContainsFunc(record.Devices, unsettled) {
+				continue
+			}
+			b, d, w := 0, 0, []string(nil)
+			if _, upErr := s.in(dir).Update(record.ID, func(r *Record) {
+				b, d, w = 0, 0, nil
+				kept := r.Devices[:0]
+				for _, started := range r.Devices {
+					if unsettled(started) {
+						switch settleOne(&started, born, newest) {
+						case settleBind:
+							b++
+						case settleWait:
+							if final {
+								d++
+								continue
+							}
+							w = append(w, started.Name)
+						case settleDrop:
+							d++
+							continue
+						}
+					}
+					kept = append(kept, started)
+				}
+				r.Devices = kept
+			}); upErr != nil {
+				if err == nil {
+					err = upErr
+				}
+				continue
+			}
+			bound, dropped, waiting = bound+b, dropped+d, append(waiting, w...)
+		}
+	}
+	return bound, dropped, waiting, err
+}
+
+// What SettleUnbound does with one claim no launch settled.
+const (
+	settleDrop = iota
+	settleBind
+	settleWait
+)
+
+// settleOne binds started to the newest run of its device when that run's launch began at or after the claim (the claim time
+// keeps milliseconds, and the ended core spawned its launch after the claim: SEC-2028b N1a) and before born; it waits while the
+// device has no launch record yet, and drops it otherwise.
+func settleOne(started *Started, born time.Time, newest Newest) int {
+	run, began, ok := newest(started.Name)
+	if !ok || run == "" {
+		return settleWait
+	}
+	claimed := time.UnixMilli(int64(math.Round(started.Created * 1e3)))
+	if began.Before(claimed) || !began.Before(born) {
+		return settleDrop
+	}
+	started.Run = run
+	return settleBind
 }
 
 // Release ends every session's claim of device whose run has ended, under the claims lock: a person wrote the device's saved

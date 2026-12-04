@@ -1,6 +1,7 @@
 package session
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -90,5 +91,67 @@ func TestAnUnsettledClaimHoldsOnlyItsOwnCoresLaunch(t *testing.T) {
 	}
 	if dead.launching.has("sx1", "pw") {
 		t.Fatal("a settled launch is still under way")
+	}
+}
+
+// REVIEW-2028b N1: a core that starts settles every claim an ended core's launch left with no run. A claim is bound to its
+// device's newest run when that run's launch began at or after the claim and before this core started (the ended core's own
+// launch, which stays the session's); it is dropped when the newest run began since (a person's up) or before the claim (a
+// person's earlier run, even one only half a second earlier: N1a). A claim whose device has no launch record yet waits (the
+// launch can still write it), and only a final pass drops it. A claim already bound is left as it is.
+func TestACoreThatStartsSettlesTheClaimsAnEndedCoreLeft(t *testing.T) {
+	store := testStore(t)
+	claimedAt := time.Unix(1_800_000_000, 0)
+	store.now = func() time.Time { return claimedAt }
+	core := store.WithCurrent(func(string) (string, bool) { return "", false })
+	if _, err := store.Start("sx1", StartOptions{Kind: KindMCP, Keep: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"own", "persons", "none", "old", "settled", "before"} {
+		if err := core.ClaimStarted("sx1", &Started{Name: name, Ends: EndsSession}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := core.Launched("sx1", "settled", "run-settled"); err != nil {
+		t.Fatal(err)
+	}
+	born := claimedAt.Add(30 * time.Second)
+	runs := map[string]struct {
+		began time.Time
+		run   string
+	}{
+		"own":     {claimedAt.Add(2 * time.Second), "run-own"},
+		"persons": {born.Add(5 * time.Second), "run-person"},
+		"old":     {claimedAt.Add(-time.Hour), "run-old"},
+		"settled": {claimedAt.Add(time.Second), "run-other"},
+		"before":  {claimedAt.Add(-500 * time.Millisecond), "run-before"}, // began half a second before the claim
+	}
+	newest := func(device string) (string, time.Time, bool) {
+		r, ok := runs[device]
+		return r.run, r.began, ok
+	}
+	claims := func() map[string]string {
+		record := store.Read("sx1")
+		if record == nil {
+			t.Fatal("the session's record is gone")
+		}
+		got := map[string]string{}
+		for _, d := range record.Devices {
+			got[d.Name] = d.Run
+		}
+		return got
+	}
+	bound, dropped, waiting, err := store.SettleUnbound(born, "", false, newest)
+	if err != nil || bound != 1 || dropped != 3 || !slices.Equal(waiting, []string{"none"}) {
+		t.Fatalf("SettleUnbound = %d bound, %d dropped, waiting %v, %v", bound, dropped, waiting, err)
+	}
+	if got, want := claims(), map[string]string{"own": "run-own", "settled": "run-settled", "none": ""}; !maps.Equal(got, want) {
+		t.Fatalf("claims after the start: %v, want %v", got, want)
+	}
+	if _, dropped, waiting, err = store.SettleUnbound(born, "none", true, newest); err != nil || dropped != 1 || len(waiting) != 0 {
+		t.Fatalf("the final pass: %d dropped, waiting %v, %v", dropped, waiting, err)
+	}
+	if got, want := claims(), map[string]string{"own": "run-own", "settled": "run-settled"}; !maps.Equal(got, want) {
+		t.Fatalf("claims after the final pass: %v, want %v", got, want)
 	}
 }

@@ -222,6 +222,7 @@ func hostReadHelper(file, function string) bool {
 		"session/store.go:List",                                          // host: the caller's own session store
 		"session/store.go:binding",                                       // host: the account's own session id bindings (ids/ID)
 		"session/store.go:prune",                                         // host: lists the account's own session store (names only; Read opens each)
+		"session/store.go:SettleUnbound",                                 // host: lists the account's own session store (names only; readIn opens each)
 		"codemode/capabilities.go:KitRelease",                            // host: the installed kit's own files
 		"cmd/frostline-core/blob_assemble.go:need",                       // host: the core-owned member blob store
 		"cmd/frostline-core/blob_assemble.go:pinInputs",                  // host: the core-owned member blob store

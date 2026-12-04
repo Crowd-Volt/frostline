@@ -8,6 +8,7 @@ import (
 	"frostline/ports"
 	"frostline/render"
 	"frostline/service"
+	agentsession "frostline/session"
 )
 
 // ReadsOf is the read verbs' view of one host: its store, kit, state folder and cgroups.
@@ -121,10 +122,15 @@ func (d *Deps) Family() service.Family {
 		(&Status{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files, Screen: d.WaitScreen}).Native(), (&Version{Kit: host.Kit}).Native(),
 		(&Doctor{Reads: reads}).Native()}
 	verbs = append(verbs, (&State{Reads: reads, Saved: d.Saved}).Natives()...)
-	var start func(context.Context)
+	born := time.Now() // this core's start: a launch that began before it is an ended core's
+	start := func(ctx context.Context) { settleClaims(ctx, agentsession.AccountBook(), down.Sessions, born) }
 	if d.Fork != nil {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
-		verbs, start = append(verbs, fork.Native()), fork.AtStart
+		verbs = append(verbs, fork.Native())
+		start = func(ctx context.Context) {
+			settleClaims(ctx, agentsession.AccountBook(), down.Sessions, born)
+			fork.AtStart(ctx)
+		}
 	}
 	return service.Family{Name: "lifecycle", Verbs: verbs, Start: start}
 }
