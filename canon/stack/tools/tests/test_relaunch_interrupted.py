@@ -117,6 +117,7 @@ F.control_write = control_write
 ns = F.parser().parse_args(['relaunch', *argv])   # the caller's words, as the core hands them to the step
 import argparse
 step = argparse.Namespace(argv=json.dumps(argv), app_path=None)
+lifecycle.RELAUNCH_CLEANUP_S = float(os.environ.get('FL_TEST_CLEANUP_S') or lifecycle.RELAUNCH_CLEANUP_S)
 disarm = F.G.arm('_runtime', F.G.limit_s(ns, 1), True, ())   # the core's limit on the step is the caller's
 try:
     lifecycle.relaunch_step(step, Host(vars(F), entry_file=F.CLI_FILE))
@@ -126,6 +127,9 @@ except F.Fail as e:
 finally:
     disarm()
 """
+
+
+DEADLINE_S, WAITS_END_S = 64, 4
 
 
 class RelaunchInterrupted(unittest.TestCase):
@@ -153,7 +157,9 @@ class RelaunchInterrupted(unittest.TestCase):
     def record(self) -> dict:
         return SSF.get(self.d)
 
-    def start(self, *argv: str) -> subprocess.Popen[str]:
+    def start(
+        self, *argv: str, env: dict[str, str] | None = None
+    ) -> subprocess.Popen[str]:
         child = subprocess.Popen(
             [
                 sys.executable,
@@ -169,6 +175,7 @@ class RelaunchInterrupted(unittest.TestCase):
                 os.environ,
                 TMPDIR=str(self.d),
                 FL_FAKE_SESSIONS=str(self.d / "sessions.json"),
+                **(env or {}),
             ),
             text=True,
             stdout=subprocess.PIPE,
@@ -335,13 +342,22 @@ class RelaunchInterrupted(unittest.TestCase):
         self.assertEqual(rec["state"], "stopping")
         self.assertNotIn("relaunches", rec)
 
+    def deadline_relaunch(self) -> subprocess.Popen[str]:
+        """a relaunch under the caller's --deadline whose waits end 4 s after the guard is armed, with the rest of the limit
+        kept for the settle. No stall of the box uses that up: with the product's 3 s margin one read of 3.5 s inside the
+        settle let the guard fire first (12-04, two runners). Exit 3 is the relaunch's own answer, so it ended before the
+        guard; a relaunch that waits past its budget is the guard's or `communicate`'s to fail"""
+        return self.start(
+            "--deadline",
+            str(DEADLINE_S),
+            env={"FL_TEST_CLEANUP_S": str(DEADLINE_S - WAITS_END_S)},
+        )
+
     def test_the_callers_deadline_ends_the_spawn_wait_cleanly(self) -> None:
-        started = time.time()
-        child = self.start("--deadline", "7")
+        child = self.deadline_relaunch()
         self.take(child)
-        out, err = child.communicate(timeout=30)
+        out, err = child.communicate(timeout=45)
         self.assertEqual(child.returncode, 3, err)
-        self.assertLess(time.time() - started, 7.0)
         reply = json.loads(out.splitlines()[-1])
         self.assertIn("caller's time limit", reply["message"])
         self.assertIn(
@@ -353,14 +369,12 @@ class RelaunchInterrupted(unittest.TestCase):
         self.assertIn("relaunch_abandoned", rec)
 
     def test_the_callers_deadline_ends_the_home_wait_cleanly(self) -> None:
-        started = time.time()
-        child = self.start("--deadline", "7")
+        child = self.deadline_relaunch()
         self.take(child)
         (self.d / "gen").write_text("2")
         (self.d / "app-pid").write_text("5555")
-        out, err = child.communicate(timeout=30)
+        out, err = child.communicate(timeout=45)
         self.assertEqual(child.returncode, 3, err)
-        self.assertLess(time.time() - started, 7.0)
         reply = json.loads(out.splitlines()[-1])
         self.assertIn("caller's time limit", reply["message"])
         self.assertIn("the session state was restored", reply["message"])
