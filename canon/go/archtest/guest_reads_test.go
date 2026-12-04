@@ -88,7 +88,17 @@ func hostReadHelper(file, function string) bool {
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
 		"cli/local/namespace.go:InNamespace",                             // host: the account's own core unit, to see whether it runs under the launcher
 		"adapters/workspace/namespace_linux.go:readLauncherRecord",       // host: the launcher's own record in the core's namespace
-		"adapters/workspace/namespace_linux.go:inspect",                  // host: /proc mount table of a device process, by pinned directory
+		"adapters/workspace/namespace_linux.go:hold",                     // host: /proc namespaces and root of a device process, by pinned directory
+		"adapters/workspace/namespace_linux.go:checkDeviceProcess",       // host: /proc status of a device process, by pinned directory
+		"adapters/workspace/namespace_linux.go:excused",                  // host: /proc status and cgroup of a thread the check refused
+		"adapters/workspace/units_linux.go:deviceProcesses",              // host: the cgroup tree of the core's own root: which processes are a device's
+		"adapters/workspace/units_linux.go:processesOf",                  // host: /proc task list and status of those processes
+		"adapters/workspace/units_linux.go:ownCgroup",                    // host: /proc cgroup of the core itself
+		"adapters/workspace/units_linux.go:cgroupIDs",                    // host: a cgroup's member list
+		"adapters/workspace/units_linux.go:tableKeyOf",                   // host: /proc mount namespace of a device thread
+		"adapters/workspace/units_linux.go:read",                         // host: /proc mount table of a device thread, by pinned directory
+		"adapters/workspace/workspacetest/proc.go:Cgroups",               // host: a test's own procfs fixture
+		"adapters/workspace/units_linux.go:hold",                         // host: /proc mount namespace and root of a device thread, held open for the check
 		"adapters/workspace/namespace_linux.go:standInVouched",           // host: the namespace service's vouch file and /proc of a device-unit process
 		"adapters/workspace/written.go:Stamp",                            // host: lists a --same-path copy the core staged, before any device sees it
 		"adapters/workspace/written.go:Add",                              // host: a staged copy the device wrote (test --same-path-rw), through os.Root: no link leads out, plain one-name files
@@ -97,7 +107,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/take_sizing.go:ReadTakeSizing",               // host: a take's own sizing note in the core-owned private folder
 		"adapters/workspace/take_sizing.go:PublishTake",                  // host: syncs the staged take folder the core owns before it is published
 		"adapters/workspace/namespace_linux.go:CheckNamespaces",          // host: /proc of the core itself
-		"adapters/workspace/namespace_linux.go:checkCoreIOProcess",       // host: /proc of the core itself
 		"service/verbs/lifecycle/test.go:globRuns",                       // host: the .xctestrun files of the core's own copy of a caller's products
 		"service/verbs/lifecycle/test.go:readSummary",                    // host: the summary the test runner published in the call's private folder
 		"service/verbs/lifecycle/test.go:openPlain",                      // host: one file of the call's private folder, O_NOFOLLOW|O_NONBLOCK, regular, one link
@@ -165,7 +174,6 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/blob_store.go:usage",                         // host: the core-owned member blob store
 		"cmd/frostline-core/blob_store.go:scanMember",                    // host: the core-owned member blob store
 		"adapters/workspace/namespace_linux.go:inspectPinnedThread",      // host: /proc of the core itself
-		"adapters/workspace/namespace_linux.go:inspectCoreIOProcess",     // host: /proc of the core itself
 		"adapters/workspace/namespace_linux.go:fullIdentityMaps",         // host: /proc of the core itself
 		"cli/compare/approve.go:LoadApprovals",                           // host: the reviewer's own approvals file
 		"cli/compare/bundle.go:ValidateBundle",                           // host: the caller's own .app bundle

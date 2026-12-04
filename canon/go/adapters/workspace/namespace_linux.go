@@ -42,10 +42,6 @@ func CheckNamespaces(proc, target string, uid int) error {
 	if err != nil {
 		return fmt.Errorf("read dispatcher mount table: %w", err)
 	}
-	pids, err := os.ReadDir(proc)
-	if err != nil {
-		return fmt.Errorf("list processes for caller I/O: %w", err)
-	}
 	userNS, err := os.Readlink(filepath.Join(host, "ns", "user"))
 	if err != nil {
 		return fmt.Errorf("identify dispatcher user namespace: %w", err)
@@ -60,27 +56,19 @@ func CheckNamespaces(proc, target string, uid int) error {
 		return errUnmaskedCoreIO
 	}
 	core := coreIOMountView{launcher: launcher, mounts: hostMounts, root: hostRoot, state: stateMount, mountNS: hostNS, userNS: userNS, initialMaps: fullIdentityMaps(host), coverage: mountCoverage(hostMounts, target)}
-	uidText := strconv.Itoa(uid)
-	for _, pid := range pids {
-		if _, parseErr := strconv.ParseUint(pid.Name(), 10, 32); parseErr != nil {
-			continue
+	processes, err := deviceProcesses(proc, uid)
+	if err != nil {
+		return fmt.Errorf("%w: list the device processes: %w", errUnmaskedCoreIO, err)
+	}
+	defer core.tables.release()
+	for _, process := range processes {
+		group := filepath.Join(proc, strconv.Itoa(process.pid), "task")
+		threads := make([]string, len(process.threads))
+		for i, tid := range process.threads {
+			threads[i] = filepath.Join(group, strconv.Itoa(tid))
 		}
-		group := filepath.Join(proc, pid.Name(), "task")
-		threads, listErr := os.ReadDir(group)
-		if processGone(listErr) {
-			continue
-		}
-		if listErr != nil {
-			return fmt.Errorf("list process threads: %w", listErr)
-		}
-		for _, thread := range threads {
-			if _, parseErr := strconv.ParseUint(thread.Name(), 10, 32); parseErr != nil {
-				continue
-			}
-			dir := filepath.Join(group, thread.Name())
-			if checkErr := checkCoreIOProcess(dir, target, uidText, &core); checkErr != nil {
-				return fmt.Errorf("check process %s thread %s for caller I/O: %w", pid.Name(), thread.Name(), checkErr)
-			}
+		if checkErr := checkDeviceProcess(filepath.Join(group, strconv.Itoa(process.pid)), threads, target, strconv.Itoa(uid), &core); checkErr != nil {
+			return fmt.Errorf("check process %d for caller I/O: %w", process.pid, checkErr)
 		}
 	}
 	return nil
@@ -94,27 +82,107 @@ type coreIOMountView struct {
 	state       mountLocation
 	mounts      []byte
 	coverage    []string
+	tables      mountTables
 	initialMaps bool
 }
 
-func checkCoreIOProcess(dir, target, uid string, core *coreIOMountView) error {
-	return inspectPinnedThread(dir, func(pinned string) error {
-		return inspectCoreIOProcess(pinned, target, uid, core)
+// checkDeviceProcess holds the threads of one device process to the mask. Its account, and whether the namespace service
+// vouches for it as a stand-in, are read once from its leader's status; a leader that is gone leaves each thread to its own.
+func checkDeviceProcess(leader string, threads []string, target, uid string, core *coreIOMountView) error {
+	held, gone := false, true
+	err := inspectPinnedThread(leader, func(pinned string) error {
+		status, err := os.ReadFile(filepath.Join(pinned, "status")) //nolint:gosec // fixed procfs entry in a numeric process directory
+		if processGone(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read process credentials: %w", err)
+		}
+		gone = false
+		// Only the core's own account is held to the mask: another account cannot reach the private root at all.
+		service, err := runsAs(string(status), uid)
+		held = service && (core.launcher == nil || !standInVouched(string(status)))
+		return err
 	})
+	if err != nil {
+		return err
+	}
+	if gone && (len(threads) != 1 || threads[0] != leader) {
+		for _, thread := range threads {
+			if checkErr := checkDeviceProcess(thread, []string{thread}, target, uid, core); checkErr != nil {
+				return checkErr
+			}
+		}
+	}
+	if !held {
+		return nil
+	}
+	for _, thread := range threads {
+		err := inspectPinnedThread(thread, func(pinned string) error {
+			err := core.hold(pinned, target)
+			if err != nil && excused(pinned) {
+				return nil
+			}
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("thread %s: %w", filepath.Base(thread), err)
+		}
+	}
+	return nil
+}
+
+// runsAs says whether any of the four user IDs a /proc status text holds is uid. A status that says none refuses.
+func runsAs(status, uid string) (bool, error) {
+	service, seen := false, false
+	for line := range strings.SplitSeq(status, "\n") {
+		fields, ok := strings.CutPrefix(line, "Uid:")
+		if !ok {
+			continue
+		}
+		seen = true
+		ids := strings.Fields(fields)
+		if len(ids) != 4 {
+			return false, errUnmaskedCoreIO
+		}
+		service = service || slices.Contains(ids, uid)
+	}
+	if !seen {
+		return false, errUnmaskedCoreIO
+	}
+	return service, nil
+}
+
+// excused is a thread the mask check refused that is no live device thread after all: it exited, it is a zombie, or its number
+// now names a process outside every device unit.
+func excused(dir string) bool {
+	status, err := os.ReadFile(filepath.Join(dir, "status")) //nolint:gosec // fixed procfs entry in a numeric process directory
+	if err != nil {
+		return processGone(err)
+	}
+	if strings.HasPrefix(statusField(string(status), "State:"), "Z ") {
+		return true
+	}
+	cgroup, err := os.ReadFile(filepath.Join(dir, "cgroup")) //nolint:gosec // fixed procfs entry in a numeric process directory
+	if err != nil {
+		return processGone(err)
+	}
+	return !devicecg.InText(string(cgroup))
 }
 
 func inspectPinnedThread(dir string, inspect func(string) error) (result error) {
-	peer, err := os.Open(dir) //nolint:gosec // thread directory under procfs
+	// A plain descriptor, not an os.File: a check pins hundreds of threads and polls none of them.
+	peer, err := unix.Open(dir, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if processGone(err) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("pin process directory: %w", err)
 	}
-	defer func() { _ = peer.Close() }()
+	defer func() { _ = unix.Close(peer) }()
 	// Proc entries reached through this directory fd belong to the original
 	// task even if the numeric TID is reused during the inspection.
-	dir = fmt.Sprintf("/proc/self/fd/%d", peer.Fd())
+	dir = "/proc/self/fd/" + strconv.Itoa(peer)
 	defer func() {
 		if result != nil {
 			if _, statErr := os.Stat(filepath.Join(dir, "status")); processGone(statErr) {
@@ -125,51 +193,10 @@ func inspectPinnedThread(dir string, inspect func(string) error) (result error) 
 	return inspect(dir)
 }
 
-func inspectCoreIOProcess(dir, target, uid string, core *coreIOMountView) error {
-	status, err := os.ReadFile(filepath.Join(dir, "status")) //nolint:gosec // fixed procfs entry in a numeric process directory
-	if processGone(err) {
-		return nil // the process exited while /proc was being enumerated
-	}
-	if err != nil {
-		return fmt.Errorf("read process credentials: %w", err)
-	}
-	service, seenUID, zombie := false, false, false
-	for _, line := range strings.Split(string(status), "\n") {
-		if fields, ok := strings.CutPrefix(line, "State:"); ok {
-			zombie = strings.HasPrefix(strings.TrimSpace(fields), "Z ")
-		}
-		if fields, ok := strings.CutPrefix(line, "Uid:"); ok {
-			seenUID = true
-			ids := strings.Fields(fields)
-			if len(ids) != 4 {
-				return errUnmaskedCoreIO
-			}
-			for _, id := range ids {
-				service = service || id == uid
-			}
-		}
-	}
-	if !seenUID {
-		return errUnmaskedCoreIO
-	}
-	if !service || zombie {
-		return nil
-	}
-	// Only a device's own processes are held to the mask. The account's other processes (its shell, its session manager, the core's
-	// steps) are the account itself: they read what the core stages as the account may. A device tree is the one thing in the
-	// account the core keeps its staging from, and every process of one runs in a device launch unit.
-	cgroup, cgErr := os.ReadFile(filepath.Join(dir, "cgroup")) //nolint:gosec // fixed procfs entry in a numeric process directory
-	if processGone(cgErr) {
-		return nil
-	}
-	if cgErr != nil {
-		return fmt.Errorf("%w: read process cgroup: %w", errUnmaskedCoreIO, cgErr)
-	}
-	if !devicecg.InText(string(cgroup)) {
-		return nil
-	}
+// hold refuses a live thread of a device process whose view of the private root the mask does not cover.
+func (core *coreIOMountView) hold(dir, target string) error {
 	if core.launcher != nil {
-		return core.launcher.inspect(dir, string(status), target)
+		return core.launcher.hold(&core.tables, dir, target)
 	}
 	ns, nsErr := os.Readlink(filepath.Join(dir, "ns", "mnt"))
 	if errors.Is(nsErr, unix.ESRCH) {
@@ -178,14 +205,14 @@ func inspectCoreIOProcess(dir, target, uid string, core *coreIOMountView) error 
 	if nsErr == nil && ns == core.mountNS {
 		return nil
 	}
-	mounts, err := os.ReadFile(filepath.Join(dir, "mountinfo")) //nolint:gosec // fixed procfs entry in a numeric process directory
+	table, err := core.tables.read(dir)
 	if processGone(err) || errors.Is(err, unix.EINVAL) {
 		return nil // exited: a zombie holds no mount namespace, and a task in its exit path (still R, D or X) answers EINVAL
 	}
 	if err != nil {
 		return fmt.Errorf("%w: read process mount table: %w", errUnmaskedCoreIO, err)
 	}
-	state := filepath.Dir(target)
+	mounts, state := table.mounts, filepath.Dir(target)
 	// Overlay layers can expose the host tree without sharing its mount
 	// device number. FUSE, NFS, 9p and virtiofs remain root-only residuals:
 	// nsguard does not create them and mountinfo cannot identify their backing.
@@ -568,27 +595,30 @@ func standInVouched(status string) bool {
 	return len(fields) > 19 && strings.TrimSpace(string(vouch)) == fields[19]
 }
 
-// inspect holds a device-unit process to the launcher's masks. The namespace service builds a mount namespace for the account (no
+// hold holds a device thread to the launcher's masks. The namespace service builds a mount namespace for the account (no
 // user namespace), so the core can read every mount table of its own account's processes. What the service guarantees: every
 // process of a launch tree has, in its own mount table, exactly one tmpfs mask (frostline-nsguard) at core-io under both paths of
 // the state, and holds no capability. The exceptions are the stand-ins systemd starts in the unit's cgroup (the clients of
-// `supervise`, `tree` and `enter`): the service vouches for them by name and start time (standInVouched). A process the core may not
-// read at all (the resident worker makes itself non-dumpable) is kit code that cannot have left the masks.
-func (l *launcherRecord) inspect(dir, status, target string) error {
-	if standInVouched(status) {
-		return nil
-	}
-	mounts, err := os.ReadFile(filepath.Join(dir, "mountinfo")) //nolint:gosec // fixed procfs entry in a numeric process directory
+// `supervise`, `tree` and `enter`): the service vouches for them by name and start time (standInVouched). A thread the core may
+// not read is passed (the resident worker makes itself non-dumpable, and any process can): its Landlock domain, which the canary
+// checks (device_domains.py), keeps it from changing its mounts.
+func (l *launcherRecord) hold(tables *mountTables, dir, target string) error {
+	table, err := tables.read(dir)
 	if processGone(err) || errors.Is(err, unix.EINVAL) || errors.Is(err, os.ErrPermission) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("%w: read process mount table: %w", errUnmaskedCoreIO, err)
 	}
-	for _, masked := range []string{target, filepath.Join(l.RealState, "core-io")} {
-		if !hasCoreIOMask(mounts, masked) || !maskReachesRoot(mounts, masked) {
-			return errUnmaskedCoreIO
+	if table.masked == nil {
+		masked := true
+		for _, at := range []string{target, filepath.Join(l.RealState, "core-io")} {
+			masked = masked && hasCoreIOMask(table.mounts, at) && maskReachesRoot(table.mounts, at)
 		}
+		table.masked = &masked
+	}
+	if !*table.masked {
+		return errUnmaskedCoreIO
 	}
 	return nil
 }

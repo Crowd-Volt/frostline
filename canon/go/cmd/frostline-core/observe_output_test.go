@@ -38,6 +38,7 @@ func TestPublishCheckedScreenshot(t *testing.T) {
 	// screenshot that still staged one would fail here. The picture goes out in a sealed memory file and walks no process.
 	state, proc := t.TempDir(), workspacetest.HostProc(t)
 	unmaskedDevice(t, proc)
+	workspacetest.Cgroups(t, proc)
 	bridge := legacyBridge{r: &pyruntime.Runner{State: state}, procRoot: proc}
 	if _, err := bridge.work().Check(); err == nil {
 		t.Fatal("the fixture admits private staging")

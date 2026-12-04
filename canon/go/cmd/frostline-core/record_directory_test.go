@@ -154,11 +154,13 @@ func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(procPeer, "status"), []byte(fmt.Sprintf("Uid: %d %d %d %d\n", uid, uid, uid, uid)), 0o600))
 	must(t, os.WriteFile(filepath.Join(procPeer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
 	must(t, os.WriteFile(filepath.Join(procPeer, "cgroup"), []byte("0::/user.slice/user@1000.service/app.slice/ios-linux-app-x.service\n"), 0o600))
+	workspacetest.Cgroups(t, bridge.procRoot)
 	if got, err := custody.Begin(t.Context(), call(peer)); err == nil {
 		got.Close()
 		t.Fatal("unmasked namespace admitted a recording")
 	}
 	must(t, os.RemoveAll(procPeer))
+	workspacetest.Cgroups(t, bridge.procRoot)
 	// nothing is started for a name that has no take, and nobody else's take is opened
 	if _, openErr := custody.Open(t.Context(), call(peer)); !errors.Is(openErr, lifecycleverbs.ErrTakeNone) {
 		t.Fatalf("a stop of no take: %v", openErr)

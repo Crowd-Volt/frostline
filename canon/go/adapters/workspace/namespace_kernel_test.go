@@ -61,6 +61,7 @@ func TestMaskedPeerDoesNotFallBackWhenNamespaceLinkIsMissing(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(dir, name), []byte(identityMap), 0o600))
 		}
 	}
+	workspacetest.Cgroups(t, proc)
 	if err := CheckNamespaces(proc, "/state/core-io", 1000); !errors.Is(err, errUnmaskedCoreIO) {
 		t.Fatalf("missing namespace link was treated as protected: %v", err)
 	}

@@ -94,8 +94,8 @@ func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
 			}
 			if tc.name != "status disappeared" {
 				must(t, os.WriteFile(filepath.Join(peer, "status"), []byte(status), 0o600))
-				must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte(deviceCgroupText), 0o600))
 			}
+			must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte(deviceCgroupText), 0o600))
 			root := filepath.Join(peer, "root")
 			switch tc.name {
 			case "hidden state", "bind elsewhere", "masked bind elsewhere", "different userns", "hide then unmount":
@@ -110,6 +110,7 @@ func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
 			if tc.ns != "" {
 				must(t, os.Symlink(tc.ns, filepath.Join(peer, "ns", "mnt")))
 			}
+			workspacetest.Cgroups(t, proc)
 			err := CheckNamespaces(proc, target, 1000)
 			if (tc.allow && err != nil) || (!tc.allow && !errors.Is(err, errUnmaskedCoreIO)) {
 				t.Fatalf("allow=%t, got %v", tc.allow, err)
@@ -164,6 +165,11 @@ func TestCoreIODumpabilityBlocksUnguardedSameUIDPeer(t *testing.T) {
 	}
 }
 
+// checkCoreIOProcess judges one thread directory as a device process of its own.
+func checkCoreIOProcess(dir, target, uid string, core *coreIOMountView) error {
+	return checkDeviceProcess(dir, []string{dir}, target, uid, core)
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -183,6 +189,7 @@ func TestUnmaskedNamespaceRefusesStagingBeforeCreatingWork(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(peer, "status"), []byte(fmt.Sprintf("Uid:\t%d\t%d\t%d\t%d\n", uid, uid, uid, uid)), 0o600))
 	must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte("0::/user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-x.service\n"), 0o600))
 	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
+	workspacetest.Cgroups(t, proc)
 	space := &Space{State: state, Proc: proc}
 	if work, err := space.Scratch(ports.ScratchShot); work != "" || !errors.Is(err, errUnmaskedCoreIO) {
 		t.Fatalf("allocated work %q with unmasked namespace: %v", work, err)
@@ -243,6 +250,7 @@ func TestBackstopChecksLiveThreadWithExitedLeader(t *testing.T) {
 	must(t, os.Symlink("mnt:[2]", filepath.Join(peer, "ns", "mnt")))
 	must(t, os.Symlink("user:[1]", filepath.Join(peer, "ns", "user")))
 	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
+	workspacetest.Cgroups(t, proc)
 	if err := CheckNamespaces(proc, "/state/core-io", 1000); !errors.Is(err, errUnmaskedCoreIO) {
 		t.Fatalf("live thread escaped the backstop: %v", err)
 	}
@@ -418,6 +426,7 @@ func TestNondumpableHostMountCoverageDuringScan(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid: 999 999 999 999\n"), 0o600))
 			must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte("0::/user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-x.service\n"), 0o600))
 			must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte(tc.mounts), 0o600))
+			workspacetest.Cgroups(t, proc)
 			err := CheckNamespaces(proc, target, 999)
 			if tc.allow && err != nil || !tc.allow && !errors.Is(err, errUnmaskedCoreIO) {
 				t.Fatalf("allow=%t: %v", tc.allow, err)
@@ -458,6 +467,7 @@ func TestOnlyADevicesProcessesAreHeldToTheMask(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte(tc.cgroup), 0o600))
 			must(t, os.Symlink(hostRoot, filepath.Join(peer, "root")))
 			must(t, os.Mkdir(filepath.Join(hostRoot, "state"), 0o700)) // the state is visible in the peer's root
+			workspacetest.Cgroups(t, proc)
 			err := CheckNamespaces(proc, target, 1000)
 			if (tc.allow && err != nil) || (!tc.allow && !errors.Is(err, errUnmaskedCoreIO)) {
 				t.Fatalf("allow=%t, got %v", tc.allow, err)
@@ -523,6 +533,7 @@ func TestDeviceProcessesInTheLauncherNamespace(t *testing.T) { //nolint:parallel
 				must(t, os.Chmod(mountinfo, 0o600))
 			}
 			standInPaths.Store(&[2]string{vouchRoot, proc})
+			workspacetest.Cgroups(t, proc)
 			err := CheckNamespaces(proc, target, 1000)
 			if (tc.allow && err != nil) || (!tc.allow && !errors.Is(err, errUnmaskedCoreIO)) {
 				t.Fatalf("allow=%t, got %v", tc.allow, err)
