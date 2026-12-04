@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 4 Dec 2026 00:15:03 +0000
+Subject: [PATCH] perf(libsystem_kernel): a workloop pump with a live note
+ waits without a timeout (D299)
+
+What: wl_native_pump passes no timeout to its backend wait while it has a kick pipe and its record has a native note that
+is registered and not closed. wl_release_if_unused kicks the pump when it marks the record for retirement, and
+darling_workloop_fd_closed kicks it after it closes a note. A record with no live note, or with no kick pipe, waits as
+before (1 s and 10 ms).
+
+Why: each native-backed dynamic workloop has one pump thread, and it woke once a second for nothing. On an idle device
+that was about 126 of 131 one-second wait timeouts per second. The timeout served the idle re-check and an unkicked
+retire mark; neither can apply while a live note holds the record.
+
+Audit of the paths that remove or close a native note: wl_native_change_inner (delete, delete after ENOENT, cancel of a
+captured expiry, superseded udata-specific registration, reuse of a closed slot) runs with the record's gate held, which
+a sleeping pump gives up only to a caller that kicked it. darling_workloop_fd_closed takes wl_lock only: it now kicks.
+The retire path is the pump itself.
+
+Evidence: canon/darling/tests/workloop_pump_wait.c.
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 34 +++++++++++++++----
+ 1 file changed, 28 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 6eec125..4f2a31d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -673,6 +673,11 @@ static int wl_native_grow(struct wl_record *w) {
+  * 82 to 156 threads in step, about six per UI cycle; WL_LIMIT (1024) would be exhausted in hours. XNU frees a
+  * kqworkloop when nothing references it, including knotes. Idle here means the same as for the plain release
+  * below plus no live native note and no captured-but-undelivered expiry. Call under wl_lock. */
++/* D299: call under wl_lock. A native note that is registered and not closed keeps its record from being idle. */
++static int wl_native_live_locked(struct wl_record *w) {
++    for(int j=0;j<wl_ncap(w);j++)if(WL_NN(w,j)->used && !WL_NN(w,j)->closed)return 1;
++    return 0;
++}
+ static int wl_native_idle_locked(struct wl_record *w) {
+     if(w->present || w->pending || w->active || w->owner || w->delivery || w->request_started)return 0;
+     for(int i=0;i<WL_SYNC_LIMIT;i++)if(wl_sync_notes[i].used && wl_sync_notes[i].id==w->id)return 0;
+@@ -681,11 +686,13 @@ static int wl_native_idle_locked(struct wl_record *w) {
+         if((WL_NN(w,j)->used && !WL_NN(w,j)->closed) || WL_NN(w,j)->pending_generation)return 0;
+     return 1;
+ }
++static void wl_native_kick(struct wl_record *w);
+ static void wl_release_if_unused(struct wl_record *w) {
+     if(w->native_created) {
+-        /* The pump owns the native backend; it retires the record on its next tick after re-checking. */
++        /* The pump owns the native backend; it retires the record when it next wakes, after re-checking. */
+         if(w->native_started==1 && wl_native_idle_locked(w) && !w->native_retire) {
+             __atomic_store_n(&w->native_retire,1,__ATOMIC_RELEASE);wl_native_retire_marks++;
++            wl_native_kick(w); /* D299: its wait may have no timeout */
+         }
+         return;
+     }
+@@ -952,7 +959,7 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+  * Each native backend now holds a non-blocking pipe whose read end is an EVFILT_READ knote in its own kqueue. A caller
+  * that is about to park on the gate counts itself (L4-0079) and writes one byte, so the pump's kevent64 returns at
+  * once; the pump drains the pipe, drops that event, and hands the gate over as before. With a kick available, an idle
+- * pump waits up to 1 s instead of 10 ms. The kick is written under wl_lock, and a retiring pump clears the fds under
++ * pump waits up to 1 s instead of 10 ms, and without a timeout while its record has a live native note (D299). The kick is written under wl_lock, and a retiring pump clears the fds under
+  * wl_lock before closing them, so a kick never reaches a closed or reused descriptor. Without a pipe (creation failed)
+  * the pump keeps the 10 ms tick. */
+ static void wl_native_kick_create(struct wl_record *w) {
+@@ -1014,7 +1021,8 @@ static void *wl_native_pump(void *context) {
+     for(;;) {
+         /* verdict21 (soak run 159, read from the live table): 71 of 86 retained native records were already idle
+          * but never marked, because they went idle through a path that does not call wl_release_if_unused (e.g. a
+-         * native removal acknowledged after ENOENT). The pump re-checks its own record about once a second. */
++         * native removal acknowledged after ENOENT). A pump with no live native note re-checks its record about once
++         * a second (D299: one with a live note cannot be idle). */
+         if(++idle_checks>=100 || timed_out) {   /* lab 2 C25: a long tick that ran out is about a second idle */
+             idle_checks=0;
+             os_unfair_lock_lock(&wl_lock);
+@@ -1069,15 +1077,26 @@ static void *wl_native_pump(void *context) {
+         os_unfair_lock_lock(&w->native_gate);
+         if(darling_kqueue_data_begin(w->native_data,WL_NATIVE_DATA_BYTES))__simple_abort();
+         int has_kick=w->native_kick_r!=0; /* lab 2 C25 */
+-        long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,has_kick?&long_tick:&tick);
++        const struct timespec *wait=has_kick?&long_tick:&tick;
++        /* D299: with a kick pipe and a live note the wait needs no timeout. The record cannot be idle while the note
++         * lives. A change to the notes takes this gate and kicks first; close() of a noted descriptor (darling_workloop_fd_closed)
++         * and a retire mark (wl_release_if_unused) write to the pipe after changing the record, and nothing else drains it while
++         * the gate is held here. Without a live note the one-second wait and its idle re-check stay.
++         * Gate then wl_lock is the order of the gated change path and of the retire above; the one gate taken under wl_lock
++         * (measured_kevent_id) is of a backend that call just made, which has no pump yet. */
++        if(has_kick) {
++            os_unfair_lock_lock(&wl_lock);
++            if(wl_native_live_locked(w))wait=NULL;
++            os_unfair_lock_unlock(&wl_lock);
++        }
++        long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,wait);
+         size_t left=darling_kqueue_data_end();
+         long got=n;
+         if(n>0 && n<=DARLING_WQ_KEVENT_MAX)n=wl_native_kick_filter(w,raw,n); /* lab 2 C25 */
+         timed_out=has_kick && got==0;
+         /* Native-note updates also take this gate. Capture the actual event
+          * binding and its registration generation before a concurrent rearm
+-         * can replace it. Do not take wl_lock here: changes acquire wl_lock
+-         * before the gate. */
++         * can replace it. wl_lock is not needed for it: changes to the notes hold this gate. */
+         int error=0;
+         if(n>0 && n<=DARLING_WQ_KEVENT_MAX)error=wl_decode_events(w,raw,events,generations,(int)n);
+         os_unfair_lock_unlock(&w->native_gate);
+@@ -1141,6 +1160,9 @@ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uin
+         }
+         /* A parked delivery revalidates its claim against the closed record. */
+         if(closed)wl_notify_superseded(w);
++        /* D299: a pump that saw a live note waits without a timeout, and this close takes neither its gate nor, when the
++         * record is not yet idle, the retire mark. Wake it: with no live note left it returns to its one-second re-check. */
++        if(closed)wl_native_kick(w);
+         if(closed)wl_release_if_unused(w); /* verdict21: the last fd note may have gone with this close */
+     }
+     os_unfair_lock_unlock(&wl_lock);

@@ -25,6 +25,7 @@ PROBES = (
     "kqueue_closestress",
     "kqueue_deferred_delete",
     "mach_wait_suspend",
+    "workloop_pump_wait",
 )
 
 

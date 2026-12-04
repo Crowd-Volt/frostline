@@ -123,7 +123,10 @@ static void check_stat_fields(const struct kinfo_proc *p)
     assert(p->kp_proc.p_priority != tpgid || (long)tpgid == priority);   /* normal processes: priority 20, tpgid is a pid or -1 */
     long long sec; int usec;
     assert(__fl_kern_proc_start(starttime, &sec, &usec) == 0);
-    assert(p->kp_proc.p_starttime.tv_sec == sec && p->kp_proc.p_starttime.tv_usec == usec);
+    /* The boot time is the difference of two clock reads, so two computations of one start differ by microseconds; a wrong
+     * field would be off by a clock tick (10 ms) at the least. */
+    long long apart = (p->kp_proc.p_starttime.tv_sec - sec) * 1000000LL + (p->kp_proc.p_starttime.tv_usec - usec);
+    assert(apart > -5000 && apart < 5000);
     /* a launch timed with it is sane: started in the past, and not before the box booted */
     struct timespec now; clock_gettime(CLOCK_REALTIME, &now);
     assert(p->kp_proc.p_starttime.tv_sec <= now.tv_sec);
