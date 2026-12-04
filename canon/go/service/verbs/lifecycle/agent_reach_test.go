@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -14,6 +16,7 @@ import (
 	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service"
+	agentsession "frostline/session"
 )
 
 // countedBoot is a launch that counts its boots.
@@ -27,10 +30,18 @@ func (b *countedBoot) Boot(ctx context.Context, t ports.RunAs, spec *ports.BootS
 	return b.launcherStub.Boot(ctx, t, spec)
 }
 
-// foreignA is a custody lookup where each a-ID device is its session's (session.NamedOwner's rule).
-func foreignA(device, caller string) bool {
+// holdingA is a device lookup where each a-ID device is its session's, session sessa's runs started started-a, and plain devices
+// are no session's (session.Store.Holding's rule).
+func holdingA(device, caller string) (role, ends string, mine bool) {
 	owner, named := strings.CutPrefix(device, "a-")
-	return named && owner != caller
+	switch {
+	case named:
+		return map[bool]string{true: "session"}[owner == caller], map[bool]string{true: "session"}[owner == caller], owner == caller
+	case device == "started-a":
+		return map[bool]string{true: "started"}[caller == "sessa"], "session", caller == "sessa"
+	default:
+		return "", "", caller == ""
+	}
 }
 
 // An agent's up --from names no snapshot another agent session saved (REVIEW-2006 G4): it is refused before the launch, with the
@@ -76,12 +87,16 @@ func TestAnAgentsUpFromNamesNoOtherSessionsSnapshot(t *testing.T) {
 }
 
 // An agent's device list leaves out the devices another agent session owns (REVIEW-2006 G5); a person's lists every one.
-func TestAnAgentsDeviceListLeavesOutOtherSessionsDevices(t *testing.T) {
+func TestAnAgentsDeviceListShowsOnlyItsSessionsDevices(t *testing.T) {
 	rows := map[string]string{}
-	for _, d := range []string{"a-sessa", "a-sessb", "mine-too"} {
+	for _, d := range []string{"a-sessa", "a-sessb", "started-a", "plain"} {
 		rows[d] = `{"id":"s-` + d + `","device":"` + d + `","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300}`
 	}
-	list := func(agent bool) []string {
+	type row struct {
+		Ends         *string
+		Device, Role string
+	}
+	list := func(agent bool, session string) []row {
 		t.Helper()
 		reads := psReads(t, rows)
 		reads.BgFrozen = func() *lifecycle.BgPause { return nil }
@@ -89,25 +104,175 @@ func TestAnAgentsDeviceListLeavesOutOtherSessionsDevices(t *testing.T) {
 		var buf bytes.Buffer
 		c := call(&buf)
 		c.Args = decoded(t, "device list", `{}`)
-		c.SetCustody(foreignA)
-		c.RunOwnerOnly, c.Session = agent, "sessa"
+		c.SetCustody(holdingA, nil, nil, nil)
+		c.RunOwnerOnly, c.Session = agent, session
 		if out, err := (&Devices{Reads: reads}).Handle(context.Background(), c); err != nil || out.Err != nil {
 			t.Fatalf("%v %v", err, out.Err)
 		}
-		var reply struct{ Devices []struct{ Device string } }
+		var reply struct{ Devices []row }
 		if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
 			t.Fatalf("%v %s", err, buf.String())
 		}
-		var names []string
-		for _, r := range reply.Devices {
-			names = append(names, r.Device)
-		}
-		return names
+		return reply.Devices
 	}
-	if got := strings.Join(list(true), " "); got != "a-sessa mine-too" {
+	names := func(rows []row) string {
+		var out []string
+		for _, r := range rows {
+			ends := "-"
+			if r.Ends != nil {
+				ends = *r.Ends
+			}
+			out = append(out, r.Device+"/"+r.Role+"/"+ends)
+		}
+		return strings.Join(out, " ")
+	}
+	if got := names(list(true, "sessa")); got != "a-sessa/session/session started-a/started/session" {
 		t.Errorf("an agent of sessa listed %q", got)
 	}
-	if got := strings.Join(list(false), " "); got != "a-sessa a-sessb mine-too" {
+	if got := names(list(true, "")); got != "plain//-" {
+		t.Errorf("a run of no session listed %q", got)
+	}
+	if got := names(list(false, "sessa")); got != "a-sessa//- a-sessb//- plain//- started-a//-" {
 		t.Errorf("a person listed %q", got)
+	}
+}
+
+// runningSessions answers a ready device record for every device in live.
+type runningSessions struct {
+	DownSessions
+	live map[string]bool
+}
+
+func (l runningSessions) Get(_ context.Context, key string) ([]byte, bool, error) {
+	if !l.live[key] {
+		return nil, false, nil
+	}
+	return []byte(`{"id":"s-` + key + `","device":"` + key + `","state":"ready"}`), true, nil
+}
+
+func (runningSessions) Changed(string) <-chan struct{} { return nil }
+
+// An agent's up of a device that is not running makes it the session's before the launch (DESIGN-multidev 4a.1): the claim comes
+// first, a device another session owns is refused before any launch, a running device is not claimed, and a person's up claims
+// nothing.
+func TestAnAgentsUpClaimsTheDeviceBeforeTheLaunch(t *testing.T) {
+	t.Parallel()
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := func(device string, agent bool) (claims []string, booted bool, out string) {
+		t.Helper()
+		reply := ports.Report{"ok": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`)}
+		boot := &countedBoot{launcherStub: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: reply}}}
+		h := &Up{Runtime: boot, Sessions: runningSessions{live: map[string]bool{"running": true}},
+			Saved: &fakeSaved{stores: []appdata.Store{{Key: dataKey("persons"), Bundle: "org.example.demo", Saved: true}}}}
+		args, derr := service.NativeDecoders(&cat)["up"](json.RawMessage(`{"target":"Demo"}`))
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		var text strings.Builder
+		c := &service.Request{Output: wire.OutputJSON, Stdout: &text, Stderr: &strings.Builder{}, Args: args, Device: wire.DeviceID(device)}
+		c.RunOwnerOnly, c.Session = agent, "sessa"
+		c.SetCustody(holdingA, func(device, caller string, found bool) error {
+			if boot.boots > 0 {
+				t.Errorf("the claim of %s came after the launch", device)
+			}
+			claims = append(claims, fmt.Sprintf("%s:%s found=%t", caller, device, found))
+			if device == "theirs" {
+				return agentsession.ErrOwned
+			}
+			return nil
+		}, nil, nil)
+		if _, herr := h.Handle(t.Context(), c); herr != nil {
+			t.Fatal(herr)
+		}
+		return claims, boot.boots > 0, text.String()
+	}
+	if claims, booted, out := launch("b", true); !booted || strings.Join(claims, ",") != "sessa:b found=false" {
+		t.Errorf("an agent's up of b: claims %v, booted %v, %s", claims, booted, out)
+	}
+	// REVIEW-2008c N1: the claim says the device already held saved data, so the session's end leaves it
+	if claims, booted, out := launch("persons", true); !booted || strings.Join(claims, ",") != "sessa:persons found=true" {
+		t.Errorf("an agent's up of a person's device: claims %v, booted %v, %s", claims, booted, out)
+	}
+	if _, booted, out := launch("theirs", true); booted || !strings.Contains(out, `"refused_by":"custody"`) || !strings.Contains(out, "another agent session") {
+		t.Errorf("an agent launched another session's device: booted %v, %s", booted, out)
+	}
+	for _, unclaimed := range []struct {
+		device string
+		agent  bool
+	}{{"running", true}, {"auto", true}, {"b", false}} {
+		if claims, booted, out := launch(unclaimed.device, unclaimed.agent); len(claims) != 0 || !booted {
+			t.Errorf("up of %s (agent %v): claims %v, booted %v, %s", unclaimed.device, unclaimed.agent, claims, booted, out)
+		}
+	}
+}
+
+// bootedSessions answers a device's record only once a launch has booted it: the record the launch makes.
+type bootedSessions struct {
+	DownSessions
+	boot *countedBoot
+	run  string // the run the device's record names ("" for agent-1-DEVICE)
+}
+
+func (b bootedSessions) Get(_ context.Context, key string) ([]byte, bool, error) {
+	if b.boot.boots <= 0 {
+		return nil, false, nil
+	}
+	run := b.run
+	if run == "" {
+		run = "agent-1-" + key
+	}
+	return []byte(`{"id":"` + run + `","device":"` + key + `","state":"ready"}`), true, nil
+}
+
+func (bootedSessions) Changed(string) <-chan struct{} { return nil }
+
+// REVIEW-2017 K1, K2: once the launch has answered, the claim records the run the launch made (the run the keeper downs, and
+// nothing else), and a launch that failed drops its claim so the name is not held.
+func TestAnAgentsUpSettlesItsClaimWithTheRunItMade(t *testing.T) {
+	t.Parallel()
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := ports.Report{"ok": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`)}
+	launch := func(started ports.Launch, bootErr error, recordRun string) []string {
+		t.Helper()
+		boot := &countedBoot{launcherStub: &launcherStub{Runtime: &fake.Runtime{}, started: started, finish: reply, err: bootErr}}
+		if bootErr != nil {
+			boot.boots = -1 << 30 // a failed boot made no record
+		}
+		h := &Up{Runtime: boot, Sessions: bootedSessions{boot: boot, run: recordRun}}
+		args, derr := service.NativeDecoders(&cat)["up"](json.RawMessage(`{"target":"Demo"}`))
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		c := &service.Request{Output: wire.OutputJSON, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Args: args, Device: "b"}
+		c.RunOwnerOnly, c.Session = true, "sessa"
+		var settled []string
+		c.SetCustody(holdingA, func(string, string, bool) error { return nil }, func(device, caller, run string) error {
+			settled = append(settled, caller+":"+device+"="+run)
+			return nil
+		}, nil)
+		if _, herr := h.Handle(t.Context(), c); herr != nil {
+			t.Fatal(herr)
+		}
+		return settled
+	}
+	made := ports.Launch{Session: "agent-1-b", Device: "b", Token: json.RawMessage(`{}`)}
+	if got := strings.Join(launch(made, nil, ""), ","); got != "sessa:b=agent-1-b" {
+		t.Errorf("a launch that ran settled %q", got)
+	}
+	if got := strings.Join(launch(ports.Launch{}, errors.New("boot failed"), ""), ","); got != "sessa:b=" {
+		t.Errorf("a launch that failed settled %q, want its claim dropped", got)
+	}
+	if got := strings.Join(launch(ports.Launch{Done: reply}, nil, ""), ","); got != "sessa:b=" {
+		t.Errorf("a launch that ended at its boot (it made no run) settled %q, want its claim dropped", got)
+	}
+	// REVIEW-2008b L7: a person's up won the name between the claim and the launch; the device's record names the person's run
+	if got := strings.Join(launch(made, nil, "person-9-b"), ","); got != "sessa:b=" {
+		t.Errorf("the claim adopted a run this call did not make: %q", got)
 	}
 }

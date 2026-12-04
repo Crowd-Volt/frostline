@@ -1,15 +1,24 @@
 package service
 
 import (
+	"errors"
+
 	"frostline/api/wire"
 	"frostline/domain/principal"
+	"frostline/session"
 )
 
 // Caller is who a call is made as, built once by serveCall (NewCaller) and carried by the Request. The core runs as one
 // account and admits only that account's own processes, so a caller has no role: the call's origin is the only thing that narrows it.
 type Caller struct {
-	// foreign is the custody check's device lookup (Server.foreign), set by serveCall; nil reaches no session's book.
-	foreign func(device, caller string) bool
+	// holding is how the call's session holds a device (Server.holding), set by serveCall; nil reaches no session's book.
+	holding func(device, caller string) (role, ends string, mine bool)
+	// claim records a device an agent's call starts in its session's record (Server.claim), set by serveCall.
+	claim func(device, caller string, found bool) error
+	// launched settles that claim with the run the launch made, or drops it for a failed launch (Server.launched).
+	launched func(device, caller, run string) error
+	// release ends every agent session's ended claim of a device a person's call wrote (Server.release).
+	release func(device string) error
 	// Origin is where the call came from (the CLI, serve, Code Mode, MCP); a restricted origin only narrows what the call may do.
 	Origin wire.Origin
 	// Session is the agent session the call comes from (wire.Call.Session), "" for none.
@@ -34,14 +43,60 @@ func (c *Caller) Foreign(owner string) bool {
 	return c.RunOwnerOnly && owner != "" && owner != c.Session
 }
 
-// ForeignDevice says whether device belongs to an agent session other than an agent's call's own (custody.go): an agent's device
-// list leaves such rows out (REVIEW-2006 G5). False for every call that is not an agent's.
-func (c *Caller) ForeignDevice(device string) bool {
-	return c.RunOwnerOnly && c.foreign != nil && device != "" && c.foreign(device, c.Session)
+// Holds says whether an agent's call lists device as its session's (DESIGN-multidev 4a.6), with its role ("session", "started")
+// and what ends it: an agent session lists only its own devices, and a run of no session only those no session owns. Every
+// device is held, with no role, for a call that is not an agent's.
+func (c *Caller) Holds(device string) (role, ends string, mine bool) {
+	if !c.RunOwnerOnly || c.holding == nil {
+		return "", "", true
+	}
+	return c.holding(device, c.Session)
 }
 
-// SetCustody gives c its custody lookup (serveCall gives Server.foreign; a handler's test gives its own).
-func (c *Caller) SetCustody(foreign func(device, caller string) bool) { c.foreign = foreign }
+// SetCustody gives c its device lookup, its claim, the claim's settling and the release of claims a person's write ends
+// (serveCall gives Server.holding, Server.claim, Server.launched and Server.release; a handler's test its own).
+func (c *Caller) SetCustody(holding func(device, caller string) (role, ends string, mine bool), claim func(device, caller string, found bool) error,
+	launched func(device, caller, run string) error, release func(device string) error) {
+	c.holding, c.claim, c.launched, c.release = holding, claim, launched, release
+}
+
+// PersonWrote ends every agent session's ended claim of device once a person's call (no agent session's: not owner-only, no
+// session) has written the device's saved data (state restore, state clear): the data is the person's now, so no session's end
+// clears it (REVIEW-2008d N5). An agent's own write keeps its claim, and so does a session keeper's teardown, which carries its
+// session (session.Teardown) and runs while the keeper holds that session's lock: releasing there would wait on that lock under
+// the account's claims lock, and the keeper waits on this call. A failure to record is said, never fatal to the write: the claim
+// then lasts until its session ends.
+func (c *Caller) PersonWrote(device string) error {
+	if c.RunOwnerOnly || c.Session != "" || c.release == nil || device == "" {
+		return nil
+	}
+	return c.release(device)
+}
+
+// Launched settles the claim ClaimStarted made once the launch has answered: run is the device session it made, "" a launch that
+// failed, whose claim is dropped so the name is not held (REVIEW-2017 K1, K2). A failure to record is said, never fatal to the
+// launch: the claim then lapses after its launch window.
+func (c *Caller) Launched(device, run string) error {
+	if !c.RunOwnerOnly || c.Session == "" || c.launched == nil || device == "" {
+		return nil
+	}
+	return c.launched(device, c.Session, run)
+}
+
+// ClaimStarted makes device its session's before an agent's call starts it (DESIGN-multidev 4a.1): the session owns it from now
+// on and its end stops it. Nil for a call that is not an agent session's; the custody refusal when another session owns the
+// device, and a session failure when the record could not take it. FOUND says the device already held saved app data.
+func (c *Caller) ClaimStarted(device string, found bool) *Failure {
+	if !c.RunOwnerOnly || c.Session == "" || c.claim == nil || device == "" {
+		return nil
+	}
+	if err := c.claim(device, c.Session, found); errors.Is(err, session.ErrOwned) {
+		return CustodyFailure(c, "device "+device)
+	} else if err != nil {
+		return Fail(ClassSession, "agent session "+c.Session+" could not record device "+device+" as its own: "+err.Error())
+	}
+	return nil
+}
 
 // CustodyFailure is the refusal of an agent's call that names a record another agent session made: the broker shows its words as
 // said (refused_by custody).

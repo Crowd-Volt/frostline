@@ -470,7 +470,7 @@ def device_reply(op, reply):
             if isinstance(reply.get('shutdown_resources'), dict):
                 out.update(project_scalars(reply['shutdown_resources'], ('cleanup_verified', 'runtime_stopped')))
         return out
-    key, fields = 'devices', ('device', 'state', 'app', 'profile')
+    key, fields = 'devices', ('device', 'state', 'app', 'profile', 'role', 'ends')   # role, ends: an agent session's own rows
     rows = reply.get(key)
     if not isinstance(rows, list):
         return {'ok': False, 'error': 'protocol-error', 'message': 'invalid ' + op + ' reply'}

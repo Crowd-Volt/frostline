@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 const fakeFront = `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_LOG"
 printf 'session=%s\n' "$FROSTLINE_SESSION" >> "$FAKE_LOG.env"
+if [ -n "$FAKE_NOT_CURRENT" ] && [ "$2" = "$FAKE_NOT_CURRENT" ] && [ "$3" = "down" ]; then echo '{"ok": true, "cmd": "down", "already": true, "not_current": true, "current": "person-1"}'; exit 0; fi
 if [ -n "$FAKE_ANSWER" ]; then printf '%s\n' "$FAKE_ANSWER"; else echo '{"ok": true, "cmd": "down"}'; fi
 `
 
@@ -117,6 +119,13 @@ func TestKeeperStopsForKeptEndedAndUnwatchedSessions(t *testing.T) {
 	}
 	if stop, _ := keeper.Run(context.Background(), "cli1"); stop != StopCLI {
 		t.Fatalf("cli session: %q", stop)
+	}
+	// REVIEW-2017 K3: a record the keeper cannot read is reported and kept, never taken for an ended session
+	if err := os.WriteFile(store.path("bad1"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stop, _ := keeper.Run(context.Background(), "bad1"); stop != StopUnreadable || !store.Has("bad1") {
+		t.Fatalf("unreadable session: %q", stop)
 	}
 }
 
@@ -496,5 +505,124 @@ func TestTheTeardownSendsItsOwnSession(t *testing.T) {
 	seen, err := os.ReadFile(log + ".env") // #nosec G304 -- the test's own file
 	if err != nil || strings.TrimSpace(string(seen)) != "session=sessk" {
 		t.Fatalf("the teardown's environment: %q %v", seen, err)
+	}
+}
+
+// The session's end stops the devices its runs started (Record.Devices), as it stops its own, and only then ends the record.
+func TestKeeperStopsTheDevicesTheSessionStarted(t *testing.T) {
+	store := testStore(t)
+	teardown, log := fakeTeardown(t)
+	child := exec.CommandContext(t.Context(), "sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	grace := 5
+	record, err := store.Start("sessk", StartOptions{Kind: KindMCP, PID: child.Process.Pid, Grace: &grace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Update(record.ID, func(r *Record) {
+		r.Devices = []Started{{Name: "started-1", Ends: EndsSession, Run: "agent-1-started-1"}, {Name: "started-2", Ends: EndsSession, Run: "agent-2-started-2"},
+			{Name: "pending-3", Ends: EndsSession}, {Name: "persons-4", Ends: EndsSession, Run: "agent-4-persons-4", Found: true}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = child.Process.Kill()
+	_ = child.Wait()
+	if err = store.MarkLeft(record.ID, child.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_NOT_CURRENT", "started-2") // a person started started-2 again since
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
+	keeper := Keeper{Store: store, Teardown: teardown, Clock: clock.Now, Await: clock.Await}
+	if stop, err := keeper.Run(context.Background(), record.ID); err != nil || stop != StopLeft {
+		t.Fatalf("keeper stopped with %q, %v", stop, err)
+	}
+	calls, _ := os.ReadFile(log) // #nosec G304 -- test file
+	text := string(calls)
+	// REVIEW-2008b L2: the saved data of a device the session started goes with the session, never a newer run's
+	if !strings.Contains(text, "--device started-1 state clear --all --json") || strings.Contains(text, "--device started-2 state clear") {
+		t.Errorf("started devices' data: %q", text)
+	}
+	// REVIEW-2008c N1: data the device held before the claim (a person's) is never cleared; its run is still downed
+	if !strings.Contains(text, "--device persons-4 down") || strings.Contains(text, "--device persons-4 state clear") {
+		t.Errorf("a person's data on a device the session started: %q", text)
+	}
+	if !strings.Contains(text, "--device a-sessk down --json --why session keeper") {
+		t.Errorf("no down of a-sessk: %q", text)
+	}
+	for device, run := range map[string]string{"started-1": "agent-1-started-1", "started-2": "agent-2-started-2"} {
+		// REVIEW-2017 K1: only the run the claim's launch made is stopped, never whatever runs on the name now
+		if !regexp.MustCompile(`--device ` + device + ` down --json --why session keeper[^\n]*--session ` + run).MatchString(text) {
+			t.Errorf("no down of %s's run %s: %q", device, run, text)
+		}
+	}
+	if strings.Contains(text, "pending-3") {
+		t.Errorf("a claim with no run was downed: %q", text)
+	}
+	if store.Read(record.ID) != nil {
+		t.Error("the session outlived its teardown")
+	}
+}
+
+// REVIEW-2008d N4: when a session's connection goes, the data of the devices its runs started stays its own (another agent
+// session's state.save or up of them is refused) until its keeper ends it after the grace and clears that data. A `--keep`
+// session's keeper never ends it, so once it disconnects its ended runs hold nothing (root's ruling on REVIEW-2008c N2).
+func TestALeavingSessionsStartedDataStaysItsUntilItsKeeperEndsIt(t *testing.T) {
+	store := testStore(t)
+	teardown, log := fakeTeardown(t)
+	runs := map[string]string{}
+	core := store.WithCurrent(func(device string) (string, bool) { return runs[device], false }) // every run ended
+	child := exec.CommandContext(t.Context(), "sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	grace := 40
+	for _, start := range []struct {
+		id     ID
+		device string
+		keep   bool
+	}{{"sessv", "gw7", false}, {"sessk", "kl7", true}} {
+		if _, err := store.Start(start.id, StartOptions{Kind: KindMCP, PID: child.Process.Pid, Grace: &grace, Keep: start.keep}); err != nil {
+			t.Fatal(err)
+		}
+		if err := core.Claim(start.id, start.device, false); err != nil {
+			t.Fatal(err)
+		}
+		runs[start.device] = "agent-1-" + start.device
+		if err := core.Launched(start.id, start.device, runs[start.device]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Start("sessa", StartOptions{Kind: KindMCP, Keep: true, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	other := core.ForeignTo("sessa")
+	if !other("gw7") || !other("kl7") {
+		t.Fatal("a connected session's downed devices are not its own")
+	}
+	_ = child.Process.Kill()
+	_ = child.Wait()
+	if other("kl7") {
+		t.Error("a --keep session that disconnected still holds its ended kl7")
+	}
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
+	waits := 0
+	keeper := Keeper{Store: store, Teardown: teardown, Clock: clock.Now, Await: func(ctx context.Context, r *Record, live bool, deadline time.Time) error {
+		waits++
+		if r.GoneAt == nil || !other("gw7") || !errors.Is(core.Claim("sessa", "gw7", false), ErrOwned) {
+			t.Errorf("inside sessv's grace (gone_at %v), another session reaches its gw7", r.GoneAt)
+		}
+		return clock.Await(ctx, r, live, deadline)
+	}}
+	if stop, err := keeper.Run(context.Background(), "sessv"); err != nil || stop != StopLeft || waits == 0 {
+		t.Fatalf("keeper stopped with %q, %v after %d waits", stop, err, waits)
+	}
+	calls, _ := os.ReadFile(log) // #nosec G304 -- test file
+	if !strings.Contains(string(calls), "--device gw7 state clear") {
+		t.Errorf("the keeper did not clear gw7's data: %s", calls)
+	}
+	if other("gw7") || core.Claim("sessa", "gw7", false) != nil {
+		t.Error("gw7 is still held after sessv's keeper ended it")
 	}
 }

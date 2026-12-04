@@ -76,6 +76,9 @@ Frostline is measured against Apple's iOS 26.5 Simulator on a Mac: the same apps
   restore and read them. `frostline state rm NAME` the ones that hold private data.
 - **Code Mode outputs written before 0.1** (a script's `out/...` files) move to `out/.code/_legacy/` in your Frostline state
   folder when an agent session first uses its own `out/`, so no session reads them. Delete what you no longer need.
+- **A disconnected `--keep` agent session's started devices are open to other agents.** Until it reconnects, other agent
+  sessions of the account can save or start the devices its runs started, with the app data on them. Clear that data
+  (`d.on("NAME").state.clear("APP")` for each app) before you disconnect a kept session.
 - **Frame stepping** (`frame`, `d.frame`) works on every running device: no relaunch. A device
   started with `--variant noframestep` or `--time-scale`, a `frostline test xctest` run, or a box whose admin wrote `off` in
   `/etc/frostline/frame-step` answers `unsupported` with why and the next step. While the clock is frozen, `tap X Y`,

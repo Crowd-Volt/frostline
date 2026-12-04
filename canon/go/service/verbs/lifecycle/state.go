@@ -155,8 +155,17 @@ func (h *State) clear(ctx context.Context, c *service.Request) (service.Reply, e
 		row["bundle_id"], row["device"] = t.Bundle, key
 		out = append(out, row)
 	}
+	personWrote(c, string(c.Device))
 	res := map[string]any{"ok": true, "cleared": out}
 	return h.reply(c, "state clear", started, res, func(m status.Marks) []string { return stateLines(m, res) })
+}
+
+// personWrote ends an agent session's ended claim of device once a person's call has written the device's saved data: the
+// session's end then leaves that data alone (service.Caller.PersonWrote, REVIEW-2008d N5).
+func personWrote(c *service.Request, device string) {
+	if err := c.PersonWrote(device); err != nil && c.Stderr != nil {
+		_, _ = fmt.Fprintf(c.Stderr, "frostline: device %s: an agent session's claim of its data was not ended (%v); the session's end may clear it\n", device, err)
+	}
 }
 
 // refused is a refusal the handler made itself, carried out of a step of the call.
@@ -342,6 +351,7 @@ func (h *State) restore(ctx context.Context, c *service.Request) (service.Reply,
 	if err != nil {
 		return h.done(c, "state restore", started, nil, err)
 	}
+	personWrote(c, device)
 	res := objectOf(report)
 	res["ok"], res["action"], res["snapshot"], res["bundle_id"], res["device"] = true, "restore", name, bundle, key
 	return h.done(c, "state restore", started, res, nil)

@@ -23,6 +23,7 @@ import (
 	"frostline/ports"
 	"frostline/service/authz"
 	"frostline/service/calllog"
+	"frostline/session"
 )
 
 // Limits (design §3, root's rulings 9).
@@ -231,6 +232,13 @@ func NewServer(config *Config) (*Server, error) {
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = wallClock{}
+	}
+	// a started device's claim holds while the run its launch made is live; an account book that could not open is nil inside
+	if book, typed := cfg.AgentSessions.(*session.Store); cfg.AgentSessions != nil && cfg.Sessions != nil && (!typed || book != nil) {
+		sessions := cfg.Sessions
+		cfg.AgentSessions = cfg.AgentSessions.WithCurrent(func(device string) (string, bool) {
+			return sessions.Current(context.Background(), device)
+		})
 	}
 	return &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads}, box: newBox(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
 		acceptDone: make(chan struct{}),
@@ -632,7 +640,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		return
 	}
 	made := NewCaller(p, w.Origin, w.RunOwnerOnly, w.Session) // the caller of this call, made once, here
-	made.SetCustody(s.foreign)
+	made.SetCustody(s.holding, s.claim, s.launched, s.release)
 	w.RunOwnerOnly = made.RunOwnerOnly
 	if d := s.custodyRefusal(&made, w, &verb); d != nil {
 		// one check for every verb, before anything reads the call's arguments or its device: a Code Mode run never reaches

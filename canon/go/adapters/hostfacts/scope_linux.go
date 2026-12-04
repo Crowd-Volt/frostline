@@ -65,6 +65,23 @@ func (d *DeviceScope) LiveDevices(ctx context.Context) (int, error) {
 // internalDevices are the runtime's own chores, never a device of the caller's.
 var internalDevices = []string{"bgcache", "bgls"} //nolint:gochecknoglobals // a fixed list
 
+// Current is the run device runs now: its session record's id, and whether it is live (not ended or failed, its supervisor up).
+// A device with no record, or one that cannot be read, runs nothing.
+func (d *DeviceScope) Current(ctx context.Context, device string) (string, bool) {
+	if device == "" {
+		return "", false
+	}
+	data, err := sessionRecord(ctx, d.Book, model.DeviceID(device))
+	if err != nil {
+		return "", false
+	}
+	s, err := status.ParseSession(data)
+	if err != nil {
+		return "", false
+	}
+	return s.ID, s.State != "ended" && s.State != "failed" && d.supervised(s)
+}
+
 // TimeScale is the time scale in device's session record (the solo record for ""); a record that names none runs at 1.
 func (d *DeviceScope) TimeScale(ctx context.Context, device string) (model.TimeScale, error) {
 	data, err := sessionRecord(ctx, d.Book, model.DeviceID(device))

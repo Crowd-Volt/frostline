@@ -202,12 +202,13 @@ func hostReadHelper(file, function string) bool {
 		"session/keeper.go:StartKeeper",                                  // host: the caller's own session lock
 		"session/proc_linux.go:processStat",                              // host: a numeric /proc path of the caller's own process
 		"session/store.go:readIn",                                        // host: the account's own session store
-		"session/store.go:Lock",                                          // host: the caller's own session store
+		"session/store.go:lockFile",                                      // host: a lock in the account's own session store
 		"session/store.go:owners",                                        // host: lists the caller's own session store (names only; Read opens each)
 		"session/store.go:folders",                                       // host: the scope folders of the account's own session store
 		"session/store.go:write",                                         // host: the caller's own session store
 		"session/store.go:List",                                          // host: the caller's own session store
 		"session/store.go:binding",                                       // host: the account's own session id bindings (ids/ID)
+		"session/store.go:prune",                                         // host: lists the account's own session store (names only; Read opens each)
 		"codemode/capabilities.go:KitRelease",                            // host: the installed kit's own files
 		"cmd/frostline-core/blob_assemble.go:need",                       // host: the core-owned member blob store
 		"cmd/frostline-core/blob_assemble.go:pinInputs",                  // host: the core-owned member blob store

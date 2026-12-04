@@ -45,12 +45,15 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's session records could not be read; nothing was done")
 	}
-	all = slices.DeleteFunc(all, func(s *stored) bool { return c.ForeignDevice(s.device()) }) // an agent lists no other session's
+	all = slices.DeleteFunc(all, func(s *stored) bool { _, _, mine := c.Holds(s.device()); return !mine }) // an agent lists its own
 	profiles, _ := h.Profiles()
 	extras := h.processFields(ctx, all)
 	var rows []map[string]any
 	for _, s := range all {
 		row := h.deviceRow(s, profiles)
+		if role, ends, _ := c.Holds(s.device()); role != "" {
+			row["role"], row["ends"] = role, nilIfEmpty(ends)
+		}
 		for k, v := range extras[s.key] {
 			row[k] = v
 		}

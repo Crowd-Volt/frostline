@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/appdata"
 	"frostline/domain/lifecycle"
 	"frostline/domain/status"
 	"frostline/internal/events"
@@ -167,6 +168,52 @@ func (r *Reads) answerLaunch(c *service.Request, cmd string, started time.Time, 
 	return r.reply(c, cmd, started, res, func(m status.Marks) []string { return lines(m, res) })
 }
 
+// claimStarted makes a device an agent's call starts its session's before the launch (service.Caller.ClaimStarted), so it is
+// never a device of no session; a refusal when another session owns it. A device already running is left to whoever owns it: the
+// call only reaches it (custody said it may), and its session's end does not stop it. `auto` is the launch's to resolve, and the
+// device it takes is the session's own (its record's).
+func (h *Up) claimStarted(ctx context.Context, c *service.Request, device string) (bool, *service.Failure) {
+	if device == "" || device == "auto" || !c.RunOwnerOnly || c.Session == "" {
+		return false, nil
+	}
+	if r := h.read(ctx, device); r != nil && !terminal(str(r.doc, "state")) {
+		return false, nil
+	}
+	if f := c.ClaimStarted(device, h.holdsData(ctx, device)); f != nil {
+		return false, f
+	}
+	return true, nil
+}
+
+// holdsData says whether device already holds saved app data, which the claim's session must leave at its end (REVIEW-2008c N1):
+// an agent may launch any stopped device no session owns, a person's included. A box that keeps no saved data holds none; one
+// whose stores cannot be read is taken to hold some.
+func (h *Up) holdsData(ctx context.Context, device string) bool {
+	if h.Saved == nil {
+		return false
+	}
+	stores, err := h.Saved.Stores(ctx)
+	if err != nil {
+		return true
+	}
+	key := dataKey(device)
+	return slices.ContainsFunc(stores, func(s appdata.Store) bool { return s.Key == key })
+}
+
+// launched settles the claim claimStarted made once the launch has answered, however it answered: with MADE, the run this call's
+// launch made, when the device's record still names it (live or ended: its saved data is the session's, REVIEW-2008b L2), else
+// none, which drops the claim (REVIEW-2017 K2). A run that was not this call's (a person's `up` that won the name between the
+// claim and the launch) is never adopted (REVIEW-2008b L7). A claim that cannot be settled lapses after its launch window.
+func (h *Up) launched(ctx context.Context, c *service.Request, device, made string) {
+	run := ""
+	if r := h.read(context.WithoutCancel(ctx), device); made != "" && r != nil && str(r.doc, "id") == made {
+		run = made
+	}
+	if err := c.Launched(device, run); err != nil && c.Stderr != nil {
+		_, _ = fmt.Fprintf(c.Stderr, "frostline: device %s: its session's claim was not settled (%v); it lapses on its own\n", device, err)
+	}
+}
+
 // launchTarget is who the steps run as: the caller (the service for the service's own call), with the call's environment.
 func launchTarget(c *service.Request) ports.RunAs {
 	t := target(c, string(c.Device))
@@ -250,6 +297,14 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if h.ups.wasCancelled(pending) {
 		return h.refuseLaunch(c, "up", started, stoppedBeforeLaunch()), nil
 	}
+	claimed, f := h.claimStarted(ctx, c, tgt.Device)
+	if f != nil {
+		return h.refuseLaunch(c, "up", started, f), nil
+	}
+	made := "" // the run this call's launch made: the only one its claim may settle with (REVIEW-2008b L7)
+	if claimed {
+		defer func() { h.launched(ctx, c, tgt.Device, made) }()
+	}
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
 	h.ups.finish(pending, err == nil && begun.Done == nil)
 	if err != nil {
@@ -258,6 +313,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if begun.Done != nil {
 		return h.answerLaunch(c, "up", started, plain(begun.Done), upLines)
 	}
+	made = begun.Session
 	key := soloKey
 	if begun.Device != "" {
 		key = begun.Device

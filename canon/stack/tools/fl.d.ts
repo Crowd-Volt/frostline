@@ -77,7 +77,7 @@ interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "o
 interface FrostlineState extends FrostlineResult { snapshot?: string; snapshots?: { name: string; bundle_id?: string; bytes: number }[]; count?: number; bytes?: number; device?: string; removed?: string }
 interface FrostlineEnvironment extends FrostlineResult { device?: string; interface?: string | number; appearance?: Appearance; applied_scenes?: number }
 interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
-interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string }[]; truncated: boolean }
+interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string; role?: "session" | "started"; ends?: "session" | null }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
 interface FrostlineDevice {
@@ -92,7 +92,7 @@ interface FrostlineDevice {
   relaunch(options?: { clearState?: boolean }): FrostlineLifecycle;
   /** Check the selected device and app lifecycle. */
   status(): FrostlineLifecycle;
-  /** Another device of yours with this same API; d stays the run's device. d.on("b") and d.on({name: "b"}) are the same. It is not started for you: d.on("b").up("App") starts or attaches it, d.on("b").tap(...) drives it, d.on("b").down() stops it. A device another agent session owns (its a-ID, or the device its session recorded) is refused with error permission: a run reaches only its own session's devices and devices no session owns. A launch past your member slots on a team box (6 unless the admin set another; error busy, reason slots) or past what the box takes (error full) is refused; frostline device list lists them. d.watch runs only on the run's device. */
+  /** Another device of yours with this same API; d stays the run's device. d.on("b") and d.on({name: "b"}) are the same. It is not started for you: d.on("b").up("App") starts or attaches it, d.on("b").tap(...) drives it, d.on("b").down() stops it. A device another agent session owns (its a-ID, or the device its session recorded) is refused with error permission: a run reaches only its own session's devices and devices no session owns. A device a session's run starts with up becomes that session's: no other session reaches it, and the session's end stops it. A launch past your member slots on a team box (6 unless the admin set another; error busy, reason slots) or past what the box takes (error full) is refused; frostline device list lists them. d.watch runs only on the run's device. */
   on(options: { name: string }): FrostlineDevice;
   on(name: string): FrostlineDevice;
   /** Read the screen, attach an image or zoom, or inspect a change since the previous observation. The reply has labels (not with labels: 0, which skips the tree read): what a person sees, once each, as {label, role, x, y, frame?, id?}, at most `labels` of them (default 50; labels_total counts them; allLabels: true lifts the limit and keeps the filter). A default look leaves out views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: raw shows it), keyboard keys, text that is only an identifier and repeats of a text already listed; nodes_hidden counts each (covered, keyboard_key, identifier_only, repeated) and labels_note names what was left out (or says N of M labels shown), and no note means nothing was. raw: true turns the filter off and lists every named node with no note. With only the reply also has rows: the same screen with a ref per entry (rows_total) for d.tap({ref}), and labels keeps the entries of that role. A zoom takes a label or a region in points (a big region comes back at a smaller scale). Truncation: the value your script returns is cut to out_tokens (default 3000), so return what you need, such as the labels mapped to strings. */
@@ -220,7 +220,7 @@ interface FrostlineDeviceNamespace {
   /** Open a URL or an app deep link on the selected device: d.device.openUrl("myapp://item/1"). It succeeds once the app accepts the URL; frame is null when no new frame arrived within wait seconds (default 4, up to 20; a download first, say), so check the destination with d.expect or d.wait. */
   openUrl(options: { url: string; wait?: number }): FrostlineOpenUrl;
   openUrl(url: string, options?: { wait?: number }): FrostlineOpenUrl;
-  /** List devices available to the caller. From an agent session, a device another agent session owns is not listed. */
+  /** List devices available to the caller. From an agent session, only this session's devices are listed, each with role (session: its own device; started: one its runs started) and ends (session: its end stops it). A run of no session lists the devices no session owns. */
   list(options: { all?: boolean }): FrostlineDevices;
   list(options?: { all?: boolean }): FrostlineDevices;
 }

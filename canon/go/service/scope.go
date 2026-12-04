@@ -14,6 +14,9 @@ type Sessions interface {
 	TimeScale(ctx context.Context, device string) (model.TimeScale, error)
 	// LiveDevices is how many devices of the account are up (the runtime's own background devices are not counted).
 	LiveDevices(ctx context.Context) (int, error)
+	// Current is the run device runs now (its record's session id) and whether that run is live: what holds a started device's
+	// claim (session.Store.WithCurrent).
+	Current(ctx context.Context, device string) (run string, live bool)
 }
 
 // scopeReadLimit bounds the host reads of one scope decision.

@@ -115,6 +115,47 @@ func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float
 	return code, answer, true, cleared
 }
 
+// DownStarted stops the run each started device's launch made (Started.Run), for the devices that end with the session: `down
+// --session RUN` stops nothing when the device runs another run now, so a device a person or another session started on that
+// name since is left alone (REVIEW-2017 K1). Then it clears that device's saved app data, which was the session's while its run
+// was the device's newest (REVIEW-2008b L2), unless the down left a newer run alone. A claim with no run (a launch that never
+// answered) stops nothing. It reports whether every down and clear ran to its end.
+func (t Teardown) DownStarted(ctx context.Context, record *Record, why string) bool {
+	finished := true
+	for _, started := range record.Devices {
+		if started.Ends != EndsSession {
+			continue
+		}
+		if started.Run == "" { // REVIEW-2008b L8: its launch never settled; whatever runs on the name is not known to be this session's
+			t.say(fmt.Sprintf("session %s left: started device %s never settled its launch: not stopped", record.ID, started.Name))
+			continue
+		}
+		argv := []string{"--device", started.Name, "down", "--json", "--why", why, "--session", started.Run}
+		code, answer, done := t.run(ctx, record.ID, argv)
+		if !done {
+			t.say(fmt.Sprintf("session %s: the down of its started device %s did not finish; the session is kept", record.ID, started.Name))
+			finished = false
+			continue
+		}
+		if answer.LeftAlone() {
+			t.say(fmt.Sprintf("session %s left: started device %s runs a newer run: left alone", record.ID, started.Name))
+			continue
+		}
+		if started.Found { // REVIEW-2008c N1: the data was there before the claim (a person's): it stays
+			t.say(fmt.Sprintf("session %s left: started device %s down (exit %d), the saved data it found kept", record.ID, started.Name, code))
+			continue
+		}
+		clearCode, _, cleared := t.run(ctx, record.ID, []string{"--device", started.Name, "state", "clear", "--all", "--json"})
+		if !cleared || clearCode != 0 {
+			t.say(fmt.Sprintf("session %s: the saved data of its started device %s was not cleared (exit %d); the session is kept", record.ID, started.Name, clearCode))
+			finished = false
+			continue
+		}
+		t.say(fmt.Sprintf("session %s left: started device %s down (exit %d), saved data cleared", record.ID, started.Name, code))
+	}
+	return finished
+}
+
 func (t Teardown) say(line string) {
 	if t.Say != nil {
 		t.Say(line)
@@ -250,6 +291,8 @@ const (
 	StopEnded Stop = "ended" // the record went (session end)
 	StopKept  Stop = "kept"  // a kept session outlives its connection
 	StopCLI   Stop = "cli"   // no connection to watch: only session end ends it
+	// StopUnreadable is a record the keeper cannot read: it is kept, never taken for an ended session (REVIEW-2017 K3).
+	StopUnreadable Stop = "unreadable"
 )
 
 // Keeper watches one session's connection.
@@ -280,6 +323,9 @@ func (k *Keeper) Run(ctx context.Context, id ID) (Stop, error) {
 		}
 		record := k.Store.Read(id)
 		switch {
+		case record == nil && k.Store.Has(id):
+			k.Teardown.say(fmt.Sprintf("session %s: its record cannot be read; the keeper keeps it and stops nothing (frostline mcp --session %s, or remove it)", id, id))
+			return StopUnreadable, nil
 		case record == nil:
 			return StopEnded, nil
 		case record.Keep:
@@ -345,6 +391,9 @@ func (k *Keeper) leave(ctx context.Context, id ID) (bool, error) {
 	// The keeper's lifetime applies between polls, never in the middle of a down.
 	_, _, finished, cleared := k.Teardown.Down(context.WithoutCancel(ctx), again, again.GoneAt, why)
 	if !finished {
+		return false, errDownUnfinished
+	}
+	if !k.Teardown.DownStarted(context.WithoutCancel(ctx), again, why) {
 		return false, errDownUnfinished
 	}
 	k.Store.End(id)

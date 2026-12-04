@@ -63,3 +63,21 @@ func TestLiveDevicesAreTheSupervisedSessions(t *testing.T) {
 		t.Fatalf("%d live devices, %v, want 2", got, err)
 	}
 }
+
+// Current is the run a device's record names and whether it is live: what holds a started device's claim (REVIEW-2017 K1, K2).
+func TestCurrentIsTheDeviceRecordsLiveRun(t *testing.T) {
+	t.Parallel()
+	scope := &DeviceScope{Book: scopeBook{records: map[string]json.RawMessage{
+		"up":    json.RawMessage(`{"id":"agent-1-up","state":"ready","supervisor_pid":7}`),
+		"ended": json.RawMessage(`{"id":"agent-2-ended","state":"ended","supervisor_pid":7}`),
+		"dead":  json.RawMessage(`{"id":"agent-3-dead","state":"ready","supervisor_pid":8}`),
+	}}, alive: func(s *status.Session) bool { return s.PID == 7 }}
+	for device, want := range map[string]struct {
+		run  string
+		live bool
+	}{"up": {"agent-1-up", true}, "ended": {"agent-2-ended", false}, "dead": {"agent-3-dead", false}, "nothing": {"", false}, "": {"", false}} {
+		if run, live := scope.Current(t.Context(), device); run != want.run || live != want.live {
+			t.Errorf("%q: %q %v, want %q %v", device, run, live, want.run, want.live)
+		}
+	}
+}

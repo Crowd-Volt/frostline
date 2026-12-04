@@ -15,6 +15,16 @@ import (
 // the device their record names.
 type AgentSessions interface {
 	Owners(device string) []session.ID
+	// Holding says how session id holds device: its role ("session", "started") and what ends it; "" for a device it does not hold.
+	Holding(id session.ID, device string) (role, ends string)
+	// Claim records device as one session id's run started (session.Store.Claim): session.ErrOwned when another session owns it.
+	Claim(id session.ID, device string, found bool) error
+	// Launched settles that claim with the run the launch made, "" for a failed launch (session.Store.Launched).
+	Launched(id session.ID, device, run string) error
+	// Release ends every session's ended claim of device after a person wrote its saved data (session.Store.Release).
+	Release(device string) error
+	// WithCurrent is the book that asks current which run a device runs now (session.Store.WithCurrent).
+	WithCurrent(current session.Current) *session.Store
 }
 
 // ArgReach is one catalog argument of a verb that names something besides the call's own device: its name, its spelling and its
@@ -89,6 +99,50 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Deni
 		}
 	}
 	return nil
+}
+
+// holding is how caller's session holds device (AgentSessions.Holding); a call of no session holds every device no session owns.
+func (s *Server) holding(device, caller string) (role, ends string, mine bool) {
+	if caller == "" {
+		return "", "", s.ownerless(device)
+	}
+	if s.cfg.AgentSessions == nil {
+		return "", "", !s.foreign(device, caller)
+	}
+	role, ends = s.cfg.AgentSessions.Holding(session.ID(caller), device)
+	return role, ends, role != ""
+}
+
+// ownerless says whether no agent session owns device.
+func (s *Server) ownerless(device string) bool {
+	if _, named := session.NamedOwner(device); named {
+		return false
+	}
+	return s.cfg.AgentSessions == nil || len(s.cfg.AgentSessions.Owners(device)) == 0
+}
+
+// claim records device as started by caller's session (AgentSessions.Claim); nil without a book or a session.
+func (s *Server) claim(device, caller string, found bool) error {
+	if s.cfg.AgentSessions == nil || caller == "" {
+		return nil
+	}
+	return s.cfg.AgentSessions.Claim(session.ID(caller), device, found) //nolint:wrapcheck // the store's words are the refusal's
+}
+
+// launched settles caller's claim of device with the run its launch made (AgentSessions.Launched).
+func (s *Server) launched(device, caller, run string) error {
+	if s.cfg.AgentSessions == nil || caller == "" {
+		return nil
+	}
+	return s.cfg.AgentSessions.Launched(session.ID(caller), device, run) //nolint:wrapcheck // the store's own words
+}
+
+// release ends every agent session's ended claim of device a person's call wrote (AgentSessions.Release).
+func (s *Server) release(device string) error {
+	if s.cfg.AgentSessions == nil {
+		return nil
+	}
+	return s.cfg.AgentSessions.Release(device) //nolint:wrapcheck // the store's own words
 }
 
 // foreign says whether an agent session other than caller owns device and caller does not own it too. An a-ID is its named

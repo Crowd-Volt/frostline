@@ -416,3 +416,47 @@ func TestStateSnapshotsOfAnotherSessionAreNotACodeModeRuns(t *testing.T) {
 		t.Fatalf("a save did not record its session: %v %+v", obj, f.saves)
 	}
 }
+
+// REVIEW-2008d N5: a person's state restore or clear writes the device's saved data, so it ends every agent session's ended claim
+// of that device (the session's end then leaves the person's data alone); an agent's own write and a session keeper's teardown
+// keep it.
+func TestAPersonsRestoreOrClearEndsAnAgentsEndedClaim(t *testing.T) {
+	t.Parallel()
+	f := &fakeSaved{bundles: map[string]string{"local/psnap": "com.demo.App"},
+		stores: []appdata.Store{{Key: "rs7", Bundle: "com.demo.App"}}}
+	h := &State{Reads: savedReads(), Saved: f}
+	call := func(verb, args string, agent bool, session string) []string {
+		t.Helper()
+		var out statusOut
+		var released []string
+		c := team(t, verb, args, &out)
+		c.Device, c.Session = "rs7", session
+		if agent {
+			c.Origin, c.RunOwnerOnly = wire.OriginCodeMode, true
+		}
+		c.SetCustody(nil, nil, nil, func(device string) error { released = append(released, device); return nil })
+		handle := h.restore
+		if verb == "state clear" {
+			handle = h.clear
+		}
+		if reply, err := handle(t.Context(), c); err != nil || reply.Code != 0 {
+			t.Fatalf("%s: %+v %v %s", verb, reply, err, out.String())
+		}
+		return released
+	}
+	restore, clearAll := `{"action":"restore","name":"psnap"}`, `{"action":"clear","all":true}`
+	if got := call("state restore", restore, false, ""); !slices.Equal(got, []string{"rs7"}) {
+		t.Errorf("a person's restore into rs7 released %v", got)
+	}
+	if got := call("state clear", clearAll, false, ""); !slices.Equal(got, []string{"rs7"}) {
+		t.Errorf("a person's clear of rs7 released %v", got)
+	}
+	if got := append(call("state restore", restore, true, "sessa"), call("state clear", clearAll, true, "sessa")...); len(got) != 0 {
+		t.Errorf("an agent's own write ended a claim: %v", got)
+	}
+	// the session keeper's teardown clear carries its session and runs under that session's lock: releasing there waited on the
+	// lock under the account's claims lock while the keeper waited on the clear (lab, 12-04: the keeper's clear hung)
+	if got := call("state clear", clearAll, false, "sessa"); len(got) != 0 {
+		t.Errorf("a session keeper's teardown clear ended a claim: %v", got)
+	}
+}
