@@ -55,8 +55,10 @@ class FakeDisplayHost(threading.Thread):
     ACK_KEYS = FrameStep.ACK_KEYS
 
     def __init__(self, frames, page_path, ack=True, park_after=1, stall_renders=(), sync_bounded=(), sync_unavailable=False,
-                 torn_renders=(), release_ack=True):
+                 torn_renders=(), release_ack=True, link_due_ns=0, park_delay_s=0.002):
         super().__init__(daemon=True)
+        # the warm-up link: due this much device time after the take opens (a resting chain), its sample back after park_delay_s
+        self.link_due_ns, self.park_delay_s = link_due_ns, park_delay_s
         self.torn_renders, self.release_ack = set(torn_renders), release_ack   # review of #1136: a torn present; no release ack
         self.sync_bounded = set(sync_bounded)   # lab 3 v186: take requests whose render bounded CA synchronize
         self.frames, self.page_path, self.ack, self.park_after = frames, page_path, ack, park_after
@@ -93,12 +95,14 @@ class FakeDisplayHost(threading.Thread):
             f.write(struct.pack('<IIQQQddIIII', 0x52504c46, 1, 2 * (self.present + 1), self.present, 0, media, media, W, H, 1, 0))
 
     def run(self):
-        seen_take = 0
+        opened, fired = None, False
         while not self.stop:
             take = self.ctl_get(12)
-            if take and not seen_take:   # the live link fires at a held step, renders, parks the next one
-                seen_take = 1
-                time.sleep(0.002)
+            if take and opened is None:
+                opened = page_now(self.page_path)
+            if take and not fired and page_now(self.page_path) - opened >= self.link_due_ns:
+                fired = True   # the live link fires at a held step, renders, parks the next one
+                time.sleep(self.park_delay_s)
                 self.publish(parks=self.a['parks'] + self.park_after)
             req, ack = self.ctl_get(8), self.a['ack']
             if req != ack and self.ack:
@@ -276,6 +280,45 @@ class TakeTests(Base):
         reply, _ = self.take({'frames': 2, 'quiet_budget_ms': 10, 'warmup_max': 5, 'start_quiet_s': 0.05}, cls=Busy)
         self.assertTrue(reply['ok'], reply)
         self.assertEqual(reply['busy_steps'], 2)
+
+    # -- density-07: a device that never goes quiet, and a late warm-up link --
+    def busy(self, **attrs):
+        return type('Busy', (QuietFrameStep,), dict(attrs, busy_until=time.monotonic() + 3600))
+
+    def test_a_device_that_never_goes_quiet_does_not_spend_the_quiet_budget_on_every_warm_up_step(self):
+        """a resting chain's link is up to 5 s of device time ahead: 300 warm-up steps at the quiet budget each (61 at 2 s filled
+        the freeze's 120 s)"""
+        dh = FakeDisplayHost(self.frames, self.path, link_due_ns=5 * 10**9)
+        reply, _ = self.take({'frames': 1, 'quiet_budget_ms': 200, 'start_quiet_s': 0.1}, dh=dh,
+                             cls=self.busy(WARM_STEP_S=0.05, WARM_BUSY_S=0.2))
+        self.assertTrue(reply['ok'], reply)
+        self.assertTrue(reply['start_busy'], reply)
+        self.assertLess(reply['warmup_steps'], 120, reply)   # a few waited out, then WARM_STRIDE frames a step: not 300
+        self.assertTrue(4 <= reply['warmup_busy_steps'] <= reply['warmup_steps'], reply)
+
+    def test_a_quiet_device_still_warms_up_one_frame_a_step(self):
+        dh = FakeDisplayHost(self.frames, self.path, link_due_ns=5 * 10**8)
+        reply, _ = self.take({'frames': 1, 'start_quiet_s': 0.1}, dh=dh)
+        self.assertTrue(reply['ok'], reply)
+        self.assertEqual(reply['warmup_busy_steps'], 0, reply)
+        self.assertGreaterEqual(reply['warmup_steps'], 30, reply)
+
+    def test_a_link_whose_sample_returns_after_the_last_warm_up_frame_is_waited_for(self):
+        dh = FakeDisplayHost(self.frames, self.path, link_due_ns=10**8, park_delay_s=0.6)
+        reply, _ = self.take({'frames': 1, 'warmup_max': 12, 'start_quiet_s': 0}, dh=dh)
+        self.assertTrue(reply['ok'], reply)
+        self.assertEqual(reply['warmup_steps'], 12, reply)
+
+    def test_a_chain_that_never_parks_is_refused_after_the_wait(self):
+        quick = type('Quick', (QuietFrameStep,), {'WARM_PARK_S': 0.3})
+        reply, _ = self.take({'frames': 1, 'warmup_max': 12}, dh=FakeDisplayHost(self.frames, self.path, park_after=0), cls=quick)
+        self.assertFalse(reply['ok'], reply)
+        self.assertIn('no paced link parked within 12 warm-up steps', reply['error'])
+        self.assertGreaterEqual(reply['wall_s'], 0.3, reply)
+
+    def test_a_freeze_gives_a_busy_device_3_s_before_it_starts_a_fixed_take_30(self):
+        for rid, opts, want in (('i', {'interactive': True}, 3), ('f', {}, 30), ('g', {'interactive': True, 'start_quiet_s': 7}, 7)):
+            self.assertEqual(QuietFrameStep(self.page, self.frames, self.ctl_dir, rid, opts, None).start_quiet_s, want)
 
     def test_a_thread_in_uninterruptible_sleep_keeps_the_step_from_being_quiet(self):
         """lab 3 v181 (MEASURED): the CPU-only rule passed while the app's main thread waited in the kernel (D state, compaction
@@ -475,9 +518,9 @@ class TakeTests(Base):
         class Stalled(QuietFrameStep):
             first = False
 
-            def _quiet(self):
+            def _quiet(self, budget_s=None):
                 self.first = True   # the first counter read of this check stalls
-                return super()._quiet()
+                return super()._quiet(budget_s)
 
             def _device_cpu_us(self):
                 if self.first:
@@ -501,9 +544,9 @@ class TakeTests(Base):
             saw_d = False
             mode = 'mid'
 
-            def _quiet(self):
+            def _quiet(self, budget_s=None):
                 self.began = time.monotonic()
-                return super()._quiet()
+                return super()._quiet(budget_s)
 
             def _device_cpu_us(self):
                 # 'mid': the counter is gone from the sample at which the span first reaches a whole window (the old check
