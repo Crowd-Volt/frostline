@@ -386,9 +386,16 @@ func TestMCPPipeReaps(t *testing.T) {
 				s.cancel()
 			}
 			_ = s.end(t)
-			eventually(t, "the call to end", func() bool { return !processAlive(call) })
-			if took := time.Since(begin); took > 3*time.Second { // the grace is 500 ms
-				t.Errorf("the call took %s to end", took)
+			if c.cut {
+				// The one bound on the clock: the broker's grace here is 500 ms, so a call that ignores SIGTERM and lasts as long
+				// as the default grace was not ended with the configured one.
+				eventually(t, "the call to end", func() bool { return !processAlive(call) })
+				if took := time.Since(begin); took >= pipeGrace {
+					t.Errorf("the call took %s to end: the broker's grace of 500 ms was not used", took)
+				}
+			} else if processAlive(call) {
+				// Nothing was cut: the broker reaps what the front left behind before it says how the front ended.
+				t.Error("the session ended while the call its front left behind still ran")
 			}
 			pipe.Wait()
 			if !processAlive(kept) {
