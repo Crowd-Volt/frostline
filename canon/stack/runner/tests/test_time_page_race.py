@@ -174,6 +174,19 @@ class PausingClock:
         self.paused.clear()
 
 
+class RecordingClock:
+    """`time` for one writer: every sleep it asks for is kept, and slept for real"""
+    def __init__(self):
+        self.asked = []
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def sleep(self, seconds):
+        self.asked.append(seconds)
+        time.sleep(seconds)
+
+
 class Reader:
     """the C reader on one page"""
     def __init__(self, binary, page):
@@ -309,9 +322,11 @@ class DeviceReaderRace(unittest.TestCase):
         page = self.fresh_page()
         proc = self.sleeper(page, 3.0)
         time.sleep(0.3)   # asleep on a rest slice
+        clock = type(page)._arm.__globals__['time'] = RecordingClock()
         t0 = time.monotonic()
         held = page.hold(page.app(time.clock_gettime_ns(time.CLOCK_MONOTONIC)))
-        self.assertLess(time.monotonic() - t0, 0.2, 'holding a live clock waits for nothing')
+        # what the writer asked to wait, not how long the call took: on a loaded box the writes alone read 0.32 s (12-04)
+        self.assertEqual(clock.asked, [], 'holding a live clock waits for nothing')
         page.hold(held + 5_000_000_000)   # past the sleeper's deadline
         advanced = time.monotonic_ns()
         self.assertGreaterEqual(time.monotonic() - t0, page.REST_NS / 1e9, 'the advance waited out the rest slice')

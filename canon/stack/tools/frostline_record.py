@@ -227,6 +227,19 @@ def frame_delivery(present_ns, start_ns, end_ns, time_scale):
             'time_base': 'app' if time_scale > 1 else 'wall'}
 
 
+def ends_its_progress(run):
+    """a take that raised left Live's thread rewriting DIR/live.json, in a folder its caller was already removing"""
+    def take(self):
+        try:
+            return run(self)
+        finally:
+            if getattr(self, 'live', None):
+                self.live.closed = True   # close() has done this on success; what was written last stands
+                self.live.wake.set()
+                self.live.thread.join(5)
+    return take
+
+
 class Live:
     """lab 5 r6 (plan part C): what a running take is doing, for a caller who cannot see it. DIR/live.json is replaced
     atomically and one line goes to `progress` (the CLI: stderr) every EVERY seconds of host time and at each state
@@ -566,6 +579,7 @@ class Recorder(_LiveClock):
         return hashlib.blake2b(data, digest_size=8).digest()
 
 
+    @ends_its_progress
     def run(self):
         hdr_path, fb_path = self.fr / 'display.present', self.fr / 'display.rgba'
         if self.byte_limit is not None:
@@ -645,7 +659,7 @@ class Recorder(_LiveClock):
                 self.ts_epoch_estimated = True
         self.started_ns = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
         self.compose_start = read_composed(hdr_path)
-        live = Live(self.control_out, self.seconds, self.ts_n, self.progress)
+        live = self.live = Live(self.control_out, self.seconds, self.ts_n, self.progress)
         waiting_since = self.started_ns
         last_count, last_raw, base_count = None, None, None
         missed = torn = restarts = polls = 0
@@ -1607,6 +1621,7 @@ class NativeRecorder(_LiveClock):
         except OSError:
             return 0
 
+    @ends_its_progress
     def run(self):
         self.host.mkdir(parents=True, exist_ok=True)
         os.chmod(self.host, 0o770)
@@ -1618,7 +1633,7 @@ class NativeRecorder(_LiveClock):
         # therefore never waits for DisplayHost to start; at the end it waits briefly for native-rec.done, then reads whatever
         # whole frames the index and the raw file agree on.
         poll = 0.1 * self.ts_n
-        live = Live(self.control_out, self.seconds, self.ts_n, self.progress, self.tree_changed)
+        live = self.live = Live(self.control_out, self.seconds, self.ts_n, self.progress, self.tree_changed)
         c0, p0 = self._present()
         self.authorize()
         self._switch(True)   # before the first-frame render: a present that lands meanwhile is recorded

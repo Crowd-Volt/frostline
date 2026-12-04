@@ -74,7 +74,6 @@ static int is_plan(const char *name, void *ctx) { (void)ctx; return !strncmp(nam
 static void publish(const char *path) { int f = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644); if (f >= 0) { (void)!write(f, "x", 1); close(f); } }
 static int claim(void) { return unlink(PLAN) == 0; }
 /* the plan reader's loop: claim, else wait; returns ms from `since` to the claim, or -1 after limit_ms */
-static int timeouts_seen;   /* waits that ended with nothing: an armed watch blocks until the event, an unarmed one returns every fast_ms */
 static double reader(fl_dir_watch *w, uint64_t since, int limit_ms, int *rescans, int wait_first) {
     for (;;) {
         if (!wait_first && claim()) return ms(since, fl_dw_now_ns());
@@ -82,7 +81,6 @@ static double reader(fl_dir_watch *w, uint64_t since, int limit_ms, int *rescans
         if (ms(since, fl_dw_now_ns()) > limit_ms) return -1;
         int r = fl_dir_watch_wait(w, fast_ms, 1000, is_plan, NULL);
         if (r == FL_DW_RESCAN && rescans) ++*rescans;
-        if (r == FL_DW_TIMEOUT) timeouts_seen++;
     }
 }
 static int fd_count(void) { int n = 0; DIR *d = opendir("/proc/self/fd"); struct dirent *e; while ((e = readdir(d))) n++; closedir(d); return n; }
@@ -90,15 +88,16 @@ static void fill(int count) {
     char p[600];
     for (int i = 0; i < count; i++) { snprintf(p, sizeof(p), "%s/junk-%d", D, i); int f = open(p, O_CREAT | O_WRONLY, 0644); if (f >= 0) close(f); }
 }
-static uint64_t published_at;   /* when the plan was about to be created: the claim is never earlier */
-static void *replace_later(void *arg) {
-    (void)arg; char old[600]; snprintf(old, sizeof(old), "%s.old", D);
-    usleep(20000); rename(D, old);
-    usleep(40000); mkdir(D, 0755);
-    usleep(20000); published_at = fl_dw_now_ns(); publish(PLAN);
-    return NULL;
+static void *publish_later(void *arg) { usleep((useconds_t)(long)arg * 1000); publish(PLAN); return NULL; }
+/* publish, then wait: the event is queued before the wait starts, so an armed watch on the right directory answers MATCH
+ * however late this process is scheduled; any other answer means no event of this publish reached the watch */
+static int publish_and_wait(fl_dir_watch *w) { publish(PLAN); return fl_dir_watch_wait(w, fast_ms, 1000, is_plan, NULL); }
+/* until armed again, within the 2 s in which only the 100 ms backoff tiers fit */
+static int rearm(fl_dir_watch *w) {
+    uint64_t t = fl_dw_now_ns();
+    while (!fl_dir_watch_armed(w) && ms(t, fl_dw_now_ns()) < 2000) fl_dir_watch_wait(w, fast_ms, 1000, is_plan, NULL);
+    return fl_dir_watch_armed(w);
 }
-static void *publish_later(void *arg) { usleep((useconds_t)(long)arg * 1000); published_at = fl_dw_now_ns(); publish(PLAN); return NULL; }
 
 int main(int argc, char **argv) {
     const char *mode = argv[1]; D = argv[2]; fast_ms = atoi(argv[3]); int maxq = argc > 4 ? atoi(argv[4]) : 16384;
@@ -115,20 +114,12 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(mode, "emfile")) {   /* instances used up at init and for the next 2 re-arms, then available */
         emfile_left = 3;
-        uint64_t t0 = fl_dw_now_ns();
         fl_dir_watch_init(&w, D, FL_IN_CREATE | FL_IN_MOVED_TO | FL_IN_CLOSE_WRITE, "test", NULL);
-        double init_ms = ms(t0, fl_dw_now_ns()); int armed0 = fl_dir_watch_armed(&w);
-        uint64_t t1 = fl_dw_now_ns(); publish(PLAN);
-        double lat = reader(&w, t1, 3000, &rescans, 0);   /* unarmed: claimed by the fast poll */
-        uint64_t t2 = fl_dw_now_ns();
-        while (!fl_dir_watch_armed(&w) && ms(t2, fl_dw_now_ns()) < 2000) fl_dir_watch_wait(&w, fast_ms, 1000, is_plan, NULL);
-        double arm_ms = ms(t2, fl_dw_now_ns()); int armed = fl_dir_watch_armed(&w); double next = -1; int next_timeouts = -1;
-        if (armed) { pthread_t th; pthread_create(&th, NULL, publish_later, (void *)20L);
-            timeouts_seen = 0;
-            uint64_t t3 = fl_dw_now_ns(); double t = reader(&w, t3, 3000, NULL, 0); pthread_join(th, NULL);
-            next = t < 0 ? -1 : t - ms(t3, published_at); next_timeouts = timeouts_seen; }
-        printf("{\"init_ms\":%.2f,\"armed0\":%d,\"latency_ms\":%.2f,\"arm_ms\":%.2f,\"armed\":%d,\"next_ms\":%.2f,\"next_timeouts\":%d}\n",
-               init_ms, armed0, lat, arm_ms, armed, next, next_timeouts);
+        int armed0 = fl_dir_watch_armed(&w);
+        int unarmed = publish_and_wait(&w);   /* a timed-out poll: the unarmed wait neither blocks for a watch nor reports one */
+        int claimed = claim();
+        int armed = rearm(&w), next = armed ? publish_and_wait(&w) : -1;
+        printf("{\"armed0\":%d,\"unarmed_wait\":%d,\"claimed\":%d,\"armed\":%d,\"next\":%d}\n", armed0, unarmed, claimed, armed, next);
         return 0;
     }
     if (!strcmp(mode, "flood") || !strcmp(mode, "flood-match")) {   /* a queue that never empties */
@@ -152,14 +143,10 @@ int main(int argc, char **argv) {
         race_arm = 1;
         fl_dir_watch_init(&w, D, FL_IN_CREATE | FL_IN_MOVED_TO | FL_IN_CLOSE_WRITE, "test", NULL);
         if (race_arm) { printf("{\"error\":\"add_watch not reached\"}\n"); return 1; }
-        pthread_t th; pthread_create(&th, NULL, publish_later, (void *)20L);   /* into the new directory */
-        uint64_t t0 = fl_dw_now_ns(); double t = reader(&w, t0, 3000, &rescans, 0); pthread_join(th, NULL);
-        double lat = t < 0 ? -1 : t - ms(t0, published_at);
-        pthread_create(&th, NULL, publish_later, (void *)20L);   /* and a second one: the reviewer saw both wait 1 s */
-        uint64_t t2 = fl_dw_now_ns(); t = reader(&w, t2, 3000, &rescans, 0); pthread_join(th, NULL);
-        double next = t < 0 ? -1 : t - ms(t2, published_at);
-        printf("{\"latency_ms\":%.2f,\"next_ms\":%.2f,\"armed\":%d,\"mismatches\":%lu,\"rescans\":%d}\n", lat, next,
-               fl_dir_watch_armed(&w), w.mismatches, rescans);
+        int first = publish_and_wait(&w), claimed = claim();   /* into the new directory */
+        int second = publish_and_wait(&w); claimed += claim();
+        printf("{\"first\":%d,\"second\":%d,\"claimed\":%d,\"armed\":%d,\"mismatches\":%lu}\n", first, second, claimed,
+               fl_dir_watch_armed(&w), w.mismatches);
         return 0;
     }
     fl_dir_watch_init(&w, D, FL_IN_CREATE | FL_IN_MOVED_TO | FL_IN_CLOSE_WRITE, "test", NULL);
@@ -179,10 +166,14 @@ int main(int argc, char **argv) {
         uint64_t t0 = fl_dw_now_ns(); publish(PLAN);
         lat = reader(&w, t0, 3000, &rescans, 1);   /* the reader already made its empty claim: it is in the wait */
     } else if (!strcmp(mode, "replace")) {
-        pthread_t th; pthread_create(&th, NULL, replace_later, NULL);
-        uint64_t t0 = fl_dw_now_ns();
-        double t = reader(&w, t0, 3000, &rescans, 0); pthread_join(th, NULL);
-        lat = t < 0 ? -1 : t - ms(t0, published_at);   /* from the publish: its real time, not 80 ms after t0 (a late t0 made it negative) */
+        char old[600]; snprintf(old, sizeof(old), "%s.old", D); rename(D, old);
+        struct pollfd p = {.fd = w.fd, .events = POLLIN}; int told = poll(&p, 1, 0) == 1;   /* the loss is an event, not the re-check */
+        int moved = fl_dir_watch_wait(&w, fast_ms, 1000, is_plan, NULL), gone = !fl_dir_watch_armed(&w);
+        int polled = fl_dir_watch_wait(&w, fast_ms, 1000, is_plan, NULL);   /* no directory: the unarmed poll */
+        mkdir(D, 0755); publish(PLAN);
+        int claimed = claim();   /* by path, before any watch is back */
+        printf("{\"told\":%d,\"moved\":%d,\"unarmed\":%d,\"polled\":%d,\"claimed\":%d,", told, moved, gone, polled, claimed);
+        lat = -2;
     } else if (!strcmp(mode, "nval")) {
         close(w.fd);   /* the descriptor goes away under the reader */
         struct rusage a, b; getrusage(RUSAGE_SELF, &a);
@@ -314,8 +305,8 @@ class DirWatch(unittest.TestCase):
 
     def test_directory_replace_follows_the_new_directory(self):
         r = self.run_case('replace')
-        self.assertGreaterEqual(r['latency_ms'], 0, r)
-        self.assertLess(r['latency_ms'], FAST_MS + 100 + 30, r)   # fast cadence plus the re-arm backoff, never 1 s
+        self.assertEqual((r['told'], r['moved'], r['unarmed']), (1, 2, 1), r)   # the move is reported at once: RESCAN, unarmed
+        self.assertEqual((r['polled'], r['claimed']), (0, 1), r)   # no directory: a poll; the plan in the new one is claimed by path
         self.assertGreaterEqual(r['losses'], 1, r)
         self.assertEqual(r['armed'], 1, r)
         self.assertEqual(r['next_event'], 1, r)  # FL_DW_MATCH
@@ -325,14 +316,12 @@ class DirWatch(unittest.TestCase):
         r = self.run_case('arm-race')
         self.assertGreaterEqual(r['mismatches'], 1, r)
         self.assertEqual(r['armed'], 1, r)
-        for key in ('latency_ms', 'next_ms'):
-            self.assertGreaterEqual(r[key], 0, r)
-            self.assertLess(r[key], FAST_MS + 100 + 30, r)
+        self.assertEqual((r['first'], r['second'], r['claimed']), (1, 1, 2), r)   # FL_DW_MATCH: each woke the wait by its event
 
     def test_mutation_without_the_identity_check_fails(self):
         r = self.run_case('arm-race', 'noident')   # MEASURED by the reviewer at e63c86559: each publish ~1,001 ms
         self.assertEqual(r['mismatches'], 0, r)
-        self.assertTrue(r['latency_ms'] < 0 or r['latency_ms'] >= 500, r)
+        self.assertEqual(r['first'], 2, r)   # no event reaches the old directory's watch: only the 1 s re-check's RESCAN
 
     def test_dead_descriptor_does_not_spin(self):
         r = self.run_case('nval')
@@ -347,7 +336,7 @@ class DirWatch(unittest.TestCase):
         self.assertEqual(r['armed'], 0, r)
         self.assertEqual(r['r'], 0, r)   # FL_DW_TIMEOUT after the old cadence
         self.assertGreaterEqual(r['wait_ms'], FAST_MS - 1, r)
-        self.assertLess(r['wait_ms'], FAST_MS + 50, r)
+        self.assertLess(r['wait_ms'], 500, r)   # the old cadence, not the armed wait's 1 s
 
     def test_non_directory_at_the_path_never_blocks_or_arms(self):
         def fifo(d): os.mkfifo(d)
@@ -355,10 +344,9 @@ class DirWatch(unittest.TestCase):
         def link(d): (d.parent / 'real').mkdir(); os.symlink('real', d)
         for name, setup in (('fifo', fifo), ('regular', regular), ('symlink', link)):
             r = self.run_case('nondir', setup=setup)
-            self.assertEqual(r['armed'], 0, (name, r))
-            self.assertLess(r['init_ms'], 50, (name, r))
+            self.assertEqual(r['armed'], 0, (name, r))   # and init returned at all: the harness's alarm ends a blocking open
             self.assertEqual(r['r'], 0, (name, r))   # TIMEOUT after the fast poll: the unarmed path
-            self.assertLess(r['wait_ms'], FAST_MS + 50, (name, r))
+            self.assertLess(r['wait_ms'], 500, (name, r))   # the fast poll, not the armed wait's 1 s
 
     def test_mutation_with_the_blocking_open_hangs_on_a_fifo(self):
         rc = self.run_case('nondir', 'blockopen', setup=lambda d: os.mkfifo(d), expect_rc=None)
@@ -368,11 +356,9 @@ class DirWatch(unittest.TestCase):
 
     def test_bounded_drain_returns_the_recheck_and_a_match(self):
         r = self.run_case('flood')
-        self.assertEqual(r['r'], 0, r)   # TIMEOUT: the re-check ran although the queue never emptied
-        self.assertLess(r['wait_ms'], 100 + 200, r)
+        self.assertEqual(r['r'], 0, r)   # TIMEOUT: the re-check ran although the queue never emptied (the alarm ends an endless drain)
         r = self.run_case('flood-match')
         self.assertEqual(r['r'], 1, r)   # MATCH from the first buffer
-        self.assertLess(r['wait_ms'], 20, r)
         self.assertLessEqual(r['reads'], 8, r)
 
     def test_mutation_without_the_drain_bound_never_returns(self):
@@ -383,17 +369,9 @@ class DirWatch(unittest.TestCase):
     def test_instances_used_up_polls_at_once_and_arms_later(self):
         r = self.run_case('emfile')
         self.assertEqual(r['armed0'], 0, r)
-        self.assertLess(r['init_ms'], 20, r)
-        self.assertGreaterEqual(r['latency_ms'], 0, r)
-        self.assertLess(r['latency_ms'], FAST_MS + 30, r)   # the fast poll claims it, nothing waits for a watch
-        self.assertEqual(r['armed'], 1, r)
-        self.assertLess(r['arm_ms'], 3 * 100 + 200, r)   # two more failures at the 100 ms backoff, then armed
-        # Once armed, the next event wakes the blocked wait: no wait returns empty before it. An unarmed (polling) reader returns
-        # every FAST_MS, so with 20 ms to the event it would time out at least once (when it runs at all). That is what "next_ms
-        # < 5" was standing for, and a wake latency under CPU load is not: it read 22 ms in a gate and 60 ms on a loaded box.
-        self.assertEqual(r['next_timeouts'], 0, r)
-        self.assertGreaterEqual(r['next_ms'], 0, r)
-        self.assertLess(r['next_ms'], 500, r)   # never the 1 s re-check
+        self.assertEqual((r['unarmed_wait'], r['claimed']), (0, 1), r)   # the fast poll claims it, nothing waits for a watch
+        self.assertEqual(r['armed'], 1, r)   # after two more failures, within the 100 ms backoff tiers
+        self.assertEqual(r['next'], 1, r)   # FL_DW_MATCH: once armed, the next publish wakes the wait by its event
 
     def test_mutation_without_the_overflow_reopen_fails(self):
         # Without overflow recovery, the reader misses the rescan or the next event.

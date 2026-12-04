@@ -79,8 +79,17 @@ class OneXTest(unittest.TestCase):
             # does with each present, not that its thread gets CPU within 10 ms on a loaded box (29 != 30, open-source lane #938)
             comp = FakeCompositor(fr, 30, 1 / 100.0, taken=lambda: rec.rows[-1]['count'] if rec.rows else 0)
             t, box = run_in_thread(rec)
+
+            def state() -> str | None:
+                try:
+                    return json.loads((out / 'live.json').read_text())['state']
+                except (OSError, ValueError):
+                    return None
+            while state() != 'waiting-for-motion' and t.is_alive():
+                time.sleep(0.005)
+            # counted from the recorder's own wait: from the thread's start, a loaded box read 333 ms of the 500 (12-04)
             time.sleep(0.5)   # longer than a take without --start-on-motion would leave for the motion
-            self.assertEqual(json.loads((out / 'live.json').read_text())['state'], 'waiting-for-motion')
+            self.assertEqual(state(), 'waiting-for-motion')
             comp.start()
             comp.join()
             t.join(10)
@@ -100,10 +109,24 @@ class OneXTest(unittest.TestCase):
             fr, out = Path(d) / 'frames', Path(d) / 'out'
             fr.mkdir()
             FakeCompositor(fr, 0, 0.01)
-            t0 = time.monotonic()
             s = REC.Recorder(fr, out, 30.0, start_on_motion=True, motion_timeout=0.4).run()
-            self.assertLess(time.monotonic() - t0, 3)
             self.assertEqual((s['frames'], s['still'], s['start']['motion_seen']), (1, True, False))
+            self.assertEqual(s['start']['waited_ms'], 400.0)   # it ended by the motion timeout, not by the take's 30 s
+
+
+def stop_once_it_saw_presents(rec: REC.NativeRecorder, spread_s: float) -> None:
+    """end REC's take once its own looks at the present counter have seen it move over SPREAD_S: what the take then answers
+    depends on what the recorder saw, not on how many looks and presents a loaded box fits into a fixed take"""
+    present, seen = rec._present, []
+
+    def looked() -> tuple[int | None, int | None]:
+        count, at = present()
+        if not seen or count != seen[-1][0]:
+            seen.append((count, time.monotonic()))
+            if len(seen) > 2 and seen[-1][1] - seen[1][1] >= spread_s:
+                rec.stop = True
+        return count, at
+    rec._present = looked
 
 
 class FakeDisplayHost(threading.Thread):
@@ -111,6 +134,7 @@ class FakeDisplayHost(threading.Thread):
     native-rec.raw/.idx (the switch names the directory as the device sees it: /Volumes/SystemRoot + host path)"""
     S = 3   # native scale
     take: threading.Event | None = None
+    frames_left = True
     spacing_ns = None   # set: present times are this far apart from the first, whatever the host's own pace was
     first_ns = None
 
@@ -146,6 +170,8 @@ class FakeDisplayHost(threading.Thread):
             return   # the take never started: the test fails on what the recorder says
         time.sleep(self.delay)
         for _ in range(self.frames):
+            if not self.frames_left:
+                break
             try:
                 self.present_one()
             except FileNotFoundError:
@@ -253,6 +279,8 @@ class BoundedRecorder(unittest.TestCase):
                                     authorize=authorize, byte_limit=1024 * 1024)
             with self.assertRaisesRegex(RuntimeError, 'replacement permission revoked'):
                 recorder.run()
+            # nothing of a take that raised still writes into its folder (the cleanup here met a live.json being written)
+            self.assertFalse(recorder.live.thread.is_alive())
 
     def test_authorizes_before_opening_the_source(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
@@ -420,13 +448,18 @@ class NativeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
             fr.mkdir()
-            dh = FakeDisplayHost(fr, 60, 0.1, recorder=False)   # a kit before #678: presents, records nothing
-            rec = REC.NativeRecorder(fr, host, out, 1.0, first_frame=shot)
+            # a kit before #678: presents, records nothing
+            dh = FakeDisplayHost(fr, 6000, 0.1, recorder=False)
+            rec = REC.NativeRecorder(fr, host, out, 60.0, first_frame=shot)
             dh.hold_for(rec)
+            stop_once_it_saw_presents(rec, spread_s=0.5)
             dh.start()
+            self.addCleanup(dh.join, 30)
+            self.addCleanup(setattr, dh, 'frames_left', False)
             with self.assertRaises(REC.NativeUnsupported) as e:
                 rec.run()
             self.assertIn('no native recorder', str(e.exception))
+            self.assertFalse(rec.live.thread.is_alive())
 
     def test_a_lone_unrecorded_present_is_a_still_take_not_unsupported(self):
         with tempfile.TemporaryDirectory() as d:

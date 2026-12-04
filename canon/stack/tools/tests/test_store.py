@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import types
 import unittest
 from collections.abc import Callable, Generator
@@ -407,12 +408,13 @@ class Prune(unittest.TestCase):
         shutil.rmtree(self.kit)
         self.assertEqual(self.prune()["removed"], [])
 
-    def planted(self, plant: Callable[[Path], None]) -> None:
-        """`plant` a manifest in the account's state and in a folder of KITS, then prune: it returns, and only the real kit counts."""
+    def planted(self, plant: Callable[[Path], None], reads_as: bytes = b"") -> None:
+        """`plant` a manifest in the account's state and in a folder of KITS, then prune: it returns, and only the real kit counts.
+        `reads_as` is what a reader that took the planted file would hash."""
         for home in (self.state / "kits/prev", self.kit.parent / "odd"):
             home.mkdir(parents=True)
             plant(home / "KIT-MANIFEST.sha256")
-        empty = "manifest:" + hashlib.sha256(b"").hexdigest()
+        empty = "manifest:" + hashlib.sha256(reads_as).hexdigest()
         self.record({self.kid: {"key": ADMITTED}, empty: {"key": SPARE}})
         self.assertEqual(self.bounded_removed(), [OLD, SPARE])
 
@@ -434,11 +436,23 @@ class Prune(unittest.TestCase):
         self.planted(lambda path: os.symlink("/dev/zero", path))
 
     def test_an_oversized_manifest_is_not_loaded(self) -> None:
+        # sparse, and no larger than the proof needs: pr_check counts a file's length against its scratch cap, and two of
+        # 2 GB failed whichever check sampled them (12-03, 12-04)
+        size = 4 * S.MANIFEST_MAX
+
         def plant(path: Path) -> None:
             with open(path, "wb") as handle:
-                handle.truncate(2 << 30)  # sparse
+                handle.truncate(size)
 
-        self.planted(plant)
+        self.planted(plant, reads_as=bytes(size))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.assertIsNone(S.manifest_bytes(self.kit.parent / "odd"))
+        self.assertLess(
+            tracemalloc.get_traced_memory()[1],
+            2 * S.MANIFEST_MAX,
+            "more of it was read than the bound",
+        )
 
     def test_a_linked_manifest_and_one_in_the_account_state_do_not_count(self) -> None:
         own, linked = self.state / "kits/prev", self.kit.parent / "linked"

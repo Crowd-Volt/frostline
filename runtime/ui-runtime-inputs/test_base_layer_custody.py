@@ -311,15 +311,28 @@ class CustodyCheckTests(unittest.TestCase):
             time.sleep(0.01)
         return cond()
 
+    def park_mine(self):
+        """hold every sleeping check of this process and return this test's own entries (release_sleepers is the caller's).
+        A check an earlier test left may still walk, which refuses the park, or sleep, and is then handed over beside ours:
+        both were read on loaded runners (12-03: '2 != 1', and a pickle of another test's revoke)"""
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:   # not wait_for: it asks once more at the end, and a second park never returns
+            entries = blc.park_sleepers({'base-layer-custody-check'})
+            if entries is not None:
+                mine = [e for e in entries if Path(e['custody_path']) == self.path]
+                if mine:
+                    return mine
+                blc.release_sleepers()
+            time.sleep(0.01)
+        self.fail('this test\'s check was never parked')
+
     def test_a_held_sleeper_does_not_start_walking_and_its_entry_names_the_wake(self):
         walked = []
         t0 = time.monotonic()
         status = blc._background_check(self.layer, self.record, self.path, self.revoked.append,
                                        fingerprint_fn=lambda: walked.append(1) or (self.record['fingerprint'], 10), delay_override=0.4)
-        self.assertTrue(self.wait_for(lambda: blc.sleeping_idents()))
-        entries = blc.park_sleepers({'base-layer-custody-check'})
+        entries = self.park_mine()
         try:
-            self.assertIsNotNone(entries)
             self.assertEqual(len(entries), 1)
             self.assertAlmostEqual(entries[0]['wake_monotonic'], t0 + 0.4, delta=0.2)
             self.assertIs(entries[0]['status'], status)
@@ -348,8 +361,7 @@ class CustodyCheckTests(unittest.TestCase):
     def test_rearmed_check_walks_with_the_same_status_and_revokes(self):
         import pickle
         status = blc._background_check(self.layer, self.record, self.path, _Revokes(), delay_override=30)
-        self.assertTrue(self.wait_for(lambda: blc.sleeping_idents()))
-        entries = blc.park_sleepers({'base-layer-custody-check'})
+        entries = self.park_mine()
         try:
             handed = pickle.loads(pickle.dumps({'status': status, 'entries': entries}))   # the runner state file
         finally:
@@ -860,7 +872,9 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
         with mock.patch.object(blc, 'fingerprint', look):
             _, info = self.stale_launch()
             self.wait_done(info)
-        self.assertEqual(seen, [os.O_CLOEXEC])
+        # every walk lock open while the walk ran, a walk of an earlier test that has not ended among them: how many is not
+        # what this is about (2 and 3 were read on loaded runners, 12-03)
+        self.assertEqual(set(seen), {os.O_CLOEXEC})
 
     def test_the_renewal_walk_is_handed_over_with_a_parked_runner_and_still_walks_under_the_lock(self):
         import pickle

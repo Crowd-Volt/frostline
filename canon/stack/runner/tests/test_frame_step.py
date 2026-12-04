@@ -170,6 +170,17 @@ class Base(unittest.TestCase):
         self.page = TimePage(self.path, 1, time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME))
         self.addCleanup(self.page.close)
         self.page.open_step_control()
+        self.over = threading.Event()   # the take has ended
+        self.addCleanup(self.over.set)
+
+    def until(self, condition):
+        """for a thread that drives a running take: True once CONDITION() holds, False once the take is over. Never a count
+        of polls: a loaded box reached `paused` after the 2,000 polls of a driver that then gave up, and the take waited on"""
+        while not self.over.is_set():
+            if condition():
+                return True
+            time.sleep(0.001)
+        return False
 
     def take(self, opts, dh=None, alive=None, cls=QuietFrameStep, rid='t1'):
         dh = dh or FakeDisplayHost(self.frames, self.path)
@@ -178,6 +189,7 @@ class Base(unittest.TestCase):
         fs = cls(self.page, self.frames, self.ctl_dir, rid, dict({'quiet_ms': 2}, **opts), alive)
         fs.start()
         fs.join(30)
+        self.over.set()
         self.assertFalse(fs.is_alive())
         dh.stop = True   # one fake DisplayHost per take (a second take maps the same files)
         dh.join(5)
@@ -249,11 +261,8 @@ class TakeTests(Base):
     def test_pause_waits_for_an_input_plan(self):
         def tap():
             st = self.ctl_dir / 'frostline-frame-step-p.status'
-            for _ in range(2000):
-                if st.exists() and json.loads(st.read_text()).get('state') == 'paused':
-                    (self.frames / 'frostline-input-plan-1.req').write_bytes(b'x')
-                    return
-                time.sleep(0.002)
+            if self.until(lambda: st.exists() and json.loads(st.read_text()).get('state') == 'paused'):
+                (self.frames / 'frostline-input-plan-1.req').write_bytes(b'x')
         threading.Thread(target=tap, daemon=True).start()
         reply, _ = self.take({'frames': 4, 'pause_at': 1}, rid='p')
         self.assertTrue(reply['ok'], reply)
@@ -528,18 +537,12 @@ class TakeTests(Base):
 
         def injector():
             st = self.ctl_dir / 'frostline-frame-step-i.status'
-            for _ in range(5000):
-                if st.exists() and json.loads(st.read_text()).get('step', -1) >= 1:
-                    break
-                time.sleep(0.002)
+            if not self.until(lambda: st.exists() and json.loads(st.read_text()).get('step', -1) >= 1):
+                return
             dh.publish(gate_wait=1)   # an event is due: the injector waits at the gate
-            for _ in range(5000):
-                g = dh.ctl_get(24, '<Q')
-                if g:
-                    seen['gate_ns'], seen['seq'] = g, dh.ctl_get(32)
-                    dh.publish(gate_wait=0)
-                    return
-                time.sleep(0.001)
+            if self.until(lambda: dh.ctl_get(24, '<Q')):
+                seen['gate_ns'], seen['seq'] = dh.ctl_get(24, '<Q'), dh.ctl_get(32)
+                dh.publish(gate_wait=0)
         threading.Thread(target=injector, daemon=True).start()
         reply, _ = self.take({'frames': 5}, dh=dh, rid='i')
         self.assertTrue(reply['ok'], reply)
