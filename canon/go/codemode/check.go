@@ -28,14 +28,15 @@ type parameter struct {
 func (s *Surface) CheckTypes() (string, error) {
 	var options []string
 	var failure error
-	interfaces := s.interfaces(func(path, name string, method *value) []string {
+	members := func(path, name string, method *value) []string {
 		declared, lines, err := checkLines(path, name, method)
 		if err != nil {
 			failure = errors.Join(failure, fmt.Errorf("d.%s: %w", path, err))
 		}
 		options = append(options, declared...)
 		return lines
-	})
+	}
+	interfaces := s.interfaces(members, members)
 	header := []string{
 		"// Generated from verbs.json for the pre-run type check: one signature per method. fl.d.ts is the documented surface.",
 	}

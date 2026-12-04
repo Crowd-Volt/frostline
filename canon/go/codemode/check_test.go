@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-var updateCheckTypes = flag.Bool("update", false, "rewrite testdata/fl.check.d.ts from the catalog")
+var updateCheckTypes = flag.Bool("update", false, "rewrite canon/stack/tools/fl.d.ts and testdata/fl.check.d.ts from the catalog")
 
 func checkTypes(t *testing.T) string {
 	t.Helper()
@@ -22,6 +22,29 @@ func checkTypes(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return text
+}
+
+// fl.d.ts is the one rendering of the catalog's declarations: the kit ships it and the MCP server serves the same Types().
+// This test is its generator (go test ./codemode -run TypesFile -update, in canon/go).
+func TestTypesFileIsCurrent(t *testing.T) {
+	const file = "../../stack/tools/fl.d.ts"
+	surface, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := surface.Types()
+	if *updateCheckTypes {
+		if writeErr := os.WriteFile(file, []byte(got), 0o644); writeErr != nil { //nolint:gosec // a source file
+			t.Fatal(writeErr)
+		}
+	}
+	want, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("Types() differs from canon/stack/tools/fl.d.ts (go test ./codemode -run TypesFile -update):\n%s", firstDifference(got, string(want)))
+	}
 }
 
 // The golden file is what the pre-run type check reads, so a catalog change shows its effect in review.

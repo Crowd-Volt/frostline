@@ -23,9 +23,16 @@ func (s *Surface) Prelude(startedMS int64) string {
 			machine.members = append(machine.members, member{key: m.key, value: &value{kind: kindString, str: tool}})
 		}
 	}
+	var fanout []string
+	for _, m := range s.documented() { // a method the catalog marks fanout runs on every member of a group (d.all)
+		if flag := m.value.get("fanout"); flag.kind == kindBool && flag.boolean {
+			fanout = append(fanout, m.key)
+		}
+	}
 	return strings.NewReplacer(
 		"{{DECLARATIONS}}", declarations.pythonJSON(true),
 		"{{MACHINE}}", machine.pythonJSON(true),
+		"{{FANOUT}}", pythonStrings(fanout),
 		"{{MEANT}}", s.catalog.get("guesses").pythonJSON(true),
 		"{{NAMESPACES}}", pythonStrings(s.Namespaces()),
 		"{{RENAMED}}", renamedNames("code_mode"),

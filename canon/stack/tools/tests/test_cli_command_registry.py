@@ -17,7 +17,6 @@ from frostline_commands import tap, up_plan  # noqa: E402
 from frostline_commands.registry import COMMANDS  # noqa: E402
 from frostline_commands.schema import Route  # noqa: E402
 from frostline_commands.up import UpArgs  # noqa: E402
-from generate_fl_types import render  # noqa: E402
 
 
 class RegistryContract(unittest.TestCase):
@@ -179,7 +178,6 @@ print(json.dumps({
                 if "agent" in op
             }
         )
-        self.assertEqual(render(manifest), (TOOLS / "fl.d.ts").read_text())
 
     def test_ordered_app_arguments_are_immutable(self) -> None:
         from frostline_commands.up import COMMAND

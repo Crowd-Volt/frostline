@@ -31,7 +31,7 @@ schemas of the MCP tools `net` and `rn` that run the `site: caller` operations o
 
 1. Edit `verbs.json`: add or change the operation. Write the guard in the same entry.
 2. Keep the Python parser (if the operation has one) equal to `args`/`cli`.
-3. Run `canon/stack/tools/generate_cli_reference.py`, `generate_fl_types.py` and `go run ./cmd/schemagen` (from `canon/go`).
+3. Run `canon/stack/tools/generate_cli_reference.py`, then from `canon/go` `go run ./cmd/schemagen` and `go test ./codemode -run 'TypesFile|CheckTypes' -update` (they write `fl.d.ts` and `fl.check.d.ts`).
 4. Run `test_verb_grammar`, `test_one_name`, `test_cli_command_registry` and `canon/valtools/common/tests/test_verb_manifest.py`.
 
 ## Core roles

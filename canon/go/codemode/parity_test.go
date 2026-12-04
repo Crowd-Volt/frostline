@@ -17,7 +17,6 @@ type oracleLine struct {
 	Kind    string       `json:"kind"`
 	Text    string       `json:"text"`
 	Execute string       `json:"execute"`
-	Types   string       `json:"types"`
 	Prelude string       `json:"prelude"`
 	Body    string       `json:"body"`
 	Caps    []Capability `json:"caps"`
@@ -59,10 +58,6 @@ func TestPythonParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		switch line.Kind {
-		case "fl.d.ts":
-			if got := surfaceFor(nil).Types(); got != line.Text {
-				t.Errorf("Types() differs from the checked-in fl.d.ts:\n%s", firstDifference(got, line.Text))
-			}
 		case "surface":
 			surface := surfaceFor(line.Caps)
 			if got := surface.Entries(); !slices.Equal(got, line.Entries) {
@@ -70,9 +65,6 @@ func TestPythonParity(t *testing.T) {
 			}
 			if got := surface.ExecuteDescription(); got != line.Execute {
 				t.Errorf("caps %v: execute description differs:\n%s", line.Caps, firstDifference(got, line.Execute))
-			}
-			if got := surface.Types(); got != line.Types {
-				t.Errorf("caps %v: types differ:\n%s", line.Caps, firstDifference(got, line.Types))
 			}
 			if got := surface.Prelude(1700000000123); got != line.Prelude {
 				t.Errorf("caps %v: prelude differs:\n%s", line.Caps, firstDifference(got, line.Prelude))

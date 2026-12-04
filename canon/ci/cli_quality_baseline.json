@@ -670,9 +670,6 @@
     "ruff:unformatted": 1,
     "ty:invalid-argument-type": 1
   },
-  "canon/stack/tools/generate_fl_types.py": {
-    "ruff:I001": 1
-  },
   "canon/stack/tools/killrun.py": {
     "ruff:ANN001": 10,
     "ruff:ANN201": 8,

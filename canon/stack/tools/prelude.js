@@ -3,6 +3,8 @@ const DECLARATIONS = Object.freeze({{DECLARATIONS}});
 const NAMESPACES = {{NAMESPACES}};
 // What runs on the machine the agent runs on (site caller): each path the catalog marks `tool`, and the MCP tool that does it.
 const MACHINE = Object.freeze({{MACHINE}});
+// The paths a group runs on every member at once (the catalog marks them fanout): d.all(devices).look(), d.all().frame.step().
+const FANOUT = Object.freeze({{FANOUT}});
 // d.rn.* is no method of the catalog: the whole namespace is the tool of that name (a script gets the TypeError, never a call).
 const MACHINE_NAMESPACES = Object.freeze({rn: "rn"});
 // Old names (removed_verbs.json code_mode): each throws a TypeError naming the path that does its job now, or that it is gone.
@@ -401,6 +403,8 @@ function makeDevice(device, extra = {}) {
                 const reply = invoke(path, shaped(path, given), device);
                 return makeDevice(reply.device, {forked: reply});
             };
+        } else if (path === "all") {
+            method = all;
         } else if (Object.hasOwn(MACHINE, path)) {
             method = () => { throw machineRefusal(path, MACHINE[path]); };
         } else {
@@ -411,7 +415,54 @@ function makeDevice(device, extra = {}) {
     }
     for (const [name, group] of Object.entries(groups)) core[name] = deviceObject(group, name);
     for (const [name, tool] of Object.entries(MACHINE_NAMESPACES)) core[name] = machineNamespace(name, tool);
-    return deviceObject(core);
+    const handle = deviceObject(core);
+    handles.set(handle, device);
+    return handle;
+}
+const handles = new WeakMap();   // each device handle this prelude made -> its name (null: the run's device)
+
+// d.all(devices) is a group: each fanout method runs on every member at once on the broker and answers one slot per member, in
+// the group's order. It never throws for one member's failure (reply.ok is false and reply.failed names them); a refused
+// call shape throws before anything is sent. d.all() is every device of this session that is up.
+function all(...given) {
+    const named = given.length === 1 && plainObject(given[0]) && Object.keys(given[0]).join() === "devices";
+    let list = named ? given[0].devices : given[0];
+    if (given.length > 1 || (list !== undefined && !Array.isArray(list))) throw usage("all", "takes one list of devices or device names");
+    if (list === undefined) {
+        list = invoke("device.list", {}).devices
+            .filter(row => typeof row.device === "string" && !["ended", "failed", "orphaned"].includes(row.state)).map(row => row.device);
+        if (!list.length) throw usage("all", 'found no device of this session up: name them, d.all(["a", "b"])');
+    }
+    const names = list.map(item => {
+        if (handles.has(item)) return handles.get(item);
+        if (typeof item === "string" && /^[0-9A-Za-z][0-9A-Za-z-]{0,15}$/.test(item)) return item;
+        throw usage("all", "takes devices (d, d.on(\"b\")) or device names");
+    });
+    if (new Set(names).size !== names.length) throw usage("all", "names one device twice");
+    const fields = {members: Object.freeze(names.map(name => (name === null ? d : on(name))))};
+    for (const path of FANOUT) {
+        const [first, second] = path.split(".");
+        const method = (...args) => {
+            if (path === "wait" && typeof args[0] === "function") throw usage("wait", "with a predicate runs on one device: g.members[i].wait(...)");
+            const reply = rpc("group", {path, options: shaped(path, args), devices: names});
+            return settled(Array.isArray(reply.devices) ? reply : checked(path, reply));
+        };
+        if (second) (fields[first] ??= {})[second] = method;
+        else fields[first] = method;
+    }
+    for (const name of NAMESPACES) if (fields[name]) fields[name] = groupObject(fields[name], name + ".");
+    return groupObject(fields, "");
+}
+
+function groupObject(fields, prefix) {
+    return new Proxy(Object.freeze(Object.assign(Object.create(null), fields)), {
+        get(target, prop) {
+            if (typeof prop !== "string" || Object.hasOwn(target, prop) || PROBES.has(prop)) return target[prop];
+            const path = prefix + prop;
+            if (Object.hasOwn(DECLARATIONS, path) || NAMESPACES.includes(path)) throw usage(path, "does not run on a group: call it on one member, g.members[i]." + path);
+            throw usage(path, "is not a group method; a group has members and the methods that run on every device at once");
+        },
+    });
 }
 
 function on(...given) {

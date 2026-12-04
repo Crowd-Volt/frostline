@@ -1,4 +1,4 @@
-// Generated from verbs.json by generate_fl_types.py.
+// Generated from verbs.json: go test ./codemode -run TypesFile -update (in canon/go).
 // Device calls finish synchronously and their replies can also be awaited.
 // Failures. A call that does not succeed throws a FrostlineError (code, message, reply and the verb's evidence); a call that returns always has ok: true. Bad arguments throw a TypeError that prints the accepted shape.
 // Catch what you can act on and the run goes on: not-found, expectation, busy, no-effect, unsupported, a refusal (permission, scope) and a verb's own timeout, such as a wait that ran out.
@@ -39,6 +39,8 @@ interface FrostlineProbePhase { state: string; ms?: number }
 interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }
 interface FrostlinePreviousInput { cmd: string; id?: string; settled?: boolean; settle_ms?: number; settle_note?: string; effect?: { screen_changed?: boolean; tree_changed?: boolean | null; navigated?: boolean | null; target_hittable?: boolean | null; covered?: boolean | null; target?: string; note?: string } }
 interface FrostlineResult { ok: true; run_elapsed_ms: number; call_ms: number; previous_input?: FrostlinePreviousInput; [key: string]: unknown }
+interface FrostlineGroupFailure { ok: false; error: string; message: string; next?: string; stopped?: true; [key: string]: unknown }
+interface FrostlineGroupResult<T> { ok: boolean; failed: string[]; devices: ({ device: string } & (T | FrostlineGroupFailure))[]; run_elapsed_ms: number; call_ms: number }
 interface FrostlineErrorReply { ok: false; error?: string; message?: string; [key: string]: unknown }
 interface FrostlineRect { x: number; y: number; w: number; h: number }
 interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
@@ -101,6 +103,9 @@ interface FrostlineDevice {
   /** Another device of yours with this same API; d stays the run's device. d.on("b") and d.on({name: "b"}) are the same. It is not started for you: d.on("b").up("App") starts or attaches it, d.on("b").tap(...) drives it, d.on("b").down() stops it. A device another agent session owns (its a-ID, or the device its session recorded) is refused with error permission: a run reaches only its own session's devices and devices no session owns. A device a session's run starts with up becomes that session's: no other session reaches it, and the session's end stops it. A launch past your member slots on a team box (6 unless the admin set another; error busy, reason slots) or past what the box takes (error full) is refused; frostline device list lists them. d.watch runs only on the run's device. */
   on(options: { name: string }): FrostlineDevice;
   on(name: string): FrostlineDevice;
+  /** The same call on several devices at once: d.all([d, d.on("b")]).tap("Sign in") taps on both in parallel, and d.all() is every device of this session that is up. Each method answers {ok, failed, devices: [{device, ...that device's reply}]} in the group's order, and never throws for one device's failure: ok is false and failed names them. A failure that leaves a device unverified stops that device alone (its later calls answer run-stopped with stopped: true); the others go on. A call costs one call plus one per device. g.members[i] is one member, for a call that is not a group method (watch, a wait with a predicate). A device another run drives answers busy in its slot. */
+  all(options?: { devices?: string[] }): FrostlineGroup;
+  all(devices?: (string | FrostlineDevice)[]): FrostlineGroup;
   /** Read the screen, attach an image or zoom, or inspect a change since the previous observation. The reply has labels (not with labels: 0, which skips the tree read): what a person sees, once each, as {label, role, x, y, frame?, id?}, at most `labels` of them (default 50; labels_total counts them; allLabels: true lifts the limit and keeps the filter). A default look leaves out views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: raw shows it), keyboard keys, text that is only an identifier and repeats of a text already listed; nodes_hidden counts each (covered, keyboard_key, identifier_only, repeated) and labels_note names what was left out (or says N of M labels shown), and no note means nothing was. raw: true turns the filter off and lists every named node with no note. With only the reply also has rows: the same screen with a ref per entry (rows_total) for d.tap({ref}), and labels keeps the entries of that role. A zoom takes a label or a region in points (a big region comes back at a smaller scale). Truncation: the value your script returns is cut to out_tokens (default 3000), so return what you need, such as the labels mapped to strings. */
   look(options?: { image?: boolean; labels?: number; allLabels?: boolean; raw?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean }): FrostlineLook;
   /** Track a region and its motion while the synchronous callback acts. */
@@ -246,6 +251,63 @@ interface FrostlineArtifactsNamespace {
   /** Read a bounded byte range of one retained file by its id. Another agent session's is refused with error permission. */
   read(options?: { id: string; range?: { offset?: number; length?: number } }): FrostlineArtifactChunk;
   read(id: string, options?: { range?: { offset?: number; length?: number } }): FrostlineArtifactChunk;
+}
+
+interface FrostlineGroup {
+  readonly members: FrostlineDevice[];
+  up(options: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean }): FrostlineGroupResult<FrostlineLifecycle>;
+  up(app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean }): FrostlineGroupResult<FrostlineLifecycle>;
+  down(): FrostlineGroupResult<FrostlineTeardown>;
+  down(options: Record<string, never>): FrostlineGroupResult<FrostlineTeardown>;
+  relaunch(options: { clearState?: boolean }): FrostlineGroupResult<FrostlineLifecycle>;
+  relaunch(options?: { clearState?: boolean }): FrostlineGroupResult<FrostlineLifecycle>;
+  status(): FrostlineGroupResult<FrostlineLifecycle>;
+  look(options?: { image?: boolean; labels?: number; allLabels?: boolean; raw?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean }): FrostlineGroupResult<FrostlineLook>;
+  tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; expect?: Conditions }): FrostlineGroupResult<FrostlineAction>;
+  tap(target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean }): FrostlineGroupResult<FrostlineAction>;
+  tap(x: number, y: number): FrostlineGroupResult<FrostlineAction>;
+  type(text: string, options?: { into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions }): FrostlineGroupResult<FrostlineAction>;
+  type(options: { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions }): FrostlineGroupResult<FrostlineAction>;
+  swipe(options: { x1: number; y1: number; x2: number; y2: number; ms?: number; curve?: "linear" | "ease" | "pan"; fingers?: 2 | 3; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineGroupResult<FrostlineAction>;
+  swipe(x1: number, y1: number, x2: number, y2: number, ms?: number): FrostlineGroupResult<FrostlineAction>;
+  key(options: { name: string; count?: number; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineGroupResult<FrostlineAction>;
+  key(name: string, options?: { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineGroupResult<FrostlineAction>;
+  gesture(options: { kind: "pinch"; center: Point; scale: number; durationMs?: number; expect?: Conditions } | { kind: "drag"; fromPoint: Point; to: Point; holdMs?: number; expect?: Conditions } | { kind: "rotate"; center: Point; degrees: number; distance?: number; durationMs?: number; expect?: Conditions } | { kind: "multitouch"; plan: GesturePlan; expect?: Conditions } | { kind: "multitouch"; planFile: string; expect?: Conditions }): FrostlineGroupResult<FrostlineAction>;
+  wait(options: { label: string; gone?: boolean; contains?: boolean; timeout?: number } | { still: true; ms?: number; orAfter?: number; timeout?: number } | { ms: number }): FrostlineGroupResult<FrostlineWait>;
+  wait(label: string, options?: { gone?: boolean; contains?: boolean; timeout?: number }): FrostlineGroupResult<FrostlineWait>;
+  wait(options: { still: true; ms?: number; or_after?: number; timeout?: number }): FrostlineGroupResult<FrostlineWait>;
+  expect(options: { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number }): FrostlineGroupResult<FrostlineAction>;
+  logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineGroupResult<FrostlineLogs>;
+  autopsy(): FrostlineGroupResult<FrostlineAutopsy>;
+  readonly frame: FrostlineFrameGroup;
+  readonly net: FrostlineNetGroup;
+  readonly state: FrostlineStateGroup;
+  readonly device: FrostlineDeviceGroup;
+}
+interface FrostlineFrameGroup {
+  freeze(options?: { hz?: number }): FrostlineGroupResult<FrostlineFrame>;
+  step(options?: { count?: number; hz?: number; output?: string }): FrostlineGroupResult<FrostlineFrame>;
+  resume(): FrostlineGroupResult<FrostlineFrame>;
+  status(): FrostlineGroupResult<FrostlineFrame>;
+}
+interface FrostlineNetGroup {
+  probe(options: { url: string; timeout?: number }): FrostlineGroupResult<FrostlineProbe>;
+  probe(url: string, options?: { timeout?: number }): FrostlineGroupResult<FrostlineProbe>;
+  status(): FrostlineGroupResult<FrostlineNetStatus>;
+}
+interface FrostlineStateGroup {
+  clear(options: { app: string }): FrostlineGroupResult<FrostlineState>;
+  clear(app: string): FrostlineGroupResult<FrostlineState>;
+  restore(options: { name: string }): FrostlineGroupResult<FrostlineState>;
+  restore(name: string): FrostlineGroupResult<FrostlineState>;
+}
+interface FrostlineDeviceGroup {
+  rotate(options: { orientation: Orientation }): FrostlineGroupResult<FrostlineEnvironment>;
+  rotate(orientation: Orientation): FrostlineGroupResult<FrostlineEnvironment>;
+  appearance(options: { style: Appearance }): FrostlineGroupResult<FrostlineEnvironment>;
+  appearance(style: Appearance): FrostlineGroupResult<FrostlineEnvironment>;
+  openUrl(options: { url: string; wait?: number }): FrostlineGroupResult<FrostlineOpenUrl>;
+  openUrl(url: string, options?: { wait?: number }): FrostlineGroupResult<FrostlineOpenUrl>;
 }
 
 type FrostlineNamespace = "frame" | "motion" | "net" | "state" | "device" | "test" | "artifacts";

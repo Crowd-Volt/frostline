@@ -565,6 +565,8 @@
    "interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }",
    "interface FrostlinePreviousInput { cmd: string; id?: string; settled?: boolean; settle_ms?: number; settle_note?: string; effect?: { screen_changed?: boolean; tree_changed?: boolean | null; navigated?: boolean | null; target_hittable?: boolean | null; covered?: boolean | null; target?: string; note?: string } }",
    "interface FrostlineResult { ok: true; run_elapsed_ms: number; call_ms: number; previous_input?: FrostlinePreviousInput; [key: string]: unknown }",
+   "interface FrostlineGroupFailure { ok: false; error: string; message: string; next?: string; stopped?: true; [key: string]: unknown }",
+   "interface FrostlineGroupResult<T> { ok: boolean; failed: string[]; devices: ({ device: string } & (T | FrostlineGroupFailure))[]; run_elapsed_ms: number; call_ms: number }",
    "interface FrostlineErrorReply { ok: false; error?: string; message?: string; [key: string]: unknown }",
    "interface FrostlineRect { x: number; y: number; w: number; h: number }",
    "interface FrostlineLook extends FrostlineResult { verdict: \"ok\" | \"blank\" | \"unchanged\"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }",
@@ -1491,6 +1493,7 @@
    },
    "agent": {
     "path": "up",
+    "fanout": true,
     "doc": "Launch on the selected device, or return already: true if the app is running. A different running app is a busy refusal. Omit this call in saved checks.",
     "keywords": "launch start open app boot create new device",
     "args": {"app": "string", "minutes?": "integer", "appearance?": "Appearance", "clearState?": "boolean"},
@@ -1740,6 +1743,7 @@
    },
    "agent": {
     "path": "down",
+    "fanout": true,
     "doc": "Stop the selected device and release its resources.",
     "keywords": "stop quit kill shut down end device",
     "args": {},
@@ -2085,6 +2089,7 @@
    },
    "agent": {
     "path": "relaunch",
+    "fanout": true,
     "doc": "Restart the live app.",
     "keywords": "restart reopen reload app",
     "args": {"clearState?": "boolean"},
@@ -2182,6 +2187,7 @@
    },
    "agent": {
     "path": "status",
+    "fanout": true,
     "doc": "Check the selected device and app lifecycle.",
     "keywords": "state alive running ready health remaining time",
     "args": {},
@@ -2207,6 +2213,21 @@
     "reply": "FrostlineDevice",
     "custom": "on",
     "overloads": ["name: string"]
+   }
+  },
+  "all": {
+   "exposure": "core",
+   "site": "box",
+   "impl": "front",
+   "agent": {
+    "path": "all",
+    "doc": "The same call on several devices at once: d.all([d, d.on(\"b\")]).tap(\"Sign in\") taps on both in parallel, and d.all() is every device of this session that is up. Each method answers {ok, failed, devices: [{device, ...that device's reply}]} in the group's order, and never throws for one device's failure: ok is false and failed names them. A failure that leaves a device unverified stops that device alone (its later calls answer run-stopped with stopped: true); the others go on. A call costs one call plus one per device. g.members[i] is one member, for a call that is not a group method (watch, a wait with a predicate). A device another run drives answers busy in its slot.",
+    "keywords": "group many several multiple devices parallel at once every each fan out all",
+    "args": {"devices?": "string[]"},
+    "optional": true,
+    "reply": "FrostlineGroup",
+    "custom": "all",
+    "overloads": ["devices?: (string | FrostlineDevice)[]"]
    }
   },
   "look": {
@@ -2478,6 +2499,7 @@
    },
    "agent": {
     "path": "look",
+    "fanout": true,
     "doc": "Read the screen, attach an image or zoom, or inspect a change since the previous observation. The reply has labels (not with labels: 0, which skips the tree read): what a person sees, once each, as {label, role, x, y, frame?, id?}, at most `labels` of them (default 50; labels_total counts them; allLabels: true lifts the limit and keeps the filter). A default look leaves out views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: raw shows it), keyboard keys, text that is only an identifier and repeats of a text already listed; nodes_hidden counts each (covered, keyboard_key, identifier_only, repeated) and labels_note names what was left out (or says N of M labels shown), and no note means nothing was. raw: true turns the filter off and lists every named node with no note. With only the reply also has rows: the same screen with a ref per entry (rows_total) for d.tap({ref}), and labels keeps the entries of that role. A zoom takes a label or a region in points (a big region comes back at a smaller scale). Truncation: the value your script returns is cut to out_tokens (default 3000), so return what you need, such as the labels mapped to strings.",
     "keywords": "screen read labels screenshot picture capture image ui tree elements frame position coordinates cell inspect see",
     "args": {
@@ -3052,6 +3074,7 @@
    },
    "agent": {
     "path": "tap",
+    "fanout": true,
     "doc": "Tap a label, accessibility ID, fresh ref, visible text or screen point.",
     "keywords": "click press touch button label double tap long press hold point coordinates ref go back navigate",
     "args": {
@@ -3458,6 +3481,7 @@
    },
    "agent": {
     "path": "type",
+    "fanout": true,
     "doc": "Enter text in a field or the current focus.",
     "keywords": "enter text keyboard fill input field paste",
     "args": {
@@ -3836,6 +3860,7 @@
    },
    "agent": {
     "path": "swipe",
+    "fanout": true,
     "doc": "Swipe between points in interface coordinates, with one finger, or 2 or 3 (fingers) side by side 50 pt apart across the travel.",
     "keywords": "scroll pan flick page two three finger",
     "args": {
@@ -4170,6 +4195,7 @@
    },
    "agent": {
     "path": "key",
+    "fanout": true,
     "doc": "Press or hold a key or chord. d.key(\"back\") goes back one screen: the navigation bar's back button, else the edge swipe.",
     "keywords": "keyboard press enter return escape backspace shortcut back go back navigate dismiss",
     "args": {"name": "string", "count?": "integer", "holdMs?": "integer", "settle?": "boolean", "expect?": "Conditions"},
@@ -4444,6 +4470,7 @@
    },
    "agent": {
     "path": "gesture",
+    "fanout": true,
     "doc": "Pinch, drag after a hold, rotate with two fingers, or play a multi-touch plan. rotate: degrees > 0 turns clockwise; the fingers are distance points apart (default 120). multitouch: plan is the object itself, never JSON.stringify of it: {fingers: [[sample, ...], ...]} or just that list; a sample is {t, x, y} (t in ms) or [t_ms, x, y]; up to 5 fingers and 64 KiB. planFile instead names a staged file.",
     "keywords": "pinch zoom drag drop rotate twist turn multitouch two three finger long press",
     "args": [
@@ -4804,6 +4831,7 @@
    },
    "agent": {
     "path": "wait",
+    "fanout": true,
     "doc": "To wait for anything, use d.wait. A label: d.wait(\"Home\") or d.wait({label, gone, contains, timeout}). A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, nor does an animation that never pauses and stays in place on up to two thirds of the screen (after 3 s), and then the reply says what moves (animating, moving_labels, still_region), so check those before you act. A screen that keeps moving fails with code timeout, and every answer about motion lists each place that keeps changing in changing ({kind: small|area|screen, rect, changes, labels}): wait for the label you need, or leave a rect out. Pass orAfter to go on after that many seconds and learn what moves (still is judged the same way either way). A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout).",
     "keywords": "sleep pause delay until appear disappear gone still stable settle poll",
     "args": [
@@ -5040,6 +5068,7 @@
    },
    "agent": {
     "path": "expect",
+    "fanout": true,
     "doc": "Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineError (code expectation) with first_unmet and the last visible screen labels. It waits 10 s of app time by default (timeout sets it; a saved check should): the met answer says timeout_s, and slow when it passed after more than half of it.",
     "keywords": "assert verify check assertion visible",
     "args": {
@@ -5334,6 +5363,7 @@
    },
    "agent": {
     "path": "logs",
+    "fanout": true,
     "doc": "Read a bounded, redacted window of device logs.",
     "keywords": "console log output crash error stdout javascript native",
     "args": {
@@ -5461,6 +5491,7 @@
    },
    "agent": {
     "path": "autopsy",
+    "fanout": true,
     "doc": "Summarize the last device failure with redacted diagnostics.",
     "keywords": "crash failure diagnose why debug",
     "args": {},
@@ -5491,6 +5522,7 @@
    "not_in_skill": "Reference surface outside the agent quickstart until the frame-step device proof lands.",
    "agent": {
     "path": "frame.freeze",
+    "fanout": true,
     "doc": "Freeze the device clock.",
     "args": {"hz?": "integer"},
     "reply": "FrostlineFrame",
@@ -5523,6 +5555,7 @@
    "not_in_skill": "Reference surface outside the agent quickstart until the frame-step device proof lands.",
    "agent": {
     "path": "frame.step",
+    "fanout": true,
     "doc": "Advance an exact number of frames.",
     "keywords": "freeze clock frame by frame exact",
     "args": {"count?": "integer", "hz?": "integer", "output?": "string"},
@@ -5557,6 +5590,7 @@
    "not_in_skill": "Reference surface outside the agent quickstart until the frame-step device proof lands.",
    "agent": {
     "path": "frame.resume",
+    "fanout": true,
     "doc": "Resume the device clock.",
     "args": {},
     "reply": "FrostlineFrame",
@@ -5588,6 +5622,7 @@
    "not_in_skill": "Reference surface outside the agent quickstart until the frame-step device proof lands.",
    "agent": {
     "path": "frame.status",
+    "fanout": true,
     "group": "advanced",
     "doc": "Check whether the frame clock is frozen.",
     "args": {},
@@ -5931,6 +5966,7 @@
    },
    "agent": {
     "path": "net.probe",
+    "fanout": true,
     "doc": "Probe an HTTP(S) backend from the selected device (timeout: seconds, 0.1 to 12).",
     "keywords": "backend url reachability http request curl network server",
     "args": {"url": "string", "timeout?": "number"},
@@ -6005,6 +6041,7 @@
    },
    "agent": {
     "path": "net.status",
+    "fanout": true,
     "doc": "The forwards this machine carries to the selected device and the address the app reaches them at: read it before you start the server, and give the address to the app.",
     "keywords": "tunnel port localhost backend forward address url",
     "args": {},
@@ -6366,6 +6403,7 @@
    },
    "agent": {
     "path": "state.clear",
+    "fanout": true,
     "doc": "Erase an app’s kept data on the selected device. The app must be stopped.",
     "keywords": "state data erase reset wipe clear login",
     "args": {"app": "string"},
@@ -6624,6 +6662,7 @@
    },
    "agent": {
     "path": "state.restore",
+    "fanout": true,
     "doc": "Restore a named snapshot to the selected device.",
     "keywords": "snapshot restore login seed",
     "args": {"name": "string"},
@@ -7018,6 +7057,7 @@
    },
    "agent": {
     "path": "device.rotate",
+    "fanout": true,
     "doc": "Rotate the selected device.",
     "keywords": "orientation landscape portrait",
     "args": {"orientation": "Orientation"},
@@ -7123,6 +7163,7 @@
    },
    "agent": {
     "path": "device.appearance",
+    "fanout": true,
     "doc": "Set the device’s light or dark appearance.",
     "keywords": "dark light mode theme",
     "args": {"style": "Appearance"},
@@ -7244,6 +7285,7 @@
    },
    "agent": {
     "path": "device.openUrl",
+    "fanout": true,
     "doc": "Open a URL or an app deep link on the selected device: d.device.openUrl(\"myapp://item/1\"). It succeeds once the app accepts the URL; frame is null when no new frame arrived within wait seconds (default 4, up to 20; a download first, say), so check the destination with d.expect or d.wait.",
     "keywords": "open link deep link deeplink openLink url scheme universal app link browser safari dev client navigate",
     "args": {"url": "string", "wait?": "number"},

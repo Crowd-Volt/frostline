@@ -1,5 +1,6 @@
 """Contained JavaScript and TypeScript code mode and its device broker."""
 import base64
+import concurrent.futures
 import contextlib
 import fcntl
 import functools
@@ -58,6 +59,8 @@ LAUNCH_TOOLS = (PRLIMIT, SETPRIV, ENV)
 SCOPE_MEMORY_MAX_BYTES = 1 << 30
 SCOPE_TASKS_MAX = 64
 SCOPE_CPU_QUOTA_PCT = 100
+GROUP_MAX = 16                 # members of one d.all group
+GROUP_SLOTS = 4                # member calls in flight across all of the account's groups, so groups never take every core call (REVIEW-2023 M2)
 MAX_CALL_S = 300               # wall budget of ONE inner call (the run deadline can cut it shorter)
 MAX_CALL_REPLY_BYTES = MAX_REPLY_BYTES   # size budget of ONE inner call's reply, enforced while reading it
 MAX_RUN_IMAGES = 3
@@ -418,7 +421,7 @@ ARG_KEYS = {
     'device_list': 'all', 'device_rotate': 'orientation',
     'device_appearance': 'style', 'inspect': '',
 }
-GUEST_OPS = ('device', 'watch', 'tree', 'rows', 'artifacts', 'search', 'uncaught', 'clock')
+GUEST_OPS = ('device', 'group', 'watch', 'tree', 'rows', 'artifacts', 'search', 'uncaught', 'clock')
 BOOL_KEYS = {'settle', 'contains', 'clear', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native', 'raw'}
 
 
@@ -515,7 +518,10 @@ class Broker:
         self.cleanup_cli = cleanup_cli or exec_cli   # the teardown has its own time budget, past the run's deadline
         self.run_id = run_id
         self._device = device   # the run's device: d.*
-        self._call_device = None   # the device of the call in progress, when the script named one (d.on(NAME).*)
+        self._local = threading.local()   # .device: the call in progress names one (d.on(NAME).*, a group member's thread)
+        self._member_stops: dict[str, dict[str, Any]] = {}   # group member -> the failure that left it unverified: only it stops
+        self._member_locks: dict[str, RunLocks] = {}   # group member -> its device run lock, held to the end of the run
+        self._member_calls: dict[str, int] = {}        # group member -> its calls in flight; its lock outlives the run until 0 (M3)
         self.max_calls = max_calls
         self.journal = journal
         self.started = time.monotonic()
@@ -552,6 +558,10 @@ class Broker:
         guest is gone, on timeout and kill too."""
         with self._lock:
             self.closed = True
+            idle = [name for name in self._member_locks if not self._member_calls.get(name)]
+            held = [self._member_locks.pop(name) for name in idle]   # a member whose call is in flight keeps its lock until it ends
+        for locks in held:
+            locks.release()
         if self.active_watch is not None:
             self._watch_finish(publish=False)
 
@@ -584,7 +594,7 @@ class Broker:
         """The device's --time-scale N, read from the verb's own reply before any projection strips it (every CLI result carries
         `time_scale` when N > 1). A reply of a session verb (up, relaunch, status, down) that says none means real time again:
         a script that restarts a scaled device unscaled must not keep dividing by the old N."""
-        if self._call_device is not None or not isinstance(raw, dict) or 'cmd' not in raw:
+        if getattr(self._local, 'device', None) is not None or not isinstance(raw, dict) or 'cmd' not in raw:
             return   # d.on(NAME): another device's scale is not the run's
         scale = raw.get('time_scale')
         with self._lock:
@@ -828,9 +838,12 @@ class Broker:
         png, _ = pictures.fit_png(png, MAX_RUN_IMAGE_BYTES)
         if png is None:
             return False
-        self.images.append(pictures.image_block(png))
-        if reason:
-            self.image_reasons.append({'index': len(self.images), 'reason': reason})
+        with self._lock:   # a group's members answer at once: the room is checked and taken in one step
+            if not self._image_room():
+                return False
+            self.images.append(pictures.image_block(png))
+            if reason:
+                self.image_reasons.append({'index': len(self.images), 'reason': reason})
         return True
 
     def _look_reply(self, result, args):
@@ -945,7 +958,11 @@ class Broker:
         """the one place a failure is kept: it ends the run (first_failure) or waits to be caught (failures)"""
         failure['id'] = seq
         self.clean_next(failure)
-        if terminal:
+        member = getattr(self._local, 'member', None)
+        if terminal and member and failure.get('error') not in (*RUN_ENDING_ERRORS, 'budget') and not (
+                self.deadline is not None and time.monotonic() >= self.deadline):
+            self._member_stops.setdefault(member, failure)   # a group member left unverified stops alone
+        elif terminal:
             if self.first_failure is None:
                 self.first_failure = failure
         else:
@@ -1391,7 +1408,7 @@ class Broker:
     @property
     def device(self) -> str | None:
         """the device the current call acts on: the one the script named with d.on(NAME), else the run's"""
-        return self._call_device or self._device
+        return getattr(self._local, 'device', None) or self._device
 
     @device.setter
     def device(self, name: str | None) -> None:
@@ -1418,11 +1435,11 @@ class Broker:
         t0 = time.monotonic()
         before = self.time_scale
         req, bound, refused = self._bound(req)
-        self._call_device = bound
+        self._local.device = bound
         try:
             reply = refused if refused is not None else self._handle(req)
         finally:
-            self._call_device = None
+            self._local.device = None
         if isinstance(reply, dict):
             if not (reply.get('ok') and self._pages(req)):   # only a successful page's `next` is an offset or cursor
                 self.clean_next(reply)   # the one choke point: every reply a script can read, direct calls included, passes here
@@ -1489,6 +1506,99 @@ class Broker:
                 'message': 'the run was stopped by %s (%s): %s. A failure that leaves the device unverified, or a budget or '
                            'security stop, ends the run; no later call runs.' % (call.get('verb') or 'a call', first.get('error'), why)}
 
+    def _group_names(self, given: object) -> list[str]:
+        """a group's device names, in its order: the script's list, where null is the run's device (the prelude resolves d.all()
+        to this session's devices that are up)"""
+        if not isinstance(given, list) or not 1 <= len(given) <= GROUP_MAX:
+            raise ValueError(f'd.all takes 1 to {GROUP_MAX} devices')
+        import frostline_names as NAMES
+        names: list[str] = []
+        for name in given:
+            name = self._device if name is None else name
+            if not isinstance(name, str) or name != self._device and NAMES.device_name_error(name, allow_auto=False) is not None:
+                raise ValueError('d.all takes devices or device names: letters, digits and hyphens, at most 16 characters')
+            if name in names:
+                raise ValueError(f'd.all names {name} twice')
+            names.append(name)
+        return names
+
+    def _lock_member(self, name: str) -> dict[str, Any] | None:
+        """take NAME's device run lock for the rest of the run, so no other run drives a member while this one does (the run's own
+        device holds its lock already) -> None, or the member's answer. Custody answers first (REVIEW-2023 M1): a device of another
+        agent session is refused before its lock is touched, so no session holds up another's runs or learns when they run; a member
+        another run holds is `busy`, in words that say nothing about that run."""
+        with self._lock:
+            if name == self._device or name in self._member_locks:
+                return None
+        refused = self.exec_cli(['--json', '--device', name, 'status'], self.run_id, max_seconds=CUSTODY_PROBE_S)
+        if isinstance(refused, dict) and refused.get('error') == 'permission':
+            return {'ok': False, **{k: refused[k] for k in ('error', 'message', 'refused_by', 'next') if k in refused}}
+        with self._lock:
+            if name in self._member_locks:
+                return None
+            if self.closed:
+                return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
+            lock_path = state_dir() / f'run-dev-{device_key(name)}.lock'
+            fd = _try_flock(lock_path)
+            if fd is None:
+                holder = read_holder(lock_path.with_suffix('.json'))
+                if holder and holder.get('session', '') == SESSION.run_session():
+                    return busy_result(name, ('device', holder),
+                                       lambda error, message, **details: {'ok': False, 'error': error, 'message': message, **details})
+                return {'ok': False, 'error': 'busy', 'device': name, 'message': f'device {name} is busy: another run holds it'}
+            self._member_locks[name] = hold_device(fd, lock_path.with_suffix('.json'), self.run_id)
+        return None
+
+    def _unlock_member(self, name: str) -> None:
+        """let NAME's lock go: its call was refused (it drove nothing), or the run is over and its last call ended (M1, M3)"""
+        with self._lock:
+            locks = None if self._member_calls.get(name) else self._member_locks.pop(name, None)
+        if locks is not None:
+            locks.release()
+
+    def _group_slot(self) -> int | None:
+        """one of the account's GROUP_SLOTS member-call slots (a lock file each, shared by every run), waited for until the run's
+        deadline -> its descriptor, or None"""
+        while True:
+            for k in range(GROUP_SLOTS):
+                if (fd := _try_flock(state_dir() / f'group-slot-{k}.lock')) is not None:
+                    return fd
+            if self.closed or self.deadline is not None and time.monotonic() >= self.deadline:
+                return None
+            time.sleep(0.05)
+
+    def _group_call(self, path: str, options: dict[str, Any], names: list[str]) -> dict[str, Any]:
+        """d.all(DEVICES).PATH(OPTIONS): the typed call on every member, at most GROUP_SLOTS of the account's at once, each a call
+        of its own through _handle (charged, recorded, checked against custody). A member's failure is its own slot's and never
+        fails the group; one that leaves a member unverified stops that member alone (_record), and the run's own device keeps the
+        run's rule."""
+        def member(name: str) -> dict[str, Any]:
+            if (busy := self._lock_member(name)) is not None:
+                return busy
+            slot = self._group_slot()
+            if slot is None:
+                return {'ok': False, 'error': 'busy', 'device': name, 'message': "the account's group calls stayed busy until the run's deadline"}
+            with self._lock:
+                self._member_calls[name] = self._member_calls.get(name, 0) + 1
+            self._local.device = self._local.member = None if name == self._device else name
+            try:
+                reply = self._handle({'op': 'device', 'args': {'path': path, 'options': json.loads(json.dumps(options))}})
+            finally:
+                self._local.device = self._local.member = None
+                os.close(slot)
+                with self._lock:
+                    self._member_calls[name] -= 1
+                    over = self.closed
+            if name != self._device and (over or reply.get('error') in (*CUSTODY_ERRORS, 'usage')):
+                self._unlock_member(name)
+            self.clean_next(reply)
+            return reply
+        with concurrent.futures.ThreadPoolExecutor(min(GROUP_SLOTS, len(names)), thread_name_prefix='group') as pool:
+            rows = [{'device': name, **{k: v for k, v in reply.items() if k != 'device'}}
+                    for name, reply in zip(names, pool.map(member, names), strict=True)]
+        failed = [row['device'] for row in rows if not row.get('ok')]
+        return {'ok': not failed, 'failed': failed, 'devices': rows}
+
     def _handle(self, req):
         """One guest envelope -> one reply. Every envelope is charged to the call budget, valid or not. An invalid envelope
         and a failure that leaves the device unverified end the run; any other typed failure is the script's to catch."""
@@ -1509,6 +1619,10 @@ class Broker:
                 if self.after_failure > MAX_AFTER_FAILURE:
                     self.hangup = True
                 return self._stopped()
+            if (stop := self._member_stops.get(self.device)) and not closing_watch:
+                return {'ok': False, 'error': 'run-stopped', 'stopped': True, 'cause': stop.get('error'),
+                        'message': f'this device stopped at call {stop.get("id")} ({stop.get("error")}): a failure that leaves a member '
+                                   'unverified stops it; the other devices go on'}
             if self.calls >= self.max_calls:
                 self.limit_hit = True
                 limit = {'ok': False, 'error': 'call-limit', 'message': 'exceeded %d inner calls in one run' % self.max_calls}
@@ -1534,6 +1648,17 @@ class Broker:
                 return {'ok': False, 'error': 'timeout', 'message': late}
             if op == 'search':
                 return {'ok': True, **catalog_search(args)}
+            if op == 'group':
+                if not isinstance(args, dict) or set(args) != {'path', 'options', 'devices'}:
+                    raise MalformedCall('expected a typed method, its options and the devices of a group')
+                spec = CODE.methods().get(args['path']) if isinstance(args['path'], str) else None
+                if spec is None or not spec.get('fanout'):
+                    raise MalformedCall('operation is not allowed on a group')
+                typed_path = args['path']
+                if (bad := CODE.mismatch(args['options'], spec['args'])) is not None:
+                    key = VERBS.shown_key(bad) if bad else 'options'
+                    raise TypedArgsError(typed_path, f'refused {key}', [key])
+                return self._group_call(typed_path, args['options'], self._group_names(args['devices']))   # 1 call + 1 per member
             if op == 'device':
                 if not isinstance(args, dict) or set(args) != {'path', 'options'}:
                     raise MalformedCall('expected a typed device method and its options')
@@ -1749,6 +1874,8 @@ def _names_admin_flag(text: str) -> bool:
 #   budget) is the script's to catch.
 DEVICE_BROKEN_ERRORS = ('internal', 'tool-failed', 'device-failed', 'cleanup-failed')
 RUN_ENDING_ERRORS = ('call-limit', 'run-stopped')
+CUSTODY_ERRORS = ('permission', 'scope')   # the core refused the caller this device (custody) or the token its verb
+CUSTODY_PROBE_S = 15.0                     # a group member's custody check (a status read) before its run lock is taken
 
 
 def ends_run(op: object, res: dict[str, Any], from_verb: bool) -> bool:
@@ -1822,13 +1949,6 @@ def catalog_search(args: object) -> dict[str, Any]:
 
 # ------------------------------------------------------------------------------------------------ guest harness
 
-def typescript_declaration():
-    capabilities = CODE.kit_capabilities()
-    if capabilities:
-        return CODE.render_types(CODE.catalog(), capabilities)
-    return Path(__file__).with_name('fl.d.ts').read_text(encoding='utf-8')
-
-
 def guest_body(script: str) -> str:
     """the script as the body of an async function: top-level return and await work, and a returned value is printed.
     The wrapper adds no line, so line numbers in errors are the script's own."""
@@ -1865,6 +1985,7 @@ def goru_prelude(started_ms: float | None = None):
     values = {'DECLARATIONS': json.dumps({entry['path'][2:]: entry['signature'] for entry in CODE.entries()}),
               'NAMESPACES': json.dumps(list(CODE.surface()['namespaces'])),
               'MACHINE': json.dumps({path: method['tool'] for path, method in CODE.methods().items() if method.get('tool')}),
+              'FANOUT': json.dumps([path for path, method in CODE.methods().items() if method.get('fanout')]),
               'MEANT': json.dumps(CODE.surface()['guesses']),
               'RENAMED': json.dumps(_removed_table('code_mode'), sort_keys=True, separators=(',', ':')),
               'FLRENAMED': json.dumps(_removed_table('fl'), sort_keys=True, separators=(',', ':')),
@@ -2053,8 +2174,8 @@ class RunLocks:
     """The locks of one run: the device lock (one run per member and device) and one of the member's run slots (a ceiling
     equal to the devices the member has up). Release is idempotent and safe from another thread."""
 
-    def __init__(self, device_fd, slot_fd, info_path, run_id):
-        self.fds, self.info_path, self.run_id = [slot_fd, device_fd], info_path, run_id
+    def __init__(self, fds, info_path, run_id):
+        self.fds, self.info_path, self.run_id = fds, info_path, run_id
         self._lock = threading.Lock()
 
     def release(self):
@@ -2070,6 +2191,19 @@ class RunLocks:
             for fd in fds:
                 with contextlib.suppress(OSError):
                     os.close(fd)
+
+
+def hold_device(device_fd, info_path, run_id, slot_fd=None):
+    """RunLocks over a device lock just taken (and the run's member slot), with the holder record other runs' busy answers read"""
+    tmp = info_path.with_name(f'{info_path.stem}.{os.getpid()}.tmp')
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            json.dump({'run_id': run_id, 'pid': os.getpid(), 'started': time.time(), 'session': SESSION.run_session()}, f)
+        os.replace(tmp, info_path)
+    except OSError:
+        pass
+    return RunLocks([fd for fd in (slot_fd, device_fd) if fd is not None], info_path, run_id)
 
 
 def acquire_run_locks(device, devices_up, run_id, wait_s=0.0):
@@ -2094,16 +2228,7 @@ def acquire_run_locks(device, devices_up, run_id, wait_s=0.0):
                     count = slots = count + 1   # one more than DEVICES_UP: a team member's device slots + 1
                 k += 1
                 if slot_fd is not None:
-                    locks = RunLocks(device_fd, slot_fd, info_path, run_id)
-                    tmp = base / ('run-dev-%s.%d.tmp' % (key, os.getpid()))
-                    try:
-                        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-                        with os.fdopen(fd, 'w') as f:
-                            json.dump({'run_id': run_id, 'pid': os.getpid(), 'started': time.time(), 'session': SESSION.run_session()}, f)
-                        os.replace(tmp, info_path)
-                    except OSError:
-                        pass
-                    return locks, None
+                    return hold_device(device_fd, info_path, run_id, slot_fd), None
             os.close(device_fd)
             busy = ('ceiling', slots)
         else:

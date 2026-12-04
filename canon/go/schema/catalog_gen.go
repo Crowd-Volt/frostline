@@ -1439,6 +1439,7 @@ var operationWords = map[string]bool{
 	"_views-gc":       true,
 	"_warm-app":       true,
 	"_warm-wait":      true,
+	"all":             true,
 	"app":             true,
 	"artifacts":       true,
 	"autopsy":         true,

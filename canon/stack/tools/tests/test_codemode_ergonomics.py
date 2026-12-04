@@ -172,7 +172,8 @@ class TypedCalls(unittest.TestCase):
             self.assertTrue(entry["description"])
             self.assertEqual(entry["signature"], RUN.call_declaration(path[2:]))
             self.assertIn(
-                entry["signature"].split(".")[-1], RUN.typescript_declaration()
+                entry["signature"].split(".")[-1],
+                (Path(RUN.__file__).with_name("fl.d.ts").read_text(encoding="utf-8")),
             )
 
 
@@ -421,7 +422,7 @@ class GuestPrelude(unittest.TestCase):
                 for _ in range(2)
             ],
         )
-        declared = RUN.typescript_declaration()
+        declared = Path(RUN.__file__).with_name("fl.d.ts").read_text(encoding="utf-8")
         for path, key in rule.items():
             with self.subTest(declared=path):
                 self.assertRegex(

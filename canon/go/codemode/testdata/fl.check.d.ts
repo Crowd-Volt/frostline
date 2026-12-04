@@ -28,6 +28,8 @@ interface FrostlineProbePhase { state: string; ms?: number }
 interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }
 interface FrostlinePreviousInput { cmd: string; id?: string; settled?: boolean; settle_ms?: number; settle_note?: string; effect?: { screen_changed?: boolean; tree_changed?: boolean | null; navigated?: boolean | null; target_hittable?: boolean | null; covered?: boolean | null; target?: string; note?: string } }
 interface FrostlineResult { ok: true; run_elapsed_ms: number; call_ms: number; previous_input?: FrostlinePreviousInput; [key: string]: unknown }
+interface FrostlineGroupFailure { ok: false; error: string; message: string; next?: string; stopped?: true; [key: string]: unknown }
+interface FrostlineGroupResult<T> { ok: boolean; failed: string[]; devices: ({ device: string } & (T | FrostlineGroupFailure))[]; run_elapsed_ms: number; call_ms: number }
 interface FrostlineErrorReply { ok: false; error?: string; message?: string; [key: string]: unknown }
 interface FrostlineRect { x: number; y: number; w: number; h: number }
 interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
@@ -77,6 +79,7 @@ type UpOptions = { minutes?: number; appearance?: Appearance; clearState?: boole
 type ForkOptions = { name?: string; url?: string; ends?: ForkEnds; wait?: number };
 type RelaunchOptions = { clearState?: boolean };
 type OnArguments = { name: string };
+type AllArguments = { devices?: string[] };
 type LookOptions = { image?: boolean; labels?: number; allLabels?: boolean; raw?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean };
 type WatchOptions = { target: RegionTarget; during: () => void; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect };
 type TapOptions = { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; expect?: Conditions };
@@ -117,6 +120,29 @@ type TestFlowOptions = { output?: string; strict?: boolean };
 type ArtifactsListOptions = { cursor?: string; limit?: number };
 type ArtifactsReadArguments = { id: string; range?: { offset?: number; length?: number } };
 type ArtifactsReadOptions = { range?: { offset?: number; length?: number } };
+type GroupUpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean };
+type GroupUpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean };
+type GroupRelaunchOptions = { clearState?: boolean };
+type GroupLookOptions = { image?: boolean; labels?: number; allLabels?: boolean; raw?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean };
+type GroupTapOptions = { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; expect?: Conditions };
+type GroupTypeArguments = { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions };
+type GroupTypeOptions = { into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions };
+type GroupSwipeArguments = { x1: number; y1: number; x2: number; y2: number; ms?: number; curve?: "linear" | "ease" | "pan"; fingers?: 2 | 3; holdMs?: number; settle?: boolean; expect?: Conditions };
+type GroupKeyArguments = { name: string; count?: number; holdMs?: number; settle?: boolean; expect?: Conditions };
+type GroupKeyOptions = { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions };
+type GroupWaitOptions = { gone?: boolean; contains?: boolean; timeout?: number };
+type GroupExpectOptions = { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number };
+type GroupLogsOptions = { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean };
+type GroupFrameFreezeOptions = { hz?: number };
+type GroupFrameStepOptions = { count?: number; hz?: number; output?: string };
+type GroupNetProbeArguments = { url: string; timeout?: number };
+type GroupNetProbeOptions = { timeout?: number };
+type GroupStateClearArguments = { app: string };
+type GroupStateRestoreArguments = { name: string };
+type GroupDeviceRotateArguments = { orientation: Orientation };
+type GroupDeviceAppearanceArguments = { style: Appearance };
+type GroupDeviceOpenUrlArguments = { url: string; wait?: number };
+type GroupDeviceOpenUrlOptions = { wait?: number };
 
 interface FrostlineDevice {
   up(app: UpArguments | string, options?: UpOptions): FrostlineLifecycle;
@@ -125,6 +151,7 @@ interface FrostlineDevice {
   relaunch(options?: RelaunchOptions): FrostlineLifecycle;
   status(options?: Record<string, never>): FrostlineLifecycle;
   on(name: OnArguments | string): FrostlineDevice;
+  all(devices?: AllArguments | ((string | FrostlineDevice)[])): FrostlineGroup;
   look(options?: LookOptions): FrostlineLook;
   watch(options: WatchOptions): FrostlineWatch;
   tap(target: TapTarget | TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean } | number, options?: TapOptions | number): FrostlineAction;
@@ -194,6 +221,47 @@ interface FrostlineTestNamespace {
 interface FrostlineArtifactsNamespace {
   list(options?: ArtifactsListOptions): FrostlineArtifactPage;
   read(id?: ArtifactsReadArguments | string, options?: ArtifactsReadOptions): FrostlineArtifactChunk;
+}
+
+interface FrostlineGroup {
+  readonly members: FrostlineDevice[];
+  up(app: GroupUpArguments | string, options?: GroupUpOptions): FrostlineGroupResult<FrostlineLifecycle>;
+  down(options?: Record<string, never>): FrostlineGroupResult<FrostlineTeardown>;
+  relaunch(options?: GroupRelaunchOptions): FrostlineGroupResult<FrostlineLifecycle>;
+  status(options?: Record<string, never>): FrostlineGroupResult<FrostlineLifecycle>;
+  look(options?: GroupLookOptions): FrostlineGroupResult<FrostlineLook>;
+  tap(target: TapTarget | TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean } | number, options?: GroupTapOptions | number): FrostlineGroupResult<FrostlineAction>;
+  type(text: GroupTypeArguments | string, options?: GroupTypeOptions): FrostlineGroupResult<FrostlineAction>;
+  swipe(x1: GroupSwipeArguments | number, y1?: number, x2?: number, y2?: number, ms?: number): FrostlineGroupResult<FrostlineAction>;
+  key(name: GroupKeyArguments | string, options?: GroupKeyOptions): FrostlineGroupResult<FrostlineAction>;
+  gesture(options: { kind: "pinch"; center: Point; scale: number; durationMs?: number; expect?: Conditions } | { kind: "drag"; fromPoint: Point; to: Point; holdMs?: number; expect?: Conditions } | { kind: "rotate"; center: Point; degrees: number; distance?: number; durationMs?: number; expect?: Conditions } | { kind: "multitouch"; plan: GesturePlan; expect?: Conditions } | { kind: "multitouch"; planFile: string; expect?: Conditions }): FrostlineGroupResult<FrostlineAction>;
+  wait(label: { label: string; gone?: boolean; contains?: boolean; timeout?: number } | { still: true; ms?: number; orAfter?: number; timeout?: number } | { ms: number } | string | { still: true; ms?: number; or_after?: number; timeout?: number }, options?: GroupWaitOptions): FrostlineGroupResult<FrostlineWait>;
+  expect(options: GroupExpectOptions): FrostlineGroupResult<FrostlineAction>;
+  logs(options?: GroupLogsOptions): FrostlineGroupResult<FrostlineLogs>;
+  autopsy(options?: Record<string, never>): FrostlineGroupResult<FrostlineAutopsy>;
+  readonly frame: FrostlineFrameGroup;
+  readonly net: FrostlineNetGroup;
+  readonly state: FrostlineStateGroup;
+  readonly device: FrostlineDeviceGroup;
+}
+interface FrostlineFrameGroup {
+  freeze(options?: GroupFrameFreezeOptions): FrostlineGroupResult<FrostlineFrame>;
+  step(options?: GroupFrameStepOptions): FrostlineGroupResult<FrostlineFrame>;
+  resume(options?: Record<string, never>): FrostlineGroupResult<FrostlineFrame>;
+  status(options?: Record<string, never>): FrostlineGroupResult<FrostlineFrame>;
+}
+interface FrostlineNetGroup {
+  probe(url: GroupNetProbeArguments | string, options?: GroupNetProbeOptions): FrostlineGroupResult<FrostlineProbe>;
+  status(options?: Record<string, never>): FrostlineGroupResult<FrostlineNetStatus>;
+}
+interface FrostlineStateGroup {
+  clear(app: GroupStateClearArguments | string): FrostlineGroupResult<FrostlineState>;
+  restore(name: GroupStateRestoreArguments | string): FrostlineGroupResult<FrostlineState>;
+}
+interface FrostlineDeviceGroup {
+  rotate(orientation: GroupDeviceRotateArguments | Orientation): FrostlineGroupResult<FrostlineEnvironment>;
+  appearance(style: GroupDeviceAppearanceArguments | Appearance): FrostlineGroupResult<FrostlineEnvironment>;
+  openUrl(url: GroupDeviceOpenUrlArguments | string, options?: GroupDeviceOpenUrlOptions): FrostlineGroupResult<FrostlineOpenUrl>;
 }
 
 type FrostlineNamespace = "frame" | "motion" | "net" | "state" | "device" | "test" | "artifacts";

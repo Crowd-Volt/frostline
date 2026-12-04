@@ -27,13 +27,13 @@ interface FrostlineArtifacts {
 // Types renders fl.d.ts: the ambient declarations of d, search and fl for this kit.
 func (s *Surface) Types() string {
 	header := []string{
-		"// Generated from verbs.json by generate_fl_types.py.",
+		"// Generated from verbs.json: go test ./codemode -run TypesFile -update (in canon/go).",
 		"// Device calls finish synchronously and their replies can also be awaited.",
 	}
 	for _, line := range s.catalog.strings("conventions") {
 		header = append(header, "// "+line)
 	}
-	return s.declarations(header, nil, s.interfaces(documentedLines))
+	return s.declarations(header, nil, s.interfaces(documentedLines, signatureLines))
 }
 
 // declarations lays out a declaration file: its header, the catalog's types and replies, any extra types, the interfaces
@@ -69,8 +69,8 @@ func (s *Surface) declarations(header, extra, interfaces []string) string {
 // memberLines renders the interface members of one method: path is its catalog name, name the member it becomes.
 type memberLines func(path, name string, method *value) []string
 
-// interfaces renders FrostlineDevice and one interface per namespace.
-func (s *Surface) interfaces(members memberLines) []string {
+// interfaces renders FrostlineDevice and one interface per namespace, then FrostlineGroup (d.all), whose members group renders.
+func (s *Surface) interfaces(members, group memberLines) []string {
 	lines := []string{"interface FrostlineDevice {"}
 	documented := s.documented()
 	for _, m := range documented {
@@ -88,7 +88,73 @@ func (s *Surface) interfaces(members memberLines) []string {
 		lines = append(lines, namespaceLines(namespace, documented, members)...)
 		lines = append(lines, "}", "")
 	}
+	return append(lines, groupLines(namespaces, documented, group)...)
+}
+
+// signatureLines is a method's signature and overloads with no comment: a group's members (fl.d.ts documents each once, on d).
+func signatureLines(_, name string, method *value) []string {
+	lines := []string{"  " + declaration(name, method, "") + ";"}
+	for _, overload := range method.strings("overloads") {
+		lines = append(lines, "  "+name+"("+overload+"): "+method.text("reply")+";")
+	}
 	return lines
+}
+
+// groupLines declares FrostlineGroup (d.all) and one group interface per namespace: each method the catalog marks fanout, its
+// reply wrapped in FrostlineGroupResult. A signature that takes a function (a predicate wait) is one device's, not a group's.
+func groupLines(namespaces []string, documented []member, members memberLines) []string {
+	var fanout []member
+	for _, m := range documented {
+		if flag := m.value.get("fanout"); flag.kind == kindBool && flag.boolean {
+			fanout = append(fanout, member{key: m.key, value: grouped(m.value)})
+		}
+	}
+	var spaces []string
+	for _, namespace := range namespaces {
+		if slices.ContainsFunc(fanout, func(m member) bool { return strings.HasPrefix(m.key, namespace+".") }) {
+			spaces = append(spaces, namespace)
+		}
+	}
+	lines := []string{"interface FrostlineGroup {", "  readonly members: FrostlineDevice[];"}
+	for _, scope := range append([]string{""}, spaces...) {
+		if scope != "" {
+			lines = append(lines, "}", "interface Frostline"+pythonTitle(scope)+"Group {")
+		}
+		for _, m := range fanout {
+			cut := strings.LastIndex(m.key, ".")
+			if cut < 0 && scope == "" || cut >= 0 && m.key[:cut] == scope {
+				lines = append(lines, members("group."+m.key, m.key[cut+1:], m.value)...)
+			}
+		}
+		if scope == "" {
+			for _, namespace := range spaces {
+				lines = append(lines, "  readonly "+namespace+": Frostline"+pythonTitle(namespace)+"Group;")
+			}
+		}
+	}
+	return append(lines, "}", "")
+}
+
+// grouped is a method as a group declares it: its reply wrapped in FrostlineGroupResult, without the signatures that take a
+// function.
+func grouped(method *value) *value {
+	out := &value{kind: kindObject}
+	for _, m := range method.members {
+		switch m.key {
+		case "reply":
+			m = member{key: m.key, value: &value{kind: kindString, str: "FrostlineGroupResult<" + m.value.str + ">"}}
+		case "overloads", "apart":
+			kept := &value{kind: kindArray}
+			for _, item := range m.value.items {
+				if !strings.Contains(item.str, "=>") {
+					kept.items = append(kept.items, item)
+				}
+			}
+			m = member{key: m.key, value: kept}
+		}
+		out.members = append(out.members, m)
+	}
+	return out
 }
 
 // documentedLines is a method as fl.d.ts shows it: its doc comment, its signature and its overloads. A core method's

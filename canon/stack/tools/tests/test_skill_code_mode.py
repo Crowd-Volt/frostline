@@ -108,7 +108,7 @@ class OtherGaps(unittest.TestCase):
             "the name of a device you started",
         ):
             self.assertIn(words, model)
-        declared = RUN.typescript_declaration()
+        declared = Path(RUN.__file__).with_name("fl.d.ts").read_text(encoding="utf-8")
         self.assertIn("on(name: string): FrostlineDevice;", declared)
         self.assertIn('d.on("b") and d.on({name: "b"}) are the same', declared)
 
@@ -148,9 +148,12 @@ class OtherGaps(unittest.TestCase):
         self.assertNotIn("--timeout 60 ", run["cli"]["epilog"])
         self.assertIn(
             f"A script stops after {default} s of host time by default",
-            RUN.typescript_declaration(),
+            (Path(RUN.__file__).with_name("fl.d.ts").read_text(encoding="utf-8")),
         )
-        self.assertIn(f"up to {ceiling} s", RUN.typescript_declaration())
+        self.assertIn(
+            f"up to {ceiling} s",
+            (Path(RUN.__file__).with_name("fl.d.ts").read_text(encoding="utf-8")),
+        )
         self.assertIn(
             f"A script stops after {default} s of wall time by default", SKILL
         )
