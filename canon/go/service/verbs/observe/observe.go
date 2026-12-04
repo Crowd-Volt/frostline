@@ -67,6 +67,8 @@ type Verbs struct {
 	Browser  Browser
 	// Media reaches a live device's observer for motion start, stop and status (nil: this core cannot).
 	Media ports.MediaOpener
+	// Seal hands a caller a file made in memory, motion analyze's plot (nil: this core cannot).
+	Seal ports.Sealer
 	// Frame reaches a device's frame-step control folder for the frame verb (nil: this core cannot).
 	Frame ports.ClockOpener
 	// Stats answers `frame stats` (the lifecycle family's handler; nil: this core cannot).

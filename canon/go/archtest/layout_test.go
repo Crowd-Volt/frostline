@@ -79,15 +79,15 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/blob_assemble.go":       15742,
 	"cmd/frostline-core/blob_handler.go":        6324,
 	"cmd/frostline-core/blob_manifest.go":       15808,
-	"cmd/frostline-core/blob_park.go":           7746,
+	"cmd/frostline-core/blob_park.go":           8157, // +411: what keeps a parked output private (REVIEW-2101 S4)
 	"cmd/frostline-core/blob_store.go":          35723,
 	"cmd/frostline-core/device_broker_linux.go": 8230,
 	"cmd/frostline-core/enroll_handler.go":      7420,
-	"cmd/frostline-core/main.go":                16147, // +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start)
+	"cmd/frostline-core/main.go":                16171, // +24: the sealer motion's plot is handed back through; +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start)
 	"cmd/frostline-core/observe_history.go":     1753,
 	"cmd/frostline-core/observe_look.go":        13022,
 	"cmd/frostline-core/observe_look_early.go":  2036,
-	"cmd/frostline-core/observe_output.go":      1397,
+	"cmd/frostline-core/observe_output.go":      1618, // +221: the size cap on its own, where a test reaches it (REVIEW-2101 S7)
 	"cmd/frostline-core/observe_screenshot.go":  10921,
 	"cmd/frostline-core/observe_uitree.go":      13073,
 	"cmd/frostline-core/observe_zoom.go":        2746,

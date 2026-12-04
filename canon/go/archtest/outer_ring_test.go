@@ -109,7 +109,6 @@ var serviceIO = map[string]int{
 	// TODO(E1 record capture: Runtime.Frames, and the media tools behind ports.Media): the media verbs stage their reads
 	// in private temp files and run ffmpeg to mux audio.
 	"service/verbs/observe/media.go|write":              2,
-	"service/verbs/observe/media_motion.go|write":       2,
 	"service/verbs/observe/media_motion_store.go|write": 2,
 	// TODO(E1 test orchestration): `test` makes and fills its own stage folders and writes the evidence tar.
 	"service/verbs/lifecycle/test.go|write": 6,

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -313,21 +311,14 @@ func motionFailure(err error) *service.Failure {
 
 // sendBytes gives the caller a file under the argument's name.
 func (m *mediaCall) sendBytes(name string, body []byte) *service.Failure {
-	if m.c.Artifact == nil {
+	if m.c.Artifact == nil || m.logs.Seal == nil {
 		return fail("device-failed", "this call cannot deliver a file")
 	}
-	file, err := os.CreateTemp("", "frostline-media-*")
+	file, err := m.logs.Seal("frostline-media", bytes.NewReader(body), int64(len(body)))
 	if err != nil {
 		return fail("device-failed", "could not make the file")
 	}
-	_ = os.Remove(file.Name())
 	defer func() { _ = file.Close() }()
-	if _, err := file.Write(body); err != nil {
-		return fail("device-failed", "could not make the file")
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return fail("device-failed", "could not make the file")
-	}
 	if err := m.c.Artifact(wire.Artifact{Name: wire.SlotName(name), Kind: wire.ArtifactFile, Size: int64(len(body)), Mode: 0o644}, file); err != nil {
 		return fail("device-failed", "could not deliver the file")
 	}

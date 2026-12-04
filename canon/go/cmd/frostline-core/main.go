@@ -334,7 +334,7 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid},
 		Report:  &hostfacts.ReportFacts{Kit: home, State: state},
 		Autopsy: hostfacts.NewAutopsy(), Threads: pyruntime.Runtime{CLI: bridge.r},
-		Media: hostfacts.OpenMedia(state, uid, bridge.owners), Frame: hostfacts.OpenClock(state, uid, bridge.owners),
+		Media: hostfacts.OpenMedia(state, uid, bridge.owners), Seal: workspace.Sealed, Frame: hostfacts.OpenClock(state, uid, bridge.owners),
 		URL: hostfacts.OpenURLDevice(state, uid, bridge.owners), Probe: hostfacts.NewProbeFiles(), Forwards: hostfacts.NewForwards(state, bridge.owners),
 		Browser: &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},
 	}

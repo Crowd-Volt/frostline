@@ -235,6 +235,9 @@ func TestStopOfARecorderThatNeverAnswersSignalsItAndRetainsTheTake(t *testing.T)
 // Nothing is signalled that is not the take's own: a receipt for another process, a wrong owner or another folder is refused.
 func TestStopNeverSignalsWhatTheReceiptDoesNotProve(t *testing.T) {
 	fast(t)
+	// A receipt of another start time reads as a recorder that is gone, and a gone one is answered from what is on disk once
+	// that window passes. Here the stop's own wait must end first, however late a loaded box wakes it.
+	recordGoneWait = time.Hour
 	for name, mutate := range map[string]func(map[string]any){
 		"another start time": func(r map[string]any) { r["start_ticks"] = "1" },
 		"another owner":      func(r map[string]any) { r["owner"] = os.Geteuid() + 1 },

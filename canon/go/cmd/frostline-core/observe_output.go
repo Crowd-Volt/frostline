@@ -19,12 +19,16 @@ func (b *legacyBridge) publishScreenshot(ctx context.Context, c *service.Request
 	if !ok {
 		return errScreenshotArtifact
 	}
-	source := png.Source()
-	if source.Size < 1 || source.Size > maxScreenshotBytes {
+	return publishPNG(ctx, c, path, png.Reader(), png.Source().Size)
+}
+
+// publishPNG sends the size bytes of a checked screenshot where the caller asked, reading none of one over the cap.
+func publishPNG(ctx context.Context, c *service.Request, path string, src io.Reader, size int64) error {
+	if size < 1 || size > maxScreenshotBytes {
 		return errScreenshotArtifact
 	}
 	if path == "-" {
-		if _, err := io.Copy(cancelWriter{ctx: ctx, dst: c.Stdout}, png.Reader()); err != nil {
+		if _, err := io.Copy(cancelWriter{ctx: ctx, dst: c.Stdout}, src); err != nil {
 			return fmt.Errorf("stream screenshot: %w", err)
 		}
 		return nil
@@ -36,10 +40,10 @@ func (b *legacyBridge) publishScreenshot(ctx context.Context, c *service.Request
 		return errScreenshotArtifact
 	}
 	// A sealed memory file, not a staged one: no path holds the picture, so a screenshot needs no proof of the private root.
-	file, err := workspace.Sealed("frostline-shot", cancelReader{ctx: ctx, r: png.Reader()}, source.Size)
+	file, err := workspace.Sealed("frostline-shot", cancelReader{ctx: ctx, r: src}, size)
 	if err != nil {
 		return fmt.Errorf("stage screenshot: %w", err)
 	}
 	defer func() { _ = file.Close() }()
-	return c.Artifact(wire.Artifact{Name: "out", Kind: wire.ArtifactFile, Size: source.Size}, file)
+	return c.Artifact(wire.Artifact{Name: "out", Kind: wire.ArtifactFile, Size: size}, file)
 }

@@ -13,12 +13,12 @@ import (
 var ErrSealedSize = errors.New("sealed output is not the announced size")
 
 // Sealed holds exactly size bytes of src in an anonymous memory file that nothing can change afterwards, ready to be read from
-// its start: what the core hands a caller as a descriptor. It has no name in any filesystem and the core is not dumpable, so only
+// its start: what the core hands a caller as a descriptor. It can never be executed. It has no name in any filesystem and the core is not dumpable, so only
 // who is handed the descriptor reads it. Unlike a file staged in the private root it therefore needs no proof (CheckNamespaces,
 // every device thread's mount table) that no device process sees that root: MEASURED 12-04, that proof took most of a screenshot,
 // 85 ms with one idle device and about 900 ms with eight.
 func Sealed(label string, src io.Reader, size int64) (file *os.File, err error) {
-	fd, err := unix.MemfdCreate(label, unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
+	fd, err := unix.MemfdCreate(label, unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING|unix.MFD_NOEXEC_SEAL)
 	if err != nil {
 		return nil, fmt.Errorf("make sealed output: %w", err)
 	}

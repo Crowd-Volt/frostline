@@ -76,7 +76,10 @@ func copyParked(ctx context.Context, dst *os.File, src io.Reader, size int64) (b
 }
 
 // parkArtifact is the service's hook for a remote call's large artifact: it parks the descriptor's bytes in the caller's
-// store and returns the digest the artifact frame announces.
+// store and returns the digest the artifact frame announces. This is how a remote `look --out` over the inline limit (4 MiB)
+// reaches disk although the core handed it over in a sealed memory file. The store runs no per-call proof
+// (workspace.CheckNamespaces): its bytes are private because every device tree is masked over the private root and held in
+// a Landlock domain, which also refuses the way around the mask, /proc/<pid>/root of a process outside the domain.
 func (s *blobStore) parkArtifact(ctx context.Context, account string, uid uint32, size int64, src *os.File) (string, error) {
 	stop := context.AfterFunc(ctx, func() { _ = src.Close() }) // wakes a read blocked on a pipe
 	defer stop()

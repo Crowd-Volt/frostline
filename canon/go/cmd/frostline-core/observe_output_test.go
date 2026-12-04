@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"frostline/adapters/workspace/workspacetest"
 	"image"
@@ -78,6 +79,33 @@ func TestPublishCheckedScreenshot(t *testing.T) {
 	}
 	if staged, err := os.ReadDir(filepath.Join(state, "core-io")); err != nil || len(staged) != 0 {
 		t.Fatalf("the screenshot staged files: %v %v", staged, err)
+	}
+}
+
+// untouched fails a test that reads a screenshot over the cap.
+type untouched struct{ t *testing.T }
+
+func (u untouched) Read([]byte) (int, error) {
+	u.t.Error("the oversize screenshot was read")
+	return 0, io.EOF
+}
+
+func TestPublishScreenshotSizeCap(t *testing.T) {
+	t.Parallel()
+	var stdout bytes.Buffer
+	call := &service.Request{Stdout: &stdout, Artifact: func(wire.Artifact, *os.File) error {
+		t.Error("an oversize screenshot was published")
+		return nil
+	}}
+	for _, path := range []string{"-", filepath.Join(t.TempDir(), "caller.png")} {
+		for _, size := range []int64{0, maxScreenshotBytes + 1} {
+			if err := publishPNG(t.Context(), call, path, untouched{t}, size); !errors.Is(err, errScreenshotArtifact) {
+				t.Errorf("%s, %d bytes: %v", path, size, err)
+			}
+		}
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("%d bytes reached stdout", stdout.Len())
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -91,7 +92,7 @@ func (m *mediaCase) serve(t *testing.T, verbs *Verbs, verb, args string) (servic
 
 func mediaVerbs(w *oracleWorld, media ports.MediaOpener) *Verbs {
 	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
-	return &Verbs{Logs: &worldHost{w: w, alive: true, session: "ready"}, Clock: clock, Media: media}
+	return &Verbs{Logs: &worldHost{w: w, alive: true, session: "ready"}, Clock: clock, Media: media, Seal: memorySeal}
 }
 
 func text(t *testing.T, raw json.RawMessage) string {
@@ -427,4 +428,20 @@ func TestTheReadersKeepWhatTheFrontSends(t *testing.T) {
 			t.Errorf("%s is kept", name)
 		}
 	}
+}
+
+// memorySeal stands in for the core's sealed memory file: an unlinked file holding body, read from its start.
+func memorySeal(_ string, src io.Reader, size int64) (*os.File, error) {
+	file, err := os.CreateTemp("", "frostline-sealed-*")
+	if err != nil {
+		return nil, fmt.Errorf("make: %w", err)
+	}
+	_ = os.Remove(file.Name())
+	if _, err := io.CopyN(file, src, size); err != nil {
+		return nil, fmt.Errorf("fill: %w", err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("rewind: %w", err)
+	}
+	return file, nil
 }
