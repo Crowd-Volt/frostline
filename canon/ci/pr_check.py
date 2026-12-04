@@ -40,8 +40,8 @@ sum over the jobs (it was 2,971 + 6 scripts for canon/stack/tools before; test_r
 
 Disk (2026-12-04). A check does not start under 15 GB free on the filesystems it writes to (CANNOT RUN, exit 2, nothing
 tested), and one whose failing tests were all refused for disk space on a box that fell under that is CANNOT RUN too. A pool
-runner runs canon/ci/pool_janitor.py before each check: the user's temporary entries older than a day that nothing holds, and
-the Go build cache over its cap.
+runner runs canon/ci/pool_janitor.py before each check: the user's temporary entries older than a day that nothing holds, the
+Go build cache entries unused for 12 hours, and the cache over its cap (never its fuzz corpus).
 
 A memory budget (2026-11-21). On a box with a systemd user manager the tests run in a transient user scope
 (`frostline-pr-check-PID.scope`) with MemoryMax (RAM and tmpfs pages together, no swap) and the whole scope killed at once
