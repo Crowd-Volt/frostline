@@ -6005,6 +6005,7 @@ def clear_dead_session(s):
 def shutdown_resources(s, left=None):
     """Report the selected session only; ended is not evidence of resource cleanup."""
     import frostline_shutdown as shutdown
+    s = shutdown.launch_record(s)
     runtime_stopped = None
     errors = []
     try:
@@ -6015,6 +6016,8 @@ def shutdown_resources(s, left=None):
             errors.append('process-roots-unavailable')
     except (OSError, subprocess.SubprocessError):
         errors.append('process-inspection-unavailable')
+    if 'process-inspection-unavailable' not in errors and (early := shutdown.nothing_to_release(s, runtime_stopped)):
+        return early
     run = own_app_run(s)
     if run and ((s.get('boot_id') and s['boot_id'] != _boot_id())
                 or _run_created(run) < s.get('t_up', float('inf')) - 2):
@@ -10370,58 +10373,6 @@ def _relaunch_stage_locked(s, a):
     slot, digest, rc, stats = _stage_live(app)
     stats['decision_check'] = check_note
     return {'app': str(slot / 'expanded' / rc['app_name']), 'dir': str(slot), 'receipt_sha256': digest, 'receipt': rc, 'stats': stats}
-
-
-def _macho_slice(data):
-    """the arm64 slice of a thin or fat Mach-O (bytes), or None"""
-    import struct as st
-    if len(data) < 8:
-        return None
-    magic = st.unpack('>I', data[:4])[0]
-    if magic in (0xcafebabe, 0xcafebabf):   # fat (32- or 64-bit offsets)
-        n, wide = st.unpack('>I', data[4:8])[0], magic == 0xcafebabf
-        for i in range(min(n, 16)):
-            if wide:
-                cpu, _, off, size = st.unpack('>iiQQ', data[8 + 32 * i:8 + 32 * i + 24])
-            else:
-                cpu, _, off, size = st.unpack('>iiII', data[8 + 20 * i:8 + 20 * i + 16])
-            if cpu == 0x0100000c:
-                return data[off:off + size]
-        return None
-    return data if st.unpack('<I', data[:4])[0] == 0xfeedfacf else None
-
-
-def entitlements_digest(exe):
-    """lab 4 L4-0141: sha256 of what the runtime reads as entitlements (D69/D80/D116): the __TEXT,__entitlements section and the
-    code signature's entitlement blobs (slot 5 XML, slot 7 DER) of the arm64 slice. None when the file is not a Mach-O."""
-    import struct as st
-    try:
-        m = _macho_slice(Path(exe).read_bytes())
-    except OSError:
-        return None
-    if not m:
-        return None
-    ncmds, off, parts = st.unpack('<I', m[16:20])[0], 32, []
-    for _ in range(ncmds):
-        cmd, size = st.unpack('<II', m[off:off + 8])
-        if cmd == 0x19 and m[off + 8:off + 24].rstrip(b'\0') == b'__TEXT':   # LC_SEGMENT_64
-            nsects = st.unpack('<I', m[off + 64:off + 68])[0]
-            for k in range(nsects):
-                sec = off + 72 + 80 * k
-                if m[sec:sec + 16].rstrip(b'\0') == b'__entitlements':
-                    sz, so = st.unpack('<QI', m[sec + 40:sec + 52])
-                    parts.append(b'sect:' + m[so:so + sz])
-        elif cmd == 0x1d:   # LC_CODE_SIGNATURE
-            doff, dsize = st.unpack('<II', m[off + 8:off + 16])
-            blob = m[doff:doff + dsize]
-            if len(blob) >= 12 and st.unpack('>I', blob[:4])[0] == 0xfade0cc0:
-                for i in range(st.unpack('>I', blob[8:12])[0]):
-                    typ, bo = st.unpack('>II', blob[12 + 8 * i:20 + 8 * i])
-                    if typ in (5, 7) and bo + 8 <= len(blob):
-                        ln = st.unpack('>I', blob[bo + 4:bo + 8])[0]
-                        parts.append(b'slot%d:' % typ + blob[bo:bo + ln])
-        off += size
-    return hashlib.sha256(b'\0'.join(parts)).hexdigest()
 
 
 def _relaunch_after(s, staged):

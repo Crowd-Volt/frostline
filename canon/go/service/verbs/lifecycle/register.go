@@ -106,7 +106,8 @@ func (d *Deps) Family() service.Family {
 	}
 	down.Reads = reads
 	d.stats = &Stats{Reads: reads}
-	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Reads: reads}
+	down.ups = &launches{}
+	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, ups: down.ups, Reads: reads}
 	relaunch := &Relaunch{Runtime: rt, Add: add, Reads: reads}
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)

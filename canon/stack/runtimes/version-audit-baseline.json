@@ -107,8 +107,8 @@
   },
   "canon/stack/tools/frostline_core.py": {
    "offset": {
-    "count": 12,
-    "digest": "eceb5f80f81a6405c6e9c908c278e63ee1d6235e1af510d070601f8bbd811bef"
+    "count": 7,
+    "digest": "7046b6fccf7cc4e9332dfdab862448833cdd41ec51a6e7e9d97be110e3c47b04"
    }
   },
   "canon/stack/tools/frostline_demand.py": {

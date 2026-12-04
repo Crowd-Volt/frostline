@@ -477,21 +477,3 @@ def add_parser(
             ),
         )
     )
-
-
-def save_snapshot(
-    snapshot: Path,
-    destination: Path,
-    stage_umask: Callable[[Path], None],
-    fail: Callable[..., Exception],
-) -> None:
-    stage_umask(destination)
-    destination.mkdir(parents=True, exist_ok=True)
-    try:
-        archive_directory(
-            snapshot.parent.resolve() / snapshot.name,
-            destination / "snapshot.tar",
-            64 << 20,
-        )
-    except ArtifactError as error:
-        raise fail(error.code, str(error)) from error

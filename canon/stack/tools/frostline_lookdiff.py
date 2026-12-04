@@ -1,11 +1,8 @@
 """Shared image decoding, screen perception, and comparison helpers."""
 import base64
-import json
 import os
 import re
-import stat
 import struct
-import tempfile
 import zlib
 from collections import Counter
 from pathlib import Path
@@ -270,35 +267,6 @@ def perceive(result, current, previous, *, picture=False, diff=False, after_acti
     if reason and auto and not picture:
         result['image_reason'] = reason
     return REC.png(raw, w, h, 1) if allow_image and (picture or (reason and auto)) else None
-
-
-def presented_history(path, current=None):
-    """Read or replace a single bounded caller-local frame in one atomic file."""
-    if current is None:
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, 'rb') as source:
-                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                    return None
-                session, w, h, action = json.loads(source.readline(1024))
-                if type(w) is int and type(h) is int and 0 < w * h <= MAX_PRESENTED_PIXELS:
-                    raw = source.read(w * h * 4 + 1)
-                    if len(raw) == w * h * 4:
-                        return session, w, h, action, raw
-        except (OSError, ValueError, TypeError):
-            pass
-        return None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as staged:
-            temporary = Path(staged.name)
-            try:
-                staged.write(json.dumps(current[:4]).encode() + b'\n' + current[4])
-                staged.close()
-                temporary.replace(path)
-            finally:
-                temporary.unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 # ------------------------------------------------------------------------------------------------ files

@@ -148,6 +148,54 @@ def release_dead_mounts(
             return
 
 
+def reached_ready(session: dict) -> bool:
+    return bool(session.get('ready_at') or session.get('first_ui'))
+
+
+def launch_record(session: dict) -> dict:
+    """SESSION with the prefix its run.sh named, for a launch stopped so early that the record has none yet: run.sh names its
+    prefix in its log before it mounts on it, and the record is told a moment later."""
+    if session.get('prefix') or reached_ready(session) or not session.get('run'):
+        return session
+    try:
+        fd = os.open(Path(session['run']) / 'run-sh.log', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as log:
+            named = re.search(rb'^prefix=(\S+)', log.read(65536) if stat.S_ISREG(os.fstat(fd).st_mode) else b'', re.M)
+    except OSError:
+        return session
+    return dict(session, prefix=os.fsdecode(named[1])) if named else session
+
+
+def nothing_to_release(session: dict, runtime_stopped: bool | None) -> dict | None:
+    """The verdict for a launch that was stopped before it had anything: no prefix was ever named (so nothing is mounted), and
+    either nothing was ever spawned (no unit, which is recorded before the first process) or all of it is verified gone."""
+    spawned = session.get('unit') or session.get('runsh_pid')
+    if session.get('prefix') or reached_ready(session) or (spawned and runtime_stopped is not True):
+        return None
+    return dict(runtime_stopped=True, private_mounts='clean', retained_shared_caches=[], errors=[], cleanup_verified=True,
+                shared_cache_identity='none: the launch was stopped before it named a prefix')
+
+
+def _no_view(state: Path, session: dict, app_run: str | Path | None) -> bool:
+    """A launch that never reached its first screen, whose record never took an app run and whose runner recorded no view:
+    no receipt, or the one it saves before it builds the view (lab 10: a down 1.5 s into up found only its first step)."""
+    if reached_ready(session) or session.get('app_run'):
+        return False
+    if app_run is None:
+        return True
+    run = Path(app_run)
+    if run.parent != state / 'demoapp-launch/r':
+        return False
+    written = [run / name for name in ('result.compact.json', 'result.json') if os.path.lexists(run / name)]
+    if not written:
+        return True
+    try:
+        receipt = mapping(json.loads(read_bounded(plain_path(written[0]), 4 * 1024 * 1024)))
+    except (OSError, ValueError, TypeError):
+        return False
+    return not {'resource_view', 'view_cache'} <= receipt.keys()
+
+
 def inspect(state, session, app_run, runtime_stopped, custody=True):
     """runtime_stopped is True/False only after successful owned-process inspection, else None.
 
@@ -175,6 +223,10 @@ def inspect(state, session, app_run, runtime_stopped, custody=True):
         return out
     if not custody:
         out['shared_cache_identity'] = 'not-checked: no kit custody on this state'
+        out['cleanup_verified'] = runtime_stopped is True and out['private_mounts'] == 'clean'
+        return out
+    if _no_view(state, session, app_run):   # processes and private mounts decide: the shared roots are never this launch's
+        out['shared_cache_identity'] = 'none: the launch was stopped before its run receipt named a view'
         out['cleanup_verified'] = runtime_stopped is True and out['private_mounts'] == 'clean'
         return out
     try:

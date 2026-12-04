@@ -38,8 +38,16 @@ type Down struct {
 	Claim func(ctx context.Context, device string, within time.Duration) (release func(), err error)
 	// Exit returns once the process is gone, after within, or when ctx ends, and reports whether it is gone.
 	Exit func(ctx context.Context, pid int, within time.Duration) (bool, error)
+	// ups are the launches in flight (Family shares them with up).
+	ups *launches
 	Reads
+	// Appear is how long a record whose launch names no supervisor yet gets to name one (0: supervisorAppears).
+	Appear time.Duration
 }
+
+// supervisorAppears is the wait for a supervisor to name itself: an `up` writes its record first and starts the supervisor
+// right after, and one whose client was killed between the two never does.
+const supervisorAppears = 10 * time.Second
 
 // downTimeout is `down --timeout`'s default.
 const downTimeout = 240.0
@@ -192,10 +200,10 @@ func (h *Down) alive(r *downRec) bool {
 // instead of polled): its process is watched for exit, then the record is judged again, which still counts a supervisor
 // that has just started as alive for a few seconds.
 func (h *Down) supervisorGone(ctx context.Context, r *downRec, until time.Time) bool {
-	if h.Judge().Judge(&r.rec) != service.Alive {
+	if r.rec.SupervisorPID <= 0 || h.Judge().Judge(&r.rec) != service.Alive { // no pid after named(): nothing runs it
 		return true
 	}
-	if pid := r.rec.SupervisorPID; pid > 0 && h.Exit != nil {
+	if pid := r.rec.SupervisorPID; h.Exit != nil {
 		gone, err := h.Exit(ctx, pid, max(0, until.Sub(h.now())))
 		if err != nil || !gone {
 			return false
@@ -246,6 +254,37 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	return h.answer(c, started, res)
 }
 
+// named is cur once its record names a supervisor or is over, and cur as it last read when neither came: an abandoned launch.
+// The stop is asked by then and its marker is on disk, so a supervisor that starts later ends before it starts anything.
+func (h *Down) named(ctx context.Context, key string, cur *downRec) (*downRec, error) {
+	wait := h.Appear
+	if wait <= 0 {
+		wait = supervisorAppears
+	}
+	end := time.Now().Add(wait)
+	for cur.rec.SupervisorPID <= 0 && !terminal(cur.state) {
+		changed := h.Sessions.Changed(key)
+		again, err := h.read(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if again == nil || again.id != cur.id {
+			break
+		}
+		if cur = again; cur.rec.SupervisorPID > 0 || terminal(cur.state) {
+			break
+		}
+		left := time.Until(end)
+		if left <= 0 {
+			break
+		}
+		if !awaitRecord(ctx, min(waitSafety, left), nil, changed) {
+			return nil, ctx.Err()
+		}
+	}
+	return cur, nil
+}
+
 // one stops one device (frostline_commands.lifecycle.down and _cmd_down): the pool's cancel, the decision, the stop asked, the
 // wait for the supervisor, the end of the record, the rest of the teardown, and the background build's hold at the end.
 func (h *Down) one(ctx context.Context, c *service.Request, device string, ask lifecycle.DownAsk, o downOpts, started time.Time) (map[string]any, error) {
@@ -253,6 +292,12 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 	tgt.Solo = true
 	if key == "" {
 		key = soloKey
+	}
+	cancelled := h.ups.cancel(coveredBy(device, ask))
+	launched, over := settled(ctx, cancelled, time.Duration(o.timeout*float64(time.Second)))
+	if !over {
+		return nil, cliFail("timeout", fmt.Sprintf("an up on this device was still starting after %d s; it is asked to stop", int(o.timeout)),
+			map[string]any{"stopping": true, "teardown": "partial", "next": "frostline " + deviceWords(device) + "down   (again)"})
 	}
 	begun, err := h.Stopper.Begin(ctx, tgt, words)
 	if err != nil {
@@ -266,18 +311,17 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		return nil, err
 	}
 	release := func() {}
+	if cur == nil && len(cancelled) > 0 && !launched {
+		return cancelledLaunch(), nil
+	}
 	if cur != nil && cur.standby {
 		within := time.Duration(max(o.timeout, 1) * float64(time.Second))
 		raw, claimErr := h.Claim(ctx, device, within)
 		release = sync.OnceFunc(raw) // let go once, whichever of the paths below gets there first
 		if err = claimErr; err != nil {
 			if errors.Is(err, ports.ErrClaimBusy) {
-				dv := ""
-				if device != "" {
-					dv = "--device " + device + " "
-				}
 				return nil, cliFail("busy", "a warm claim of the standby on this device is in progress: nothing was stopped",
-					map[string]any{"next": "frostline " + dv + "down   (again, once the claim is done)"})
+					map[string]any{"next": "frostline " + deviceWords(device) + "down   (again, once the claim is done)"})
 			}
 			return nil, err
 		}
@@ -302,11 +346,11 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		return nil, noSession()
 	}
 	deadline := h.now().Add(time.Duration(o.timeout * float64(time.Second)))
+	if cur, err = h.named(ctx, key, cur); err != nil {
+		return nil, err
+	}
 	if !h.supervisorGone(ctx, cur, deadline) {
-		dv := ""
-		if device != "" {
-			dv = "--device " + device + " "
-		}
+		dv := deviceWords(device)
 		return nil, cliFail("timeout", fmt.Sprintf("the stop was asked for, but the device is still tearing down after %d s (it goes on by itself)", int(o.timeout)),
 			map[string]any{"session": cur.id, "stopping": true, "teardown": "partial",
 				"remaining_resources": []map[string]any{{"kind": "supervisor", "pid": cur.rec.SupervisorPID}},
@@ -341,6 +385,19 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		}
 	}
 	return res, nil
+}
+
+// cancelledLaunch is the answer of a down that stopped an up before it started anything.
+func cancelledLaunch() map[string]any {
+	return alreadyStopped(map[string]any{"ok": true, "cancelled_launch": true, "session": nil,
+		"message": "the up that was starting on this device was cancelled before it started anything"})
+}
+
+func deviceWords(device string) string {
+	if device == "" {
+		return ""
+	}
+	return "--device " + device + " "
 }
 
 // alreadyStopped is the stock teardown result of an answer that stopped nothing (_teardown_result: no resources remain).
@@ -396,6 +453,11 @@ func (h *Down) ask(ctx context.Context, tgt ports.RunAs, key, device string, ask
 func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o downOpts) (service.Reply, error) {
 	tgt := target(c, "")
 	tgt.Solo = true
+	cancelled := h.ups.cancel(func(p *launch) bool { return p.device != bgDevice })
+	if _, over := settled(ctx, cancelled, time.Duration(o.timeout*float64(time.Second))); !over {
+		return h.refuse(c, started, cliFail("timeout", fmt.Sprintf("an up was still starting after %d s; it is asked to stop", int(o.timeout)),
+			map[string]any{"stopping": true, "next": "frostline down --all   (again)"})), nil
+	}
 	withdrawn, err := h.Stopper.AllBegin(ctx, tgt) // before the snapshot, so no refill starts after it
 	if err != nil {
 		return h.refuse(c, started, failureOf(err)), nil
@@ -407,6 +469,12 @@ func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o
 	mine, _ := lifecycle.DownAllScope(rows, "", false)
 	child := downOpts{why: "down --all", timeout: o.timeout, noRefill: true}
 	stopped := make([]map[string]any, 0, len(mine))
+	for _, p := range cancelled {
+		if !p.started { // it left no record to list
+			stopped = append(stopped, map[string]any{"device": nilIfEmpty(p.device), "ok": true, "cancelled_launch": true,
+				"session": nil, "app": nil, "leftover": []any{}, "reaped": []any{}, "down_s": nil})
+		}
+	}
 	for i := range mine {
 		r := &mine[i]
 		res, err := h.one(ctx, c, r.Device, r.StopsOne(), child, h.now())
@@ -457,11 +525,11 @@ func truthy(v any) bool {
 	return true
 }
 
-// rows are the sessions `down --all` stops: the live ones (frostline_sessions.live without the runtime's own devices) and the
-// orphaned ones, whose supervisor is gone before its record ended: nothing else tears down their launch unit (the device tree keeps
-// running up to its 24 minutes), releases their mounts or ends their record, and `devices` shows them for ever (lab 5, 12-01: a
-// supervisor that died, then `down --all` answered "nothing of yours was up" beside 20 live device processes). A record whose supervisor
-// is gone is taken (orphaned, or from a previous boot); one whose `up` has not started its supervisor yet is not.
+// rows are the sessions `down --all` stops: every record that is not over, without the runtime's own devices. That includes the
+// orphaned ones, whose supervisor is gone before its record ended: nothing else tears down their launch unit (the device tree
+// keeps running up to its 24 minutes), releases their mounts or ends their record, and `devices` shows them for ever (lab 5,
+// 12-01: a supervisor that died, then `down --all` answered "nothing of yours was up" beside 20 live device processes). It also
+// includes a record that names no supervisor yet: the ups the core serves are past their launch step by now.
 func (h *Down) rows(ctx context.Context) ([]lifecycle.DownRow, error) {
 	all, err := h.load(ctx)
 	if err != nil {
@@ -471,9 +539,6 @@ func (h *Down) rows(ctx context.Context) ([]lifecycle.DownRow, error) {
 	for _, s := range all {
 		if terminal(str(s.doc, "state")) || s.device() == bgDevice {
 			continue
-		}
-		if !s.alive && h.Judge().Judge(&s.rec) == service.Alive {
-			continue // an `up` that has no supervisor yet is starting, not orphaned: it is not this down's to stop
 		}
 		app := ""
 		if a, ok := s.doc["app"].(map[string]any); ok {

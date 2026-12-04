@@ -30,7 +30,14 @@ type Up struct {
 	Add      *Add
 	// Slots is the team box's device-slot precheck (nil on a box with none): a refused slot answers here at once.
 	Slots ports.SlotGate
+	// ups are the launches in flight, which a down cancels and waits for (Family shares them with down).
+	ups *launches
 	Reads
+}
+
+// stoppedBeforeLaunch is the refusal of an up that a down cancelled before it asked the runtime for anything.
+func stoppedBeforeLaunch() *service.Failure {
+	return cliFail("launch-failed", "down stopped the launch before it started", map[string]any{"next": "frostline up NAME"})
 }
 
 // Native is `up`, ready to register: a launch is a state change that the device check decides late (a device nobody has
@@ -211,6 +218,8 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return service.Reply{}, failure(wire.CodeUsage, "up takes no arguments of that kind")
 	}
 	tgt := launchTarget(c)
+	pending := h.ups.begin(string(c.Device), started)
+	defer h.ups.finish(pending, false)
 	if f := h.slotRoom(ctx, tgt); f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
@@ -227,7 +236,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		spec.AppPath = path
 	}
 	spec.Secrets = secrets // only the launch itself reads them, never the device check or the upload's install
+	if h.ups.wasCancelled(pending) {
+		return h.refuseLaunch(c, "up", started, stoppedBeforeLaunch()), nil
+	}
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
+	h.ups.finish(pending, err == nil && begun.Done == nil)
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
 	}

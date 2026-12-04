@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ type downHarness struct {
 	claims   int
 	exitGone bool
 	gone     bool
+	mu       sync.Mutex // the records: an up and a down read them at once
 }
 
 const (
@@ -66,11 +68,15 @@ func newDown(t *testing.T, docs map[string]string) *downHarness {
 func (h *downHarness) Changed(string) <-chan struct{} { return nil }
 
 func (h *downHarness) Get(_ context.Context, key string) ([]byte, bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	doc, ok := h.docs[key]
 	return []byte(doc), ok, nil
 }
 
 func (h *downHarness) Merge(_ context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.sent = append(h.sent, string(doc))
 	stored, patch := map[string]json.RawMessage{}, map[string]json.RawMessage{}
 	if err := json.Unmarshal([]byte(h.docs[key]), &stored); err != nil || json.Unmarshal(doc, &patch) != nil {
@@ -114,7 +120,7 @@ func (h *downHarness) down() *Down {
 		Judge: func() service.Judge { return service.Judge{Procfs: h.proc, Now: time.Unix(1100, 0)} },
 		Now:   func() time.Time { return time.Unix(1100, 0) },
 	}
-	return &Down{Reads: reads, Stopper: h.stopper, Sessions: h,
+	return &Down{Reads: reads, Stopper: h.stopper, Sessions: h, Appear: 50 * time.Millisecond,
 		Claim: func(_ context.Context, device string, _ time.Duration) (func(), error) {
 			h.claims++
 			h.claimed = append(h.claimed, device)
@@ -485,19 +491,20 @@ func TestDownAllAlsoStopsAnOrphanedSession(t *testing.T) {
 	}
 }
 
-// An `up` that has not started its supervisor yet (no pid, a few seconds old) is starting, not orphaned: down --all leaves it alone.
-func TestDownAllLeavesAnUpThatIsStillStarting(t *testing.T) {
+// A record that names no supervisor, with no up of the core's in flight, is an abandoned launch (the client of its up was
+// killed before the supervisor started): down --all ends it too.
+func TestDownAllAlsoEndsALaunchWithNoSupervisor(t *testing.T) {
 	h := newDown(t, map[string]string{
 		"alice": `{"id":"s1","device":"alice","state":"ready","prefix":"/s/dn-a/p","t_up":1000,"supervisor_pid":4242,"supervisor_t":1099.5}`,
-		"boot":  `{"id":"s8","device":"boot","state":"launching","prefix":"/s/dn-b/p","t_up":1099}`,
+		"boot":  `{"id":"s8","device":"boot","state":"booting","t_up":1099}`,
 	})
 	h.stopper.allEnded = ports.AllEnded{Settled: true}
 	reply, obj := h.call(member, "", `{"all":true}`)
-	if reply.Err != nil || obj["count"] != float64(1) {
+	if reply.Err != nil || obj["count"] != float64(2) {
 		t.Fatalf("down --all: %+v %v", reply.Err, obj)
 	}
-	if got := h.state("boot"); got != "launching" {
-		t.Fatalf("the starting session was %q", got)
+	if got := h.state("boot"); got != "ended" {
+		t.Fatalf("the abandoned launch was left %q", got)
 	}
 }
 
