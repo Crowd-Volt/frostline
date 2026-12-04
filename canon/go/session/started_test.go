@@ -28,8 +28,12 @@ func TestAForksClaimIsTheRunItLaunched(t *testing.T) {
 	if err = core.ClaimStarted("sessa", &fork); err != nil {
 		t.Fatal(err)
 	}
-	if err = core.Claim("sessa", "pf", false); err != nil { // the fork's own up: a plain claim of a device the session holds
+	up := Started{Name: "pf", Ends: EndsSession} // the fork's own up: a plain claim of a device the session holds
+	if err = core.ClaimStarted("sessa", &up); err != nil {
 		t.Fatal(err)
+	}
+	if len(fork.Launch) != 32 || up.Launch != fork.Launch { // the up's launch carries the fork's claim's token (#2089)
+		t.Fatalf("launch tokens: the fork's claim %q, its up %q", fork.Launch, up.Launch)
 	}
 	if err = core.Launched("sessa", "pf", "agent-1-pf"); err != nil {
 		t.Fatal(err)
@@ -46,6 +50,9 @@ func TestAForksClaimIsTheRunItLaunched(t *testing.T) {
 	}
 	if got = core.AllStarted()["sessa"]; len(got) != 1 || got[0].Script != "r-2" || got[0].Run != "agent-1-pf" {
 		t.Fatalf("a later fork of the session's own device: %+v", got)
+	}
+	if again.Launch != "" { // a claim an earlier run settled has no launch to mark
+		t.Fatalf("a settled claim answered launch token %q", again.Launch)
 	}
 	runs["pf"] = "agent-2-person" // a person's up under the name: the claim holds no more
 	if all := core.AllStarted(); len(all["sessa"]) != 0 || slices.Contains(core.Owners("pf"), "sessa") {
@@ -94,41 +101,55 @@ func TestAnUnsettledClaimHoldsOnlyItsOwnCoresLaunch(t *testing.T) {
 	}
 }
 
-// REVIEW-2028b N1: a core that starts settles every claim an ended core's launch left with no run. A claim is bound to its
-// device's newest run when that run's launch began at or after the claim and before this core started (the ended core's own
-// launch, which stays the session's); it is dropped when the newest run began since (a person's up) or before the claim (a
-// person's earlier run, even one only half a second earlier: N1a). A claim whose device has no launch record yet waits (the
-// launch can still write it), and only a final pass drops it. A claim already bound is left as it is.
+// REVIEW-2028b N1, #2089: a core that starts settles every claim an ended core's launch left with no run, by the launch token the
+// claim gave its launch, never by time. A claim is bound to its device's newest run when that run's record carries the claim's
+// token (the ended core's own launch, which stays the session's), whenever that run began; it is dropped when the newest run is
+// another launch's: a person's (no token) or another claim's, and when the claim has no token at all. A claim whose device has no
+// record, or only the one it had as this core started, waits (the launch can still write its own), and only a final pass drops
+// it. A claim already bound is left as it is.
 func TestACoreThatStartsSettlesTheClaimsAnEndedCoreLeft(t *testing.T) {
 	store := testStore(t)
-	claimedAt := time.Unix(1_800_000_000, 0)
-	store.now = func() time.Time { return claimedAt }
+	store.now = func() time.Time { return time.Unix(1_800_000_000, 0) }
 	core := store.WithCurrent(func(string) (string, bool) { return "", false })
 	if _, err := store.Start("sx1", StartOptions{Kind: KindMCP, Keep: true}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"own", "persons", "none", "old", "settled", "before"} {
-		if err := core.ClaimStarted("sx1", &Started{Name: name, Ends: EndsSession}); err != nil {
+	tokens := map[string]string{}
+	for _, name := range []string{"own", "ownlate", "persons", "others", "none", "earlier", "earliertoken", "settled", "untokened"} {
+		started := Started{Name: name, Ends: EndsSession}
+		if err := core.ClaimStarted("sx1", &started); err != nil {
 			t.Fatal(err)
 		}
+		if len(started.Launch) != 32 || slices.Contains(slices.Collect(maps.Values(tokens)), started.Launch) {
+			t.Fatalf("claim %s: launch token %q is not a new one", name, started.Launch)
+		}
+		tokens[name] = started.Launch
 	}
 	if err := core.Launched("sx1", "settled", "run-settled"); err != nil {
 		t.Fatal(err)
 	}
-	born := claimedAt.Add(30 * time.Second)
-	runs := map[string]struct {
-		began time.Time
-		run   string
-	}{
-		"own":     {claimedAt.Add(2 * time.Second), "run-own"},
-		"persons": {born.Add(5 * time.Second), "run-person"},
-		"old":     {claimedAt.Add(-time.Hour), "run-old"},
-		"settled": {claimedAt.Add(time.Second), "run-other"},
-		"before":  {claimedAt.Add(-500 * time.Millisecond), "run-before"}, // began half a second before the claim
+	if _, err := store.Update("sx1", func(r *Record) { // a claim made before claims carried a token
+		for i := range r.Devices {
+			if r.Devices[i].Name == "untokened" {
+				r.Devices[i].Launch = ""
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
 	}
-	newest := func(device string) (string, time.Time, bool) {
+	runs := map[string]NewestRun{
+		"own":          {ID: "run-own", Launch: tokens["own"]},
+		"ownlate":      {ID: "run-ownlate", Launch: tokens["ownlate"], Before: true}, // written before this core started: still the launch's
+		"persons":      {ID: "run-person"},                                           // a person's up since this core started
+		"others":       {ID: "run-others", Launch: tokens["own"]},                    // another claim's launch
+		"earlier":      {ID: "run-earlier", Before: true},                            // the device's run before the claim
+		"earliertoken": {ID: "run-earliertoken", Launch: tokens["own"], Before: true},
+		"settled":      {ID: "run-other", Launch: tokens["settled"]},
+		"untokened":    {ID: "run-untokened"},
+	}
+	newest := func(device string) (NewestRun, bool) {
 		r, ok := runs[device]
-		return r.run, r.began, ok
+		return r, ok
 	}
 	claims := func() map[string]string {
 		record := store.Read("sx1")
@@ -141,17 +162,24 @@ func TestACoreThatStartsSettlesTheClaimsAnEndedCoreLeft(t *testing.T) {
 		}
 		return got
 	}
-	bound, dropped, waiting, err := store.SettleUnbound(born, "", false, newest)
-	if err != nil || bound != 1 || dropped != 3 || !slices.Equal(waiting, []string{"none"}) {
+	bound, dropped, waiting, err := store.SettleUnbound("", false, newest)
+	if err != nil || bound != 2 || dropped != 3 || !slices.Equal(waiting, []string{"none", "earlier", "earliertoken"}) {
 		t.Fatalf("SettleUnbound = %d bound, %d dropped, waiting %v, %v", bound, dropped, waiting, err)
 	}
-	if got, want := claims(), map[string]string{"own": "run-own", "settled": "run-settled", "none": ""}; !maps.Equal(got, want) {
+	want := map[string]string{"own": "run-own", "ownlate": "run-ownlate", "settled": "run-settled", "none": "", "earlier": "", "earliertoken": ""}
+	if got := claims(); !maps.Equal(got, want) {
 		t.Fatalf("claims after the start: %v, want %v", got, want)
 	}
-	if _, dropped, waiting, err = store.SettleUnbound(born, "none", true, newest); err != nil || dropped != 1 || len(waiting) != 0 {
+	runs["earlier"] = NewestRun{ID: "run-launch", Launch: tokens["earlier"]} // the ended core's launch wrote its record
+	runs["earliertoken"] = NewestRun{ID: "run-person2"}                      // a person's up replaced the earlier run
+	if bound, dropped, waiting, err = store.SettleUnbound("", false, newest); err != nil || bound != 1 || dropped != 1 || !slices.Equal(waiting, []string{"none"}) {
+		t.Fatalf("after the records changed: %d bound, %d dropped, waiting %v, %v", bound, dropped, waiting, err)
+	}
+	if _, dropped, waiting, err = store.SettleUnbound("none", true, newest); err != nil || dropped != 1 || len(waiting) != 0 {
 		t.Fatalf("the final pass: %d dropped, waiting %v, %v", dropped, waiting, err)
 	}
-	if got, want := claims(), map[string]string{"own": "run-own", "settled": "run-settled"}; !maps.Equal(got, want) {
+	want = map[string]string{"own": "run-own", "ownlate": "run-ownlate", "settled": "run-settled", "earlier": "run-launch"}
+	if got := claims(); !maps.Equal(got, want) {
 		t.Fatalf("claims after the final pass: %v, want %v", got, want)
 	}
 }

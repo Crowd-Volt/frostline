@@ -39,3 +39,14 @@ func TestARelaunchIsTheWordsOfItsRelaunch(t *testing.T) {
 		t.Fatalf("words %q, want %q", got, want)
 	}
 }
+
+// A launch's token (the agent claim it settles, #2089) is a field of the request beside the words, never a word of the grammar.
+func TestALaunchTokenIsNoWordOfTheUp(t *testing.T) {
+	req, err := bootRequest(&ports.BootSpec{Target: text("Demo"), Launch: "0123456789abcdef0123456789abcdef"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"--", "Demo"}; req.Launch != "0123456789abcdef0123456789abcdef" || !slices.Equal(req.Words, want) {
+		t.Fatalf("request %+v, want the token beside the words %q", req, want)
+	}
+}

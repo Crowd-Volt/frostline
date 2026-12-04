@@ -726,6 +726,7 @@ def stage_launch(
         "profile": "lean" if "lean" in (a.variant or "").split("+") else "warm",
         "app_seconds": app_seconds,
         "t_up": host.T_START,
+        "launch": getattr(a, "_launch", None),  # the agent claim's token (#2089)
         "recipe_sha256": hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
         "sigtrace": bool(a.sigtrace),
         "doctor": bool(getattr(a, "doctor", False)),

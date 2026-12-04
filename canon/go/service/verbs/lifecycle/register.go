@@ -122,13 +122,12 @@ func (d *Deps) Family() service.Family {
 		(&Status{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files, Screen: d.WaitScreen}).Native(), (&Version{Kit: host.Kit}).Native(),
 		(&Doctor{Reads: reads}).Native()}
 	verbs = append(verbs, (&State{Reads: reads, Saved: d.Saved}).Natives()...)
-	born := time.Now() // this core's start: a launch that began before it is an ended core's
-	start := func(ctx context.Context) { settleClaims(ctx, agentsession.AccountBook(), down.Sessions, born) }
+	start := func(ctx context.Context) { settleClaims(ctx, agentsession.AccountBook(), down.Sessions) }
 	if d.Fork != nil {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
 		verbs = append(verbs, fork.Native())
 		start = func(ctx context.Context) {
-			settleClaims(ctx, agentsession.AccountBook(), down.Sessions, born)
+			settleClaims(ctx, agentsession.AccountBook(), down.Sessions)
 			fork.AtStart(ctx)
 		}
 	}

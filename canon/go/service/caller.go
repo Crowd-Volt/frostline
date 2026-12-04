@@ -85,14 +85,19 @@ func (c *Caller) Launched(device, run string) error {
 }
 
 // ClaimStarted makes device its session's before an agent's call starts it (DESIGN-multidev 4a.1): the session owns it from now
-// on and its end stops it. Nil for a call that is not an agent session's; the custody refusal when another session owns the
-// device, and a session failure when the record could not take it. FOUND says the device already held saved app data.
-func (c *Caller) ClaimStarted(device string, found bool) *Failure {
-	return c.Claim(&session.Started{Name: device, Ends: session.EndsSession, Found: found})
+// on and its end stops it. It answers the claim's launch token, which the launch writes into its run's record ("" for none:
+// session.Store.ClaimStarted), and nil for a call that is not an agent session's; the custody refusal when another session owns
+// the device, and a session failure when the record could not take it. FOUND says the device already held saved app data.
+func (c *Caller) ClaimStarted(device string, found bool) (string, *Failure) {
+	started := &session.Started{Name: device, Ends: session.EndsSession, Found: found}
+	if f := c.Claim(started); f != nil {
+		return "", f
+	}
+	return started.Launch, nil
 }
 
 // Claim is ClaimStarted with what ends the device and where it came from: a fork's claim names its parent, what ends it and the
-// script run it ends with (session.Store.ClaimStarted).
+// script run it ends with (session.Store.ClaimStarted, which sets started.Launch).
 func (c *Caller) Claim(started *session.Started) *Failure {
 	device := started.Name
 	if !c.RunOwnerOnly || c.Session == "" || c.claim == nil || device == "" {

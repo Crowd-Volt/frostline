@@ -19,14 +19,16 @@ import (
 	agentsession "frostline/session"
 )
 
-// countedBoot is a launch that counts its boots.
+// countedBoot is a launch that counts its boots and keeps the last one's launch token.
 type countedBoot struct {
 	*launcherStub
-	boots int
+	launch string
+	boots  int
 }
 
 func (b *countedBoot) Boot(ctx context.Context, t ports.RunAs, spec *ports.BootSpec) (ports.Launch, error) {
 	b.boots++
+	b.launch = spec.Launch
 	return b.launcherStub.Boot(ctx, t, spec)
 }
 
@@ -154,7 +156,7 @@ func (runningSessions) Changed(string) <-chan struct{} { return nil }
 
 // An agent's up of a device that is not running makes it the session's before the launch (DESIGN-multidev 4a.1): the claim comes
 // first, a device another session owns is refused before any launch, a running device is not claimed, and a person's up claims
-// nothing.
+// nothing. The launch carries the claim's launch token, for its run's record (#2089), and only a claim's: no caller's word sets it.
 func TestAnAgentsUpClaimsTheDeviceBeforeTheLaunch(t *testing.T) {
 	t.Parallel()
 	cat, err := schema.Commands()
@@ -175,20 +177,27 @@ func TestAnAgentsUpClaimsTheDeviceBeforeTheLaunch(t *testing.T) {
 		c := &service.Request{Output: wire.OutputJSON, Stdout: &text, Stderr: &strings.Builder{}, Args: args, Device: wire.DeviceID(device)}
 		c.RunOwnerOnly, c.Session = agent, "sessa"
 		c.SetCustody(holdingA, func(caller string, started *agentsession.Started) error {
-			device := started.Name
+			name := started.Name
 			if boot.boots > 0 {
-				t.Errorf("the claim of %s came after the launch", device)
+				t.Errorf("the claim of %s came after the launch", name)
 			}
-			claims = append(claims, fmt.Sprintf("%s:%s found=%t", caller, device, started.Found))
-			if device == "theirs" {
+			claims = append(claims, fmt.Sprintf("%s:%s found=%t", caller, name, started.Found))
+			if name == "theirs" {
 				return agentsession.ErrOwned
 			}
+			started.Launch = "token-" + name
 			return nil
 		}, nil, nil)
 		if _, herr := h.Handle(t.Context(), c); herr != nil {
 			t.Fatal(herr)
 		}
+		if want := map[bool]string{true: "token-" + device}[len(claims) > 0 && boot.boots > 0]; boot.launch != want {
+			t.Errorf("up of %s (agent %v) launched with token %q, want %q", device, agent, boot.launch, want)
+		}
 		return claims, boot.boots > 0, text.String()
+	}
+	if named, derr := service.NativeDecoders(&cat)["up"](json.RawMessage(`{"target":"Demo","launch":"0123"}`)); derr == nil {
+		t.Errorf("a caller's up named a launch token: %+v", named)
 	}
 	if claims, booted, out := launch("b", true); !booted || strings.Join(claims, ",") != "sessa:b found=false" {
 		t.Errorf("an agent's up of b: claims %v, booted %v, %s", claims, booted, out)

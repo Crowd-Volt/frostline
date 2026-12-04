@@ -609,8 +609,11 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         cfd, _ctl = fl.control_dir(
             own
         )  # lab 3 v194 (F1): before the session flips, so a missing folder leaves the standby free
-        before = {k: cur.get(k) for k in ("state", "standby", "app_data", "app")}
+        before = {
+            k: cur.get(k) for k in ("state", "standby", "app_data", "app", "launch")
+        }
         cur.update(
+            launch=getattr(a, "_launch", None),  # the agent claim's token (#2089)
             state="launching",
             standby=sb,
             app_data=app_data,  # t_up stays: the run was created at the standby's up
@@ -630,7 +633,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             # lab 3 v198 (REVIEW-1266 P2-6): only over the free standby record read above; a refused write publishes nothing.
             if not fl.write_session(
                 cur,
-                fields=("state", "standby", "app_data", "app"),
+                fields=("state", "standby", "app_data", "app", "launch"),
                 expect={"state": "standby"},
             ):
                 raise fl.Fail("no-session", "the standby is no longer free")

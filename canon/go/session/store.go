@@ -123,6 +123,9 @@ type Started struct {
 	Run    string `json:"run,omitempty"`
 	Parent string `json:"parent,omitempty"`
 	Script string `json:"script,omitempty"`
+	// Launch is the claim's launch token: the core hands it to the claim's launch, which writes it into the run's record, so a core
+	// that starts after the claiming one ended binds the claim to that run by identity, never by time (SettleUnbound, #2089).
+	Launch string `json:"launch,omitempty"`
 	// Found says the device held saved app data before the claim (a person's, or another session's that was left): the session's
 	// end leaves that data where it is and clears only data the claim's own run made (REVIEW-2008c N1).
 	Found   bool    `json:"found,omitempty"`
@@ -592,8 +595,11 @@ func (s *Store) Claim(id ID, device string, found bool) error {
 
 // ClaimStarted is Claim with what ends the device and where it came from. A device the session owns already is left as it is,
 // except that a fork's claim (one naming its parent) gives a started device the session holds started's Ends, Parent and
-// Script; its Run stays until the fork's launch settles it.
+// Script; its Run stays until the fork's launch settles it. On return started.Launch is the launch token the launch must write
+// into its run's record: a new claim's own, or that of the session's claim of the device no launch has settled yet (a fork's
+// claim, before the fork's own up); "" when the device is the session's by name or by an earlier run.
 func (s *Store) ClaimStarted(id ID, started *Started) error {
+	started.Launch = ""
 	device := started.Name
 	if _, named := NamedOwner(device); named || device == "" {
 		if owners := s.Owners(device); len(owners) > 0 && !slices.Contains(owners, id) {
@@ -613,6 +619,11 @@ func (s *Store) ClaimStarted(id ID, started *Started) error {
 	defer unlock()
 	_ = s.prune(device, s.holdsNot) // a claim that cannot be dropped now is dropped by a later Claim
 	if owners := s.Owners(device); slices.Contains(owners, id) {
+		if r := s.readIn(folders[home], id); r != nil {
+			if i := slices.IndexFunc(r.Devices, func(d Started) bool { return d.Name == device && d.Run == "" }); i >= 0 {
+				started.Launch = r.Devices[i].Launch
+			}
+		}
 		if started.Parent == "" {
 			return nil
 		}
@@ -627,17 +638,24 @@ func (s *Store) ClaimStarted(id ID, started *Started) error {
 	} else if len(owners) > 0 {
 		return ErrOwned
 	}
+	launch, err := newLaunch()
+	if err != nil {
+		return err
+	}
 	full := false
 	_, err = s.in(folders[home]).Update(id, func(r *Record) {
 		r.Devices = slices.DeleteFunc(r.Devices, func(d Started) bool { return !s.holds(r, &d) })
 		if full = len(r.Devices) >= MaxStarted; !full {
 			claimed := *started
-			claimed.Run, claimed.Created = "", roundSeconds(s.now())
+			claimed.Run, claimed.Launch, claimed.Created = "", launch, roundSeconds(s.now())
 			r.Devices = append(r.Devices, claimed)
 		}
 	})
 	if err == nil && full {
 		return ErrTooMany
+	}
+	if err == nil {
+		started.Launch = launch
 	}
 	if err == nil {
 		s.launching.set(id, device, true)
@@ -673,18 +691,26 @@ func (s *Store) Launched(id ID, device, run string) error {
 	return nil
 }
 
-// Newest is a device's newest run as its record names it, and when that run's launch began; ok false while the device has no
-// record that says when its launch began.
-type Newest func(device string) (run string, began time.Time, ok bool)
+// Newest reads a device's newest run as its record names it; ok false while the device has no record.
+type Newest func(device string) (run NewestRun, ok bool)
+
+// NewestRun is a device's newest run: its id, the launch token its launch wrote into its record ("" for a launch no agent's claim
+// made), and whether it is the record the device had as this core started (Before): an ended core's launch may still replace that
+// one with its own.
+type NewestRun struct {
+	ID     string
+	Launch string
+	Before bool
+}
 
 // SettleUnbound settles the claims no launch has settled (Run ""), of DEVICE or of every device for "": only a core that ended
 // mid-launch leaves one (REVIEW-2028b N1). A core runs it as it starts, before it serves. A claim is bound to the device's newest
-// run when that run's launch began after the claim and before this core did (born): the ended core's own launch, which stays its
-// session's. One whose newest run began otherwise (since: a person's up; before the claim: an earlier run) is dropped. One whose
-// device has no launch record yet is left, and named in WAITING, unless FINAL: the ended core's launch can still write its record,
-// and the caller settles it again then. It says how many it bound and dropped, and the first record it could not change (the
-// others are still settled).
-func (s *Store) SettleUnbound(born time.Time, device string, final bool, newest Newest) (bound, dropped int, waiting []string, err error) {
+// run when that run's record carries the claim's launch token: the ended core's own launch, which stays its session's (#2089). It
+// is dropped when the newest run is another launch's (a person's up, another session's), and when it has no token (a claim made
+// before claims carried one). One whose device has no record yet, or only the one it had as this core started, is left and named
+// in WAITING, unless FINAL: the ended core's launch can still write its record, and the caller settles it again then. It says how
+// many it bound and dropped, and the first record it could not change (the others are still settled).
+func (s *Store) SettleUnbound(device string, final bool, newest Newest) (bound, dropped int, waiting []string, err error) {
 	unlock, err := s.claims()
 	if err != nil {
 		return 0, 0, nil, err
@@ -711,7 +737,7 @@ func (s *Store) SettleUnbound(born time.Time, device string, final bool, newest 
 				kept := r.Devices[:0]
 				for _, started := range r.Devices {
 					if unsettled(started) {
-						switch settleOne(&started, born, newest) {
+						switch settleOne(&started, newest) {
 						case settleBind:
 							b++
 						case settleWait:
@@ -747,20 +773,23 @@ const (
 	settleWait
 )
 
-// settleOne binds started to the newest run of its device when that run's launch began at or after the claim (the claim time
-// keeps milliseconds, and the ended core spawned its launch after the claim: SEC-2028b N1a) and before born; it waits while the
-// device has no launch record yet, and drops it otherwise.
-func settleOne(started *Started, born time.Time, newest Newest) int {
-	run, began, ok := newest(started.Name)
-	if !ok || run == "" {
-		return settleWait
-	}
-	claimed := time.UnixMilli(int64(math.Round(started.Created * 1e3)))
-	if began.Before(claimed) || !began.Before(born) {
+// settleOne binds started to the newest run of its device when that run's record carries the claim's launch token; it waits while
+// the device has no record, or only the one it had as this core started (the launch may not have written its own yet), and drops
+// it otherwise. Time decides nothing: a clock step cannot move a person's run into the ended core's launch (#2089).
+func settleOne(started *Started, newest Newest) int {
+	if started.Launch == "" {
 		return settleDrop
 	}
-	started.Run = run
-	return settleBind
+	run, ok := newest(started.Name)
+	switch {
+	case ok && run.ID != "" && run.Launch == started.Launch:
+		started.Run = run.ID
+		return settleBind
+	case !ok || run.Before:
+		return settleWait
+	default:
+		return settleDrop
+	}
 }
 
 // Release ends every session's claim of device whose run has ended, under the claims lock: a person wrote the device's saved
@@ -927,6 +956,15 @@ type StartOptions struct {
 	Named string
 	PID   int
 	Keep  bool
+}
+
+// newLaunch makes a claim's launch token (Started.Launch): 128 random bits as hex, which no other launch's record carries.
+func newLaunch() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("make a launch token: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // NewID makes an anonymous session's id.

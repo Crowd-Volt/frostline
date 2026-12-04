@@ -171,18 +171,18 @@ func (r *Reads) answerLaunch(c *service.Request, cmd string, started time.Time, 
 // claimStarted makes a device an agent's call starts its session's before the launch (service.Caller.ClaimStarted), so it is
 // never a device of no session; a refusal when another session owns it. A device already running is left to whoever owns it: the
 // call only reaches it (custody said it may), and its session's end does not stop it. `auto` is the launch's to resolve, and the
-// device it takes is the session's own (its record's).
-func (h *Up) claimStarted(ctx context.Context, c *service.Request, device string) (bool, *service.Failure) {
+// device it takes is the session's own (its record's). LAUNCH is the claim's launch token, for the launch's run record (#2089).
+func (h *Up) claimStarted(ctx context.Context, c *service.Request, device string) (claimed bool, launch string, f *service.Failure) {
 	if device == "" || device == "auto" || !c.RunOwnerOnly || c.Session == "" {
-		return false, nil
+		return false, "", nil
 	}
 	if r := h.read(ctx, device); r != nil && !terminal(str(r.doc, "state")) {
-		return false, nil
+		return false, "", nil
 	}
-	if f := c.ClaimStarted(device, h.holdsData(ctx, device)); f != nil {
-		return false, f
+	if launch, f = c.ClaimStarted(device, h.holdsData(ctx, device)); f != nil {
+		return false, "", f
 	}
-	return true, nil
+	return true, launch, nil
 }
 
 // holdsData says whether device already holds saved app data, which the claim's session must leave at its end (REVIEW-2008c N1):
@@ -297,10 +297,12 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if h.ups.wasCancelled(pending) {
 		return h.refuseLaunch(c, "up", started, stoppedBeforeLaunch()), nil
 	}
-	claimed, f := h.claimStarted(ctx, c, tgt.Device)
+	claimed, launch, f := h.claimStarted(ctx, c, tgt.Device)
 	if f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
+	spec.Launch = launch // the claim's token, which only the core sets (no word of up's grammar carries it)
+
 	made := "" // the run this call's launch made: the only one its claim may settle with (REVIEW-2008b L7)
 	if claimed {
 		defer func() {

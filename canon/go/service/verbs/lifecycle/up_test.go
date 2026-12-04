@@ -258,7 +258,7 @@ func TestTheRuntimesSpecsCarryEveryArgumentOfTheCatalog(t *testing.T) {
 		catalogSkip   []string
 		specSkip      []string
 	}{
-		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets"}, []string{"app_path", "secrets"}},
+		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets"}, []string{"app_path", "secrets", "launch"}}, // launch: the core's own (#2089)
 		{schema.RelaunchArgs{}, ports.RelaunchSpec{}, nil, []string{"app_path"}},
 	} {
 		want, got := tags(tc.catalog, tc.catalogSkip...), tags(tc.spec, tc.specSkip...)

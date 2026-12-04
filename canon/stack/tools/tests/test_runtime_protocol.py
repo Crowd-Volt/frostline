@@ -155,6 +155,32 @@ class Boots(unittest.TestCase):
         self.assertEqual(out["launch"]["token"]["session"], "s1")
         self.assertEqual(out["launch"]["pid"], 7)
 
+    def test_a_launch_hands_its_claims_token_to_the_record_never_as_a_word(
+        self,
+    ) -> None:
+        token = "0123456789abcdef" * 2
+        with mock.patch.object(
+            lifecycle, "up_step", return_value={"reply": {"ok": True}}
+        ) as step:
+            ask("up", "boot.launch", {"words": ["--", "Demo"], "launch": token})
+        ns = step.call_args.args[0]
+        self.assertEqual((ns.launch, json.loads(ns.argv)), (token, ["--", "Demo"]))
+        h = host()
+        self.assertEqual(lifecycle._launch_args(h, "up", ns)._launch, token)
+        ns.launch = None  # a person's up: its run's record carries no token
+        self.assertIsNone(lifecycle._launch_args(h, "up", ns)._launch)
+        for launch in ("xyz", 7, token.upper(), token + "0"):
+            with self.subTest(launch=launch), self.assertRaises(F.Fail):
+                ask("up", "boot.launch", {"words": [], "launch": launch})
+        with self.assertRaises(F.Fail):  # only the core hands a launch its token
+            ask(
+                "up",
+                "boot.run",
+                {"words": ["x"], "launch": token},
+                CORE_STEP=False,
+                GATED=True,
+            )
+
     def test_an_early_end_is_answered_whole(self) -> None:
         with mock.patch.object(
             lifecycle, "up_step", return_value={"reply": {"ok": True}}

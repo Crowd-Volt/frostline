@@ -69,7 +69,7 @@ def _launch_args(
         not registry
     ):  # the runtime's own launches name the app they mean (a path of their own)
         return ua
-    ua._core_registry_app = verb
+    ua._core_registry_app, ua._launch = verb, getattr(a, "launch", None)  # #2089
     if a.app_path:
         if not host.H.is_registry_path(host.CFG, a.app_path):
             raise host.Fail(
@@ -184,17 +184,21 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
         carried, spec = spec, spec.get("spec") or {}
     words: Any = spec.get("words")
     secrets: Any = spec.get("secrets") or {}
-    path = spec.get("app_path")
+    path, launch = spec.get("app_path"), spec.get("launch")
     texts = [
         *(words if isinstance(words, list) else [None]),
         *secrets.values(),
         path or "",
     ]
-    if not all(isinstance(v, str) for v in texts) or set(spec) - {
-        "words",
-        "app_path",
-        "secrets",
-    }:
+    if (
+        not all(isinstance(v, str) for v in texts)
+        or set(spec) - {"words", "app_path", "secrets", "launch"}
+        or not (
+            launch is None
+            or host.CORE_STEP  # only the core hands a launch its claim's token (#2089)
+            and re.fullmatch(r"[0-9a-f]{32}", str(launch))
+        )
+    ):
         raise host.Fail("usage", f"{method} is not asked with those values")
     if secrets:  # the launch reads its secrets once, as it reads `--secrets -`: from this request, not from a pipe a caller could fill
         words, sys.stdin = ["--secrets=-", *words], io.StringIO(json.dumps(secrets))
@@ -205,7 +209,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
         json.dumps(carried.get("token")),
         bool(carried.get("running")),
     )
-    ns.transient = json.dumps(carried.get("transient") or {})
+    ns.transient, ns.launch = json.dumps(carried.get("transient") or {}), launch
     out = relaunch_step(ns, host) if verb == "relaunch" else up_step(ns, host)
     if method != "boot.launch":
         return out

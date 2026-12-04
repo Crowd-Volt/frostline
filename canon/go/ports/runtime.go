@@ -113,6 +113,9 @@ type BootSpec struct {
 	Timezone        *string  `json:"timezone,omitempty"`
 	UITimeout       *float64 `json:"ui_timeout,omitempty"`
 	Variant         *string  `json:"variant,omitempty"`
+	// Launch is the launch token of the agent session's claim this launch settles, which the runtime writes into the run's record
+	// (#2089); the core sets it, never a caller's words, and "" is none.
+	Launch string `json:"launch,omitempty"`
 	// Secrets are the launch secrets by name, handed to the runtime once for the launch's --secret-env and --secret-arg. They are
 	// never a command line and never logged.
 	Secrets   map[string]string `json:"secrets,omitempty"`

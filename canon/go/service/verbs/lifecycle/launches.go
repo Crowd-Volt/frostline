@@ -111,44 +111,56 @@ func settled(ctx context.Context, pending []*launch, within time.Duration) (star
 const settleWindow = 3 * time.Minute
 
 // settleClaims settles, as a core starts and before it serves, the agent sessions' claims that a core which ended mid-launch left
-// with no run (session.Store.SettleUnbound, REVIEW-2028b N1): each is bound to its device's newest run when that run's launch
-// began before this core did (born), so the ended core's own launch stays its session's, and dropped otherwise. A claim whose
-// device has no launch record yet (the ended core's launch is still writing it) is settled again at each change of that record,
-// and dropped after settleWindow. It covers up and fork alike. A run's start is its record's t_up.
-func settleClaims(ctx context.Context, book *agentsession.Store, records DownSessions, born time.Time) {
+// with no run (session.Store.SettleUnbound, REVIEW-2028b N1): each is bound to its device's newest run when that run's record
+// carries the claim's launch token (the ended core's own launch, which stays its session's), and dropped when another launch's run
+// is newest. A claim whose device has no record yet, or only the one it had as this core started (the ended core's launch is still
+// writing its own), is settled again at each change of that record, and dropped after settleWindow. It covers up and fork alike.
+func settleClaims(ctx context.Context, book *agentsession.Store, records DownSessions) {
 	if book == nil || records == nil {
 		return
 	}
-	newest := func(device string) (string, time.Time, bool) {
+	read := func(device string) (agentsession.NewestRun, bool) {
 		raw, found, getErr := records.Get(ctx, device)
 		if getErr != nil || !found {
-			return "", time.Time{}, false
+			return agentsession.NewestRun{}, false
 		}
 		var doc struct {
-			ID  string  `json:"id"`
-			TUp float64 `json:"t_up"`
+			ID     string `json:"id"`
+			Launch string `json:"launch"`
 		}
-		if json.Unmarshal(raw, &doc) != nil || doc.TUp <= 0 {
-			return "", time.Time{}, false
+		if json.Unmarshal(raw, &doc) != nil || doc.ID == "" {
+			return agentsession.NewestRun{}, false
 		}
-		return doc.ID, time.Unix(0, int64(doc.TUp*1e9)), true
+		return agentsession.NewestRun{ID: doc.ID, Launch: doc.Launch}, true
 	}
-	bound, dropped, waiting, err := book.SettleUnbound(born, "", false, newest)
+	before := map[string]string{} // the run each device's record named as this core started; written only in this first pass
+	asStarted := func(device string) (agentsession.NewestRun, bool) {
+		run, ok := read(device)
+		before[device], run.Before = run.ID, true
+		return run, ok
+	}
+	bound, dropped, waiting, err := book.SettleUnbound("", false, asStarted)
 	if bound+dropped+len(waiting) > 0 || err != nil {
 		slog.Warn("agent sessions: settled the claims an ended core's launches left", "bound", bound, "dropped", dropped, "waiting", waiting, "err", err)
 	}
-	for _, device := range waiting {
-		go settleWhenWritten(ctx, book, records, born, device, newest)
+	for _, device := range slices.Compact(slices.Sorted(slices.Values(waiting))) {
+		started := before[device]
+		since := func(device string) (agentsession.NewestRun, bool) {
+			run, ok := read(device)
+			run.Before = ok && run.ID == started
+			return run, ok
+		}
+		go settleWhenWritten(ctx, book, records, device, since)
 	}
 }
 
 // settleWhenWritten settles device's claim again at each change of its record, until it is settled, and at settleWindow for good.
-func settleWhenWritten(ctx context.Context, book *agentsession.Store, records DownSessions, born time.Time, device string, newest agentsession.Newest) {
+func settleWhenWritten(ctx context.Context, book *agentsession.Store, records DownSessions, device string, newest agentsession.Newest) {
 	window := time.NewTimer(settleWindow)
 	defer window.Stop()
 	for {
 		changed := records.Changed(device) // taken before the read, so a write between the two is not missed
-		bound, dropped, waiting, err := book.SettleUnbound(born, device, false, newest)
+		bound, dropped, waiting, err := book.SettleUnbound(device, false, newest)
 		if len(waiting) == 0 {
 			if bound+dropped > 0 || err != nil {
 				slog.Warn("agent sessions: settled a claim an ended core's launch left", "device", device, "bound", bound, "dropped", dropped, "err", err)
@@ -158,7 +170,7 @@ func settleWhenWritten(ctx context.Context, book *agentsession.Store, records Do
 		select {
 		case <-changed:
 		case <-window.C:
-			_, dropped, _, err = book.SettleUnbound(born, device, true, newest)
+			_, dropped, _, err = book.SettleUnbound(device, true, newest)
 			slog.Warn("agent sessions: an ended core's launch wrote no record: its claim is dropped", "device", device, "dropped", dropped, "err", err)
 			return
 		case <-ctx.Done():

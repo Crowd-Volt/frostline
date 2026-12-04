@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -11,10 +12,11 @@ import (
 	agentsession "frostline/session"
 )
 
-// settleRecords is the devices' session records for settleClaims: an id and a t_up each, and a channel closed at each write.
+// settleRecords is the devices' session records for settleClaims: an id and a launch token each, and a channel closed at each write.
 type settleRecords struct {
 	docs    map[string]string
 	changed map[string]chan struct{}
+	asked   map[string]int // Changed calls per key
 	mu      sync.Mutex
 }
 
@@ -32,6 +34,7 @@ func (*settleRecords) Merge(context.Context, string, []byte, []string, map[strin
 func (r *settleRecords) Changed(key string) <-chan struct{} {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.asked[key]++
 	if r.changed[key] == nil {
 		r.changed[key] = make(chan struct{})
 	}
@@ -48,10 +51,13 @@ func (r *settleRecords) write(key, doc string) {
 	}
 }
 
-// REVIEW-2028b N1, the core's side: the lifecycle family's start reads each device's newest run and when its launch began (the
-// record's t_up). It binds a claim an ended core left to that core's own launch, drops one whose device a person started since,
-// and waits for a launch whose record is not written yet: when the record comes, the claim is bound to it.
-func TestTheLifecycleStartSettlesClaimsByTheRecordsLaunchTime(t *testing.T) {
+// REVIEW-2028b N1, #2089, the core's side: the lifecycle family's start reads each device's newest run and the launch token its
+// record carries. It binds a claim an ended core left to that core's own launch (the record carries the claim's token), drops one
+// whose device another launch's run holds, and waits while the device has no record or only the one it had as this core started
+// (whatever token that one carries: no later up can have begun before this core did): when the launch's own record comes, the
+// claim is bound to it; when a person's run or another launch's replaces the earlier one, it is dropped. Time plays no part: every
+// record here says it began long before the claim.
+func TestTheLifecycleStartSettlesClaimsByTheLaunchToken(t *testing.T) {
 	state := t.TempDir()
 	book, err := agentsession.Open(func(key string) string { return map[string]string{"FROSTLINE_STATE": state}[key] })
 	if err != nil {
@@ -61,19 +67,23 @@ func TestTheLifecycleStartSettlesClaimsByTheRecordsLaunchTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	core := book.WithCurrent(func(string) (string, bool) { return "", false })
-	for _, name := range []string{"own", "persons", "late"} {
-		if err = core.ClaimStarted("sx1", &agentsession.Started{Name: name, Ends: agentsession.EndsSession}); err != nil {
+	token := map[string]string{}
+	for _, name := range []string{"own", "late", "earlier", "replaced", "taken"} {
+		started := agentsession.Started{Name: name, Ends: agentsession.EndsSession}
+		if err = core.ClaimStarted("sx1", &started); err != nil {
 			t.Fatal(err)
 		}
+		token[name] = started.Launch
 	}
-	born := time.Now().Add(time.Minute)
-	record := func(id string, began time.Time) string {
-		return fmt.Sprintf(`{"id":%q,"state":"ready","t_up":%f}`, id, float64(began.UnixNano())/1e9)
+	record := func(id, launch string) string {
+		return fmt.Sprintf(`{"id":%q,"state":"ready","t_up":1000.5,"launch":%q}`, id, launch)
 	}
 	records := &settleRecords{docs: map[string]string{
-		"own":     record("agent-own", time.Now().Add(2*time.Second)),
-		"persons": record("agent-person", born.Add(time.Second)),
-	}, changed: map[string]chan struct{}{}}
+		"own":      record("agent-own", token["own"]),
+		"earlier":  record("agent-earlier", ""),
+		"replaced": record("agent-replaced", token["own"]),
+		"taken":    record("agent-taken", ""),
+	}, changed: map[string]chan struct{}{}, asked: map[string]int{}}
 	runs := func() map[string]string {
 		r := book.Read("sx1")
 		if r == nil {
@@ -85,16 +95,29 @@ func TestTheLifecycleStartSettlesClaimsByTheRecordsLaunchTime(t *testing.T) {
 		}
 		return got
 	}
-	settleClaims(t.Context(), book, records, born)
-	if got := runs(); len(got) != 2 || got["own"] != "agent-own" || got["late"] != "" {
-		t.Fatalf("claims after the start: %v", got)
+	settleClaims(t.Context(), book, records)
+	waited := func() bool {
+		records.mu.Lock()
+		defer records.mu.Unlock()
+		return records.asked["late"] > 0 && records.asked["earlier"] > 0 && records.asked["replaced"] > 0 && records.asked["taken"] > 0
 	}
-	records.write("late", record("agent-late", time.Now().Add(3*time.Second))) // the ended core's launch writes its record now
+	for deadline := time.Now().Add(5 * time.Second); !waited() && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // each waiter's own pass over the unchanged records
+	if got, want := runs(), map[string]string{"own": "agent-own", "late": "", "earlier": "", "replaced": "", "taken": ""}; !maps.Equal(got, want) {
+		t.Fatalf("claims after the start: %v, want %v", got, want)
+	}
+	records.write("late", record("agent-late", token["late"]))         // the ended core's launch writes its record now
+	records.write("earlier", record("agent-launch", token["earlier"])) // ...in place of the device's earlier run
+	records.write("replaced", record("agent-person", ""))              // a person's up since this core started
+	records.write("taken", record("agent-other", token["own"]))        // another claim's launch since this core started
 	deadline := time.Now().Add(5 * time.Second)
-	for runs()["late"] != "agent-late" && time.Now().Before(deadline) {
+	want := map[string]string{"own": "agent-own", "late": "agent-late", "earlier": "agent-launch"}
+	for !maps.Equal(runs(), want) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := runs(); got["late"] != "agent-late" {
-		t.Fatalf("a launch whose record came after the start: %v", got)
+	if got := runs(); !maps.Equal(got, want) {
+		t.Fatalf("claims once the records changed: %v, want %v", got, want)
 	}
 }

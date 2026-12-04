@@ -263,10 +263,11 @@ class Claim(unittest.TestCase):
         ns = box.ns()
         ns["control_write"] = broken
         with self.assertRaises(OSError):
-            ns["_up_warm"](warm_args())
+            ns["_up_warm"](warm_args(_launch="ab" * 16))
         self.assertEqual(box.writes[0][0], "launching")
         self.assertEqual(box.session["state"], "standby")
         self.assertNotIn("claimed_at", box.session["standby"])
+        self.assertIsNone(box.session.get("launch"))  # nor the claim's token (#2089)
         self.assertIsNone(
             box.session.get("app_data")
         )  # the hold on the claimed app's data store goes with it
@@ -281,8 +282,11 @@ class Claim(unittest.TestCase):
             box.session.update(state="ready", ready_at=time.time(), ui=True)
 
         ns["control_write"] = write_then_ready
-        out = ns["_up_warm"](warm_args())
+        out = ns["_up_warm"](warm_args(_launch="ab" * 16))
         self.assertTrue(out["ok"])
+        self.assertEqual(  # the standby's record is the claim's run: it carries the agent claim's token (#2089)
+            (box.session["id"], box.session["launch"]), (out["session"], "ab" * 16)
+        )
         body = json.loads((box.ctl / "frostline-claim.req").read_text())
         self.assertEqual(
             (body["receipt_sha256"], body["app_data_store"]),

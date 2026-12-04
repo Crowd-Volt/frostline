@@ -52,14 +52,16 @@ func field(obj map[string]json.RawMessage, key string, into any) error {
 }
 
 func bootRequest(spec *ports.BootSpec) (launchReq, error) {
-	w, err := launchWords(spec, "app_path", "secrets")
-	return launchReq{Words: w, AppPath: spec.AppPath, Secrets: spec.Secrets}, err
+	w, err := launchWords(spec, "app_path", "secrets", "launch")
+	return launchReq{Words: w, AppPath: spec.AppPath, Secrets: spec.Secrets, Launch: spec.Launch}, err
 }
 
-// launchReq is a launch's request: the words of its `up`, the registry app an uploaded folder was installed as, and its secrets.
+// launchReq is a launch's request: the words of its `up`, the registry app an uploaded folder was installed as, its secrets, and
+// the launch token of the claim it settles, which no word of the grammar carries.
 type launchReq struct {
 	Secrets map[string]string `json:"secrets,omitempty"`
 	AppPath string            `json:"app_path,omitempty"`
+	Launch  string            `json:"launch,omitempty"`
 	Words   []string          `json:"words"`
 }
 
