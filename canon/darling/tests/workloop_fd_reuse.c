@@ -136,7 +136,9 @@ static int threaded_case(const char *name, void *(*body)(void *), int writes, in
     }
     printf("fd-reuse %s workers=%d rounds=%d same-number=%d silent=%d\n", name, workers, ROUNDS * workers, reused, silent);
     if (workers == 1)
-        CHECK(reused >= ROUNDS * 9 / 10); /* else the numbers were not reused and nothing was tested */
+        /* else the numbers were not reused and nothing was tested. Not near ROUNDS: Darling takes descriptors of its own while
+         * the workqueue starts threads, which shifts the numbers (REVIEW-2088: 221-280 of 300 on a correct core) */
+        CHECK(reused >= ROUNDS / 2);
     return silent != 0;
 }
 
