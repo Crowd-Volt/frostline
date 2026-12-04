@@ -2548,8 +2548,10 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
     ref = 'refs/check/%s-%d-%s' % (time.strftime('%Y%m%dT%H%M%S', time.gmtime()), os.getpid(), sha[:12])
     url = f'ssh://{host}/{RUNNER_REPO}'
     refspecs = [f'{sha}:{ref}']
-    if subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', 'refs/remotes/origin/main'], capture_output=True).returncode == 0:
-        refspecs.append('+refs/remotes/origin/main:refs/remotes/origin/main')   # --changed / --affected need the merge base there
+    # main: --changed / --affected need the merge base there. build/main: the rename gate reads the builder from it
+    for tracked in ('refs/remotes/origin/main', 'refs/remotes/origin/build/main'):
+        if subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', tracked], capture_output=True).returncode == 0:
+            refspecs.append(f'+{tracked}:{tracked}')
     t0 = time.time()
     try:
         push = subprocess.run(['git', '-C', str(REPO), 'push', '-q', '--no-verify', url] + refspecs,
