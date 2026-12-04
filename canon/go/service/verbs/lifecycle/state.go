@@ -3,10 +3,12 @@ package lifecycleverbs
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/appdata"
+	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -133,6 +135,11 @@ func (h *State) clear(ctx context.Context, c *service.Request) (service.Reply, e
 			}
 		}
 		if len(targets) == 0 {
+			// a word that is no app of the registry's and no bundle id is a mistake: "ok, nothing saved" would hide it
+			if bundle == app && !strings.Contains(strings.TrimSuffix(app, ".app"), ".") {
+				return h.refuseApp(c, "state clear", started, &ports.AppError{Class: "not-found",
+					What: fmt.Sprintf("no added app and no saved data called %s on device %s", observe.PyRepr(app), key), Next: "frostline state list"}, nil)
+			}
 			res := map[string]any{"ok": true, "cleared": []any{}, "note": fmt.Sprintf("no saved data for %s on device %s", bundle, key)}
 			return h.reply(c, "state clear", started, res, func(m status.Marks) []string { return stateLines(m, res) })
 		}

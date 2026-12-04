@@ -83,8 +83,12 @@ func (h *Remove) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	if name == "" {
 		name = strings.TrimSuffix(filepath.Base(removed.Path), ".app")
 	}
+	saved := name
+	if id := deref0(picked.BundleID); id != "" { // once the app is gone its name picks nothing: only the bundle id finds its data
+		saved = id
+	}
 	res := map[string]any{"ok": true, "removed": name, "path": removed.Path,
-		"note": fmt.Sprintf("its saved data stays on each device (frostline state clear %s)", name)}
+		"note": fmt.Sprintf("its saved data stays on each device (frostline state clear %s)", saved)}
 	return h.reply(c, "app remove", started, res, func(m status.Marks) []string {
 		return []string{fmt.Sprintf("%s remove · removed %s, path %s, note %s", m.OK, name, removed.Path, res["note"])}
 	})

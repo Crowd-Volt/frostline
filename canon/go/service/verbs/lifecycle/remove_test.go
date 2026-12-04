@@ -91,6 +91,16 @@ func runRemove(t *testing.T, h *Remove, p principal.Principal, raw string, mode 
 	return reply, out.String(), errOut.String()
 }
 
+// Once the app is gone its name picks nothing, so the way to erase what it saved is said with its bundle id.
+func TestRemoveNamesTheSavedDataByBundleID(t *testing.T) {
+	reg := newRegistry()
+	reg.apps[0].BundleID = strptr("dev.demo.Probe")
+	_, out, _ := runRemove(t, removeHandler(t, reg, nil), member, `{"target":"Probe"}`, wire.OutputJSON)
+	if !strings.Contains(out, "(frostline state clear dev.demo.Probe)") {
+		t.Fatal(out)
+	}
+}
+
 func TestRemoveTakesTheNamedApp(t *testing.T) {
 	for name, c := range map[string]struct {
 		target string

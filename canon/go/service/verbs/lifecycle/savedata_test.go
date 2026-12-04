@@ -157,6 +157,40 @@ func TestStateClearRefusesAnAppThatIsRunningAndAnUnnamedStore(t *testing.T) {
 	}
 }
 
+// The runtime's own apps are in no registry: the names `up` starts them by name their saved data too.
+func TestStateClearFindsTheRuntimesOwnAppsByTheNamesUpTakes(t *testing.T) {
+	t.Parallel()
+	for name, bundle := range map[string]string{"settings": "com.apple.Preferences", "iOS Settings": "com.apple.Preferences", "Safari": "com.apple.mobilesafari"} {
+		f := &fakeSaved{stores: []appdata.Store{{Key: "alice", Bundle: bundle, Path: "/s/appdata/alice/" + bundle, Saved: true}}}
+		h := &State{Reads: savedReads(), Saved: f}
+		var out statusOut
+		c := team(t, "state clear", fmt.Sprintf(`{"action":"clear","app":%q}`, name), &out)
+		c.Device = "alice"
+		if reply, err := h.clear(t.Context(), c); err != nil || reply.Code != 0 || !slices.Equal(f.cleared, []ports.StoreRef{{Key: "alice", Bundle: bundle}}) {
+			t.Fatalf("%s: %+v %v %v %s", name, reply, err, f.cleared, out.String())
+		}
+	}
+}
+
+// A part of a name erases nothing, and a word that is no app and no bundle id is refused: "ok, nothing saved" would hide the slip.
+func TestStateClearRefusesAWordThatNamesNothing(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"Dem", "emo", "setings", "Gone.app"} {
+		f := &fakeSaved{stores: []appdata.Store{{Key: "alice", Bundle: "com.demo.App", Path: "/s/appdata/alice/com.demo.App", Saved: true}}}
+		h := &State{Reads: savedReads(), Saved: f}
+		var out statusOut
+		c := team(t, "state clear", fmt.Sprintf(`{"action":"clear","app":%q}`, name), &out)
+		c.Device = "alice"
+		reply, err := h.clear(t.Context(), c)
+		if err != nil || reply.Code == 0 || len(f.cleared) != 0 {
+			t.Fatalf("%s: %+v %v %v %s", name, reply, err, f.cleared, out.String())
+		}
+		if obj := jsonOut(t, &out); obj["error"] != "not-found" || obj["next"] != "frostline state list" {
+			t.Fatalf("%s: %v", name, obj)
+		}
+	}
+}
+
 func TestStateClearHandsTheKeychainWordToTheErase(t *testing.T) {
 	t.Parallel()
 	f := &fakeSaved{stores: []appdata.Store{{Key: "bob-dev", Bundle: "com.demo.App"}, {Key: "bob-dev", Bundle: "com.other.App"}, {Key: "default", Bundle: "com.x"}}}

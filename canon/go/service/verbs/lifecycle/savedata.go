@@ -20,13 +20,17 @@ func dataKey(device string) string { return lifecycle.PushDataKey(device) }
 const snapshotMember = "local"
 
 // bundleOf is the bundle id of the app a caller names: the registry's own answer for a name of theirs or a shared app (the
-// Info.plist's id), else the word itself, taken as a bundle id. A registry app whose id cannot be read is a refusal.
+// Info.plist's id), else the word itself, taken as a bundle id. A registry app whose id cannot be read is a refusal. A part of
+// a name picks no app: `state clear` erases what this answers.
 func (r *Reads) bundleOf(name string) (bundle string, refusal *ports.AppError, err error) {
+	if own, ok := lifecycle.SystemBundle(name); ok { // `settings` as up takes it: the runtime's own app is in no registry
+		return own, nil, nil
+	}
 	listed, err := r.Apps()
 	if err != nil {
 		return "", nil, fmt.Errorf("list the apps: %w", err)
 	}
-	hit, found := lifecycle.ResolveApp(listed, name, "", true)
+	hit, found := lifecycle.ResolveApp(listed, name, "", false)
 	if !found {
 		return name, nil, nil
 	}

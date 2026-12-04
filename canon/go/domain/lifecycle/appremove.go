@@ -22,14 +22,23 @@ func Norm(s string) string {
 	return nonAlnum.ReplaceAllString(folded.String(), "")
 }
 
-// systemApp reports the names of the runtime's own apps (Settings, Safari): resolve_registry_app answers them from the
-// runtime layer, never from the registry, so a registry verb has no added app to find under them.
-func systemApp(name string) bool {
+// SystemBundle is the bundle id of the runtime's own app (Settings, Safari) when name is one of the names `up` starts it by
+// (frostline_human.resolve_registry_app): its saved data is kept under that id.
+func SystemBundle(name string) (string, bool) {
 	switch Norm(name) {
-	case "settings", "preferences", "iossettings", "safari":
-		return true
+	case "settings", "preferences", "iossettings":
+		return "com.apple.Preferences", true
+	case "safari":
+		return "com.apple.mobilesafari", true
 	}
-	return false
+	return "", false
+}
+
+// systemApp reports the names of the runtime's own apps: resolve_registry_app answers them from the runtime layer, never from
+// the registry, so a registry verb has no added app to find under them.
+func systemApp(name string) bool {
+	_, ok := SystemBundle(name)
+	return ok
 }
 
 // ResolveApp is the registry's answer for name as caller sees the registry: the app `frostline up NAME` would start, out of
