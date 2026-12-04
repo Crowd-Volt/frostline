@@ -57,9 +57,9 @@ type Server struct {
 	Device   func() string
 	ReadFile func(path string, limit int) ([]byte, error)
 	Report   func(agentsession.ToolReport)
-	// Custody is which other agent session owns a device this session's execute names, if one does (session.Store.ForeignTo):
+	// Custody says whether another agent session owns a device this session's execute names (session.Store.ForeignTo):
 	// execute refuses it before anything runs or locks the device (REVIEW-2006 G1, G3). Nil checks nothing.
-	Custody      func(device string) (agentsession.ID, bool)
+	Custody      func(device string) bool
 	Machine      func(ctx context.Context, tool string, arguments json.RawMessage) *codemode.Record // the tools that run on the agent's machine; nil on the box
 	Instructions string
 	Version      string

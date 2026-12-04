@@ -127,22 +127,6 @@ def open_path_at(fd: int, name: str) -> Generator[int]:
         os.close(child)
 
 
-def archive_directory(path: Path, destination: Path, limit: int = MAX_ARTIFACT) -> int:
-    """Used by the service to move an owned diagnostic snapshot across its output stage."""
-    destination = Path(destination)
-    with tempfile.TemporaryDirectory(
-        prefix=".snapshot-", dir=destination.parent
-    ) as scratch:
-        staged = Path(scratch) / "snapshot.tar"
-        with (
-            open_path("/", Path(path).parts[1:], OPEN_DIR) as source_fd,
-            staged.open("xb") as dest,
-        ):
-            size = write_archive(source_fd, dest, limit)
-        os.link(staged, destination)
-    return size
-
-
 def catalog(root: Path, *, create: bool = False) -> Path:
     directory = root / "out" / DIRECTORY
     if directory.resolve() != directory:
@@ -162,7 +146,7 @@ def _handle(directory: Path, artifact_id: str) -> dict[str, Any]:
             item = json.loads(os.read(fd, 2049))
         if (
             not isinstance(item, dict)
-            or set(item) != {"id", "kind", "bytes", "created", "run"}
+            or set(item) - {"session"} != {"id", "kind", "bytes", "created", "run"}
             or item["id"] != artifact_id
             or item["kind"] not in KINDS
             or type(item["bytes"]) is not int
@@ -192,9 +176,15 @@ def _entries(directory: Path) -> list[dict[str, Any]]:
 
 
 def publish(
-    root: Path, source: Path, kind: str, run: str, *, limit: int = MAX_ARTIFACT
+    root: Path,
+    source: Path,
+    kind: str,
+    run: str,
+    *,
+    limit: int = MAX_ARTIFACT,
+    session: str = "",
 ) -> dict[str, Any]:
-    """Commit a handle only after its payload is complete."""
+    """Commit a handle only after its payload is complete; SESSION is the run's agent session (_readable)."""
     source = Path(source)
     if (
         kind not in KINDS
@@ -243,16 +233,30 @@ def publish(
                 "bytes": size,
                 "created": datetime.now(timezone.utc).isoformat(),  # noqa: UP017 - the kit supports Python 3.10
                 "run": run,
+                "session": session,
             }
             (stage / "handle.json").write_text(json.dumps(item), encoding="utf-8")
             stage.rename(directory / artifact_id)
-        return item
+        return _public(item)
     finally:
         os.close(lock)
 
 
+def _readable(item: dict[str, Any], session: str | None) -> bool:
+    """an agent session's run reads its own session's artifacts and those no session made; None (a person's shell) reads all"""
+    return session is None or item.get("session", "") in ("", session)
+
+
+def _public(item: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in item.items() if key != "session"}
+
+
 def list_artifacts(
-    root: Path, *, cursor: str | None = None, limit: int = 25
+    root: Path,
+    *,
+    cursor: str | None = None,
+    limit: int = 25,
+    session: str | None = None,
 ) -> dict[str, Any]:
     if (
         type(limit) is not int
@@ -264,7 +268,7 @@ def list_artifacts(
     ):
         raise ArtifactError("usage", "list needs a valid cursor and limit from 1 to 50")
     items = sorted(
-        _entries(catalog(root)),
+        (row for row in _entries(catalog(root)) if _readable(row, session)),
         key=lambda row: (row["created"], row["id"]),
         reverse=True,
     )
@@ -277,13 +281,18 @@ def list_artifacts(
         items = items[index + 1 :]
     return {
         "ok": True,
-        "artifacts": items[:limit],
+        "artifacts": [_public(row) for row in items[:limit]],
         "next": items[limit - 1]["id"] if len(items) > limit else None,
     }
 
 
 def read_artifact(
-    root: Path, artifact_id: str, *, offset: int = 0, length: int = MAX_RANGE
+    root: Path,
+    artifact_id: str,
+    *,
+    offset: int = 0,
+    length: int = MAX_RANGE,
+    session: str | None = None,
 ) -> dict[str, Any]:
     if (
         type(offset) is not int
@@ -296,6 +305,11 @@ def read_artifact(
         )
     directory = catalog(root)
     item = _handle(directory, artifact_id)
+    if not _readable(item, session):
+        raise ArtifactError(
+            "permission",
+            f"artifact {artifact_id} is another agent session's: an agent reads only its own session's",
+        )
     if offset > item["bytes"]:
         raise ArtifactError("usage", "offset is past the end of this artifact")
     try:
@@ -311,7 +325,7 @@ def read_artifact(
     end = offset + len(data)
     return {
         "ok": True,
-        "artifact": item,
+        "artifact": _public(item),
         "offset": offset,
         "bytes": len(data),
         "next": end if end < item["bytes"] else None,
@@ -400,7 +414,7 @@ def save_artifact(
         if created:
             with suppress(OSError):
                 os.unlink(tmp, dir_fd=dir_fd)
-    return {"ok": True, "artifact": item, "bytes": item["bytes"]}
+    return {"ok": True, "artifact": _public(item), "bytes": item["bytes"]}
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:

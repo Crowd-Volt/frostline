@@ -32,6 +32,8 @@ type Up struct {
 	Slots ports.SlotGate
 	// ups are the launches in flight, which a down cancels and waits for (Family shares them with down).
 	ups *launches
+	// Saved is the account's snapshots (nil on a box that keeps none): an agent's up --from may not name another session's.
+	Saved ports.SavedData
 	Reads
 }
 
@@ -216,6 +218,15 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	args, ok := typedArgs[schema.UpArgs](c.Args)
 	if !ok {
 		return service.Reply{}, failure(wire.CodeUsage, "up takes no arguments of that kind")
+	}
+	if args.FromDevice != nil {
+		if err := foreignSnapshot(ctx, h.Saved, c, *args.FromDevice); err != nil {
+			f := refusalOf(err)
+			if f == nil {
+				f = failureOf(err)
+			}
+			return h.refuseLaunch(c, "up", started, f), nil
+		}
 	}
 	tgt := launchTarget(c)
 	pending := h.ups.begin(string(c.Device), started)

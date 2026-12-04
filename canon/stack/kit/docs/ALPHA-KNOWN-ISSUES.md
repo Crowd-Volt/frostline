@@ -75,6 +75,10 @@ Frostline is measured against Apple's iOS 26.5 Simulator on a Mac: the same apps
 - If the simulator's server process dies, the session keeps its device until `frostline down`. `status` and `run show`
   say `ended` with the reason `server-died`.
 - On a team box, only accounts added with `sudo frostline team add NAME` can run devices.
+- **Snapshots and artifacts saved before 0.1 belong to no agent session**, so every agent session of the account can list,
+  restore and read them. `frostline state rm NAME` the ones that hold private data.
+- **Code Mode outputs written before 0.1** (a script's `out/...` files) move to `out/.code/_legacy/` in your Frostline state
+  folder when an agent session first uses its own `out/`, so no session reads them. Delete what you no longer need.
 - **Frame stepping** (`frame`, `d.frame`) works on every running device: no relaunch. A device
   started with `--variant noframestep` or `--time-scale`, a `frostline test xctest` run, or a box whose admin wrote `off` in
   `/etc/frostline/frame-step` answers `unsupported` with why and the next step. While the clock is frozen, `tap X Y`,

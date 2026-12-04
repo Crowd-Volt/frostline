@@ -448,3 +448,35 @@ func TestARestoreOnTheSoloSessionTakesTheStateFoldersLaunchLock(t *testing.T) {
 		t.Fatalf("%+v", e)
 	}
 }
+
+// A snapshot's receipt names the agent session that saved it, the listing reads it back, and a store restored from it is no
+// session's: the Code Mode custody check reads the snapshot's session, never a store's.
+func TestASnapshotRecordsTheSessionThatSavedIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	if _, err := r.data.Save(t.Context(), &ports.SnapshotSave{Member: "@bob", Name: "agent", App: "Demo", Session: "sessb",
+		From: ports.StoreRef{Key: "@bob", Bundle: bundle}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.save("shell", false); err != nil {
+		t.Fatal(err)
+	}
+	sessions := map[string]string{}
+	rows, _ := r.data.Snapshots(t.Context(), "@bob")
+	for _, row := range rows {
+		sessions[row.Name] = row.Session
+	}
+	if len(sessions) != 2 || sessions["agent"] != "sessb" || sessions["shell"] != "" {
+		t.Fatalf("sessions read back: %v", sessions)
+	}
+	into := ports.StoreRef{Key: "@bob@bob-3", Bundle: bundle}
+	if _, err := r.data.Restore(t.Context(), &ports.SnapshotRestore{Member: "@bob", Name: "agent", Device: "bob-3", Into: into,
+		InUse: func(context.Context) (bool, error) { return false, nil }}); err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	raw, _ := os.ReadFile(filepath.Join(r.store("@bob@bob-3", bundle), "meta.json"))
+	if json.Unmarshal(raw, &meta) != nil || meta["session"] != nil {
+		t.Fatalf("the restored store carries the snapshot's session: %s", raw)
+	}
+}

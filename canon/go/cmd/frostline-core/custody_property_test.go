@@ -189,6 +189,17 @@ func TestCodeModeCustodyArguments(t *testing.T) {
 				t.Errorf("%s %s ran its handler on a call the custody check refuses", name, a.Name)
 			}
 			covered[a.Reach]++
+			if a.Reach == schema.ReachEvery || value == true {
+				continue
+			}
+			for _, odd := range []any{[]any{value}, 7, map[string]any{"name": value}} { // fail closed: a name that is no string (REVIEW-2006b H3)
+				extra, err := json.Marshal(map[string]any{a.Name: odd})
+				must(t, err)
+				c := codeModeCall(name, agentsession.DeviceOf(sessionA), mergeArguments(t, minimalArguments(t, name), string(extra)), sessionA)
+				if r := g.send(t, name, &c); !strings.Contains(r.out+r.errText, "a value that is not a name") && !custodyRefused(r) {
+					t.Errorf("%s %s=%v (reach %s, not a string) was not refused: exit %+v out %q", name, a.Name, odd, a.Reach, r.exit, r.out+r.errText)
+				}
+			}
 		}
 	}
 	t.Logf("refused by reach: %v", covered)

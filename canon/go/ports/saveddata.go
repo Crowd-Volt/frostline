@@ -46,9 +46,12 @@ type CloneReport struct {
 // (for the next step a refusal gives). Replace is the caller's --force.
 type SnapshotSave struct {
 	Member, Name, App string
-	From              StoreRef
-	LimitMiB          int64
-	Replace           bool
+	// Session is the agent session that saves it ("" for none): a Code Mode run of another session cannot list, restore or
+	// remove it (service.Caller.Foreign).
+	Session  string
+	From     StoreRef
+	LimitMiB int64
+	Replace  bool
 }
 
 // SnapshotRestore is one restore of a snapshot into a store. InUse says whether a live session runs the store's data: it is asked once

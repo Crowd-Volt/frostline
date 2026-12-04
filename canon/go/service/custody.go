@@ -37,7 +37,7 @@ const custodyRule = "custody"
 // Threat model: this confines an agent limited to MCP execute, which sets no environment and starts no process. The session and
 // the markers come from the caller's environment, so a shell-capable agent of the same account is not isolated by it; that is
 // the tenancy model's job.
-func (s *Server) custodyRefusal(c Caller, w *wire.Call, verb *Verb) *authz.Denial {
+func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Denial {
 	if !c.RunOwnerOnly {
 		return nil
 	}
@@ -57,7 +57,9 @@ func (s *Server) custodyRefusal(c Caller, w *wire.Call, verb *Verb) *authz.Denia
 				continue
 			}
 			var value string
-			_ = json.Unmarshal(raw, &value) // a flag's true is no name
+			if reach.Reach != schema.ReachEvery && json.Unmarshal(raw, &value) != nil { // fail closed: a name is a string (REVIEW-2006b H3)
+				return &authz.Denial{Rule: custodyRule, Message: "an agent's call gives " + flag + " a value that is not a name", Next: "frostline help " + string(w.Verb)}
+			}
 			switch reach.Reach {
 			case schema.ReachEvery:
 				return &authz.Denial{Rule: custodyRule,
@@ -76,30 +78,27 @@ func (s *Server) custodyRefusal(c Caller, w *wire.Call, verb *Verb) *authz.Denia
 		}
 	}
 	for _, device := range devices {
-		if owner, foreign := s.foreignOwner(device, w.Session); foreign {
+		if s.foreign(device, w.Session) {
 			mine := "this call belongs to no agent session"
 			if w.Session != "" {
 				mine = "this call is agent session " + w.Session + "'s"
 			}
 			return &authz.Denial{Rule: custodyRule,
-				Message: fmt.Sprintf("device %s belongs to agent session %s and %s: an agent acts only on its own session's devices", device, owner, mine),
+				Message: fmt.Sprintf("device %s belongs to another agent session and %s: an agent acts only on its own session's devices", device, mine),
 				Next:    "use d for your own device, or d.on(\"NAME\") with a device no other agent session owns"}
 		}
 	}
 	return nil
 }
 
-// foreignOwner is an agent session other than caller that owns device, when there is one and caller does not own it too.
-func (s *Server) foreignOwner(device, caller string) (string, bool) {
-	var owners []session.ID
+// foreign says whether an agent session other than caller owns device and caller does not own it too. An a-ID is its named
+// session's alone (session.Store.Owners).
+func (s *Server) foreign(device, caller string) bool {
+	owners := []session.ID{}
 	if named, ok := session.NamedOwner(device); ok {
 		owners = append(owners, named)
+	} else if s.cfg.AgentSessions != nil {
+		owners = s.cfg.AgentSessions.Owners(device)
 	}
-	if s.cfg.AgentSessions != nil {
-		owners = append(owners, s.cfg.AgentSessions.Owners(device)...)
-	}
-	if len(owners) == 0 || (caller != "" && slices.Contains(owners, session.ID(caller))) {
-		return "", false
-	}
-	return string(owners[0]), true
+	return len(owners) > 0 && (caller == "" || !slices.Contains(owners, session.ID(caller)))
 }

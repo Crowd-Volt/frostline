@@ -556,7 +556,7 @@ class Broker:
             self._watch_finish(publish=False)
 
     def _new_take_dir(self):
-        base = artifact_root(self.token_policy, state_dir()) / 'out' / ART.WORKSPACE / 'takes'
+        base = VERBS.workspace(artifact_root(self.token_policy, state_dir())) / 'takes'
         base.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.take_seq += 1
         return str(base.resolve() / ('%s-%d' % (self.run_id, self.take_seq)))
@@ -1112,19 +1112,19 @@ class Broker:
         root = artifact_root(self.token_policy, state_dir())
         action = args.get('action')
         if action == 'list' and not args.keys() - {'action', 'cursor', 'limit'}:
-            return ART.list_artifacts(root, cursor=args.get('cursor'), limit=args.get('limit', 25))
+            return ART.list_artifacts(root, cursor=args.get('cursor'), limit=args.get('limit', 25), session=SESSION.run_session())
         if action == 'read' and not args.keys() - {'action', 'id', 'range'}:
             interval = args.get('range', {})
             if isinstance(interval, dict) and not interval.keys() - {'offset', 'length'}:
                 return ART.read_artifact(root, args.get('id'), offset=interval.get('offset', 0),
-                                         length=interval.get('length', ART.MAX_RANGE))
+                                         length=interval.get('length', ART.MAX_RANGE), session=SESSION.run_session())
         if action not in ('list', 'read'):
             raise MalformedCall('artifacts takes the action list or read')
         raise ValueError('expected artifacts.list options or artifacts.read ID and range')
 
     def _motion_reference(self, root: Path) -> Path:
         # This index is private to the caller area and the selected device.
-        key = hashlib.sha256((self.device or '').encode()).hexdigest()
+        key = hashlib.sha256((SESSION.run_session() + '/' + (self.device or '')).encode()).hexdigest()
         workspace = root / ART.WORKSPACE
         if workspace.resolve() != workspace:
             raise ValueError('motion workspace cannot use symlinks')
@@ -1224,6 +1224,7 @@ class Broker:
         with reservation:
             for target in targets:
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            before = {target: written_stamp(target) for target in targets}
             reply = self._run_cli(argv, input_data=input_data)
             if name == 'expect':
                 self._expect_timeout(reply, flags.get('timeout'))
@@ -1246,9 +1247,9 @@ class Broker:
                 if kind not in ART.KINDS:
                     kind = 'output'
                 for source in targets:
-                    # Some verbs write only when they have new evidence, e.g. optional plots.
-                    if source.exists() or name in ('screenshot', 'record', 'report'):
-                        handles.append(ART.publish(root, source, kind, self.run_id, limit=publish_limit))
+                    # Some verbs write only when they have new evidence, e.g. optional plots: publish only what this call wrote
+                    if name in ('screenshot', 'record', 'report') or source.exists() and written_stamp(source) != before[source]:
+                        handles.append(ART.publish(root, source, kind, self.run_id, session=SESSION.run_session(), limit=publish_limit))
                 if motion == 'stop' and handles:
                     reference = self._motion_reference(root)
                     reference.parent.mkdir(mode=0o700, exist_ok=True)
@@ -1271,6 +1272,8 @@ class Broker:
             error = reply.get('error')
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
                 error = 'device-error'
+            if isinstance(reply.get('message'), str):   # the caller's own spelling of its files, never the host path (J6)
+                reply['message'] = reply['message'].replace(str(VERBS.workspace(root)), 'out').replace(str(root), 'files')
             details = {key: reply[key] for key in ('image_reason', 'image_attached', 'image_error') if key in reply}
             if 'next' in reply:
                 details['next'] = reply['next']   # the verb's own next call; Broker.clean_next decides what a script may see
@@ -1634,7 +1637,8 @@ class Broker:
             running, apps = res.get('running_app'), res.get('apps')
             schemes = res.get('url_schemes') if op == 'device_open_url' else None
             details = teardown_reply(res) if op == 'down' else {}
-            res = {'ok': False, 'error': error, 'message': '%s failed (%s)' % (op, error), **details}
+            custody: dict[str, Any] = {'refused_by': 'custody'} | {k: v for k, v in res.items() if k in ('message', 'next') and isinstance(v, str) and 0 < len(v) <= 400 and v.isprintable()}   # the core's own words (service/custody.go), which name no host path: shown as said
+            res = {'ok': False, 'error': error, 'message': '%s failed (%s)' % (op, error), **details, **(custody if error == 'permission' and res.get('refused_by') == 'custody' else {})}
             if op == 'up' and error == 'busy' and isinstance(running, str) and re.fullmatch(r'[\w .()@+&-]{1,128}', running):
                 res.update(running_app=running, message=f'{running} is already running on this device.')
             if op == 'up' and error == 'not-found' and isinstance(apps, list):   # name the app asked for and the added ones
@@ -1752,6 +1756,17 @@ def ends_run(op: object, res: dict[str, Any], from_verb: bool) -> bool:
     if error in RUN_ENDING_ERRORS or (error in AMBIGUOUS_ERRORS and not from_verb):
         return True
     return error in DEVICE_BROKEN_ERRORS or (op == 'down' and 'teardown' in res)
+
+
+def written_stamp(path: Path) -> object:
+    """what a call's write changes at PATH: its own stat and, for a folder, each entry's (a capture rewrites files in place)"""
+    try:
+        found = path.lstat()
+        entries = sorted((e.name, e.stat(follow_symlinks=False).st_mtime_ns, e.stat(follow_symlinks=False).st_size)
+                         for e in os.scandir(path)) if stat.S_ISDIR(found.st_mode) else []
+    except OSError:
+        return None
+    return found.st_ino, found.st_mtime_ns, found.st_size, entries
 
 
 def failure_message(name: str, error: str, reply: dict[str, Any]) -> str:

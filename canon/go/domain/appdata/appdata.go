@@ -123,9 +123,11 @@ func PlanClear(f *ClearFacts, keepKeychain, force bool) ClearPlan {
 
 // Snapshot is one named snapshot as its receipt says; Problem is set when it has none.
 type Snapshot struct {
-	Bundle    *string         `json:"bundle_id"`
-	Problem   string          `json:"problem,omitempty"`
-	Name      string          `json:"name"`
+	Bundle  *string `json:"bundle_id"`
+	Problem string  `json:"problem,omitempty"`
+	Name    string  `json:"name"`
+	// Session is the agent session that saved it, "" for none (its receipt says). The custody check reads it; replies do not carry it.
+	Session   string          `json:"-"`
 	SavedAt   json.RawMessage `json:"saved_at"`
 	CloneMode json.RawMessage `json:"clone_mode"`
 	Bytes     int64           `json:"bytes"`

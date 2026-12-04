@@ -109,7 +109,7 @@ REACHES = {
     "artifacts read": {"id": "none"},
     "artifacts save": {"dest": "none", "id": "none"},
     "autopsy": {"run": "run"},
-    "device appearance": {"style": "none"},
+    "device appearance": {"style": "none", "wait": "none"},
     "device claim": {"session": "session"},
     "device open-url": {"url": "none", "wait": "none"},
     "device rotate": {"orientation": "none"},
@@ -126,15 +126,30 @@ REACHES = {
         "same_path": "none",
         "up": "none",
     },
-    "expect": {"gone": "none", "pixel": "none", "step": "none", "visible": "none"},
+    "expect": {
+        "gone": "none",
+        "pixel": "none",
+        "step": "none",
+        "timeout": "none",
+        "visible": "none",
+    },
     "frame": {"out": "none"},
     "frostline": {"dev_overlay": "none"},
-    "gesture": {"expect_visible": "none", "plan_json": "none", "values": "none"},
+    "gesture": {
+        "expect_timeout": "none",
+        "expect_visible": "none",
+        "ms": "none",
+        "plan_json": "none",
+        "surprise_config": "none",
+        "values": "none",
+    },
     "help": {"topic": "none"},
     "key": {
+        "expect_timeout": "none",
         "expect_visible": "none",
         "keep_target": "none",
         "name": "none",
+        "surprise_config": "none",
         "surprise_key": "none",
         "timeline": "none",
     },
@@ -157,6 +172,7 @@ REACHES = {
         "rect": "none",
         "region": "none",
         "scale": "none",
+        "seconds": "none",
     },
     "relaunch": {"app": "none"},
     "report": {"out": "none", "redact": "none", "run": "run"},
@@ -186,15 +202,22 @@ REACHES = {
     "state save": {"app": "none", "name": "snapshot"},
     "swipe": {
         "after": "none",
+        "expect_timeout": "none",
         "expect_visible": "none",
         "keep_target": "none",
+        "ms": "none",
+        "surprise_config": "none",
         "surprise_key": "none",
     },
     "tap": {
         "expect_gone": "none",
+        "expect_timeout": "none",
         "expect_visible": "none",
         "step": "none",
+        "surprise_config": "none",
         "text": "none",
+        "wait": "none",
+        "x": "none",
     },
     "test flow": {
         "app": "none",
@@ -206,6 +229,7 @@ REACHES = {
         "flow_root": "none",
         "output": "none",
         "secrets": "none",
+        "status_bar_time": "none",
         "variant": "none",
     },
     "test xctest": {
@@ -216,9 +240,11 @@ REACHES = {
         "language": "none",
         "locale": "none",
         "max_tests_per_session": "none",
+        "minutes": "none",
         "name": "none",
         "path_alias": "none",
         "same_path": "none",
+        "status_bar_time": "none",
         "target": "none",
         "target_name": "none",
         "variant": "none",
@@ -236,10 +262,12 @@ REACHES = {
         "xctestrun": "none",
     },
     "type": {
+        "expect_timeout": "none",
         "expect_visible": "none",
         "into": "none",
         "keep_target": "none",
         "submit": "none",
+        "surprise_config": "none",
         "surprise_key": "none",
         "text": "none",
         "text2": "none",
@@ -256,17 +284,27 @@ REACHES = {
         "language": "none",
         "locale": "none",
         "location": "none",
+        "minutes": "none",
         "name": "none",
         "secret_env": "none",
         "secrets": "none",
         "standby_idle": "none",
+        "status_bar_time": "none",
         "take_over_data": "run",
         "target": "none",
         "timezone": "none",
         "variant": "none",
     },
     "update": {"sha256": "none", "src": "none", "xctest_platform": "none"},
-    "wait": {"cond": "none", "label": "none"},
+    "wait": {
+        "cond": "none",
+        "ignore": "none",
+        "label": "none",
+        "ms": "none",
+        "or_after": "none",
+        "region": "none",
+        "timeout": "none",
+    },
     "watch": {"during": "none", "out": "none", "target": "none"},
 }
 
@@ -284,15 +322,18 @@ NAMELESS_ACTIONS = (
 
 
 def reach_of(path: str, action: argparse.Action) -> str:
-    """the catalog's reach of one argument: REACHES, else none for one that carries no free string"""
+    """the catalog's reach of one argument: REACHES, else none for a flag, a choice or a number"""
     declared = REACHES.get(path, {}).get(action.dest)
     if declared is not None:
         return declared
-    typed = action.type is not None and getattr(action.type, "__name__", "") != "str"
-    if isinstance(action, NAMELESS_ACTIONS) or action.choices is not None or typed:
+    if (
+        isinstance(action, NAMELESS_ACTIONS)
+        or action.choices is not None
+        or action.type in (int, float, bool)
+    ):
         return "none"
-    raise ValueError(
-        f"{path} {action.dest}: an argument that carries a free string declares its reach in REACHES"
+    raise ValueError(  # a custom type may carry a name (REVIEW-2006b H3): it declares its reach like a string does
+        f"{path} {action.dest}: an argument that carries a free string or a custom type declares its reach in REACHES"
     )
 
 

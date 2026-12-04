@@ -98,12 +98,15 @@ type Record struct {
 	LeftAt   *float64 `json:"left_at,omitempty"`
 	ID       ID       `json:"id"`
 	Device   string   `json:"device,omitempty"`
-	Kind     Kind     `json:"kind,omitempty"`
-	Created  float64  `json:"created"`
-	PID      int      `json:"pid,omitempty"`
-	LeftPID  int      `json:"left_pid,omitempty"`
-	Anon     bool     `json:"anon,omitempty"`
-	Keep     bool     `json:"keep,omitempty"`
+	// Named is the device the connection named (frostline mcp --device NAME, or FROSTLINE_DEVICE): its calls go there and
+	// it is the session's for the Code Mode custody check, but the session's end does not stop it.
+	Named   string  `json:"named,omitempty"`
+	Kind    Kind    `json:"kind,omitempty"`
+	Created float64 `json:"created"`
+	PID     int     `json:"pid,omitempty"`
+	LeftPID int     `json:"left_pid,omitempty"`
+	Anon    bool    `json:"anon,omitempty"`
+	Keep    bool    `json:"keep,omitempty"`
 }
 
 // DeviceName is the session's device: its record's, or a-<id>.
@@ -261,16 +264,8 @@ func AccountBook() *Store {
 	return store
 }
 
-// Owners are the agent sessions that own device: the session an a-ID device is named for, and each session whose record names
-// the device (the one its end stops). A device no session owns has none. Unreadable records own nothing.
-func (s *Store) Owners(device string) []ID {
-	var owners []ID
-	if named, ok := NamedOwner(device); ok {
-		owners = append(owners, named)
-	}
-	if s == nil {
-		return owners
-	}
+// folders are the account's record folders: the base and every scope's.
+func (s *Store) folders() []string {
 	folders := []string{s.base}
 	if scopes, err := os.ReadDir(filepath.Join(s.base, "scopes")); err == nil {
 		for _, scope := range scopes {
@@ -279,7 +274,132 @@ func (s *Store) Owners(device string) []ID {
 			}
 		}
 	}
-	for _, dir := range folders {
+	return folders
+}
+
+// takenElsewhere says whether another scope (or the base, for a scope's store) has a record of id. A session id is the account's
+// once: its a-ID device and the custody check name the id alone, so the same id in two scopes would be one owner of one device.
+func (s *Store) takenElsewhere(id ID) bool {
+	for _, dir := range s.folders() {
+		if dir != s.root && s.readIn(dir, id) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// claimID binds id to this store's scope for good (REVIEW-2008 J3): what a session leaves when it ends (snapshots, its a-ID
+// device's data, artifacts) is keyed by the bare id, so an id one scope used is never another scope's, even after its record is
+// gone. Anonymous ids are bound too (REVIEW-2008b L5): another scope that learns one must not start it once its session ends. The
+// binding is a file ids/ID in the base holding the scope's name, written under the base's lock of id, which every start of id
+// takes, and only by a start that goes ahead. It appears whole or not at all (a temporary file linked into place). EXISTING says
+// this scope already has a record of id: one from before the binding is backfilled, never refused.
+func (s *Store) claimID(id ID, existing bool) (bool, error) {
+	scope := s.scope()
+	dir := filepath.Join(s.base, "ids")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, fmt.Errorf("make the session id folder: %w", err)
+	}
+	if bound, found, err := s.binding(id); err != nil || found {
+		return existing || bound == scope, err
+	}
+	temp, err := os.CreateTemp(dir, ".bind-*")
+	if err != nil {
+		return false, fmt.Errorf("record session id %s: %w", id, err)
+	}
+	defer func() { _ = os.Remove(temp.Name()) }()
+	_, writeErr := temp.WriteString(scope)
+	if closeErr := temp.Close(); writeErr != nil || closeErr != nil {
+		return false, fmt.Errorf("record session id %s: %w", id, errors.Join(writeErr, closeErr))
+	}
+	if err := os.Link(temp.Name(), filepath.Join(dir, string(id))); err != nil {
+		return false, fmt.Errorf("record session id %s: %w", id, err)
+	}
+	return true, nil
+}
+
+// binding is the scope id is bound to ("" for the base), and whether it is bound.
+func (s *Store) binding(id ID) (string, bool, error) {
+	data, err := os.ReadFile(filepath.Join(s.base, "ids", string(id))) // #nosec G304 -- a valid id inside the account's own folder
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read session id %s: %w", id, err)
+	}
+	return string(data), true, nil
+}
+
+// Unbind frees an anonymous id whose session ended and whose device's saved data is cleared: nothing keyed by it is left to
+// inherit, so its binding need not stay (one file per connection otherwise). A named id stays bound for good.
+func (s *Store) Unbind(id ID) {
+	if bound, found, err := s.binding(id); err == nil && found && bound == s.scope() {
+		_ = os.Remove(filepath.Join(s.base, "ids", string(id)))
+	}
+}
+
+// scope is the store's scope name, "" for the base.
+func (s *Store) scope() string {
+	if s.root == s.base {
+		return ""
+	}
+	return filepath.Base(s.root)
+}
+
+// namedRefusal says why session id may not name device (mcp --device NAME), or nil. Naming a device is shared within a scope and
+// exclusive across scopes (root's ruling on REVIEW-2008b L1): the sessions of one scope are one person's or one token's (several
+// agent threads on one device is the founder's own setup), so each of them that names the device shares it; a session of another
+// scope (the base, a serve token, another token) is refused while any session of this one names it, which keeps J2's protection.
+// A device a session owns otherwise (its a-ID, its own device) is that session's alone. The caller holds the account's claims lock.
+func (s *Store) namedRefusal(id ID, device string) error {
+	for _, owner := range s.owners(device) {
+		if owner.id != id && (!owner.named || owner.dir != s.root) {
+			return refuse("device %s is another agent session's: name another device, or none", device)
+		}
+	}
+	return nil
+}
+
+// claims holds the account's one lock of device ownership. It is taken before any session's lock (REVIEW-2008b L3: one order).
+func (s *Store) claims() (func(), error) {
+	return (&Store{now: s.now, root: s.base, base: s.base, uid: s.uid}).Lock(claimsLock)
+}
+
+// claimsLock is the account's one lock of device ownership: no session id can take its name (Valid starts with a letter or digit),
+// and one file serves every device name.
+const claimsLock ID = "_claims"
+
+var namedDevice = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,39}$`)
+
+// Owners are the agent sessions that own device: the session an a-ID device is named for, and each session whose record names
+// the device (the one its end stops, or the one its connection named). A device no session owns has none. Unreadable records own nothing.
+func (s *Store) Owners(device string) []ID {
+	var ids []ID
+	for _, owner := range s.owners(device) {
+		if !slices.Contains(ids, owner.id) {
+			ids = append(ids, owner.id)
+		}
+	}
+	return ids
+}
+
+// owner is one session that owns a device: its id, the folder of its record ("" for an a-ID's session) and whether it owns the
+// device only by naming it.
+type owner struct {
+	id    ID
+	dir   string
+	named bool
+}
+
+func (s *Store) owners(device string) []owner {
+	if named, ok := NamedOwner(device); ok {
+		return []owner{{id: named}} // an a-ID is its session's alone: a record that names it co-owns nothing (REVIEW-2006b H4)
+	}
+	if s == nil {
+		return nil
+	}
+	var found []owner
+	for _, dir := range s.folders() {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -289,22 +409,25 @@ func (s *Store) Owners(device string) []ID {
 			if !isRecord || !Valid(id) {
 				continue
 			}
-			if record := s.readIn(dir, ID(id)); record != nil && record.DeviceName() == device && !slices.Contains(owners, record.ID) {
-				owners = append(owners, record.ID)
+			record := s.readIn(dir, ID(id))
+			switch {
+			case record == nil:
+			case record.DeviceName() == device:
+				found = append(found, owner{id: record.ID, dir: dir})
+			case record.Named == device:
+				found = append(found, owner{id: record.ID, dir: dir, named: true})
 			}
 		}
 	}
-	return owners
+	return found
 }
 
-// ForeignTo is the custody question for session own: which other agent session owns device, when one does and own does not.
-func (s *Store) ForeignTo(own ID) func(device string) (ID, bool) {
-	return func(device string) (ID, bool) {
+// ForeignTo is the custody question for session own: whether another agent session owns device and own does not. The answer
+// names no owner: a refusal says only "another agent session" (REVIEW-2006b H5).
+func (s *Store) ForeignTo(own ID) func(device string) bool {
+	return func(device string) bool {
 		owners := s.Owners(device)
-		if len(owners) == 0 || slices.Contains(owners, own) {
-			return "", false
-		}
-		return owners[0], true
+		return len(owners) > 0 && !slices.Contains(owners, own)
 	}
 }
 
@@ -368,6 +491,8 @@ func (s *Store) Update(id ID, change func(*Record)) (*Record, error) {
 type StartOptions struct {
 	Grace *int
 	Kind  Kind
+	// Named is the device the connection names, "" for none (Record.Named).
+	Named string
 	PID   int
 	Keep  bool
 }
@@ -403,19 +528,51 @@ func (s *Store) start(id ID, named bool, options StartOptions) (*Record, error) 
 	if options.Grace != nil && (*options.Grace < GraceMinSeconds || *options.Grace > GraceMaxSeconds) {
 		return nil, refuse("--grace takes %d to %d seconds", GraceMinSeconds, GraceMaxSeconds)
 	}
+	if options.Named != "" { // the claims lock comes first, as everywhere (REVIEW-2008b L3), and is held until the record is written
+		if !namedDevice.MatchString(options.Named) {
+			return nil, refuse("--device takes a device name: letters, digits and hyphens")
+		}
+		release, err := s.claims()
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	unlock, err := s.Lock(id)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	if s.root != s.base { // a new id is checked against the other scopes under the base's lock of it, which every scope's start takes
+		account, lockErr := (&Store{now: s.now, root: s.base, base: s.base, uid: s.uid}).Lock(id)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+		defer account()
+	}
 	record := s.Read(id)
+	if record == nil && s.takenElsewhere(id) {
+		return nil, refuse("session %s is another scope's session of this account: start this one with another --session", id)
+	}
+	if options.Named != "" {
+		if err := s.namedRefusal(id, options.Named); err != nil {
+			return nil, err
+		}
+	}
+	// The id is bound last, after every refusal: a start that is refused binds nothing (REVIEW-2008b L5).
+	if mine, err := s.claimID(id, record != nil); err != nil || !mine {
+		if err != nil {
+			return nil, err
+		}
+		return nil, refuse("session %s is another scope's session of this account: start this one with another --session", id)
+	}
 	if record == nil {
 		record = &Record{ID: id, Created: roundSeconds(s.now()), Device: DeviceOf(id), Kind: options.Kind}
 	}
 	if !named {
 		record.Anon = true
 	}
-	record.Kind = options.Kind
+	record.Kind, record.Named = options.Kind, options.Named // each connection says what it names; none clears an earlier one
 	if options.Keep {
 		record.Keep = true
 	}

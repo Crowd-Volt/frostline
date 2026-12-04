@@ -406,6 +406,7 @@ func snapshotRows(member int) []appdata.Snapshot {
 		}
 		row.Bytes, row.Files = intOf(meta["bytes"]), intOf(meta["files"])
 		row.SavedAt, row.CloneMode = meta["forked_at"], meta["clone_mode"]
+		_ = json.Unmarshal(meta["session"], &row.Session) // no receipt word: no session saved it
 		rows = append(rows, row)
 	}
 	return rows
@@ -550,7 +551,7 @@ func (d Data) Save(ctx context.Context, req *ports.SnapshotSave) (ports.CloneRep
 	if quotaHit {
 		limit = dec.Left
 	}
-	report, err := fork(ctx, src, filepath.Join(memberPath, req.Name), limit, req.From.Bundle, dec.Replace)
+	report, err := fork(ctx, src, filepath.Join(memberPath, req.Name), limit, req.From.Bundle, req.Session, dec.Replace)
 	if err != nil {
 		var f *forkError
 		if errors.As(err, &f) && f.kind == kindTooBig && quotaHit {
@@ -602,7 +603,7 @@ func (d Data) Restore(ctx context.Context, req *ports.SnapshotRestore) (ports.Cl
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	report, err := fork(ctx, filepath.Join(memberPath, req.Name), dst, limit, "", false)
+	report, err := fork(ctx, filepath.Join(memberPath, req.Name), dst, limit, "", "", false)
 	if err != nil {
 		return ports.CloneReport{}, savedErr(err, "--limit-mib")
 	}
@@ -662,7 +663,7 @@ func lockStore(ctx context.Context, path string, shared bool) (func(), error) {
 
 // fork is appdata.fork: it clones the saved home of the store src into a new store dst and publishes its receipt with it. Source
 // readers can run together. replace swaps an existing dst for the clone under dst's exclusive lock: a failure leaves the old as it was.
-func fork(ctx context.Context, src, dst string, limit int64, snapshotBundle string, replace bool) (ports.CloneReport, error) {
+func fork(ctx context.Context, src, dst string, limit int64, snapshotBundle, session string, replace bool) (ports.CloneReport, error) {
 	if src == dst {
 		return ports.CloneReport{}, &forkError{kind: kindExists, msg: "the source and target are the same store"}
 	}
@@ -730,7 +731,7 @@ func fork(ctx context.Context, src, dst string, limit int64, snapshotBundle stri
 		report.Method = "reflink"
 	}
 	report.Seconds = float64(int64(report.MS)) / 1000
-	if err := writeReceipt(src, stage, &report, snapshotBundle); err != nil {
+	if err := writeReceipt(src, stage, &report, snapshotBundle, session); err != nil {
 		return ports.CloneReport{}, &forkError{kind: kindCopyFailed, msg: err.Error()}
 	}
 	if err := publish(stage, previous, dst); err != nil {
@@ -771,7 +772,7 @@ func publish(stage, previous, dst string) error {
 }
 
 // writeReceipt writes the stage's meta.json: the source's record, the clone's own numbers and where it came from.
-func writeReceipt(src, stage string, report *ports.CloneReport, snapshotBundle string) error {
+func writeReceipt(src, stage string, report *ports.CloneReport, snapshotBundle, session string) error {
 	meta := map[string]json.RawMessage{}
 	if fd, err := openDirAt(unix.AT_FDCWD, src); err == nil {
 		if raw, rerr := readMeta(fd); rerr == nil {
@@ -783,12 +784,16 @@ func writeReceipt(src, stage string, report *ports.CloneReport, snapshotBundle s
 		closeFD(fd)
 	}
 	delete(meta, "snapshot_bundle")
+	delete(meta, "session") // a clone is the saving session's only when it is a snapshot that session saved
 	put := func(k string, v any) {
 		raw, _ := json.Marshal(v) //nolint:errchkjson // plain values
 		meta[k] = raw
 	}
 	if snapshotBundle != "" {
 		put("snapshot_bundle", snapshotBundle)
+	}
+	if session != "" {
+		put("session", session)
 	}
 	put("clone_mode", report.CloneMode)
 	put("files", report.Files)

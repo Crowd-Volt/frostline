@@ -1,7 +1,12 @@
 package service
 
 import (
+	"maps"
+	"slices"
+	"strings"
 	"testing"
+
+	"frostline/schema"
 )
 
 func TestManifestAndAllowlistFromTheCompiledSchema(t *testing.T) {
@@ -38,6 +43,36 @@ func TestManifestAndAllowlistFromTheCompiledSchema(t *testing.T) {
 	for _, never := range []string{"run", "mcp", "setup", "exec", "_supervise", "_evidence", "_scrub", "_read-run", "_shot"} {
 		if dec[never] != nil {
 			t.Errorf("%s is reachable through the legacy route", never)
+		}
+	}
+}
+
+// An argument that reaches a device, session, run or snapshot carries one name: the manifest refuses one that takes a list, which
+// the custody check would not read (REVIEW-2006b H3).
+func TestTheManifestRefusesAListValuedReachingArgument(t *testing.T) {
+	for _, list := range []func(a *schema.Argument){
+		func(a *schema.Argument) { a.Action = "append" },
+		func(a *schema.Argument) { a.Nargs = schema.Arity{Pattern: "+"} },
+		func(a *schema.Argument) { a.Nargs = schema.Arity{Count: 2} },
+	} {
+		cat := catalog(t)
+		up := cat.Verbs["up"]
+		grammar := *up.Grammar
+		grammar.Arguments = slices.Clone(grammar.Arguments)
+		found := false
+		for i, a := range grammar.Arguments {
+			if a.Name == "from_device" {
+				changed := *a
+				list(&changed)
+				grammar.Arguments[i] = &changed
+				found = true
+			}
+		}
+		up.Grammar = &grammar
+		cat.Verbs = maps.Clone(cat.Verbs)
+		cat.Verbs["up"] = up
+		if _, err := ManifestFromSchema(cat); !found || err == nil || !strings.Contains(err.Error(), "list of values") {
+			t.Errorf("a list-valued up --from was accepted: found %v, %v", found, err)
 		}
 	}
 }

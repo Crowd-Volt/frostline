@@ -1,5 +1,6 @@
 """Read the code-mode route contract and translate typed options into bounded CLI calls."""
 
+import fcntl
 import functools
 import json
 import math
@@ -7,12 +8,14 @@ import os
 import re
 import stat
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 import frostline_artifacts as artifacts
 import frostline_code_mode as code_mode
 import frostline_run_policy as auth
+import frostline_session as session
 
 MAX_TEXT = 4096
 MAX_ITEMS = 96
@@ -73,14 +76,45 @@ def artifact_path(root: Path, value: object, *, output: bool = False) -> str:
         )
     if output and path.parts[0] != "out":
         raise ValueError("output paths start with out/")
-    # Local output names remain usable as inputs to later script calls. The
-    # installed client and HTTP file routes cannot fetch this private workspace.
-    if path.parts[0] == "out":
-        path = Path("out", artifacts.WORKSPACE, *path.parts[1:])
-    dest = root / path
+    # Local output names remain usable as inputs to later script calls of the
+    # same agent session. The installed client and HTTP file routes cannot fetch
+    # this private workspace.
+    dest = (
+        workspace(root).joinpath(*path.parts[1:])
+        if path.parts[0] == "out"
+        else root / path
+    )
     if dest.resolve() != dest or not dest.is_relative_to(root):
         raise ValueError("artifact paths cannot use symlinks")
     return str(dest)
+
+
+def workspace(root: Path) -> Path:
+    """the run's agent session's own out/ (REVIEW-2008 J1): no session reads, overwrites or publishes another's outputs"""
+    area = root / "out" / artifacts.WORKSPACE
+    mine = area / (session.run_session() or "_none")
+    if not (mine / MARK).is_file():
+        _claim_area(area, mine)
+    return mine
+
+
+LEGACY, MARK = "_legacy", ".session"
+
+
+def _claim_area(area: Path, mine: Path) -> None:
+    """REVIEW-2008b L6: a session's area is a folder this code made for it (it holds MARK). Anything else at its name (a flat
+    output from before 0.1, out/NAME, or a person's copy) is no session's: it moves to out/.code/_legacy, which no session id
+    can name (ids start with a letter or digit), and a person still reads it there. Under a lock, so two runs make one area."""
+    area.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(area / ".area.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if (mine / MARK).is_file():
+            return
+        if os.path.lexists(mine):
+            (area / LEGACY).mkdir(mode=0o700, exist_ok=True)
+            os.rename(mine, area / LEGACY / f"{mine.name}.{time.time_ns()}")
+        mine.mkdir(mode=0o700)
+        (mine / MARK).touch(mode=0o600)
 
 
 def caller_path(kind: str, value: object) -> object:

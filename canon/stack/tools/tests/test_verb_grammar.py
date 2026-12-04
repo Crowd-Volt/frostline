@@ -72,6 +72,21 @@ class VerbGrammar(unittest.TestCase):
         root = {**CATALOG["root"]}
         self.assertEqual(root, live["frostline"])
 
+    def test_a_custom_typed_argument_declares_its_reach(self) -> None:
+        """REVIEW-2006b H3: only a flag, a choice or a number names nothing by itself; a custom type may name a device"""
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import argparse
+
+        import catalog_grammar
+
+        parser = argparse.ArgumentParser()
+        custom = parser.add_argument("--to-device", type=lambda value: value)
+        with self.assertRaisesRegex(ValueError, "declares its reach"):
+            catalog_grammar.reach_of("x", custom)
+        for number in (int, float):
+            plain = parser.add_argument(f"--{number.__name__}", type=number)
+            self.assertEqual(catalog_grammar.reach_of("x", plain), "none")
+
     def test_skill_reference_is_generated_from_the_catalog(self) -> None:
         subprocess.run(
             [sys.executable, str(TOOLS / "generate_cli_reference.py"), "--check"],

@@ -36,7 +36,7 @@ func TestExecuteRefusesAnotherSessionsDeviceAtTheEntry(t *testing.T) {
 		"wait only":  {"script": `d.wait({ms: 20000})`, "device": "a-sessb"},
 	} {
 		got := server.callTool(t.Context(), codemode.ToolExecute, args)
-		if !got.isError || !strings.Contains(got.text, "device a-sessb belongs to agent session sessb") ||
+		if !got.isError || !strings.Contains(got.text, "device a-sessb belongs to another agent session") || strings.Contains(got.text, "session sessb") ||
 			!strings.Contains(got.text, `"refused_by":"custody"`) {
 			t.Errorf("%s on B's device: %s", name, got.text)
 		}

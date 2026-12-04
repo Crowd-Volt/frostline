@@ -6033,7 +6033,7 @@
    },
    "agent": {
     "path": "state.list",
-    "doc": "List your apps’ kept data and your named snapshots in one reply.",
+    "doc": "List your apps’ kept data and your named snapshots in one reply. A snapshot another agent session saved is not listed, and restoring, removing or replacing it is refused with error permission.",
     "keywords": "state data snapshot saved apps backup login session",
     "args": {},
     "reply": "FrostlineState",
@@ -7155,7 +7155,7 @@
    },
    "agent": {
     "path": "device.list",
-    "doc": "List devices available to the caller.",
+    "doc": "List devices available to the caller. From an agent session, a device another agent session owns is not listed.",
     "keywords": "devices ps which running",
     "args": {"all?": "boolean"},
     "reply": "FrostlineDevices",
@@ -8300,7 +8300,7 @@
    },
    "agent": {
     "path": "artifacts.list",
-    "doc": "List retained evidence: screenshots, recordings, reports and outputs from this caller's runs.",
+    "doc": "List retained evidence: screenshots, recordings, reports and outputs from this agent session's runs and from runs of no session; another session's are not listed.",
     "keywords": "files evidence screenshots recordings outputs download",
     "args": {"cursor?": "string", "limit?": "integer"},
     "reply": "FrostlineArtifactPage",
@@ -8424,7 +8424,7 @@
    },
    "agent": {
     "path": "artifacts.read",
-    "doc": "Read a bounded byte range of one retained file by its id.",
+    "doc": "Read a bounded byte range of one retained file by its id. Another agent session's is refused with error permission.",
     "keywords": "files evidence read range bytes download",
     "args": {"id": "string", "range?": {"offset?": "integer", "length?": "integer"}},
     "reply": "FrostlineArtifactChunk",

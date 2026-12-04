@@ -61,10 +61,26 @@ func (h *State) list(ctx context.Context, c *service.Request) (service.Reply, er
 	if err != nil {
 		return h.saved(c, "state list", started, err)
 	}
-	res := objectOf(appdata.List(snaps, h.Saved.Quota()))
+	res := objectOf(h.visible(c, snaps))
 	delete(res, "action")
 	res["dir"], res["data"] = h.Saved.Root(), rows
 	return h.reply(c, "state list", started, res, func(m status.Marks) []string { return stateLines(m, res) })
+}
+
+// visible is the snapshot listing a call may see: not another agent session's (service.Caller.Foreign). state list and state rm
+// answer with it (REVIEW-2008 J4). The quota is the account's, whoever's snapshots this call may see.
+func (h *State) visible(c *service.Request, snaps []appdata.Snapshot) appdata.Listing {
+	listing := appdata.List(snaps, h.Saved.Quota())
+	visible := make([]appdata.Snapshot, 0, len(listing.Snapshots))
+	listing.Bytes = 0
+	for i := range listing.Snapshots {
+		if !c.Foreign(listing.Snapshots[i].Session) {
+			visible = append(visible, listing.Snapshots[i])
+			listing.Bytes += listing.Snapshots[i].Bytes
+		}
+	}
+	listing.Snapshots, listing.Count = visible, len(visible)
+	return listing
 }
 
 func storeRow(s *appdata.Store) map[string]any {
@@ -201,11 +217,32 @@ func (h *State) rm(ctx context.Context, c *service.Request) (service.Reply, erro
 	if h.Saved == nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
 	}
-	res, err := h.remove(ctx, snapshotMember, name)
+	if err := foreignSnapshot(ctx, h.Saved, c, name); err != nil {
+		return h.done(c, "state rm", started, nil, err)
+	}
+	res, err := h.remove(ctx, c, snapshotMember, name)
 	return h.done(c, "state rm", started, res, err)
 }
 
-func (h *State) remove(ctx context.Context, member, name string) (map[string]any, error) {
+// foreignSnapshot refuses an agent's call that names a snapshot another agent session saved (service.Caller.Foreign); nil for
+// every other call. state restore, rm and save --replace ask it, and up --from, whose value may be a snapshot's name.
+func foreignSnapshot(ctx context.Context, saved ports.SavedData, c *service.Request, name string) error {
+	if !c.RunOwnerOnly || saved == nil {
+		return nil
+	}
+	snaps, err := saved.Snapshots(ctx, snapshotMember)
+	if err != nil {
+		return err //nolint:wrapcheck // done words the saved-data errors
+	}
+	for i := range snaps {
+		if snaps[i].Name == name && c.Foreign(snaps[i].Session) {
+			return &refused{f: service.CustodyFailure(&c.Caller, "snapshot "+name)}
+		}
+	}
+	return nil
+}
+
+func (h *State) remove(ctx context.Context, c *service.Request, member, name string) (map[string]any, error) {
 	if _, found, err := h.Saved.SnapshotBundle(ctx, member, name); err != nil {
 		return nil, err
 	} else if !found {
@@ -221,7 +258,7 @@ func (h *State) remove(ctx context.Context, member, name string) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	listing := appdata.List(rows, h.Saved.Quota())
+	listing := h.visible(c, rows)
 	listing.Action, listing.Removed = "rm", name
 	return objectOf(listing), nil
 }
@@ -260,8 +297,11 @@ func (h *State) save(ctx context.Context, c *service.Request) (service.Reply, er
 	} else if busy {
 		return h.done(c, "state save", started, nil, refuse("busy", "stop the app before saving its data snapshot", "frostline down"))
 	}
+	if foreign := foreignSnapshot(ctx, h.Saved, c, name); foreign != nil { // --replace never overwrites another session's
+		return h.done(c, "state save", started, nil, foreign)
+	}
 	report, err := h.Saved.Save(ctx, &ports.SnapshotSave{Member: snapshotMember, Name: name, App: app, From: ports.StoreRef{Key: key, Bundle: bundle},
-		Replace: isSet(args.Replace)})
+		Replace: isSet(args.Replace), Session: c.Session})
 	if err != nil {
 		return h.done(c, "state save", started, nil, err)
 	}
@@ -283,6 +323,9 @@ func (h *State) restore(ctx context.Context, c *service.Request) (service.Reply,
 	}
 	if h.Saved == nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "this box keeps no saved app data")
+	}
+	if err := foreignSnapshot(ctx, h.Saved, c, name); err != nil {
+		return h.done(c, "state restore", started, nil, err)
 	}
 	bundle, found, err := h.Saved.SnapshotBundle(ctx, snapshotMember, name)
 	if err != nil {

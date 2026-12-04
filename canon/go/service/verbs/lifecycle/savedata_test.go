@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -330,3 +332,87 @@ func TestASavedRefusalIsAnsweredAsTheCLIAnsweredIt(t *testing.T) {
 }
 
 func nowFn() time.Time { return time.Unix(1000, 0) }
+
+// A Code Mode run never lists, restores, removes or overwrites a snapshot another agent session saved (the device custody rule for
+// records, service.Caller.Foreign). Its own session's and one no session saved are its; a shell call reaches them all. A save
+// records the saving session.
+func TestStateSnapshotsOfAnotherSessionAreNotACodeModeRuns(t *testing.T) {
+	t.Parallel()
+	bundle := "com.demo.App"
+	f := &fakeSaved{quota: appdata.Quota{Count: 16, MiB: 8192}, snapshots: map[string][]appdata.Snapshot{"local": {
+		{Name: "theirs", Bundle: &bundle, Bytes: 10, Session: "sessb"},
+		{Name: "mine", Bundle: &bundle, Bytes: 20, Session: "sessa"},
+		{Name: "shell", Bundle: &bundle, Bytes: 40},
+	}}, bundles: map[string]string{"local/theirs": bundle, "local/mine": bundle, "local/shell": bundle}}
+	h := &State{Reads: savedReads(), Saved: f}
+	run := func(verb, args string, origin wire.Origin, session string) (service.Reply, map[string]any) {
+		t.Helper()
+		var out statusOut
+		c := team(t, verb, args, &out)
+		c.Origin, c.Session, c.Device = origin, session, "a-sessa"
+		c.RunOwnerOnly = origin == wire.OriginCodeMode
+		var reply service.Reply
+		var err error
+		switch verb {
+		case "state list":
+			reply, err = h.list(t.Context(), c)
+		case "state restore":
+			reply, err = h.restore(t.Context(), c)
+		case "state rm":
+			reply, err = h.rm(t.Context(), c)
+		case "state save":
+			reply, err = h.save(t.Context(), c)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply, jsonOut(t, &out)
+	}
+	_, listed := run("state list", `{"action":"list"}`, wire.OriginCodeMode, "sessa")
+	var names []string
+	rows, _ := listed["snapshots"].([]any)
+	for _, row := range rows {
+		fields, _ := row.(map[string]any)
+		name, _ := fields["name"].(string)
+		names = append(names, name)
+	}
+	if !slices.Equal(names, []string{"mine", "shell"}) || listed["count"] != 2.0 || listed["bytes"] != 60.0 {
+		t.Fatalf("a Code Mode run of sessa listed %v (%v)", names, listed)
+	}
+	if quota, _ := listed["quota"].(map[string]any); quota["used_count"] != 3.0 {
+		t.Fatalf("the quota is the account's: %v", quota)
+	}
+	for _, refused := range []struct{ verb, args string }{
+		{"state restore", `{"action":"restore","name":"theirs"}`},
+		{"state rm", `{"action":"rm","name":"theirs"}`},
+		{"state save", `{"action":"save","name":"theirs","app":"Demo","replace":true}`},
+	} {
+		for _, session := range []string{"sessa", ""} {
+			reply, obj := run(refused.verb, refused.args, wire.OriginCodeMode, session)
+			if reply.Code == 0 || obj["error"] != "permission" || obj["refused_by"] != "custody" ||
+				!strings.Contains(fmt.Sprint(obj["message"]), "snapshot theirs belongs to another agent session") ||
+				strings.Contains(fmt.Sprint(obj["message"]), "sessb") { // the owner is never named (REVIEW-2006b H5)
+				t.Errorf("%s from session %q: %+v %v", refused.verb, session, reply, obj)
+			}
+		}
+	}
+	if len(f.restores)+len(f.removed)+len(f.saves) != 0 {
+		t.Fatalf("a refused call reached the saved data: %v %v %v", f.restores, f.removed, f.saves)
+	}
+	for _, name := range []string{"mine", "shell"} {
+		if reply, obj := run("state restore", `{"action":"restore","name":"`+name+`"}`, wire.OriginCodeMode, "sessa"); reply.Code != 0 {
+			t.Errorf("restore %s from sessa: %v", name, obj)
+		}
+	}
+	if reply, obj := run("state rm", `{"action":"rm","name":"mine"}`, wire.OriginCodeMode, "sessa"); reply.Code != 0 ||
+		strings.Contains(fmt.Sprint(obj["snapshots"]), "theirs") || obj["count"] != 2.0 { // REVIEW-2008 J4: rm's listing is list's
+		t.Errorf("sessa's rm of its own snapshot listed another session's: %v", obj)
+	}
+	if reply, obj := run("state rm", `{"action":"rm","name":"theirs"}`, wire.OriginCLI, ""); reply.Code != 0 {
+		t.Errorf("a shell call could not remove theirs: %v", obj)
+	}
+	if reply, obj := run("state save", `{"action":"save","name":"new","app":"Demo"}`, wire.OriginCodeMode, "sessa"); reply.Code != 0 ||
+		len(f.saves) != 1 || f.saves[0].Session != "sessa" {
+		t.Fatalf("a save did not record its session: %v %+v", obj, f.saves)
+	}
+}

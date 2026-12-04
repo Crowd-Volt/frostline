@@ -113,6 +113,9 @@ func ManifestFromSchema(cat *schema.Catalog) (*Manifest, error) {
 				if !a.Reach.Valid() {
 					return nil, fmt.Errorf("verbs: %s argument %s declares no reach (%q)", name, a.Name, a.Reach)
 				}
+				if a.Reach != schema.ReachNone && (a.Action == "append" || a.Action == "extend" || a.Nargs.Pattern == "*" || a.Nargs.Pattern == "+" || a.Nargs.Count > 1) {
+					return nil, fmt.Errorf("verbs: %s argument %s reaches %s with a list of values: the custody check reads one name", name, a.Name, a.Reach)
+				}
 				if a.Reach != schema.ReachNone {
 					flag := strings.ToUpper(a.Name)
 					if len(a.Flags) > 0 {

@@ -298,7 +298,7 @@ func (b *MCPBroker) run(ctx context.Context, reader *bufio.Reader, conn *net.Uni
 	}
 	id := rand.Text()
 	env := pipeEnv(b.Env, id)
-	if b.State != "" { // a token's sessions are its own: another token that names the same session id gets a session of its own
+	if b.State != "" { // a token's sessions are a scope of their own; a session id is the account's once, so a token cannot start an id another scope has (session.Store.start)
 		home := filepath.Join(b.State, authority.tokenState())
 		if err = os.MkdirAll(home, 0o700); err != nil {
 			failed(err)

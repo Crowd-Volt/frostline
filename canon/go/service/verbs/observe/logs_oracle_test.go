@@ -470,3 +470,20 @@ func TestLogsPathsAreSpelledTheWayTheCLIPrintsThem(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+// REVIEW-2008 J5: a device with no run of its own tells an agent session nothing of the newest run on the box (another session's
+// run, its device and when it started); a person's call still names it.
+func TestAnAgentsLastRunNamesNoOtherSessionsRun(t *testing.T) {
+	t.Parallel()
+	var w oracleWorld
+	if err := json.Unmarshal(logsOracle, &w); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []bool{true, false} {
+		got, code := logsReply(t, &w, &oracleCase{Session: "none", Device: "ghost", Args: json.RawMessage(`{"run":"last"}`), OwnerOnly: agent})
+		named := bytes.Contains(bytes.Join([][]byte{got["message"], got["newest_run"], got["next"]}, nil), []byte("r-live"))
+		if code == 0 || named == agent {
+			t.Errorf("agent %v: code %d, names the newest run %v: %s %s", agent, code, named, got["message"], got["next"])
+		}
+	}
+}

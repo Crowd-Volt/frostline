@@ -259,7 +259,7 @@ class TypedBroker(unittest.TestCase):
                 "motion.stop",
                 "drive",
                 {},
-                ["motion", "stop", str(self.root / "out/.code/typed-1-motion")],
+                ["motion", "stop", str(self.root / "out/.code/_none/typed-1-motion")],
             ),
             (
                 "motion.analyze",
@@ -354,7 +354,7 @@ class TypedBroker(unittest.TestCase):
                 [
                     "test",
                     "flow",
-                    "--output=" + str(self.root / "out/.code/typed-1"),
+                    "--output=" + str(self.root / "out/.code/_none/typed-1"),
                     str(self.root / "input/check.yaml"),
                 ],
             ),

@@ -125,6 +125,7 @@ def set_device(session_id, name):
 
 def run_session() -> str:
     """the agent session a run acts for (FROSTLINE_SESSION, which the front checked), "" for a run of no session: a busy reply
-    names only its own session's run (frostline_run.busy_result)"""
+    names only its own session's run (frostline_run.busy_result), and its artifacts are that session's
+    (frostline_artifacts.list_artifacts)"""
     value = os.environ.get(ENV, '')
     return value if valid_id(value) else ''

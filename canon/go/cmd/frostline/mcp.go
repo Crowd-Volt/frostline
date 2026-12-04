@@ -40,7 +40,7 @@ type mcpOptions struct {
 	graceGiven bool
 }
 
-// parseMCP is take_session_args followed by frostline_mcp.options: it returns the options or an argparse-style error.
+// parseMCP returns the options `frostline mcp` takes, or an argparse-style error.
 func parseMCP(words []string) (mcpOptions, string) {
 	var o mcpOptions
 	var named, sessionGiven string
@@ -249,7 +249,11 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 		_, _ = fmt.Fprintf(app.stderr, "frostline mcp: %s\n", err)
 		return 2
 	}
-	start := session.StartOptions{Kind: session.KindMCP, Keep: options.keep, PID: os.Getpid()}
+	explicit := string(device)
+	if explicit == "" {
+		explicit = app.getenv("FROSTLINE_DEVICE")
+	}
+	start := session.StartOptions{Kind: session.KindMCP, Keep: options.keep, PID: os.Getpid(), Named: explicit}
 	if options.graceGiven && options.grace != "" {
 		seconds, convErr := strconv.Atoi(strings.TrimSpace(options.grace))
 		if convErr != nil {
@@ -277,10 +281,6 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 			_, _ = fmt.Fprintf(app.stderr, "frostline mcp: no keeper for session %s (%s): its device stays up after a disconnect; frostline --device %s down stops it\n",
 				record.ID, keeperErr, record.DeviceName())
 		}
-	}
-	explicit := string(device)
-	if explicit == "" {
-		explicit = app.getenv("FROSTLINE_DEVICE")
 	}
 	currentDevice := func() string {
 		if explicit != "" {

@@ -139,9 +139,18 @@ func TestServedExecuteRunsTheFrontAsAnMCPChild(t *testing.T) {
 	t.Setenv(session.Env, "")
 	t.Setenv("FROSTLINE_MCP_CHILD", "")
 	requests := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":{"script":"return 2"}}}` + "\n"
-	app, stdout, stderr := mcpApp(t, t.TempDir(), self, requests)
+	state := t.TempDir()
+	app, stdout, stderr := mcpApp(t, state, self, requests)
 	if code := app.run(t.Context(), []string{"--device", "sim-9", "mcp", "--name", "agent2"}); code != 0 {
 		t.Fatalf("serve %d %s", code, stderr.String())
+	}
+	store, err := session.Open(func(key string) string { return map[string]string{"FROSTLINE_STATE": state}[key] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the named device is the session's for the core's custody check (session.Store.Owners)
+	if owners := store.Owners("sim-9"); len(owners) != 1 || owners[0] != "agent2" {
+		t.Fatalf("owners of sim-9 = %v, want [agent2]", owners)
 	}
 	data, err := os.ReadFile(record) // #nosec G304 -- test file
 	if err != nil {

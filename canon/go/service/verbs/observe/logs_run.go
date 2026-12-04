@@ -194,8 +194,12 @@ func (l *logsCall) runArg(ctx context.Context, name string) (run string, saved *
 			// another session's run is never read under "last": a named device's last run is its own, and with none the answer says
 			// which run is the newest on the box and how to read it on purpose (a failed launch writes no session record, so the
 			// device's last run can be older than the attempt)
+			mine := fmt.Sprintf("device %s has no run record of its own to read as its last run", l.cmdDevice())
+			if l.c.RunOwnerOnly { // an agent session is never told another session's run, nor its device and start (REVIEW-2008 J5)
+				return "", nil, fail("not-found", mine).With("next", encode("frostline run list"))
+			}
 			whose := "the newest run on this box is " + newest + ", which may belong to another session"
-			return "", nil, fail("not-found", fmt.Sprintf("device %s has no run record of its own to read as its last run; %s", l.cmdDevice(), whose)).With("newest_run", encode(newest)).With("next", encode("frostline logs --run "+newest+"   (to read that run), or frostline run list"))
+			return "", nil, fail("not-found", mine+"; "+whose).With("newest_run", encode(newest)).With("next", encode("frostline logs --run "+newest+"   (to read that run), or frostline run list"))
 		default:
 			run, how = newest, "the newest run record"
 		}

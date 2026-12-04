@@ -59,12 +59,9 @@ class GenericVerbs(unittest.TestCase):
                     folder / ("snapshot.tar" if name == "snapshot" else "report.tar.gz")
                 ).write_bytes(b"fixture")
             elif name in ("record",) and options and options.get("pos"):
-                target = (
-                    auth.area(self.token(scope))
-                    / "out"
-                    / ".code"
-                    / Path(options["pos"][0]).relative_to("out")
-                )
+                target = verbs.workspace(auth.area(self.token(scope))) / Path(
+                    options["pos"][0]
+                ).relative_to("out")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(b"fixture")
             return reply or {"ok": True, "state": "ready", "processes": []}

@@ -79,8 +79,8 @@ type Teardown struct {
 
 // Down stops the session's device. It returns the down's exit code and its JSON answer, and whether the down ran to
 // its end (false when it could not start, timed out, was cancelled, or failed without answering: then nothing is known
-// about the device, so the session and its saved data are kept).
-func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float64, why string) (int, Answer, bool) {
+// about the device, so the session and its saved data are kept). Cleared says the device's saved data was cleared.
+func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float64, why string) (code int, answer Answer, finished, cleared bool) {
 	device := record.DeviceName()
 	if why == "" {
 		why = "session end: agent session " + string(record.ID)
@@ -89,10 +89,10 @@ func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float
 	if startedBefore != nil {
 		argv = append(argv, "--started-before", strconv.FormatFloat(*startedBefore, 'f', -1, 64))
 	}
-	code, answer, finished := t.run(ctx, record.ID, argv)
+	code, answer, finished = t.run(ctx, record.ID, argv)
 	if !finished {
 		t.say(fmt.Sprintf("session %s: the down of device %s did not finish; the session is kept", record.ID, device))
-		return code, answer, false
+		return code, answer, false, false
 	}
 	if answer.LeftAlone() {
 		current := text(answer.Current)
@@ -100,19 +100,19 @@ func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float
 			current = text(answer.SupersededBy)
 		}
 		t.say(fmt.Sprintf("session %s left: device %s runs session %s, which began after the connection left: left alone", record.ID, device, current))
-		return code, answer, true
+		return code, answer, true, false
 	}
 	newerCaller := startedBefore != nil && (truthy(answer.Already) || answer.ErrorKind() == "no-session")
-	cleared := record.Anon && !newerCaller
-	if cleared {
-		_, _, _ = t.run(ctx, record.ID, []string{"--device", device, "state", "clear", "--all", "--json"})
+	if record.Anon && !newerCaller {
+		clearCode, _, clearFinished := t.run(ctx, record.ID, []string{"--device", device, "state", "clear", "--all", "--json"})
+		cleared = clearFinished && clearCode == 0
 	}
 	suffix := ""
 	if cleared {
 		suffix = ", saved data cleared"
 	}
 	t.say(fmt.Sprintf("session %s left: device %s down (exit %d)%s", record.ID, device, code, suffix))
-	return code, answer, true
+	return code, answer, true, cleared
 }
 
 func (t Teardown) say(line string) {
@@ -343,10 +343,14 @@ func (k *Keeper) leave(ctx context.Context, id ID) (bool, error) {
 	}
 	why := fmt.Sprintf("session keeper: agent session %s left (connection gone since %s)", id, pythonFloat(*again.GoneAt))
 	// The keeper's lifetime applies between polls, never in the middle of a down.
-	if _, _, finished := k.Teardown.Down(context.WithoutCancel(ctx), again, again.GoneAt, why); !finished {
+	_, _, finished, cleared := k.Teardown.Down(context.WithoutCancel(ctx), again, again.GoneAt, why)
+	if !finished {
 		return false, errDownUnfinished
 	}
 	k.Store.End(id)
+	if again.Anon && cleared {
+		k.Store.Unbind(id) // nothing keyed by the anonymous id is left
+	}
 	return true, nil
 }
 

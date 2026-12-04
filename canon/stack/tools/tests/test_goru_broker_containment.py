@@ -167,7 +167,9 @@ class Hostile(HostileBase):
     def test_paths_stay_in_the_token_area(self) -> None:
         outside = Path(self.td.name) / "outside"
         outside.mkdir()
-        workspace = self.area / "out" / ".code"
+        import frostline_run_verbs as VERBS
+
+        workspace = VERBS.workspace(self.area)
         workspace.mkdir(parents=True, exist_ok=True)
         (workspace / "link").symlink_to(outside)
         for output in (

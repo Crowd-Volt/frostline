@@ -192,7 +192,7 @@ interface FrostlineNetNamespace {
 }
 
 interface FrostlineStateNamespace {
-  /** List your apps’ kept data and your named snapshots in one reply. */
+  /** List your apps’ kept data and your named snapshots in one reply. A snapshot another agent session saved is not listed, and restoring, removing or replacing it is refused with error permission. */
   list(): FrostlineState;
   /** Erase an app’s kept data on the selected device. The app must be stopped. */
   clear(options: { app: string }): FrostlineState;
@@ -220,7 +220,7 @@ interface FrostlineDeviceNamespace {
   /** Open a URL or an app deep link on the selected device: d.device.openUrl("myapp://item/1"). It succeeds once the app accepts the URL; frame is null when no new frame arrived within wait seconds (default 4, up to 20; a download first, say), so check the destination with d.expect or d.wait. */
   openUrl(options: { url: string; wait?: number }): FrostlineOpenUrl;
   openUrl(url: string, options?: { wait?: number }): FrostlineOpenUrl;
-  /** List devices available to the caller. */
+  /** List devices available to the caller. From an agent session, a device another agent session owns is not listed. */
   list(options: { all?: boolean }): FrostlineDevices;
   list(options?: { all?: boolean }): FrostlineDevices;
 }
@@ -235,9 +235,9 @@ interface FrostlineTestNamespace {
 }
 
 interface FrostlineArtifactsNamespace {
-  /** List retained evidence: screenshots, recordings, reports and outputs from this caller's runs. */
+  /** List retained evidence: screenshots, recordings, reports and outputs from this agent session's runs and from runs of no session; another session's are not listed. */
   list(options?: { cursor?: string; limit?: number }): FrostlineArtifactPage;
-  /** Read a bounded byte range of one retained file by its id. */
+  /** Read a bounded byte range of one retained file by its id. Another agent session's is refused with error permission. */
   read(options?: { id: string; range?: { offset?: number; length?: number } }): FrostlineArtifactChunk;
   read(id: string, options?: { range?: { offset?: number; length?: number } }): FrostlineArtifactChunk;
 }

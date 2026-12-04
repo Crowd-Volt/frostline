@@ -623,9 +623,10 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, usage("--solo is not supported for "+string(w.Verb)+" on this service yet"))
 		return
 	}
-	made := NewCaller(p, w.Origin, w.RunOwnerOnly) // the caller of this call, made once, here
+	made := NewCaller(p, w.Origin, w.RunOwnerOnly, w.Session) // the caller of this call, made once, here
+	made.SetCustody(s.foreign)
 	w.RunOwnerOnly = made.RunOwnerOnly
-	if d := s.custodyRefusal(made, w, &verb); d != nil {
+	if d := s.custodyRefusal(&made, w, &verb); d != nil {
 		// one check for every verb, before anything reads the call's arguments or its device: a Code Mode run never reaches
 		// another agent session's device (custody.go)
 		step(CeRefused)

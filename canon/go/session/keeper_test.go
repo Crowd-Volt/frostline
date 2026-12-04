@@ -88,6 +88,9 @@ func TestKeeperTearsDownAfterTheGrace(t *testing.T) {
 	if store.Read(record.ID) != nil {
 		t.Fatal("the session outlived its keeper's teardown")
 	}
+	if _, found, _ := store.binding(record.ID); found {
+		t.Error("the anonymous id stayed bound after its data was cleared") // REVIEW-2008b L5: nothing of it is left to inherit
+	}
 	calls, _ := os.ReadFile(log) // #nosec G304 -- test file
 	lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[0], "--device "+record.Device+" down --json --why session keeper: agent session "+string(record.ID)+" left") ||
@@ -447,7 +450,7 @@ func TestKeeperSeesAReconnectAtOnce(t *testing.T) {
 func TestTheTeardownSendsItsOwnSession(t *testing.T) {
 	teardown, log := fakeTeardown(t)
 	record := &Record{ID: "sessk"}
-	if _, _, finished := teardown.Down(t.Context(), record, nil, ""); !finished {
+	if _, _, finished, _ := teardown.Down(t.Context(), record, nil, ""); !finished {
 		t.Fatal("the down did not finish")
 	}
 	seen, err := os.ReadFile(log + ".env") // #nosec G304 -- the test's own file
