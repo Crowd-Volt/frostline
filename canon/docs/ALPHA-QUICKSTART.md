@@ -172,7 +172,7 @@ animation as it runs, `record`, `d.watch` and `d.motion` need no freezing. From 
 `step`, `resume` and `status` need the admin scope, in the CLI and in `d.frame` alike; `frame stats` needs drive.
 
 **Clean state.** `frostline up MyApp --clear-state` (or `relaunch --clear-state`) erases the app's saved data and
-keychain items first (`up --keep-keychain` keeps the keychain). Saved data otherwise survives `down` and `up`.
+keychain items first (add `--keep-keychain` to keep the keychain). Saved data otherwise survives `down` and `up`.
 
 **Devices.** On a team box your plain `up` uses your own device. `--device NAME`, or `export FROSTLINE_DEVICE=NAME`,
 picks another of yours. If two or more of yours are up, name one.
@@ -188,7 +188,8 @@ frostline test xctest path/to/test-products --list
 frostline test xctest path/to/test-products --junit out.xml
 ```
 
-Maestro-style YAML flows run with `frostline test flow app.yaml` (a subset of Maestro; `--dry-run` checks a file).
+Maestro-style YAML flows run with `frostline test flow app.yaml --app MyApp` (a subset of Maestro; add `--dry-run` to
+only check the file).
 
 ### When something goes wrong
 
