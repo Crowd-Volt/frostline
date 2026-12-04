@@ -167,3 +167,14 @@ type WarmSpec struct {
 type AppWarmer interface {
 	WarmApp(ctx context.Context, as RunAs, spec *WarmSpec) (Report, error)
 }
+
+// DeviceSettings is the runtime's part of `device appearance` and `device rotate`: it asks the device's host, through the injector,
+// for the style or the orientation and waits for the app to take it. The core checked before it asks that the caller may reach the
+// device (service/custody.go); the runtime checks nothing again.
+type DeviceSettings interface {
+	// Appearance sets light or dark; wait is how long the app may take to apply it, as `--wait` takes it ("": the runtime's
+	// default).
+	Appearance(ctx context.Context, as RunAs, style, wait string) (Report, error)
+	// Rotate sets the device orientation: a name (portrait, landscape-left, ...) or UIDeviceOrientation 1..6.
+	Rotate(ctx context.Context, as RunAs, orientation string) (Report, error)
+}

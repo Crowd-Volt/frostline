@@ -404,7 +404,7 @@ def build_parser(
         rt = sub.add_parser(
             "_runtime"
         )  # (core-only): the Go core's one way into the runtime (ports.Runtime): one typed request on standard input, one answer. See frostline_commands/lifecycle.py `serve`
-        rt.add_argument("serves", choices=["up", "relaunch", "down", "state"])
+        rt.add_argument("serves", choices=["up", "relaunch", "down", "state", "device"])
     if wanted("_record-capture"):
         rc = sub.add_parser(
             "_record-capture"

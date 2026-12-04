@@ -133,8 +133,22 @@ _BOOT = {
 }
 
 
+def device_setting(method: str, spec: dict[str, Any], host: Host) -> Result:
+    """`_runtime device` (ports.DeviceSettings): the core's `device appearance` and `device rotate`, after its custody check."""
+    named = {"device.appearance": "style", "device.rotate": "orientation"}.get(method)
+    allowed = {named, "wait"} if named == "style" else {named}
+    if not named or set(spec) - allowed or not isinstance(spec.get(named), str):
+        raise host.Fail("usage", f"no device request {method!r} with those fields")
+    if method == "device.appearance":
+        a = argparse.Namespace(style=spec["style"], wait=spec.get("wait", 3.0))
+        return host.cmd_appearance(a)
+    from . import input as device_input
+
+    return device_input.rotate(argparse.Namespace(orientation=spec[named]), host)
+
+
 def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
-    """`_runtime up|relaunch|down|state`: the one request on `stdin`; core-only, but `boot.run` is also the runtime's own launch."""
+    """`_runtime up|relaunch|down|state|device`: the one request on `stdin`; core-only, but `boot.run` is also the runtime's own launch."""
     refusal = host.Fail("usage", "unknown command _runtime", next="frostline help")
     if not (host.CORE_STEP or host.GATED):  # before anything is read
         raise refusal
@@ -154,6 +168,8 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
         from . import host_reads
 
         return host_reads.state(method, spec, host)
+    if a.serves == "device":  # the device's appearance and orientation
+        return device_setting(method, spec, host)
     verb = (
         "down" if method in _STOP else "relaunch" if method == "boot.relaunch" else "up"
     )

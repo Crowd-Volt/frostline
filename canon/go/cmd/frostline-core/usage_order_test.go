@@ -11,12 +11,14 @@ import (
 // alone. A nil row is a verb with nothing to refuse before the device (it declares service.NoUsage). The registry is the list: a
 // verb that declares a usage check and has no row fails TestUsageIsAnsweredBeforeTheDevice, so a new one states its case.
 var badUsage = map[string][]string{
-	"record": {`{"seconds":"wall:1201s"}`, `{"max_mb":0}`, `{"background":true,"stop":true}`},
-	"look":   {`{"labels":-1}`, `{"out":"relative/out.png"}`, `{"scale":"native"}`, `{"raw":true,"image":true}`, `{"out":"/x.png","raw":true}`},
-	"motion": {`{"action":"start","mb":0}`},
-	"frame":  {`{"action":"freeze","hz":0}`, `{"action":"freeze","idle_timeout":0}`},
-	"expect": {`{"visible":null}`},
-	"wait":   {`{"label":"A","still":true}`},
+	"record":            {`{"seconds":"wall:1201s"}`, `{"max_mb":0}`, `{"background":true,"stop":true}`},
+	"look":              {`{"labels":-1}`, `{"out":"relative/out.png"}`, `{"scale":"native"}`, `{"raw":true,"image":true}`, `{"out":"/x.png","raw":true}`},
+	"motion":            {`{"action":"start","mb":0}`},
+	"frame":             {`{"action":"freeze","hz":0}`, `{"action":"freeze","idle_timeout":0}`},
+	"expect":            {`{"visible":null}`},
+	"wait":              {`{"label":"A","still":true}`},
+	"device appearance": {`{"style":"sepia"}`},
+	"device rotate":     {`{"orientation":"sideways"}`, `{"orientation":"0"}`},
 }
 
 // A usage error needs no device state: on a device nobody has started, a call whose arguments are wrong is a usage error, not

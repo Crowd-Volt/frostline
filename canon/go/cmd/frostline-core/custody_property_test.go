@@ -108,6 +108,11 @@ func TestCodeModeCustodyEveryVerb(t *testing.T) {
 			}
 		})
 	}
+	for _, name := range []string{"device appearance", "device rotate"} { // Code Mode ops that once ran in the caller's process, unchecked
+		if _, ok := g.registry.Lookup(name); !ok {
+			t.Errorf("%s is not a core verb, so custody never judges it", name)
+		}
+	}
 	t.Logf("%d verbs checked", seen)
 	if seen < 30 {
 		t.Fatalf("only %d verbs were checked: the registry or this test changed", seen)

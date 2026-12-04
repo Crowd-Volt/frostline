@@ -375,5 +375,72 @@ class State(unittest.TestCase):
                 ask(serves, "state.status", {})
 
 
+class DeviceSettings(unittest.TestCase):
+    """`_runtime device` (ports.DeviceSettings): the core's `device appearance` and `device rotate` reach the runtime's own body
+    with the value the request carries; the public CLI no longer runs them in the caller's process."""
+
+    def test_appearance_reaches_its_body_with_the_wait_or_the_default(self) -> None:
+        for spec, wait in (
+            ({"style": "dark"}, 3.0),
+            ({"style": "light", "wait": "2s"}, "2s"),
+            ({"style": "dark", "wait": 5}, 5),
+        ):
+            with self.subTest(spec=spec):
+                seen: list[argparse.Namespace] = []
+                out, _ = ask(
+                    "device",
+                    "device.appearance",
+                    spec,
+                    cmd_appearance=lambda a, seen=seen: seen.append(a) or {"ok": True},
+                )
+                self.assertEqual(out, {"ok": True})
+                self.assertEqual((seen[0].style, seen[0].wait), (spec["style"], wait))
+
+    def test_rotate_reaches_its_body(self) -> None:
+        from frostline_commands import input as device_input
+
+        with mock.patch.object(
+            device_input, "rotate", return_value={"ok": True, "device": "portrait"}
+        ) as rotate:
+            out, h = ask("device", "device.rotate", {"orientation": "portrait"})
+        self.assertEqual(out["device"], "portrait")
+        self.assertEqual(rotate.call_args.args[0].orientation, "portrait")
+        self.assertIs(rotate.call_args.args[1], h)
+
+    def test_a_request_of_no_setting_or_with_another_field_is_refused(self) -> None:
+        for serves, method, spec in (
+            ("device", "device.appearance", {}),
+            ("device", "device.appearance", {"style": 2}),
+            (
+                "device",
+                "device.appearance",
+                {"style": "dark", "orientation": "portrait"},
+            ),
+            ("device", "device.rotate", {"orientation": "portrait", "wait": 1}),
+            ("device", "device.rotate", {}),
+            ("device", "device.trust", {"certificate": "/etc/ca.pem"}),
+            ("device", "state.status", {}),
+            ("state", "device.rotate", {"orientation": "portrait"}),
+            ("up", "device.rotate", {"orientation": "portrait"}),
+        ):
+            with (
+                self.subTest(serves=serves, method=method, spec=spec),
+                self.assertRaises(F.Fail),
+            ):
+                ask(serves, method, spec, cmd_appearance=lambda a: self.fail("ran"))
+
+    def test_the_public_cli_hands_them_to_the_core(self) -> None:
+        from frostline_commands import input as device_input
+        from frostline_commands import specs
+
+        self.assertEqual(getattr(specs.ROTATE.handler, "name", None), "core_only")
+        with self.assertRaises(F.Fail) as refused:
+            device_input.core_only(argparse.Namespace(), host())
+        self.assertIn(
+            "device rotate run through the Go core", refused.exception.message
+        )
+        self.assertEqual(F.parser().parse_args(["_runtime", "device"]).serves, "device")
+
+
 if __name__ == "__main__":
     unittest.main()

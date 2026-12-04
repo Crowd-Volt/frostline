@@ -138,7 +138,7 @@ frostline down --all --wait              # stop them all and check that nothing 
 
 A laptop's `frostline help` lists what runs there, and `frostline help VERB` shows its options. Commands such as
 `status`, `doctor`, `autopsy`, `report` and `frame stats` also run from a laptop. Box-only commands (`run`, `gc`,
-`watch`, `artifacts`, `setup`, `serve`, `team`, `token`, `device appearance|rotate|trust|untrust` and help topics other
+`watch`, `artifacts`, `setup`, `serve`, `team`, `token`, `device trust|untrust` and help topics other
 than `team`) print the `ssh` form on refusal. On the box:
 
 ```sh

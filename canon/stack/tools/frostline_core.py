@@ -6935,9 +6935,7 @@ def cmd_appearance(a):
     (lab 4 review): the host writes FRAMES/scene-appearance (scenes sent / already in it / pending / refused) and this waits for
     it, so "ok" means an app scene took the style; then it waits for the screen to settle (a push animation still running is not
     the change). The device keeps the style across `relaunch` (the runner carries FRAMES/appearance)."""
-    style = {'light': 1, 'dark': 2}.get(a.style.lower())
-    if style is None:
-        raise Fail('usage', 'appearance is light or dark', next='frostline device appearance dark')
+    style = {'light': 1, 'dark': 2}[a.style.lower()]   # the core's usage check took light or dark (lifecycleverbs.Settings)
     s = live_session()
     fr = frames(s)
     readback = fr / 'scene-appearance'
@@ -15018,7 +15016,7 @@ def main(*, headless_tree=None):
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
-            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': cmd_appearance, 'device open-url': core_only_verb,
+            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': core_only_verb, 'device open-url': core_only_verb,
                   'frame': core_only_verb,
                   '_ocr': cmd_ocr,
                   '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,

@@ -159,7 +159,8 @@ func callNative(t *testing.T, sock, name string) reply {
 	}
 	body, given := map[string]string{"tap": `{"x":10,"y":20}`, "swipe": `{"x1":200,"y1":700,"x2":200,"y2":300,"ms":300}`,
 		"key": `{"name":"return","count":1}`, "type": `{"text":"hello","check":true,"verify":true}`, "gesture": `{"kind":"drag","values":["1","2","3","4"]}`,
-		"record": `{"out":"/caller/take"}`, "expect": `{"visible":["Done"]}`, "wait": `{"label":"Done"}`, "look": `{"out":"/caller/shot.png"}`}[name]
+		"record": `{"out":"/caller/take"}`, "expect": `{"visible":["Done"]}`, "wait": `{"label":"Done"}`, "look": `{"out":"/caller/shot.png"}`,
+		"device appearance": `{"style":"dark"}`, "device rotate": `{"orientation":"portrait"}`}[name]
 	if !given {
 		body = `{}`
 	}

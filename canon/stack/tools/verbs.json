@@ -6965,7 +6965,7 @@
   "device rotate": {
    "exposure": "namespace",
    "site": "box",
-   "impl": "python",
+   "impl": "go",
    "parser": "frostline.parser",
    "json": "global",
    "human": "frostline_human.render:fallback",
@@ -6992,6 +6992,7 @@
    "path_verb": true,
    "cli_only": "This route has no dedicated tool in the current MCP surface.",
    "not_in_skill": "See the CLI help for this command.",
+   "core_route": "public",
    "examples": [
     "frostline device rotate landscape-left",
     "frostline device rotate portrait",
@@ -7071,7 +7072,7 @@
   "device appearance": {
    "exposure": "namespace",
    "site": "box",
-   "impl": "python",
+   "impl": "go",
    "parser": "frostline.parser",
    "json": "global",
    "human": "frostline_human.render:fallback",
@@ -7089,6 +7090,7 @@
    "path_verb": true,
    "cli_only": "This route has no dedicated tool in the current MCP surface.",
    "not_in_skill": "See the CLI help for this command.",
+   "core_route": "public",
    "args": [
     {
      "name": "help",
@@ -10356,7 +10358,7 @@
      "flags": [],
      "action": "store",
      "type": "str",
-     "choices": ["up", "relaunch", "down", "state"],
+     "choices": ["up", "relaunch", "down", "state", "device"],
      "nargs": null,
      "default": null,
      "required": true,

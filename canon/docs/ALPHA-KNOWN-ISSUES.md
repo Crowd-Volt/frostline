@@ -38,7 +38,7 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
   no invite is made. A one-person box serves its tailnet address or loopback (ssh tunnel); for a VPN or private-network
   address use team mode.
 - **Some commands are box-only for now** (`run`, `gc`, `watch`, `artifacts`, `setup`, `serve`, `team`, `token`,
-  `device appearance|rotate|trust|untrust`, and help topics other than `team`). The refusal gives the reason and the ssh
+  `device trust|untrust`, and help topics other than `team`). The refusal gives the reason and the ssh
   form. In MCP `execute`, the matching `d.*` operations work where `search` lists them.
 - An invite works once and for 24 hours. The login it makes lasts 90 days.
 - A command or option can be newer on the box than on the laptop: `frostline update` fetches the box's build.

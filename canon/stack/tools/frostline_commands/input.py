@@ -20,11 +20,11 @@ ROTATE_WAIT_S = 3.0
 
 
 def core_only(a: object, host: Host) -> Result:
-    """swipe, key, type, find, gesture drag|multitouch and tap with a label are served by the Go core
-    (canon/go/service/verbs/input); this CLI only declares their arguments."""
+    """swipe, key, type, find, gesture drag|multitouch, tap with a label and device rotate are served by the Go core
+    (canon/go/service/verbs); this CLI only declares their arguments. The core runs `rotate` below as its `_runtime device` step."""
     raise host.Fail(
         "usage",
-        "swipe, key, type, find, tap LABEL, gesture drag and gesture multitouch run through the Go core",
+        "swipe, key, type, find, tap LABEL, gesture drag, gesture multitouch and device rotate run through the Go core",
         next="use the installed frostline command",
     )
 
@@ -34,16 +34,8 @@ def rotate(a: RotateArgs | argparse.Namespace, host: Host) -> Result:
     scene when the app supports it). Waits up to --wait seconds for the interface orientation to settle."""
     assert a.orientation is not None  # required positional
     name = a.orientation.lower()
-    d = host.DEVICE_ORIENTATIONS.get(name) or (
-        int(name) if name.isdigit() and 1 <= int(name) <= 6 else None
-    )
-    if d is None:
-        raise host.Fail(
-            "usage",
-            "orientation must be one of {} or 1..6".format(
-                ", ".join(host.DEVICE_ORIENTATIONS)
-            ),
-        )
+    # the core's usage check took a name or 1..6
+    d = host.DEVICE_ORIENTATIONS.get(name) or int(name)
     s = host.live_session()
     before = host.scene_orientation(s)
     n, r = host.send_plan(s, [host.step(host.STEP_DEVICE_ORIENTATION, arg=d)])

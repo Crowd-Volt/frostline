@@ -836,7 +836,7 @@ class RotateArgs:
 ROTATE = Command[RotateArgs, Host, Result](
     name="device rotate",
     args_type=RotateArgs,
-    handler=LazyHandler("input", "rotate"),
+    handler=LazyHandler("input", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="turn the device; the app's interface follows if the app supports it (lab 2 C170)",
     examples=(
