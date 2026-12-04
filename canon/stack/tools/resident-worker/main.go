@@ -25,9 +25,15 @@ func usage() int {
 // limit (below what the runtime itself holds) and GOGC 20 kept the collector running on all 8 CPUs: MEASURED lab 6,
 // 2026-11-26, one idle device on 8 CPUs, monitor + supervisor + stall watcher 0.028 CPU-s/s at about 920 context switches/s
 // (0.047 in the first 40 s), against 0.0041 at about 110 with these settings, for 2.3 MiB more private memory per device
-// across the five resident processes. The process name is set because an exec through /proc/self/fd/N names it "N".
+// across the five resident processes.
 func lean() {
 	runtime.GOMAXPROCS(1)
+}
+
+// nameProcess: an exec through /proc/self/fd/N names the process "N". PR_SET_NAME names only the calling thread, and
+// /proc/PID/comm is the first thread's, so it must be called from init: Go runs every init on the startup thread, while
+// main may be moved to another one (MEASURED arm64 2026-12-04: named from main, 4 of 4,998 parked runners kept "N").
+func nameProcess() {
 	name := []byte("frostline-resid\x00")
 	syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_NAME, uintptr(unsafe.Pointer(&name[0])), 0)
 }
@@ -38,6 +44,7 @@ func lean() {
 var earlySig = make(chan os.Signal, 4)
 
 func init() {
+	nameProcess()
 	// Exec resets the dumpability protection set by the Python supervisor.
 	if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, syscall.PR_SET_DUMPABLE, 0, 0, 0, 0, 0); errno != 0 {
 		logf("disable resident dumpability: %v", errno)
