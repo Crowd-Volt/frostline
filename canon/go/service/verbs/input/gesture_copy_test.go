@@ -17,7 +17,7 @@ func TestBlockedGestureCopyReleasesCallButRetainsWorkerPermit(t *testing.T) {
 	defer func() { _ = source.Close() }()
 	var copies gestureCopies
 	const uid uint32 = 1000
-	for range service.MaxPerUID - 1 {
+	for range service.MaxCallShare - 1 {
 		if !copies.take(uid) {
 			t.Fatal("test could not reserve worker permits")
 		}

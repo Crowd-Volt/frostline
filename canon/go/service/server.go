@@ -27,9 +27,10 @@ import (
 
 // Limits (design §3, root's rulings 9).
 const (
-	MaxPerUID     = 8                       // calls one uid may hold at once (root is exempt)
+	MaxPerUID     = 8                       // calls one uid with up to 4 devices up may hold at once (root is exempt; CallShare)
+	MaxCallShare  = 24                      // the most calls one uid's share grows to, two for each device up
 	MaxStoreConns = 32                      // store calls (`_session`, `_owner`) one uid may hold besides, each made by a call above
-	MaxDiagCalls  = MaxPerUID               // `doctor` and `ps` calls one uid may hold besides MaxPerUID: one for each call that may need one
+	MaxDiagCalls  = MaxCallShare            // `doctor` and `ps` calls one uid may hold besides its share: one for each call that may need one
 	QueueBound    = 16                      // calls admitted per device, running or waiting
 	CallReadLimit = 5 * time.Second         // time a peer has to send its call frame after it connects
 	DrainCap      = 5 * time.Second         // how long a stop waits for calls in flight before it ends them
@@ -419,7 +420,7 @@ func (s *Server) handle(raw *net.UnixConn) {
 		return
 	}
 	if !s.takeSlot(kuid) {
-		s.refuse(c, "", wire.OutputHuman, busy("connections", fmt.Sprintf("this account already has %d Frostline connections open", MaxPerUID+MaxStoreConns)))
+		s.refuse(c, "", wire.OutputHuman, busy("connections", fmt.Sprintf("this account already has %d Frostline connections open", MaxCallShare+MaxStoreConns)))
 		return
 	}
 	defer s.dropSlot(kuid)
@@ -515,22 +516,22 @@ func (s *Server) admitSender(wc *wire.Conn, p principal.Principal) error {
 func (s *Server) takeSlot(uid uint32) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if uid != 0 && s.perUID[uid] >= MaxPerUID+MaxStoreConns+MaxDiagCalls {
+	if uid != 0 && s.perUID[uid] >= MaxCallShare+MaxStoreConns+MaxDiagCalls {
 		return false
 	}
 	s.perUID[uid]++
 	return true
 }
 
-// takeCall holds the account's share for a decoded call: MaxPerUID calls, and besides them MaxStoreConns store calls,
+// takeCall holds the account's share for a decoded call: share calls (callShare), and besides them MaxStoreConns store calls,
 // which the tools of a running call make (a call never fails to read its own session because the account runs other calls),
 // and MaxDiagCalls diagnostic calls (`doctor` is what a user runs to learn why the box is busy, and `ps` is what the tools of a
 // running call ask: neither is refused because the account's own calls fill their share. 12-01 canary check 5, `doctor --host`
 // with four devices running; 12-02, the 8-device typing proof: a step's `ps` refused while its own 8 calls held the share).
-func (s *Server) takeCall(uid uint32, store, diag bool) (release func(), ok bool) {
+func (s *Server) takeCall(uid uint32, share int, store, diag bool) (release func(), ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, limit := s.callsUID, MaxPerUID
+	held, limit := s.callsUID, share
 	switch {
 	case store:
 		held, limit = s.storesUID, MaxStoreConns
@@ -548,6 +549,13 @@ func (s *Server) takeCall(uid uint32, store, diag bool) (release func(), ok bool
 			delete(held, uid)
 		}
 	}, true
+}
+
+// heldCalls is how many calls of its share uid holds now.
+func (s *Server) heldCalls(uid uint32) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.callsUID[uid]
 }
 
 // Slots is how many connections uid holds now (tests wait on it instead of on time).
@@ -582,10 +590,19 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, usage("unknown command "+string(w.Verb)))
 		return
 	}
-	releaseCall, ok := s.takeCall(p.UID, authz.StoreVerb(verb.Name), authz.Diagnostic(verb.Name))
+	store, diag := authz.StoreVerb(verb.Name), authz.Diagnostic(verb.Name)
+	share := MaxPerUID
+	if !store && !diag {
+		share = s.callShare(p.UID)
+	}
+	releaseCall, ok := s.takeCall(p.UID, share, store, diag)
 	if !ok {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", MaxPerUID))) // each share is this size
+		open := map[bool]int{false: share, true: MaxStoreConns}[store]
+		if diag {
+			open = MaxDiagCalls
+		}
+		s.refuse(c, string(w.Verb), w.Output, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", open)))
 		return
 	}
 	var slotOnce sync.Once
@@ -725,7 +742,6 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	}
 	// A store call (`_session`, `_owner`) never reaches a device: it has its own lane in the box (box.go). Every other call is
 	// Shared or Exclusive on its device.
-	store := authz.StoreVerb(verb.Name)
 	class := Shared
 	if verb.Impl == ImplGo && !isRead(verb.Name) && verb.Guard.DeviceGate == "owner" && !s.concurrent(verb.Name) {
 		class = Exclusive

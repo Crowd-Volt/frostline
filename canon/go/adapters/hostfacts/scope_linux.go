@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"frostline/domain/model"
@@ -41,6 +42,28 @@ func pyTrue(raw json.RawMessage) bool {
 	}
 	return true
 }
+
+// LiveDevices is how many session records, the runtime's background devices apart, have a live supervisor.
+func (d *DeviceScope) LiveDevices(ctx context.Context) (int, error) {
+	records, err := d.Book.Sessions(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list the sessions: %w", err)
+	}
+	up := 0
+	for key, raw := range records {
+		session, parseErr := status.ParseSession(raw)
+		if parseErr != nil || slices.Contains(internalDevices, key) || session.State == "ended" || session.State == "failed" {
+			continue
+		}
+		if d.supervised(session) {
+			up++
+		}
+	}
+	return up, nil
+}
+
+// internalDevices are the runtime's own chores, never a device of the caller's.
+var internalDevices = []string{"bgcache", "bgls"} //nolint:gochecknoglobals // a fixed list
 
 // TimeScale is the time scale in device's session record (the solo record for ""); a record that names none runs at 1.
 func (d *DeviceScope) TimeScale(ctx context.Context, device string) (model.TimeScale, error) {

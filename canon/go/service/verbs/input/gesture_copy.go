@@ -25,7 +25,7 @@ type gestureCopies struct {
 func (g *gestureCopies) take(uid uint32) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.total >= maxGestureCopies || g.byUID[uid] >= service.MaxPerUID {
+	if g.total >= maxGestureCopies || g.byUID[uid] >= service.MaxCallShare {
 		return false
 	}
 	if g.byUID == nil {

@@ -58,7 +58,6 @@ LAUNCH_TOOLS = (PRLIMIT, SETPRIV, ENV)
 SCOPE_MEMORY_MAX_BYTES = 1 << 30
 SCOPE_TASKS_MAX = 64
 SCOPE_CPU_QUOTA_PCT = 100
-MAX_MEMBER_RUNS = 4            # concurrent runs per member, whatever the number of devices up
 MAX_CALL_S = 300               # wall budget of ONE inner call (the run deadline can cut it shorter)
 MAX_CALL_REPLY_BYTES = MAX_REPLY_BYTES   # size budget of ONE inner call's reply, enforced while reading it
 MAX_RUN_IMAGES = 3
@@ -2075,8 +2074,7 @@ def acquire_run_locks(device, devices_up, run_id, wait_s=0.0):
                         count = max(1, int(devices_up() if callable(devices_up) else devices_up or 1))
                     except (TypeError, ValueError, OSError):
                         count = 1
-                    count = min(count, MAX_MEMBER_RUNS)   # never more concurrent runs than the member cap, whatever the devices up
-                    slots = count
+                    count = slots = count + 1   # one run per device up and one more: at most the member's device slots + 1
                 k += 1
                 if slot_fd is not None:
                     locks = RunLocks(device_fd, slot_fd, info_path, run_id)
@@ -2101,9 +2099,7 @@ def acquire_run_locks(device, devices_up, run_id, wait_s=0.0):
 def busy_result(device, busy, failure):
     why, detail = busy
     if why == 'ceiling':
-        if detail >= MAX_MEMBER_RUNS:
-            return failure('busy', 'run limit: at most %d concurrent runs per member; wait for one' % detail, limit=detail)
-        return failure('busy', 'run limit: %d device(s) up, %d run(s) active; wait for one' % (detail, detail), limit=detail)
+        return failure('busy', 'run limit: %d device(s) up allow %d concurrent runs; wait for one' % (max(1, detail - 1), detail), limit=detail)
     if detail is None:
         return failure('busy', 'device busy: another script is starting here', device=device)
     since, mine = time.strftime('%H:%M:%SZ', time.gmtime(detail['started'])), detail.get('session', '') == SESSION.run_session()
@@ -2228,8 +2224,7 @@ def run_script(script, exec_cli, *, device=None, timeout=DEFAULT_TIMEOUT_S,
     if not os.access(goru_bin, os.X_OK):
         return failure('sandbox-unavailable', 'frostline-goru is missing or not executable')
 
-    # One run per member and device at a time (flock per device); at most `devices_up` runs of the member at once, never more
-    # than MAX_MEMBER_RUNS
+    # One run per member and device at a time (flock per device); at most `devices_up` + 1 runs of the member at once
     run_id = 'r-' + secrets.token_hex(6)
     locks, busy = acquire_run_locks(device, devices_up, run_id, wait)
     if locks is None:

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"frostline/domain/model"
+	"frostline/domain/status"
 )
 
 type scopeBook struct {
@@ -43,5 +44,22 @@ func TestTimeScaleIsTheDeviceRecordsAndOneWithoutIt(t *testing.T) {
 		if got, err := scope.TimeScale(t.Context(), device); err != nil || got != want {
 			t.Fatalf("%q: %d, %v, want %d", device, got, err, want)
 		}
+	}
+}
+
+func TestLiveDevicesAreTheSupervisedSessions(t *testing.T) {
+	t.Parallel()
+	row := func(id, state string) json.RawMessage {
+		return json.RawMessage(`{"id":"` + id + `","state":"` + state + `","supervisor_pid":7}`)
+	}
+	scope := &DeviceScope{
+		Book: scopeBook{records: map[string]json.RawMessage{
+			SoloSessionKey: row("a", "ready"), "two": row("b", "launching"), "gone": row("c", "ready"), "done": row("d", "ended"),
+			"broke": row("e", "failed"), "bgcache": row("f", "ready"), "torn": json.RawMessage(`{`),
+		}},
+		alive: func(s *status.Session) bool { return s.ID != "c" },
+	}
+	if got, err := scope.LiveDevices(t.Context()); err != nil || got != 2 {
+		t.Fatalf("%d live devices, %v, want 2", got, err)
 	}
 }

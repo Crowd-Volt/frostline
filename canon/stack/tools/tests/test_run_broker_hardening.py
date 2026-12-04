@@ -125,23 +125,20 @@ class AggregateBounds(Base):
         self.assertFalse(probe["ok"])
         self.assertIn("Failed to connect to bus", probe["error"])
 
-    def test_member_runs_are_capped_whatever_the_device_count(self) -> None:
+    def test_a_member_runs_one_script_more_than_the_devices_up(self) -> None:
         held = []
-        for k in range(RUN.MAX_MEMBER_RUNS):
-            locks, busy = RUN.acquire_run_locks(f"dev-{k}", 50, f"r-{k}")
+        for k in range(7):  # 6 devices up, the default of a team member's slots
+            locks, busy = RUN.acquire_run_locks(f"dev-{k}", 6, f"r-{k}")
             self.assertIsNotNone(locks, busy)
             held.append(locks)
         self.addCleanup(lambda: [h.release() for h in held])
-        locks, busy = RUN.acquire_run_locks("dev-extra", 50, "r-x")
+        locks, busy = RUN.acquire_run_locks("dev-extra", 6, "r-x")
         self.assertIsNone(locks)
-        self.assertEqual(busy, ("ceiling", RUN.MAX_MEMBER_RUNS))
+        self.assertEqual(busy, ("ceiling", 7))
         res = RUN.busy_result(
             "dev-extra", busy, lambda e, m, **d: dict(error=e, message=m, **d)
         )
-        self.assertIn(
-            f"at most {RUN.MAX_MEMBER_RUNS} concurrent runs per member",
-            res["message"],
-        )
+        self.assertIn("6 device(s) up allow 7 concurrent runs", res["message"])
 
     def test_a_busy_device_names_only_its_own_session_s_run(self) -> None:
         """REVIEW-2006 G3: the busy reply of a device another agent session's run holds gives no run id"""

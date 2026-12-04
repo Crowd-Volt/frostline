@@ -2000,7 +2000,7 @@
    "impl": "front",
    "agent": {
     "path": "on",
-    "doc": "Another device of yours with this same API; d stays the run's device. d.on(\"b\") and d.on({name: \"b\"}) are the same. It is not started for you: d.on(\"b\").up(\"App\") starts or attaches it, d.on(\"b\").tap(...) drives it, d.on(\"b\").down() stops it. A device another agent session owns (its a-ID, or the device its session recorded) is refused with error permission: a run reaches only its own session's devices and devices no session owns. Your devices up at once are capped, 3 unless the box's admin set another (\"device cap reached (N)\"; frostline device list lists them). d.watch runs only on the run's device.",
+    "doc": "Another device of yours with this same API; d stays the run's device. d.on(\"b\") and d.on({name: \"b\"}) are the same. It is not started for you: d.on(\"b\").up(\"App\") starts or attaches it, d.on(\"b\").tap(...) drives it, d.on(\"b\").down() stops it. A device another agent session owns (its a-ID, or the device its session recorded) is refused with error permission: a run reaches only its own session's devices and devices no session owns. A launch past your member slots on a team box (6 unless the admin set another; error busy, reason slots) or past what the box takes (error full) is refused; frostline device list lists them. d.watch runs only on the run's device.",
     "keywords": "second another multiple two devices device name create new multi user",
     "args": {"name": "string"},
     "reply": "FrostlineDevice",
