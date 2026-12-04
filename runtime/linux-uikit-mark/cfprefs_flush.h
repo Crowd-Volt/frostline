@@ -5,8 +5,12 @@
 //
 // One thread blocks in read() on the FIFO /frames/frostline-cfprefs-flush, so an idle device wakes nobody. A request is a line of
 // 16 hex digits. When every changed preference file is written the thread creates /frames/frostline-cfprefs-flushed-<those
-// digits>. The host side is canon/go/adapters/hostfacts/prefsflush_linux.go. Any process of the device can write the FIFO; all
-// that does is write the device's own preferences sooner.
+// digits>; when it cannot write (it never saw the synchronizer, or had no memory), frostline-cfprefs-unflushed-<those digits>.
+// The host side is canon/go/adapters/hostfacts/prefsflush_linux.go. Any process of the device can write the FIFO; all that does
+// is write the device's own preferences sooner.
+//
+// By design (REVIEW-2034 P3) an answer is best effort, not proof: a process of the device's account can read a request off the
+// FIFO and make the answer itself. All it gains is that its own device's recent preferences are lost, as without a flush.
 //
 // The writing is what the tick does. CoreFoundation's _CFPrefsSynchronizer keeps the changed sources in a set; its -synchronize
 // is a direct method that nothing outside can send, so this does the tick's three steps for each source in the set, which are
@@ -35,8 +39,9 @@
 
 #define FL_PREFS_FIFO "/frames/frostline-cfprefs-flush"
 #define FL_PREFS_DONE "/frames/frostline-cfprefs-flushed-"
+#define FL_PREFS_NOT "/frames/frostline-cfprefs-unflushed-"
 #define FL_PREFS_TOKEN 16
-#define FL_PREFS_ANSWERS 8   // per read: the host sends one; a flood leaves no more answer files than this a read (P2)
+#define FL_PREFS_ANSWERS 8   // answered per read, and answer files kept: the host sends one and removes its answer (P2)
 
 typedef void *fl_id;
 typedef void *fl_sel;
@@ -167,7 +172,7 @@ static void fl_prefs_write_all(void *ok) {
 
 static int fl_prefs_synchronize(void) {
     char *synchronizer = (char *)__atomic_load_n(&fl_prefs.synchronizer, __ATOMIC_ACQUIRE);
-    if (!synchronizer) return 1;   // none was made: no preference has changed
+    if (!synchronizer) return 0;   // never seen: none made yet, or made before the hook; either way nothing was written (P5)
     dispatch_queue_t queue = *(dispatch_queue_t *)(void *)(synchronizer + fl_prefs.queue);
     int ok = 0;
     if (queue) dispatch_sync_f(queue, &ok, fl_prefs_write_all);
@@ -181,6 +186,19 @@ static int fl_prefs_token(const char *line, size_t n) {
     return 1;
 }
 
+// One answer file for TOKEN. Only the last FL_PREFS_ANSWERS stay: the oldest goes first, so a flood, or a host that gave up,
+// never fills frames/. Called by the one thread.
+static void fl_prefs_answer(int written, const char *token) {
+    static char kept[FL_PREFS_ANSWERS][sizeof(FL_PREFS_NOT) + FL_PREFS_TOKEN];
+    static unsigned next;
+    char *path = kept[next++ % FL_PREFS_ANSWERS];
+    if (*path) unlink(path);
+    snprintf(path, sizeof(kept[0]), "%s%.*s", written ? FL_PREFS_DONE : FL_PREFS_NOT, FL_PREFS_TOKEN, token);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd >= 0) close(fd);
+    else *path = 0;   // not ours to remove
+}
+
 static void *fl_prefs_main(void *arg) {
     int fd = (int)(intptr_t)arg;
     char buf[512];
@@ -191,16 +209,14 @@ static void *fl_prefs_main(void *arg) {
         if (got <= 0) break;   // we hold a write end, so this is an error, not the end: stop rather than spin
         len += (size_t)got;
         // one synchronize answers every request that had arrived before it started
-        int synced = 0, answered = 0;
+        int written = -1, answered = 0;
         size_t start = 0;
         for (size_t i = 0; i < len; i++) {
             if (buf[i] != '\n') continue;
-            if (answered < FL_PREFS_ANSWERS && fl_prefs_token(buf + start, i - start) && (synced || (synced = fl_prefs_synchronize()))) {
+            if (answered < FL_PREFS_ANSWERS && fl_prefs_token(buf + start, i - start)) {
+                if (written < 0) written = fl_prefs_synchronize();
+                fl_prefs_answer(written, buf + start);
                 answered++;
-                char path[sizeof(FL_PREFS_DONE) + FL_PREFS_TOKEN];
-                snprintf(path, sizeof(path), FL_PREFS_DONE "%.*s", FL_PREFS_TOKEN, buf + start);
-                int done = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-                if (done >= 0) close(done);
             }
             start = i + 1;
         }

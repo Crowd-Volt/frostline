@@ -25,7 +25,7 @@ func flushDevice(t *testing.T) (state, prefix, frames string) {
 }
 
 // answer plays the device's side (runtime/linux-uikit-mark/cfprefs_flush.h): one request read from the FIFO, then its file.
-func answer(t *testing.T, frames string, reply bool) <-chan string {
+func answer(t *testing.T, frames, stem string) <-chan string {
 	t.Helper()
 	path := filepath.Join(frames, prefsFlushFIFO)
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
@@ -43,8 +43,8 @@ func answer(t *testing.T, frames string, reply bool) <-chan string {
 			return
 		}
 		token := strings.TrimSuffix(line, "\n")
-		if reply {
-			_ = os.WriteFile(filepath.Join(frames, prefsFlushedStem+token), nil, 0o600)
+		if stem != "" {
+			_ = os.WriteFile(filepath.Join(frames, stem+token), nil, 0o600)
 		}
 		asked <- token
 	}()
@@ -53,7 +53,7 @@ func answer(t *testing.T, frames string, reply bool) <-chan string {
 
 func TestFlushPreferencesAsksAndWaitsForTheAnswer(t *testing.T) {
 	state, prefix, frames := flushDevice(t)
-	asked := answer(t, frames, true)
+	asked := answer(t, frames, prefsFlushedStem)
 	if err := FlushPreferences(context.Background(), state, uint32(os.Getuid()), prefix); err != nil { //nolint:gosec // a uid
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestFlushPreferencesWithoutAFlusherSaysSoAtOnce(t *testing.T) {
 
 func TestFlushPreferencesGivesUpOnASilentFlusher(t *testing.T) {
 	state, prefix, frames := flushDevice(t)
-	asked := answer(t, frames, false)
+	asked := answer(t, frames, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	err := FlushPreferences(ctx, state, uint32(os.Getuid()), prefix) //nolint:gosec // a uid
@@ -87,10 +87,24 @@ func TestFlushPreferencesGivesUpOnASilentFlusher(t *testing.T) {
 	<-asked
 }
 
+func TestFlushPreferencesSaysAtOnceThatNothingWasWritten(t *testing.T) {
+	state, prefix, frames := flushDevice(t)
+	asked := answer(t, frames, prefsNotStem)
+	start := time.Now()
+	err := FlushPreferences(context.Background(), state, uint32(os.Getuid()), prefix) //nolint:gosec // a uid
+	if !errors.Is(err, ErrPrefsNotWritten) || time.Since(start) > time.Second {
+		t.Fatalf("%v after %s", err, time.Since(start))
+	}
+	<-asked
+	if left, _ := os.ReadDir(frames); len(left) != 1 {
+		t.Fatalf("the answer was not removed: %v", left)
+	}
+}
+
 func TestFlushPreferencesStaysBelowTheState(t *testing.T) {
 	state, _, _ := flushDevice(t)
 	other, _, frames := flushDevice(t)
-	answer(t, frames, true)
+	answer(t, frames, prefsFlushedStem)
 	link := filepath.Join(state, "dn-link")
 	if err := os.Symlink(filepath.Join(other, "dn-0000abcd"), link); err != nil {
 		t.Fatal(err)
