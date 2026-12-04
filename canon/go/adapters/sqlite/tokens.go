@@ -26,12 +26,19 @@ func validServeToken(t *ports.ServeToken) error {
 	return nil
 }
 
+// tokenWrite is tx for the token table. A member's serve and their token commands write this database at once, so a write
+// waits behind the others as long as an open does (openWait), not for one statement's busyWait: on a slow disk the queue of
+// writers is longer than that. A transaction that answered busy changed nothing, so it runs again.
+func (s *Store) tokenWrite(ctx context.Context, fn func(*sql.Tx) error) error {
+	return whileBusy(ctx, func(ctx context.Context) error { return s.tx(ctx, fn) })
+}
+
 // AddServeToken stores t. A name in use is ports.ErrServeTokenName; a full store is ports.ErrServeTokenLimit.
 func (s *Store) AddServeToken(ctx context.Context, t *ports.ServeToken) error {
 	if err := validServeToken(t); err != nil {
 		return err
 	}
-	return s.tx(ctx, func(tx *sql.Tx) error { return insertServeToken(ctx, tx, t) })
+	return s.tokenWrite(ctx, func(tx *sql.Tx) error { return insertServeToken(ctx, tx, t) })
 }
 
 func insertServeToken(ctx context.Context, tx *sql.Tx, t *ports.ServeToken) error {
@@ -66,13 +73,19 @@ func insertServeToken(ctx context.Context, tx *sql.Tx, t *ports.ServeToken) erro
 
 // RevokeServeToken deletes the token of that name and says whether there was one.
 func (s *Store) RevokeServeToken(ctx context.Context, name string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM serve_tokens WHERE name = ?`, name)
+	var n int64
+	err := s.tokenWrite(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM serve_tokens WHERE name = ?`, name)
+		if err != nil {
+			return fmt.Errorf("sqlite: revoke serve token: %w", err)
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return fmt.Errorf("sqlite: revoke serve token: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return false, fmt.Errorf("sqlite: revoke serve token: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("sqlite: revoke serve token: %w", err)
+		return false, err
 	}
 	return n > 0, nil
 }
@@ -120,7 +133,7 @@ func (s *Store) ReplaceServeTokens(ctx context.Context, tokens []ports.ServeToke
 			return err
 		}
 	}
-	return s.tx(ctx, func(tx *sql.Tx) error {
+	return s.tokenWrite(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM serve_tokens`); err != nil {
 			return fmt.Errorf("sqlite: replace serve tokens: %w", err)
 		}

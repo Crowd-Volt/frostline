@@ -1,6 +1,7 @@
 package sqlite_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"frostline/adapters/sqlite"
+	"frostline/ports"
 )
 
 // Many opens of one new database at once, each with its own handle as separate processes have: every one succeeds and writes.
@@ -102,6 +104,62 @@ func TestAnOpenOutlastsAnotherProcessHoldingTheLock(t *testing.T) {
 			}
 			if err := <-opened; err != nil {
 				t.Fatalf("the open after the lock was released: %v", err)
+			}
+		})
+	}
+}
+
+// A member's serve and their token commands write one database at once, so a write that follows a successful open waits behind
+// the other writers too: "round 4, open 12: sqlite: begin: database is locked" was the token added right after its open
+// (2026-12-04, a slow disk under 16 writers).
+func TestAServeTokenWriteOutlastsAnotherWriterHoldingTheLock(t *testing.T) {
+	t.Parallel()
+	row := serveToken(1)
+	wrapped := func(err error) error {
+		if err != nil {
+			return fmt.Errorf("write: %w", err)
+		}
+		return nil
+	}
+	for name, write := range map[string]func(context.Context, ports.ServeTokenBook) error{
+		"add": func(ctx context.Context, book ports.ServeTokenBook) error { return wrapped(book.AddServeToken(ctx, &row)) },
+		"revoke": func(ctx context.Context, book ports.ServeTokenBook) error {
+			_, err := book.RevokeServeToken(ctx, "none")
+			return wrapped(err)
+		},
+		"replace": func(ctx context.Context, book ports.ServeTokenBook) error {
+			return wrapped(book.ReplaceServeTokens(ctx, []ports.ServeToken{row}))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "serve.sqlite")
+			book, err := sqlite.OpenServeTokens(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = book.Close() })
+			other, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = other.Close() })
+			other.SetMaxOpenConns(1)
+			if _, err := other.ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
+				t.Fatal(err)
+			}
+			written := make(chan error, 1)
+			go func() { written <- write(t.Context(), book) }()
+			select {
+			case err := <-written:
+				t.Fatalf("the write did not wait for the lock: %v", err)
+			case <-time.After(3 * time.Second): // the span under test: past one statement's wait
+			}
+			if _, err := other.ExecContext(t.Context(), "COMMIT"); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-written; err != nil {
+				t.Fatalf("the write after the lock was released: %v", err)
 			}
 		})
 	}
