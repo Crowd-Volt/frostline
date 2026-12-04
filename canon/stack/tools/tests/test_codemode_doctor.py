@@ -105,18 +105,14 @@ class SandboxCheckRow(unittest.TestCase):
 
 
 class ServiceSideRow(unittest.TestCase):
-    def test_an_installed_kit_leaves_the_check_to_the_member_and_a_checkout_runs_it(
-        self,
-    ) -> None:
+    def test_an_installed_kit_and_a_checkout_both_run_the_check(self) -> None:
+        # the per-user core runs doctor as the account code mode runs as: no "service account" row (seal audit 12-04)
         with tempfile.TemporaryDirectory() as root:
             installed = FC.Config(
                 True, Path(root), Path(root) / "state", Path(root) / "cache"
             )
-            with mock.patch.object(RUN, "sandbox_check") as ran:
-                row = HC.codemode_check(installed)
-            ran.assert_not_called()
-            self.assertEqual((row["name"], row["status"]), (RUN.SANDBOX_CHECK, "warn"))
-            self.assertTrue(row["fix"].startswith("frostline doctor"))
+            with mock.patch.object(RUN, "sandbox_check", return_value=OK_ROW):
+                self.assertEqual(HC.codemode_check(installed), OK_ROW)
             checkout = FC.Config(
                 False, Path(root), Path(root) / "state", Path(root) / "cache"
             )
@@ -129,7 +125,7 @@ class ServiceSideRow(unittest.TestCase):
             "status": "warn",
             "checks": [
                 {"name": "arch", "status": "ok", "saw": "aarch64", "fix": None},
-                HC.codemode_check(type("C", (), {"installed": True})()),
+                dict(OK_ROW, status="warn"),
             ],
         }
         HC.merge_check(r, OK_ROW)

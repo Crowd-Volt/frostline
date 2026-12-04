@@ -344,12 +344,10 @@ def ptrace_scope_check(
 
 def codemode_check(cfg: object) -> dict[str, Any]:
     """Code mode's sandbox self-check: the real worker path (systemd scope, rlimits, no_new_privs, Landlock and seccomp in the
-    worker) started as the account that runs this check. An installed kit runs the host check as the service account, which
-    never runs code mode: then this row says so, and a member's client puts its own check in its place (merge_check)."""
+    worker) started as the account that runs this check, which is the account code mode runs as: the core is each account's own
+    since the per-user core (#1879), so there is no service account to skip it for (seal audit 12-04)."""
     import frostline_run as RUN
-    if getattr(cfg, 'installed', False):
-        return _check(RUN.SANDBOX_CHECK, 'warn', 'not checked as the service account: code mode runs as each member',
-                      'frostline doctor   (as a member: it starts the contained worker as that member)')
+    del cfg
     return RUN.sandbox_check()
 
 

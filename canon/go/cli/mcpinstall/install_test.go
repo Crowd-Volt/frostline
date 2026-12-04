@@ -449,6 +449,17 @@ func TestDryRunPrintsTheDiffAndWritesNothing(t *testing.T) {
 	l.missing(t, ".claude.json", ".claude/skills", ".cursor/mcp.json")
 }
 
+func TestADryRunWithNoAgentConfigShowsEveryAgent(t *testing.T) {
+	l := newLaptop(t)
+	out := l.ok(t, "--dry-run") // seal audit 12-04: it was a usage error, so a dry run could not show what install would do
+	for _, want := range []string{"Dry run: nothing is written.", "+[mcp_servers.frostline]", "@@ mcpServers.frostline @@"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	l.missing(t, ".claude.json", ".codex", ".cursor")
+}
+
 func TestWithNoClientNamedEveryAgentFoundHereIsSet(t *testing.T) {
 	l := newLaptop(t)
 	_, err := l.run(t)

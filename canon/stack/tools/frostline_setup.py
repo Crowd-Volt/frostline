@@ -3339,7 +3339,7 @@ def main(argv=None):
         res['log'] = ui.log_path
         shot = (res['prewarm'] or {}).get('screenshot')
         if prov.get('already'):
-            human = ['%s iOS %s is already set up. Nothing to do.' % (ui.mark('ok'), row['version']),
+            human = ['%s iOS %s is set up%s' % (ui.mark('ok'), row['version'], '. Nothing to do.' if (res['prewarm'] or {'skipped': 1}).get('skipped') else ': first launch checked'),
                      '  Next: frostline app add MyApp.app     (no app handy? frostline up settings)']
         else:
             human = ['', '%s iOS %s is ready  %s' % (ui.mark('ok'), row['version'], ui.c('2', '(%s)' % U.human_time(res['seconds']))),

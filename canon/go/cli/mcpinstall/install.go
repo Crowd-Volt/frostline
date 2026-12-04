@@ -259,6 +259,9 @@ func (m *Machine) Install(args []string) error {
 		}
 	}
 	chosen, err := choose(all, o.clients)
+	if err != nil && o.dryRun && len(o.clients) == 0 {
+		chosen, err = all, nil // a dry run on a machine with no agent config shows what each --client would write
+	}
 	if err != nil {
 		return err
 	}
