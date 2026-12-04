@@ -42,7 +42,9 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	// TrustedRoots lists the development roots a device trusts on its later launches (`device trust`), as status shows them.
 	TrustedRoots func(device string) []lifecycle.TrustedRoot
 	// Capture is the device's motion capture state (the observe family's: `motion status` was its verb), as status shows it; nil: none.
-	Capture    func(ctx context.Context, c *service.Request) json.RawMessage
+	Capture func(ctx context.Context, c *service.Request) json.RawMessage
+	// Usage is a device's use of the host (cpu, memory, time up) for its `device list` row; nil: none shown.
+	Usage      func(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsage
 	ServiceUID uint32
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -85,6 +86,11 @@ func (l *Lifecycle) BgFrozen() *lifecycle.BgPause { return ReadBgFrozen(l.agent(
 
 // LaunchAlias implements ports.LifecycleHost.
 func (l *Lifecycle) LaunchAlias() (internal, public string) { return LaunchAlias(l.State) }
+
+// DeviceUsage implements ports.LifecycleHost: what one of the account's devices used (the core runs as the account).
+func (l *Lifecycle) DeviceUsage(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsage {
+	return NewUsage(l.State, l.Roots.Cgroup, uint32(os.Getuid())).Device(of, now) // #nosec G115 -- a uid fits
+}
 
 // LocaleInstalled implements ports.LifecycleHost.
 func (l *Lifecycle) LocaleInstalled(name string) bool { return l.Locales.Installed(name) }

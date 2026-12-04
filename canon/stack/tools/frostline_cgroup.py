@@ -31,7 +31,7 @@ import os
 import re
 from pathlib import Path
 
-CGROUP_FILES = ('memory.events', 'memory.peak', 'memory.max', 'pids.events', 'pids.peak', 'pids.max')
+CGROUP_FILES = ('memory.events', 'memory.peak', 'memory.max', 'pids.events', 'pids.peak', 'pids.max', 'cpu.stat', 'cpu.pressure')   # cpu: usage (device list)
 UNIT_PREFIX = 'ios-linux-app-'
 UNIT_SUFFIX = '.service'
 MEMORY = 'unit-memory'      # frostline_runs.LIMITS: memory of the whole device (#12)

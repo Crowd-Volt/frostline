@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/appdata"
@@ -284,5 +285,46 @@ func TestAnAgentsUpSettlesItsClaimWithTheRunItMade(t *testing.T) {
 	// REVIEW-2008b L7: a person's up won the name between the claim and the launch; the device's record names the person's run
 	if got := strings.Join(launch(made, nil, "person-9-b"), ","); got != "sessa:b=" {
 		t.Errorf("the claim adopted a run this call did not make: %q", got)
+	}
+}
+
+// An agent's device list carries usage for its own session's devices only: another session's rows are dropped before their
+// usage is read, so a pinned or session-scoped caller never sees another device's cpu or memory (DESIGN-limits-usage section 4).
+func TestAnAgentsDeviceListUsageIsItsOwn(t *testing.T) {
+	rows := map[string]string{}
+	for _, d := range []string{"a-sessa", "a-sessb", "plain"} {
+		rows[d] = `{"id":"s-` + d + `","device":"` + d + `","run":"/r/` + d + `","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300}`
+	}
+	var asked []string
+	reads := psReads(t, rows)
+	reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+	reads.HostCPUs = func() []int { return []int{0} }
+	reads.Usage = func(of lifecycle.UsageOf, _ time.Time) *lifecycle.DeviceUsage {
+		asked = append(asked, of.Run)
+		cpu := 1.5
+		return &lifecycle.DeviceUsage{CPUS: &cpu, Source: "live"}
+	}
+	var buf bytes.Buffer
+	c := call(&buf)
+	c.Args = decoded(t, "device list", `{}`)
+	c.SetCustody(holdingA, nil, nil, nil)
+	c.RunOwnerOnly, c.Session = true, "sessa"
+	if out, err := (&Devices{Reads: reads}).Handle(context.Background(), c); err != nil || out.Err != nil {
+		t.Fatalf("%v %v", err, out.Err)
+	}
+	var reply struct {
+		Devices []struct {
+			Usage  map[string]any
+			Device string
+		}
+	}
+	if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+		t.Fatalf("%v %s", err, buf.String())
+	}
+	if len(reply.Devices) != 1 || reply.Devices[0].Device != "a-sessa" || reply.Devices[0].Usage["cpu_s"] != 1.5 {
+		t.Fatalf("rows = %+v", reply.Devices)
+	}
+	if strings.Join(asked, " ") != "/r/a-sessa" {
+		t.Fatalf("usage was read for %v", asked)
 	}
 }

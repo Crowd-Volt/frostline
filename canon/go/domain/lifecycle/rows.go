@@ -92,3 +92,24 @@ type TrustedRoot struct {
 	Error      string  `json:"error,omitempty"`
 	Bytes      int     `json:"bytes,omitempty"`
 }
+
+// UsageOf names what a device's usage is read from (DESIGN-limits-usage C1, C2): its launch unit while it runs, its run record's
+// stop counters once it has ended; Up and Ended are its record's t_up and ended (Unix seconds, 0 when unknown).
+type UsageOf struct {
+	Unit  string
+	Run   string
+	Up    float64
+	Ended float64
+	Live  bool
+}
+
+// DeviceUsage is what one device used of the host, as its `device list` row shows it. Source is "live" (read now from its
+// cgroup) or "stopped" (the counters its unit's stop hook kept); a field the source cannot say is left out.
+type DeviceUsage struct {
+	UpS          *float64 `json:"up_s,omitempty"`
+	CPUS         *float64 `json:"cpu_s,omitempty"`
+	MemBytes     *int64   `json:"mem_bytes,omitempty"`
+	MemPeakBytes *int64   `json:"mem_peak_bytes,omitempty"`
+	CPUWaitS     *float64 `json:"cpu_wait_s,omitempty"`
+	Source       string   `json:"source"`
+}

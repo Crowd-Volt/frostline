@@ -3,6 +3,7 @@ package ports
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/status"
@@ -33,4 +34,6 @@ type LifecycleHost interface {
 	LaunchAlias() (internal, public string)
 	// LocaleInstalled reports whether a caller's locale is installed (the marks it gets).
 	LocaleInstalled(name string) bool
+	// DeviceUsage is what one device used of the host (cpu, memory, time up), nil when nothing could be read.
+	DeviceUsage(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsage
 }

@@ -190,6 +190,14 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 		"internal": dname == bgDevice, "state": shown, "orphaned": !s.alive && !terminal(state), "app": app,
 		"device_type": h.deviceType(s, profiles), "prefix": nilIfEmpty(str(s.doc, "prefix")), "run": nilIfEmpty(str(s.doc, "run")),
 		"profile": profile, "cpu_budget": budget}
+	if h.Usage != nil {
+		up, _ := s.doc["t_up"].(float64)
+		ended, _ := s.doc["ended"].(float64)
+		of := lifecycle.UsageOf{Unit: str(s.doc, "unit"), Run: str(s.doc, "run"), Up: up, Ended: ended, Live: s.alive && !terminal(state)}
+		if use := h.Usage(of, h.now()); use != nil {
+			row["usage"] = use
+		}
+	}
 	return row
 }
 
