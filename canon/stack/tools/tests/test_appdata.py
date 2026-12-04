@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -123,6 +124,38 @@ class GeoDeviceCacheTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in kept.iterdir()), ['MapTiles.sqlitedb', 'x.sqlite'])   # no -wal, -shm or -journal
         with sqlite3.connect(kept / 'MapTiles.sqlitedb') as copy:
             self.assertEqual(copy.execute('select k from t').fetchall(), [(7,)])
+
+    def test_a_database_the_guest_holds_locked_is_left_for_next_time_and_never_stops_the_runner(self) -> None:
+        # 4.38.12 to 4.38.14: geod held its database, backup() retried for ever inside the runner's loop, and 15 s into a launch
+        # nothing was answered any more (relaunch timed out, the runner never parked, its time limit never came).
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        vault = u / 'Library/Caches/com.apple.geod/Vault'
+        wal = self.wal_db(vault / 'wal.db', 1)
+        wal.close()
+        wal = sqlite3.connect(vault / 'wal.db', isolation_level=None)
+        wal.execute('pragma locking_mode=exclusive')
+        wal.execute('insert into t values (2)')
+        rollback = sqlite3.connect(vault / 'rollback.db', isolation_level=None)
+        rollback.execute('create table t (k integer)')
+        rollback.execute('begin exclusive')
+        for p in vault.iterdir():
+            os.utime(p, (time.time() - 100, time.time() - 100))
+        self.put(vault / 'plain.pbd', b'still copied')
+        os.mkfifo(vault / 'fifo')   # an open() of it would wait for a writer
+        got: list = []
+        call = threading.Thread(target=lambda: got.append(self.geo(u, dev, seed=False)['geod']), daemon=True)
+        call.start()
+        call.join(30)
+        self.assertFalse(call.is_alive(), 'the copy waited for the guest')
+        self.assertEqual(got, [1])
+        self.assertEqual(os.listdir(dev / 'geod/Vault'), ['plain.pbd'])   # no half copy left
+        wal.close()
+        rollback.rollback()
+        rollback.close()
+        for p in vault.glob('*.db*'):
+            os.utime(p, (time.time() - 100, time.time() - 100))
+        self.assertEqual(self.geo(u, dev, seed=False)['geod'], 2)   # once let go
 
     def test_seeding_replaces_an_older_database_and_its_log_but_not_a_newer_one(self) -> None:
         dev = self.d / 'dev'
