@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -39,7 +40,7 @@ def _runner_geo_caches():
     if src is None:
         return None
     tree = ast.parse(src.read_text())
-    names = {'geo_caches', 'device_cache_merge'}
+    names = {'geo_caches', 'device_cache_merge', 'device_cache_held_copy'}
     body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in names)
             or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'DEVICE_CACHES' for t in n.targets))]
     ns = {'os': os, 'shutil': shutil, 'time': time, 'Path': Path, 'contextlib': contextlib, 'sqlite3': sqlite3}
@@ -125,20 +126,21 @@ class GeoDeviceCacheTest(unittest.TestCase):
         with sqlite3.connect(kept / 'MapTiles.sqlitedb') as copy:
             self.assertEqual(copy.execute('select k from t').fetchall(), [(7,)])
 
-    def test_a_database_the_guest_holds_locked_is_left_for_next_time_and_never_stops_the_runner(self) -> None:
+    def test_a_database_the_guest_holds_exclusively_is_copied_with_its_log_and_never_stops_the_runner(self) -> None:
         # 4.38.12 to 4.38.14: geod held its database, backup() retried for ever inside the runner's loop, and 15 s into a launch
-        # nothing was answered any more (relaunch timed out, the runner never parked, its time limit never came).
+        # nothing was answered any more (relaunch timed out, the runner never parked, its time limit never came). After that
+        # was bounded the file was skipped for as long as geod ran, which is every save: no launch ever kept the map caches.
         dev = self.d / 'dev'
         u = self.d / 'p/Users/runner'
         vault = u / 'Library/Caches/com.apple.geod/Vault'
-        wal = self.wal_db(vault / 'wal.db', 1)
-        wal.close()
+        self.wal_db(vault / 'wal.db', 1).close()
         wal = sqlite3.connect(vault / 'wal.db', isolation_level=None)
         wal.execute('pragma locking_mode=exclusive')
-        wal.execute('insert into t values (2)')
+        wal.execute('pragma wal_autocheckpoint=0')
+        wal.execute('insert into t values (2)')   # only in the log
         rollback = sqlite3.connect(vault / 'rollback.db', isolation_level=None)
         rollback.execute('create table t (k integer)')
-        rollback.execute('begin exclusive')
+        rollback.execute('begin exclusive')   # no log to take with it: left for next time
         for p in vault.iterdir():
             os.utime(p, (time.time() - 100, time.time() - 100))
         self.put(vault / 'plain.pbd', b'still copied')
@@ -148,14 +150,37 @@ class GeoDeviceCacheTest(unittest.TestCase):
         call.start()
         call.join(30)
         self.assertFalse(call.is_alive(), 'the copy waited for the guest')
-        self.assertEqual(got, [1])
-        self.assertEqual(os.listdir(dev / 'geod/Vault'), ['plain.pbd'])   # no half copy left
+        self.assertEqual(got, [2])
+        self.assertEqual(sorted(os.listdir(dev / 'geod/Vault')), ['plain.pbd', 'wal.db'])   # no log or half copy left
+        with contextlib.closing(sqlite3.connect(dev / 'geod/Vault/wal.db')) as copy:
+            self.assertEqual(copy.execute('select k from t order by k').fetchall(), [(1,), (2,)])
         wal.close()
         rollback.rollback()
         rollback.close()
-        for p in vault.glob('*.db*'):
+        os.utime(vault / 'rollback.db', (time.time() - 100, time.time() - 100))
+        self.assertGreaterEqual(self.geo(u, dev, seed=False)['geod'], 1)   # once let go
+        self.assertIn('rollback.db', os.listdir(dev / 'geod/Vault'))
+
+    def test_a_held_database_that_changes_while_it_is_copied_is_left_for_next_time(self) -> None:
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        vault = u / 'Library/Caches/com.apple.geod/Vault'
+        self.wal_db(vault / 'wal.db', 1).close()
+        wal = sqlite3.connect(vault / 'wal.db', isolation_level=None)
+        wal.execute('pragma locking_mode=exclusive')
+        wal.execute('insert into t values (2)')
+        for p in vault.iterdir():
             os.utime(p, (time.time() - 100, time.time() - 100))
-        self.assertEqual(self.geo(u, dev, seed=False)['geod'], 2)   # once let go
+        real = shutil.copyfile
+
+        def written_meanwhile(src: str | Path, out: str | Path) -> None:
+            real(src, out)
+            if str(src).endswith('-wal'):
+                os.utime(src, (time.time() - 99, time.time() - 99))
+        with mock.patch.object(shutil, 'copyfile', written_meanwhile):
+            self.assertEqual(self.geo(u, dev, seed=False)['geod'], 0)
+        self.assertEqual(os.listdir(dev / 'geod/Vault'), [])
+        wal.close()
 
     def test_seeding_replaces_an_older_database_and_its_log_but_not_a_newer_one(self) -> None:
         dev = self.d / 'dev'
