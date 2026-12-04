@@ -47,7 +47,9 @@ DEFAULT_MEMBER_SLOTS = 6
 SLOTS_DIR = os.path.join(proto.RUN_DIR, "slots")
 SLOT_LOCK = os.path.join(proto.RUN_DIR, "slots.lock")
 TEAM_LOCK = os.path.join(proto.RUN_DIR, "team.lock")
-SERVE_UNITS = (
+CLEANUP_TIMER = "frostline-gc.timer"  # the daily cleanup of the member's own state; install.sh enables only its account's
+MEMBER_UNITS = (
+    CLEANUP_TIMER,
     "frostline-core.socket",
     "frostline-serve.service",
     "frostline-mcp-broker.socket",
@@ -1103,8 +1105,8 @@ def prepare_member(pw: pwd.struct_passwd) -> str:
     done = systemctl_user(pw, "daemon-reload")
     # A call made before the account joined: its core was refused at every start until the start limit failed the socket. A failed
     # unit stays failed and keeps its count, so the join below would be refused too. Fails harmlessly for a unit that never ran.
-    systemctl_user(pw, "reset-failed", "frostline-core.service", *SERVE_UNITS)
-    done = systemctl_user(pw, "enable", "--now", *SERVE_UNITS)
+    systemctl_user(pw, "reset-failed", "frostline-core.service", *MEMBER_UNITS)
+    done = systemctl_user(pw, "enable", "--now", *MEMBER_UNITS)
     if done.returncode:
         raise refused(f"starting {pw.pw_name}'s units failed: {_last(done)}", "units")
     # A core that ran before the account was a member (the installing account's own after `team box`, or an account that used the box
@@ -1338,7 +1340,8 @@ def op_team_sync(
     conn: socket.socket | None, peer: PeerLike, req: dict[str, Any], fds: list[int]
 ) -> dict[str, Any]:
     """After a kit switch (root, the installer): every member's own units pick up the new kit. A member whose devices are up keeps its
-    running units until its next update; a unit that is not running is not started."""
+    running units until its next update; a unit that is not running is not started, except the cleanup timer, which members
+    who joined before MEMBER_UNITS had it lack."""
     team = load_team()
     if team is None:
         return {"ok": True, "restarted": [], "skipped": []}
@@ -1383,6 +1386,7 @@ def op_team_sync(
             continue
         try:
             systemctl_user(pw, "daemon-reload", timeout=30)
+            systemctl_user(pw, "enable", "--now", CLEANUP_TIMER, timeout=60)
             systemctl_user(
                 pw,
                 "try-restart",

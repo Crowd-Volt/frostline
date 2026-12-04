@@ -573,6 +573,34 @@ class Add(unittest.TestCase):
             )
         )
 
+    def test_a_member_gets_the_daily_cleanup_of_their_own_state(self) -> None:
+        enable = next(c for c in self.run_prepare(held=0) if " enable --now " in c)
+        self.assertIn("frostline-gc.timer", enable.split())
+
+    def test_a_kit_switch_gives_members_who_lack_it_the_cleanup_timer(self) -> None:
+        """Team box, 12-04: members moved from 4.38 had the cleanup timer disabled; only the installing account's was on."""
+        calls: list[str] = []
+
+        def fake(argv: list[str], timeout: float = 0) -> mock.Mock:
+            calls.append(" ".join(argv))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        member = {"uid": ME, "port": 7401, "net": 0, "slots": 6, "admin": True}
+        with (
+            box({"v": 1, "box_slots": 24, "members": {MYNAME: member}}),
+            mock.patch.object(ARB, "root_run", side_effect=fake),
+            mock.patch.object(
+                ARB, "as_member", side_effect=lambda pw, argv, *a, **k: fake(argv)
+            ),
+            mock.patch.object(ARB, "counts", return_value=(0, 0)),
+            mock.patch.object(ARB, "start_first_setup"),
+            mock.patch.object(ARB.os.path, "exists", return_value=True),
+        ):
+            reply = ARB.op_team_sync(None, peer(uid=0), {}, [])
+        self.assertEqual(reply["restarted"], [MYNAME], reply)
+        enabled = [c for c in calls if c.endswith("enable --now frostline-gc.timer")]
+        self.assertEqual(len(enabled), 1, calls)
+
     def test_init_is_refused_while_another_account_runs_devices(self) -> None:
         with (
             box(None) as d,
