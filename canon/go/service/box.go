@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"sync"
 
 	"frostline/domain/device"
@@ -42,6 +43,29 @@ func busy(reason, message string) *Failure {
 	return f
 }
 
+// Limit is the cap a refusal hit, as its `limit` object says it: the cap's name, its value now, how many it holds, and what it
+// counts (the account, a device, the box).
+type Limit struct {
+	Name  string `json:"name"`
+	Scope string `json:"scope"`
+	Value int    `json:"value"`
+	Used  int    `json:"used,omitempty"` // 0 when the cap does not say (a device queue full for the device or for one account)
+}
+
+// limitRefusal is busy for a call one of the core's caps refused: besides the reason it names the limit, the next step and, when
+// there is one, how the limit is raised (raise ""). The object carries reason too, so a JSON caller reads it beside the limit.
+func limitRefusal(reason, message string, limit Limit, next, raise string) *Failure {
+	f := busy(reason, message)
+	f.Next = next
+	f.SetText("reason", reason)
+	raw, _ := json.Marshal(limit)
+	f.Set("limit", raw)
+	if raise != "" {
+		f.SetText("raise", raise)
+	}
+	return f
+}
+
 // take holds a box place for uid's call, and returns what gives it back (idempotent). A store call (`_session`, `_owner`: short
 // reads and writes of the core's own database, made by the CLI's tools while a call of the same account runs) takes a place on
 // the store lane, outside MaxAdmitted, and never reaches a device, so a full or wedged device never keeps a call from reading who
@@ -51,13 +75,15 @@ func (b *box) take(uid uint32, store bool) (release func(), refused *Failure) {
 	defer b.mu.Unlock()
 	if store {
 		if b.stores >= StoreBound || b.storeBy[uid] >= MaxStorePerUID {
-			return nil, busy("queue-full", "the store already has its limit of calls queued; nothing was sent")
+			return nil, limitRefusal("queue-full", fmt.Sprintf("the store already has its limit of calls queued (%d on the box, %d for an account); nothing was sent", StoreBound, MaxStorePerUID),
+				Limit{Name: "store-calls", Scope: "box", Value: StoreBound, Used: b.stores}, "retry when a call ends", "")
 		}
 		b.stores++
 		b.storeBy[uid]++
 	} else {
 		if b.total >= MaxAdmitted {
-			return nil, busy("box-full", "the box already runs its limit of calls; nothing was sent")
+			return nil, limitRefusal("box-full", fmt.Sprintf("the box already runs its limit of %d calls; nothing was sent", MaxAdmitted),
+				Limit{Name: "box-calls", Scope: "box", Value: MaxAdmitted, Used: b.total}, "retry when a call ends", "")
 		}
 		b.total++
 	}

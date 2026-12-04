@@ -223,6 +223,9 @@ class CapacityRefusal(_Fl):
         self.assertEqual(f.extra['next'], f.extra['next_options'][0])
         self.assertTrue(any('frostline device list' in n for n in f.extra['next_options']))
         self.assertIn('takes 8 devices (8 CPUs)', f.message)
+        # the refusal names the limit it hit and how an administrator raises it
+        self.assertEqual(f.extra['limit'], {'name': 'devices', 'scope': 'box', 'value': 8, 'used': 8})
+        self.assertIn('FROSTLINE_MAX_DEVICES', f.extra['raise'])
 
     def test_full_box_human_output_has_one_next_line(self):
         # lab 4 L4-0254 (4.36 review): the human renderer printed next as a Python list ("['frostline ...', ...]")
@@ -245,6 +248,8 @@ class CapacityRefusal(_Fl):
             with self.assertRaises(self.FL.Fail) as e:
                 self.FL.capacity_check()
         self.assertIn('memory', e.exception.message)
+        self.assertEqual((e.exception.extra['limit']['name'], e.exception.extra['limit']['used']), ('memory', 1.2))
+        self.assertNotIn('raise', e.exception.extra)   # free memory is raised by stopping something, which next says
 
     def test_env_override_and_internal_devices_ignored(self):
         os.environ['FROSTLINE_MAX_DEVICES'] = '7'

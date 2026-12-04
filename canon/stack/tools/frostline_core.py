@@ -3251,12 +3251,12 @@ def capacity_check(evict=True):
             b['pool_yielded'] = evicted   # lab 3 v198 (REVIEW-1266 P1-1/P3): how many, never whose
     if why is None:
         return b
+    lim = {'name': 'devices', 'scope': 'box', 'value': b['max_devices'], 'used': len(held)} if len(held) >= b['max_devices'] else {'name': 'memory', 'scope': 'box', 'value': b['ram_needed_gb'], 'used': b['mem_available_gb']}
     held = [h for h in held if not h.get('pool')]   # a standby is the host's: never named as a device to stop
     nxt = [_next_down(h) for h in held][:1]
-    nxt.append('frostline device list   (who holds what)')
-    # lab 4 L4-0254 (4.36 review): `next` is one actionable command, as in every other refusal (human output printed the
-    # list's Python repr); the alternatives go in next_options
-    raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt[0], next_options=nxt)
+    nxt += ['frostline device list   (who holds what)'] + ([] if lim['name'] == 'memory' else ['an administrator sets FROSTLINE_MAX_DEVICES=N for the Frostline service (systemctl --user edit frostline-core, then systemctl --user restart frostline-core)'])
+    # lab 4 L4-0254 (4.36 review): `next` is one actionable command, as in every other refusal; the alternatives go in next_options
+    raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt[0], next_options=nxt, limit=lim, **({} if lim['name'] == 'memory' else {'raise': nxt[-1]}))
 
 
 def allocate_cpus(want, slots):

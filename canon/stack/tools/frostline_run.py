@@ -1633,7 +1633,7 @@ class Broker:
                                    'unverified stops it; the other devices go on'}
             if self.calls >= self.max_calls:
                 self.limit_hit = True
-                limit = {'ok': False, 'error': 'call-limit', 'message': 'exceeded %d inner calls in one run' % self.max_calls}
+                limit = {'ok': False, 'error': 'call-limit', 'message': 'exceeded %d inner calls in one run; split the script into runs' % self.max_calls, 'limit': {'name': 'run-calls', 'scope': 'run', 'value': self.max_calls, 'used': self.calls}}
                 verb = (req.get('op') if isinstance(req, dict) else None)
                 self._record(self.calls + 1, {'call': {'verb': str(verb)[:40], 'target': '', 'ms': 0, 'settled': None, 'ok': False},
                                               'error': 'call-limit', 'message': limit['message']}, True)
@@ -2290,7 +2290,7 @@ def acquire_run_locks(device, devices_up, run_id, wait_s=0.0):
 def busy_result(device, busy, failure):
     why, detail = busy
     if why == 'ceiling':
-        return failure('busy', 'run limit: %d concurrent runs (your device slots on a team box, else your devices up, plus one); wait for one' % detail, limit=detail)
+        return failure('busy', 'run limit: %d concurrent runs (your device slots on a team box, else your devices up, plus one); wait for one' % detail, limit={'name': 'runs', 'scope': 'account', 'value': detail, 'used': detail}, next='retry when one of your runs ends', **{'raise': 'start another device: each adds one run'})
     if detail is None:
         return failure('busy', 'device busy: another script is starting here', device=device)
     since, mine = time.strftime('%H:%M:%SZ', time.gmtime(detail['started'])), detail.get('session', '') == SESSION.run_session()
@@ -2562,7 +2562,7 @@ def run_script(script, exec_cli, *, device=None, timeout=DEFAULT_TIMEOUT_S,
         if timed_out:
             err_kind, err_msg = 'timeout', f'script ran past its {timeout_advice(timeout)}'
         elif broker.limit_hit:
-            err_kind, err_msg = 'call-limit', 'exceeded %d inner calls in one run' % max_calls
+            err_kind, err_msg = 'call-limit', 'exceeded %d inner calls in one run; split the script into runs' % max_calls
         elif not ok:
             if rc in (-signal.SIGXCPU, 128 + signal.SIGXCPU, -signal.SIGKILL, 128 + signal.SIGKILL):
                 err_kind = 'cpu-limit'

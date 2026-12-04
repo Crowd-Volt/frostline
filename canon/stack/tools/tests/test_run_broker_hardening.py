@@ -139,6 +139,10 @@ class AggregateBounds(Base):
             "dev-extra", busy, lambda e, m, **d: dict(error=e, message=m, **d)
         )
         self.assertIn("run limit: 7 concurrent runs", res["message"])
+        self.assertEqual(
+            res["limit"], {"name": "runs", "scope": "account", "value": 7, "used": 7}
+        )
+        self.assertIn("raise", res)
 
     def test_a_busy_device_names_only_its_own_session_s_run(self) -> None:
         """REVIEW-2006 G3: the busy reply of a device another agent session's run holds gives no run id"""

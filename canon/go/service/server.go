@@ -429,7 +429,8 @@ func (s *Server) handle(raw *net.UnixConn) {
 		return
 	}
 	if !s.takeSlot(kuid) {
-		s.refuse(c, "", wire.OutputHuman, busy("connections", fmt.Sprintf("this account already has %d Frostline connections open", MaxCallShare+MaxStoreConns)))
+		s.refuse(c, "", wire.OutputHuman, limitRefusal("connections", fmt.Sprintf("this account already has %d Frostline connections open; retry when one ends", MaxCallShare+MaxStoreConns),
+			Limit{Name: "connections", Scope: "account", Value: MaxCallShare + MaxStoreConns, Used: MaxCallShare + MaxStoreConns}, "retry when one of your calls ends", ""))
 		return
 	}
 	defer s.dropSlot(kuid)
@@ -618,7 +619,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	releaseCall, open, ok := s.takeCall(p.UID, up, verb.Name == "up", store, diag)
 	if !ok {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", open)))
+		s.refuse(c, string(w.Verb), w.Output, callShareRefusal(open, store, diag))
 		return
 	}
 	var slotOnce sync.Once

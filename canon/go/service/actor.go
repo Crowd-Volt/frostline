@@ -10,6 +10,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"runtime/debug"
 	"runtime/pprof"
@@ -337,7 +338,8 @@ func busyAnswer(reason device.Busy, id wire.DeviceID) *Failure {
 		return busy(string(reason), "device "+string(id)+" is taking too many calls at once; nothing was sent")
 	case device.QueueFull:
 	}
-	return busy(string(device.QueueFull), "device "+string(id)+" already has its limit of calls queued; nothing was sent")
+	return limitRefusal(string(device.QueueFull), fmt.Sprintf("device %s already has its limit of calls queued (%d, %d of them one account's); nothing was sent", id, QueueBound, MaxPerUIDPerDevice),
+		Limit{Name: "device-queue", Scope: "device", Value: QueueBound}, "retry when the device's calls end", "")
 }
 
 // leftAnswer is the answer of a call whose caller gave up while it waited (its deadline, a cancel): nothing was sent.
