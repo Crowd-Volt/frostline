@@ -902,7 +902,8 @@ func (s *supervisor) iter() (int, bool) {
 	if lexists(s.stopFile) {
 		return s.resumeEnd("stop"), true
 	}
-	if os.Getenv("FROSTLINE_RESIDENT_TEST_PANIC") == "step" && s.cur != nil {
+	// the test of a panic with a step in flight names a file its step writes once it and its own child are running
+	if os.Getenv("FROSTLINE_RESIDENT_TEST_PANIC") == "step" && s.cur != nil && lexists(os.Getenv("FROSTLINE_RESIDENT_TEST_PANIC_AFTER")) {
 		panic("test: a step is in flight")
 	}
 	now := wall()

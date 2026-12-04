@@ -155,7 +155,7 @@ func TestRunDispatchesDevicesToSocket(t *testing.T) {
 		{"leading equals form", "selected", []string{"--device=selected", "device", "list", "--json"}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), testHang)
 			defer cancel()
 			dir, dirErr := os.MkdirTemp("/tmp", "flc") //nolint:usetesting // Short Unix socket path on CI.
 			if dirErr != nil {
@@ -203,6 +203,10 @@ func replyToDevices(listener net.Listener, device wire.DeviceID) error {
 	})
 }
 
+// testHang is the hang guard of a call between a test's front and its stand-in core. No test here is about how long a call
+// takes: at three seconds a loaded runner's setup alone passed it, and the dial answered "i/o timeout" (12-04).
+const testHang = time.Minute
+
 func serveTestCall(listener net.Listener, reply func(*wire.Conn, *wire.Call) error) error {
 	socket, err := listener.Accept()
 	if err != nil {
@@ -213,7 +217,7 @@ func serveTestCall(listener net.Listener, reply func(*wire.Conn, *wire.Call) err
 	if !ok {
 		return errors.New("expected Unix socket")
 	}
-	conn, err := wire.NewServerConn(unix, time.Now().Add(3*time.Second))
+	conn, err := wire.NewServerConn(unix, time.Now().Add(testHang))
 	if err != nil {
 		return err
 	}
@@ -237,7 +241,7 @@ func TestInstalledKitIgnoresCallerHomeOverride(t *testing.T) {
 }
 
 func TestInternalScreenshotPublishesThroughSymlinkedAncestor(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testHang)
 	defer cancel()
 	folder, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -438,7 +442,7 @@ func fakeDispatch(t *testing.T, markers, argv []string, reply func(*wire.Conn, *
 
 func fakeDispatchWithInput(t *testing.T, markers, argv []string, input io.Reader, coreOnly bool, reply func(*wire.Conn, *wire.Call) error) (int, string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testHang)
 	defer cancel()
 	dir, err := os.MkdirTemp("/tmp", "flc") //nolint:usetesting // sun_path is shorter than long CI worktree paths.
 	if err != nil {

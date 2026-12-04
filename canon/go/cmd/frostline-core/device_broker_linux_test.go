@@ -553,6 +553,10 @@ func serveTestBroker(t *testing.T, broker deviceBroker, listener brokerAcceptor)
 	})
 }
 
+// brokerGuard is the hang guard of the test's own two sockets. The broker bounds each operation itself; a guard of three
+// seconds was shorter than that, and a reply of the largest size passed it under -race on a loaded runner (12-03, 5 runs).
+func brokerGuard() time.Time { return time.Now().Add(2 * brokerOperation) }
+
 func dialTestBroker(t *testing.T, listener *net.UnixListener) *wire.Conn {
 	t.Helper()
 	addr, ok := listener.Addr().(*net.UnixAddr)
@@ -563,7 +567,7 @@ func dialTestBroker(t *testing.T, listener *net.UnixListener) *wire.Conn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deadlineErr := conn.SetDeadline(time.Now().Add(3 * time.Second)); deadlineErr != nil {
+	if deadlineErr := conn.SetDeadline(brokerGuard()); deadlineErr != nil {
 		_ = conn.Close()
 		t.Fatal(deadlineErr)
 	}
@@ -619,7 +623,7 @@ func serveTestResident(listener *net.UnixListener, methods chan<- string, replie
 		}
 		func() {
 			defer conn.Close() //nolint:errcheck // one reply per connection
-			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+			_ = conn.SetDeadline(brokerGuard())
 			var header [4]byte
 			if _, err = io.ReadFull(conn, header[:]); err != nil {
 				return

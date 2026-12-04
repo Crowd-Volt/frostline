@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"frostline/api/wire"
 	"frostline/cli/compare"
@@ -63,7 +62,7 @@ func TestARelativeAppWordFromAnUnsearchableWorkingDirectoryReachesTheCore(t *tes
 func inARelativeAppWordFromAnUnsearchableWorkingDirectoryReachesTheCore(t *testing.T) {
 	for verb, words := range map[string][]string{"up": {"up", "settings"}, "relaunch": {"relaunch", "--app", "settings"}} {
 		t.Run(verb, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), testHang)
 			defer cancel()
 			dir, err := os.MkdirTemp("/tmp", "flc") //nolint:usetesting // Short Unix socket path on CI.
 			if err != nil {
@@ -179,7 +178,7 @@ func TestAnUnsearchableWorkingDirectoryStillReachesTheCore(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root searches every directory")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testHang)
 	defer cancel()
 	dir, err := os.MkdirTemp("/tmp", "flc") //nolint:usetesting // Short Unix socket path on CI.
 	if err != nil {

@@ -269,7 +269,8 @@ if '--step' in args:
     if ev == os.environ.get('T_SLOW_STEP') and not (os.environ.get('T_SLOW_ONCE') and os.path.exists(os.path.join(T, 'slow.pids'))):
         slow = float(os.environ.get('T_SLOW_STEP_S', '60'))
         g = subprocess.Popen(['sleep', str(slow)])
-        open(os.path.join(T, 'slow.pids'), 'w').write('%d %d' % (os.getpid(), g.pid))
+        open(os.path.join(T, 'slow.tmp'), 'w').write('%d %d' % (os.getpid(), g.pid))
+        os.rename(os.path.join(T, 'slow.tmp'), os.path.join(T, 'slow.pids'))   # there means: whole, both running
         time.sleep(slow)
     print(json.dumps({'event': ev, 'done': True, 'control': os.path.join(T, 'control')}))
     sys.exit(0)
@@ -535,7 +536,9 @@ class ParkedSupervisor(unittest.TestCase):
         self.assertIn('lock=True', self.events())
 
     def test_panic_with_a_step_in_flight_reaps_it_and_goes_back(self):
-        p = self.start(FROSTLINE_RESIDENT_TEST_PANIC='step', T_SLOW_STEP='boot')
+        # after the step has said its pids: a panic as soon as the step was started reaped it before it had (12-04)
+        p = self.start(FROSTLINE_RESIDENT_TEST_PANIC='step', FROSTLINE_RESIDENT_TEST_PANIC_AFTER=str(self.t / 'slow.pids'),
+                       T_SLOW_STEP='boot')
         with open(self.t / 'timeline.jsonl', 'a') as f:
             f.write(json.dumps({'event': 'first-ui-frame', 'wall': time.time()}) + '\n')
         self.assertTrue(wait_for(lambda: 'resume stay' in self.events(), 15), self.events())
@@ -703,7 +706,10 @@ print(FR.park('runner', rec, resume, tools_dir=os.environ['T_BINDIR']))
 class ParkedRunner(unittest.TestCase):
     """go-device-worker r2/r3: the runner personality waits and execs back for each event; it never reads the channel
     and never reaps a child"""
-    def run_case(self, env_extra=None, act=None, parks=True):
+    def run_case(self, env_extra=None, act=None):
+        """-> what the resumed runner saw. With ACT, it is called on the parked runner. An event the record itself times
+        (a bound, a deferred check, a death) needs no look at the park: only a parked worker answers with it, and a loaded
+        box can be later than the timer."""
         binary = worker_binary()
         if binary is None:
             self.skipTest('no Go toolchain')
@@ -712,10 +718,10 @@ class ParkedRunner(unittest.TestCase):
             script.write_text(FAKE_RUNNER)
             env = dict(os.environ, T_DIR=t, T_TOOLS=str(TOOLS), T_BINDIR=str(binary.parent), **(env_extra or {}))
             p = subprocess.Popen([sys.executable, '-B', str(script), 'RUNNER_TOKEN'], env=env, stdout=subprocess.PIPE, text=True)
-            if parks:
-                self.assertTrue(wait_for(lambda: comm(p.pid) == COMM or p.poll() is not None, 10))
-                self.assertIsNone(p.poll())
             if act is not None:
+                # a hang guard, not a speed claim: starting the interpreter and the worker took over 10 s on a loaded box
+                self.assertTrue(wait_for(lambda: comm(p.pid) == COMM or p.poll() is not None, 60))
+                self.assertIsNone(p.poll())
                 time.sleep(0.3)
                 act(p, Path(t))
             out, _ = p.communicate(timeout=30)
@@ -778,19 +784,23 @@ class ParkedRunner(unittest.TestCase):
         """r4: the unrequested-exit grace wait ends on run.sh's teardown mark; an ordinary park ignores the file"""
         mark = lambda p, t: (t / 'control' / 'teardown').write_text('')
         self.assertEqual(self.run_case({'T_GRACE': '1'}, act=mark)['event'], 'teardown')
-        self.assertEqual(self.run_case({'T_BOUND': '2'}, act=mark)['event'], 'bound')
+        def mark_then_ask(p: subprocess.Popen, t: Path) -> None:
+            mark(p, t)
+            time.sleep(0.3)   # a park that honoured the mark has gone back by now, and answers `teardown`
+            self._request(t)
+        self.assertEqual(self.run_case(act=mark_then_ask)['event'], 'relaunch')
         self.assertEqual(self.run_case({'T_BOUND': '2', 'T_MARK': '1'})['event'], 'bound')
-        self.assertEqual(self.run_case({'T_GRACE': '1', 'T_MARK': '1'}, parks=False)['event'], 'teardown')
+        self.assertEqual(self.run_case({'T_GRACE': '1', 'T_MARK': '1'})['event'], 'teardown')
 
     def test_sigint_goes_back(self):
         self.assertEqual(self.run_case(act=lambda p, t: os.kill(p.pid, signal.SIGINT))['event'], 'interrupt')
 
     def test_refusal_hands_the_original_record_back(self):
-        r = self.run_case({'T_BADFD': '1'}, parks=False)
+        r = self.run_case({'T_BADFD': '1'})
         self.assertEqual((r['event'], r['original']), ('stay', True))
 
     def test_panic_goes_back_to_python(self):
-        r = self.run_case({'FROSTLINE_RESIDENT_TEST_PANIC': 'loop'}, parks=False)
+        r = self.run_case({'FROSTLINE_RESIDENT_TEST_PANIC': 'loop'})
         self.assertEqual(r['event'], 'stay')
         self.assertIn('panic', r['why'])
 

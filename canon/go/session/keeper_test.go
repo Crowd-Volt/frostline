@@ -389,9 +389,51 @@ func TestKeeperKeepsTheSessionWhenTheDownFailsWithoutAnAnswer(t *testing.T) {
 	}
 }
 
-// TestKeeperWaitsOnEventsNotOnATimer runs the keeper with the kernel's events: the connection's process exits, the keeper notices
-// at once (a pidfd), and the device goes down when the grace ends (a deadline), not at the next look.
+// TestKeeperWaitsOnEventsNotOnATimer: the keeper's own watcher returns for the connection's exit (a pidfd) and for the end of
+// the grace (a deadline), and never for a look on a timer.
 func TestKeeperWaitsOnEventsNotOnATimer(t *testing.T) {
+	store := testStore(t)
+	child := exec.CommandContext(t.Context(), "sleep", "600")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Wait() })
+	record, err := store.StartAnonymous(StartOptions{Kind: KindMCP, PID: child.Process.Pid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watcher := newWatcher(store.Root())
+	t.Cleanup(watcher.close)
+	if watcher.waiter == nil {
+		t.Skip("no inotify instance is left to this user: the keeper looks on a timer then, by design")
+	}
+	// Neither wait is bounded from above: a loaded runner ended a 1.3 s keeper after 5.96 s (12-04). A look on a timer
+	// shows as a wait that returns with nothing to tell, and load cannot make a correct one do that.
+	const quiet = watchLook + watchLook/2
+	returned := make(chan error, 1)
+	go func() { returned <- watcher.await(t.Context(), record, true, time.Time{}) }()
+	select {
+	case err = <-returned:
+		t.Fatalf("the wait on a live connection returned with nothing happening: %v", err)
+	case <-time.After(quiet):
+	}
+	if err = child.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-returned; err != nil { // the exit ends it: it has no deadline
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(quiet)
+	if err = watcher.await(t.Context(), record, false, deadline); err != nil {
+		t.Fatal(err)
+	}
+	if early := time.Until(deadline); early > 0 {
+		t.Fatalf("the wait for the end of the grace returned %v before it", early)
+	}
+}
+
+// TestKeeperEndsASessionWhoseConnectionLeft: the real watcher, from a live connection through its grace to the teardown.
+func TestKeeperEndsASessionWhoseConnectionLeft(t *testing.T) {
 	store := testStore(t)
 	teardown, _ := fakeTeardown(t)
 	child := exec.CommandContext(t.Context(), "sleep", "0.3")
@@ -409,13 +451,11 @@ func TestKeeperWaitsOnEventsNotOnATimer(t *testing.T) {
 	go func() { _ = child.Wait() }()
 	began := time.Now()
 	stop, err := (&Keeper{Store: store, Teardown: teardown}).Run(t.Context(), record.ID)
-	took := time.Since(began)
 	if err != nil || stop != StopLeft {
 		t.Fatalf("keeper stopped with %q, %v", stop, err)
 	}
-	// 0.3 s of connection and the 1 s grace; a one-second look would make it 2 s.
-	if took < 1200*time.Millisecond || took > 1900*time.Millisecond {
-		t.Fatalf("the keeper took %v: a connection that left at 0.3 s and a 1 s grace end at about 1.3 s", took)
+	if took := time.Since(began); took < time.Duration(grace)*time.Second {
+		t.Fatalf("the keeper took %v: the connection has to be gone for the whole grace", took)
 	}
 }
 
