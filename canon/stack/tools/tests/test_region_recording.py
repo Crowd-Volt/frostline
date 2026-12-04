@@ -532,6 +532,17 @@ class Regions(unittest.TestCase):
 
 @unittest.skipUnless(_worker(), "requires a built goru worker")
 class WatchBridge(unittest.TestCase):
+    def setUp(self) -> None:
+        # a watch reserves room in the token's area: here a ledger, a spool and a disk floor of this test's own. The box's
+        # free disk and other tests' reservations refused it `space` on a check runner with 9.9 GB free (12-03).
+        own = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        for name, value in (
+            ("CONF", own / "conf"),
+            ("SPOOL", own / "spool"),
+            ("MIN_FREE", -(1 << 62)),
+        ):
+            self.enterContext(mock.patch.object(run.AUTH, name, value))
+
     def test_scoped_watch_runs_callback_between_ready_and_stop_and_attaches_one_image(
         self,
     ) -> None:

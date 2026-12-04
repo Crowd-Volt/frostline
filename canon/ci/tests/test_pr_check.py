@@ -69,6 +69,14 @@ class T(unittest.TestCase):
 '''
 
 
+REFUSED = '''
+import unittest
+class T(unittest.TestCase):
+    def test_wants_room(self):
+        self.assertTrue(False, {'ok': False, 'error': 'space', 'message': 'operation refused (space)'})
+'''
+
+
 class PrCheck(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.TemporaryDirectory()
@@ -141,6 +149,24 @@ class PrCheck(unittest.TestCase):
     def test_a_test_process_has_no_signal_handler_of_the_check_for_its_forked_children_to_inherit(self):
         rc, out = self.run_check('--suite', self.suite('s', test_signals=SIGNALS))
         self.assertEqual(rc, 0, out)
+
+    # ---- a box short of disk
+
+    def test_tests_refused_for_disk_space_on_a_short_box_decide_nothing(self):
+        self.env['FROSTLINE_PR_CHECK_DISK_FLOOR'] = '1000000G'
+        rc, out = self.run_check('--suite', self.suite('s', test_room=REFUSED))
+        self.assertEqual(rc, 2, out)
+        self.assertRegex(out, r'PR-CHECK tests CANNOT RUN: every failing test was refused for disk space and only [0-9.]+ \wB is free on ')
+        self.assertRegex(out, r'(?m)^PR-CHECK CANNOT RUN \d+s')
+
+    def test_a_space_refusal_with_disk_to_spare_or_beside_another_failure_is_a_failure(self):
+        self.env['FROSTLINE_PR_CHECK_DISK_FLOOR'] = '1K'
+        rc, out = self.run_check('--suite', self.suite('s', test_room=REFUSED))
+        self.assertEqual(rc, 1, out)
+        self.env['FROSTLINE_PR_CHECK_DISK_FLOOR'] = '1000000G'
+        rc, out = self.run_check('--suite', self.suite('t', test_room=REFUSED, test_broken=BROKEN))
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn('CANNOT RUN', out)
 
     # ---- the temporary folder
 

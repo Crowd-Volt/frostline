@@ -169,6 +169,37 @@ HOST_MODULES = {'PIL': 'sudo apt-get install -y python3-pil', 'numpy': 'sudo apt
 
 SUITE_TIMEOUT = 900
 
+# A box short of disk makes the product refuse work (`space`: serve's 10 GiB floor, the core's archive ledger). A test that met
+# such a refusal says nothing about the change: under this much free disk, a run whose failing tests were all refused that way
+# is CANNOT RUN, not FAIL (check-runner2 with 9.9 GB free, 12-03).
+DISK_FLOOR = 15 << 30
+SPACE_REFUSAL = re.compile(r"refused \(space\)|[\"']error[\"']: ?[\"']space[\"']|below its free-space floor|the box is short of disk")
+SHORT_OF_DISK = []   # the CANNOT RUN sentence of this run, when its failing tests were refused for disk space
+
+
+def disk_floor():
+    given = os.environ.get('FROSTLINE_PR_CHECK_DISK_FLOOR')
+    return size_arg(given) if given else DISK_FLOOR
+
+
+def short_of_disk(paths):
+    """-> (free bytes, path) of the fullest filesystem of PATHS when it is under the floor, else None"""
+    seen = []
+    for path in paths:
+        try:
+            st = os.statvfs(path)
+        except OSError:
+            continue
+        seen.append((st.f_bavail * st.f_frsize, str(path)))
+    worst = min(seen, default=None)
+    return worst if worst and worst[0] < disk_floor() else None
+
+
+def refused_for_space(out):
+    """True when OUT is a unittest run whose every failed test shows a refusal for disk space."""
+    failed = [block for block in re.split(r'^={20,}$', out, flags=re.M) if re.match(r'\s*(ERROR|FAIL): ', block)]
+    return bool(failed) and all(SPACE_REFUSAL.search(block) for block in failed)
+
 # The machine-wide slots (see the docstring). The folder is fixed, not under TMPDIR: every lane on the box must meet in it.
 # (2026-11-21: a check is no longer one core: it runs worker_allowance() test processes, the CPUs divided among the slots held, so
 # the slots now bound how many checks start at once, and the CPUs bound how many test processes run.)
@@ -1058,6 +1089,7 @@ def finish_suite(sr):
     -> (failed: bool, line: str, rerun_passed: [names], leftovers: [(entry, test or None)])"""
     suite = sr.suite
     bad, rerun_passed = list(sr.bad), []
+    other = bool(bad)                                        # a failure that is not a refusal for disk space
     pairs = []                                               # (a job's TMPDIR, {entry: the test that made it}, whether a failed test may be excused)
     for job in sr.jobs:
         if job.tmp is not None:
@@ -1071,6 +1103,7 @@ def finish_suite(sr):
             if rc2 != 0:
                 with _say_lock:
                     say(out2[-8000:])
+                other = other or rec2 is None or not refused_for_space(out2)
                 bad.append(f'unittest {len(again)} failed twice' + (' (and the rerun did not finish)' if rec2 is None else ''))
             rerun_passed += [t for t in failed if t not in again]
             pairs.append((job.tmp, (rec2 or {}).get('made', {}), False))
@@ -1080,6 +1113,7 @@ def finish_suite(sr):
             else:
                 with _say_lock:
                     say(out2[-6000:])
+                other = True
                 bad.append(f'script {job.script.name} exit {rc2} twice')
             pairs.append((job.tmp, job.res['made'], False))
     # What is still in each job's TMPDIR. A test that failed its first try may have skipped its own clean-up: its entries are listed with
@@ -1098,6 +1132,8 @@ def finish_suite(sr):
         what += f' rerun_passed={len(rerun_passed)}'
     if any(j.kind == 'units' for j in sr.jobs) and sr.ran == 0 and not bad:
         bad.append('unittest ran 0 tests')
+        other = True
+    sr.space_only = bool(bad) and not other
     if bad:
         return True, (f'PR-CHECK tests FAIL {what}: ' + '; '.join(bad)
                       + f' (same run locally: python3 canon/ci/pr_check.py --suite {suite})'), rerun_passed, leftovers
@@ -1340,6 +1376,13 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
     skipped = {(sr.suite, test): why for sr in runs for job in sr.jobs + sr.retries if job.kind == 'units'
                for test, why in (job.res.get('rec') or {}).get('skipped', [])}
     rc = max(rc, skip_report(skipped, bool(os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER'))))
+    SHORT_OF_DISK.clear()
+    failing = [sr for sr in runs if sr.done[0]]
+    short = short_of_disk([run_dir, SHORT_PARENT, Path.home()]) if failing and not rc and all(sr.space_only for sr in failing) else None
+    if short:
+        SHORT_OF_DISK.append(f'PR-CHECK tests CANNOT RUN: every failing test was refused for disk space and only {human(short[0])} is '
+                             f'free on {short[1]} (the check needs {human(disk_floor())}): those tests decided nothing about the change. '
+                             f'Free space and run it again.')
     for sr in runs:
         failed, _line, rerun_passed, leftovers = sr.done
         reruns += [(sr.suite, t) for t in rerun_passed]
@@ -2770,9 +2813,11 @@ def main(argv=None):
             finally:
                 if TRACE['dir']:
                     force_rmtree(TRACE['dir'])
-            rc = max(rc, trc)
-            if beside:
-                rc = max(rc, beside.wait())     # before the leftover verdict and the scratch's removal: the gate writes there
+            gates = max(rc, beside.wait() if beside else 0)     # before the leftover verdict and the scratch's removal: the gate writes there
+            if SHORT_OF_DISK and not gates:   # nothing else of this run failed: the refused tests make it no verdict
+                say(SHORT_OF_DISK[0])
+                trc = 2
+            rc = max(gates, trc)
             if left:
                 say(f'PR-CHECK temp FAIL: {len(left)} entries left in the suites\' temporary folders (they are removed now; '
                     f'the test must remove its own):')
