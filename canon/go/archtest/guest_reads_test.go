@@ -167,8 +167,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/namespace_linux.go:inspectPinnedThread",      // host: /proc of the core itself
 		"adapters/workspace/namespace_linux.go:inspectCoreIOProcess",     // host: /proc of the core itself
 		"adapters/workspace/namespace_linux.go:fullIdentityMaps",         // host: /proc of the core itself
-		"cmd/frostline-core/output.go:sendScreenshot",                    // host: the core-owned artifact folder
-		"cmd/frostline-core/observe_output.go:publishScreenshot",         // host: creates a fixed file in the core-owned artifact directory
 		"cli/compare/approve.go:LoadApprovals",                           // host: the reviewer's own approvals file
 		"cli/compare/bundle.go:ValidateBundle",                           // host: the caller's own .app bundle
 		"cli/compare/flow.go:readFlow",                                   // host: the caller's own flow file

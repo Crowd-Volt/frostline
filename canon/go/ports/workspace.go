@@ -23,7 +23,7 @@ const (
 	ScratchDevice ScratchKind = "device"
 	// ScratchTest holds what a `test` call keeps from the device: the runner's evidence on its way back to the caller.
 	ScratchTest ScratchKind = "test"
-	// ScratchShot holds a screenshot the core hands back.
+	// ScratchShot is swept only: an older core staged a screenshot in such a folder; one is handed back in a sealed memory file now.
 	ScratchShot ScratchKind = "shot"
 	// ScratchGesture is swept only: an older kit made such folders and none is made now.
 	ScratchGesture ScratchKind = "gesture"

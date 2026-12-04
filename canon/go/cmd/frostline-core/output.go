@@ -5,13 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
-	"syscall"
 
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/workspace"
-	"frostline/api/wire"
 	"frostline/service"
 )
 
@@ -46,26 +42,6 @@ func (w cancelWriter) Write(p []byte) (int, error) {
 		return 0, fmt.Errorf("transfer cancelled: %w", err)
 	}
 	return w.dst.Write(p)
-}
-
-func sendScreenshot(c *service.Request, dir string) error {
-	file, err := os.OpenFile(filepath.Join(dir, "path.png"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // fixed file below a private call directory
-	if err != nil {
-		return fmt.Errorf("open screenshot output: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-	st, err := file.Stat()
-	if err != nil {
-		return fmt.Errorf("inspect screenshot output: %w", err)
-	}
-	owner, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || owner.Nlink != 1 || int(owner.Uid) != os.Getuid() || !st.Mode().IsRegular() || st.Size() > maxScreenshotBytes {
-		return errScreenshotArtifact
-	}
-	if c.Artifact == nil {
-		return errScreenshotArtifact
-	}
-	return c.Artifact(wire.Artifact{Name: "out", Kind: wire.ArtifactFile, Size: st.Size(), Mode: uint32(st.Mode().Perm() & 0o111)}, file)
 }
 
 func artifactFailure(c *service.Request, started bool, err error) service.Reply {

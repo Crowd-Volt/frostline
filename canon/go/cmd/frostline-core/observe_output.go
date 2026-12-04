@@ -2,14 +2,13 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"frostline/ports"
 	"io"
-	"os"
 	"path/filepath"
 
 	"frostline/adapters/guest/validated"
+	"frostline/adapters/workspace"
+	"frostline/api/wire"
 	"frostline/service"
 )
 
@@ -33,21 +32,14 @@ func (b *legacyBridge) publishScreenshot(ctx context.Context, c *service.Request
 	if !filepath.IsAbs(path) {
 		return errScreenshotArtifact
 	}
-	dir, err := b.work().Scratch(ports.ScratchShot)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	file, err := os.OpenFile(filepath.Join(dir, "path.png"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // fixed name in core-owned quarantine
-	if err != nil {
-		return fmt.Errorf("stage screenshot: %w", err)
-	}
-	written, writeErr := io.Copy(cancelWriter{ctx: ctx, dst: file}, png.Reader())
-	if err = errors.Join(writeErr, file.Close()); err != nil {
-		return fmt.Errorf("stage screenshot: %w", err)
-	}
-	if written != source.Size {
+	if c.Artifact == nil {
 		return errScreenshotArtifact
 	}
-	return sendScreenshot(c, dir)
+	// A sealed memory file, not a staged one: no path holds the picture, so a screenshot needs no proof of the private root.
+	file, err := workspace.Sealed("frostline-shot", cancelReader{ctx: ctx, r: png.Reader()}, source.Size)
+	if err != nil {
+		return fmt.Errorf("stage screenshot: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	return c.Artifact(wire.Artifact{Name: "out", Kind: wire.ArtifactFile, Size: source.Size}, file)
 }
