@@ -613,7 +613,8 @@ func (d Data) Restore(ctx context.Context, req *ports.SnapshotRestore) (ports.Cl
 type forkKind int
 
 const (
-	kindExists forkKind = iota + 1
+	kindExists   forkKind = iota + 1
+	kindOccupied          // the target already has saved data: a copy never overwrites it
 	kindTooBig
 	kindNotFound
 	kindCopyFailed
@@ -638,8 +639,13 @@ func savedErr(err error, limitFlag string) error {
 	case kindCopyFailed:
 	case kindExists:
 		return &ports.SavedError{Kind: "usage", Message: f.msg}
+	case kindOccupied:
+		return &ports.SavedError{Kind: "usage", Message: f.msg,
+			Next: "frostline state clear APP   (erases the app's saved data on that device; frostline state save NAME --app APP " +
+				"first keeps a copy), then again"}
 	case kindNotFound:
-		return &ports.SavedError{Kind: "not-found", Message: f.msg}
+		return &ports.SavedError{Kind: "not-found", Message: f.msg,
+			Next: "the app has saved nothing on that device yet: frostline up APP, use it, frostline down, then save again"}
 	case kindTooBig:
 		return &ports.SavedError{Kind: "usage", Message: f.msg, Bytes: f.bytes, Limit: f.limit,
 			Next: fmt.Sprintf("retry with %s N (the data is at least %d bytes)", limitFlag, f.bytes)}
@@ -692,7 +698,7 @@ func fork(ctx context.Context, src, dst string, limit int64, snapshotBundle, ses
 	}
 	var st unix.Stat_t
 	if unix.Lstat(dst, &st) == nil && st.Mode&unix.S_IFMT != unix.S_IFDIR {
-		return ports.CloneReport{}, &forkError{kind: kindExists, msg: "the target already has saved data"}
+		return ports.CloneReport{}, &forkError{kind: kindOccupied, msg: "the target already has saved data"}
 	}
 	occupied := false
 	for _, name := range []string{"home", "home.old"} {
@@ -701,7 +707,7 @@ func fork(ctx context.Context, src, dst string, limit int64, snapshotBundle, ses
 		}
 	}
 	if occupied && !replace {
-		return ports.CloneReport{}, &forkError{kind: kindExists, msg: "the target already has saved data"}
+		return ports.CloneReport{}, &forkError{kind: kindOccupied, msg: "the target already has saved data"}
 	}
 	parent, base := filepath.Dir(dst), filepath.Base(dst)
 	stage, previous := filepath.Join(parent, "."+base+".fork-new"), filepath.Join(parent, "."+base+".fork-old")

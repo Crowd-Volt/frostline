@@ -1042,7 +1042,7 @@
      "nargs": 0,
      "default": false,
      "required": false,
-     "help": "a tidy status bar: 9:41, full bars, full battery",
+     "help": "a tidy status bar: 9:41, full bars, full battery (--status-bar-time sets another time and wins over it)",
      "metavar": null,
      "const": true,
      "reach": "none"
@@ -1056,7 +1056,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent. This time takes precedence over --status-bar-941.",
+     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent.",
      "metavar": "H:MM",
      "const": null,
      "reach": "none"
@@ -7390,7 +7390,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent. This time takes precedence over --status-bar-941.",
+     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent.",
      "metavar": "H:MM",
      "const": null,
      "reach": "none"
@@ -8023,7 +8023,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "added app name or authorized .app path; YAML cold launch requires this unless a lab default is configured (appId asserts identity)",
+     "help": "added app name or authorized .app path; a YAML flow needs it unless that app is already running (appId asserts identity)",
      "metavar": null,
      "const": null,
      "io_kind": "app-or-path",
@@ -8052,7 +8052,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent. This time takes precedence over --status-bar-941.",
+     "help": "show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent.",
      "metavar": "H:MM",
      "const": null,
      "reach": "none"

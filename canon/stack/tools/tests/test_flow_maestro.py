@@ -223,6 +223,15 @@ class Parse(unittest.TestCase):
             F.flow_load(p)
         self.assertEqual(F.flow_load(p, app_id=APP + '.dev')[0]['_alias']['why'], '--app-id')
 
+    def test_an_ended_session_holds_no_flow_to_its_app(self) -> None:
+        # seal audit 12-04: `test flow app.yaml --dry-run` on a fresh box was refused because the last, ended session ran Settings
+        p = write(self.d, 'e.yaml', 'appId: other.app\n---\n- back\n')
+        with mock.patch.object(F, 'read_session', return_value={'state': 'ended', 'app': {'bundle_id': APP + '.dev'}}):
+            self.assertIsNone(F.flow_load(p)[0]['_alias'])
+        with mock.patch.object(F, 'read_session', return_value={'state': 'ready', 'app': {'bundle_id': APP + '.dev'}}):
+            with self.assertRaisesRegex(F.FlowSpecError, 'this session runs'):
+                F.flow_load(p)
+
 
 class Run(unittest.TestCase):
     """the executor on a mocked flow_step: what ran, in which order, with which substituted arguments"""

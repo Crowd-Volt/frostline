@@ -123,13 +123,13 @@ def fork(src, dst, limit=None, *, snapshot_bundle=None, replace=False):
             locks.enter_context(store_lock(store, shared=(store == src)))
         home = next((src / name for name in ('home', 'home.old') if (src / name).is_dir()), None)
         if home is None:
-            raise ForkError('not-found', 'no saved data to copy')
+            raise ForkError('not-found', 'no saved data to copy', next='the app has saved nothing on that device yet: frostline up APP, use it, frostline down, then save again')   # as saveddata_linux.go
         if dst.is_symlink() or (dst.exists() and not dst.is_dir()):
-            raise ForkError('exists', 'the target already has saved data')
+            raise ForkError('exists', 'the target already has saved data', next="frostline state clear APP   (erases the app's saved data on that device; frostline state save NAME --app APP first keeps a copy), then again")
         # Only a saved home counts as saved data: a stray file in an otherwise empty store (a leftover meta.json) does not.
         occupied = dst.is_dir() and any((dst / name).exists() or (dst / name).is_symlink() for name in ('home', 'home.old'))
         if occupied and not replace:
-            raise ForkError('exists', 'the target already has saved data')
+            raise ForkError('exists', 'the target already has saved data', next="frostline state clear APP   (erases the app's saved data on that device; frostline state save NAME --app APP first keeps a copy), then again")
         stage = dst.with_name('.%s.fork-new' % dst.name)
         previous = dst.with_name('.%s.fork-old' % dst.name)
         try:

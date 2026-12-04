@@ -224,8 +224,9 @@ func TestASnapshotIsSavedListedRestoredAndRemoved(t *testing.T) {
 	// a second restore never overwrites saved data
 	_, err = r.data.Restore(t.Context(), &ports.SnapshotRestore{Member: "@bob", Name: "login", Device: "bob-2", Into: into,
 		InUse: func(context.Context) (bool, error) { return false, nil }})
-	if e := savedKind(t, err); e.Kind != "usage" || e.Message != "the target already has saved data" {
-		t.Errorf("%+v", e)
+	if e := savedKind(t, err); e.Kind != "usage" || e.Message != "the target already has saved data" ||
+		!strings.HasPrefix(e.Next, "frostline state clear APP") {
+		t.Errorf("%+v", e) // the refusal says how to make room, not only that there is none
 	}
 	// a folder the member cannot enter does not keep the name
 	if err := os.Chmod(filepath.Join(r.state, "appdata-snapshots", "@bob", "login", "home", "Documents"), 0o555); err != nil {

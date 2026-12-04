@@ -585,7 +585,7 @@ class FlowArgs:
     app: str | None = flag(
         None,
         "--app",
-        help="added app name or authorized .app path; YAML cold launch requires this unless a lab default is configured (appId asserts identity)",
+        help="added app name or authorized .app path; a YAML flow needs it unless that app is already running (appId asserts identity)",
     )
     live: bool = flag(
         False,
@@ -2007,7 +2007,7 @@ class UpArgs:
         False,
         "--status-bar-941",
         action="store_true",
-        help="a tidy status bar: 9:41, full bars, full battery",
+        help="a tidy status bar: 9:41, full bars, full battery (--status-bar-time sets another time and wins over it)",
     )
     status_bar_time: str | None = flag(
         None,

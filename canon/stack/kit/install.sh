@@ -1766,6 +1766,7 @@ except (OSError, ValueError):
         ${XCTEST:+--xctest-platform "$XCTEST"} -- ${IMPORT_FROM:+--import-from "$IMPORT_FROM"}; then
       printf '\n  %sNext:%s fix the problem above, then run the installer again (it resumes)\n' "$D" "$N"; exit 1
     fi
+    [ -z "$XCTEST" ] || ok "Xcode's XCTest files from $XCTEST" "frostline test xctest PATH runs your tests"   # it said nothing (seal audit 12-04)
   fi
   doit "The account's view of the shared store" python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"
   # A namespace made before a build that changed them still holds the old machine.json (replaced by a rename), or none: the

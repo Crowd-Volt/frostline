@@ -751,8 +751,7 @@ def help_lines(ui):
 # lab 4 L4-0151: `frostline test flow FILE.json` runs a scoreboard flow (canon/stack/scoreboard/flows/<app>.json: steps, waits,
 # tap_hosted, fixture_cmd server checks, the flow's fixtures, {"secret": ...} values) through the scoreboard's own runner, so
 # agents and the scoreboard run one format. A .yaml/.yml file stays the Maestro subset that frostline.py runs itself.
-STATUS_BAR_TIME_HELP = ('show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent. '
-                        'This time takes precedence over --status-bar-941.')
+STATUS_BAR_TIME_HELP = 'show the time as typed, for example 9:41 or 09:41. App clocks, signal and battery are independent.'
 
 
 def status_bar_time(value: str) -> str:

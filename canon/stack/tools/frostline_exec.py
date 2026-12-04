@@ -56,7 +56,7 @@ class ExecError(Exception):
 
 
 def say(msg):
-    sys.stderr.write('frostline exec: %s\n' % msg)
+    sys.stderr.write('frostline test: %s\n' % msg)   # the exec verb is gone; this module runs test xctest --headless
     sys.stderr.flush()
 
 

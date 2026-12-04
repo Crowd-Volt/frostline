@@ -10601,7 +10601,7 @@ def _flow_load(path, app_id=None, selected=None):
     if bad:
         raise FlowSpecError('flow config key(s) %s not supported by frostline test flow (supported: %s)'
                             % (', '.join(sorted(map(str, bad))), ', '.join(sorted(FLOW_HEADER_KEYS))))
-    cur = (read_session() or {}).get('app') or {}
+    cur = (s.get('app') or {}) if (s := read_session() or {}).get('state') not in ('ended', 'failed') else {}   # an ended session runs no app
     f = fixture(cur)
     session_id = cur.get('bundle_id') or (cur.get('app') or {}).get('bundle_id') or (f.BUNDLE_ID if f else None)
     if selected is not None:
@@ -10615,7 +10615,7 @@ def _flow_load(path, app_id=None, selected=None):
     if selected is not None and app_id and app_id != session_id:
         raise FlowSpecError('YAML --app-id must name the selected bundle')
     alias = None
-    if want != session_id:
+    if want != session_id and (session_id is not None or app_id):   # no live app, no --app: the cold launch asks for --app (cmd_flow)
         if app_id and (app_id == session_id or session_id is None):
             alias = {'flow': want, 'session': session_id, 'why': '--app-id'}
         elif selected is None and session_id and want and session_id.startswith(want + '.') and '.' not in session_id[len(want) + 1:]:
@@ -15023,8 +15023,8 @@ def main(*, headless_tree=None):
     except Fail as f:
         disarm()
         extra = dict(f.extra)
-        if not extra.get('next') and default_next(f.kind, a.cmd):   # lab 4 L4-0197: every error says what to do next
-            extra['next'] = default_next(f.kind, a.cmd)
+        if not extra.get('next') and default_next(f.kind, gate_cmd or a.cmd):   # lab 4 L4-0197: every error says what to do next
+            extra['next'] = default_next(f.kind, gate_cmd or a.cmd)   # an internal step (_runtime) names the verb it serves
         typed = ERR.typed_paths(sys.argv[1:])   # 4.38.8 smoke: the caller's own paths are never swapped out of their answer
         message, hidden = ERR.caller_readable(f.message, typed=typed)   # DJ trace audit: never point at a file the caller cannot open
         for key in ('next', 'reason', 'failure_text'):

@@ -31,10 +31,12 @@ class StatusBarTime(unittest.TestCase):
         """re-read of #994 (minor): --status-bar-941 with --status-bar-time silently used the latter. It is the stated rule now:
         the 9:41 bar (full bars, battery) with the given time, said in the help and applied in launch.py in that order."""
         root = Path(__file__).resolve().parents[4]
-        # the help is shared by up (frostline_commands/up.py), test, flow and recipe since the CLI registry (#1329)
-        tool = (root / "canon/stack/tools/frostline_human.py").read_text()
+        # the rule is stated on --status-bar-941 itself (the catalog), not on --status-bar-time, which test flow also has
+        tool = (root / "canon/stack/tools/verbs.json").read_text()
         launch = (root / "canon/stack/runner/launch.py").read_text()
-        self.assertIn("This time takes precedence over --status-bar-941.", tool)
+        self.assertIn(
+            "full battery (--status-bar-time sets another time and wins over it)", tool
+        )
         block = launch[launch.index("    fixed_time = '9:41' if sb941 else None") :]
         self.assertLess(
             block.index("fixed_time = '9:41' if sb941 else None"),
