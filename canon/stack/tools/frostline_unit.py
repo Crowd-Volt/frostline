@@ -10,8 +10,6 @@ run.sh (with its monitor) and the sampler run outside that unit. Each is started
 whatever they leave behind are ended and reported the same way.
 
   frostline_unit.py stop UNIT             end everything in the unit; exit 1 when something is left
-  frostline_unit.py term UNIT PROGRAM     SIGTERM the unit's processes that run PROGRAM and wait up to 1 s for them
-                                          to exit (cfprefsd writes dirty preferences when it gets SIGTERM)
   frostline_unit.py list UNIT             `owned PID ARGV` for each process in the unit
 """
 
@@ -19,7 +17,6 @@ import os
 import re
 import secrets
 import select
-import signal
 import subprocess
 import sys
 import time
@@ -183,43 +180,6 @@ def stop(
     return found, inspect(unit, helpers)
 
 
-def term(unit: str, program: str, timeout: float = 1.0) -> list[int]:
-    """SIGTERM the unit's processes that run PROGRAM (an argument of theirs ends in /PROGRAM) and wait for their exit; -> those
-    still there."""
-    group = cgroup(unit)
-    held: list[tuple[int, int]] = []
-    for pid in pids(group):
-        try:
-            fd = os.pidfd_open(pid)
-        except OSError:
-            continue
-        argv = _argv(pid)
-        if any(a.endswith("/" + program) for a in argv) and pid in pids(group):
-            held.append((pid, fd))
-        else:
-            os.close(fd)
-    watch = select.poll()
-    for _, fd in held:
-        try:
-            signal.pidfd_send_signal(fd, signal.SIGTERM)
-        except OSError:
-            pass
-        watch.register(fd, select.POLLIN)
-    left = {fd: pid for pid, fd in held}
-    end = time.monotonic() + timeout
-    while left and (remaining := end - time.monotonic()) > 0:
-        for fd, _ in watch.poll(remaining * 1000):
-            watch.unregister(fd)
-            left.pop(fd, None)
-            os.close(fd)
-    for fd in left:
-        os.close(fd)
-    print(
-        f"{program} flush: term={[pid for pid, _ in held]} left={sorted(left.values())}"
-    )
-    return sorted(left.values())
-
-
 def main(argv: list[str]) -> int:
     try:
         if argv[:1] == ["stop"] and len(argv) == 2:
@@ -227,8 +187,6 @@ def main(argv: list[str]) -> int:
             print("\n".join(found))
             print("unit survivors:", left or "none")
             return 1 if left else 0
-        if argv[:1] == ["term"] and len(argv) == 3:
-            return 1 if term(argv[1], argv[2]) else 0
         if argv[:1] == ["list"] and len(argv) == 2:
             print("\n".join(inspect(argv[1], helpers=False)))
             return 0
@@ -236,7 +194,7 @@ def main(argv: list[str]) -> int:
         print(f"frostline_unit: {error}", file=sys.stderr)
         return 1
     print(
-        "usage: frostline_unit.py stop UNIT | term UNIT PROGRAM | list UNIT",
+        "usage: frostline_unit.py stop UNIT | list UNIT",
         file=sys.stderr,
     )
     return 2

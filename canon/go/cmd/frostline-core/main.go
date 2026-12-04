@@ -40,6 +40,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "flush-prefs" {
+		os.Exit(hostfacts.TeardownFlush(os.Stdout, os.Args[2], os.Args[3]))
+	}
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
 		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR]")
 		os.Exit(2)
@@ -121,21 +124,6 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 	return service.Reply{Code: res.Code, Started: res.Started}
 }
 
-func notifier() func(string) {
-	addr := os.Getenv("NOTIFY_SOCKET")
-	if addr == "" {
-		return nil
-	}
-	return func(state string) {
-		c, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: addr, Net: "unixgram"})
-		if err != nil {
-			return
-		}
-		_, _ = c.Write([]byte(state))
-		_ = c.Close()
-	}
-}
-
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	home := fs.String("home", os.Getenv("FROSTLINE_HOME"), "the kit (FROSTLINE_HOME)")
@@ -190,7 +178,7 @@ func serve(args []string) error {
 	cfg := service.Config{
 		Admission: local.NewAdmission(uid, account), Verbs: verbs, Decoders: decoders, AgentSessions: session.AccountBook(),
 		Sessions: &hostfacts.DeviceScope{Book: store}, Reads: newStatusDeps(*home, *state, store),
-		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
+		Legacy: bridge, EnvKeep: keep, Log: log, Notify: workspace.Notifier(os.Getenv("NOTIFY_SOCKET")),
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: store, State: *state, UID: uid}),
 		Park: func(ctx context.Context, p principal.Principal, size int64, src *os.File) (string, error) {
 			return blobs.parkArtifact(ctx, p.Account, p.UID, size, src)
@@ -236,7 +224,7 @@ func serve(args []string) error {
 	if err := srv.Step(ev); err != nil {
 		return err
 	}
-	notify := notifier()
+	notify := workspace.Notifier(os.Getenv("NOTIFY_SOCKET"))
 	if notify != nil {
 		notify("READY=1")
 	}

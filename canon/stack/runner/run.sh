@@ -207,11 +207,11 @@ PY
 )
   [ -n "$CLAIM_STORE" ] && export FROSTLINE_APP_DATA_STORE="$CLAIM_STORE" && echo "claim app data store: $CLAIM_STORE"
 fi
-# canon4.25 goal 1 (lab 3 v55 L3-0308): cfprefsd writes dirty preferences only on its 10 s tick or when it gets SIGTERM
-# (_CFPrefsSynchronizer synchronizeForDaemonTermination), so a value set in the last 10 s before down was lost to the kill
-# below. TERM this launch's own cfprefsd first and give it up to 1 s to write; the app data save then sees the values.
-if [ -n "${FROSTLINE_APP_DATA_STORE:-}" ] && [ "${FROSTLINE_CFPREFS_FLUSH:-on}" != off ] && [ -n "$UNIT" ]; then
-  python3 -B "$STACK/tools/frostline_unit.py" term "$UNIT" usr/sbin/cfprefsd 2>&1 | tail -3
+# cfprefsd writes changed preferences only on its 10 s tick, so a value set shortly before down was lost to the kill below. The
+# core asks this device's cfprefsd to write now (runtime/linux-uikit-mark/cfprefs_flush.h) and waits for its answer, at most 3 s;
+# the app data save then sees the values. The line it prints says what happened. A source tree has no core and flushes nothing.
+if [ -n "${FROSTLINE_APP_DATA_STORE:-}" ] && [ "${FROSTLINE_CFPREFS_FLUSH:-on}" != off ] && [ -n "${FROSTLINE_HOME:-}" ]; then
+  "$FROSTLINE_HOME/libexec/frostline-core" flush-prefs "$R" "$PREFIX" 2>&1 | tail -3
 fi
 [ -n "$UNIT" ] && python3 -B "$STACK/tools/frostline_unit.py" stop "$UNIT" 2>&1 | tail -3
 # canon4.10 (lab 4 gap 11): the lab launcher's read-only observers for THIS launch (unit names derived from the paths it

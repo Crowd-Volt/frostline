@@ -5,6 +5,7 @@
 // /proc/<pid>/maps cannot see UIKitCore once the shared dyld cache is admitted (lab 4 L4-0110: the image is a range of the
 // cache file), so the maps test alone answered "no UIKit" for every process. Generic: nothing names a process. No output, no
 // other effect; if the directory is missing the open fails and nothing happens.
+// The same dylib carries the preferences flush of cfprefsd (cfprefs_flush.h).
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
@@ -15,6 +16,8 @@
 #include <stdlib.h>
 #include <notify.h>
 #include <dispatch/dispatch.h>
+#include <stdint.h>
+#include "cfprefs_flush.h"
 
 static volatile int frostline_uikit_marked;
 static volatile int frostline_main_queue_ran;
@@ -71,4 +74,5 @@ static void frostline_uikit_image(const struct mach_header *mh, intptr_t slide) 
 
 __attribute__((constructor)) static void frostline_uikit_mark_init(void) {
     _dyld_register_func_for_add_image(frostline_uikit_image);
+    frostline_cfprefs_flush_init();
 }

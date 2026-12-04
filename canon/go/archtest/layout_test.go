@@ -83,7 +83,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/blob_store.go":          35723,
 	"cmd/frostline-core/device_broker_linux.go": 8230,
 	"cmd/frostline-core/enroll_handler.go":      7420,
-	"cmd/frostline-core/main.go":                16162,
+	"cmd/frostline-core/main.go":                16061,
 	"cmd/frostline-core/observe_history.go":     1753,
 	"cmd/frostline-core/observe_look.go":        13022,
 	"cmd/frostline-core/observe_look_early.go":  2036,
