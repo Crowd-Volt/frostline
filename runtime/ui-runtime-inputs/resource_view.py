@@ -529,7 +529,7 @@ def _nofollow_file(rel):
 
 
 LS_DEFINITION_DIRS = ('System/Library/ExtensionKit/ExtensionPoints',)
-LS_VIEW_RULES = 'bundles+definition-dirs+framework-plugins/4'   # lab 2 C19: enters the LaunchServices content key (a rule change reseeds)
+LS_VIEW_RULES = 'bundles+definition-dirs+framework-plugins/5'   # lab 2 C19: enters the LaunchServices content key (a rule change reseeds)
 
 
 def _is_framework_plugins(rel):
@@ -543,6 +543,18 @@ LS_HARDLINK_SUFFIXES = LS_BUNDLE_SUFFIXES + ('.framework', '.bundle')   # a fram
 MODULE_DIRS_ON = os.environ.get('FROSTLINE_VIEW_MODULE_DIRS', '1') != '0'   # lab 2 C115 (framework bundle-module directories)
 ASSET_DATA_ON = os.environ.get('FROSTLINE_VIEW_ASSET_DATA', '1') != '0'   # lab 2 C171 (bundled MobileAsset AssetData directories)
 INROOT_LINKS_ON = os.environ.get('FROSTLINE_VIEW_INROOT_LINKS', '1') != '0'   # lab 2 C181 (composed links to merged bundles)
+
+
+def _extension_host_executable(plan, rel):
+    """rel is the executable of a framework under a scan root that carries app extensions. LaunchServices registers a
+    framework's PlugIns/Extensions only when that executable is a regular Mach-O at its view path (MEASURED: a host escape,
+    a relative link into the layer and a non-Mach-O file each left them out, and the document browser stayed white)."""
+    parent = _parent(rel)
+    if plan is None or not plan.get('ls_bundles') or not parent.endswith('.framework'):
+        return False
+    if PurePosixPath(rel).name != PurePosixPath(parent).name[:-len('.framework')] or not any(rel.startswith(r + '/') for r in LS_SCAN_ROOTS):
+        return False
+    return any(c.endswith('.appex') for d in ('/PlugIns', '/Extensions') for c in plan['children'].get(parent + d, ()))
 
 
 def _inroot_link(here, target, merge):
@@ -888,7 +900,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     raise
                 # A program runs from its view path, its process's bundle: behind an escape link it ran from the layer, which
                 # LaunchServices has no bundle for (SafariViewService got no Safari container and crashed; no app extensions).
-                if not (_copy_layer_file(rel, m.st_size) or _process_executable(source)):
+                if not (_copy_layer_file(rel, m.st_size) or _process_executable(source) or _extension_host_executable(plan, rel)):
                     # canon4.26 P193: the layer as a read-only image would make every bundle file a copy (MEASURED: 7,296 files,
                     # 2.43 GB per view, more than a 14 GB CI disk has left). Only the files a scanner lstat()s or CoreFoundation
                     # reads as bundle metadata (plists, strings, anything <= 64 KiB: 5,338 files, 37 MB) and asset catalogs are
@@ -1023,6 +1035,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                                  'uuid': ident[1], 'device': lm.st_dev, 'inode': lm.st_ino, 'size': lm.st_size})
             return True
         m = p.lstat()
+        if stat.S_ISLNK(m.st_mode):
+            return extension_host_image(destination, p)
         if not stat.S_ISREG(m.st_mode):
             return False
         q = destination / p.name
@@ -1057,6 +1071,32 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             bundle_degraded.append({'relative': rel, 'errno': error.errno})
             return False
         bundle_links.append({'relative': str(q)[root_cut:], 'source': str(p), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
+        return True
+
+    def extension_host_image(destination, p):
+        """Such an executable composed as a link into the layer: the layer file's hard link, else a checked copy with its times."""
+        q = destination / p.name
+        rel = str(q)[root_cut:]
+        if (p.name in keep_composed_images or not _extension_host_executable(plan, rel)
+                or plan['entries'].get(rel, ('',))[0] != 'f'):
+            return False
+        layer_file = plan['root'] / rel
+        ident = _macho_identity(layer_file)
+        if ident is None or not os.path.samefile(p, layer_file):
+            return False
+        lm = layer_file.lstat()
+        entry = {'relative': rel, 'source': str(layer_file), 'composed': str(p), 'layer': True, 'uuid': ident[1], 'size': lm.st_size}
+        try:
+            os.link(layer_file, q, follow_symlinks=False)
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES):
+                raise
+            shutil.copyfile(layer_file, q)
+            os.chmod(q, stat.S_IMODE(lm.st_mode) & 0o555)
+            os.utime(q, ns=(lm.st_atime_ns, lm.st_mtime_ns))
+            bundle_links.append(dict(entry, copied=True, sha256=_file_sha(q), source_inode=lm.st_ino))
+            return True
+        bundle_links.append(dict(entry, device=lm.st_dev, inode=lm.st_ino))
         return True
 
     def ls_bundle_file(destination, p):

@@ -127,7 +127,12 @@ Density, from an independent verification on an 8-vCPU, 31 GiB ARM64 Linux host 
 - An update that changes the runtime rebuilds the shared cache once. Launches are slower until it is done
   (`frostline wait --for cache-ready`).
 - The `--prefix` folder's parent folders must be owned by root and writable only by root, with no symlink in the path.
-- Each kit keeps its own runtime views (about 0.5 GB each). Setup, `update` and the daily cleanup remove old ones.
+- The first update to a release after alpha-4.38.17 builds a new runtime view. On an 8-CPU box `setup` then takes about
+  3.5 minutes (usually under half a minute), the shared cache is rebuilt in the background (about 2-3 minutes; launches are
+  slower until it is done), and the load order of each added app is recorded again in the background (about 20-40 s per app).
+- Each runtime view is kept per account and holds about 1.7 GB of its own files, about 450 MB more than in alpha-4.38.17:
+  framework executables that carry app extensions are copies. Setup, `update` and the daily cleanup remove old views
+  in the account's state, but not the ones already published to the shared store.
   `frostline gc --dry-run` shows what else can go.
 - A kit change also leaves a published shared cache (about 3 GB) in the shared store. `update` removes the ones no installed
   kit or running device uses (the rollback kit's stays), and so does `frostline gc --yes` for your own. Releases up to

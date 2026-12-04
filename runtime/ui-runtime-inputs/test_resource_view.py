@@ -1023,6 +1023,35 @@ class ResourceViewTests(unittest.TestCase):
             self.assertFalse([x for x in record['bundle_executable_links'] if x.get('copied')])
             resource_view.after(record)
 
+    def test_split_mount_framework_with_extensions_has_a_regular_executable(self):
+        """LaunchServices registers a framework's extensions only when its executable is a regular Mach-O at its view path.
+        A composed image (a link into the layer) and a framework only the layer has both become checked copies there; a
+        framework without extensions keeps its link."""
+        layer, base_layer, (shared, cryptex, _) = self.split_mount_store()
+        uuid = (0x1b).to_bytes(4, 'little') + (24).to_bytes(4, 'little') + bytes(range(16))
+        dylib = (b'\xcf\xfa\xed\xfe' + bytes(8) + (6).to_bytes(4, 'little') + (1).to_bytes(4, 'little') + (24).to_bytes(4, 'little')
+                 + bytes(8) + uuid + bytes(resource_view.VIEW_COPY_MAX))
+        only = 'System/Library/Frameworks/Only.framework'
+        write(layer / shared / 'Other', dylib)
+        write(layer / only / 'Only', dylib, 0o555)
+        for framework, folder in ((shared, 'PlugIns'), (only, 'Extensions')):
+            write(layer / framework / folder / 'Ext.appex/Info.plist', b'SYNTHETIC EXTENSION PLIST')
+        write(layer / only / 'Info.plist', b'SYNTHETIC ONLY PLIST')
+        entries = {}
+        for parent, dirs, files in os.walk(layer):
+            for name in dirs + files:
+                relative = os.path.relpath(os.path.join(parent, name), layer)
+                entries[relative] = ('d' if name in dirs else 'f', None)
+        record = self.split_mount_view({'root': str(layer), 'entries': entries}, ls_bundles=True)
+        view = Path(record['view_root'])
+        for framework, name in ((shared, 'Other'), (only, 'Only')):
+            image = view / framework / name
+            self.assertFalse(image.is_symlink(), image)
+            self.assertEqual(image.read_bytes(), dylib)
+        self.assertEqual(int((view / shared / 'Other').stat().st_mtime), int((layer / shared / 'Other').stat().st_mtime))
+        self.assertTrue((view / cryptex / 'Web').is_symlink())
+        resource_view.after(record)
+
     def test_split_mount_real_image_is_a_link_and_never_a_copy(self):
         layer, base_layer, (_, _, kept) = self.split_mount_store()
         record = self.split_mount_view(base_layer)

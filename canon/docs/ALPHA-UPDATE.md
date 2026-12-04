@@ -44,7 +44,7 @@ something else: it replaces the laptop's program with the build that the box ser
 
 ## Disk
 
-Each kit has its own runtime views (about 0.5 GB each). Setup and `update` keep the active kit's views, the last two
+Each kit has its own runtime views (about 1.7 GB of own files each, per account). Setup and `update` keep the active kit's views, the last two
 kits' and the one the next view build reuses, and remove the rest.
 
 ## Rules
