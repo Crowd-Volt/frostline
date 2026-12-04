@@ -448,6 +448,7 @@
   "surface": {
    "saved_check_lifecycle": "In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit d.up, d.down, and d.relaunch.",
    "conventions": [
+    "Type check. Before its first call the whole script is checked against these declarations: an unknown method, option, argument or device name, or a syntax error, runs nothing and answers error type with each line, column and a suggestion; other findings come back in warnings. A first line // @ts-nocheck skips the check.",
     "Failures. A call that does not succeed throws a FrostlineError (code, message, reply and the verb's evidence); a call that returns always has ok: true. Bad arguments throw a TypeError that prints the accepted shape.",
     "Catch what you can act on and the run goes on: not-found, expectation, busy, no-effect, unsupported, a refusal (permission, scope) and a verb's own timeout, such as a wait that ran out.",
     "These end the run, and every later call throws run-stopped naming the call that did: a call whose reply was lost or timed out, a broken tool or device (internal, tool-failed, device-failed, cleanup-failed), a teardown that left resources, the call limit, the run deadline, and a malformed or unknown call.",
@@ -469,6 +470,7 @@
     "artifacts": "Retained evidence"
    },
    "types": {
+    "DeviceName": "string",
     "Appearance": ["\"light\"", "\"dark\""],
     "ForkEnds": ["\"run\"", "\"session\""],
     "Orientation": [
@@ -2207,12 +2209,13 @@
    "impl": "front",
    "agent": {
     "path": "on",
-    "doc": "Another device of yours with this same API; d stays the run's device. d.on(\"b\") and d.on({name: \"b\"}) are the same. It is not started for you: d.on(\"b\").up(\"App\") starts or attaches it, d.on(\"b\").tap(...) drives it, d.on(\"b\").down() stops it. A device another agent session owns (its a-ID, or the device its session recorded) is refused with error permission: a run reaches only its own session's devices and devices no session owns. A device a session's run starts with up becomes that session's: no other session reaches it, and the session's end stops it. A launch past your member slots on a team box (6 unless the admin set another; error busy, reason slots) or past what the box takes (error full) is refused; frostline device list lists them. d.watch runs only on the run's device.",
+    "doc": "Another device of yours with this same API; d stays the run's device. d.on(\"b\") and d.on({name: \"b\"}) are the same. A name that is not one of your devices is a type error before the run: name a new one with d.on(\"b\", {create: true}). It is not started for you: d.on(\"b\").up(\"App\") starts or attaches it, d.on(\"b\").tap(...) drives it, d.on(\"b\").down() stops it. A device another agent session owns (its a-ID, or the device its session recorded) is refused with error permission: a run reaches only its own session's devices and devices no session owns. A device a session's run starts with up becomes that session's: no other session reaches it, and the session's end stops it. A launch past your member slots on a team box (6 unless the admin set another; error busy, reason slots) or past what the box takes (error full) is refused; frostline device list lists them. d.watch runs only on the run's device.",
     "keywords": "second another multiple two devices device name create new multi user",
-    "args": {"name": "string"},
+    "args": {"name": "DeviceName"},
     "reply": "FrostlineDevice",
     "custom": "on",
-    "overloads": ["name: string"]
+    "overloads": ["name: DeviceName", "name: string, options: { create: true }", "options: { name: string; create: true }"],
+    "apart": ["name: string, options: { create: true }", "options: { name: string; create: true }"]
    }
   },
   "all": {
@@ -2223,11 +2226,11 @@
     "path": "all",
     "doc": "The same call on several devices at once: d.all([d, d.on(\"b\")]).tap(\"Sign in\") taps on both in parallel, and d.all() is every device of this session that is up. Each method answers {ok, failed, devices: [{device, ...that device's reply}]} in the group's order, and never throws for one device's failure: ok is false and failed names them. A failure that leaves a device unverified stops that device alone (its later calls answer run-stopped with stopped: true); the others go on. A call costs one call plus one per device. g.members[i] is one member, for a call that is not a group method (watch, a wait with a predicate). A device another run drives answers busy in its slot.",
     "keywords": "group many several multiple devices parallel at once every each fan out all",
-    "args": {"devices?": "string[]"},
+    "args": {"devices?": "DeviceName[]"},
     "optional": true,
     "reply": "FrostlineGroup",
     "custom": "all",
-    "overloads": ["devices?: (string | FrostlineDevice)[]"]
+    "overloads": ["devices?: (DeviceName | FrostlineDevice)[]"]
    }
   },
   "look": {

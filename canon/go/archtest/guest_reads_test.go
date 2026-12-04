@@ -218,6 +218,10 @@ func hostReadHelper(file, function string) bool {
 		"session/store.go:AllStarted",                                    // host: lists the account's own session store (names only; readIn opens each)
 		"session/store.go:write",                                         // host: the caller's own session store
 		"session/store.go:List",                                          // host: the caller's own session store
+		"codemode/brokercmd/account.go:takePlace",                        // host: the lock files of the caller's own runtime folder
+		"codemode/brokercmd/account.go:noteUnchecked",                    // host: looks for its own marker in the caller's runtime or state folder
+		"codemode/typecheck/compiler_linux.go:verified",                  // host: the installed kit's compiler and its pin
+		"codemode/typecheck/compiler_linux.go:allow",                     // host: the compiler's and the check's folders, opened to grant them
 		"session/store.go:binding",                                       // host: the account's own session id bindings (ids/ID)
 		"session/store.go:prune",                                         // host: lists the account's own session store (names only; Read opens each)
 		"session/store.go:SettleUnbound",                                 // host: lists the account's own session store (names only; readIn opens each)

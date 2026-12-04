@@ -17,6 +17,10 @@ import threading
 import time
 from urllib.request import urlopen
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # canon/ci loads this file by its path
+
+import typescript  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 GO = '1.25.14'
 GOLANGCI = '2.6.2'
@@ -69,6 +73,23 @@ def install(cache, name, url, digest, archive_root):
             if not target.is_dir():
                 raise
     return target
+
+
+def typescript_compiler(cache, host):
+    """The pre-run type check's pinned compiler, unpacked as a kit ships it, for the tests that run it (Linux only)."""
+    target = cache / f'tsc-{typescript.VERSION}-{host}'
+    if not target.is_dir():
+        scratch = Path(tempfile.mkdtemp(prefix='.tsc-', dir=cache))
+        try:
+            typescript.unpack(typescript.fetch(host, cache), scratch / 'frostline-tsc')
+            try:
+                scratch.rename(target)
+            except OSError:
+                if not target.is_dir():
+                    raise
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    return target / 'frostline-tsc'
 
 
 def install_nilaway(cache, host, env):
@@ -278,8 +299,11 @@ def check(mode):
 
     def test_lane():
         run('go', 'vet', './...', env=env)
+        tests = dict(env)
+        if host.startswith('linux'):
+            tests['FROSTLINE_TEST_TSC'] = str(typescript_compiler(cache, host))
         # The seed corpus of every fuzz target runs here as ordinary tests, under the race detector.
-        run('go', 'test', '-race', '-shuffle=on', './...', env=env)
+        run('go', 'test', '-race', '-shuffle=on', './...', env=tests)
         # After the race run, not beside it: the jail's probes read the box's open sockets and keep their own deadlines, so a
         # loaded lane is the one way they flake (seen 2026-11-27 on the first check that ran them beside `go test -race`)
         goru_lane()

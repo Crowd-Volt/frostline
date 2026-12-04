@@ -114,7 +114,7 @@ class CallLimit(unittest.TestCase):
         asked = []
         broker = RUN.Broker(mock.Mock(), run_id="r-test", journal=False, max_calls=3)
         with mock.patch.object(
-            RUN, "catalog_search", side_effect=lambda a: asked.append(a) or {}
+            RUN, "catalog_search", side_effect=lambda a, _names: asked.append(a) or {}
         ):
             replies = [
                 broker.handle({"op": "search", "args": {"query": "tap"}})

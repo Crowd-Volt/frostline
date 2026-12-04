@@ -24,7 +24,7 @@ type oracleLine struct {
 }
 
 // TestPythonParity checks that the Go surface renders exactly what frostline_code_mode.py and frostline_run.py render
-// today: entries, the execute description, fl.d.ts and the worker prelude. Search is only here (search_test.go).
+// today: entries, the execute description and the worker prelude. Search is only here (search_test.go).
 func TestPythonParity(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("Python supplied by the CLI check environment")

@@ -280,8 +280,22 @@ def put_front():
     put('libexec/frostline-client/install.sh', S / 'kit/client-install.sh', mode=0o755)
 
 
+def put_typescript():
+    """The pre-run type check's compiler (canon/go/codemode/typecheck): the pinned TypeScript package, unpacked by the
+    repository's own go/tools/typescript.py (labctl overlays run the same), cached beside the other pinned archives."""
+    sys.path.insert(0, str(S.parent / 'go/tools'))
+    import typescript
+    with tempfile.TemporaryDirectory(prefix='frostline-tsc-kit-') as scratch:
+        built = Path(scratch) / 'frostline-tsc'
+        typescript.unpack(typescript.fetch('linux-arm64', LABR / 'tmp/kit-native-archives'), built)
+        for file in sorted(built.iterdir()):
+            put('stack/tools/frostline-tsc/' + file.name, file, mode=0o755 if file.name == 'tsc' else 0o644)
+        put('stack/tools/frostline-tsc.sha256', built.with_name('frostline-tsc.sha256'))
+
+
 put_core()
 put_front()
+put_typescript()
 for t in TOOLS:
     if t == 'frostline-goru':
         put_goru_worker()

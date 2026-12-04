@@ -19,7 +19,8 @@ type Surface struct {
 	contract     *value // verbs.json code_mode
 	catalog      *value // code_mode.surface
 	methods      *value
-	reducers     string // fl.js
+	devices      *[]string // the caller's, when they were listed (WithDevices)
+	reducers     string    // fl.js
 	capabilities []Capability
 }
 

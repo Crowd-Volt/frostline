@@ -63,7 +63,10 @@ type Server struct {
 	Machine      func(ctx context.Context, tool string, arguments json.RawMessage) *codemode.Record // the tools that run on the agent's machine; nil on the box
 	Instructions string
 	Version      string
-	ClientFiles  bool
+	// Delegated is the authority this session's tool calls run under (FROSTLINE_MCP_RUN_AUTH), "" for the member's own:
+	// a delegated caller is shown no device names but its pin.
+	Delegated   string
+	ClientFiles bool
 }
 
 // Serve answers each request line until in ends.
@@ -205,7 +208,8 @@ func (s *Server) request(ctx context.Context, item any) *rpcResponse {
 	case "resources/read":
 		uri := params["uri"]
 		if uri == typesURI {
-			return response(id, map[string]any{"contents": []any{map[string]any{"uri": typesURI, "mimeType": "text/plain", "text": s.Surface.Types()}}}, nil)
+			text := s.Surface.WithDevices(s.liveDevices(ctx)).Types()
+			return response(id, map[string]any{"contents": []any{map[string]any{"uri": typesURI, "mimeType": "text/plain", "text": text}}}, nil)
 		}
 		return notFound(id, "resource not found")
 	case "tools/list":
@@ -273,6 +277,27 @@ func (s *Server) deviceFor(args map[string]any) *string {
 		}
 	}
 	return nil
+}
+
+// liveDevices are the names d.on accepts for this caller now: a delegated caller's pinned devices, else its own device and
+// those the box lists for it. nil when there are none to hold names to, and then the declarations accept any name.
+func (s *Server) liveDevices(ctx context.Context) *[]string {
+	if pin, limited := codemode.PinnedDevices(s.Delegated); limited {
+		return pin
+	}
+	if s.Invoker == nil {
+		return nil
+	}
+	reply, status, err := s.Invoker.Invoke(ctx, codemode.DeviceListCommand(), nil)
+	if err != nil || status != 0 {
+		return nil
+	}
+	listed := codemode.ListedDevices(reply)
+	if listed != nil && s.Device != nil {
+		own := codemode.DeviceNames([]string{s.Device()}, *listed)
+		return &own
+	}
+	return listed
 }
 
 func notFound(id any, message string) *rpcResponse {

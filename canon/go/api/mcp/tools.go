@@ -77,7 +77,7 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	var result toolResult
 	var err error
 	if name == codemode.ToolSearch {
-		result, err = s.search(args)
+		result, err = s.search(ctx, args)
 	} else {
 		result, err = s.execute(ctx, args)
 	}
@@ -111,12 +111,12 @@ func (s *Server) machineTool(ctx context.Context, name string, args map[string]a
 	return resultOf(s.Machine(ctx, name, raw), nil, false)
 }
 
-func (s *Server) search(args map[string]any) (toolResult, error) {
+func (s *Server) search(ctx context.Context, args map[string]any) (toolResult, error) {
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return toolResult{}, usage("search takes a query string or query, namespace, limit and offset options")
 	}
-	page, err := s.Surface.Search(raw)
+	page, err := s.Surface.SearchFor(raw, func() *[]string { return s.liveDevices(ctx) })
 	if err != nil {
 		return toolResult{}, usage(err.Error())
 	}

@@ -170,6 +170,9 @@ func (s *Surface) namedTypes(entry *Entry, terms []string) string {
 			lines = append(lines, "type "+m.key+" = "+typescript(m.value)+";")
 		}
 	}
+	if s.devices != nil && used[casefold(deviceNameType)] {
+		lines = append(lines, DeviceNameDeclaration(s.devices))
+	}
 	return strings.Join(lines, "\n")
 }
 

@@ -59,6 +59,22 @@ type ToolReport struct {
 	MS      int64  `json:"ms"`
 }
 
+// PipeReport opens the descriptor serve named for the tool audit, closed to every child this front starts. Without one
+// it drops the reports.
+func PipeReport(name string) (report func(ToolReport), done func()) {
+	fd, err := strconv.Atoi(name)
+	if err != nil || fd < 3 {
+		return nil, func() {}
+	}
+	syscall.CloseOnExec(fd)
+	out := os.NewFile(uintptr(fd), "pipe-audit")
+	return func(event ToolReport) {
+		if line, err := json.Marshal(event); err == nil {
+			_, _ = out.Write(append(line, '\n')) // a lost line must not stop the call; serve logs what it receives
+		}
+	}, func() { _ = out.Close() }
+}
+
 // Grace bounds, in seconds: how long a session's device outlives its connection.
 const (
 	GraceDefaultSeconds = 120
@@ -281,22 +297,31 @@ func (s *Store) WithCurrent(current Current) *Store {
 	return &copied
 }
 
-// Open returns the account's store: the sessions folder of the account's Frostline state (FROSTLINE_STATE, else
-// ~/.local/state/frostline: the folder the installer and the core's unit name), or the scope's folder under it. XDG_STATE_HOME is
-// not asked: the core reads the records a harness writes whatever the harness sets (REVIEW-2006 G7).
-func Open(getenv func(string) string) (*Store, error) {
-	state := getenv("FROSTLINE_STATE")
-	if state == "" {
-		home := getenv("HOME")
-		if home == "" {
-			var err error
-			if home, err = os.UserHomeDir(); err != nil {
-				return nil, fmt.Errorf("find the home folder: %w", err)
-			}
-		}
-		state = filepath.Join(home, ".local", "state", "frostline")
+// State is the account's Frostline state folder: FROSTLINE_STATE, else ~/.local/state/frostline (the folder the installer
+// and the core's unit name). XDG_STATE_HOME is not asked: the core reads the records a harness writes whatever the harness
+// sets (REVIEW-2006 G7).
+func State(getenv func(string) string) (string, error) {
+	if state := getenv("FROSTLINE_STATE"); state != "" {
+		return filepath.Clean(state), nil
 	}
-	base := filepath.Join(filepath.Clean(state), "sessions")
+	home := getenv("HOME")
+	if home == "" {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil {
+			return "", fmt.Errorf("find the home folder: %w", err)
+		}
+	}
+	return filepath.Join(home, ".local", "state", "frostline"), nil
+}
+
+// Open returns the account's store: the sessions folder of the account's Frostline state (State), or the scope's folder
+// under it.
+func Open(getenv func(string) string) (*Store, error) {
+	state, err := State(getenv)
+	if err != nil {
+		return nil, err
+	}
+	base := filepath.Join(state, "sessions")
 	root := base
 	if scope := getenv(ScopeEnv); scope != "" {
 		if !scopePattern.MatchString(scope) {

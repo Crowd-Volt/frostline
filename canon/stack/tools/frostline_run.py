@@ -1647,7 +1647,7 @@ class Broker:
                                        'error': 'timeout', 'message': late}, True)
                 return {'ok': False, 'error': 'timeout', 'message': late}
             if op == 'search':
-                return {'ok': True, **catalog_search(args)}
+                return {'ok': True, **catalog_search(args, lambda: device_names(self.token_policy, self.exec_cli, self.run_id))}
             if op == 'group':
                 if not isinstance(args, dict) or set(args) != {'path', 'options', 'devices'}:
                     raise MalformedCall('expected a typed method, its options and the devices of a group')
@@ -1936,18 +1936,54 @@ class TypedArgsError(ValueError):
         return {key: value for key, value in (('argument', ', '.join(self.arguments)), ('accepted', self.accepted)) if value}
 
 
-def catalog_search(args: object) -> dict[str, Any]:
-    """search() in a script: the Go front answers it with the ranking the MCP search tool uses (go/codemode)"""
+def device_names(token_policy: dict[str, Any] | None, exec_cli: Callable[..., Any], run_id: str) -> list[str] | None:
+    """the one list of the names d.on is checked against and search() shows: a scoped token's pin, which is all its
+    d.device.list() answers, else the live devices the core lists the caller (T6). None holds a name to nothing."""
+    if token_policy is not None and not AUTH.is_admin(token_policy):
+        return list(token_policy.get('devices') or []) or None
     try:
-        reply = json.loads(subprocess.run([str(SEARCH_FRONT), '_search', json.dumps(args)], capture_output=True, timeout=20).stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        raise ValueError('search is unavailable: the frostline front did not answer') from None
-    if 'error' in reply:
-        raise ValueError(str(reply['error']))
+        listed = exec_cli(['device', 'list'], run_id)
+        if not listed.get('ok'):
+            return None
+        return [row['device'] for row in listed['devices'] if isinstance(row.get('device'), str) and not row.get('internal')]
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def catalog_search(args: object, names: Callable[[], list[str] | None] = lambda: None) -> dict[str, Any]:
+    """search() in a script: the Go front answers it with the ranking the MCP search tool uses (go/codemode). An answer
+    whose signatures take a DeviceName is asked again with the run's NAMES."""
+    def ask(*words: str) -> dict[str, Any]:
+        try:
+            reply = json.loads(subprocess.run([str(SEARCH_FRONT), '_search', *words], capture_output=True, timeout=20).stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise ValueError('search is unavailable: the frostline front did not answer') from None
+        if 'error' in reply:
+            raise ValueError(str(reply['error']))
+        return reply
+
+    reply = ask(json.dumps(args))
+    if any(isinstance(item, dict) and 'DeviceName' in str(item.get('signature')) for item in reply.get('items') or ()):
+        if (listed := names()) is not None:
+            return ask(json.dumps(args), json.dumps(listed))
     return reply
 
 
 # ------------------------------------------------------------------------------------------------ guest harness
+
+def type_check(script: str, lang: str, device: str | None, exec_cli: Callable[..., Any], run_id: str,
+               token_policy: dict[str, Any] | None = None) -> dict[str, Any]:
+    """the front's check of the whole script before its first call (go/codemode/typecheck): {'refused': the failed run's
+    fields} or {'reply': what the run's reply gains}. A check that cannot be made never blocks the run."""
+    request = {'script': script, 'lang': lang, 'device': device or ''}
+    try:
+        if re.search(r'\bon\s*\(|\bd\s*\??\.\s*all\s*\(', script) and (names := device_names(token_policy, exec_cli, run_id)) is not None:
+            request['devices'] = names
+        done = subprocess.run([str(SEARCH_FRONT), '_typecheck'], input=json.dumps(request).encode(), capture_output=True, timeout=15)
+        return dict(json.loads(done.stdout))
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError) as error:
+        return {'reply': {'typecheck': 'unavailable', 'typecheck_reason': 'the broker could not ask: ' + type(error).__name__}}
+
 
 def guest_body(script: str) -> str:
     """the script as the body of an async function: top-level return and await work, and a returned value is printed.
@@ -2089,6 +2125,9 @@ def cap_result(result, cap):
         return result
 
     result['truncated'] = True
+    for key, keep in (('warnings', 0), ('diagnostics', 1)):   # the type check's findings give way to the script's output
+        while len(result.get(key) or ()) > keep and result_size(result) > cap:
+            result[key] = result[key][:-1]
     rows = result.get('rows', [])
     if not isinstance(rows, list):
         result.pop('rows', None)
@@ -2367,9 +2406,21 @@ def run_script(script, exec_cli, *, device=None, timeout=DEFAULT_TIMEOUT_S,
         return failure('sandbox-unavailable', 'frostline-goru is missing or not executable')
 
     run_id = 'r-' + secrets.token_hex(6)
+    # One run per member and device at a time (flock per device); at most `devices_up` + 1 runs of the member at once
     locks, busy = acquire_run_locks(device, devices_up, run_id, wait)
     if locks is None:
         return busy_result(device, busy, failure)
+    types = None
+    try:   # the check, under the run slot: a script the run cap refuses starts no checker (SEC-2018 T2)
+        types = type_check(script, lang, device, exec_cli, run_id, token_policy)
+    finally:
+        if types is None or 'refused' in types:
+            locks.release()
+    if refused := types.get('refused'):   # a refused script runs nothing
+        if journal:
+            append_journal({'ts': time.time(), 'kind': 'run', 'run_id': run_id, 'device': device, 'calls': 0, 'ok': False,
+                            'error': 'type', 'typecheck': 'refused'})
+        return failure(run_id=run_id, calls=0, **refused)
     if on_start is not None:
         on_start()
     broker = proc = None
@@ -2550,12 +2601,14 @@ def run_script(script, exec_cli, *, device=None, timeout=DEFAULT_TIMEOUT_S,
 
         if broker.image_reasons:
             result['image_reasons'] = list(broker.image_reasons)
+        result.update(types.get('reply') or {})
         result = cap_result(result, out_cap)
         if journal:
             jrow = {'ts': time.time(), 'kind': 'run', 'run_id': run_id, 'device': device,
                     'calls': broker.calls, 'wall_ms': wall_ms, 'ok': ok, 'truncated': result['truncated']}
             if err_kind:
                 jrow['error'] = err_kind
+            jrow.update({key: result[key] for key in ('typecheck', 'typecheck_reason') if key in result})
             append_journal(jrow)
         if broker.images:
             result['_images'] = list(broker.images)

@@ -1832,7 +1832,7 @@ def run_as_caller(argv, json_out, interactive, *, inline_script=None):
         print(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
     else:
         print(RUN.format_run_human(out))
-    return 0 if out.get('ok') else (5 if out.get('error') == 'timeout' else 1)
+    return 0 if out.get('ok') else {'timeout': 5, 'type': 2}.get(out.get('error'), 1)
 
 
 def check_file_fail(record: dict, json_out: bool) -> int:

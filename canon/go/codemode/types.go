@@ -33,15 +33,20 @@ func (s *Surface) Types() string {
 	for _, line := range s.catalog.strings("conventions") {
 		header = append(header, "// "+line)
 	}
-	return s.declarations(header, nil, s.interfaces(documentedLines, signatureLines))
+	if s.devices == nil {
+		return s.declarations(header, nil, s.interfaces(documentedLines, signatureLines), "")
+	}
+	return s.declarations(header, []string{DeviceNameDeclaration(s.devices)}, s.interfaces(documentedLines, signatureLines), deviceNameType)
 }
 
 // declarations lays out a declaration file: its header, the catalog's types and replies, any extra types, the interfaces
 // of d and its namespaces, search and fl.
-func (s *Surface) declarations(header, extra, interfaces []string) string {
+func (s *Surface) declarations(header, extra, interfaces []string, omit string) string {
 	lines := slices.Clone(header)
 	for _, m := range s.catalog.get("types").members {
-		lines = append(lines, "type "+m.key+" = "+typescript(m.value)+";")
+		if m.key != omit {
+			lines = append(lines, "type "+m.key+" = "+typescript(m.value)+";")
+		}
 	}
 	lines = append(lines, s.contract.strings("types")...)
 	lines = append(lines, strings.Split(artifactTypes, "\n")...)

@@ -11,12 +11,12 @@ import (
 const SearchCommand = "_search"
 
 // AnswerSearch prints the page for args as JSON, or {"error": why} for arguments search refuses, with the capabilities of kit.
-func AnswerSearch(out io.Writer, kit, args string) error {
+func AnswerSearch(out io.Writer, kit, args string, devices func() *[]string) error {
 	surface, err := Load(KitCapabilities(kit))
 	if err != nil {
 		return err
 	}
-	page, err := surface.Search([]byte(args))
+	page, err := surface.SearchFor([]byte(args), devices)
 	var refused *SearchError
 	reply := ""
 	switch {

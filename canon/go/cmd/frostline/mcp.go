@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -215,22 +214,6 @@ func replaceEnvAll(env []string, values map[string]string) []string {
 	return kept
 }
 
-// pipeReport opens the descriptor serve named for the tool audit, closed to every child this front starts. Without one
-// it drops the reports.
-func pipeReport(name string) (report func(session.ToolReport), done func()) {
-	fd, err := strconv.Atoi(name)
-	if err != nil || fd < 3 {
-		return nil, func() {}
-	}
-	syscall.CloseOnExec(fd)
-	out := os.NewFile(uintptr(fd), "pipe-audit")
-	return func(event session.ToolReport) {
-		if line, err := json.Marshal(event); err == nil {
-			_, _ = out.Write(append(line, '\n')) // a lost line must not stop the call; serve logs what it receives
-		}
-	}, func() { _ = out.Close() }
-}
-
 // serveMCP is mcp_staged: one connection is one agent session with its own device.
 func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, options mcpOptions, device wire.DeviceID, kit string) int {
 	var report func(session.ToolReport)
@@ -241,7 +224,7 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 		ctx, stop = signal.NotifyContext(ctx, syscall.SIGTERM)
 		defer stop()
 		var closeReport func()
-		report, closeReport = pipeReport(app.getenv(session.PipeAuditEnv))
+		report, closeReport = session.PipeReport(app.getenv(session.PipeAuditEnv))
 		defer closeReport() // before anything is started: the descriptor must reach no child
 	}
 	store, err := session.Open(app.getenv)
@@ -297,6 +280,7 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 		Report: report, Custody: store.ForeignTo(record.ID),
 		Surface: surface, Invoker: selfInvoker{path: app.self(), env: env}, Journal: mcp.NewJournal(app.getenv),
 		Device: currentDevice, Version: codemode.KitRelease(kit), ClientFiles: options.clientFile,
+		Delegated:    app.getenv("FROSTLINE_MCP_RUN_AUTH"),
 		Instructions: mcp.Instructions + "\n" + session.DeviceNote(record.ID, currentDevice()),
 	}
 	serveErr := server.Serve(ctx, app.stdin, app.stdout)

@@ -147,7 +147,7 @@ class AtTheChokePoint(unittest.TestCase):
                 'return search({namespace: "frame", limit: 2}).next', Device()
             )
         self.assertEqual((code, out.strip()), (0, "2"), out)
-        ask.assert_called_once_with({"namespace": "frame", "limit": 2})
+        ask.assert_called_once_with({"namespace": "frame", "limit": 2}, mock.ANY)
 
     def test_search_in_a_script_asks_the_go_front(self) -> None:
         """one ranking: the broker passes the arguments to the front and its refusals back (go/codemode tests the ranking)"""

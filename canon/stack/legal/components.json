@@ -14,6 +14,19 @@
    "note": "Full licence texts and copyright notices: stack/tools/frostline-goru-NOTICES.txt"
   },
   {
+   "name": "TypeScript native compiler",
+   "version": "7.0.2 (@typescript/typescript-linux-arm64)",
+   "url": "https://github.com/microsoft/typescript-go",
+   "licence": "Apache-2.0",
+   "paths": [
+    "./stack/tools/frostline-tsc/tsc",
+    "./stack/tools/frostline-tsc/NOTICE.txt"
+   ],
+   "copyright": "Copyright (c) Microsoft Corporation",
+   "note": "Licence and third-party notices: stack/tools/frostline-tsc/LICENSE and NOTICE.txt",
+   "text": "Apache-2.0"
+  },
+  {
    "name": "Darling (modified)",
    "version": "upstream kkHAIKE/darling b91f0948 + series @SERIES@",
    "url": "https://github.com/darlinghq/darling",

@@ -109,7 +109,11 @@ class OtherGaps(unittest.TestCase):
         ):
             self.assertIn(words, model)
         declared = Path(RUN.__file__).with_name("fl.d.ts").read_text(encoding="utf-8")
-        self.assertIn("on(name: string): FrostlineDevice;", declared)
+        self.assertIn("on(name: DeviceName): FrostlineDevice;", declared)
+        self.assertIn(
+            "on(name: string, options: { create: true }): FrostlineDevice;", declared
+        )
+        self.assertIn('d.on("b", {create: true})', model)
         self.assertIn('d.on("b") and d.on({name: "b"}) are the same', declared)
 
     def test_react_native_cells(self) -> None:

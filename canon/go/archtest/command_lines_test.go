@@ -37,6 +37,7 @@ var hostPrograms = map[string]string{
 	"adapters/hostfacts/fork_linux.go":      "systemctl (show FreezerState)",
 	"cli/rn/push_fs.go":                     "the project's exporter and compiler",
 	"cli/team/owner_units.go":               "systemctl",
+	"codemode/typecheck/compiler_linux.go":  "systemd-run, then the front's private jail, which becomes the kit's TypeScript compiler",
 }
 
 // frontOnly are command words the front serves that are no row of the catalog's operations, each with why.

@@ -465,11 +465,15 @@ function groupObject(fields, prefix) {
     });
 }
 
+// {create: true} says the script means a new name; the type check reads it, the device is the same either way.
 function on(...given) {
-    const named = given.length === 1 && plainObject(given[0]) && Object.keys(given[0]).join() === "name";
+    const creates = value => plainObject(value) && value.create === true && Object.keys(value).join() === "create";
+    const named = given.length === 1 && plainObject(given[0]) && ["name", "name,create"].includes(Object.keys(given[0]).join()) &&
+        (given[0].create === undefined || given[0].create === true);
     const name = named ? given[0].name : given[0];
-    if (given.length !== 1 || typeof name !== "string" || !/^[0-9A-Za-z][0-9A-Za-z-]{0,15}$/.test(name)) {
-        throw usage("on", "takes one device name: letters, digits and hyphens, at most 16 characters");
+    const shaped = named || given.length === 1 || given.length === 2 && creates(given[1]);
+    if (!shaped || typeof name !== "string" || !/^[0-9A-Za-z][0-9A-Za-z-]{0,15}$/.test(name)) {
+        throw usage("on", "takes one device name: letters, digits and hyphens, at most 16 characters, and {create: true} for a new one");
     }
     return makeDevice(name);
 }

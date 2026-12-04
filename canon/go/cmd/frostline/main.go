@@ -29,7 +29,7 @@ import (
 	"frostline/cli/rn"
 	"frostline/cli/serve"
 	"frostline/cli/team"
-	"frostline/codemode"
+	"frostline/codemode/brokercmd"
 	"frostline/render"
 	"frostline/schema"
 	"frostline/session"
@@ -82,8 +82,8 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if code, handled := app.unitCommand(ctx, argv); handled {
 		return code
 	}
-	if len(argv) == 2 && argv[0] == codemode.SearchCommand {
-		return app.answered("search", false, codemode.AnswerSearch(app.stdout, configuredKit(), argv[1]))
+	if code, handled := brokercmd.Run(ctx, argv, app.stdin, app.stdout, app.stderr, configuredKit()); handled {
+		return code
 	}
 	dispatchOnly := len(argv) >= 2 && argv[0] == "_dispatch" && argv[1] == "--"
 	if dispatchOnly {

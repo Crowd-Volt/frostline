@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -32,6 +33,9 @@ type fakeInvoker struct {
 }
 
 func (f *fakeInvoker) Invoke(_ context.Context, argv []string, stdin []byte) ([]byte, int, error) {
+	if slices.Equal(argv, codemode.DeviceListCommand()) {
+		return nil, 1, nil // the Python server listed no devices (devices_test.go proves the listing)
+	}
 	call := invokeCall{Argv: append([]string(nil), argv...)}
 	if stdin != nil {
 		text := string(stdin)

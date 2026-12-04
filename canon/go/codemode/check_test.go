@@ -88,8 +88,11 @@ func TestCheckTypesHaveOneSignaturePerMethod(t *testing.T) {
 	}
 	for name, count := range seen {
 		want := 1
-		if name == "FrostlineDevice.wait" { // the predicate form is its own signature
+		switch name {
+		case "FrostlineDevice.wait": // the predicate form is its own signature
 			want = 2
+		case "FrostlineDevice.on": // the two forms that create a name must not widen the names the others take
+			want = 3
 		}
 		if count != want {
 			t.Errorf("%s has %d signatures, want %d", name, count, want)
@@ -148,5 +151,26 @@ func TestMergedOptionsAcceptEveryKeyOfEverySignature(t *testing.T) {
 	}
 	if _, _, err := mergeSignatures("M", []string{"not a signature"}); err == nil {
 		t.Error("a signature without a typed name merged")
+	}
+}
+
+// The aliases the check accepts are the ones the worker renames.
+func TestCheckAliasesAreTheWorkersOwn(t *testing.T) {
+	prelude, err := os.ReadFile("../../stack/tools/prelude.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	renames := regexp.MustCompile(`alias\(path, args, "(\w+)", "(\w+)"\)`).FindAllStringSubmatch(string(prelude), -1)
+	if len(renames) == 0 {
+		t.Fatal("the prelude renames nothing: delete workerAliases")
+	}
+	accepted := ""
+	for _, signatures := range workerAliases {
+		accepted += strings.Join(signatures, " ")
+	}
+	for _, rename := range renames {
+		if !regexp.MustCompile(`\b` + rename[1] + `\??:`).MatchString(accepted) {
+			t.Errorf("the worker accepts %q for %q and the check does not", rename[1], rename[2])
+		}
 	}
 }

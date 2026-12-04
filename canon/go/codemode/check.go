@@ -13,6 +13,22 @@ import (
 // check. Against overloads TypeScript says only that no overload matches and often blames the wrong argument; against one
 // signature it names the misspelled option. Each parameter is the union of what the catalog's signatures accept there.
 
+const (
+	deviceNameType = "DeviceName"          // session.d.ts declares it for each run
+	helpersOpen    = "declare const fl: {" // the reducers' declaration of fl
+	helpersType    = "FrostlineHelpers"    // so a wrong fl member is named as one
+)
+
+// checkGlobals are what a script can name besides d, fl and search: the worker's console and print, and the two timers it
+// defines to say they are unavailable.
+var checkGlobals = []string{
+	"declare const console: { log(...values: unknown[]): void; info(...values: unknown[]): void; warn(...values: unknown[]): void; " +
+		"error(...values: unknown[]): void; debug(...values: unknown[]): void };",
+	"declare function print(...values: unknown[]): void;",
+	"declare function setTimeout(...values: unknown[]): never;",
+	"declare function setInterval(...values: unknown[]): never;",
+}
+
 var errSignature = errors.New("the code mode contract has a signature the check declarations cannot merge")
 
 var typedName = regexp.MustCompile(`^(\w+)(\?)?\s*:\s*((?s:.+))$`)
@@ -24,7 +40,17 @@ type parameter struct {
 	optional bool
 }
 
-// CheckTypes renders the declarations the pre-run type check reads (testdata/fl.check.d.ts holds the full kit's).
+// workerAliases are the spellings the worker's prelude renames before a call (its alias() lines), so the check accepts
+// them: one signature each, merged with the method's own. fl.d.ts does not teach them.
+var workerAliases = map[string][]string{
+	"wait": {"label: { for: string; orAfter?: number; gone?: boolean; contains?: boolean; timeout?: number } | " +
+		"{ text: string; gone?: boolean; contains?: boolean; timeout?: number }, options?: { or_after?: number }"},
+	"type": {"text: string, options?: { field?: string }", "options: { value: string; field?: string; into?: string }"},
+	"logs": {"options?: { since_last?: boolean }"},
+}
+
+// CheckTypes renders the declarations the pre-run type check reads (testdata/fl.check.d.ts holds the full kit's). It
+// leaves DeviceName to the run's session.d.ts.
 func (s *Surface) CheckTypes() (string, error) {
 	var options []string
 	var failure error
@@ -40,7 +66,14 @@ func (s *Surface) CheckTypes() (string, error) {
 	header := []string{
 		"// Generated from verbs.json for the pre-run type check: one signature per method. fl.d.ts is the documented surface.",
 	}
-	return s.declarations(header, append(options, ""), interfaces), failure
+	text := s.declarations(header, append(options, ""), interfaces, deviceNameType)
+	before, helpers, found := strings.Cut(text, "\n"+helpersOpen+"\n")
+	body, after, closed := strings.Cut(helpers, "\n};\n")
+	if !found || !closed {
+		return "", errors.Join(failure, fmt.Errorf("%w: the reducers do not declare fl", errSignature))
+	}
+	lines := []string{before, "interface " + helpersType + " {", body, "}", "declare const fl: " + helpersType + ";"}
+	return strings.Join(append(lines, checkGlobals...), "\n") + "\n" + after, failure
 }
 
 // checkLines is one method's option types and interface members. The catalog's "apart" lists the signatures that stay
@@ -56,6 +89,7 @@ func checkLines(path, name string, method *value) (declared, lines []string, err
 		}
 	}
 	together := slices.DeleteFunc(slices.Clone(signatures), func(one string) bool { return slices.Contains(apart, one) })
+	together = append(together, workerAliases[strings.TrimPrefix(path, "group.")]...) // a group shapes a call as d does
 	var alias strings.Builder
 	for word := range strings.SplitSeq(path, ".") {
 		alias.WriteString(capitalized(word))

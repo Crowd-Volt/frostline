@@ -435,7 +435,7 @@ def unexpected(exc, cmd):
 # test (tests/test_error_classes.py) scans the tools for every class a result can carry and fails on one that is not here, and on more
 # generic `error` results than it counted when this list was made.
 ERROR_CLASSES = frozenset((
-    'forward-start', 'removed',
+    'forward-start', 'removed', 'type',
     'stale-ref', 'rows-unavailable', 'capture', 'capture-start', 'no-frames', 'clock', 'tracking', 'action-failed',
     'apparmor', 'call-limit', 'disabled', 'missing', 'protocol-error', 'run-stopped', 'sandbox-unavailable',
     'source', 'source-limit', 'untrusted-source', 'artifact', 'changed',
