@@ -159,7 +159,8 @@ class ConnClose(unittest.TestCase):
     def test_head_works_the_same_way(self):
         dt, data = raw_request(self.fport, method=b'HEAD', path=b'/')
         self.assertIn(b'200 OK', data, data[:200])
-        self.assertLess(dt, 1.0, 'HEAD held %.2f s' % dt)
+        # held means the upstream's HOLD_S; a loaded box alone took over a second (12-03)
+        self.assertLess(dt, HOLD_S / 2, 'HEAD held %.2f s' % dt)
 
     def test_chunked_manifest_keeps_its_payload_and_upstream_url(self):
         dt, data = raw_request(self.fport, path=b'/manifest')

@@ -119,7 +119,9 @@ func TestCallRunsThisFrontWithTheContextAndANormalisedEnvironment(t *testing.T) 
 // time each) and the RN session (its keeper's pid), so the tests can see whose is whose. It answers as the real front does:
 // `forward PORT` the new forward, `forward status` the live ones, `rn up` the keeper's pid, `rn status` the live keeper's, and
 // ok to the rest. `device claim ID` answers ok, or a refusal while a file `refuse-claim` exists. A file `slow-up` makes `rn up` take a second and end early (as an interrupted front does) on SIGTERM; a file
-// `deaf-up` makes it take a second and ignore SIGTERM.
+// `deaf-up` makes it wait to be
+// asked to stop (SIGTERM), carry on all the same and finish: at once, because a fixed second of sleep plus a loaded box passed
+// the two seconds a call is given to end, and it was killed.
 func recordingFront(t *testing.T) (front, log string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -142,7 +144,7 @@ case "$1 $2" in
   case "$4" in --end) rm -f $S/fwd-$3; echo '{"ok":true}';; *) next; echo "$n $n.5" > $S/fwd-$3; echo "{\"ok\":true,\"forward\":{\"id\":\"$3\",\"pid\":$n,\"since\":$n.5}}";; esac;;
 "rn up")
   if [ -e $S/slow-up ]; then trap 'echo "{\"ok\":false,\"error\":\"rn\",\"message\":\"interrupted while the RN session started\"}"; exit 130' TERM; : > $S/armed; sleep 1 & wait $!; fi
-  if [ -e $S/deaf-up ]; then trap '' TERM; : > $S/armed; sleep 1; fi
+  if [ -e $S/deaf-up ]; then asked=; trap 'asked=1' TERM; : > $S/armed; while [ -z "$asked" ]; do sleep 0.01; done; fi
   next; echo $n > $S/keeper
   echo "{\"ok\":true,\"keeper_pid\":$n,\"run\":\"/state/run-$n\"}";;
 "rn status")

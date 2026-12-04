@@ -26,7 +26,7 @@ class MonitorOwnProcesses(unittest.TestCase):
     processes in the run's timeline and doctor). Only processes naming this PREFIX or in this launch's units are tracked."""
 
     def nap(self, comm, *argv):
-        code = ('import ctypes, time; ctypes.CDLL(None).prctl(15, %r, 0, 0, 0); time.sleep(8)' % comm.encode())
+        code = ('import ctypes, time; ctypes.CDLL(None).prctl(15, %r, 0, 0, 0); time.sleep(120)' % comm.encode())
         return subprocess.Popen([sys.executable, '-c', code] + list(argv))
 
     def test_foreign_mldr_not_tracked(self):
@@ -41,8 +41,17 @@ class MonitorOwnProcesses(unittest.TestCase):
             try:
                 time.sleep(0.3)
                 env = dict(os.environ, FROSTLINE_STATE=str(d), FROSTLINE_DEVICE='d1')
-                subprocess.run([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '2'], env=env,
-                               timeout=30, capture_output=True)
+                # ended once it has sampled its own process, which a scan finds beside any other it would take: with a
+                # 2 s bound a loaded box ended the monitor before its first scan
+                monitor = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '60'],
+                                           env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.addCleanup(monitor.wait)
+                self.addCleanup(monitor.kill)
+                timeline = out / 'timeline.jsonl'
+                while monitor.poll() is None and not (timeline.exists() and '"event": "cpu"' in timeline.read_text()):
+                    time.sleep(0.05)
+                monitor.terminate()
+                monitor.wait(timeout=30)
             finally:
                 for p in (own, other):
                     p.kill()

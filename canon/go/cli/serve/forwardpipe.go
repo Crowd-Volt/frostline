@@ -53,18 +53,25 @@ type ForwardPipe struct {
 	Log      *slog.Logger  // nil discards
 	Audit    https.Auditor // required: Open refuses without it, so that no forward holds a lease unrecorded
 	open     map[https.TokenName]int
-	Socket   string // the member's forward broker socket (ForwardSocket(RuntimeDir()) when empty)
-	Limit    int    // open forwards of all tokens (default 8)
-	PerToken int    // open forwards of one token (default 4)
+	quiet    chan struct{} // closed when the last open forward ends; nil while none is open
+	Socket   string        // the member's forward broker socket (ForwardSocket(RuntimeDir()) when empty)
+	Limit    int           // open forwards of all tokens (default 8)
+	PerToken int           // open forwards of one token (default 4)
 	total    int
-	live     sync.WaitGroup
 	mu       sync.Mutex
 }
 
 var errNoForwardAuditor = errors.New("serve: the forward pipe has no auditor, so it opens no forward")
 
-// Wait blocks until every forward has ended. Call it after the server has closed its streams.
-func (p *ForwardPipe) Wait() { p.live.Wait() }
+// Wait blocks until every forward open now has ended. Call it after the server has closed its streams.
+func (p *ForwardPipe) Wait() {
+	p.mu.Lock()
+	quiet := p.quiet
+	p.mu.Unlock()
+	if quiet != nil {
+		<-quiet
+	}
+}
 
 // Open returns the transport's end of a new forward for grant, which counts against grant's limit until its broker connection is gone.
 func (p *ForwardPipe) Open(ctx context.Context, grant https.Grant) (*wire.Conn, error) {
@@ -80,10 +87,10 @@ func (p *ForwardPipe) Open(ctx context.Context, grant https.Grant) (*wire.Conn, 
 		return nil, err
 	}
 	keep := context.WithoutCancel(ctx) // a cancelled context ends the forward through the broker, in steps
-	p.live.Go(func() {
+	go func() {
 		defer p.release(grant.Name)
 		p.serve(keep, inner, grant)
-	})
+	}()
 	return near, nil
 }
 
@@ -101,7 +108,9 @@ func (p *ForwardPipe) acquire(name https.TokenName) error {
 		p.open = map[https.TokenName]int{}
 	}
 	p.open[name]++
-	p.total++
+	if p.total++; p.total == 1 {
+		p.quiet = make(chan struct{})
+	}
 	return nil
 }
 
@@ -111,7 +120,10 @@ func (p *ForwardPipe) release(name https.TokenName) {
 	if p.open[name]--; p.open[name] == 0 {
 		delete(p.open, name)
 	}
-	p.total--
+	if p.total--; p.total == 0 {
+		close(p.quiet)
+		p.quiet = nil
+	}
 }
 
 // ForwardWords are the agent's arguments, once checked.

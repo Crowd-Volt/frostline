@@ -206,9 +206,10 @@ class F1XctLease(Base):
         self.assertLess(time.monotonic() - t0, 1.0)
         self.fr.mkdir()
         (self.fr / D.PAGE).write_bytes(D.page_bytes().ljust(4096, b"\0"))
-        time.sleep(
-            0.8
-        )  # the beat thread finds the page the runner made after the lease was taken
+        # the beat thread finds the page the runner made after the lease was taken: after 0.8 s a loaded box had not run it
+        found_by = time.monotonic() + 30
+        while self.dev.head()[2] < 1 and time.monotonic() < found_by:
+            time.sleep(0.02)
         self.assertGreaterEqual(self.dev.head()[2], 1)
 
     def test_run_test_polls_while_it_waits_and_closes_in_a_finally(self) -> None:
@@ -622,12 +623,17 @@ class F5GuestCannotSkipARequest(Base):
 
     def test_an_unlinked_record_is_not_served(self) -> None:
         (self.fr / D.PRESENT).unlink()
-        t0 = time.monotonic()
-        r = D.fresh_frame(self.fr)  # the default 3 s timeout
+        asked: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            asked.append(seconds)
+            time.sleep(seconds)
+
+        r = D.fresh_frame(self.fr, sleep=sleep)  # the default 3 s timeout
         self.assertFalse(r["served"], r)
-        self.assertLess(
-            time.monotonic() - t0, 1.0
-        )  # said so quickly: nothing was drawn yet, or the record was taken away
+        # said so quickly: nothing was drawn yet, or the record was taken away. What it asked to wait, not how long the
+        # call took on a loaded box (5.6 s read)
+        self.assertLess(sum(asked), 1.0)
         self.assertEqual(r.get("error"), "no-activity-record")
 
     def test_a_corrupt_record_is_not_served(self) -> None:

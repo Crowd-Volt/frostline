@@ -358,7 +358,9 @@ class Matrix(unittest.TestCase):
 
     def test_timeout_stops_devices(self):
         result, receipt, fake_root, _ = self.run_matrix(
-            '--flow', str(self.flow), '--timeout', '2', '--appearances', 'light', mode='hang')
+            # the step that hangs must have started its grandchild before the step's time is up: the fake's interpreter did
+            # not get there within 2 s on a loaded box (12-04)
+            '--flow', str(self.flow), '--timeout', '10', '--appearances', 'light', mode='hang')
         self.assert_grandchild_exited(fake_root)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(receipt['cells'][0]['builds']['head']['steps']['flow']['error'], 'timeout')

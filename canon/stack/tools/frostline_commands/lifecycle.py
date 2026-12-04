@@ -849,21 +849,28 @@ def _settle_shielded(host: Host, run: _RelaunchRun) -> str | None:
 
 @contextlib.contextmanager
 def _relaunch_state_restored(host: Host, run: _RelaunchRun):  # noqa: ANN202
+    stopped: list[int] = []
+
     def stop(signum: int, frame: object) -> None:
+        if stopped:  # one unwind: a second signal on the way to the settle skipped it
+            return
+        stopped.append(signum)
+        if signum == signal.SIGINT:
+            raise KeyboardInterrupt
         raise _RelaunchStopped(signum)
 
-    try:
-        previous = signal.signal(signal.SIGTERM, stop)
-    except ValueError:  # not the main thread
-        previous = None
+    previous: dict[int, Any] = {}
+    with contextlib.suppress(ValueError):  # not the main thread
+        for n in _STOP_SIGNALS:
+            previous[n] = signal.signal(n, stop)
     try:
         yield
     finally:
         try:
             _settle_shielded(host, run)
         finally:
-            if previous is not None:
-                signal.signal(signal.SIGTERM, previous)
+            for n, handler in previous.items():
+                signal.signal(n, handler)
 
 
 def _relaunch_budget_end(

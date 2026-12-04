@@ -239,6 +239,23 @@ func TestForwardPipeAuditsStartAndEnd(t *testing.T) {
 	}
 }
 
+// Wait beside an Open is an ordinary pair (a handler still opening while serve stops waiting), not a data race: with the
+// WaitGroup the pipe had, -race reported it on a loaded runner (12-03).
+func TestForwardPipeWaitsBesideAnOpen(t *testing.T) {
+	pipe := &ForwardPipe{Audit: &fwdAudit{}, Socket: filepath.Join(t.TempDir(), "no-broker")}
+	for range 50 {
+		var waiting sync.WaitGroup
+		waiting.Go(pipe.Wait)
+		conn, err := pipe.Open(t.Context(), https.Grant{Name: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.Close()
+		waiting.Wait()
+		pipe.Wait()
+	}
+}
+
 // The broker serves its own member's serve unit and nothing else, and checks the words again: a peer in another cgroup gets
 // nothing, and a request serve's own check would have refused never starts the command.
 func TestForwardBrokerRefusesAStrangerAndBadWords(t *testing.T) {

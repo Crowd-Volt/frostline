@@ -172,7 +172,7 @@ def shape(rows, kid):
             r['prefix'] = None
         if ev == 'monitor-end':
             r['ui_before_ui_s'] = None
-        if out and out[-1] == r and ev == 'cpu':
+        if ev == 'cpu' and r in out:   # a sample per pass: when and how often one lands among the other rows is the clock's
             continue
         out.append(r)
     return out
@@ -251,11 +251,13 @@ class ParkedMonitor(unittest.TestCase):
 
     def test_bound_ends_in_python(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
-            L = Launch(Path(td), 4, worker_binary())
+            # the bound counts from the monitor's start, and the first UI and the park have to fit into it: 4 s did not on a
+            # loaded box (12-03). That it parked is read from what it said on coming back, not caught between two polls
+            L = Launch(Path(td), 20, worker_binary())
             try:
                 self.assertTrue(L.first_ui())
-                self.assertTrue(wait_for(lambda: comm(L.p.pid) == 'frostline-resid'))
-                L.p.wait(timeout=10)
+                L.p.wait(timeout=60)
+                self.assertIn('monitor resumed (end)', (Path(td) / 'monitor.stderr').read_text())
                 end = [r for r in L.rows() if r['event'] == 'monitor-end']
                 self.assertEqual(len(end), 1)
                 self.assertEqual(end[0]['reason'], 'bound')

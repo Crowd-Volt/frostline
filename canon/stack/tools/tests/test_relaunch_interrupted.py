@@ -19,6 +19,29 @@ sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import session_store_fake as SSF  # noqa: E402
 
+SECOND_SIGNAL = r"""
+import os, signal, sys, time
+sys.path.insert(0, sys.argv[1])
+import frostline_core
+from frostline_commands import lifecycle as L
+settled = []
+L._settle_relaunch = lambda host, run: settled.append("settled")
+def at_the_settle(frame, event, arg):
+    if event == "call" and frame.f_code is L._settle_shielded.__code__:
+        os.kill(os.getpid(), signal.SIGTERM)
+try:
+    with L._relaunch_state_restored(None, None):
+        sys.settrace(at_the_settle)
+        os.kill(os.getpid(), signal.SIGINT)
+        time.sleep(5)
+except KeyboardInterrupt:
+    print("interrupted")
+except BaseException as error:
+    print(type(error).__name__)
+sys.settrace(None)
+print(*settled)
+"""
+
 CHILD = r"""
 import json, os, sys, time
 from pathlib import Path
@@ -361,6 +384,23 @@ class RelaunchInterrupted(unittest.TestCase):
         SSF.put(self.d, dict(rec, state="stopping"))  # a down started meanwhile
         self.stop(child, signal.SIGINT)
         self.assertEqual(self.record()["state"], "stopping")
+
+    def test_a_second_signal_on_the_way_to_the_settle_does_not_skip_it(self) -> None:
+        """the window the back-to-back test below hit once on a loaded box (12-03, `relaunching`): the second signal is
+        sent here at exactly that moment, as the settle is entered and before it can hold signals itself"""
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", SECOND_SIGNAL, str(TOOLS)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+            env=dict(
+                os.environ,
+                FROSTLINE_HOME=str(TOOLS.parent),
+                FROSTLINE_STATE=str(self.d / "state"),
+            ),
+        )
+        self.assertEqual(done.stdout.split(), ["interrupted", "settled"], done.stderr)
 
     def test_two_signals_back_to_back_still_settle_the_record(self) -> None:
         for _ in range(10):
