@@ -69,7 +69,7 @@ func NewRunner(wrapper, home, state string) (*Runner, error) {
 // Knobs picks the box limits out of an environment (os.Environ form): the variables the CLI reads from its environment and a
 // caller may never send (service.never). The box's administrator sets them on the core's unit, and the core's steps carry them.
 // Without this, an up's step, which runs in sudo's reset environment, read none of them (canary 11-30: typing at 8 devices ran
-// against the default of 5 per 8 CPUs).
+// against the default cap, then 5 per 8 CPUs).
 func Knobs(environ []string) map[string]string {
 	names := []string{"FROSTLINE_MAX_DEVICES", "FROSTLINE_MIN_FREE_GB", "FROSTLINE_CPUS"}
 	out := map[string]string{}

@@ -7,7 +7,7 @@ import (
 )
 
 // canary 11-30: an up's step runs in a reset environment, so FROSTLINE_MAX_DEVICES set on the core's unit never reached the
-// launch and the box kept its default of 5 devices per 8 CPUs; the typing proof at 8 devices was refused as `full`.
+// launch and the box kept its default, then 5 devices per 8 CPUs; the typing proof at 8 devices was refused as `full`.
 func TestTheBoxLimitsOfTheCoresOwnEnvironmentReachEveryStep(t *testing.T) {
 	r := &Runner{Home: "/opt/frostline", State: "/var/lib/frostline", Account: "me", UserHome: "/h", RuntimeDir: "/run/user/9",
 		Knobs: Knobs([]string{"PATH=/x", "FROSTLINE_MAX_DEVICES=8", "FROSTLINE_MIN_FREE_GB=", "FROSTLINE_CPUS=0-3", "FROSTLINE_HOME=/elsewhere", "HOME=/root"})}

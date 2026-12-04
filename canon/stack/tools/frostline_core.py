@@ -3189,14 +3189,21 @@ def _mem_available_gb():
     return None
 
 
+def _mem_total_gb():
+    return os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 1073741824
+
+
 def device_budget():
-    """lab 4 L4-0245: how many devices this box takes. CPU: FROSTLINE_MAX_DEVICES, else 5 per 8 allowed CPUs (MEASURED lab 4 t81,
-    8 CPUs / 31 GiB: 5 Settings devices all ready in 12-26 s; fps per device drops from the 4th as blocks shrink to 2 CPUs).
-    RAM: MemAvailable must keep DEVICE_RAM_GB for the new device plus RAM_RESERVE_GB."""
+    """lab 4 L4-0245: how many devices this box takes. FROSTLINE_MAX_DEVICES, else one per allowed CPU, but no more than fit
+    the host's memory at DEVICE_RAM_GB each after 2 GiB (8 CPUs / 31 GiB: 8; MEASURED density-06: 16 idle light devices use
+    7.5 GiB and 3.8% of it). At admission MemAvailable must also keep DEVICE_RAM_GB for the new device plus RAM_RESERVE_GB."""
     ncpu = len(host_cpus())
     env = os.environ.get('FROSTLINE_MAX_DEVICES', '')
-    limit = int(env) if env.isdigit() and int(env) > 0 else max(1, ncpu * 5 // 8)
-    return {'cpus': ncpu, 'max_devices': limit, 'max_from': 'FROSTLINE_MAX_DEVICES' if env.isdigit() and int(env) > 0 else 'cpus',
+    fits = max(1, int((_mem_total_gb() - 2) // DEVICE_RAM_GB))
+    limit, source = min(ncpu, fits), 'cpus' if ncpu <= fits else 'memory'
+    if env.isdigit() and int(env) > 0:
+        limit, source = int(env), 'FROSTLINE_MAX_DEVICES'
+    return {'cpus': ncpu, 'max_devices': limit, 'max_from': source,
             'ram_needed_gb': DEVICE_RAM_GB + RAM_RESERVE_GB, 'mem_available_gb': _mem_available_gb()}
 
 
@@ -3220,8 +3227,8 @@ def _holders():
 
 def _capacity_why(b, held):
     if len(held) >= b['max_devices']:
-        return 'this box takes %d devices (%s) and %d are up' % (b['max_devices'], '%d CPUs' % b['cpus'] if b['max_from'] == 'cpus'
-                                                                   else 'FROSTLINE_MAX_DEVICES', len(held))
+        source = {'cpus': '%d CPUs' % b['cpus'], 'memory': 'its memory'}.get(b['max_from'], b['max_from'])
+        return 'this box takes %d devices (%s) and %d are up' % (b['max_devices'], source, len(held))
     if b['mem_available_gb'] is not None and b['mem_available_gb'] < b['ram_needed_gb']:
         return 'only %.1f GB of memory is free; a device needs about %.1f GB' % (b['mem_available_gb'], b['ram_needed_gb'])
     return None
