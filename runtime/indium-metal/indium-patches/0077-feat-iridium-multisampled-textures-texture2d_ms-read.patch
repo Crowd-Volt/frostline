@@ -1,0 +1,255 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline webgl lane <noreply@frostline.invalid>
+Date: Wed, 2 Dec 2026 19:10:02 +0000
+Subject: [PATCH] feat(iridium): multisampled textures: texture2d_ms reads,
+ size and sample-count queries
+
+texture2d_ms<T, read> and depth2d_ms arguments are multisampled 2D sampled
+images (MSL allows only read access). air.read_texture_2d_ms(texture, read
+sampler, int2 coord, uint sample, access) is OpImageFetch with the Sample
+operand; air.get_width/height_texture_2d_ms are OpImageQuerySize (no level);
+air.get_num_samples_texture_2d_ms is OpImageQuerySamples. Before, any function
+with such an argument was left out: ANGLE's blit, copy and resolve shaders take
+one, so every WebGL blit failed, the antialias resolve of the drawing buffer
+included.
+
+Test: test/texture2d-ms (authored AIR, SPIR-V words checked, spirv-val).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/iridium/air.cpp                | 42 ++++++++++++---
+ test/texture2d-ms/README.md        | 15 ++++++
+ test/texture2d-ms/texture2d-ms.cpp | 83 ++++++++++++++++++++++++++++++
+ 3 files changed, 132 insertions(+), 8 deletions(-)
+ create mode 100644 test/texture2d-ms/README.md
+ create mode 100644 test/texture2d-ms/texture2d-ms.cpp
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 760b769..7930a3b 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -3490,15 +3490,17 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	// lab 3 v118 (Iridium 0052): and of a cube texture (SceneKit air.get_width_texture_cube(texture, i32 lod), Fox 2)
+ 	// lab 3 v131 (Iridium 0059): and of a 3D texture, with its depth (DemoApp's venue-pack look reads a 3D light volume's size)
+ 	bool width = name == "air.get_width_texture_2d" || name == "air.get_width_texture_2d_array" || name == "air.get_width_texture_cube" ||
+-		name == "air.get_width_texture_3d" ||
++		name == "air.get_width_texture_3d" || name == "air.get_width_texture_2d_ms" || name == "air.get_width_depth_2d_ms" ||
+ 		// lab 3 v144 (Iridium 0065): and of a depth texture (RealityKit fsRealityPbr: air.get_width_depth_2d(texture, i32 lod))
+ 		name == "air.get_width_depth_2d" || name == "air.get_width_depth_2d_array" || name == "air.get_width_depth_cube";
+ 	bool height = name == "air.get_height_texture_2d" || name == "air.get_height_texture_2d_array" || name == "air.get_height_texture_cube" ||
+-		name == "air.get_height_texture_3d" ||
++		name == "air.get_height_texture_3d" || name == "air.get_height_texture_2d_ms" || name == "air.get_height_depth_2d_ms" ||
+ 		name == "air.get_height_depth_2d" || name == "air.get_height_depth_2d_array" || name == "air.get_height_depth_cube";
+ 	bool depthSize = name == "air.get_depth_texture_3d";
+ 	// lab 3 v79: air.get_num_mip_levels_texture_<dim>(texture): OpImageQueryLevels (RealityKit's fsRealityPbr)
+ 	bool levels = name.rfind("air.get_num_mip_levels_texture_", 0) == 0;
++	// webgl lane: air.get_num_samples_texture_2d_ms(texture) / _depth_2d_ms: OpImageQuerySamples
++	bool samples = name == "air.get_num_samples_texture_2d_ms" || name == "air.get_num_samples_depth_2d_ms";
+ 	// lab 3 v52: gather. The one call shape measured (Rive's library in Habo, LLVM 19 disassembly):
+ 	//   { <4 x T>, i8 } air.gather_texture_2d.v4T(texture, sampler, float2 coord, i1, int2 offset, i32, i32)
+ 	// called with (true, zeroinitializer, 0, 0). Which i32 is the component is not settled by that call, so only a
+@@ -3511,7 +3513,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	bool gatherDepth = name.substr(0, 25) == "air.gather_depth_2d.v4f32";
+ 	bool gather = name.substr(0, 26) == "air.gather_texture_2d.v4f1" || name.substr(0, 26) == "air.gather_texture_2d.v4f3" ||
+ 		name.substr(0, 26) == "air.gather_texture_2d.v4i3" || name.substr(0, 26) == "air.gather_texture_2d.v4i1" || gatherDepth;
+-	if (!sample && !read && !write && !width && !height && !depthSize && !gather && !levels) {
++	if (!sample && !read && !write && !width && !height && !depthSize && !gather && !levels && !samples) {
+ 		return false;
+ 	}
+ 
+@@ -3533,6 +3535,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	unsigned dims = imageType.imageDimensionality == Dim::e1D ? 1 : (imageType.imageDimensionality == Dim::e2D ? 2 : 3);
+ 	bool arrayed = imageType.imageIsArrayed;
+ 	bool storage = imageType.imageIsSampledIndication == 2;
++	bool multisampled = imageType.imageIsMultisampled;
+ 	auto int32Type = builder.declareType(Type(Type::IntegerTag {}, 32, true));
+ 	unsigned operandCount = DynamicLLVM::LLVMGetNumOperands(inst) - 1;   // the callee is the last operand
+ 	auto isPointer = [&](unsigned i) {
+@@ -3616,13 +3619,20 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		return true;
+ 	}
+ 
++	if (samples) {
++		if (!multisampled) throw ImpossibleResultID("sample count of a texture that is not multisampled");
++		builder.requireCapability(Capability::ImageQuery);
++		resID = builder.encodeOp(static_cast<Opcode>(107) /* OpImageQuerySamples */, resultType, { image });
++		return true;
++	}
++
+ 	if (width || height || depthSize) {
+ 		builder.requireCapability(Capability::ImageQuery);
+ 		// a cube face is 2D: OpImageQuerySizeLod on a Cube image has two components (three when arrayed)
+ 		unsigned sizeDims = imageType.imageDimensionality == Dim::eCube ? 2 : dims;
+ 		auto sizeType = builder.declareType(Type(Type::VectorTag {}, sizeDims + (arrayed ? 1 : 0), int32Type));
+-		// a storage image has no levels to choose from
+-		auto sizes = storage
++		// a storage image has no levels to choose from, nor does a multisampled one
++		auto sizes = storage || multisampled
+ 			? builder.encodeOp(Opcode::ImageQuerySize, sizeType, { image })
+ 			: builder.encodeOp(Opcode::ImageQuerySizeLod, sizeType, { image, operand(1) });
+ 		resID = builder.encodeCompositeExtract(resultType, sizes, { depthSize ? 2u : height ? 1u : 0u });
+@@ -3776,7 +3786,10 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	// lab 3 v61: Xcode 27's air.read_texture_<dim>(texture, read sampler, coord, [layer,] offset, lod, access) has the
+ 	// sampler from air.get_read_sampler() and an offset after the texture: skip the sampler; only a zero offset is read
+ 	unsigned readShift = 0;
+-	if (read && isPointer(1)) {
++	if (read && isPointer(1) && multisampled) {
++		// webgl lane: air.read_texture_2d_ms.v4T(texture, read sampler, int2 coord, uint sample, access): no offset, no level
++		readShift = 1;
++	} else if (read && isPointer(1)) {
+ 		readShift = 1;
+ 		auto offset = DynamicLLVM::LLVMGetOperand(inst, 3 + (arrayed ? 1 : 0));
+ 		if (!DynamicLLVM::LLVMIsNull(offset)) {
+@@ -3866,7 +3879,12 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		}
+ 	} else {
+ 		std::vector<uint32_t> arguments { image, coordinates };
+-		if (!storage) {
++		if (multisampled) {
++			// OpImageFetch with the Sample image operand (0x40); a multisampled image has no levels
++			unsigned sampleIndex = 2 + readShift;
++			arguments.push_back(0x40);
++			arguments.push_back(widenImageInteger(builder, operand(sampleIndex), llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, sampleIndex)))));
++		} else if (!storage) {
+ 			// a sampled image is read with OpImageFetch, which takes the level (after the offset in the newer form)
+ 			arguments.push_back(0x2);
+ 			unsigned lodIndex = 2 + layerOperands + 2 * readShift;
+@@ -5283,8 +5301,13 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 			// TODO: same here (find a better way...)
+ 			bool isArrayed = false;
++			// webgl lane: texture2d_ms / depth2d_ms, a multisampled 2D image (ANGLE's blit, copy and resolve shaders take one)
++			bool isMultisampled = false;
+ 			if (colorClassName == "texture2d") {
+ 				dimensionality = SPIRV::Dim::e2D;
++			} else if (colorClassName == "texture2d_ms") {
++				dimensionality = SPIRV::Dim::e2D;
++				isMultisampled = true;
+ 			} else if (colorClassName == "texture2d_array") {
+ 				dimensionality = SPIRV::Dim::e2D;
+ 				isArrayed = true;
+@@ -5306,7 +5329,10 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					std::string(textureClassName));
+ 			}
+ 
+-			auto imageType = builder.declareType(SPIRV::Type(SPIRV::Type::ImageTag {}, fakeSampleType, realSampleType, dimensionality, isDepth ? 1 : 2, isArrayed, false, accessType == TextureAccessType::Sample ? 1 : 2, SPIRV::ImageFormat::Unknown));
++			if (isMultisampled && accessType != TextureAccessType::Sample) {
++				throw ImpossibleResultID("a multisampled texture can only be read");   // MSL: texture2d_ms has access::read only
++			}
++			auto imageType = builder.declareType(SPIRV::Type(SPIRV::Type::ImageTag {}, fakeSampleType, realSampleType, dimensionality, isDepth ? 1 : 2, isArrayed, isMultisampled, accessType == TextureAccessType::Sample ? 1 : 2, SPIRV::ImageFormat::Unknown));
+ 			if (dimensionality == SPIRV::Dim::eCube && isArrayed) {
+ 				builder.requireCapability(SPIRV::Capability::SampledCubeArray);   // lab 3 v82 (0047): texturecube_array / depthcube_array
+ 			}
+diff --git a/test/texture2d-ms/README.md b/test/texture2d-ms/README.md
+new file mode 100644
+index 0000000..e39a6de
+--- /dev/null
++++ b/test/texture2d-ms/README.md
+@@ -0,0 +1,15 @@
++# Multisampled texture reads (texture2d_ms)
++
++ANGLE's Metal blit, copy and resolve shaders (blitFloatFS/IntFS/UIntFS/DepthFS/StencilFS, the texture-to-buffer copies)
++take a `texture2d_ms<T, read>` argument under a function constant. Iridium refused the texture class, so the whole
++function was left out of the library: every WebGL blit failed, the antialias resolve of the drawing buffer included
++(readPixels INVALID_OPERATION, nothing composited). The module is authored as AIR text in the fixture.
++
++```sh
++c++ -std=c++17 '-DHOST_LLVM_LIBNAME="libLLVM.so.19.1"' -Iinclude -Iprivate-include test/texture2d-ms/texture2d-ms.cpp \
++  src/iridium/spirv.cpp src/iridium/dynamic-llvm.cpp -ldl -lLLVM-19 -o /tmp/t2ms
++/tmp/t2ms /tmp/t2ms.spv && spirv-val --target-env vulkan1.3 /tmp/t2ms.spv
++```
++
++Before: exit 1, `TODO: support the texture class texture2d_ms`. After: a multisampled sampled 2D image, OpImageQuerySamples,
++OpImageQuerySize (no level) and OpImageFetch with the Sample operand; spirv-val clean.
+diff --git a/test/texture2d-ms/texture2d-ms.cpp b/test/texture2d-ms/texture2d-ms.cpp
+new file mode 100644
+index 0000000..6108472
+--- /dev/null
++++ b/test/texture2d-ms/texture2d-ms.cpp
+@@ -0,0 +1,83 @@
++// texture2d_ms<float, read> arguments, as ANGLE's blit, copy and resolve shaders take them: a read of one sample, the
++// size and the sample count. The module is authored here as AIR text; the SPIR-V is checked word by word and with spirv-val.
++#include "../../src/iridium/air.cpp"
++#include <cstdio>
++#include <cstdlib>
++#include <llvm-c/BitWriter.h>
++#include <llvm-c/IRReader.h>
++
++static const char* kAIR = R"(
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-macosx14.0.0"
++%struct._texture_2d_ms_t = type opaque
++%struct._sampler_t = type opaque
++define <4 x float> @resolve(ptr addrspace(1) %t, <4 x float> %pos) {
++entry:
++  %s = call ptr addrspace(2) @air.get_read_sampler()
++  %w = call i32 @air.get_width_texture_2d_ms(ptr addrspace(1) %t)
++  %n = call i32 @air.get_num_samples_texture_2d_ms(ptr addrspace(1) %t)
++  %last = sub i32 %n, 1
++  %c = insertelement <2 x i32> <i32 0, i32 0>, i32 %w, i32 0
++  %c1 = sub <2 x i32> %c, <i32 1, i32 0>
++  %v = call <4 x float> @air.read_texture_2d_ms.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %s, <2 x i32> %c1, i32 %last, i32 0)
++  ret <4 x float> %v
++}
++declare ptr addrspace(2) @air.get_read_sampler()
++declare i32 @air.get_width_texture_2d_ms(ptr addrspace(1))
++declare i32 @air.get_num_samples_texture_2d_ms(ptr addrspace(1))
++declare <4 x float> @air.read_texture_2d_ms.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x i32>, i32, i32)
++!air.fragment = !{!0}
++!0 = !{ptr @resolve, !1, !3}
++!1 = !{!2}
++!2 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4", !"air.arg_name", !"c"}
++!3 = !{!4, !5}
++!4 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.read", !"air.arg_type_name", !"texture2d_ms<float, read>", !"air.arg_name", !"t"}
++!5 = !{i32 1, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"pos"}
++)";
++
++static bool has(const uint32_t* w, size_t n, uint32_t op, std::initializer_list<uint32_t> tail, size_t skip = 0) {
++	for (size_t i = 5; i < n;) {
++		uint32_t count = w[i] >> 16;
++		if (!count) return false;
++		if ((w[i] & 0xffff) == op) {
++			size_t k = 1 + skip; bool ok = count >= tail.size() + 1 + skip;
++			for (auto t: tail) { if (!ok) break; if (t != UINT32_MAX && w[i + k] != t) ok = false; k++; }
++			if (ok) return true;
++		}
++		i += count;
++	}
++	return false;
++}
++
++int main(int argc, char** argv) try {
++	if (argc != 2 || !Iridium::DynamicLLVM::init()) return 2;
++	auto c = LLVMContextCreate();
++	auto buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(kAIR, std::strlen(kAIR), "texture2d-ms");
++	LLVMModuleRef m = nullptr; char* error = nullptr;
++	if (LLVMParseIRInContext(c, buffer, &m, &error)) { std::fprintf(stderr, "parse: %s\n", error); return 3; }
++	auto bitcode = LLVMWriteBitcodeToMemoryBuffer(m);
++	Iridium::AIR::Function translated(Iridium::AIR::Function::Type::Fragment, "resolve", LLVMGetBufferStart(bitcode), LLVMGetBufferSize(bitcode));
++	Iridium::SPIRV::Builder b;
++	b.setVersion(1, 5);
++	b.requireCapability(Iridium::SPIRV::Capability::Shader);
++	b.requireCapability(Iridium::SPIRV::Capability::PhysicalStorageBufferAddresses);
++	b.setAddressingModel(Iridium::SPIRV::AddressingModel::PhysicalStorageBuffer64);
++	b.setMemoryModel(Iridium::SPIRV::MemoryModel::GLSL450);
++	Iridium::OutputInfo info;
++	translated.analyze(b, info);
++	size_t size;
++	auto words = static_cast<uint32_t*>(b.finalize(size));
++	size_t n = size / 4;
++	// OpTypeImage %r %float 2D depth=2 arrayed=0 MS=1 sampled=1 Unknown; OpImageQuerySamples; OpImageQuerySize; OpImageFetch .. Sample
++	bool ok = has(words, n, 25, {UINT32_MAX, UINT32_MAX, 1, UINT32_MAX, 0, 1, 1}) && has(words, n, 107, {}) && has(words, n, 104, {}) &&
++	          has(words, n, 95, {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, 0x40});
++	if (!ok) std::fprintf(stderr, "FAIL texture2d-ms: multisampled image, samples query, size query or sample fetch missing\n");
++	FILE* f = std::fopen(argv[1], "wb");
++	if (!f) return 3;
++	std::fwrite(words, 1, size, f);
++	std::fclose(f);
++	return ok ? 0 : 1;
++} catch (const std::exception& e) {
++	std::fprintf(stderr, "%s\n", e.what());
++	return 1;
++}
+-- 
+2.43.0
+

@@ -1,0 +1,348 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline webgl lane <noreply@frostline.invalid>
+Date: Wed, 2 Dec 2026 21:18:21 +0000
+Subject: [PATCH] fix(indium): a sampler compares only where a comparison
+ sample uses it
+
+Metal applies a sampler's compare function only in sample_compare; Vulkan forbids a comparison sampler for any other
+sample. ANGLE gives every WebGL sampler GL's default compare function (LEQUAL), so every texture() read the comparison
+result (white). Iridium marks the sampler bindings comparison samples use (BindingInfo::samplerCompares, cached in
+format 3); Indium binds a non-comparison twin of a comparing sampler everywhere else. Test: test/sampler-compares.
+---
+ include/indium/library.hpp                    |  7 ++
+ include/iridium/iridium.hpp                   |  3 +
+ .../indium/command-encoder.private.hpp        |  2 +-
+ private-include/indium/sampler.private.hpp    |  9 +++
+ src/indium/device.cpp                         |  1 +
+ src/indium/sampler.cpp                        | 10 +++
+ src/iridium/air.cpp                           | 26 +++++--
+ src/iridium/cache.cpp                         |  8 +--
+ test/sampler-compares/README.md               | 23 +++++++
+ test/sampler-compares/sampler-compares.cpp    | 67 +++++++++++++++++++
+ 10 files changed, 146 insertions(+), 10 deletions(-)
+ create mode 100644 test/sampler-compares/README.md
+ create mode 100644 test/sampler-compares/sampler-compares.cpp
+
+diff --git a/include/indium/library.hpp b/include/indium/library.hpp
+index 0ea8375..d3b632a 100644
+--- a/include/indium/library.hpp
++++ b/include/indium/library.hpp
+@@ -103,6 +103,13 @@ namespace Indium {
+ 
+ 		BindingType type = BindingType::Buffer;
+ 		TextureAccessType textureAccessType = TextureAccessType::Sample;
++
++		/**
++		 * For BindingType::Sampler: a comparison sample (sample_compare) uses
++		 * this binding, so it gets the sampler's comparison form. Metal applies
++		 * a compare function only there; Vulkan forbids it anywhere else.
++		 */
++		bool samplerCompares = false;
+ 	};
+ 
+ 	/**
+diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
+index b26c0e2..055ca76 100644
+--- a/include/iridium/iridium.hpp
++++ b/include/iridium/iridium.hpp
+@@ -46,6 +46,9 @@ namespace Iridium {
+ 		size_t internalIndex;
+ 		TextureAccessType textureAccessType;
+ 		size_t embeddedSamplerIndex;
++		// a Sampler binding that a comparison sample (sample_compare, gather_compare) uses. Metal applies a sampler's
++		// compare function only there; Vulkan needs a comparison sampler there and forbids one anywhere else.
++		bool samplerCompares = false;
+ 	};
+ 
+ 	struct EmbeddedSampler {
+diff --git a/private-include/indium/command-encoder.private.hpp b/private-include/indium/command-encoder.private.hpp
+index 94fb5b0..0e4f0d5 100644
+--- a/private-include/indium/command-encoder.private.hpp
++++ b/private-include/indium/command-encoder.private.hpp
+@@ -338,7 +338,7 @@ namespace Indium {
+ 					auto privateSampler = std::dynamic_pointer_cast<PrivateSamplerState>(sampler);
+ 
+ 					auto& info = imageInfos.emplace_front();
+-					info.sampler = privateSampler->sampler();
++					info.sampler = privateSampler->samplerFor(bindingInfo.samplerCompares);
+ 
+ 					auto& descSet = writeDescSet.emplace_back();
+ 					descSet.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+diff --git a/private-include/indium/sampler.private.hpp b/private-include/indium/sampler.private.hpp
+index 8969b26..7ad6f59 100644
+--- a/private-include/indium/sampler.private.hpp
++++ b/private-include/indium/sampler.private.hpp
+@@ -20,6 +20,15 @@ namespace Indium {
+ 
+ 		std::shared_ptr<PrivateSamplerState> cloneWithClamps(float lodMinClamp, float lodMaxClamp);
+ 
++		// webgl lane: the sampler a binding gets. Metal applies the compare function only in comparison sampling, while
++		// Vulkan forbids a comparison sampler anywhere else (ANGLE gives every sampler GL's compare function, LEQUAL), so a
++		// comparing descriptor also makes a plain twin for the bindings no comparison samples with.
++		VkSampler samplerFor(bool compares) const { return (compares || _plainSampler == VK_NULL_HANDLE) ? _sampler : _plainSampler; }
++
+ 		INDIUM_PROPERTY(VkSampler, s, S,ampler) = VK_NULL_HANDLE;
++
++
++	private:
++		VkSampler _plainSampler = VK_NULL_HANDLE;
+ 	};
+ };
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index 7959e1d..6d1ae3e 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -94,6 +94,7 @@ namespace {
+ 				descriptor.internalIndex = binding.internalIndex;
+ 				descriptor.textureAccessType = static_cast<Indium::TextureAccessType>(binding.textureAccessType);
+ 				descriptor.embeddedSamplerIndex = binding.embeddedSamplerIndex;
++				descriptor.samplerCompares = binding.samplerCompares;
+ 
+ 				functionInfo.bindings.push_back(descriptor);
+ 			}
+diff --git a/src/indium/sampler.cpp b/src/indium/sampler.cpp
+index 0698cba..e053a55 100644
+--- a/src/indium/sampler.cpp
++++ b/src/indium/sampler.cpp
+@@ -56,10 +56,20 @@ Indium::PrivateSamplerState::PrivateSamplerState(std::shared_ptr<PrivateDevice>
+ 		// TODO
+ 		abort();
+ 	}
++	if (info.compareEnable) {
++		info.compareEnable = VK_FALSE;
++		info.compareOp = VK_COMPARE_OP_NEVER;
++		if (DynamicVK::vkCreateSampler(_privateDevice->device(), &info, nullptr, &_plainSampler) != VK_SUCCESS) {
++			abort();
++		}
++	}
+ };
+ 
+ Indium::PrivateSamplerState::~PrivateSamplerState() {
+ 	DynamicVK::vkDestroySampler(_privateDevice->device(), _sampler, nullptr);
++	if (_plainSampler != VK_NULL_HANDLE) {
++		DynamicVK::vkDestroySampler(_privateDevice->device(), _plainSampler, nullptr);
++	}
+ };
+ 
+ std::shared_ptr<Indium::Device> Indium::PrivateSamplerState::device() {
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 7930a3b..0aeb0f7 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -3666,7 +3666,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		if (!DynamicLLVM::LLVMIsConstant(offset)) {
+ 			throw ImpossibleResultID("gather with a non-constant offset");
+ 		}
+-		auto samplerPointer = samplerFor(DynamicLLVM::LLVMGetOperand(inst, 1));
++		auto samplerPointer = samplerFor(DynamicLLVM::LLVMGetOperand(inst, 1), false);
+ 		auto samplerType = builder.declareType(Type(Type::SamplerTag {}));
+ 		auto sampler = builder.lookupResultType(samplerPointer) == samplerType ? samplerPointer : builder.encodeLoad(samplerType, samplerPointer);   // lab 3 v79: a sampler phi's value
+ 		auto sampledType = builder.declareType(Type(Type::SampledImageTag {}, imageTypeID));
+@@ -3762,7 +3762,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 			throw ImpossibleResultID("depth comparison with an explicit level and a min_lod_clamp");
+ 		}
+ 
+-		auto samplerPointer = samplerFor(DynamicLLVM::LLVMGetOperand(inst, 1));
++		auto samplerPointer = samplerFor(DynamicLLVM::LLVMGetOperand(inst, 1), compare);
+ 		auto samplerType = builder.declareType(Type(Type::SamplerTag {}));
+ 		auto sampler = builder.lookupResultType(samplerPointer) == samplerType ? samplerPointer : builder.encodeLoad(samplerType, samplerPointer);
+ 		auto sampled = builder.encodeSampledImage(builder.declareType(Type(Type::SampledImageTag {}, imageTypeID)), image, sampler);
+@@ -3825,7 +3825,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	ResultID value;
+ 
+ 	if (sample) {
+-		auto samplerPointer = samplerFor(DynamicLLVM::LLVMGetOperand(inst, 1));
++		auto samplerPointer = samplerFor(DynamicLLVM::LLVMGetOperand(inst, 1), compare);
+ 		auto samplerType = builder.declareType(Type(Type::SamplerTag {}));
+ 		auto sampler = builder.lookupResultType(samplerPointer) == samplerType ? samplerPointer : builder.encodeLoad(samplerType, samplerPointer);   // lab 3 v79: a sampler phi's value
+ 		auto sampledType = builder.declareType(Type(Type::SampledImageTag {}, imageTypeID));
+@@ -5427,6 +5427,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		}
+ 	}
+ 
++	// webgl lane: each sampler variable's binding, so a comparison sample can mark the one it uses (samplerCompares)
++	std::unordered_map<SPIRV::ResultID, size_t> samplerBindingOf;
++
+ 	// now look for samplers and assign bindings for them
+ 	for (size_t i = 0; i < parameterOperands.size(); ++i) {
+ 		auto& parameterOperand = parameterOperands[i];
+@@ -5478,6 +5481,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 			builder.associateExistingResultID(var, reinterpret_cast<uintptr_t>(DynamicLLVM::LLVMGetParam(_function, i)));
+ 			builder.setResultType(var, samplerPtrType);
++			samplerBindingOf[var] = funcInfo.bindings.size() - 1;
+ 
+ 			++internalBindingIndex;
+ 		}
+@@ -5555,6 +5559,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		builder.referenceGlobalVariable(var);
+ 
+ 		_parameterIDs.push_back(var);
++		samplerBindingOf[var] = funcInfo.bindings.size() - 1;
+ 
+ 		if (key) {
+ 			builder.associateExistingResultID(var, *key);
+@@ -6562,9 +6567,20 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 							}
+ 							resID = builder.encodeOp(static_cast<SPIRV::Opcode>(opcode), i32, { ptr, scope, semantics, llvmValueToResultID(builder, DynamicLLVM::LLVMGetOperand(inst, 1)) });
+ 						}
+-					} else if (translateAirTexture(builder, inst, name, type, funcInfo.type, [&](LLVMValueRef sampler) {
++					} else if (translateAirTexture(builder, inst, name, type, funcInfo.type, [&](LLVMValueRef sampler, bool compares) {
+ 						auto constantSampler = constantSamplers.find(sampler);
+-						return constantSampler != constantSamplers.end() ? constantSampler->second : llvmValueToResultID(builder, sampler);
++						auto id = constantSampler != constantSamplers.end() ? constantSampler->second : llvmValueToResultID(builder, sampler);
++						if (compares) {
++							// the binding this comparison samples with gets a comparison sampler; a sampler that is not one
++							// variable (a phi's value) marks every sampler binding, as before
++							auto found = samplerBindingOf.find(id);
++							for (size_t b = 0; b < funcInfo.bindings.size(); ++b) {
++								if (funcInfo.bindings[b].type == BindingType::Sampler && (found == samplerBindingOf.end() || found->second == b)) {
++									funcInfo.bindings[b].samplerCompares = true;
++								}
++							}
++						}
++						return id;
+ 					}, resID)) {
+ 						// handled
+ 					} else if (isFloatWidthConversion(name)) {
+diff --git a/src/iridium/cache.cpp b/src/iridium/cache.cpp
+index 612348f..84bed60 100644
+--- a/src/iridium/cache.cpp
++++ b/src/iridium/cache.cpp
+@@ -17,7 +17,7 @@ namespace {
+ 	std::mutex gCacheLock;
+ 
+ 	constexpr uint32_t kMagic = 0x43545249; // "IRTC"
+-	constexpr uint32_t kFormat = 2;   // lab 3 v69: + threadgroup arguments, static threadgroup length
++	constexpr uint32_t kFormat = 3;   // lab 3 v69: + threadgroup arguments, static threadgroup length; webgl lane: + samplerCompares
+ 
+ 	uint64_t fnv1a(const uint8_t* p, size_t n) {
+ 		uint64_t h = 1469598103934665603ull;
+@@ -58,7 +58,7 @@ namespace {
+ 			w.u32(static_cast<uint32_t>(f.bindings.size()));
+ 			for (const auto& b: f.bindings) {
+ 				w.u32(static_cast<uint32_t>(b.type)); w.u64(b.index); w.u64(b.internalIndex);
+-				w.u32(static_cast<uint32_t>(b.textureAccessType)); w.u64(b.embeddedSamplerIndex);
++				w.u32(static_cast<uint32_t>(b.textureAccessType)); w.u64(b.embeddedSamplerIndex); w.u8(b.samplerCompares ? 1 : 0);
+ 			}
+ 			w.u32(static_cast<uint32_t>(f.embeddedSamplers.size()));
+ 			for (const auto& s: f.embeddedSamplers) {
+@@ -100,11 +100,11 @@ namespace {
+ 			std::string name = r.str();
+ 			Iridium::FunctionInfo f {};
+ 			f.type = static_cast<Iridium::FunctionType>(r.u32());
+-			uint32_t nb = r.count(32);
++			uint32_t nb = r.count(33);
+ 			for (uint32_t j = 0; r.ok && j < nb; ++j) {
+ 				Iridium::BindingInfo b {};
+ 				b.type = static_cast<Iridium::BindingType>(r.u32()); b.index = r.u64(); b.internalIndex = r.u64();
+-				b.textureAccessType = static_cast<Iridium::TextureAccessType>(r.u32()); b.embeddedSamplerIndex = r.u64();
++				b.textureAccessType = static_cast<Iridium::TextureAccessType>(r.u32()); b.embeddedSamplerIndex = r.u64(); b.samplerCompares = r.u8() != 0;
+ 				f.bindings.push_back(b);
+ 			}
+ 			uint32_t ns = r.count(18);
+diff --git a/test/sampler-compares/README.md b/test/sampler-compares/README.md
+new file mode 100644
+index 0000000..c902260
+--- /dev/null
++++ b/test/sampler-compares/README.md
+@@ -0,0 +1,23 @@
++# Which sampler bindings compare
++
++Metal applies a sampler's compare function only in a comparison sample (`sample_compare`); every other sample ignores it.
++Vulkan needs a comparison sampler (`compareEnable`) for `OpImageSampleDref*` and forbids one for any other sample. WebKit's
++ANGLE gives every Metal sampler GL's default compare function (`LEQUAL`, MEASURED on lab 3 12-02: `compareFunction=3` on
++every WebGL sampler), so Indium enabled the comparison on all of them, and an ordinary `texture()` in a WebGL shader read the
++comparison result: white, whatever the texels (three.js textures were blank).
++
++Iridium now marks each sampler binding a comparison sample uses (`BindingInfo::samplerCompares`; a sampler that is not one
++argument, a phi's value, marks every sampler binding as before), the translation cache carries it (format 3), and Indium
++keeps a non-comparison twin of a comparing sampler for every other binding.
++
++`sampler-compares.cpp` authors a fragment function with a `sample_compare` on sampler 0 and an ordinary sample on
++sampler 1. From the repository root (`$OUT` is a scratch directory):
++
++```sh
++c++ -std=c++17 '-DHOST_LLVM_LIBNAME="libLLVM.so.19.1"' -Iinclude -Iprivate-include test/sampler-compares/sampler-compares.cpp \
++  src/iridium/spirv.cpp src/iridium/dynamic-llvm.cpp -ldl -lLLVM-19 -o "$OUT/sc"
++"$OUT/sc" "$OUT/sc.spv" && spirv-val --target-env vulkan1.3 "$OUT/sc.spv"
++```
++
++Before: the fixture does not compile (no `samplerCompares`). After: `samplerCompares=1` for sampler 0 and `0` for sampler
++1, and the module validates.
+diff --git a/test/sampler-compares/sampler-compares.cpp b/test/sampler-compares/sampler-compares.cpp
+new file mode 100644
+index 0000000..ee4e90f
+--- /dev/null
++++ b/test/sampler-compares/sampler-compares.cpp
+@@ -0,0 +1,67 @@
++#include "../../src/iridium/air.cpp"
++#include <cstdio>
++#include <cstdlib>
++#include <llvm-c/BitWriter.h>
++// Authored fragment function with two runtime samplers: sampler 0 is used by a depth comparison (sample_compare on a
++// depth2d), sampler 1 by an ordinary sample of a texture2d. The reflection must mark sampler 0's binding samplerCompares
++// and sampler 1's not, so Indium binds a comparison VkSampler only where Vulkan requires one. ANGLE (WebGL) gives every
++// Metal sampler GL's default compare function; before, Indium enabled the comparison on every such sampler and an
++// ordinary sample read the comparison result (white). Nothing here comes from third-party compiler output.
++int main(int argc, char **argv) try {
++    if (argc != 2 || !Iridium::DynamicLLVM::init()) return 2;
++    auto c = LLVMContextCreate();
++    auto m = LLVMModuleCreateWithNameInContext("authored-sampler-compares", c);
++    auto ptr1 = LLVMPointerTypeInContext(c, 1), ptr2 = LLVMPointerTypeInContext(c, 2);
++    auto f32 = LLVMFloatTypeInContext(c), i1 = LLVMInt1TypeInContext(c), i8 = LLVMInt8TypeInContext(c), i32 = LLVMInt32TypeInContext(c);
++    auto vec2 = LLVMVectorType(f32, 2), ivec2 = LLVMVectorType(i32, 2), vec4 = LLVMVectorType(f32, 4);
++    LLVMTypeRef cmpMembers[] = {f32, i8}, smpMembers[] = {vec4, i8};
++    auto cmpResult = LLVMStructTypeInContext(c, cmpMembers, 2, 0), smpResult = LLVMStructTypeInContext(c, smpMembers, 2, 0);
++    // air.sample_compare_depth_2d.f32(texture, sampler, i32, float2, float ref, i1, int2 offset, i1 lod flag, float lod, float min lod, i32)
++    LLVMTypeRef cp[] = {ptr1, ptr2, i32, vec2, f32, i1, ivec2, i1, f32, f32, i32};
++    auto compare = LLVMAddFunction(m, "air.sample_compare_depth_2d.f32", LLVMFunctionType(cmpResult, cp, 11, 0));
++    LLVMTypeRef sp[] = {ptr1, ptr2, vec2, i1, ivec2, i1, f32, i32};
++    auto sample = LLVMAddFunction(m, "air.sample_texture_2d.v4f32", LLVMFunctionType(smpResult, sp, 8, 0));
++    LLVMTypeRef params[] = {ptr1, ptr2, ptr1, ptr2, f32};
++    const char *name = "authoredFragment";
++    auto fn = LLVMAddFunction(m, name, LLVMFunctionType(LLVMVoidTypeInContext(c), params, 5, 0));
++    auto w = LLVMCreateBuilderInContext(c);
++    LLVMPositionBuilderAtEnd(w, LLVMAppendBasicBlockInContext(c, fn, "entry"));
++    LLVMValueRef ca[] = {LLVMGetParam(fn, 0), LLVMGetParam(fn, 1), LLVMConstInt(i32, 1, 0), LLVMConstNull(vec2), LLVMGetParam(fn, 4),
++                         LLVMConstInt(i1, 1, 0), LLVMConstNull(ivec2), LLVMConstInt(i1, 0, 0), LLVMConstReal(f32, 0), LLVMConstReal(f32, 0), LLVMConstInt(i32, 0, 0)};
++    LLVMBuildCall2(w, LLVMGlobalGetValueType(compare), compare, ca, 11, "cmp");
++    LLVMValueRef sa[] = {LLVMGetParam(fn, 2), LLVMGetParam(fn, 3), LLVMConstNull(vec2), LLVMConstInt(i1, 0, 0),
++                         LLVMConstNull(ivec2), LLVMConstInt(i1, 0, 0), LLVMConstReal(f32, 0), LLVMConstInt(i32, 0, 0)};
++    LLVMBuildCall2(w, LLVMGlobalGetValueType(sample), sample, sa, 8, "smp");
++    LLVMBuildRetVoid(w);
++    auto str = [&](const char *s) { return LLVMMDStringInContext(c, s, std::strlen(s)); };
++    auto n = [&](unsigned x) { return LLVMConstInt(i32, x, 0); };
++    LLVMValueRef t0[] = {n(0), str("air.texture"), str("air.location_index"), n(0), n(1), str("air.sample"), str("air.arg_type_name"), str("depth2d<float, sample>")};
++    LLVMValueRef s0[] = {n(1), str("air.sampler"), str("air.location_index"), n(0), n(1), str("air.arg_type_name"), str("sampler")};
++    LLVMValueRef t1[] = {n(2), str("air.texture"), str("air.location_index"), n(1), n(1), str("air.sample"), str("air.arg_type_name"), str("texture2d<float, sample>")};
++    LLVMValueRef s1[] = {n(3), str("air.sampler"), str("air.location_index"), n(1), n(1), str("air.arg_type_name"), str("sampler")};
++    LLVMValueRef rf[] = {n(4), str("air.fragment_input"), str("user(locn0)"), str("air.center"), str("air.perspective"), str("air.arg_type_name"), str("float")};
++    LLVMValueRef args[] = {LLVMMDNodeInContext(c, t0, 8), LLVMMDNodeInContext(c, s0, 7), LLVMMDNodeInContext(c, t1, 8), LLVMMDNodeInContext(c, s1, 7), LLVMMDNodeInContext(c, rf, 7)};
++    LLVMValueRef root[] = {fn, LLVMMDNodeInContext(c, nullptr, 0), LLVMMDNodeInContext(c, args, 5)};
++    LLVMAddNamedMetadataOperand(m, "air.fragment", LLVMMDNodeInContext(c, root, 3));
++    auto bitcode = LLVMWriteBitcodeToMemoryBuffer(m);
++    Iridium::SPIRV::Builder b;
++    b.setVersion(1, 5);
++    b.requireCapability(Iridium::SPIRV::Capability::Shader);
++    b.requireCapability(Iridium::SPIRV::Capability::PhysicalStorageBufferAddresses);
++    b.requireCapability(Iridium::SPIRV::Capability::Int64);
++    b.setAddressingModel(Iridium::SPIRV::AddressingModel::PhysicalStorageBuffer64);
++    b.setMemoryModel(Iridium::SPIRV::MemoryModel::GLSL450);
++    Iridium::OutputInfo info;
++    Iridium::AIR::Function t(Iridium::AIR::Function::Type::Fragment, name, LLVMGetBufferStart(bitcode), LLVMGetBufferSize(bitcode));
++    t.analyze(b, info);
++    int compares[2] = {-1, -1};
++    for (auto &binding : info.functionInfos[name].bindings)
++        if (binding.type == Iridium::BindingType::Sampler && binding.index < 2) compares[binding.index] = binding.samplerCompares;
++    size_t size; void *bytes = b.finalize(size);
++    FILE *f = std::fopen(argv[1], "wb"); if (!f) return 3; std::fwrite(bytes, 1, size, f); std::fclose(f); std::free(bytes);
++    std::printf("sampler 0 (sample_compare): samplerCompares=%d; sampler 1 (sample): samplerCompares=%d\n", compares[0], compares[1]);
++    return compares[0] == 1 && compares[1] == 0 ? 0 : 5;
++} catch (const std::exception &e) {
++    std::fprintf(stderr, "%s\n", e.what());
++    return 1;
++}
+-- 
+2.43.0
+

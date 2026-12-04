@@ -15,34 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection
 from typing import Any, Protocol
 
-FRAME_TOLERANCE = 2.0
 AFTER_ANIMATION_S = 3.0
-
-
-def own_field(receiver: dict[str, Any] | None, node: dict[str, Any]) -> bool:
-    """the view that takes the touch is the element that holds this label (an input's placeholder or title inside its own
-    field): its frame contains the label's frame and its text is the label, possibly repeated"""
-    if not receiver or not node:
-        return False
-    if not str(receiver.get("cls", "")).endswith(
-        ("TextField", "TextView", "SearchField")
-    ):
-        return False
-    rf, nf = (
-        receiver.get("frame") or receiver.get("f"),
-        node.get("f") or node.get("frame"),
-    )
-    label = str(node.get("label") or node.get("text") or "").strip()
-    field_label = str(receiver.get("label") or receiver.get("text") or "").strip()
-    if not (rf and nf and label) or field_label not in (label, f"{label} {label}"):
-        return False
-    t = FRAME_TOLERANCE
-    return (
-        rf[0] - t <= nf[0]
-        and rf[1] - t <= nf[1]
-        and nf[0] + nf[2] <= rf[0] + rf[2] + t
-        and nf[1] + nf[3] <= rf[1] + rf[3] + t
-    )
 
 
 class Settling(Protocol):

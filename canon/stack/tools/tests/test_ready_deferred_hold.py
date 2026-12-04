@@ -570,7 +570,6 @@ class PresentedDeferredContent(unittest.TestCase):
         host.HUMAN = host.UIO.live = False
         host.GFLAGS = {"quiet": True}
         host.up_poll_verdict.return_value = "stop"
-        host.remaining_fields.return_value = {}
         host.session_device_type.return_value = {"points": [402, 874], "scale": 3}
         host.RECIPE = folder / "recipe.json"
         host.session_time_scale.return_value = 1

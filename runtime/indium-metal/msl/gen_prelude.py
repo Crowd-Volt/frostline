@@ -101,6 +101,7 @@ template<class V, class... A> FLMSL_INLINE constexpr V make(A... a) {
   else if constexpr (sizeof...(A) == 1) { return cvt<V>(a...); }
   else { E b[vtr<V>::n]; int k = 0; (put<E>(b, k, a), ...); V r; for (int i = 0; i < vtr<V>::n; i++) r[i] = b[i]; return r; }
 }
+template<class V, class... A> FLMSL_INLINE constexpr V tcast(A... a) { if constexpr (vtr<V>::vec) return make<V>(a...); else return V(a...); }
 } // namespace __msl
 #define M_PI_F 3.14159265358979323846264338327950288f
 #define M_PI_2_F 1.57079632679489661923132169163975144f
@@ -368,9 +369,18 @@ for t in ["float"] + ([] if HALF_IS_FLOAT else ["half"]):
             w(f"FLMSL_INLINE {R} operator*({C} v, {M} m) {{ {R} s; for (int i = 0; i < {c}; i++) s[i] = dot(v, m.columns[i]); return s; }}")
             w(f"FLMSL_INLINE {M} operator*({M} m, {t} k) {{ {M} r; for (int i = 0; i < {c}; i++) r.columns[i] = m.columns[i] * k; return r; }}")
             w(f"FLMSL_INLINE {M} operator+({M} a, {M} b) {{ {M} r; for (int i = 0; i < {c}; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }}")
+            # webgl lane: scalar * matrix, - and the compound forms (three.js skinning: weight * boneMatrix, summed with +=).
+            # Without k * m clang splatted k to a vector and took v * m: another value, no error.
+            w(f"FLMSL_INLINE {M} operator-({M} a, {M} b) {{ {M} r; for (int i = 0; i < {c}; i++) r.columns[i] = a.columns[i] - b.columns[i]; return r; }}")
+            w(f"FLMSL_INLINE {M} operator-({M} a) {{ {M} r; for (int i = 0; i < {c}; i++) r.columns[i] = -a.columns[i]; return r; }}")
+            w(" ".join(f"FLMSL_INLINE {M} operator*({s} k, {M} m) {{ return m * ({t})k; }}" for s in (t, "int", "uint")))
+            w(" ".join(f"FLMSL_INLINE {M} operator*({M} m, {s} k) {{ return m * ({t})k; }}" for s in ("int", "uint")))
+            w(f"FLMSL_INLINE {M}& operator+=({M}& a, {M} b) {{ a = a + b; return a; }} FLMSL_INLINE {M}& operator-=({M}& a, {M} b) {{ a = a - b; return a; }}")
+            w(f"FLMSL_INLINE {M}& operator*=({M}& a, {t} k) {{ a = a * k; return a; }}")
     for n in (2, 3, 4):
         M = f"{t}{n}x{n}"
         w(f"FLMSL_INLINE {M} operator*({M} a, {M} b) {{ {M} r; for (int i = 0; i < {n}; i++) r.columns[i] = a * b.columns[i]; return r; }}")
+        w(f"FLMSL_INLINE {M}& operator*=({M}& a, {M} b) {{ a = a * b; return a; }} FLMSL_INLINE {t}{n}& operator*=({t}{n}& v, {M} m) {{ v = v * m; return v; }}")
         w(f"FLMSL_INLINE {M} transpose({M} a) {{ {M} r; for (int i = 0; i < {n}; i++) for (int j = 0; j < {n}; j++) r.columns[i][j] = a.columns[j][i]; return r; }}")
 
 # MSL transpose exchanges the column and row counts, including rectangular matrices.
@@ -392,9 +402,14 @@ struct level { float lod; FLMSL_INLINE explicit level(float l) : lod(l) {} };
 struct gradient2d { float2 dx, dy; FLMSL_INLINE gradient2d(float2 x, float2 y) : dx(x), dy(y) {} };
 // lab 3 v54 L3-0304: metal::array<T, N> (Skia's uniform blocks hold array<float4, N>). An aggregate like std::array, so
 // brace initialisation works; members read through a constant pointer index with the __constant overload.
+// webgl lane: copyable from constant storage too (three.js's lightProbe array<float3, 9> passed by value from a uniform block:
+// OpenCL C++ binds the implicit copy constructor to one address space). Defaulted, so it stays a C++17 aggregate.
 template<class T, size_t N> struct array { T __elems[N];
+  array() = default; array(const array&) = default; array(const __constant array&) = default;
   FLMSL_INLINE T& operator[](size_t i) { return __elems[i]; }
   FLMSL_INLINE const T& operator[](size_t i) const { return __elems[i]; }
+  // webgl lane: an element of a thread array is a thread reference (ANGLE_addressof(textures[0]) takes `thread T&`)
+  FLMSL_INLINE __private T& operator[](size_t i) __private { return __elems[i]; }
   FLMSL_INLINE T operator[](size_t i) const __constant { return __elems[i]; }
   FLMSL_INLINE constexpr size_t size() const { return N; }
   FLMSL_INLINE constexpr size_t size() const __constant { return N; }
@@ -776,6 +791,63 @@ FLMSL_INLINE uint pack_float_to_snorm4x8(float4 x) { return __air_pack_snorm4x8(
 FLMSL_INLINE uint pack_float_to_unorm2x16(float2 x) { return __air_pack_unorm2x16(x); } FLMSL_INLINE uint pack_half_to_unorm2x16(float2 x) { return __air_pack_unorm2x16(x); }
 FLMSL_INLINE uint pack_float_to_snorm2x16(float2 x) { return __air_pack_snorm2x16(x); } FLMSL_INLINE uint pack_half_to_snorm2x16(float2 x) { return __air_pack_snorm2x16(x); }
 }""")
+# webgl lane: ANGLE's shift helpers (ANGLE_rshift/ANGLE_ilshift) cast through metal::make_unsigned_t; its sample-mask code asks
+# get_num_samples() (air.get_num_samples.i32, Iridium: the render pass's sample count)
+w("namespace metal {")
+w("template<class T> struct make_unsigned { typedef T type; }; template<class T> struct make_signed { typedef T type; };")
+for s_, u_ in (("int", "uint"), ("char", "uchar"), ("long", "ulong")):
+    w(f"template<> struct make_unsigned<{s_}> {{ typedef {u_} type; }}; template<> struct make_signed<{u_}> {{ typedef {s_} type; }};")
+    for n in (2, 3, 4):
+        w(f"template<> struct make_unsigned<{s_}{n}> {{ typedef {u_}{n} type; }}; template<> struct make_signed<{u_}{n}> {{ typedef {s_}{n} type; }};")
+w("template<class T> using make_unsigned_t = typename make_unsigned<T>::type; template<class T> using make_signed_t = typename make_signed<T>::type;")
+# <metal_type_traits> / <metal_numeric>: the subset ANGLE's helpers use (ANGLE_imul, ANGLE_ftoi, its clamps)
+w("""template<class T, T v> struct integral_constant { static constexpr T value = v; typedef T value_type; constexpr operator T() const { return v; } };
+typedef integral_constant<bool, true> true_type; typedef integral_constant<bool, false> false_type;
+template<class A, class B> struct is_same : false_type {}; template<class A> struct is_same<A, A> : true_type {};
+template<class A, class B> constexpr bool is_same_v = is_same<A, B>::value;
+template<bool C, class A, class B> struct conditional { typedef A type; }; template<class A, class B> struct conditional<false, A, B> { typedef B type; };
+template<bool C, class A, class B> using conditional_t = typename conditional<C, A, B>::type;
+template<bool C, class T = void> struct enable_if {}; template<class T> struct enable_if<true, T> { typedef T type; };
+template<bool C, class T = void> using enable_if_t = typename enable_if<C, T>::type;
+template<class T> struct remove_cv { typedef T type; }; template<class T> struct remove_cv<const T> { typedef T type; };
+template<class T> struct remove_cv<volatile T> { typedef T type; }; template<class T> struct remove_cv<const volatile T> { typedef T type; };
+template<class T> using remove_cv_t = typename remove_cv<T>::type;
+template<class T> struct __is_int : false_type {}; template<class T> struct __is_flt : false_type {}; template<class T> struct __is_sgn : false_type {};
+template<class T> struct is_vector : integral_constant<bool, __msl::vtr<remove_cv_t<T>>::vec> {};
+template<class T> constexpr bool is_vector_v = is_vector<T>::value;
+template<class T> struct is_integral : __is_int<remove_cv_t<typename __msl::vtr<remove_cv_t<T>>::e>> {};
+template<class T> struct is_floating_point : __is_flt<remove_cv_t<typename __msl::vtr<remove_cv_t<T>>::e>> {};
+template<class T> struct is_arithmetic : integral_constant<bool, is_integral<T>::value || is_floating_point<T>::value> {};
+template<class T> struct is_scalar : integral_constant<bool, is_arithmetic<T>::value && !is_vector<T>::value> {};
+template<class T> struct is_signed : integral_constant<bool, __is_sgn<remove_cv_t<typename __msl::vtr<remove_cv_t<T>>::e>>::value || is_floating_point<T>::value> {};
+template<class T> struct is_unsigned : integral_constant<bool, is_integral<T>::value && !is_signed<T>::value> {};
+template<class T> constexpr bool is_integral_v = is_integral<T>::value; template<class T> constexpr bool is_floating_point_v = is_floating_point<T>::value;
+template<class T> constexpr bool is_arithmetic_v = is_arithmetic<T>::value; template<class T> constexpr bool is_scalar_v = is_scalar<T>::value;
+template<class T> constexpr bool is_signed_v = is_signed<T>::value; template<class T> constexpr bool is_unsigned_v = is_unsigned<T>::value;
+template<class T> struct numeric_limits;""")
+for t_, mn, mx, sg in (("bool", "false", "true", False), ("char", "(-127 - 1)", "127", True), ("uchar", "0", "255", False),
+                       ("int", "(-2147483647 - 1)", "2147483647", True), ("uint", "0u", "4294967295u", False),
+                       ("long", "(-9223372036854775807L - 1)", "9223372036854775807L", True), ("ulong", "0ul", "18446744073709551615ul", False)):
+    w(f"template<> struct numeric_limits<{t_}> {{ static constexpr bool is_specialized = true; static constexpr bool is_signed = {'true' if sg else 'false'}; "
+      f"static constexpr bool is_integer = true; static constexpr {t_} min() {{ return {mn}; }} static constexpr {t_} lowest() {{ return {mn}; }} "
+      f"static constexpr {t_} max() {{ return {mx}; }} }};")
+    if t_ != "bool":
+        w(f"template<> struct __is_int<{t_}> : true_type {{}};" + (f" template<> struct __is_sgn<{t_}> : true_type {{}};" if sg else ""))
+w("template<> struct __is_int<bool> : true_type {}; template<> struct __is_flt<float> : true_type {};")
+w("template<> struct numeric_limits<float> { static constexpr bool is_specialized = true; static constexpr bool is_signed = true; static constexpr bool is_integer = false; "
+  "static constexpr float min() { return 0x1p-126f; } static constexpr float lowest() { return -0x1.fffffep127f; } static constexpr float max() { return 0x1.fffffep127f; } "
+  "static constexpr float epsilon() { return 0x1p-23f; } static constexpr float infinity() { return __builtin_bit_cast(float, 0x7f800000u); } static constexpr float quiet_NaN() { return __builtin_bit_cast(float, 0x7fc00000u); } };")
+# numeric_limits of a vector: each limit is the element's in every lane. ANGLE's float-to-int clamp (ANGLE_ftoi, every
+# WebGL 2 texelFetch) takes numeric_limits<int2>; lab 3 12-02 it was an undefined template and the program did not link.
+w("template<class V, class E> struct __vec_limits { static constexpr bool is_specialized = true; "
+  "static constexpr bool is_signed = numeric_limits<E>::is_signed; static constexpr bool is_integer = numeric_limits<E>::is_integer; "
+  "static constexpr V min() { return V(numeric_limits<E>::min()); } static constexpr V lowest() { return V(numeric_limits<E>::lowest()); } "
+  "static constexpr V max() { return V(numeric_limits<E>::max()); } static constexpr V epsilon() { return V(numeric_limits<E>::epsilon()); } "
+  "static constexpr V infinity() { return V(numeric_limits<E>::infinity()); } static constexpr V quiet_NaN() { return V(numeric_limits<E>::quiet_NaN()); } };")
+w(" ".join(f"template<> struct numeric_limits<{e}{n}> : __vec_limits<{e}{n}, {e}> {{}};"
+           for e in ("char", "uchar", "int", "uint", "float") for n in (2, 3, 4)))   # boolN is intN here
+w('uint __air_get_num_samples() __asm__("air.get_num_samples.i32"); FLMSL_INLINE uint get_num_samples() { return __air_get_num_samples(); }')
+w("}")
 w("using metal::as_type;")
 w("namespace simd { using namespace metal; }")
 sys.stdout.write("\n".join(x for x in out if x) + "\n")

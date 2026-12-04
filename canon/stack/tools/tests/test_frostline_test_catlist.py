@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""lab 4 L4-0185: `bundle_tests` reads a test class's methods from __objc_catlist too (Swift extension tests).
+"""lab 4 L4-0185: `_test_binary` (what `frostline test --list` reads) takes a test class's methods from __objc_catlist too (Swift extension tests).
 
   python3 canon/stack/tools/tests/test_frostline_test_catlist.py     (exit 0 = pass, < 1 s)
 
 Builds a minimal 64-bit Mach-O in memory: one __DATA segment (fileoff 0) holding __objc_classlist and
 __objc_catlist, one XCTestCase subclass whose superclass is bound to _OBJC_CLASS_$_XCTestCase, a category of the
 class declaring test methods in an extension, and two categories that must NOT contribute (a non-test method, and
-a category attached to an external class). `bundle_tests` must list only the test* methods of the class and its
+a category attached to an external class). `_test_binary` must list only the test* methods of the class and its
 extension category.
 """
-from _scratch import scratch_dir
 import struct
 import sys, types, tempfile   # noqa: E402
 from pathlib import Path
@@ -128,9 +127,7 @@ def _macho():
 
 
 raw = _macho()
-tmp = Path(scratch_dir()) / 'MyTests'
-tmp.write_bytes(raw)
-found = ft.bundle_tests(tmp.parent, tmp)
+found = ft._test_binary(raw)[0]
 assert found == {'MyTests': ['testAnotherExtension', 'testExtension', 'testInline']}, found
 print('ok: category-declared test methods are listed, non-test and external-category methods are not (%d bytes)' % len(raw))
 

@@ -1459,6 +1459,12 @@
     "digest": "c840bc3dae6c037d29c3a87fb2d055847acdabbef11ca2efa64ccba7b33aebc4"
    }
   },
+  "runtime/indium-metal/fl_webgl.h": {
+   "offset": {
+    "count": 2,
+    "digest": "7b8bbad71e382316d1228579eeaa664137d8dacfd53a47cce06377bb2875a5d3"
+   }
+  },
   "runtime/indium-metal/lab/probes/mapprobe43/build.sh": {
    "version": {
     "count": 1,
@@ -1485,8 +1491,8 @@
   },
   "runtime/indium-metal/msl/gen_prelude.py": {
    "offset": {
-    "count": 3,
-    "digest": "d0b3a86244a1627f8c966cc896c4b07411c99cca81c43f4ad4f902a411d6c7ef"
+    "count": 4,
+    "digest": "8b1292f82a977c694caa262a45254242372c875d35e67734dd5c368f5ce49ce8"
    }
   },
   "runtime/indium-metal/msl/math_decomposition.h": {
@@ -1497,8 +1503,8 @@
   },
   "runtime/indium-metal/msl/metal_prelude.h": {
    "offset": {
-    "count": 16,
-    "digest": "05c42192bea3114f77201b44662eb0160ca0a55c47881a303d0a3341efff1973"
+    "count": 17,
+    "digest": "5cfc044a7f95ea9e3201a10ccacf6d5356b9f44706b3a7e682bf3dc1452a199c"
    }
   },
   "runtime/indium-metal/third_party/astcenc/astcenc_mathlib.h": {

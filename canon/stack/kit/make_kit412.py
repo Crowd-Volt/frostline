@@ -433,8 +433,12 @@ for _d in sorted(STAGE.glob('docs/**/*.md')):
 # canon4.38.1 (#1667): ALPHA-KNOWN-ISSUES documents `--variant pwpicker+pwsharingd`. They only drop the child-env entry
 # that defers the picker extension / sharingd to first use (launch.py picker_prewarm_child_env, device_profile): no compile
 # or link step. INFERRED from the code; the canary's install of the first 4.38.1 kit with them is the measurement.
+# webgl: ALPHA-KNOWN-ISSUES documents `--variant webgl`. It adds run.py flags (--webgl, --msl-cache) to the WebKit bridge, the
+# Indium layer and the MSL plugin the default entries already carry: no compile or link step. MEASURED on 4.38.21 with the
+# branch overlaid, lab 4, 2026-12-04: `up APP --variant webgl` ready in 5.4-6.5 s (3 launches).
 _DOC_VARIANTS_ON_DEFAULT = {'noindiummetal', 'nopwkbd', 'notccprompt', 'nonetstate', 'pwkbd', 'lean',
-                            'device', 'dhcache', 'ksm', 'noksm', 'indiummetal', 'noframestep', 'pwpicker', 'pwsharingd'}
+                            'device', 'dhcache', 'ksm', 'noksm', 'indiummetal', 'noframestep', 'pwpicker', 'pwsharingd',
+                            'webgl'}
 for _d in sorted(STAGE.glob('docs/**/*.md')):
     for _tok in re.findall(r'--variant[ =]([a-z0-9.]+(?:\+[a-z0-9.]+)*)', _d.read_text()):
         for _t in _tok.split('+'):

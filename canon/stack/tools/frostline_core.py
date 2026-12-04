@@ -7223,17 +7223,6 @@ def session_watch(session_id):
     return (lambda: session_end_info(session_id, home)) if home is not None else (lambda: None)
 
 
-def remaining_fields(s, now=None):
-    """how much of the session is left: remaining_s in HOST time and, under a time scale, remaining_app_s on the app's clock"""
-    left = round(s['bound_end'] - (now or time.time()), 1) if s.get('bound_end') else None
-    out = {'remaining_s': left}
-    n = session_time_scale(s)
-    if n > 1 and left is not None:
-        out['remaining_app_s'] = round(left / n, 1)
-        out['remaining_note'] = 'remaining_s is host time; the app clock (time scale %d) has remaining_app_s left' % n
-    return out
-
-
 def session_lifetime(minutes, n):
     """what --minutes means for a session at time scale N, in both clocks (MEASURED lab-clean2 11-19: host minutes, always)"""
     out = {'host_minutes': minutes, 'app_minutes': round(minutes / float(n), 2), 'time_scale': n,

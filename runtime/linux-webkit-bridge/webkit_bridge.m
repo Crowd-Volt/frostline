@@ -43,6 +43,7 @@
 #include <stdlib.h>
 #include <limits.h>
 #include <malloc/malloc.h>
+#include "wkb_webgl.h"   /* helper roles (wkb_helpers) and the WebGL receipt (run.py --webgl) */
 
 extern char **environ;
 /* Exported by libxpc in the simulator runtime; the iOS SDK headers mark them unavailable. */
@@ -645,18 +646,11 @@ static const void *kWKBService = &kWKBService, *kWKBPid = &kWKBPid, *kWKBBundle 
 static _Atomic unsigned wkb_counter;
 
 static NSString *wkb_appex_for(NSString *bundleID) {
-    /* System helper identities (MEASURED: ExtensionKit/Extensions Info.plists); app-derived ids end in the same suffixes. */
-    NSArray *map = @[@[@".WebContent.CaptivePortal", @"WebContentCaptivePortalExtension.appex", @"com.apple.WebKit.WebContent.CaptivePortal"],
-                     @[@".WebContent.EnhancedSecurity", @"WebContentEnhancedSecurityExtension.appex", @"com.apple.WebKit.WebContent.EnhancedSecurity"],
-                     @[@".WebContent", @"WebContentExtension.appex", @"com.apple.WebKit.WebContent"],
-                     @[@".Networking", @"NetworkingExtension.appex", @"com.apple.WebKit.Networking"],
-                     @[@".GPU", @"GPUExtension.appex", @"com.apple.WebKit.GPU"]];
+    const struct wkb_helper *h = wkb_helper_for(bundleID.UTF8String);   /* wkb_webgl.h: the one identity -> helper table */
+    if (!h) return nil;
     NSString *root = [[NSProcessInfo processInfo] environment][@"DYLD_ROOT_PATH"] ?: @"";
     root = [root componentsSeparatedByString:@":"].firstObject ?: @"";
-    for (NSArray *m in map)
-        if ([bundleID hasSuffix:m[0]])
-            return [NSString stringWithFormat:@"%@/System/Library/ExtensionKit/Extensions/%@/%@", root, m[1], m[2]];
-    return nil;
+    return [NSString stringWithFormat:@"%@/System/Library/ExtensionKit/Extensions/%s/%s", root, h->appex, h->exe];
 }
 
 /* Raw Linux calls, exactly the provider's launcher boundary (arm-display/linux_child.c): Darling children are
@@ -770,19 +764,66 @@ static int wkb_mldr_has_boothash(void) {
     return known;
 }
 
+/* WebGL (wkb_webgl.h): the runner's receipt, read once when the UI role loads (wkb_webgl_snapshot); 0 = WebGL off. The checks
+ * make raw Linux calls on host paths (Darling's stat reports euid 0, and its open flags are Darwin's). Linux arm64 open flags. */
+#define WKB_L_STATX 291
+#define WKB_L_GETUID 174
+#define WKB_LO_NONBLOCK 04000
+#define WKB_LO_DIRECTORY 040000
+#define WKB_LO_NOFOLLOW 0100000
+#define WKB_LO_CLOEXEC 02000000
+#define WKB_LO_PATH 010000000
+#define WKB_L_AT_EMPTY_PATH 0x1000
+static long wkb_l_open_at(long dirfd, const char *name, enum wkb_open how) {
+    long flags = how == WKB_OPEN_DIR ? WKB_LO_PATH | WKB_LO_DIRECTORY | WKB_LO_NOFOLLOW
+               : how == WKB_OPEN_READ ? WKB_LO_NONBLOCK | WKB_LO_NOFOLLOW /* O_RDONLY */
+               : 1 /* O_WRONLY */ | WKB_LO_NONBLOCK;   /* WKB_OPEN_REWRITE: /proc/self/fd/<n> is a magic link */
+    return wkb_linux(WKB_L_OPENAT, dirfd, (long)name, flags | WKB_LO_CLOEXEC, 0, 0);
+}
+static long wkb_l_stat_fd(long fd, struct wkb_statx *st) {
+    return wkb_linux(WKB_L_STATX, fd, (long)"", WKB_L_AT_EMPTY_PATH, 0x7ff /* STATX_BASIC_STATS */, (long)st);
+}
+static long wkb_l_read_fd(long fd, void *buf, unsigned long n) { return wkb_linux(WKB_L_READ, fd, (long)buf, (long)n, 0, 0); }
+static void wkb_l_close_fd(long fd) { wkb_linux(WKB_L_CLOSE, fd, 0, 0, 0, 0); }
+static struct wkb_webgl wkb_webgl;
+static int wkb_webgl_ready;
+static void wkb_webgl_snapshot(void) {
+    const char *r = getenv("FROSTLINE_WK_WEBGL_RECEIPT");
+    char receipt[WKB_WEBGL_PATH]; snprintf(receipt, sizeof receipt, "%s", r ?: "");
+    wkb_webgl_scrub(environ);   /* no WebGL variable stays in this process's environment */
+    if (!r) return;
+    struct wkb_sys sys = {wkb_l_open_at, wkb_l_stat_fd, wkb_l_read_fd, wkb_l_close_fd,
+                          (unsigned int)wkb_linux(WKB_L_GETUID, 0, 0, 0, 0, 0), .kit_owner = 0 /* root only */};
+    const char *why = wkb_webgl_load(&sys, receipt, &wkb_webgl);
+    wkb_webgl_ready = !why;
+    if (why) WKB_LOG("ui WebGL off: %s (%s)", why, receipt);
+    else WKB_LOG("ui WebGL on: GPU helper layer %s, Vulkan %s, MSL cache %s", wkb_webgl.layer, wkb_webgl.vulkan, wkb_webgl.msl[0] ? wkb_webgl.msl : "none");
+}
+
 static char **wkb_child_env(const char *service, const char *bundle) {
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     NSString *inserts = nil;
+    const struct wkb_helper *helper = wkb_helper_for(bundle);   /* the role of the executable wkb_appex_for picked */
+    int webgl = wkb_webgl_ready && helper && helper->role == WKB_ROLE_GPU;
+    char webglEnv[WKB_WEBGL_MAX][WKB_WEBGL_LEN]; int nwebgl = webgl ? wkb_webgl_helper_env(&wkb_webgl, webglEnv) : 0;
     for (char **e = environ; *e; e++) {
         NSString *s = @(*e);
         if ([s hasPrefix:@"DYLD_INSERT_LIBRARIES="]) { inserts = [s substringFromIndex:22]; continue; }
         if ([s hasPrefix:@"LINUX_UI_OBSERVER"] || [s hasPrefix:@"FROSTLINE_WK_"] || [s hasPrefix:@"XPC_SERVICE_NAME="]) continue;
+        if (webgl && wkb_webgl_inherited(*e)) continue;
         [out addObject:s];
     }
-    NSMutableArray *keep = [NSMutableArray arrayWithObject:@(wkb_self_path())];
-    for (NSString *lib in [inserts componentsSeparatedByString:@":"])   /* keep the TLV native-TSD guard (lab 3 0149) */
-        if ([lib hasSuffix:@"/libFrostlineTLS19.dylib"] || [lib hasSuffix:@"/LinuxAXLookupCache.dylib"]) [keep addObject:lib];   /* + L4-0139 */
-    [out addObject:[@"DYLD_INSERT_LIBRARIES=" stringByAppendingString:[keep componentsJoinedByString:@":"]]];
+    /* this bridge, the runner's TLV native-TSD guard (lab 3 0149) and AX cache (L4-0139) by their exact paths; the WebGL GPU
+     * helper gets the layer instead and nothing from the app's list (wkb_helper_inserts) */
+    char keep[2 * WKB_WEBGL_PATH + 256];
+    if (wkb_helper_inserts(wkb_self_path(), inserts.UTF8String, &wkb_webgl, webgl, keep, sizeof keep)) {
+        snprintf(keep, sizeof keep, "%s", wkb_self_path());
+        webgl = 0; nwebgl = 0;
+        WKB_LOG("ui helper %s: inserts too long; WebGL off for it", service);
+    }
+    for (int i = 0; i < nwebgl; i++) [out addObject:@(webglEnv[i])];
+    if (webgl) WKB_LOG("ui helper %s: WebGL on (Indium layer %s, device for WebCore and ANGLE only)", service, wkb_webgl.layer);
+    [out addObject:[@"DYLD_INSERT_LIBRARIES=" stringByAppendingString:@(keep)]];
     [out addObject:[NSString stringWithFormat:@"FROSTLINE_WK_SERVICE=%s", service]];
     if (getenv("FROSTLINE_WK_GOTLOG_CHILD")) [out addObject:@"FROSTLINE_WK_GOTLOG=1"];
     /* JIT-less helpers for bring-up: the WebContent process jumped into invalid CSS selector JIT code
@@ -800,7 +841,6 @@ static char **wkb_child_env(const char *service, const char *bundle) {
     WKB_LOG("ui helper %s: JIT %s", service, jitOn ? "on" : "off (JSC_useJIT=false)");
     /* No XPC_SERVICE_NAME: with it, libxpc asks launchd for the service's own info at startup (routines 711/718), which
      * the provider refuses, and aborts "An XPC service cannot be launched directly" (MEASURED l4-wk9). */
-    (void)bundle;
     for (NSString *m in wkb_mldr_env) {   /* the launch variables mldr consumed from this process's environment */
         NSString *key = [m componentsSeparatedByString:@"="].firstObject;
         BOOL present = NO; for (NSString *o in out) if ([o hasPrefix:[key stringByAppendingString:@"="]]) present = YES;
@@ -1349,7 +1389,9 @@ static void wkb_watch_focus(id webView) {
 static _Atomic int wkb_installed;
 static void wkb_install_ui(void) {
     if (!objc_getClass("BEWebContentProcess") || atomic_exchange(&wkb_installed, 1)) return;
-    NSDictionary *defaults = @{@"WebKit2GPUProcessForDOMRendering": @NO};
+    /* WebGL on: DOM rendering in the GPU process too (WebKit displays a GPU-process WebGL buffer only through remote-rendering
+     * backing stores, RemoteLayerWithRemoteRenderingBackingStore::prepareToDisplay -> performDelegatedLayerDisplay) */
+    NSDictionary *defaults = @{@"WebKit2GPUProcessForDOMRendering": @(wkb_webgl_ready != 0)};
     [[NSUserDefaults standardUserDefaults] registerDefaults:defaults];
     WKB_LOG("ui registered defaults %s", defaults.description.UTF8String);
     if (wkd_enabled()) wkd_install();   /* lab 3 0217: before the app builds its configuration */
@@ -1367,7 +1409,13 @@ static void wkb_install_ui(void) {
         method_setImplementation(init, imp_implementationWithBlock(^id(id self, CGRect frame, id configuration) {
             id prefs = [configuration valueForKey:@"preferences"];
             SEL setAD = sel_registerName("_setAcceleratedDrawingEnabled:");
-            if ([prefs respondsToSelector:setAD]) {
+            /* WebGL on: WebKit sets a canvas's GPU-process display buffer as delegated contents only on a layer that accelerates
+             * drawing (PlatformCALayerRemote::setRemoteDelegatedContents; an unaccelerated layer's bitmap backing store drops
+             * the IOSurface, MEASURED webgl lane: the contents layer stayed empty). Backing stores are then IOSurfaces, which the
+             * DisplayHost IOSurface server provides. */
+            if (wkb_webgl_ready)
+                WKB_LOG("ui WKWebView init: accelerated drawing kept (WebGL on)");
+            else if ([prefs respondsToSelector:setAD]) {
                 ((void (*)(id, SEL, BOOL))objc_msgSend)(prefs, setAD, NO);
                 WKB_LOG("ui WKWebView init: _setAcceleratedDrawingEnabled:NO on %p", (__bridge void *)prefs);
             }
@@ -1385,6 +1433,14 @@ static void wkb_install_ui(void) {
                 NSMutableArray *off = [NSMutableArray array];
                 for (id f in features) {
                     NSString *key = [f respondsToSelector:sel_registerName("key")] ? [f valueForKey:@"key"] : nil;
+                    /* WebGL on: WebKit composites WebGL only from the GPU process (wkb_webgl.h), and only through remote-rendering
+                     * backing stores (DOM rendering in the GPU process), so those two features stay on */
+                    if (key && ([key isEqualToString:@"UseGPUProcessForWebGLEnabled"] || [key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"])
+                        && wkb_webgl_ready) {
+                        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(prefs, setSel, YES, f);   /* the simulator default may be off */
+                        WKB_LOG("ui WKWebView init: %s on (WebGL)", key.UTF8String);
+                        continue;
+                    }
                     if (key && [gpuKeys containsObject:key]) { ((void (*)(id, SEL, BOOL, id))objc_msgSend)(prefs, setSel, NO, f); [off addObject:key]; }
                 }
                 WKB_LOG("ui WKWebView init: GPU-process features off (%lu/%lu): %s", (unsigned long)off.count, (unsigned long)gpuKeys.count,
@@ -1426,6 +1482,7 @@ __attribute__((constructor)) static void wkb_init(void) {
         return;
     }
     WKB_LOG("ui role loaded");
+    wkb_webgl_snapshot();   /* before WebKit can launch a helper or read a preference */
     _dyld_register_func_for_add_image(wkb_ax_image_added);
     wkb_install_ui();
     if (!atomic_load(&wkb_installed)) _dyld_register_func_for_add_image(wkb_image_added);

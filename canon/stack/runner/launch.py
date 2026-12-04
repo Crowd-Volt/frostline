@@ -57,7 +57,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'standby',   # lab 3 v193 (Wave 2C): a warm-pool standby device (runner --standby-claim)
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nosysd', 'timescalelive', 'framestep', 'noframestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
-                      'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
+                      'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'webgl', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
                       'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
@@ -823,14 +823,15 @@ def main():
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1']
     if not overlay_requested and ('indiummetal' in tokens or ut_indium) and 'noshadercache' not in tokens:   # C180: the target's caches too
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % (FL_TMP / 'flindium-cache')]
-    # lab 3 v46 L3-0268 (opt-in, with indiummetal; installed kits): MSL source compilation for -[MTLDevice
-    # newLibraryWithSource:]. The launch worker runs `flmslc.py serve` on $FROSTLINE_STATE/flmsl/<receipt> for the session:
-    # host space outside every guest write root, made here (ensure_cache), with the kit's verified plugin. run.py --msl-cache
-    # grants the device its req/ folder only and gives the app child the directory. Without the host tools (clang-19, llvm-19)
-    # or the kit plugin the layer refuses the call as before and the launch says why.
+    # lab 3 v46 L3-0268 (opt-in, with indiummetal or webgl; installed kits): MSL source compilation for -[MTLDevice
+    # newLibraryWithSource:] (ANGLE builds every WebGL program from MSL source). The launch worker runs `flmslc.py serve` on
+    # $FROSTLINE_STATE/flmsl/<receipt> for the session: host space outside every guest write root, made here (ensure_cache),
+    # with the kit's verified plugin (#1514). run.py --msl-cache grants the device its req/ folder only and hands the directory
+    # to the app child (indiummetal) or to WebKit's GPU helper through the WebGL receipt (webgl), with or without a dev overlay.
+    # Without the host tools (clang-19, llvm-19) or the kit plugin the layer refuses the call and the launch says why.
     global FLMSL
     flmsl = None
-    if not overlay_requested and ('indiummetal' in tokens or ut_indium) and INSTALLED:
+    if ('indiummetal' in tokens or ut_indium or 'webgl' in tokens) and INSTALLED:
         msl = FL_HOME / 'frostline/runtime/indium-metal/msl'
         try:
             sys.path.insert(0, str(msl))
@@ -841,9 +842,9 @@ def main():
                 flmsl = {'msl_dir': str(msl), 'state': str(FL_STATE), 'home': str(FL_HOME), 'cache': str(cache), 'receipt': chk['receipt']}
                 flags += ['--msl-cache', str(cache)]
             else:
-                print('frostline: indiummetal: MSL source compilation off (%s)' % (chk.get('hint') or chk.get('detail')), file=sys.stderr)
+                print('frostline: MSL source compilation off (%s)' % (chk.get('hint') or chk.get('detail')), file=sys.stderr)
         except Exception as e:   # never fails the launch: the layer then refuses newLibraryWithSource: as in v43
-            print('frostline: indiummetal: MSL source compilation off (%r)' % e, file=sys.stderr)
+            print('frostline: MSL source compilation off (%r)' % e, file=sys.stderr)
     FLMSL = flmsl   # canon4.21: installed_launch() reads it (L3-0268 referenced main()'s local there: NameError on every installed launch)
     # lab 3 v78 L3-0394: the TLS guard also rewrites Go's pinned TPIDRRO_EL0 reads (runtime.rt0_go/load_g/save_g) in images
     # that carry Go's build info (Outline, gomobile and WireGuard-go apps). nogotls = off (FROSTLINE_GO_TLS=0 in the app child;
@@ -1152,6 +1153,10 @@ def main():
     # canon4.12 r12: one hosted extensionkitservice (lab 2 C17: XPC-service role library, no bridge needed), not tied to WebKit
     flags += ['--extensionkit-service'] if 'extkit' in tokens and 'noextkit' not in tokens and '--runtime-base-layer' in flags else []
     flags += ['--webkit-bridge'] if webkit else []
+    webgl_on, webgl_note = webgl_decision(tokens, webkit)
+    flags += ['--webgl'] if webgl_on else []
+    if webgl_note:
+        print(webgl_note, file=sys.stderr if not webgl_on else sys.stdout, flush=True)
     # lab 3 v55 L3-0308: the genuine cfprefsd for every app (as launchd_sim runs it for every simulator app; was WebKit apps
     # only). CF's in-process direct mode writes an update of an existing plist only on its 10 s periodic sync
     # (_CFPrefsSynchronizer, DISPATCH_SOURCE_TYPE_INTERVAL 10000 ms) and keeps a per-process cache: an update by a short-lived
@@ -1524,6 +1529,17 @@ def _images_containing(images, needles):
         except (OSError, ValueError):
             continue
     return None
+
+
+def webgl_decision(tokens, webkit):
+    """webgl lane (tests/test_webgl.py): (on, note). The variant webgl puts the Indium Metal layer into WebKit's GPU helper, for
+    WebGL in WKWebView (run.py --webgl, FrostlineWebKitBridge); it needs the WebKit bridge, which is on for an app that links
+    WebKit (or variant webkit). Off by default."""
+    if 'webgl' not in tokens:
+        return False, None
+    if not webkit:
+        return False, 'frostline: variant webgl ignored: the WebKit bridge is off (the app does not link WebKit; add variant webkit)'
+    return True, 'webgl: WKWebView WebGL on (Indium Metal layer in WebKit\'s GPU helper, device for WebCore and ANGLE only)'
 
 
 def uitarget_indium_decision(xct, tokens, env, recipe, auto=None):

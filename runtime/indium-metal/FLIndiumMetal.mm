@@ -6,6 +6,8 @@
 //   and in the system frameworks that render an app's own content with Metal only (VectorKit, MKMapView's renderer;
 //   CoreRE, RealityKit's engine; FROSTLINE_INDIUM_METAL_IMAGES, lab 3 v71/v76)
 //   when the simulator's own driver yields none. Apple's Metal.framework stays loaded and keeps serving the runtime.
+// * In WebKit's GPU helper (FROSTLINE_INDIUM_WEBGL=gpu-helper, set by the WebKit bridge for WebGL) it answers WebCore and ANGLE
+//   only, through their own GOT slots, and does nothing else (fl_webgl_init, fl_webgl.h).
 // * The ObjC objects are thin: they read Apple's own descriptor objects through public properties and forward to
 //   Indium's C++ runtime, whose API mirrors Metal (enum values are Metal's own, so they cast directly).
 // * Presentation: CAMetalLayer -nextDrawable is swizzled only for this device; a presented drawable is read back
@@ -28,6 +30,7 @@
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
 #include <sys/mman.h>
+#include "fl_webgl.h"
 #include <atomic>
 #include <string.h>
 #include <stdio.h>
@@ -44,6 +47,7 @@
 
 struct fl_elf_head { void* (*dlopen)(const char*); int (*dlclose)(void*); void* (*dlsym)(void*, const char*); char* (*dlerror)(void); };
 extern "C" fl_elf_head *fl_elfcalls_head __asm__("_fl_elfcalls");
+extern "C" const void *_dyld_get_shared_cache_range(size_t *length);
 #define FLLOG(...) do { fprintf(stderr, "FLIndiumMetal: " __VA_ARGS__); fputc('\n', stderr); } while (0)
 // lab 3 v137 (census of fixed limits, "make them loud"): one line per cap hit, in the app's stderr (the run record), at the
 // 1st hit and then at powers of two (`n` is the running total). Never subject to the syslog copy's 400-line cap.
@@ -59,6 +63,8 @@ static void fl_limit_hit(std::atomic<unsigned long long> &hits, const char *name
 }
 
 static int fl_scope_all = 0, fl_trace = 0, fl_syslog_copy = 0, fl_layer_on = 0;
+static int fl_webgl_mode = 0;   // 1: WebKit's GPU helper, WebGL (fl_webgl_init)
+static void fl_webgl_refuse(const char *what, const char *detail);
 // lab 3 v77 (L3-0392, diagnostic): FROSTLINE_INDIUM_PASSLOG=<host file under the state's tmp/> waits until that file exists,
 // then logs the next FROSTLINE_INDIUM_PASSLOG_N (default 400) lines: every command buffer, render pass (targets, actions,
 // clear colours, pipelines with their blend state, fragment textures, draw counts), blit and new texture. Off when unset.
@@ -1661,7 +1667,7 @@ static id<MTLHeap> fl_new_heap(MTLHeapDescriptor *d);
 // Each family asked for is logged once.
 - (BOOL)supportsFamily:(MTLGPUFamily)f {
     FLHIT();
-    static int apple = -1; if (apple < 0) { const char *v = getenv("FROSTLINE_INDIUM_APPLE_FAMILY"); apple = v ? atoi(v) : 0; }
+    static int apple = -1; if (apple < 0) { const char *v = getenv("FROSTLINE_INDIUM_APPLE_FAMILY"); apple = fl_webgl_mode ? 3 : v ? atoi(v) : 0; }
     // lab 3 v145: Apple2 is the ASTC family. Indium decodes ASTC uploads (indium 0066: lavapipe has none), so Apple2 is
     // answered YES on its own: VectorKit picks its ASTC map textures on it, and without it asks for MTLPixelFormatInvalid
     // and aborts ("VectorKit received null texture from Metal"). FROSTLINE_INDIUM_ASTC=0: the old answer.
@@ -2418,6 +2424,24 @@ static void fl_patch_flutter(void) {
     FLLOG("FlutterMetalLayer disabled for this device (CAMetalLayer path)");
 }
 
+// webgl mode: the Vulkan directory through pinned descriptors (flw_vulkan_dir), with raw Linux calls on the host path (Darling's
+// own calls report euid 0 and take Darwin flags). Linux arm64 open flags.
+static long fl_linux5(long n, long a, long b, long c, long d, long e) {
+    register long x8 __asm__("x8") = n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x3 __asm__("x3") = d, x4 __asm__("x4") = e;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4) : "memory", "cc");
+    return x0;
+}
+static long fl_l_open_at(long dirfd, const char *name, int dir) {
+    enum { L_OPENAT = 56, NONBLOCK = 04000, DIRECTORY = 040000, NOFOLLOW = 0100000, CLOEXEC = 02000000, PATH = 010000000 };
+    return fl_linux5(L_OPENAT, dirfd, (long)name, (dir ? PATH | DIRECTORY : NONBLOCK) | NOFOLLOW | CLOEXEC, 0, 0);
+}
+static long fl_l_stat_fd(long fd, struct flw_statx *st) { return fl_linux5(291 /* statx */, fd, (long)"", 0x1000 /* AT_EMPTY_PATH */, 0x7ff, (long)st); }
+static void fl_l_close_fd(long fd) { fl_linux5(57 /* close */, fd, 0, 0, 0, 0); }
+static long fl_webgl_vulkan_dir(const char *dir) {
+    static const struct flw_sys sys = {fl_l_open_at, fl_l_stat_fd, fl_l_close_fd};
+    return flw_vulkan_dir(&sys, dir, 0 /* root only */);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // lab 3 0249 (ship form): the kit provisions the Vulkan loader, lavapipe and a driver manifest in the runtime additions
 // (/usr/lib/frostline-vulkan); run.py --indium-metal passes their host path as FROSTLINE_INDIUM_VULKAN_DIR. The host loader
@@ -2425,10 +2449,18 @@ static void fl_patch_flutter(void) {
 // so Indium's dlopen("libvulkan.so.1") resolves to it by soname. Unset: the host's own libvulkan.so.1 and ICDs, as in v41.
 static bool fl_vulkan_bind(void) {
     const char *dir = getenv("FROSTLINE_INDIUM_VULKAN_DIR");
+    if (fl_webgl_mode && (!dir || dir[0] != '/')) { fl_webgl_refuse("no Vulkan directory from the WebKit bridge", dir); return false; }
     if (!dir || !*dir) return true;
     fl_elf_head *ec = fl_elfcalls_head;
     if (!ec) { FLLOG("vulkan: no _elfcalls; not providing Metal"); return false; }
-    char icd[1024], loader[1024];
+    char icd[1024], loader[1024], pinned[64];
+    if (fl_webgl_mode) {   // the kit's root-owned directory, pinned: the files loaded are the files checked (fl_webgl.h)
+        long vfd = fl_webgl_vulkan_dir(dir);
+        if (vfd < 0) { fl_webgl_refuse("the Vulkan directory is not the kit's root-owned tree", dir); return false; }
+        snprintf(pinned, sizeof pinned, "/proc/self/fd/%ld", vfd);   // kept open for the life of the helper
+        FLLOG("vulkan: %s pinned as %s", dir, pinned);
+        dir = pinned;
+    }
     if (snprintf(icd, sizeof icd, "%s/lvp_icd.json", dir) >= (int)sizeof icd ||
         snprintf(loader, sizeof loader, "%s/libvulkan.so.1", dir) >= (int)sizeof loader) { FLLOG("vulkan: path too long"); return false; }
     void *libc = ec->dlopen("libc.so.6");
@@ -2538,13 +2570,99 @@ static bool fl_system_renderer(const char *path) {
     if (fl_renderers) for (auto &r : *fl_renderers) if (strstr(path, r.c_str())) return true;
     return false;
 }
+// WebGL (webgl lane): FROSTLINE_INDIUM_WEBGL=gpu-helper puts this layer in its WebGL mode, which only WebKit's GPU helper can
+// enter (its executable, checked here; the WebKit bridge sets the key there from the runner's WebGL receipt, with this layer
+// inserted, and drops every inherited FROSTLINE_INDIUM_ variable). In that mode the device goes to WebCore and ANGLE only:
+// their own __DATA_CONST,__got slots for MTLCreateSystemDefaultDevice are rebound to fl_webgl_device (fl_webgl.h: the mechanism
+// and its measurement). Nothing else changes: no CAMetalLayer swizzle, no GOT rebinding of any other image (no
+// FROSTLINE_INDIUM_METAL_SCOPE / _IMAGES), no default Vulkan driver (the bridge's directory or no device), Apple GPU family 3
+// (ANGLE's Metal display needs an Apple family). Every refusal leaves the runtime's own Metal, with one frostline-limit-hit line.
+static uintptr_t fl_webgl_metal;           // Metal's own MTLCreateSystemDefaultDevice, verified (0: refused, nothing rebound)
+static std::atomic<long> fl_webgl_answers{0};
+static std::atomic<unsigned long long> fl_webgl_refusals{0};
+static void fl_webgl_refuse(const char *what, const char *detail) {
+    FLLOG("webgl: %s (%s): WebGL unavailable in this helper", what, detail ? detail : "");
+    fl_limit_hit(fl_webgl_refusals, "webgl-indium-refused", 1, 0, "unbounded", "stock-metal");
+}
+// A failed protection restore (FLW_RESTORE) is not a plain refusal: the slot is Metal's entry again, but its page stayed writable.
+static std::atomic<unsigned long long> fl_webgl_writable{0};
+static void fl_webgl_page_writable(const char *image) {
+    FLLOG("webgl: %s: page protection not restored; slot put back to Metal's entry, page left writable: WebGL unavailable through it", image);
+    fl_limit_hit(fl_webgl_writable, "webgl-got-page-left-writable", 1, 0, "unbounded", "stock-metal-page-writable");
+}
+// Reached only through WebCore's and ANGLE's rebound slots: the runtime's own answer, asked on every call (never frozen), else
+// this layer's device. Returned retained, as the API does.
+static void *fl_webgl_device(void) {
+    void *sys = ((void *(*)(void))fl_webgl_metal)();
+    if (sys) return sys;
+    id<MTLDevice> d = fl_device();
+    if (fl_webgl_answers++ == 0) FLLOG("webgl: first device request from WebCore/ANGLE: %s", d ? "Indium" : "none");
+    return (__bridge_retained void *)d;
+}
+// The protection of ADDR's page, from the host's /proc/self/maps (Darling's memory is the host process's). Raw Linux calls, as
+// the WebKit bridge makes them: this runs in the constructor, before the host libc (_elfcalls) is usable (MEASURED round 4:
+// fl_host() was not available there).
+static long fl_linux(long n, long a, long b, long c) {
+    register long x8 __asm__("x8") = n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory", "cc");
+    return x0;
+}
+static int fl_page_prot(uintptr_t addr) {
+    enum { L_OPENAT = 56, L_CLOSE = 57, L_READ = 63, L_AT_FDCWD = -100 };
+    long fd = fl_linux(L_OPENAT, L_AT_FDCWD, (long)"/proc/self/maps", 0 /* O_RDONLY */);
+    if (fd < 0) { FLLOG("webgl: /proc/self/maps: error %ld", -fd); return -1; }
+    size_t cap = 1 << 20, n = 0; char *buf = (char *)malloc(cap); long r = 0;
+    while (buf && (r = fl_linux(L_READ, fd, (long)(buf + n), (long)(cap - n))) > 0) {
+        n += (size_t)r;
+        if (n == cap) { char *b2 = (char *)realloc(buf, cap * 2); if (!b2) { free(buf); buf = NULL; break; } buf = b2; cap *= 2; }
+    }
+    fl_linux(L_CLOSE, fd, 0, 0);
+    int prot = buf && r == 0 ? flw_maps_prot(buf, n, addr) : -1;
+    if (prot < 0) FLLOG("webgl: no mapping for %#lx in /proc/self/maps (%zu bytes, last read %ld)", (unsigned long)addr, n, r);
+    free(buf);
+    return prot;
+}
+static void fl_webgl_image_added(const struct mach_header *mh0, intptr_t slide) {
+    size_t len = 0; uintptr_t lo = (uintptr_t)_dyld_get_shared_cache_range(&len);
+    const struct flw_mh *mh = (const struct flw_mh *)mh0;
+    int which = flw_webgl_image(mh, lo && (uintptr_t)mh >= lo && (uintptr_t)mh < lo + len);
+    if (which < 0 || !fl_webgl_metal) return;
+    uintptr_t *slots[4]; int n = flw_find_slots(mh, slide, fl_webgl_metal, slots, 4);
+    if (n <= 0) { fl_webgl_refuse("no MTLCreateSystemDefaultDevice GOT slot", flw_images[which]); return; }
+    for (int i = 0; i < n; i++) {
+        uintptr_t a = (uintptr_t)slots[i]; int prot = fl_page_prot(a);
+        int e = prot < 0 ? FLW_BAD : flw_swap_slot(slots[i], fl_webgl_metal, (uintptr_t)(void *)fl_webgl_device, prot, getpagesize());
+        static const char *const why[] = {"rebound", "slot not Metal's entry", "mprotect refused",
+                                          "page protection not restored (slot put back to Metal's entry; page left writable)", "page protection unknown"};
+        FLLOG("webgl: %s GOT slot %#lx (page %c%c%c): %s", flw_images[which], (unsigned long)a, prot > 0 && (prot & PROT_READ) ? 'r' : '-',
+              prot > 0 && (prot & PROT_WRITE) ? 'w' : '-', prot > 0 && (prot & PROT_EXEC) ? 'x' : '-', why[e]);
+        if (e == FLW_RESTORE) fl_webgl_page_writable(flw_images[which]);
+        else if (e != FLW_OK) fl_webgl_refuse(why[e], flw_images[which]);
+    }
+}
+// Verify Metal's entry (the symbol this layer links resolves to Metal's own exported function in the shared cache, not another
+// hook) and watch for WebCore and ANGLE. dyld runs image callbacks one at a time; both images are WebCore's load-time
+// dependencies, so they are rebound from this constructor (one thread at that point in every WebKit helper, MEASURED mtlscan).
+static void fl_webgl_init(void) {
+    uintptr_t m = (uintptr_t)(void *)&MTLCreateSystemDefaultDevice;
+    Dl_info d; size_t len = 0; uintptr_t lo = (uintptr_t)_dyld_get_shared_cache_range(&len);
+    const char *name = dladdr((void *)m, &d) ? flw_install_name((const struct flw_mh *)d.dli_fbase) : NULL;
+    if (!name || strcmp(name, FLW_METAL) || !d.dli_sname || strcmp(d.dli_sname, "MTLCreateSystemDefaultDevice") || (uintptr_t)d.dli_saddr != m ||
+        !lo || m < lo || m >= lo + len) {
+        fl_webgl_refuse("MTLCreateSystemDefaultDevice is not Metal's own entry", name ? name : (d.dli_fname ?: "?"));
+        return;
+    }
+    fl_webgl_metal = m;
+    _dyld_register_func_for_add_image(fl_webgl_image_added);
+}
+
 // lab 3 v115: whether this layer answers MTLCreateSystemDefaultDevice() for the image at PATH (an app image; every image with
 // FROSTLINE_INDIUM_METAL_SCOPE=all; a listed system renderer). LinuxUIObserver's SpriteKit Metal switch (L3-0332) asks it:
 // SpriteKit draws with Metal when this layer gives it the device, so SceneKit's Metal renderer gets a Metal SpriteKit
 // overlay renderer (Bananas' HUD; with OpenGL SpriteKit the overlay pass drew nothing and the scene never reached the screen).
 // It does not create the device (it is called from image initialisers).
 extern "C" __attribute__((visibility("default"))) int FLIndiumMetalProvidesDevice(const char *path) {
-    if (!fl_layer_on || !path) return 0;
+    if (!fl_layer_on || fl_webgl_mode || !path) return 0;
     if (strstr(path, "/System/Library/") || strstr(path, "/usr/lib/")) return fl_scope_all || fl_system_renderer(path);
     return 1;
 }
@@ -2587,7 +2705,13 @@ static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {
 __attribute__((constructor)) static void fl_init(void) {
     const char *on = getenv("FROSTLINE_INDIUM_METAL");
     if (on && !strcmp(on, "0")) { FLLOG("disabled (FROSTLINE_INDIUM_METAL=0)"); return; }
-    const char *scope = getenv("FROSTLINE_INDIUM_METAL_SCOPE"); fl_scope_all = scope && !strcmp(scope, "all");
+    if (const char *wg = getenv("FROSTLINE_INDIUM_WEBGL")) {   // webgl lane: WebKit's GPU helper only (fl_webgl_init)
+        char exe[1024] = ""; uint32_t en = sizeof exe;
+        if (strcmp(wg, "gpu-helper") || _NSGetExecutablePath(exe, &en) || !flw_gpu_helper_exe(exe, getenv("DYLD_ROOT_PATH"))) {
+            fl_webgl_refuse("FROSTLINE_INDIUM_WEBGL outside WebKit's GPU helper", exe[0] ? exe : wg); return; }
+        fl_webgl_mode = 1;
+    }
+    const char *scope = getenv("FROSTLINE_INDIUM_METAL_SCOPE"); fl_scope_all = !fl_webgl_mode && scope && !strcmp(scope, "all");
     fl_layer_on = 1;
     const char *tr = getenv("FROSTLINE_INDIUM_TRACE"); fl_trace = tr && !strcmp(tr, "1");
     fl_plog_path = getenv("FROSTLINE_INDIUM_PASSLOG"); if (fl_plog_path && !*fl_plog_path) fl_plog_path = NULL;
@@ -2602,6 +2726,12 @@ __attribute__((constructor)) static void fl_init(void) {
         else { if (cf) fl_cool_frames = atol(cf); if (cm) fl_cool_ms = atof(cm); }
     }
     if (fl_framestats == 1) fl_framestats = 128;   // 1: windows of 128 frames; N > 1: windows of N frames
+    if (fl_webgl_mode) {   // the device for WebCore and ANGLE, and nothing else (no presentation swizzle, no other image rebound)
+        fl_record_constants();
+        fl_webgl_init();
+        FLLOG("loaded (webgl: WebKit GPU helper; device for WebCore and ANGLE only%s)", fl_webgl_metal ? "" : ", refused");
+        return;
+    }
     {   // lab 3 v136: rest cap (see fl_rest_wait)
         const char *rf = getenv("FROSTLINE_INDIUM_REST_FPS"), *ra = getenv("FROSTLINE_INDIUM_REST_AFTER_MS");
         if (rf) fl_rest_fps = atof(rf); if (ra) fl_rest_after_ms = atof(ra);

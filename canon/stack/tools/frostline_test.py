@@ -512,17 +512,6 @@ def _swift_class_name(n):
     return m2.group(2)[:int(m2.group(1))] if m2 else n
 
 
-def bundle_tests(root: Path, binary: Path) -> dict[str, list[str]]:
-    """{class name: [test names]} for every XCTestCase subclass in a test bundle's Mach-O binary (C155).
-
-    lab 4 L4-0185: a Swift test method declared in an extension is compiled into an Objective-C category
-    (__objc_catlist) that attaches to the class at run time, not into the class's own method list read from
-    __objc_classlist, so `frostline test --list` used to miss them (MEASURED: SimplenoteTests 149 of 166 —
-    AccountVerificationControllerTests and StringSimplenoteTests extensions). Read both lists: a category
-    whose cls is one of the listed classes contributes its instance-method selectors."""
-    return _test_binary(_read_product(root, binary, MAX_TEST_BINARY))[0]
-
-
 def _bundle_tests(mo: _MachO) -> dict[str, list[str]]:
     addr, size = mo.section('__objc_classlist')
     classes = {}

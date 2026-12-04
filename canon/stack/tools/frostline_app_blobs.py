@@ -10,22 +10,17 @@ import subprocess
 import tarfile
 import tempfile
 import threading
-import unicodedata
-from collections import deque
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 
 DIGEST = re.compile(r"[0-9a-f]{64}")
-MAX_FILES = 20000
-MAX_APP_BYTES = 2 << 30
 CAPACITY = 4 << 30
 CHUNK = 1 << 20
 BLOB_OVERHEAD = 4096
 
 
-PATCH_LIMIT = 64 << 20
 WireCodec = tuple[str, int] | tuple[()] | None
 WireEntry = tuple[int, WireCodec]
 
@@ -79,176 +74,6 @@ def validate_zstd_frame(frame: BinaryIO, wire_size: int, expected_size: int) -> 
     if frame.tell() + (4 if flags & 4 else 0) != wire_size:
         raise ValueError("Zstandard frame length differs from wire size")
     frame.seek(0)
-
-
-def wire_entries(
-    blobs: dict[str, int], sent: object, length: int
-) -> dict[str, WireEntry]:
-    """Parse raw digests or [digest, wire size, optional base digest and size]."""
-    if not isinstance(sent, list):
-        raise ValueError("invalid app delta upload list")
-    entries: dict[str, WireEntry] = {}
-    for item in sent:
-        if isinstance(item, str):
-            digest, wire_size, codec = item, blobs.get(item), None
-        elif isinstance(item, list) and len(item) in (2, 4):
-            digest, wire_size, *base = item
-            if (
-                type(wire_size) is not int
-                or wire_size <= 0
-                or (
-                    base
-                    and (
-                        not isinstance(base[0], str)
-                        or not DIGEST.fullmatch(base[0])
-                        or type(base[1]) is not int
-                        or not 0 < base[1] <= PATCH_LIMIT
-                    )
-                )
-            ):
-                raise ValueError("invalid app delta compression descriptor")
-            codec = (base[0], base[1]) if base else ()
-        else:
-            raise ValueError("invalid app delta upload entry")
-        if (
-            not isinstance(digest, str)
-            or digest not in blobs
-            or digest in entries
-            or wire_size is None
-            or (codec and blobs[digest] > PATCH_LIMIT)
-        ):
-            raise ValueError("unexpected blob in app delta")
-        size = blobs[digest]
-        if wire_size > size + (size >> 7) + 1024:
-            raise ValueError("unexpected blob in app delta")
-        entries[digest] = (wire_size, codec)
-    if sum(size for size, _ in entries.values()) != length:
-        raise ValueError("app delta size does not match its manifest")
-    return entries
-
-
-class BundlePaths:
-    """Check the same bundle namespace for archive and delta framing."""
-
-    def __init__(self, limit: int, depth: int) -> None:
-        self.limit = limit
-        self.depth = depth
-        self.prefixes: dict[str, str] = {}
-        self.entries: dict[str, bool] = {}
-        self.links: dict[str, str] = {}
-
-    def add(self, path: str, directory: bool, target: str | None = None) -> None:
-        if (
-            len(os.fsencode(path)) > 4096
-            or "\\" in path
-            or any(ord(c) < 32 or ord(c) == 127 for c in path)
-        ):
-            raise ValueError("invalid app manifest path")
-        parts = path.split("/")
-        if len(parts) > self.depth or any(
-            part in ("", ".", "..") or len(os.fsencode(part)) > 255 for part in parts
-        ):
-            raise ValueError("invalid app manifest path")
-        if path in self.entries:
-            raise ValueError("duplicate app manifest path")
-        for end in range(1, len(parts) + 1):
-            prefix = "/".join(parts[:end])
-            if self.prefixes.setdefault(folded(prefix), prefix) != prefix:
-                raise ValueError("case-colliding app manifest paths")
-            if end < len(parts) and not self.entries.get(prefix, True):
-                raise ValueError("app manifest has a non-directory parent")
-            if len(self.prefixes) > self.limit:
-                raise ValueError("app tree exceeds its entry limit")
-        self.entries[path] = directory
-        if target is not None:
-            if (
-                not target
-                or len(os.fsencode(target)) > 4096
-                or target.startswith("/")
-                or "\\" in target
-                or any(ord(c) < 32 or ord(c) == 127 for c in target)
-            ):
-                raise ValueError("invalid app manifest symlink")
-            self.links[path] = target
-
-    def finish(self) -> None:
-        for path in self.prefixes.values():
-            parent, _, _ = path.rpartition("/")
-            if parent and not self.entries.get(parent, True):
-                raise ValueError("app manifest has a non-directory parent")
-        normalized = {folded(path): target for path, target in self.links.items()}
-        for path in self.links:
-            validate_link(path, self.links, fold_case=False)
-            validate_link(folded(path), normalized)
-
-
-def manifest_files(rows: object) -> dict[str, int]:
-    """Validate a regular-file manifest and return its distinct blob sizes."""
-    if not isinstance(rows, dict) or not rows or len(rows) > MAX_FILES:
-        raise ValueError("invalid app manifest file count")
-    blobs = {}
-    paths = BundlePaths(MAX_FILES, 32)
-    total = 0
-    for path, entry in rows.items():
-        if not isinstance(path, str):
-            raise ValueError("invalid app manifest path")
-        target = None
-        if isinstance(entry, list) and len(entry) == 2 and entry[0] == "symlink":
-            target = entry[1]
-            if not isinstance(target, str):
-                raise ValueError("invalid app manifest symlink")
-        paths.add(path, entry == ["directory"], target)
-        if entry == ["directory"]:
-            continue
-        if target is not None:
-            continue
-        if not isinstance(entry, list) or len(entry) != 3:
-            raise ValueError("invalid app manifest entry")
-        digest, size, mode = entry
-        if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
-            raise ValueError("invalid app file digest")
-        if (
-            type(size) is not int
-            or size < 0
-            or type(mode) is not int
-            or mode not in (0o644, 0o755)
-        ):
-            raise ValueError("invalid app file size or mode")
-        if blobs.setdefault(digest, size) != size:
-            raise ValueError("inconsistent size for app file digest")
-        total += size
-        if total > MAX_APP_BYTES:
-            raise ValueError("app manifest exceeds the app size limit")
-    paths.finish()
-    return blobs
-
-
-def folded(path: str) -> str:
-    return unicodedata.normalize("NFC", path).casefold()
-
-
-def validate_link(path: str, links: dict[str, str], *, fold_case: bool = True) -> None:
-    pending = deque(path.split("/"))
-    parts: list[str] = []
-    hops = 0
-    while pending:
-        part = pending.popleft()
-        if part in ("", "."):
-            continue
-        if part == "..":
-            if not parts:
-                raise ValueError("app manifest symlink leaves the bundle")
-            parts.pop()
-            continue
-        key = "/".join([*parts, part])
-        target = links.get(folded(key) if fold_case else key)
-        if target is None:
-            parts.append(part)
-            continue
-        hops += 1
-        if hops > 40:
-            raise ValueError("too many app manifest symlink hops")
-        pending.extendleft(reversed(target.split("/")))
 
 
 class BlobMiss(ValueError):

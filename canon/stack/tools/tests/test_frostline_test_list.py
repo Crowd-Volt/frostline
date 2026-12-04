@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""lab 2 C155: `frostline test --list` (frostline_test.list_tests / bundle_tests) without a device or a real bundle.
+"""lab 2 C155: `frostline test --list` (frostline_test.list_tests) without a device or a real bundle.
 
   python3 canon/stack/tools/tests/test_frostline_test_list.py     (exit 0 = pass, < 1 s)
 

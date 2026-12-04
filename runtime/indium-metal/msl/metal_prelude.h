@@ -150,6 +150,7 @@ template<class V, class... A> FLMSL_INLINE constexpr V make(A... a) {
   else if constexpr (sizeof...(A) == 1) { return cvt<V>(a...); }
   else { E b[vtr<V>::n]; int k = 0; (put<E>(b, k, a), ...); V r; for (int i = 0; i < vtr<V>::n; i++) r[i] = b[i]; return r; }
 }
+template<class V, class... A> FLMSL_INLINE constexpr V tcast(A... a) { if constexpr (vtr<V>::vec) return make<V>(a...); else return V(a...); }
 } // namespace __msl
 #define M_PI_F 3.14159265358979323846264338327950288f
 #define M_PI_2_F 1.57079632679489661923132169163975144f
@@ -1373,6 +1374,12 @@ FLMSL_INLINE float2 operator*(float2x2 m, float2 v) { float2 s = m.columns[0] * 
 FLMSL_INLINE float2 operator*(float2 v, float2x2 m) { float2 s; for (int i = 0; i < 2; i++) s[i] = dot(v, m.columns[i]); return s; }
 FLMSL_INLINE float2x2 operator*(float2x2 m, float k) { float2x2 r; for (int i = 0; i < 2; i++) r.columns[i] = m.columns[i] * k; return r; }
 FLMSL_INLINE float2x2 operator+(float2x2 a, float2x2 b) { float2x2 r; for (int i = 0; i < 2; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
+FLMSL_INLINE float2x2 operator-(float2x2 a, float2x2 b) { float2x2 r; for (int i = 0; i < 2; i++) r.columns[i] = a.columns[i] - b.columns[i]; return r; }
+FLMSL_INLINE float2x2 operator-(float2x2 a) { float2x2 r; for (int i = 0; i < 2; i++) r.columns[i] = -a.columns[i]; return r; }
+FLMSL_INLINE float2x2 operator*(float k, float2x2 m) { return m * (float)k; } FLMSL_INLINE float2x2 operator*(int k, float2x2 m) { return m * (float)k; } FLMSL_INLINE float2x2 operator*(uint k, float2x2 m) { return m * (float)k; }
+FLMSL_INLINE float2x2 operator*(float2x2 m, int k) { return m * (float)k; } FLMSL_INLINE float2x2 operator*(float2x2 m, uint k) { return m * (float)k; }
+FLMSL_INLINE float2x2& operator+=(float2x2& a, float2x2 b) { a = a + b; return a; } FLMSL_INLINE float2x2& operator-=(float2x2& a, float2x2 b) { a = a - b; return a; }
+FLMSL_INLINE float2x2& operator*=(float2x2& a, float k) { a = a * k; return a; }
 struct float2x3 { float3 columns[2];
   float2x3() = default;
   FLMSL_INLINE constexpr float2x3(float3 c0, float3 c1) : columns{c0, c1} {}
@@ -1388,6 +1395,12 @@ FLMSL_INLINE float3 operator*(float2x3 m, float2 v) { float3 s = m.columns[0] * 
 FLMSL_INLINE float2 operator*(float3 v, float2x3 m) { float2 s; for (int i = 0; i < 2; i++) s[i] = dot(v, m.columns[i]); return s; }
 FLMSL_INLINE float2x3 operator*(float2x3 m, float k) { float2x3 r; for (int i = 0; i < 2; i++) r.columns[i] = m.columns[i] * k; return r; }
 FLMSL_INLINE float2x3 operator+(float2x3 a, float2x3 b) { float2x3 r; for (int i = 0; i < 2; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
+FLMSL_INLINE float2x3 operator-(float2x3 a, float2x3 b) { float2x3 r; for (int i = 0; i < 2; i++) r.columns[i] = a.columns[i] - b.columns[i]; return r; }
+FLMSL_INLINE float2x3 operator-(float2x3 a) { float2x3 r; for (int i = 0; i < 2; i++) r.columns[i] = -a.columns[i]; return r; }
+FLMSL_INLINE float2x3 operator*(float k, float2x3 m) { return m * (float)k; } FLMSL_INLINE float2x3 operator*(int k, float2x3 m) { return m * (float)k; } FLMSL_INLINE float2x3 operator*(uint k, float2x3 m) { return m * (float)k; }
+FLMSL_INLINE float2x3 operator*(float2x3 m, int k) { return m * (float)k; } FLMSL_INLINE float2x3 operator*(float2x3 m, uint k) { return m * (float)k; }
+FLMSL_INLINE float2x3& operator+=(float2x3& a, float2x3 b) { a = a + b; return a; } FLMSL_INLINE float2x3& operator-=(float2x3& a, float2x3 b) { a = a - b; return a; }
+FLMSL_INLINE float2x3& operator*=(float2x3& a, float k) { a = a * k; return a; }
 struct float2x4 { float4 columns[2];
   float2x4() = default;
   FLMSL_INLINE constexpr float2x4(float4 c0, float4 c1) : columns{c0, c1} {}
@@ -1403,6 +1416,12 @@ FLMSL_INLINE float4 operator*(float2x4 m, float2 v) { float4 s = m.columns[0] * 
 FLMSL_INLINE float2 operator*(float4 v, float2x4 m) { float2 s; for (int i = 0; i < 2; i++) s[i] = dot(v, m.columns[i]); return s; }
 FLMSL_INLINE float2x4 operator*(float2x4 m, float k) { float2x4 r; for (int i = 0; i < 2; i++) r.columns[i] = m.columns[i] * k; return r; }
 FLMSL_INLINE float2x4 operator+(float2x4 a, float2x4 b) { float2x4 r; for (int i = 0; i < 2; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
+FLMSL_INLINE float2x4 operator-(float2x4 a, float2x4 b) { float2x4 r; for (int i = 0; i < 2; i++) r.columns[i] = a.columns[i] - b.columns[i]; return r; }
+FLMSL_INLINE float2x4 operator-(float2x4 a) { float2x4 r; for (int i = 0; i < 2; i++) r.columns[i] = -a.columns[i]; return r; }
+FLMSL_INLINE float2x4 operator*(float k, float2x4 m) { return m * (float)k; } FLMSL_INLINE float2x4 operator*(int k, float2x4 m) { return m * (float)k; } FLMSL_INLINE float2x4 operator*(uint k, float2x4 m) { return m * (float)k; }
+FLMSL_INLINE float2x4 operator*(float2x4 m, int k) { return m * (float)k; } FLMSL_INLINE float2x4 operator*(float2x4 m, uint k) { return m * (float)k; }
+FLMSL_INLINE float2x4& operator+=(float2x4& a, float2x4 b) { a = a + b; return a; } FLMSL_INLINE float2x4& operator-=(float2x4& a, float2x4 b) { a = a - b; return a; }
+FLMSL_INLINE float2x4& operator*=(float2x4& a, float k) { a = a * k; return a; }
 struct float3x2 { float2 columns[3];
   float3x2() = default;
   FLMSL_INLINE constexpr float3x2(float2 c0, float2 c1, float2 c2) : columns{c0, c1, c2} {}
@@ -1418,6 +1437,12 @@ FLMSL_INLINE float2 operator*(float3x2 m, float3 v) { float2 s = m.columns[0] * 
 FLMSL_INLINE float3 operator*(float2 v, float3x2 m) { float3 s; for (int i = 0; i < 3; i++) s[i] = dot(v, m.columns[i]); return s; }
 FLMSL_INLINE float3x2 operator*(float3x2 m, float k) { float3x2 r; for (int i = 0; i < 3; i++) r.columns[i] = m.columns[i] * k; return r; }
 FLMSL_INLINE float3x2 operator+(float3x2 a, float3x2 b) { float3x2 r; for (int i = 0; i < 3; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
+FLMSL_INLINE float3x2 operator-(float3x2 a, float3x2 b) { float3x2 r; for (int i = 0; i < 3; i++) r.columns[i] = a.columns[i] - b.columns[i]; return r; }
+FLMSL_INLINE float3x2 operator-(float3x2 a) { float3x2 r; for (int i = 0; i < 3; i++) r.columns[i] = -a.columns[i]; return r; }
+FLMSL_INLINE float3x2 operator*(float k, float3x2 m) { return m * (float)k; } FLMSL_INLINE float3x2 operator*(int k, float3x2 m) { return m * (float)k; } FLMSL_INLINE float3x2 operator*(uint k, float3x2 m) { return m * (float)k; }
+FLMSL_INLINE float3x2 operator*(float3x2 m, int k) { return m * (float)k; } FLMSL_INLINE float3x2 operator*(float3x2 m, uint k) { return m * (float)k; }
+FLMSL_INLINE float3x2& operator+=(float3x2& a, float3x2 b) { a = a + b; return a; } FLMSL_INLINE float3x2& operator-=(float3x2& a, float3x2 b) { a = a - b; return a; }
+FLMSL_INLINE float3x2& operator*=(float3x2& a, float k) { a = a * k; return a; }
 struct float3x3 { float3 columns[3];
   float3x3() = default;
   FLMSL_INLINE constexpr float3x3(float3 c0, float3 c1, float3 c2) : columns{c0, c1, c2} {}
@@ -1433,6 +1458,12 @@ FLMSL_INLINE float3 operator*(float3x3 m, float3 v) { float3 s = m.columns[0] * 
 FLMSL_INLINE float3 operator*(float3 v, float3x3 m) { float3 s; for (int i = 0; i < 3; i++) s[i] = dot(v, m.columns[i]); return s; }
 FLMSL_INLINE float3x3 operator*(float3x3 m, float k) { float3x3 r; for (int i = 0; i < 3; i++) r.columns[i] = m.columns[i] * k; return r; }
 FLMSL_INLINE float3x3 operator+(float3x3 a, float3x3 b) { float3x3 r; for (int i = 0; i < 3; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
+FLMSL_INLINE float3x3 operator-(float3x3 a, float3x3 b) { float3x3 r; for (int i = 0; i < 3; i++) r.columns[i] = a.columns[i] - b.columns[i]; return r; }
+FLMSL_INLINE float3x3 operator-(float3x3 a) { float3x3 r; for (int i = 0; i < 3; i++) r.columns[i] = -a.columns[i]; return r; }
+FLMSL_INLINE float3x3 operator*(float k, float3x3 m) { return m * (float)k; } FLMSL_INLINE float3x3 operator*(int k, float3x3 m) { return m * (float)k; } FLMSL_INLINE float3x3 operator*(uint k, float3x3 m) { return m * (float)k; }
+FLMSL_INLINE float3x3 operator*(float3x3 m, int k) { return m * (float)k; } FLMSL_INLINE float3x3 operator*(float3x3 m, uint k) { return m * (float)k; }
+FLMSL_INLINE float3x3& operator+=(float3x3& a, float3x3 b) { a = a + b; return a; } FLMSL_INLINE float3x3& operator-=(float3x3& a, float3x3 b) { a = a - b; return a; }
+FLMSL_INLINE float3x3& operator*=(float3x3& a, float k) { a = a * k; return a; }
 struct float3x4 { float4 columns[3];
   float3x4() = default;
   FLMSL_INLINE constexpr float3x4(float4 c0, float4 c1, float4 c2) : columns{c0, c1, c2} {}
@@ -1448,6 +1479,12 @@ FLMSL_INLINE float4 operator*(float3x4 m, float3 v) { float4 s = m.columns[0] * 
 FLMSL_INLINE float3 operator*(float4 v, float3x4 m) { float3 s; for (int i = 0; i < 3; i++) s[i] = dot(v, m.columns[i]); return s; }
 FLMSL_INLINE float3x4 operator*(float3x4 m, float k) { float3x4 r; for (int i = 0; i < 3; i++) r.columns[i] = m.columns[i] * k; return r; }
 FLMSL_INLINE float3x4 operator+(float3x4 a, float3x4 b) { float3x4 r; for (int i = 0; i < 3; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
+FLMSL_INLINE float3x4 operator-(float3x4 a, float3x4 b) { float3x4 r; for (int i = 0; i < 3; i++) r.columns[i] = a.columns[i] - b.columns[i]; return r; }
+FLMSL_INLINE float3x4 operator-(float3x4 a) { float3x4 r; for (int i = 0; i < 3; i++) r.columns[i] = -a.columns[i]; return r; }
+FLMSL_INLINE float3x4 operator*(float k, float3x4 m) { return m * (float)k; } FLMSL_INLINE float3x4 operator*(int k, float3x4 m) { return m * (float)k; } FLMSL_INLINE float3x4 operator*(uint k, float3x4 m) { return m * (float)k; }
+FLMSL_INLINE float3x4 operator*(float3x4 m, int k) { return m * (float)k; } FLMSL_INLINE float3x4 operator*(float3x4 m, uint k) { return m * (float)k; }
+FLMSL_INLINE float3x4& operator+=(float3x4& a, float3x4 b) { a = a + b; return a; } FLMSL_INLINE float3x4& operator-=(float3x4& a, float3x4 b) { a = a - b; return a; }
+FLMSL_INLINE float3x4& operator*=(float3x4& a, float k) { a = a * k; return a; }
 struct float4x2 { float2 columns[4];
   float4x2() = default;
   FLMSL_INLINE constexpr float4x2(float2 c0, float2 c1, float2 c2, float2 c3) : columns{c0, c1, c2, c3} {}
@@ -1463,6 +1500,12 @@ FLMSL_INLINE float2 operator*(float4x2 m, float4 v) { float2 s = m.columns[0] * 
 FLMSL_INLINE float4 operator*(float2 v, float4x2 m) { float4 s; for (int i = 0; i < 4; i++) s[i] = dot(v, m.columns[i]); return s; }
 FLMSL_INLINE float4x2 operator*(float4x2 m, float k) { float4x2 r; for (int i = 0; i < 4; i++) r.columns[i] = m.columns[i] * k; return r; }
 FLMSL_INLINE float4x2 operator+(float4x2 a, float4x2 b) { float4x2 r; for (int i = 0; i < 4; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
+FLMSL_INLINE float4x2 operator-(float4x2 a, float4x2 b) { float4x2 r; for (int i = 0; i < 4; i++) r.columns[i] = a.columns[i] - b.columns[i]; return r; }
+FLMSL_INLINE float4x2 operator-(float4x2 a) { float4x2 r; for (int i = 0; i < 4; i++) r.columns[i] = -a.columns[i]; return r; }
+FLMSL_INLINE float4x2 operator*(float k, float4x2 m) { return m * (float)k; } FLMSL_INLINE float4x2 operator*(int k, float4x2 m) { return m * (float)k; } FLMSL_INLINE float4x2 operator*(uint k, float4x2 m) { return m * (float)k; }
+FLMSL_INLINE float4x2 operator*(float4x2 m, int k) { return m * (float)k; } FLMSL_INLINE float4x2 operator*(float4x2 m, uint k) { return m * (float)k; }
+FLMSL_INLINE float4x2& operator+=(float4x2& a, float4x2 b) { a = a + b; return a; } FLMSL_INLINE float4x2& operator-=(float4x2& a, float4x2 b) { a = a - b; return a; }
+FLMSL_INLINE float4x2& operator*=(float4x2& a, float k) { a = a * k; return a; }
 struct float4x3 { float3 columns[4];
   float4x3() = default;
   FLMSL_INLINE constexpr float4x3(float3 c0, float3 c1, float3 c2, float3 c3) : columns{c0, c1, c2, c3} {}
@@ -1478,6 +1521,12 @@ FLMSL_INLINE float3 operator*(float4x3 m, float4 v) { float3 s = m.columns[0] * 
 FLMSL_INLINE float4 operator*(float3 v, float4x3 m) { float4 s; for (int i = 0; i < 4; i++) s[i] = dot(v, m.columns[i]); return s; }
 FLMSL_INLINE float4x3 operator*(float4x3 m, float k) { float4x3 r; for (int i = 0; i < 4; i++) r.columns[i] = m.columns[i] * k; return r; }
 FLMSL_INLINE float4x3 operator+(float4x3 a, float4x3 b) { float4x3 r; for (int i = 0; i < 4; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
+FLMSL_INLINE float4x3 operator-(float4x3 a, float4x3 b) { float4x3 r; for (int i = 0; i < 4; i++) r.columns[i] = a.columns[i] - b.columns[i]; return r; }
+FLMSL_INLINE float4x3 operator-(float4x3 a) { float4x3 r; for (int i = 0; i < 4; i++) r.columns[i] = -a.columns[i]; return r; }
+FLMSL_INLINE float4x3 operator*(float k, float4x3 m) { return m * (float)k; } FLMSL_INLINE float4x3 operator*(int k, float4x3 m) { return m * (float)k; } FLMSL_INLINE float4x3 operator*(uint k, float4x3 m) { return m * (float)k; }
+FLMSL_INLINE float4x3 operator*(float4x3 m, int k) { return m * (float)k; } FLMSL_INLINE float4x3 operator*(float4x3 m, uint k) { return m * (float)k; }
+FLMSL_INLINE float4x3& operator+=(float4x3& a, float4x3 b) { a = a + b; return a; } FLMSL_INLINE float4x3& operator-=(float4x3& a, float4x3 b) { a = a - b; return a; }
+FLMSL_INLINE float4x3& operator*=(float4x3& a, float k) { a = a * k; return a; }
 struct float4x4 { float4 columns[4];
   float4x4() = default;
   FLMSL_INLINE constexpr float4x4(float4 c0, float4 c1, float4 c2, float4 c3) : columns{c0, c1, c2, c3} {}
@@ -1493,11 +1542,20 @@ FLMSL_INLINE float4 operator*(float4x4 m, float4 v) { float4 s = m.columns[0] * 
 FLMSL_INLINE float4 operator*(float4 v, float4x4 m) { float4 s; for (int i = 0; i < 4; i++) s[i] = dot(v, m.columns[i]); return s; }
 FLMSL_INLINE float4x4 operator*(float4x4 m, float k) { float4x4 r; for (int i = 0; i < 4; i++) r.columns[i] = m.columns[i] * k; return r; }
 FLMSL_INLINE float4x4 operator+(float4x4 a, float4x4 b) { float4x4 r; for (int i = 0; i < 4; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
+FLMSL_INLINE float4x4 operator-(float4x4 a, float4x4 b) { float4x4 r; for (int i = 0; i < 4; i++) r.columns[i] = a.columns[i] - b.columns[i]; return r; }
+FLMSL_INLINE float4x4 operator-(float4x4 a) { float4x4 r; for (int i = 0; i < 4; i++) r.columns[i] = -a.columns[i]; return r; }
+FLMSL_INLINE float4x4 operator*(float k, float4x4 m) { return m * (float)k; } FLMSL_INLINE float4x4 operator*(int k, float4x4 m) { return m * (float)k; } FLMSL_INLINE float4x4 operator*(uint k, float4x4 m) { return m * (float)k; }
+FLMSL_INLINE float4x4 operator*(float4x4 m, int k) { return m * (float)k; } FLMSL_INLINE float4x4 operator*(float4x4 m, uint k) { return m * (float)k; }
+FLMSL_INLINE float4x4& operator+=(float4x4& a, float4x4 b) { a = a + b; return a; } FLMSL_INLINE float4x4& operator-=(float4x4& a, float4x4 b) { a = a - b; return a; }
+FLMSL_INLINE float4x4& operator*=(float4x4& a, float k) { a = a * k; return a; }
 FLMSL_INLINE float2x2 operator*(float2x2 a, float2x2 b) { float2x2 r; for (int i = 0; i < 2; i++) r.columns[i] = a * b.columns[i]; return r; }
+FLMSL_INLINE float2x2& operator*=(float2x2& a, float2x2 b) { a = a * b; return a; } FLMSL_INLINE float2& operator*=(float2& v, float2x2 m) { v = v * m; return v; }
 FLMSL_INLINE float2x2 transpose(float2x2 a) { float2x2 r; for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) r.columns[i][j] = a.columns[j][i]; return r; }
 FLMSL_INLINE float3x3 operator*(float3x3 a, float3x3 b) { float3x3 r; for (int i = 0; i < 3; i++) r.columns[i] = a * b.columns[i]; return r; }
+FLMSL_INLINE float3x3& operator*=(float3x3& a, float3x3 b) { a = a * b; return a; } FLMSL_INLINE float3& operator*=(float3& v, float3x3 m) { v = v * m; return v; }
 FLMSL_INLINE float3x3 transpose(float3x3 a) { float3x3 r; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) r.columns[i][j] = a.columns[j][i]; return r; }
 FLMSL_INLINE float4x4 operator*(float4x4 a, float4x4 b) { float4x4 r; for (int i = 0; i < 4; i++) r.columns[i] = a * b.columns[i]; return r; }
+FLMSL_INLINE float4x4& operator*=(float4x4& a, float4x4 b) { a = a * b; return a; } FLMSL_INLINE float4& operator*=(float4& v, float4x4 m) { v = v * m; return v; }
 FLMSL_INLINE float4x4 transpose(float4x4 a) { float4x4 r; for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) r.columns[i][j] = a.columns[j][i]; return r; }
 FLMSL_INLINE float3x2 transpose(float2x3 a) { float3x2 result; for (int i = 0; i < 3; ++i) for (int j = 0; j < 2; ++j) result.columns[i][j] = a.columns[j][i]; return result; }
 FLMSL_INLINE float4x2 transpose(float2x4 a) { float4x2 result; for (int i = 0; i < 4; ++i) for (int j = 0; j < 2; ++j) result.columns[i][j] = a.columns[j][i]; return result; }
@@ -1517,9 +1575,14 @@ struct level { float lod; FLMSL_INLINE explicit level(float l) : lod(l) {} };
 struct gradient2d { float2 dx, dy; FLMSL_INLINE gradient2d(float2 x, float2 y) : dx(x), dy(y) {} };
 // lab 3 v54 L3-0304: metal::array<T, N> (Skia's uniform blocks hold array<float4, N>). An aggregate like std::array, so
 // brace initialisation works; members read through a constant pointer index with the __constant overload.
+// webgl lane: copyable from constant storage too (three.js's lightProbe array<float3, 9> passed by value from a uniform block:
+// OpenCL C++ binds the implicit copy constructor to one address space). Defaulted, so it stays a C++17 aggregate.
 template<class T, size_t N> struct array { T __elems[N];
+  array() = default; array(const array&) = default; array(const __constant array&) = default;
   FLMSL_INLINE T& operator[](size_t i) { return __elems[i]; }
   FLMSL_INLINE const T& operator[](size_t i) const { return __elems[i]; }
+  // webgl lane: an element of a thread array is a thread reference (ANGLE_addressof(textures[0]) takes `thread T&`)
+  FLMSL_INLINE __private T& operator[](size_t i) __private { return __elems[i]; }
   FLMSL_INLINE T operator[](size_t i) const __constant { return __elems[i]; }
   FLMSL_INLINE constexpr size_t size() const { return N; }
   FLMSL_INLINE constexpr size_t size() const __constant { return N; }
@@ -2200,6 +2263,64 @@ FLMSL_INLINE uint pack_float_to_unorm4x8(float4 x) { return __air_pack_unorm4x8(
 FLMSL_INLINE uint pack_float_to_snorm4x8(float4 x) { return __air_pack_snorm4x8(x); } FLMSL_INLINE uint pack_half_to_snorm4x8(float4 x) { return __air_pack_snorm4x8(x); }
 FLMSL_INLINE uint pack_float_to_unorm2x16(float2 x) { return __air_pack_unorm2x16(x); } FLMSL_INLINE uint pack_half_to_unorm2x16(float2 x) { return __air_pack_unorm2x16(x); }
 FLMSL_INLINE uint pack_float_to_snorm2x16(float2 x) { return __air_pack_snorm2x16(x); } FLMSL_INLINE uint pack_half_to_snorm2x16(float2 x) { return __air_pack_snorm2x16(x); }
+}
+namespace metal {
+template<class T> struct make_unsigned { typedef T type; }; template<class T> struct make_signed { typedef T type; };
+template<> struct make_unsigned<int> { typedef uint type; }; template<> struct make_signed<uint> { typedef int type; };
+template<> struct make_unsigned<int2> { typedef uint2 type; }; template<> struct make_signed<uint2> { typedef int2 type; };
+template<> struct make_unsigned<int3> { typedef uint3 type; }; template<> struct make_signed<uint3> { typedef int3 type; };
+template<> struct make_unsigned<int4> { typedef uint4 type; }; template<> struct make_signed<uint4> { typedef int4 type; };
+template<> struct make_unsigned<char> { typedef uchar type; }; template<> struct make_signed<uchar> { typedef char type; };
+template<> struct make_unsigned<char2> { typedef uchar2 type; }; template<> struct make_signed<uchar2> { typedef char2 type; };
+template<> struct make_unsigned<char3> { typedef uchar3 type; }; template<> struct make_signed<uchar3> { typedef char3 type; };
+template<> struct make_unsigned<char4> { typedef uchar4 type; }; template<> struct make_signed<uchar4> { typedef char4 type; };
+template<> struct make_unsigned<long> { typedef ulong type; }; template<> struct make_signed<ulong> { typedef long type; };
+template<> struct make_unsigned<long2> { typedef ulong2 type; }; template<> struct make_signed<ulong2> { typedef long2 type; };
+template<> struct make_unsigned<long3> { typedef ulong3 type; }; template<> struct make_signed<ulong3> { typedef long3 type; };
+template<> struct make_unsigned<long4> { typedef ulong4 type; }; template<> struct make_signed<ulong4> { typedef long4 type; };
+template<class T> using make_unsigned_t = typename make_unsigned<T>::type; template<class T> using make_signed_t = typename make_signed<T>::type;
+template<class T, T v> struct integral_constant { static constexpr T value = v; typedef T value_type; constexpr operator T() const { return v; } };
+typedef integral_constant<bool, true> true_type; typedef integral_constant<bool, false> false_type;
+template<class A, class B> struct is_same : false_type {}; template<class A> struct is_same<A, A> : true_type {};
+template<class A, class B> constexpr bool is_same_v = is_same<A, B>::value;
+template<bool C, class A, class B> struct conditional { typedef A type; }; template<class A, class B> struct conditional<false, A, B> { typedef B type; };
+template<bool C, class A, class B> using conditional_t = typename conditional<C, A, B>::type;
+template<bool C, class T = void> struct enable_if {}; template<class T> struct enable_if<true, T> { typedef T type; };
+template<bool C, class T = void> using enable_if_t = typename enable_if<C, T>::type;
+template<class T> struct remove_cv { typedef T type; }; template<class T> struct remove_cv<const T> { typedef T type; };
+template<class T> struct remove_cv<volatile T> { typedef T type; }; template<class T> struct remove_cv<const volatile T> { typedef T type; };
+template<class T> using remove_cv_t = typename remove_cv<T>::type;
+template<class T> struct __is_int : false_type {}; template<class T> struct __is_flt : false_type {}; template<class T> struct __is_sgn : false_type {};
+template<class T> struct is_vector : integral_constant<bool, __msl::vtr<remove_cv_t<T>>::vec> {};
+template<class T> constexpr bool is_vector_v = is_vector<T>::value;
+template<class T> struct is_integral : __is_int<remove_cv_t<typename __msl::vtr<remove_cv_t<T>>::e>> {};
+template<class T> struct is_floating_point : __is_flt<remove_cv_t<typename __msl::vtr<remove_cv_t<T>>::e>> {};
+template<class T> struct is_arithmetic : integral_constant<bool, is_integral<T>::value || is_floating_point<T>::value> {};
+template<class T> struct is_scalar : integral_constant<bool, is_arithmetic<T>::value && !is_vector<T>::value> {};
+template<class T> struct is_signed : integral_constant<bool, __is_sgn<remove_cv_t<typename __msl::vtr<remove_cv_t<T>>::e>>::value || is_floating_point<T>::value> {};
+template<class T> struct is_unsigned : integral_constant<bool, is_integral<T>::value && !is_signed<T>::value> {};
+template<class T> constexpr bool is_integral_v = is_integral<T>::value; template<class T> constexpr bool is_floating_point_v = is_floating_point<T>::value;
+template<class T> constexpr bool is_arithmetic_v = is_arithmetic<T>::value; template<class T> constexpr bool is_scalar_v = is_scalar<T>::value;
+template<class T> constexpr bool is_signed_v = is_signed<T>::value; template<class T> constexpr bool is_unsigned_v = is_unsigned<T>::value;
+template<class T> struct numeric_limits;
+template<> struct numeric_limits<bool> { static constexpr bool is_specialized = true; static constexpr bool is_signed = false; static constexpr bool is_integer = true; static constexpr bool min() { return false; } static constexpr bool lowest() { return false; } static constexpr bool max() { return true; } };
+template<> struct numeric_limits<char> { static constexpr bool is_specialized = true; static constexpr bool is_signed = true; static constexpr bool is_integer = true; static constexpr char min() { return (-127 - 1); } static constexpr char lowest() { return (-127 - 1); } static constexpr char max() { return 127; } };
+template<> struct __is_int<char> : true_type {}; template<> struct __is_sgn<char> : true_type {};
+template<> struct numeric_limits<uchar> { static constexpr bool is_specialized = true; static constexpr bool is_signed = false; static constexpr bool is_integer = true; static constexpr uchar min() { return 0; } static constexpr uchar lowest() { return 0; } static constexpr uchar max() { return 255; } };
+template<> struct __is_int<uchar> : true_type {};
+template<> struct numeric_limits<int> { static constexpr bool is_specialized = true; static constexpr bool is_signed = true; static constexpr bool is_integer = true; static constexpr int min() { return (-2147483647 - 1); } static constexpr int lowest() { return (-2147483647 - 1); } static constexpr int max() { return 2147483647; } };
+template<> struct __is_int<int> : true_type {}; template<> struct __is_sgn<int> : true_type {};
+template<> struct numeric_limits<uint> { static constexpr bool is_specialized = true; static constexpr bool is_signed = false; static constexpr bool is_integer = true; static constexpr uint min() { return 0u; } static constexpr uint lowest() { return 0u; } static constexpr uint max() { return 4294967295u; } };
+template<> struct __is_int<uint> : true_type {};
+template<> struct numeric_limits<long> { static constexpr bool is_specialized = true; static constexpr bool is_signed = true; static constexpr bool is_integer = true; static constexpr long min() { return (-9223372036854775807L - 1); } static constexpr long lowest() { return (-9223372036854775807L - 1); } static constexpr long max() { return 9223372036854775807L; } };
+template<> struct __is_int<long> : true_type {}; template<> struct __is_sgn<long> : true_type {};
+template<> struct numeric_limits<ulong> { static constexpr bool is_specialized = true; static constexpr bool is_signed = false; static constexpr bool is_integer = true; static constexpr ulong min() { return 0ul; } static constexpr ulong lowest() { return 0ul; } static constexpr ulong max() { return 18446744073709551615ul; } };
+template<> struct __is_int<ulong> : true_type {};
+template<> struct __is_int<bool> : true_type {}; template<> struct __is_flt<float> : true_type {};
+template<> struct numeric_limits<float> { static constexpr bool is_specialized = true; static constexpr bool is_signed = true; static constexpr bool is_integer = false; static constexpr float min() { return 0x1p-126f; } static constexpr float lowest() { return -0x1.fffffep127f; } static constexpr float max() { return 0x1.fffffep127f; } static constexpr float epsilon() { return 0x1p-23f; } static constexpr float infinity() { return __builtin_bit_cast(float, 0x7f800000u); } static constexpr float quiet_NaN() { return __builtin_bit_cast(float, 0x7fc00000u); } };
+template<class V, class E> struct __vec_limits { static constexpr bool is_specialized = true; static constexpr bool is_signed = numeric_limits<E>::is_signed; static constexpr bool is_integer = numeric_limits<E>::is_integer; static constexpr V min() { return V(numeric_limits<E>::min()); } static constexpr V lowest() { return V(numeric_limits<E>::lowest()); } static constexpr V max() { return V(numeric_limits<E>::max()); } static constexpr V epsilon() { return V(numeric_limits<E>::epsilon()); } static constexpr V infinity() { return V(numeric_limits<E>::infinity()); } static constexpr V quiet_NaN() { return V(numeric_limits<E>::quiet_NaN()); } };
+template<> struct numeric_limits<char2> : __vec_limits<char2, char> {}; template<> struct numeric_limits<char3> : __vec_limits<char3, char> {}; template<> struct numeric_limits<char4> : __vec_limits<char4, char> {}; template<> struct numeric_limits<uchar2> : __vec_limits<uchar2, uchar> {}; template<> struct numeric_limits<uchar3> : __vec_limits<uchar3, uchar> {}; template<> struct numeric_limits<uchar4> : __vec_limits<uchar4, uchar> {}; template<> struct numeric_limits<int2> : __vec_limits<int2, int> {}; template<> struct numeric_limits<int3> : __vec_limits<int3, int> {}; template<> struct numeric_limits<int4> : __vec_limits<int4, int> {}; template<> struct numeric_limits<uint2> : __vec_limits<uint2, uint> {}; template<> struct numeric_limits<uint3> : __vec_limits<uint3, uint> {}; template<> struct numeric_limits<uint4> : __vec_limits<uint4, uint> {}; template<> struct numeric_limits<float2> : __vec_limits<float2, float> {}; template<> struct numeric_limits<float3> : __vec_limits<float3, float> {}; template<> struct numeric_limits<float4> : __vec_limits<float4, float> {};
+uint __air_get_num_samples() __asm__("air.get_num_samples.i32"); FLMSL_INLINE uint get_num_samples() { return __air_get_num_samples(); }
 }
 using metal::as_type;
 namespace simd { using namespace metal; }

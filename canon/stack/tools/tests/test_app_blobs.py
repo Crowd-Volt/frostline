@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import frostline_app_blobs as app_blobs
-from frostline_app_blobs import BlobStore, manifest_files
+from frostline_app_blobs import BlobStore
 
 
 def digest(data: bytes) -> str:
@@ -20,13 +20,6 @@ def digest(data: bytes) -> str:
 
 
 class AppBlobs(unittest.TestCase):
-    def test_manifest_deduplicates_and_checks_path_hierarchy(self) -> None:
-        row = [digest(b"hello"), 5, 0o644]
-        self.assertEqual(manifest_files({"A": row, "B/C": row}), {row[0]: 5})
-        for path in ("../A", "A/B", "C//D", "C\\D", "/A"):
-            with self.subTest(path=path), self.assertRaises(ValueError):
-                manifest_files({"A": row, path: row})
-
     def test_store_evicts_old_blobs_and_validates_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             store = BlobStore(Path(temp), capacity=3 * 4097)
@@ -45,23 +38,6 @@ class AppBlobs(unittest.TestCase):
                     [digest(b"b")],
                 )
                 self.assertEqual(len(list(Path(temp).glob("[0-9a-f]*"))), 3)
-
-    def test_case_collisions_and_chained_links_are_refused(self) -> None:
-        row = [digest(b"x"), 1, 0o644]
-        for rows in (
-            {"Info.plist": row, "info.plist": row},
-            {"Assets/one": row, "assets/two": row},
-            {"a/b": ["symlink", ".."], "a/c": ["symlink", "b/../.."]},
-            {"a": ["symlink", "b"], "b": ["symlink", "a"]},
-        ):
-            with self.subTest(rows=rows), self.assertRaises(ValueError):
-                manifest_files(rows)
-        self.assertEqual(
-            manifest_files(
-                {"a": ["directory"], "a/b": row, "current": ["symlink", "a/b"]}
-            ),
-            {digest(b"x"): 1},
-        )
 
     def test_batch_preserves_pinned_blobs_and_has_no_evict_on_bad_blob(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -110,23 +86,6 @@ class AppBlobs(unittest.TestCase):
                         {"file": [key, 1, 0o644]},
                     )
                 self.assertEqual(target.read_bytes(), b"a")
-
-    def test_wire_entries_reject_invalid_lengths_and_patch_metadata(self) -> None:
-        key, base = digest(b"target"), digest(b"base")
-        invalid = (
-            ({key: 10}, [key, key], 20),
-            ({key: 10}, [key], 9),
-            ({key: 10}, [[key, True]], 1),
-            ({key: 10}, [[key, 0]], 0),
-            ({key: 10}, [[key, 1035]], 1035),
-            ({key: 10}, [[key, 5, "bad", 4]], 5),
-            ({key: 10}, [[key, 5, base, 0]], 5),
-            ({key: 10}, [[key, 5, base, (64 << 20) + 1]], 5),
-            ({key: (64 << 20) + 1}, [[key, 5, base, 4]], 5),
-        )
-        for blobs, entries, length in invalid:
-            with self.subTest(entries=entries), self.assertRaises(ValueError):
-                app_blobs.wire_entries(blobs, entries, length)
 
     def test_single_standard_zstd_frame_is_required(self) -> None:
         # Standard frame, no content size, 1 KiB window, one one-byte raw block.

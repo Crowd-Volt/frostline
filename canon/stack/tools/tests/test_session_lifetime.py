@@ -55,15 +55,5 @@ class Lifetime(unittest.TestCase):
         self.assertNotIn('note', one)
 
 
-    def test_status_remaining_in_both_clocks(self):
-        s = {'bound_end': 1000.0 + 600, 'time_scale': {'n': 6}, 'state': 'ready'}
-        r = F.remaining_fields(s, now=1000.0)
-        self.assertEqual((r['remaining_s'], r['remaining_app_s']), (600.0, 100.0))
-        self.assertIn('host time', r['remaining_note'])
-        self.assertEqual(F.remaining_fields({'bound_end': 1600.0, 'state': 'ready'}, now=1000.0), {'remaining_s': 600.0})
-        self.assertEqual(F.remaining_fields({'state': 'ready', 'time_scale': {'n': 6}}), {'remaining_s': None})
-
-
-
 if __name__ == '__main__':
     unittest.main()

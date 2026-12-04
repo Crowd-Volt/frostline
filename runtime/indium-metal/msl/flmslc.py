@@ -362,10 +362,72 @@ def find_entries(src):
     return entries
 
 
+RESOURCE_ARRAY = re.compile(r'(?:::)?(?:metal::)?array\s*<\s*((?:(?:::)?metal::)?(?:(?:texture|depth)\w+\s*<[^<>]*>|sampler))\s*,\s*(\d+)\s*>\s*'
+                            r'([A-Za-z_]\w*)\s*\[\[\s*(texture|sampler)\s*\(([^\[\]]*)\)\s*\]\]')
+
+
+def resource_arrays(src):
+    """webgl lane: an entry parameter `array<texture2d<float>, N> t [[texture(i)]]` (or of samplers; ANGLE binds every
+    sampler array so, three.js's shadow maps) is N bindings from i, as in Metal: N parameters, and the array is a local
+    of the same name at the start of the body."""
+    for e in reversed(find_entries(src)):
+        head = src[e['paren']:e['close']]
+        found = list(RESOURCE_ARRAY.finditer(head))
+        if not found:
+            continue
+        brace = src.find('{', e['close'])
+        if brace < 0 or ';' in src[e['close']:brace]:
+            continue   # a declaration without a body
+        locals_, out, pos = [], [], 0
+        for m in found:
+            ty, count, name, kind, index = m.groups()
+            if not 1 <= int(count) <= 16:
+                raise CompileError(f'{e["name"]}: parameter {name} is an array of {count} {kind}s (1 to 16 are supported)')
+            parts = [f'{name}__fl{k}' for k in range(int(count))]
+            out.append(head[pos:m.start()])
+            out.append(', '.join(f'{ty} {part} [[{kind}(({index}) + {k})]]' for k, part in enumerate(parts)))
+            pos = m.end()
+            locals_.append(f' metal::array<{ty}, {count}> {name} = {{{{{", ".join(parts)}}}}};')
+        out.append(head[pos:])
+        src = src[:e['paren']] + ''.join(out) + src[e['close']:brace + 1] + ''.join(locals_) + src[brace + 1:]
+    return src
+
+
 VEC_CTOR = re.compile(r'(?<![\w:.])(?:(?:::)?metal::)?(?:(?:vector|simd)_(?=(?:float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)[234]\())?(float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)([234])\(')
 
 
 VEC_CAST = re.compile(r'(?<![\w:.])static_cast\s*<\s*(?:(?:::)?metal::)?(float|half|int|uint|short|ushort|char|uchar|long|ulong)([234])\s*>\s*\(')
+
+
+TEMPLATE_HEAD = re.compile(r'\btemplate\s*<')
+TYPE_PARAM = re.compile(r'^\s*(?:typename|class)\s*(?:\.\.\.\s*)?([A-Za-z_]\w*)\s*(?:=.*)?$', re.S)
+
+
+def template_casts(s):
+    """A functional cast to a template type parameter, T(x), is a conversion in MSL; when T is a vector, clang's own
+    cast between same-size vectors reinterprets the bits (ANGLE's ANGLE_ftoi: X(clamp(y, ...)) with X = int2 became an
+    OpBitcast of floats, lab 3 12-02). Inside each template's body such casts become ::__msl::tcast<T>(...), which
+    converts vectors like a vector constructor and is T(...) for every other type."""
+    edits = []
+    for m in TEMPLATE_HEAD.finditer(s):
+        close = match_close(s, m.end() - 1, '<', '>')
+        names = [t.group(1) for t in (TYPE_PARAM.match(a) for a in split_top(s[m.end():close])) if t]
+        brace, semi = s.find('{', close), s.find(';', close)
+        if not names or brace < 0 or (0 <= semi < brace):
+            continue
+        end = match_close(s, brace, '{', '}')
+        cast = re.compile(r'(?<![\w:.~>])(' + '|'.join(map(re.escape, names)) + r')\s*\(')
+        for c in cast.finditer(s, brace, end):
+            if re.search(r'\boperator\s*$', s[max(0, c.start() - 16):c.start()]):
+                continue
+            edits.append((c.start(), c.end(), f'::__msl::tcast<{c.group(1)}>('))
+    out, pos = [], 0
+    for a, b, txt in sorted(set(edits)):
+        if a < pos:
+            continue   # nested templates name the same cast once
+        out.append(s[pos:a]); out.append(txt); pos = b
+    out.append(s[pos:])
+    return ''.join(out)
 
 
 def rewrite(src, entries):
@@ -388,6 +450,7 @@ def rewrite(src, entries):
         return m.group(0) if all(n in STD_ATTRS or n.startswith('clang::') for n in names) else ' '
     s = ATTR_RE.sub(attr_sub, s)
     s = VEC_CTOR.sub(lambda m: f'::__msl::make<{m.group(1)}{m.group(2)}>(', s)
+    s = template_casts(s)
     # C++ cast syntax inside comments/string literals is data, not shader code.
     parts, pos = [], 0
     for token in _DIALECT_TOKENS.finditer(s):
@@ -1209,7 +1272,9 @@ def function_constants(src):
             paren = max(0, paren - 1)
         elif ch == '[' and masked[i:i + 2] == '[[' and paren == 0:
             end = masked.find(']]', i + 2)
-            if end >= 0 and re.search(r'\bfunction_constant\b', masked[i + 2:end]):
+            attrs = masked[i + 2:end] if end >= 0 else ''
+            # webgl lane: [[sample_mask, function_constant(x)]] on an output member is that output's guard (plan)
+            if re.search(r'\bfunction_constant\b', attrs) and not re.search(r'\bsample_mask\b', attrs):
                 raise CompileError('unsupported function_constant declaration')
 
     if not found:
@@ -1251,11 +1316,20 @@ class Gen:
         self.md = []
         self.member_layouts = {}
         self.constants = []  # function constants: (name, llvm type, eval global of the index)
+        self.guards = {}     # [[function_constant(expr)]] on a sample-mask output -> extern "C" int symbol()
 
     def ev(self, expr):
         g = f'__flmsl_e{len(self.evals)}'
         self.evals.append((g, expr))
         return g
+
+    def guard(self, expr):
+        if expr not in self.guards:
+            self.guards[expr] = f'__flmsl_guard{len(self.guards)}'
+        return self.guards[expr]
+
+    def guard_source(self):
+        return ''.join(f'extern "C" int {g}() {{ return ({x}) ? 1 : 0; }}\n' for x, g in self.guards.items())
 
     def mdnode(self, body):
         self.md.append(body)
@@ -1613,9 +1687,14 @@ def plan(entries, structs, gen, aliases=None):
                 e['bind'].append(('direct', idx))
             else:
                 # lab 3 v131: point_coord (a point sprite's [0,1] coordinate; Iridium 0050 reads air.point_coord): DemoApp's map-3d stars
-                builtin = next((k for k in ('vertex_id', 'instance_id', 'front_facing', 'position', 'point_coord') + COMPUTE_BUILTINS if k in an), None)
+                # webgl lane: ANGLE's vertex functions take [[base_instance]] (gl_InstanceID = instance_id - base_instance) and
+                # [[base_vertex]]; its fragment functions [[sample_mask]] (coverage in: AIR air.sample_mask_in) and [[sample_id]]
+                builtin = next((k for k in ('vertex_id', 'instance_id', 'base_instance', 'base_vertex', 'front_facing', 'position',
+                                            'point_coord', 'sample_id', 'sample_mask') + COMPUTE_BUILTINS if k in an), None)
                 if not builtin:
                     raise CompileError(f'{e["name"]}: parameter {p["name"]} has no supported attribute {p["attrs"]}')
+                if builtin == 'sample_mask':
+                    builtin = 'sample_mask_in'
                 idx = len(e['air'])
                 e['air'].append(dict(kind=builtin, ty=llvm_type(ty), tname=metal_name(ty), name=p['name']))
                 e['bind'].append(('direct', idx))
@@ -1637,6 +1716,13 @@ def plan(entries, structs, gen, aliases=None):
                         o['kind'] = 'render_target'; o['loc'] = gen.ev(fa['color'] or '0')
                     elif 'depth' in fa:
                         o['kind'] = 'depth'
+                    elif 'sample_mask' in fa:
+                        # webgl lane: ANGLE's ANGLE_metal_SampleMask [[sample_mask, function_constant(ANGLESampleMaskWriteEnabled)]].
+                        # The output exists only while its constant holds; the pipeline's constants are known only to Iridium,
+                        # so the wrapper writes all ones (coverage unchanged) when it does not: the same pixels as no output.
+                        o['kind'] = 'sample_mask'
+                        if fa.get('function_constant'):
+                            o['guard'] = gen.guard(fa['function_constant'])
                     else:
                         raise CompileError(f'{e["name"]}: fragment output field {f["name"]} has no [[color]]')
                 e['outs'].append(o)
@@ -1666,6 +1752,17 @@ def parse_impl(ll, entries):
         e['impl_ret'] = ' '.join(pre.split()) or 'void'
         e['impl_params'] = [p.strip() for p in split_top(m.group(1))]
     return vals
+
+
+def _guarded_output(o, j):
+    """webgl lane: an output that exists only while its function constant holds: its value, else all ones (a sample mask that
+    leaves coverage unchanged)"""
+    if not o.get('guard'):
+        return []
+    if o['ty'] != 'i32':
+        raise CompileError(f'output {o["name"]}: a function-constant guard on a {o["ty"]} output is not supported')
+    return [f'  %o{j}c = call spir_func i32 @{o["guard"]}()', f'  %o{j}h = icmp ne i32 %o{j}c, 0',
+            f'  %o{j}g = select i1 %o{j}h, i32 %o{j}, i32 -1']
 
 
 def gen_wrappers(entries, vals, gen):
@@ -1768,7 +1865,8 @@ def gen_wrappers(entries, vals, gen):
                     b.append(f'  %o{j} = zext {o["mty"]} %o{j}m to {o["ty"]}')
                 else:
                     b.append(f'  %o{j} = load {o["ty"]}, ptr %o{j}p')
-                b.append(f'  %v{j} = insertvalue {rty} {cur}, {o["ty"]} %o{j}, {j}')
+                b.extend(_guarded_output(o, j))
+                b.append(f'  %v{j} = insertvalue {rty} {cur}, {o["ty"]} %o{j}{"g" if o.get("guard") else ""}, {j}')
                 cur = f'%v{j}'
             b.append(f'  ret {rty} {cur}')
         elif rty == 'void':
@@ -1779,7 +1877,8 @@ def gen_wrappers(entries, vals, gen):
             cur = 'undef'
             for j, o in enumerate(outs):
                 b.append(f'  %o{j} = extractvalue {cr} %r, {j}')
-                b.append(f'  %v{j} = insertvalue {rty} {cur}, {o["ty"]} %o{j}, {j}')
+                b.extend(_guarded_output(o, j))
+                b.append(f'  %v{j} = insertvalue {rty} {cur}, {o["ty"]} %o{j}{"g" if o.get("guard") else ""}, {j}')
                 cur = f'%v{j}'
             b.append(f'  ret {rty} {cur}')
         else:
@@ -1805,6 +1904,8 @@ def gen_wrappers(entries, vals, gen):
                 onodes.append(gen.mdnode(f'!{{!"air.render_target", i32 {loc}, i32 0, {nm}}}'))
             elif o['kind'] == 'depth':
                 onodes.append(gen.mdnode(f'!{{!"air.depth", !"air.depth_qualifier", !"air.any", {nm}}}'))
+            elif o['kind'] == 'sample_mask':
+                onodes.append(gen.mdnode(f'!{{!"air.sample_mask", {nm}}}'))
         pnodes = []
         for i, a in enumerate(air):
             nm = f'!"air.arg_type_name", !"{a["tname"]}", !"air.arg_name", !"{a["name"]}"'
@@ -1851,6 +1952,7 @@ def gen_wrappers(entries, vals, gen):
                 pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.{k}", {nm}}}'))
         root = gen.mdnode(f'!{{ptr @{e["name"]}, !{{{", ".join(onodes)}}}, !{{{", ".join(pnodes)}}}}}')
         roots[e['stage']].append(root)
+    lines.extend(f'declare spir_func i32 @{g}()' for g in gen.guards.values())
     constant_nodes = []
     for name, ty, index in gen.constants:
         symbol = f'__flmsl_fc_{name}'
@@ -2266,6 +2368,7 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
         if constants and object_only:
             raise CompileError('function constants need a whole library (-c cannot specialise them)')
         refuse_namespaced_threadgroup(pre)
+        pre = resource_arrays(pre)
         structs = find_structs(pre)
         entries = find_entries(pre)
         if not entries and not object_only:
@@ -2274,7 +2377,7 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
         plan(entries, structs, gen, workgroup_aliases(pre))
         gen.constants = [(name, ty, gen.ev(index)) for name, ty, index in constants]
         declared = rewrite(pre, entries)
-        body = record_copy_declarations(declared)
+        body = record_copy_declarations(declared) + '\n' + gen.guard_source()
         escape_identifiers = dialect_identifiers(body) != body
         storage = 'constant' if escape_identifiers else '__constant'
         evaluations = '\n'.join(f'extern "C" {storage} long {g} = (long)({x});' for g, x in gen.evals)

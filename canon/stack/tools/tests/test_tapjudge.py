@@ -14,46 +14,6 @@ sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 import frostline_tapjudge as TJ  # noqa: E402
 
-LABEL = {
-    "i": 7,
-    "cls": "UILabel",
-    "label": "Message DJ",
-    "f": [32, 807, 313, 22],
-    "hit": False,
-    "hit_by": 6,
-}
-FIELD = {
-    "cls": "RCTUITextView",
-    "frame": [32, 799, 313, 38],
-    "label": "Message DJ Message DJ",
-}
-
-
-class OwnField(unittest.TestCase):
-    def test_the_field_holding_its_placeholder_takes_the_touch(self) -> None:
-        self.assertTrue(TJ.own_field(FIELD, LABEL))
-
-    def test_another_view_on_top_is_still_covering(self) -> None:
-        self.assertFalse(
-            TJ.own_field(
-                {"cls": "UIView", "frame": [0, 700, 402, 174], "label": "Keyboard"},
-                LABEL,
-            )
-        )  # text
-        self.assertFalse(
-            TJ.own_field(dict(FIELD, frame=[32, 810, 313, 38]), LABEL)
-        )  # does not hold the label's frame
-        self.assertFalse(TJ.own_field({"cls": "UIView"}, LABEL))  # no frame, no label
-        self.assertFalse(TJ.own_field(None, LABEL))
-
-    def test_a_cover_with_matching_text_is_still_occlusion(self) -> None:
-        self.assertFalse(
-            TJ.own_field(dict(FIELD, cls="UIView", frame=[0, 0, 402, 874]), LABEL)
-        )
-
-    def test_a_different_input_with_a_partial_label_is_still_occlusion(self) -> None:
-        self.assertFalse(TJ.own_field(dict(FIELD, label="Message DJ support"), LABEL))
-
 
 class Manifest(unittest.TestCase):
     def test_settling_verbs_ship_the_rejudge_module(self) -> None:
