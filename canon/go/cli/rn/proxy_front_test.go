@@ -300,20 +300,25 @@ func TestProxyPrewarmTimeoutReturnsTypedFailure(t *testing.T) {
 	ln := pxListen(t)
 	accepted := make(chan net.Conn, 1)
 	go func() {
-		c, aerr := ln.Accept()
-		if aerr == nil {
-			accepted <- c
-		}
+		c, _ := ln.Accept()
+		accepted <- c
 	}()
 	f, _ := pxFront(t, ln.Addr().String(), true)
 	got := f.Prewarm(context.Background(), 50*time.Millisecond)
 	if got["state"] != "timeout" || got["error"] != "Metro did not finish prewarming within 0.05 s" {
 		t.Fatalf("prewarm = %v", got)
 	}
-	f.Close() // ends the prewarm that runs on behind the answer
-	if c := <-accepted; c != nil {
-		_ = c.Close()
+	// The prewarm runs on behind the answer. The limit may pass before it has dialed, so wait for its request, and only
+	// then end the front: a Metro that never answers is a read only Close ends.
+	c := <-accepted
+	if c == nil {
+		t.Fatal("the listener ended before the prewarm dialed")
 	}
+	defer func() { _ = c.Close() }()
+	if head, _, ok, err := readHead(c); !ok {
+		t.Fatalf("request = %q, %v", head, err)
+	}
+	f.Close()
 }
 
 func TestProxyPrewarmHoldsTheManifestAndWarmsTheBundle(t *testing.T) {
