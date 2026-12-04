@@ -263,10 +263,19 @@ func (f *Forward) receive(ctx context.Context) {
 // the frames then: the privileged helper refuses on its standard error, and a kit that fails after the lease may print on
 // the frame channel. Both are read once the process is gone, so nothing the agent said last is lost.
 func (f *Forward) closedBeforeStartup() map[string]any {
-	go func() { _, _ = io.CopyN(io.Discard, f.tee, saidHead) }() // a line the mux stopped reading at its header is still the reason
+	read := make(chan struct{})
+	go func() { // a line the mux stopped reading at its header is still the reason
+		_, _ = io.CopyN(io.Discard, f.tee, saidHead)
+		close(read)
+	}()
+	limit := time.After(3 * time.Second)
 	select {
 	case <-f.waited:
-	case <-time.After(3 * time.Second):
+		select { // the exit alone says nothing: the line may not be taken yet
+		case <-read:
+		case <-limit:
+		}
+	case <-limit:
 	}
 	out := map[string]any{"ok": false, "message": "the device forward closed before startup"}
 	reason, next := f.said.reason()
