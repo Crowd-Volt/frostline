@@ -313,6 +313,58 @@ class Groups(unittest.TestCase):
         self.assertIsNotNone(locks, busy)
         locks.release()
 
+    def test_a_pinned_token_s_group_touches_nothing_outside_its_pin(self) -> None:
+        """SEC-2018c S2: as for d.on(NAME), the pin answers first. A name outside it is `scope` whatever it names (another
+        session's device, one another run drives, none at all): no custody probe, no run lock, no group slot"""
+        pin = {
+            "scopes": ["drive", "read"],
+            "devices": ["d1"],
+            "name": "x",
+            "id": "x",
+            "hash": "0" * 64,
+            "uid": os.getuid(),
+        }
+        with mock.patch.dict(os.environ, {"FROSTLINE_SESSION": "sessb"}):
+            theirs, busy = RUN.acquire_run_locks("held", 50, "r-theirs")
+            self.assertIsNotNone(theirs, busy)
+        self.addCleanup(theirs.release)
+        custody = {"ok": False, "cmd": "status", "error": "permission"}
+        devices = Devices({("other", "custody"): custody})
+        broker = RUN.Broker(
+            devices, run_id="r-pin", device="d1", journal=False, token_policy=pin
+        )
+        with mock.patch.object(
+            broker, "_group_slot", side_effect=broker._group_slot
+        ) as slots:
+            code, out, _ = bridge.run_guest(
+                'const r = d.all([d, "other", "held", "made-up"]).status();\n'
+                'const w = d.all(["other"]).wait({ms: 1});\n'
+                "return [r.devices.map(x => [x.device, x.ok, x.error]), w.devices[0].error]",
+                devices,
+                broker=broker,
+            )
+        locks = {path.name for path in RUN.state_dir().glob("run-dev-*.lock")}
+        broker.teardown()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            json.loads(out),
+            [
+                [
+                    ["d1", True, None],
+                    ["other", False, "scope"],
+                    ["held", False, "scope"],
+                    ["made-up", False, "scope"],
+                ],
+                "scope",
+            ],
+        )
+        self.assertEqual((devices.probes, devices.calls), ([], [("d1", "status")]))
+        self.assertEqual(slots.call_count, 1)  # the run's own device alone
+        self.assertEqual(locks, {RUN.device_key("held").join(("run-dev-", ".lock"))})
+        self.assertEqual(
+            broker.calls, 7
+        )  # two groups and five members, as any run is charged
+
     def test_a_refused_shape_throws_before_any_member_is_called(self) -> None:
         devices = Devices()
         out, broker = self.run_script(

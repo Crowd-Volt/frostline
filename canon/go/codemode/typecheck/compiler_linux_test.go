@@ -160,6 +160,40 @@ func cmpOr(value, other string) string {
 	return value
 }
 
+// With one device or none the compiler prints the names instead of DeviceName: the refusal reads the same.
+func TestAWrongNameReadsTheSameWithOneDeviceOrNone(t *testing.T) {
+	tsc, surface := compiler(t), kitSurface(t)
+	for _, script := range []string{
+		`d.on("other").look()`, `d.on({name: "other"}).look()`, `d.all(["other"])`, `d.all([d, "other"])`, `d.all({devices: ["other"]})`,
+	} {
+		for _, run := range []struct {
+			device, listed string
+			devices        []string
+		}{{"pdev", "(pdev)", []string{"pdev"}}, {"", "(none yet)", []string{}}} {
+			if run.device == "" && strings.Contains(script, "{") {
+				continue // the compiler points at the options, not at the name
+			}
+			report := Check(t.Context(), &Request{Script: script, Lang: "js", Device: run.device, Devices: &run.devices}, surface, tsc)
+			if report.Verdict != Refused || len(report.Diagnostics) != 1 ||
+				!strings.HasPrefix(report.Diagnostics[0].Message, `"other" is not one of your devices `+run.listed) {
+				t.Errorf("%s as %q: %s %+v %+v", script, run.device, report.Verdict, report.Diagnostics, report.Warnings)
+			}
+		}
+	}
+	// a literal that is no name, or one in a place that takes no name, keeps the compiler's words
+	for _, script := range []string{`d.on("pdev", "extra")`, `d.all(["Not A Name!"])`, `d.all([d]).look({only: "other"})`} {
+		report := checkScript(t, surface, tsc, "js", script, "pdev")
+		if report.Verdict != Refused {
+			t.Errorf("%s: %s %+v", script, report.Verdict, report.Warnings)
+		}
+		for _, found := range report.Diagnostics {
+			if strings.Contains(found.Message, "is not one of your devices") {
+				t.Errorf("%s: %s", script, found.Message)
+			}
+		}
+	}
+}
+
 // What a script does with replies and plain values is its own: it runs, and the finding is a warning.
 func TestOtherFindingsOnlyWarn(t *testing.T) {
 	tsc, surface := compiler(t), kitSurface(t)

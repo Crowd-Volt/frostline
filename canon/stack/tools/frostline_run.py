@@ -1573,19 +1573,27 @@ class Broker:
         fails the group; one that leaves a member unverified stops that member alone (_record), and the run's own device keeps the
         run's rule."""
         def member(name: str) -> dict[str, Any]:
-            if (busy := self._lock_member(name)) is not None:
-                return busy
-            slot = self._group_slot()
-            if slot is None:
-                return {'ok': False, 'error': 'busy', 'device': name, 'message': "the account's group calls stayed busy until the run's deadline"}
+            outside, slot = None, None
+            try:   # the pin first, as for d.on(NAME): a member outside it gets no custody probe, lock or slot (SEC-2018c S2)
+                if self.scoped and self.token_policy is not None:
+                    AUTH.device_for(self.token_policy, name)
+            except AUTH.Refused as refused:
+                outside = refused
+            if outside is None:
+                if (busy := self._lock_member(name)) is not None:
+                    return busy
+                if (slot := self._group_slot()) is None:
+                    return {'ok': False, 'error': 'busy', 'device': name, 'message': "the account's group calls stayed busy until the run's deadline"}
             with self._lock:
                 self._member_calls[name] = self._member_calls.get(name, 0) + 1
             self._local.device = self._local.member = None if name == self._device else name
+            self._local.outside = outside
             try:
                 reply = self._handle({'op': 'device', 'args': {'path': path, 'options': json.loads(json.dumps(options))}})
             finally:
-                self._local.device = self._local.member = None
-                os.close(slot)
+                self._local.device = self._local.member = self._local.outside = None
+                if slot is not None:
+                    os.close(slot)
                 with self._lock:
                     self._member_calls[name] -= 1
                     over = self.closed
@@ -1640,6 +1648,8 @@ class Broker:
             if not isinstance(req, dict) or req.keys() - {'op', 'args'}:
                 raise MalformedCall('expected an operation and typed arguments')
             args = req.get('args') if 'args' in req else {}
+            if outside := getattr(self._local, 'outside', None):
+                raise outside   # a d.all member outside the pin, charged and recorded as any refused call
             if self.deadline is not None and t0 >= self.deadline:
                 late = f'the run reached its {timeout_advice(self.timeout)} before this call'
                 with self._lock:

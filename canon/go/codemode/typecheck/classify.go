@@ -192,7 +192,7 @@ func (s *script) judge(f finding) (Diagnostic, bool) {
 		if match := didYouMean.FindStringSubmatch(strings.Join(f.chain, " ")); match != nil {
 			entry.DidYouMean = match[1]
 		}
-		if name, ok := s.unknownDevice(f.chain); ok {
+		if name, ok := s.unknownDevice(f.chain, call, offset(s.lines, f.line-1, f.column)); ok {
 			entry.DidYouMean = nearest(name, s.devices)
 			message = s.deviceMessage(name, entry.DidYouMean)
 		}
@@ -211,16 +211,46 @@ func (s *script) called(offset int) bool {
 	return false
 }
 
-// unknownDevice is the literal name a diagnostic says is not a DeviceName.
-func (s *script) unknownDevice(chain []string) (string, bool) {
+// unknownDevice is the literal name a diagnostic, inside call and at the byte offset at, says is no device's. The compiler
+// names the type DeviceName only while the union has several members: with one device or none it prints the members, so
+// inside d.on or d.all a target made of nothing else says the same.
+func (s *script) unknownDevice(chain, call []string, at int) (string, bool) {
+	if !s.known {
+		return "", false
+	}
+	names := len(call) > 0 && (call[len(call)-1] == "on" || call[len(call)-1] == "all")
 	for _, said := range chain {
-		if match := notAssignable.FindStringSubmatch(said); len(match) == 3 && strings.Contains(match[2], "DeviceName") {
-			if name, quoted := strings.CutPrefix(match[1], `"`); quoted && s.known {
-				return strings.TrimSuffix(name, `"`), true
+		match := notAssignable.FindStringSubmatch(said)
+		if len(match) != 3 {
+			continue
+		}
+		declared := strings.Contains(match[2], "DeviceName")
+		if !declared && (!names || !s.deviceTypes(match[2])) {
+			continue
+		}
+		if name, quoted := strings.CutPrefix(match[1], `"`); quoted {
+			if name = strings.TrimSuffix(name, `"`); codemode.IsDeviceName(name) { // else d.on(name, {create: true}) is no advice
+				return name, true
+			}
+		} else if match[1] == "string" { // with no literal in the target the compiler widens the script's own
+			if i := slices.IndexFunc(s.found, func(t token) bool { return t.kind == text && t.start == at }); i >= 0 &&
+				codemode.IsDeviceName(s.found[i].text) {
+				return s.found[i].text, true
 			}
 		}
 	}
 	return "", false
+}
+
+// deviceTypes says that a printed target type holds only what names a device: the caller's names, a handle, d.on's options.
+func (s *script) deviceTypes(target string) bool {
+	for part := range strings.SplitSeq(target, " | ") {
+		name, quoted := strings.CutPrefix(part, `"`)
+		if part != "FrostlineDevice" && part != "OnArguments" && (!quoted || !slices.Contains(s.devices, strings.TrimSuffix(name, `"`))) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *script) deviceMessage(name, meant string) string {
