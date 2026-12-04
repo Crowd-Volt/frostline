@@ -1112,7 +1112,7 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
     pick = (recipe.get('additions_xct') or {}).get('path')
     plat = Path(pick.replace('${STATE}', str(fl.R))) / 'resources' if pick else None
     if not plat or not (plat / 'Developer/Library/Xcode/Agents/xctest').is_file():
-        say('XCTest needs the Xcode XCTest files: frostline setup --derive --xctest-platform DIR')
+        say('XCTest needs the Xcode XCTest files: sudo bash /opt/frostline/install/install.sh --yes --xctest-platform DIR')
         return EXIT_EXEC
     dar = lambda p: SYSTEM_ROOT + str(p)
 

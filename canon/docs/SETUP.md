@@ -59,9 +59,10 @@ hashes, not Apple binaries. Frostline hosts no Apple runtime, archive or key.
 
 `$FROSTLINE_CACHE`, else on an installed kit `$FROSTLINE_STATE/cache` (default `~/.local/state/frostline/cache`; on
 installed boxes the sealed runtime lives in the root-owned shared store mounted read-only into each account's device
-namespace), else `$XDG_CACHE_HOME/frostline`, else `~/.cache/frostline`; or `--cache-dir`. After sealing, an installed
-kit derives its launch inputs from the layer (`frostline setup --derive`, `--xctest-platform DIR`; see
-`ALPHA-QUICKSTART.md`). One `flock` per cache.
+namespace), else `$XDG_CACHE_HOME/frostline`, else `~/.cache/frostline`; or `--cache-dir`. After sealing, the launch
+inputs are derived from the layer. On an installed box only the installer writes them (`sudo bash
+/opt/frostline/install/install.sh --yes`, plus `--xctest-platform DIR` for XCTest; see `TESTING.md`), and
+`frostline setup --derive` run by an account is refused. One `flock` per cache.
 
 ```
 runtimes/ios-26.5-23F77-arm64/{RuntimeRoot/, inventory.jsonl.xz, receipt.json}   sealed base layer (read-only)

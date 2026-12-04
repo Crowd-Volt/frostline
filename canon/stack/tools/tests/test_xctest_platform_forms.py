@@ -58,6 +58,22 @@ class PlatformForms(unittest.TestCase):
         info.unlink()
         self.assertEqual(D.xctest_version(self.dev), (None, None, ()))
 
+    def test_a_derive_refused_on_an_installed_box_names_the_installer_next(self) -> None:
+        found = importlib.util.spec_from_file_location('frostline_setup_xf', TOOLS / 'frostline_setup.py')
+        assert found is not None and found.loader is not None
+        setup = importlib.util.module_from_spec(found)
+        found.loader.exec_module(setup)
+        _, why, nxt = setup.explain('derive failed: derive: this install keeps its launch inputs in the shared store, which only '
+                                    'the installer writes: sudo bash /k/install/install.sh --yes --xctest-platform /x/Developer\n', '/c')
+        self.assertIn('only the installer writes', why)
+        self.assertTrue(nxt.startswith('sudo bash /opt/frostline/install/install.sh --yes'), nxt)
+        self.assertIn('--xctest-platform', nxt)
+
+    def test_no_hint_names_the_derive_command_an_installed_box_refuses(self) -> None:
+        for name in ('frostline_setup.py', 'frostline_exec.py', 'frostline_test.py', 'frostline_cliux.py'):
+            live = [line for line in (TOOLS / name).read_text().splitlines() if not line.lstrip().startswith('#')]
+            self.assertEqual([line for line in live if 'setup --derive --xctest-platform' in line], [], name)
+
     def test_setup_hint_matches(self):
         src = (TOOLS / 'frostline_setup.py').read_text()
         self.assertIn("('holds no iPhoneSimulator platform'", src)

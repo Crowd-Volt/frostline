@@ -742,7 +742,7 @@ def prepare(xctestrun, target=None, platform=None):
             host = Path(platform or '') / 'Developer/Library/Xcode/Agents/XCTRunner.app'
             if not host.is_dir():
                 raise FileNotFoundError('UI tests need derived Developer/Library/Xcode/Agents/XCTRunner.app; '
-                                        'run setup --derive --xctest-platform with a complete simulator platform')
+                                        'run the installer with --xctest-platform and a complete simulator platform')
             cfgdir = str(Path(t['TestHostPath'].replace('__TESTROOT__/', '')).parent)
             assembled = True
         app_name = host.name

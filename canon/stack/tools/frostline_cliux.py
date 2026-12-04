@@ -304,7 +304,7 @@ EXAMPLES = {
                 'frostline gesture multitouch paths.json'],
     'key': ['frostline key return', 'frostline key back', 'frostline key back --expect-visible "Home"'],
     'relaunch': ['frostline relaunch', 'frostline relaunch --clear-state'],
-    'setup': ['frostline setup --status --json', 'frostline setup --derive --xctest-platform /var/tmp/Xcode.app'],
+    'setup': ['frostline setup --status --json', 'frostline setup --verify'],
     'update': ['frostline update --list', 'frostline update --from ./frostline-kit.tar --sha256 HEX', 'frostline update --rollback'],
     'mcp': ['frostline mcp --connect', 'claude mcp add frostline -- ssh USER@BOX frostline mcp'],
     'version': ['frostline --version'],

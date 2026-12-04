@@ -3020,10 +3020,10 @@ ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voi
     ('nothing to export', 'There is no runtime to export on this machine.', None, 'frostline setup'),
     # lab 4 L4-0189: a path with no simulator platform inside (before 'needs ')
     ('holds no iPhoneSimulator platform', "That folder isn't an Xcode with the iOS simulator platform.", None,
-     'frostline setup --derive --xctest-platform /path/to/Xcode.app   (Xcode 26.6 or later, copied from a Mac)'),
+     'sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /path/to/Xcode.app   (Xcode 26.6 or later, copied from a Mac)'),
     # lab 3 0231: before 'needs ' (disk); a wrong Xcode is not a disk problem
     ('XCTest files this kit pins', "Those aren't the XCTest files of Xcode 26.6 (17F113).",
-     None, 'frostline setup --derive --xctest-platform PATH/TO/Xcode.app   (Xcode 26.6, copied from a Mac)'),
+     None, 'sudo bash /opt/frostline/install/install.sh --yes --xctest-platform PATH/TO/Xcode.app   (Xcode 26.6, copied from a Mac)'),
     ('gdmf.apple.com unreachable', "Couldn't reach Apple's asset server.",
      'Setup needs outbound HTTPS to gdmf.apple.com and updates.cdn-apple.com.', 'curl -sI https://gdmf.apple.com && frostline setup'),
     ('could not prepare pinned setup tool', "A pinned setup tool couldn't be prepared.", None,
@@ -3037,7 +3037,7 @@ ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voi
      'wait for it to finish (frostline setup --status)'),
     ('verification failed', "Some unpacked files didn't match Apple's manifest.",
      'Nothing was installed. The details are in the log.', 'frostline setup --force'),
-    ('derive failed', "Preparing this machine's launch inputs failed.", None, 'frostline setup --derive -v'),
+    ('derive failed', "Preparing this machine's launch inputs failed.", None, 'sudo bash /opt/frostline/install/install.sh --yes   (plus --xctest-platform DIR for XCTest)'),
     ('not pinned', 'That iOS build is not one this kit knows.', None, 'frostline setup --list'),
 )
 
@@ -3227,7 +3227,7 @@ def main(argv=None):
             if x.get('derived'):   # lab 3 v62 (L3-0342)
                 lines.append('%s XCTest files of Xcode %s (%s), %s' % (ui.mark('ok'), x.get('version'), x.get('build'), x.get('form')))
             elif x.get('derived') is False:
-                lines.append('%s no XCTest files (frostline test needs: frostline setup --derive --xctest-platform DIR)' % ui.mark('dot'))
+                lines.append('%s no XCTest files (frostline test needs: sudo bash /opt/frostline/install/install.sh --yes --xctest-platform DIR)' % ui.mark('dot'))
             ui.result(res, lines)
             return 0
         if a.runtime_tools:   # lab 4 L4-0066 (canon4.12 port)
