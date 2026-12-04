@@ -284,15 +284,18 @@ func TestRecoverThawsWhatAnEarlierCoreLeftFrozen(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(dir, "not-a-note.txt"), []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-time.Minute)
+	// b's note is this core's own live hold's (written after it began), every other an earlier core's: each note's time is set
+	// from born, so how long the notes took to write decides nothing (12-04: over 1 s on a check runner, and b was thawed)
+	f.born = time.Now()
 	for _, name := range append(slices.Collect(maps.Values(notes)), gone) {
-		if name != notes["b"] {
-			if err = os.Chtimes(filepath.Join(dir, name), old, old); err != nil {
-				t.Fatal(err)
-			}
+		at := f.born.Add(-time.Minute)
+		if name == notes["b"] {
+			at = f.born.Add(time.Minute)
+		}
+		if err = os.Chtimes(filepath.Join(dir, name), at, at); err != nil {
+			t.Fatal(err)
 		}
 	}
-	f.born = time.Now().Add(-time.Second) // b's note is this core's own live hold's
 	n, err := f.Recover(t.Context())
 	if err != nil || n != 3 {
 		t.Fatalf("Recover = %d, %v", n, err)
