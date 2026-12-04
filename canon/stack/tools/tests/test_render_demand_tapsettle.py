@@ -173,9 +173,23 @@ class PixelSettleAsksPerPoll(Base):
         self,
     ) -> None:
         self.dev.serve()
+        # The watch's clock moves one poll period per wait, so how often it looks before its limit does not depend on the load;
+        # the waits are slept for real, so the requests are held against the real time they took.
+        app = [0.0]
+
+        def wait(seconds: float) -> None:
+            time.sleep(seconds)
+            app[0] += 1.0 / F.SETTLE_PIXEL_HZ
+
         t0 = time.monotonic()
         r = F.watch_screen(
-            self.s, 0.25, 1.2, no_change_s=5.0, pixels=True
+            self.s,
+            0.25,
+            1.2,
+            no_change_s=5.0,
+            pixels=True,
+            read_time=lambda: app[0],
+            wait=wait,
         )  # nothing changes: it runs to its limit
         took = time.monotonic() - t0
         self.assertEqual(r.get("signal"), "pixels", r)
