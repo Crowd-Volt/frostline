@@ -290,6 +290,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadApps",           // host: the app registry folder (STATE/apps), bundle names only
 		"adapters/hostfacts/lifecycle_reads_linux.go:readRegistryPlist",  // host: a registry app Info.plist: no link, regular, at most 1 MiB, parsed by observe.ParseAppInfo (ruling 38 bounded parse)
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadDeviceTypes",    // host: the kit own device profiles
+		"adapters/appstore/install.go:teamBox",                           // host: root's namespace record of this account, a fixed path
 		"adapters/hostfacts/settle_hold_linux.go:SettleHolder",           // host: the lock file a settle watch holds in its device's folder (the Python CLI waits on it)
 		"service/reconcile.go:supervisorCmdline",                         // host: /proc of the host supervisor
 		"service/reconcile.go:running",                                   // host: /proc of the host supervisor
