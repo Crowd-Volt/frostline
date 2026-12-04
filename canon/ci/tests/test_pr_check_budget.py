@@ -6,6 +6,7 @@ systemd user manager and are skipped without one (a CI runner); the refusal test
 import importlib.util
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,37 @@ class T(unittest.TestCase):
                 time.sleep(0.2)
 '''
 
+# a daemon of a session of its own (outside every process group the check ends), and its pid in the mark
+DAEMON = '''
+import os, subprocess, sys, unittest
+class T(unittest.TestCase):
+    def test_leaves_a_daemon(self):
+        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', 'left-by-a-test'], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        open(os.environ['FL_TEST_MARK'], 'w').write(str(p.pid))
+'''
+
+# the same daemon, from a test that is still running when the check's outer process is killed
+HELD = '''
+import os, subprocess, sys, time, unittest
+class T(unittest.TestCase):
+    def test_runs_on(self):
+        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        mark = os.environ['FL_TEST_MARK']
+        open(mark + '.new', 'w').write(f'{os.getpid()} {p.pid}')
+        os.rename(mark + '.new', mark)
+        time.sleep(120)
+'''
+
+
+def process_state(pid):
+    """-> the state letter of PID, None when it is gone: a process that ends between the open and the read answers ESRCH"""
+    try:
+        return Path('/proc', str(pid), 'stat').read_text().rpartition(') ')[2].split()[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
 
 class Budget(unittest.TestCase):
     def setUp(self):
@@ -68,7 +100,8 @@ class Budget(unittest.TestCase):
         self.short.mkdir()
         self.env = dict(os.environ, TMPDIR=str(self.tmp), FROSTLINE_PR_CHECK_SHORT_PARENT=str(self.short), FROSTLINE_PR_CHECK_SLOT_DIR=str(self.root / 'slots'), FL_TEST_MARK=str(self.mark))
         for k in ('FROSTLINE_PR_CHECK_SLOT_HELD', 'FROSTLINE_PR_CHECK_BUDGET_HELD', 'FROSTLINE_PR_CHECK_RUN_DIR', 'FROSTLINE_PR_CHECK_BUDGET',
-                  'FROSTLINE_PR_CHECK_MEM_MAX', 'FROSTLINE_PR_CHECK_SCRATCH_MAX'):
+                  'FROSTLINE_PR_CHECK_MEM_MAX', 'FROSTLINE_PR_CHECK_SCRATCH_MAX', 'FROSTLINE_PR_CHECK_ON_RUNNER',
+                  'FROSTLINE_PR_CHECK_RUNNER'):
             self.env.pop(k, None)
 
     def tearDown(self):
@@ -87,11 +120,42 @@ class Budget(unittest.TestCase):
         return r.returncode, r.stdout + r.stderr
 
     def assert_stopped(self, pid):
+        self.assertIn(process_state(pid), (None, 'Z', 'X'), 'the process has stopped and is waiting for its parent to reap it')
+
+    def end_if_left(self, pid):
+        """a process the check under test should have ended: when it did not, this test ends it"""
         try:
-            state = Path('/proc', str(pid), 'stat').read_text().rpartition(') ')[2].split()[0]
-        except FileNotFoundError:
-            return
-        self.assertIn(state, ('Z', 'X'), 'the process has stopped and is waiting for its parent to reap it')
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    def wait_stopped(self, pids, seconds=20):
+        deadline = time.monotonic() + seconds
+        while True:
+            left = [pid for pid in pids if process_state(pid) not in (None, 'Z', 'X')]
+            if not left or time.monotonic() > deadline:
+                self.assertEqual(left, [], 'still running')
+                return
+            time.sleep(0.05)
+
+    def kill_while_its_test_runs(self, *args):
+        """start the check, SIGKILL the process that was started once its test runs -> the test's and its daemon's pids"""
+        outer = subprocess.Popen([sys.executable, '-B', str(self.repo / 'canon/ci/pr_check.py'), *args,
+                                  '--suite', self.suite('s', test_held=HELD)], env=self.env,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(outer.wait)
+        self.addCleanup(outer.kill)
+        deadline = time.monotonic() + 90
+        while not self.mark.exists():
+            self.assertIsNone(outer.poll(), 'the check ended before its test ran')
+            self.assertLess(time.monotonic(), deadline, 'the test never ran')
+            time.sleep(0.05)
+        pids = [int(word) for word in self.mark.read_text().split()]
+        for pid in pids:
+            self.addCleanup(self.end_if_left, pid)
+        outer.kill()
+        outer.wait()
+        return pids
 
     # ---- pure parts
 
@@ -289,6 +353,23 @@ class Budget(unittest.TestCase):
         finally:
             bystander.kill()
             bystander.wait()
+
+    @unittest.skipUnless(HAVE_SCOPE, 'no systemd user manager here')
+    def test_a_daemon_a_test_left_behind_ends_with_the_check(self):
+        rc, out = self.run_check('--suite', self.suite('s', test_daemon=DAEMON))
+        pid = int(self.mark.read_text())
+        self.addCleanup(self.end_if_left, pid)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'PR-CHECK cleanup: ending 1 processes the check left running: %d .*left-by-a-test' % pid)
+        self.wait_stopped([pid])
+
+    @unittest.skipUnless(HAVE_SCOPE, 'no systemd user manager here')
+    def test_a_check_killed_from_outside_its_scope_ends_its_whole_tree(self):
+        self.wait_stopped(self.kill_while_its_test_runs())
+
+    @unittest.skipUnless(HAVE_SCOPE, 'no systemd user manager here')
+    def test_a_killed_wait_ends_the_check_it_started(self):
+        self.wait_stopped(self.kill_while_its_test_runs('--wait', '--log', str(self.root / 'wait.log')))
 
     @unittest.skipUnless(HAVE_SCOPE, 'no systemd user manager here')
     def test_scratch_over_its_cap_stops_the_check(self):

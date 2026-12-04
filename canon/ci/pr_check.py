@@ -48,7 +48,9 @@ A memory budget (2026-11-21). On a box with a systemd user manager the tests run
 on an out-of-memory (OOMPolicy=kill); the run folder (the scratch; on the shared dev box TMPDIR=/dev/shm, which is RAM) has its own
 cap, watched every 2 s. The process you started stays outside the scope: it prints the limits first, stops the scope when
 the scratch passes its cap, removes the run folder however the check ended, and says which budget was exceeded:
-`PR-CHECK FAIL budget: ...`. Nothing outside the scope is touched. On 2026-11-20 checks and worktrees under /dev/shm took
+`PR-CHECK FAIL budget: ...`. Nothing outside the scope is touched. The scope is the check's whole process tree, and none of
+it outlives the check (2026-12-04): what is still in the scope when the check has ended is killed and named; a check whose
+supervisor is killed from outside kills its own scope; and a check started by `--wait` ends when that process is killed. On 2026-11-20 checks and worktrees under /dev/shm took
 the shared dev box to 26 GB of 40 and the out-of-memory killer took other tenants' processes. Without a reachable user manager a
 check whose scratch is RAM does not start (exit 2); on disk it runs without a budget and says so.
 FROSTLINE_PR_CHECK_BUDGET=off runs without a budget (a box of your own, or the measurement); never on a shared box.
@@ -1981,6 +1983,76 @@ def tree_bytes(path, largest=None):
     return total
 
 
+SUPERVISOR_ENV = 'FROSTLINE_PR_CHECK_SUPERVISOR'   # the pid of the process that made this check's scope and watches it
+WAITER_ENV = 'FROSTLINE_PR_CHECK_WAITER'           # the pid of the `--wait` process this check writes its log for
+
+
+def when_process_ends(pid, then):
+    """Call THEN from a thread once process PID has ended (at once if it already has). Held by a pidfd, so a reused pid is
+    never waited for; where the kernel has none, nothing is watched."""
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return then()
+    except (AttributeError, OSError):
+        return
+
+    def wait():
+        poller = select.poll()
+        poller.register(fd, select.POLLIN)
+        poller.poll()
+        os.close(fd)
+        then()
+
+    threading.Thread(target=wait, daemon=True).start()
+
+
+def scope_processes(cgroup):
+    """-> [(pid, command line)] of the processes in the cgroup folder CGROUP"""
+    found = []
+    try:
+        pids = Path(cgroup, 'cgroup.procs').read_text().split()
+    except OSError:
+        return found
+    for pid in pids:
+        try:
+            words = Path('/proc', pid, 'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace').strip()
+        except OSError:
+            continue
+        found.append((int(pid), words))
+    return found
+
+
+def kill_cgroup(cgroup):
+    """SIGKILL everything in the cgroup folder CGROUP, forks in flight included. -> whether the kernel took it"""
+    try:
+        Path(cgroup, 'cgroup.kill').write_text('1')
+    except OSError:
+        return False
+    return True
+
+
+def end_with_supervisor(pid):
+    """The check inside the scope: when the supervisor PID dies first (killed from outside the scope, which leaves the scope
+    running), nobody is left to stop the check or collect its verdict, so it kills its own scope, itself included. A cgroup
+    that is not the one PID made is never killed: the check then only ends itself."""
+    def end():
+        try:
+            lines = Path('/proc/self/cgroup').read_text().splitlines()
+        except OSError:
+            lines = []
+        own = next((line[3:] for line in lines if line.startswith('0::')), '')
+        if own.endswith('/%s.scope' % scope_unit(pid)) and kill_cgroup('/sys/fs/cgroup' + own):
+            return
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    when_process_ends(pid, end)
+
+
+def scope_unit(pid):
+    return 'frostline-pr-check-%d' % pid
+
+
 def user_manager_env():
     """-> (env for systemd-run --user, None) or (None, why not). A lane's shell may lack the bus variables: set them when the
     user's runtime folder has the bus."""
@@ -2062,7 +2134,8 @@ def budgeted(argv, *, fast_checked=False):
     run_dir = tempfile.mkdtemp(prefix=RUN_PREFIX, dir=parent)
     (Path(run_dir) / 'owner.pid').write_text('%d\n' % os.getpid())
     short_dir = make_short_dir()
-    unit = 'frostline-pr-check-%d' % os.getpid()
+    unit = scope_unit(os.getpid())
+    child_env[SUPERVISOR_ENV] = str(os.getpid())
     say(f'PR-CHECK budget: MemoryMax {human(mem)} (RAM and tmpfs pages together, no swap; the whole check is stopped at once '
         f'when it is reached), scratch at most {human(cap)} in {run_dir} ({kind}) and {short_dir} (test folders), scope {unit}.scope. Over either: '
         f'PR-CHECK FAIL budget, and nothing outside the scope is touched')
@@ -2131,6 +2204,16 @@ def budgeted(argv, *, fast_checked=False):
         stop.set()
         th.join(10)
         try:
+            # The check has ended. What is still in its scope is a process a test left outside every process group (a daemon
+            # started with setsid): it belongs to this check and ends with it.
+            sample_cg(timeout=3)
+            own = seen['cg'] and seen['cg'].endswith('/%s.scope' % unit)
+            left = scope_processes(seen['cg']) if own else []
+            if left:
+                say('PR-CHECK cleanup: ending %d processes the check left running: %s' % (
+                    len(left), '; '.join('%d %s' % (pid, words[-120:]) for pid, words in left[:5])))
+                if not kill_cgroup(seen['cg']):
+                    kill_scope()
             # systemd transitions a killed/OOM'd scope asynchronously after p.wait() returns; reading Result while ActiveState
             # is still 'active'/'deactivating' saw Result=success on 9/10 fast OOMs. Bound every status/cgroup query to one
             # shared 3 s deadline so a slow/hung systemd call never masks the check result or skips scratch removal.
@@ -2231,7 +2314,8 @@ def wait_run(argv):
         head = subprocess.run(['git', '-C', str(REPO), 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True).stdout.strip() or 'nohead'
         log = os.path.join(tempfile.gettempdir(), 'pr-check-%s-%s.log' % (head, time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())))
     with open(log, 'w') as f:
-        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve())] + args, stdout=f, stderr=subprocess.STDOUT, cwd=os.getcwd())
+        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve())] + args, stdout=f, stderr=subprocess.STDOUT, cwd=os.getcwd(),
+                                 env=dict(os.environ, **{WAITER_ENV: str(os.getpid())}))
         try:
             rc = child.wait()
         except BaseException:   # SIGTERM or Ctrl-C reaches here as SystemExit/KeyboardInterrupt: the child ends too, and cleans up
@@ -2652,6 +2736,12 @@ def main(argv=None):
     routing.add_argument('--local', action='store_true',
                          help='run on this host, overriding the default runner and its environment setting')
     a = ap.parse_args(argv)
+    # Both are read once: a check that a test of this check starts has its own supervisor and waiter, or none.
+    supervisor, waiter = os.environ.pop(SUPERVISOR_ENV, None), os.environ.pop(WAITER_ENV, None)
+    if supervisor:
+        end_with_supervisor(int(supervisor))
+    if waiter:
+        when_process_ends(int(waiter), lambda: os.kill(os.getpid(), signal.SIGTERM))
     if a.wait:
         return wait_run(sys.argv[1:] if argv is None else list(argv))
     if a.fast:
