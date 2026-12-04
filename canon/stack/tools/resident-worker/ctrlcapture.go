@@ -3,7 +3,8 @@ package main
 // frame.capture (CTRL-SPEC.md, "Version 2 frame.capture"): one frame DisplayHost renders for this request, copied into a
 // sealed memfd, with a host capture receipt. The request-number freshness is render on demand's (#1261,
 // frostline_demand.fresh_frame): only an answer to this call's own request number counts, and every file under frames/
-// is guest-writable, so nothing there can switch the request off or vouch for older pixels.
+// is guest-writable, so nothing there can switch the request off or vouch for older pixels. With "held" (the host holds
+// the device clock still) nothing is requested: the standing frame is copied.
 
 import (
 	"bytes"
@@ -369,16 +370,46 @@ func writeFull(fd int, b []byte) (int, error) {
 // attachedFD is a descriptor a dispatcher result carries to the reply (sent with SCM_RIGHTS, then closed).
 type attachedFD struct{ fd int }
 
-// capture is frame.capture on the pinned directory fr of generation gen: a fresh frame, copied while no raster happened
-// (one retry), with the host receipt.
-func (d *ctrlDevice) capture(fr string, gen int, wait time.Duration, deadline time.Time, cancelled func() bool) (map[string]any, error) {
+// standingFrame is awaitFrame for a device whose clock the host holds still (frame freeze, a paused take): DisplayHost
+// renders at a step only, so a request would wait for a step that nobody is sending. The frame on screen is the screen,
+// and nothing is requested: R is the served value of a coherent activity record.
+func standingFrame(fr string, cancelled func() bool) (uint64, uint64, error) {
+	t0 := time.Now()
+	for {
+		s, rec, torn := servedOf(fr)
+		if rec {
+			return s, s, nil
+		}
+		if cancelled() {
+			return 0, 0, cfail("no-session", "the device control server is stopping; no frame was taken", nil)
+		}
+		if time.Since(t0) >= captureNoRecord {
+			if torn {
+				return 0, 0, unavailable("DisplayHost's activity record never read coherently; no frame was taken")
+			}
+			return 0, 0, cfail("not-found", "DisplayHost has published no activity record (nothing drawn yet)",
+				map[string]any{"why": "no-activity-record"})
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// capture is frame.capture on the pinned directory fr of generation gen: a fresh frame, or with held the frame a still
+// clock leaves on screen, copied while no raster happened (one retry), with the host receipt.
+func (d *ctrlDevice) capture(fr string, gen int, held bool, wait time.Duration, deadline time.Time, cancelled func() bool) (map[string]any, error) {
 	w, h := int(d.screenW), int(d.screenH)
 	size := w * h * 4
 	if w <= 0 || h <= 0 || size > captureMaxBytes {
 		return nil, cfail("device-failed", "the display size is out of bounds", map[string]any{"why": "display-size"})
 	}
 	for attempt := 1; attempt <= 2; attempt++ {
-		req, served, err := awaitFrame(fr, wait, deadline, cancelled)
+		var req, served uint64
+		var err error
+		if held {
+			req, served, err = standingFrame(fr, cancelled)
+		} else {
+			req, served, err = awaitFrame(fr, wait, deadline, cancelled)
+		}
 		if err != nil {
 			return nil, err
 		}

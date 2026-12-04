@@ -153,7 +153,7 @@ declare const d: FrostlineDevice;
 interface FrostlineFrameNamespace {
   /** Freeze the device clock. */
   freeze(options?: { hz?: number }): FrostlineFrame;
-  /** Advance an exact number of frames. */
+  /** Advance an exact number of frames. Input sent while frozen (one at a time) is delivered as you step; look reads the held screen. */
   step(options?: { count?: number; hz?: number; output?: string }): FrostlineFrame;
   /** Resume the device clock. */
   resume(): FrostlineFrame;

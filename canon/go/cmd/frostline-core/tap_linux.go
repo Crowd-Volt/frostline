@@ -100,18 +100,15 @@ func (n *nativeTap) lastInput(device model.DeviceID) (model.MonotonicNS, bool) {
 }
 
 func (n *nativeTap) target(ctx context.Context, call *service.Request) (tap.Call, error) {
-	return n.open(ctx, call, func(ports.Hold) error {
-		// A take or a freeze holds the device clock: the app cannot answer a tree read until it steps on, so the Python tap
-		// queues the plan for the next step at once (lab 3 v181) instead of waiting out the 10 s read.
-		return &inputverbs.TapFallbackError{Why: "frame-step", Err: errors.New("a frame-step take holds the device clock")}
-	})
+	return n.open(ctx, call, func(_ ports.Hold, waiting bool) error { return inputverbs.TapHeld(string(call.Device), waiting) })
 }
 
 // inputTarget is the target of `swipe` and `key`: the same admitted call, with a held clock queued into rather than refused.
 func (n *nativeTap) inputTarget(ctx context.Context, call *service.Request) (inputverbs.Device, error) {
 	var held *inputverbs.HeldClock
-	admitted, err := n.open(ctx, call, func(step ports.Hold) error {
-		held = &inputverbs.HeldClock{ID: step.ID, State: step.State, Step: step.Step}
+	var waiting bool
+	admitted, err := n.open(ctx, call, func(step ports.Hold, unplayed bool) error {
+		held, waiting = &inputverbs.HeldClock{ID: step.ID, State: step.State, Step: step.Step}, unplayed
 		return nil
 	})
 	if err != nil {
@@ -122,12 +119,12 @@ func (n *nativeTap) inputTarget(ctx context.Context, call *service.Request) (inp
 	if !isControl || !keepsRecords {
 		return inputverbs.Device{}, errors.New("input needs the control receiver")
 	}
-	return inputverbs.Device{Call: admitted, Held: held, Keys: records, Outdated: !backend.Client.TakesPlans(), Send: func(steps []byte, await time.Duration, salt []byte) (ports.Device, string) {
+	return inputverbs.Device{Call: admitted, Held: held, Waiting: waiting, Keys: records, Outdated: !backend.Client.TakesPlans(), Send: func(steps []byte, await time.Duration, salt []byte) (ports.Device, string) {
 		return &ctrl.GestureDevice{TapDevice: backend, Steps: steps, Await: await, Salt: salt}, ctrl.StepsDigest(steps, salt...)
 	}, ExpireRefs: hostfacts.RefsExpirer(&records.session, model.DeviceID(call.Device))}, nil
 }
 
-func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func(ports.Hold) error) (tap.Call, error) {
+func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func(ports.Hold, bool) error) (tap.Call, error) {
 	device := model.DeviceID(call.Device)
 	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
 	if errors.Is(err, hostfacts.ErrNoControlSession) {
@@ -140,8 +137,12 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 	if sessionOwner == "" {
 		sessionOwner = n.owner
 	}
-	if step, held := hostfacts.HeldClock(&session, n.uid); held {
-		if refused := onHeld(step); refused != nil {
+	step, unplayed, held, err := hostfacts.InputHold(ctx, n.state, n.uid, device, &session)
+	if err != nil {
+		return tap.Call{}, fmt.Errorf("tap session: %w", err)
+	}
+	if held {
+		if refused := onHeld(step, unplayed); refused != nil {
 			return tap.Call{}, refused
 		}
 	}

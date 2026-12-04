@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"frostline/api/wire"
@@ -53,5 +54,31 @@ func TestTapFallsBackToPythonBeforeAnyInput(t *testing.T) {
 				t.Fatalf("without a fallback the failure must stay a failure: %+v", out)
 			}
 		})
+	}
+}
+
+// A frozen device that still holds an input refuses a tap in Go: the Python tap, which queues behind a held clock, is not run.
+func TestATapBehindAHeldInputIsRefused(t *testing.T) {
+	t.Parallel()
+	catalog := catalog(t)
+	args, err := service.SchemaDecoder(catalog, "tap")([]byte(`{"x":10,"y":20}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := fake.NewStore(0)
+	clock := fake.NewClock(100)
+	legacy := &legacyStub{}
+	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *service.Request) (tap.Call, error) {
+		return tap.Call{}, TapHeld("d1", true)
+	}, TapFallback(legacy))
+	var stdout bytes.Buffer
+	out, _ := handler(t.Context(), &service.Request{Args: args, Stdout: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, Device: "d1", Verb: "tap"})
+	if legacy.calls != 0 || out.Code != 4 {
+		t.Fatalf("legacy ran %d times, outcome %+v", legacy.calls, out)
+	}
+	for _, want := range []string{`"error":"busy"`, `"why":"frozen"`, "frostline --device d1 frame step 60", "frame resume", "nothing was sent"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("reply lacks %s: %s", want, stdout.String())
+		}
 	}
 }

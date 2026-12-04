@@ -87,8 +87,8 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/observe_history.go":     1753,
 	"cmd/frostline-core/observe_look.go":        13022,
 	"cmd/frostline-core/observe_look_early.go":  2036,
-	"cmd/frostline-core/observe_output.go":      1618, // +221: the size cap on its own, where a test reaches it (REVIEW-2101 S7)
-	"cmd/frostline-core/observe_screenshot.go":  10921,
+	"cmd/frostline-core/observe_output.go":      1618,  // +221: the size cap on its own, where a test reaches it (REVIEW-2101 S7)
+	"cmd/frostline-core/observe_screenshot.go":  11059, // +138: the import and case that answer a held clock's native refusal
 	"cmd/frostline-core/observe_uitree.go":      13073,
 	"cmd/frostline-core/observe_zoom.go":        2746,
 	"cmd/frostline-core/output.go":              1231,
@@ -100,7 +100,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/record_session.go":      2349,
 	"cmd/frostline-core/session_store.go":       1294,
 	"cmd/frostline-core/status_handler.go":      1734,
-	"cmd/frostline-core/tap_linux.go":           17415,
+	"cmd/frostline-core/tap_linux.go":           17350,
 	"cmd/frostline-core/tap_locator_linux.go":   9548,
 	"cmd/frostline-core/tap_other.go":           407,
 	"cmd/frostline-core/tap_ready_linux.go":     11525,

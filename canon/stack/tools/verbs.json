@@ -5559,7 +5559,7 @@
    "agent": {
     "path": "frame.step",
     "fanout": true,
-    "doc": "Advance an exact number of frames.",
+    "doc": "Advance an exact number of frames. Input sent while frozen (one at a time) is delivered as you step; look reads the held screen.",
     "keywords": "freeze clock frame by frame exact",
     "args": {"count?": "integer", "hz?": "integer", "output?": "string"},
     "reply": "FrostlineFrame",

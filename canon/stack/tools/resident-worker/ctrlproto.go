@@ -204,7 +204,14 @@ func parseRequest(body []byte) (*ctrlRequest, error) {
 			}
 			want = append(want, "native")
 		}
-		valid = r.V >= 2 && keys(p, want...) && ok && validEpoch(epoch) && gen && to && native
+		held := true
+		if raw, has := p["held"]; has { // only true, and never with the native lane (a frozen device renders at a step only)
+			on, isBoolean := isBool(raw)
+			_, both := p["native"]
+			held = isBoolean && on && !both
+			want = append(want, "held")
+		}
+		valid = r.V >= 2 && keys(p, want...) && ok && validEpoch(epoch) && gen && to && native && held
 	case "seen":
 		rid, ok := isString(p["rid"])
 		valid = r.V >= 2 && keys(p, "rid") && ok && validRID(rid)

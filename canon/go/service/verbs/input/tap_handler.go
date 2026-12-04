@@ -458,6 +458,10 @@ func writeTapFailure(call *service.Request, start time.Time, err error) service.
 			reply.Next = "frostline " + reply.Command + " --help"
 		}
 		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
+	case errors.As(err, &refused) && refused.Class == service.ClassBusy:
+		reply.Error, reply.Next = "busy", refused.Next
+		_ = json.Unmarshal(refused.Fields["why"], &reply.Why)
+		err = model.Fail(model.CodeBusy, model.StagePlan, model.EffectNone, reply.Message)
 	case errors.As(err, &staleRef):
 		reply.Next, reply.Error = "frostline look --only buttons", "stale-ref"
 		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)

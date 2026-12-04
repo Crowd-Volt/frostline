@@ -544,7 +544,8 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, deadl
 			scale, _ := isInt(n["scale"], 0, 3)
 			return d.captureNative(fr, gen, int(scale), time.Duration(ms)*time.Millisecond, deadline, cancelled)
 		}
-		return d.capture(fr, gen, time.Duration(ms)*time.Millisecond, deadline, cancelled)
+		held, _ := isBool(p["held"])
+		return d.capture(fr, gen, held, time.Duration(ms)*time.Millisecond, deadline, cancelled)
 	case "tombstone":
 		want, err := d.fence(p)
 		if err != nil {

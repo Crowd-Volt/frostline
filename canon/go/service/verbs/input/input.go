@@ -54,6 +54,31 @@ type Device struct {
 	Call tapservice.Call
 	// Outdated is set when the device's supervisor was started before it took "plan".
 	Outdated bool
+	// Waiting is set when the frozen device (Held) still holds an input it has not played: it takes no other.
+	Waiting bool
+}
+
+// InputWaiting refuses an input to a frozen device that still holds the one before: a frozen device plays its input as
+// frames are stepped, and inputs sent without a step would only pile up and then replay on resume. Nothing was sent.
+func InputWaiting(device string) error {
+	command := "frostline"
+	if device != "" {
+		command += " --device " + device
+	}
+	f := service.Fail(service.ClassBusy, "the device is frozen and still holds the input before this one, which is played as frames are "+
+		"stepped: a frozen device takes one input at a time (nothing was sent)")
+	f.Next = command + " frame step 60   (plays the held input, then send this one), or " + command + " frame resume"
+	return f.WithText("why", "frozen")
+}
+
+// TapHeld is why the Go tap does not serve a tap on a held clock: the input before is unplayed (refused), or the app
+// cannot answer a tree read until the clock steps on, so the Python tap queues the plan for the next step at once (lab 3
+// v181) instead of waiting out the 10 s read.
+func TapHeld(device string, unplayed bool) error {
+	if unplayed {
+		return InputWaiting(device)
+	}
+	return &TapFallbackError{Why: "frame-step", Err: errors.New("a frame-step take holds the device clock")}
 }
 
 // restartFirst refuses an input to a device whose supervisor predates "plan": nothing was sent. The app's relaunch keeps
@@ -413,6 +438,16 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 		return out, refusal("", "the gesture needs %d injector steps, and a plan takes 1..%d; split it", len(steps), gesture.MaxSteps)
 	}
 	body := gesture.Encode(steps)
+	if o.device.Waiting {
+		// A repeat of the held call itself is the journal's to answer: it was sent.
+		sent, err := v.runner.Sent(ctx, device, call.RequestID)
+		if err != nil {
+			return out, fmt.Errorf("look up the request: %w", err)
+		}
+		if !sent {
+			return out, InputWaiting(string(call.Device))
+		}
+	}
 	var await time.Duration
 	if o.device.Held == nil {
 		await = injectorMargin + time.Duration(gesture.Duration(steps)*o.scale())*time.Millisecond

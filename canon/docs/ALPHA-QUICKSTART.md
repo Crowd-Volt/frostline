@@ -167,7 +167,9 @@ the call whether the input did anything.
 animations render every frame. On the box, `frostline help time` has the rules.
 
 **Freeze and step.** Any running device can be frozen without a restart: `frostline frame freeze`, `frostline frame
-step 10 --out /tmp/frames` (every frame as a PNG), `frostline frame resume`; scripts use `d.frame`. To capture an
+step 10 --out /tmp/frames` (every frame as a PNG), `frostline frame resume`; scripts use `d.frame`. To watch what an
+input does frame by frame: `frame freeze`, `tap 200 400`, `frame step 3`, `look --out f.png`, step again; the input is
+delivered as you step, and the frozen device takes the next one after it has been stepped through. To capture an
 animation as it runs, `record`, `d.watch` and `d.motion` need no freezing. From another machine, with a token, `frame freeze`,
 `step`, `resume` and `status` need the admin scope, in the CLI and in `d.frame` alike; `frame stats` needs drive.
 

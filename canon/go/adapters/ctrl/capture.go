@@ -67,6 +67,9 @@ type CaptureOptions struct {
 	TimeoutMS uint16
 	Scale     uint8
 	Native    bool
+	// Held says the host holds the device clock still: DisplayHost renders at a step only, so the standing frame is
+	// copied and no fresh one is requested. Never with Native.
+	Held bool
 }
 
 // CaptureFrame requests a fresh display frame in the expected generation.
@@ -75,7 +78,7 @@ func CaptureFrame(ctx context.Context, exchange CaptureExchange, expected Identi
 		return Capture{}, ErrCaptureUnavailable
 	}
 	if opts.TimeoutMS < 1 || opts.TimeoutMS > 5000 || opts.Scale > 3 ||
-		!opts.Native && opts.Scale != 0 || expected.Version != 2 || expected.Generation == 0 || expected.Epoch == "" {
+		!opts.Native && opts.Scale != 0 || opts.Held && opts.Native || expected.Version != 2 || expected.Generation == 0 || expected.Epoch == "" {
 		return Capture{}, ErrProtocol
 	}
 	type native struct {
@@ -90,7 +93,8 @@ func CaptureFrame(ctx context.Context, exchange CaptureExchange, expected Identi
 		Epoch      Epoch      `json:"epoch"`
 		Generation Generation `json:"generation"`
 		TimeoutMS  uint16     `json:"timeout_ms"`
-	}{Epoch: expected.Epoch, Generation: expected.Generation, TimeoutMS: opts.TimeoutMS, Native: nativeOptions})
+		Held       bool       `json:"held,omitempty"`
+	}{Epoch: expected.Epoch, Generation: expected.Generation, TimeoutMS: opts.TimeoutMS, Native: nativeOptions, Held: opts.Held})
 	if err != nil {
 		return Capture{}, fmt.Errorf("encode frame capture: %w", err)
 	}

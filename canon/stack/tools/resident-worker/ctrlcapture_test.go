@@ -375,3 +375,45 @@ func TestCaptureLeaksNoDescriptors(t *testing.T) {
 		t.Fatalf("descriptors grew from %d to %d over 20 captures", before, after)
 	}
 }
+
+// A device whose clock is held renders at a step only: with held, the standing frame is copied and nothing is requested.
+func TestCaptureOfAHeldClockCopiesTheStandingFrame(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	size := 402 * 874 * 4
+	dh := startDisplayHost(t, f.frames, size)
+	dh.draw(0x5a)
+	dh.publish(7)
+	dh.silent.Store(true) // no step: no request would ever be answered
+	p := capParams(t, f, 2000)
+	p["held"] = true
+	r, fd := captureCall(t, f, 2, p)
+	res, ok := r["result"].(map[string]any)
+	if !ok || fd < 0 {
+		t.Fatalf("%v fd=%d", r, fd)
+	}
+	file := os.NewFile(uintptr(fd), "frame")
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil || len(data) != size || data[0] != 0x5a || data[size-1] != 0x5a {
+		t.Fatalf("%d bytes, %v", len(data), err)
+	}
+	rc := res["receipt"].(map[string]any)
+	if rc["request"] != 7.0 || rc["served"] != 7.0 || rc["lane"] != "presented" {
+		t.Fatalf("%v", rc)
+	}
+	if _, err := os.Stat(filepath.Join(f.frames, demandPage)); err == nil {
+		t.Fatal("a held capture requested a frame")
+	}
+	// only true, and never with the native lane
+	for i, bad := range []map[string]any{{"held": false}, {"held": "true"}, {"held": true, "native": map[string]any{"scale": 0}}} {
+		q := map[string]any{"epoch": p["epoch"], "generation": p["generation"], "timeout_ms": 500}
+		for k, v := range bad {
+			q[k] = v
+		}
+		r, fd := captureCall(t, f, i+3, q)
+		if _, ok := r["result"]; ok || fd >= 0 {
+			t.Fatalf("%v was served: %v fd=%d", bad, r, fd)
+		}
+	}
+}

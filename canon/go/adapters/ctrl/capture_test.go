@@ -2,6 +2,7 @@ package ctrl
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -98,5 +99,26 @@ func TestNativeCaptureReceiptRepeatsTheRequestedScale(t *testing.T) {
 		if (err == nil) != tc.valid {
 			t.Errorf("asked %d, answered %d: %v", tc.asked, tc.answered, err)
 		}
+	}
+}
+
+// A held capture says so on the wire, and only then; it never goes with the native lane.
+func TestCaptureAsksForTheStandingFrameOnlyWhenHeld(t *testing.T) {
+	identity := Identity{Session: "session", Epoch: "a1", Generation: 2, Version: 2}
+	sent := []string{}
+	exchange := func(_ context.Context, _ string, params json.RawMessage) (json.RawMessage, io.ReadCloser, error) {
+		sent = append(sent, string(params))
+		return nil, nil, io.ErrUnexpectedEOF
+	}
+	for _, held := range []bool{false, true} {
+		if _, err := CaptureFrame(t.Context(), exchange, identity, "device", CaptureOptions{TimeoutMS: 100, Held: held}); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatal(err)
+		}
+	}
+	if len(sent) != 2 || strings.Contains(sent[0], "held") || !strings.Contains(sent[1], `"held":true`) {
+		t.Fatalf("params: %v", sent)
+	}
+	if _, err := CaptureFrame(t.Context(), exchange, identity, "device", CaptureOptions{TimeoutMS: 100, Held: true, Native: true}); !errors.Is(err, ErrProtocol) || len(sent) != 2 {
+		t.Fatalf("a held native capture: %v, %d calls", err, len(sent))
 	}
 }

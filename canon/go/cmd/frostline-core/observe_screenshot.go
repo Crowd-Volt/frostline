@@ -16,6 +16,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/service"
+	observeverbs "frostline/service/verbs/observe"
 )
 
 type screenshotReply struct {
@@ -130,6 +131,8 @@ func captureFailure(err error) service.Reply {
 	var relaunch *hostfacts.RelaunchError
 	stall := observerStall(remote)
 	switch {
+	case errors.Is(err, hostfacts.ErrStandingNative):
+		return observeverbs.StandingNative()
 	case errors.Is(err, hostfacts.ErrNoControlSocket):
 		return observeNext(wire.CodeEvidenceUnavailable, "nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)",
 			"evidence-unavailable", "frostline relaunch   (restarts the app and keeps its data)")

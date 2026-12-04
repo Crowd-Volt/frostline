@@ -70,6 +70,8 @@ type box struct { //nolint:govet // read order
 	sent    [][]byte
 	awaits  []time.Duration
 	held    *inputverbs.HeldClock
+	// waiting: the frozen device still holds an input it has not played
+	waiting bool
 	judge   *judge
 	// outdated: the device's supervisor predates "plan"
 	outdated bool
@@ -168,7 +170,7 @@ func (b *box) run(id string, argv ...string) *answer {
 	}
 	verbs := inputverbs.New(tap.New(journal.New(b.store, b.clock), b.clock), func(context.Context, *service.Request) (inputverbs.Device, error) {
 		b.opened++
-		admitted := inputverbs.Device{Held: b.held, Keys: &b.keys, Outdated: b.outdated,
+		admitted := inputverbs.Device{Held: b.held, Waiting: b.waiting, Keys: &b.keys, Outdated: b.outdated,
 			Call: tap.Call{Device: device, Owner: snap.Owner, Snapshot: snap, Budget: model.Budget{Deadline: 1e12}, Mode: model.ModeControl,
 				Geometry: b.screen, Recheck: func(context.Context) error { return nil }, Records: &b.records, Render: ports.NoRender},
 			Send: func(steps []byte, await time.Duration, salt []byte) (ports.Device, string) {
@@ -370,6 +372,30 @@ func TestAHeldDragThatChangesNothingSaysSoAsASwipe(t *testing.T) {
 	b := newBox(t)
 	got := b.run("d", "swipe", "200", "600", "200", "500", "400", "--hold-ms", "300")
 	has(t, got, `no movement recognised: the screen did not change. A drag that starts slowly is read as a long press (this one was sent without the start kick)`)
+}
+
+func TestAFrozenDeviceHoldsOneInputAtATime(t *testing.T) {
+	b := newBox(t)
+	b.held = &inputverbs.HeldClock{ID: "frz1", State: "frozen", Step: json.RawMessage("-1")}
+	first := b.run("one", "swipe", "200", "600", "200", "300")
+	has(t, first, `"injector":"queued"`)
+	// the frozen device has not played it yet: a second input is refused before anything is sent
+	b.waiting = true
+	for _, argv := range [][]string{{"swipe", "200", "600", "200", "300"}, {"key", "return"}, {"swipe", "200", "600", "200", "500", "400", "--hold-ms", "300"}} {
+		got := b.run("two-"+argv[0]+argv[len(argv)-1], argv...)
+		has(t, got, `"ok":false`)
+		has(t, got, `"error":"busy"`)
+		has(t, got, "a frozen device takes one input at a time (nothing was sent)")
+		has(t, got, "frame step 60")
+		has(t, got, "frame resume")
+		has(t, got, `"why":"frozen"`)
+	}
+	if len(b.sent) != 1 {
+		t.Fatalf("%d plans reached the device", len(b.sent))
+	}
+	// the held call itself, repeated, is the journal's to answer: it was sent
+	again := b.run("one", "swipe", "200", "600", "200", "300")
+	has(t, again, `"ok":true`)
 }
 
 func TestAHeldClockQueuesTheKeysWithoutReadingTheScreen(t *testing.T) {

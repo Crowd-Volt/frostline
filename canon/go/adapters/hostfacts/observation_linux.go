@@ -12,6 +12,7 @@ import (
 	"frostline/adapters/guest/validated"
 	"frostline/domain/model"
 	"frostline/domain/observe"
+	"frostline/ports"
 )
 
 // ObservationSession pins trusted host and resident identities for a read.
@@ -228,8 +229,24 @@ func (s *ObservationSession) WaitPresent(ctx context.Context, after validated.Pr
 	return value, nil
 }
 
-// Capture reads a sealed resident frame in the pinned generation.
+// ErrStandingNative refuses a native-scale picture of a device whose clock is held: DisplayHost renders one at a frame
+// step only.
+var ErrStandingNative = errors.New("a device whose clock is held renders no native-scale picture")
+
+// standing says the clock is held and nothing is stepping it, so the screen is the frame on it until the next step.
+func standing(hold ports.Hold, held bool) bool {
+	return held && (hold.State == "frozen" || hold.State == "paused")
+}
+
+// Capture reads a sealed resident frame in the pinned generation. On a device standing still (frozen, or a paused take) it
+// is the frame on screen.
 func (s *ObservationSession) Capture(ctx context.Context, opts ctrl.CaptureOptions) (ctrl.Capture, error) {
+	if standing(HeldClock(&s.session, s.uid)) {
+		if opts.Native {
+			return ctrl.Capture{}, ErrStandingNative
+		}
+		opts.Held = true
+	}
 	client := ctrl.Client{Dial: s.session.Endpoint.Dial}
 	capture, err := ctrl.CaptureFrame(ctx, client.AttachmentExchange(ReceiveControlAttachment),
 		s.identity, model.DeviceID(s.session.ID), opts)

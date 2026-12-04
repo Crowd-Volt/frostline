@@ -86,7 +86,10 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
 - **Frame stepping** (`frame`, `d.frame`) works on every running device: no relaunch. A device
   started with `--variant noframestep` or `--time-scale`, a `frostline test xctest` run, or a box whose admin wrote `off` in
   `/etc/frostline/frame-step` answers `unsupported` with why and the next step. While the clock is frozen, `tap X Y`,
-  `swipe` and `key` go out at the next step; commands that read the screen to act are refused. The box's own copies of
+  `swipe` and `key` are delivered as you step, one input at a time: another sent before the last has been stepped through
+  is refused with `busy` and nothing is sent (`frame resume` plays a held one live). `look` reads the held screen, but a
+  native-scale picture (`--scale`, `--zoom`) needs a running clock; commands that read the screen to act (`tap LABEL`,
+  `type`, `key back`) are refused. The box's own copies of
   stepped frames are temporary: pass `--out DIR` to keep them. `record`, `d.watch` and `d.motion` capture animations
   without freezing (real time; frames can drop). The first freeze, step or time-scale change after a few seconds of
   untouched time answers about 1 s later: the device's waits first leave their 1 s idle slices. The frozen moment
