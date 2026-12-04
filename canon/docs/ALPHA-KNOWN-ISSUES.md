@@ -95,6 +95,28 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
   first use. In both, the document picker and share services start on first use, so a picker or share sheet in an app's
   first seconds can miss a tight timeout. `--variant pwpicker+pwsharingd` starts them early.
 
+## Limits
+
+Every limit Frostline enforces, what you see when you reach it, and how to raise it. A limit that answers `busy` is
+temporary: retry when a call or run ends.
+
+| Limit | Value | Applies to | When it is reached | How to raise it |
+|---|---|---|---|---|
+| Devices on a box | one per CPU, at most what memory holds at 1.5 GiB each after 2 GiB (8 CPUs, 31 GiB: 8); a new device also needs about 2.5 GB free | the box | `up` answers `full` and lists who holds the devices | `FROSTLINE_MAX_DEVICES` (the admin); stop a device |
+| Devices per team member | 6 per member, 24 on the box | a team member, the box | `up` answers `busy` (yours) or `full` (the box's), with reason `slots` | `sudo frostline team set NAME --slots N`, `sudo frostline team box --slots N` |
+| Memory per team member | 90% of the box's memory, shared by slots | a team member | the member's apps are slowed, then the kernel stops one | more slots |
+| Calls at once | 2 per device you have up, at least 8 and at most 24 | your account | `busy` with reason `connections`: "this account already has N Frostline calls open" | start more devices; send fewer calls at once |
+| Calls queued on one device | 16 (6 of them yours on a shared device) | a device | `busy` | wait for the device's calls to end |
+| Code Mode runs at once | one per device; your devices up + 1 in all | your account | `busy`: "run limit: N concurrent runs" or "device busy" | start a device, or wait |
+| Group calls (`d.all`, `fl.each`) | 4 member calls at a time across your runs; 16 devices in one group | your account | none: later members wait their turn | none |
+| One Code Mode run | 2000 calls; 300 s (`--timeout`, or `timeout` in `execute`, up to 600 s); one call 300 s; 64 KiB of script | a run | `call-limit` or `timeout`, naming the limit | the timeout only |
+| Code Mode script sandbox | 1 GiB, 64 tasks, one CPU, 30 CPU-seconds | a run | the run stops with `run-stopped` | none |
+| MCP sessions | 4 per token, 8 per account | a token, your account | "this token has 4 MCP sessions open, its limit; end one first" | end a session |
+| Device lifetime | 23 minutes (`up --minutes` 1 to 1440) | a device | the session ends | `up --minutes` |
+| Recording | 1200 s; the size the free disk allows, with 2 GB kept | a take | `record` refuses, naming the limit | none |
+
+There is no rate limit (calls per minute).
+
 ## Tests
 
 - XCTest and XCUITest need Xcode's XCTest files, copied once from a Mac (Xcode 26.6 or later). `frostline test xctest DIR --list`
