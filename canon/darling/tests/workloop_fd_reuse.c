@@ -3,10 +3,13 @@
  * registration (libdispatch hands deletes over when the drain returns). XNU keys an EV_UDATA_SPECIFIC note by its udata, so
  * such a late delete finds nothing; it must not remove the new note. Every new source must fire. Runs on serial queues (each
  * its own workloop, kept alive by a second source that stays) from several threads at once, and on a global queue, for read
- * and for write sources. Exits 0 when no source stayed silent. */
+ * and for write sources. The last case re-arms a registration while its descriptor is closed (D301): close() must end it, or
+ * the next addition on the number is refused. Exits 0 when no source stayed silent and no addition was refused. */
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -142,6 +145,87 @@ static int threaded_case(const char *name, void *(*body)(void *), int writes, in
     return silent != 0;
 }
 
+/* the kernel's own interface, as libdispatch uses it: a change on a dynamic workloop, its error (if any) as the one event */
+struct note {
+    uint64_t ident;
+    int16_t filter;
+    uint16_t flags;
+    int32_t qos;
+    uint64_t udata;
+    uint32_t fflags, xflags;
+    int64_t data;
+    uint64_t ext[4];
+};
+extern int kevent_id(uint64_t id, const struct note *changes, int nchanges, struct note *events, int nevents, void *data_out,
+                     size_t *data_available, unsigned int flags);
+#define KEVENT_FLAG_ERROR_EVENTS 0x2
+#define KEVENT_FLAG_WORKLOOP 0x400
+#define NOTE_ADD 0x0185 /* EV_ADD | EV_ENABLE | EV_DISPATCH | EV_UDATA_SPECIFIC */
+#define NOTE_DISABLE 0x0188 /* EV_DISABLE | EV_DISPATCH | EV_UDATA_SPECIFIC: as a delivery leaves a dispatch note */
+#define NOTE_REARM 0x0184 /* EV_ENABLE | EV_DISPATCH | EV_UDATA_SPECIFIC: libdispatch's re-arm */
+#define NOTE_DELETE 0x0106 /* EV_DELETE | EV_ENABLE | EV_UDATA_SPECIFIC */
+#define LOOP_ID 0x6433303100000001ULL
+
+static int change(int fd, uint16_t flags, uint64_t udata)
+{
+    struct note in = { .ident = (uint64_t)fd, .filter = -1 /* EVFILT_READ */, .flags = flags, .udata = udata }, out = { 0 };
+    int n = kevent_id(LOOP_ID, &in, 1, &out, 1, NULL, NULL, KEVENT_FLAG_WORKLOOP | KEVENT_FLAG_ERROR_EVENTS);
+    return n < 0 ? errno : n ? (int)out.data : 0;
+}
+
+struct rearm {
+    int fd;
+    atomic_int stop, touches;
+};
+
+static void *rearm_body(void *context)
+{
+    struct rearm *r = context;
+    while (!atomic_load(&r->stop))
+        if (change(r->fd, NOTE_DISABLE, 1) == 0 && change(r->fd, NOTE_REARM, 1) == 0) /* refused once the descriptor is gone */
+            atomic_fetch_add(&r->touches, 1);
+    return NULL;
+}
+
+static void nothing(void *context) { (void)context; }
+
+static int rearm_during_close(void)
+{
+    int refused = 0, reused = 0;
+    dispatch_sync_f(dispatch_queue_create("d301.init", DISPATCH_QUEUE_SERIAL), NULL, nothing); /* libdispatch set up its workqueue */
+    for (int i = 0; i < ROUNDS && refused < 3; i++) {
+        int old[2], new[2];
+        CHECK(pipe(old) == 0); /* never written: no event is ever delivered */
+        CHECK(change(old[0], NOTE_ADD, 1) == 0);
+        struct rearm r = { .fd = old[0] };
+        pthread_t t;
+        CHECK(pthread_create(&t, NULL, rearm_body, &r) == 0);
+        for (int waits = 0; atomic_load(&r.touches) < 20; waits++) {
+            CHECK(waits < 100000); /* 5 s: the re-arms are accepted while the descriptor is open */
+            usleep(50);
+        }
+        CHECK(close(old[0]) == 0); /* while the other thread re-arms it */
+        atomic_store(&r.stop, 1);
+        CHECK(pthread_join(t, NULL) == 0);
+        CHECK(pipe(new) == 0);
+        if (new[0] == old[0]) {
+            reused++;
+            int error = change(new[0], NOTE_ADD, 2); /* another registration on the number, as a new source makes */
+            if (error) {
+                refused++;
+                printf("fd-reuse rearm-during-close round %d: the addition on descriptor %d was refused (errno %d)\n", i, new[0], error);
+                change(new[0], NOTE_DELETE, 1);
+            } else {
+                CHECK(change(new[0], NOTE_DELETE, 2) == 0);
+            }
+        }
+        CHECK(close(old[1]) == 0 && close(new[0]) == 0 && close(new[1]) == 0);
+    }
+    printf("fd-reuse rearm-during-close rounds=%d same-number=%d refused=%d\n", ROUNDS, reused, refused);
+    CHECK(refused > 0 || reused >= ROUNDS / 2);
+    return refused != 0;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -153,5 +237,6 @@ int main(void)
     bad |= threaded_case("global-read", global_worker, 0, 1);
     bad |= threaded_case("global-write", global_worker, 1, 1);
     bad |= threaded_case("global-read-threads", global_worker, 0, WORKERS);
+    bad |= rearm_during_close();
     return bad;
 }

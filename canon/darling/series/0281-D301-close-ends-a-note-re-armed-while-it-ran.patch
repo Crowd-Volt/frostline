@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 4 Dec 2026 16:22:54 +0000
+Subject: [PATCH] fix(libsystem_kernel): close() ends a note that was re-armed
+ while it ran (D301)
+
+What: darling_workloop_fd_closed skips the notes added after the close began by comparing their identity (stamped by the
+addition) instead of their generation (rewritten by every touch).
+
+Why: a re-arm that landed between close_begin and the close hook gave the old note a newer generation, so close() never
+marked it. The note stayed live with no backend registration: the next addition on that number in that workloop was
+refused with ENOTSUP and its source never fired, and a D299 pump waited without a timeout on a note that was gone.
+
+Evidence: guest probe workloop_fd_reuse, case rearm-during-close, fails on the core without this change.
+
+Origin: REVIEW-2088 finding 2; present without D299 and D300.
+---
+ .../emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c      | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index e1ec81d..f72861a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -1150,7 +1150,7 @@ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uin
+         int closed=0;
+         for(int j=0;j<wl_ncap(w);j++) {
+             struct wl_native_note *n=WL_NN(w,j);
+-            if(!n->used || n->closed || n->ident!=(uint64_t)fd || n->generation>before ||
++            if(!n->used || n->closed || n->ident!=(uint64_t)fd || n->identity>before ||   /* D301: when it was added */
+                (n->filter!=EVFILT_READ && n->filter!=EVFILT_WRITE))continue;
+             n->closed=1;closed=1;
+             static unsigned long long reports;unsigned long long reports_n;
+-- 
+2.43.0
+
