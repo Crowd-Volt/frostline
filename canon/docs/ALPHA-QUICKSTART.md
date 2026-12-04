@@ -275,7 +275,7 @@ connection to the serve.
 - Apps run in software on Linux. Some frameworks draw wrong or not at all; there is no camera.
 - Speed, density and compatibility figures for 0.1:
 
-<!-- parity-board-01 -->
+  Frostline is measured against Apple's iOS 26.5 Simulator on a Mac: the same apps and the same scripted taps, compared by screenshot and accessibility tree. On alpha-4.38.12, 75–77% of comparable steps across 77 apps match the Mac (two full runs: 77.2% and 74.8%; steps spoiled by live content or capture timing are not counted, and counting them as misses gives 69–73%). In a separate ladder of 104 apps, 98–100 launch and stay up, 95–98 respond to input, and the first screen matches the Mac for 44–51 of the 74 apps with a reference capture. The biggest sources of difference are live server data, maps, some graphics engines, and screens captured before an app finishes drawing.
 
 - A laptop login covers driving devices, adding apps, forwarding and MCP. Some commands are box-only for now.
 - The macOS and Linux laptop programs ship in the kit; the install line has not been run end to end on a Mac yet.
