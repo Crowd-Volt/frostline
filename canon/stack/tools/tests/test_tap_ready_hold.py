@@ -256,6 +256,80 @@ class CpuBurstTest(unittest.TestCase):
         self.assertEqual(os.sched_getaffinity(0), self.block)
 
 
+@unittest.skipIf(len(ALLOWED) < 2, "needs two allowed CPUs")
+class LaunchBoostTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.orig = os.sched_getaffinity(0)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.unit = Path(tmp.name)
+        (self.unit / "cgroup.procs").write_text(f"{os.getpid()}\n")
+        self.block = {ALLOWED[0]}
+        os.sched_setaffinity(0, self.block)
+        self.stored: dict[str, Any] = {"id": "s1", "cpus": sorted(self.block)}
+        for p in (
+            patch.object(
+                FL, "host_cpus", lambda: sorted(self.block)
+            ),  # the supervisor itself is pinned to the block
+            patch.object(FL, "_unit_cgroup_dir", lambda x: self.unit),
+            patch.object(FL, "read_session_raw", lambda: dict(self.stored)),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tearDown(self) -> None:
+        os.sched_setaffinity(0, self.orig)
+
+    def boost(
+        self, mode: str = "auto", cpus: list[int] | None = None
+    ) -> "FL.LaunchBoost":
+        cpus = sorted(self.block) if cpus is None else cpus
+        budget = {"mode": mode, "host": FL.cpu_text(ALLOWED)}
+        return FL.LaunchBoost(
+            {"id": "s1", "cpus": cpus, "cpu_budget": budget, "run": str(self.unit)}
+        )
+
+    def test_the_launch_runs_on_every_cpu_and_ends_on_the_block(self) -> None:
+        b = self.boost()
+        self.assertTrue(b.tick())
+        self.assertEqual(os.sched_getaffinity(0), set(ALLOWED))
+        b.end()
+        self.assertEqual(os.sched_getaffinity(0), self.block)
+        self.assertFalse(b.tick())
+        self.assertEqual(os.sched_getaffinity(0), self.block)
+
+    def test_ends_on_the_block_the_core_moved_it_to_meanwhile(self) -> None:
+        b = self.boost()
+        b.tick()
+        self.stored["cpus"] = [ALLOWED[1]]
+        b.end()
+        self.assertEqual(os.sched_getaffinity(0), {ALLOWED[1]})
+
+    def test_a_launch_that_never_ends_gets_its_block_back(self) -> None:
+        b = self.boost()
+        b.tick()
+        b.until = 0.0
+        self.assertFalse(b.tick())
+        self.assertEqual(os.sched_getaffinity(0), self.block)
+
+    def test_only_an_auto_block_smaller_than_the_host_is_boosted(self) -> None:
+        for b in (
+            self.boost("count"),
+            self.boost("list"),
+            self.boost(cpus=ALLOWED),
+            self.boost(cpus=[]),
+            FL.LaunchBoost({"id": "s1"}),
+        ):
+            self.assertFalse(b.tick())
+        self.assertEqual(os.sched_getaffinity(0), self.block)
+
+    def test_darlingserver_keeps_the_block(self) -> None:
+        comm = Path("/proc/self/comm").read_text().strip()
+        with patch.object(FL.LaunchBoost, "KEEP", (comm,)):
+            self.assertTrue(self.boost().tick())
+        self.assertEqual(os.sched_getaffinity(0), self.block)
+
+
 class SwitchTest(unittest.TestCase):
     """the hold is off unless the admin or a direct run opts in"""
 

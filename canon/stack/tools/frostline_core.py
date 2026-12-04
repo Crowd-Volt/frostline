@@ -1319,7 +1319,7 @@ class ReadyWatch:
         return 0.25
 
 
-def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_candidate=None):
+def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_candidate=None, boost=None):
     while proc.poll() is None and watch.ready() is None and not stop_file.exists():
         hold_deadline = watch.hold_deadline()
         now = time.time()
@@ -1327,7 +1327,7 @@ def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_c
             if hold_deadline and now >= hold_deadline:
                 watch.poll()
             break
-        if DEVICE:
+        if not (boost and boost.tick()) and DEVICE:
             _repin_follow(watch.s['id'])   # self-limited to every 2 s
         watch.poll()
         if watch.deferred_candidate is not None and on_candidate is not None:
@@ -3422,9 +3422,9 @@ def _unit_cgroup_dir(x: dict[str, Any]) -> Path | None:
         return None
 
 
-def _set_unit_affinity(unit: Path, cpus: Iterable[int]) -> int:
+def _set_unit_affinity(unit: Path, cpus: Iterable[int], keep: tuple[str, ...] = ()) -> int:
     """every thread of every process of the unit (that this user owns) allowed on CPUS only: in process, no taskset spawn per
-    process (repin_device spawns ~30). Returns the number of threads changed."""
+    process (repin_device spawns ~30). A process named in KEEP is left as it is. Returns the number of threads changed."""
     cpus, changed, me = set(cpus), 0, os.getuid()
     try:
         pids = [int(v) for v in (unit / 'cgroup.procs').read_text().split()]
@@ -3432,7 +3432,7 @@ def _set_unit_affinity(unit: Path, cpus: Iterable[int]) -> int:
         return 0
     for pid in pids:
         try:
-            if os.stat('/proc/%d' % pid).st_uid != me:
+            if os.stat('/proc/%d' % pid).st_uid != me or (keep and Path('/proc/%d/comm' % pid).read_text().strip() in keep):
                 continue
             tids = os.listdir('/proc/%d/task' % pid)
         except OSError:
@@ -3445,6 +3445,41 @@ def _set_unit_affinity(unit: Path, cpus: Iterable[int]) -> int:
             except (OSError, ValueError):
                 pass
     return changed
+
+
+class LaunchBoost:
+    """density 12-04: a `--cpus auto` device boots on every host CPU, then goes back to its block. MEASURED 8 vCPU, warm `up` of
+    Bark beside three idle ones: 8.4 s on the 2-CPU block, 7.0 s boosted. darlingserver keeps the block (the guest's active CPU
+    count is its affinity, D110), and the thread pools stay sized to it."""
+
+    KEEP = ('darlingserver',)
+    MAX_S = 60.0   # a launch that never ends gets its block back
+
+    def __init__(self, s: dict[str, Any]) -> None:
+        self.s, self.unit, self.until, b = s, None, time.time() + self.MAX_S, s.get('cpu_budget') or {}
+        # the host the block was cut from, as the allocation recorded it: this supervisor is itself pinned to the block
+        self.host = [c for x, _, y in (p.partition('-') for p in str(b.get('host') or '').split(',') if p) for c in range(int(x), int(y or x) + 1)]
+        self.over = b.get('mode') != 'auto' or not s.get('cpus') or set(s['cpus']) >= set(self.host)
+
+    def tick(self) -> bool:
+        """widen what has appeared since the last call; True while the boost holds the device"""
+        if time.time() >= self.until:
+            self.end()
+        if not self.over:
+            self.unit = self.unit or _unit_cgroup_dir(self.s)   # none until the runner has started the app unit
+            if self.unit is not None:
+                _set_unit_affinity(self.unit, self.host, keep=self.KEEP)
+        return not self.over
+
+    def end(self) -> None:
+        """to the block the session record names now: another device's `up` may have moved this one meanwhile"""
+        if not self.over and self.unit is not None:
+            try:
+                cur = read_session_raw() or {}
+            except OSError:
+                cur = {}   # the core does not answer: the list the launch was given
+            _set_unit_affinity(self.unit, (cur.get('id') == self.s.get('id') and cur.get('cpus')) or self.s['cpus'])
+        self.over = True
 
 
 CPU_BURST_FILE = Path('/etc/frostline/cpu-burst')
@@ -4695,11 +4730,13 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
 
 
 def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, update: Callable[..., None],
-                         run: Path, deadline: float):
+                         run: Path, deadline: float, boost: LaunchBoost | None = None):
     watch = ReadyWatch(s, grace=60.0)
     claim_deadline = deadline if (s.get('standby') or {}).get('claimed_at') else math.inf
     limit = min(time.time() + 120, claim_deadline)
-    _wait_app_ready(watch, proc, stop_file, limit, claim_deadline, on_candidate=update)
+    _wait_app_ready(watch, proc, stop_file, limit, claim_deadline, on_candidate=update, boost=boost)
+    if boost:
+        boost.end()
     home_wall = watch.ready()
     update(ready_by=watch.by or 'timeout', ready_detail=watch.detail,
            ready_wait_ms=watch.ready_wait_ms,
@@ -4840,8 +4877,9 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     first_ui = None
     deadline = (_claim_ui_deadline(s, time.time()) if (s.get('standby') or {}).get('claimed_at')   # lab 3 v198 (P2-9)
                 else time.time() + (s.get('ui_timeout') or 300))
+    boost = LaunchBoost(s)
     while time.time() < deadline and proc.poll() is None and not stop_file.exists():
-        if DEVICE:
+        if not boost.tick() and DEVICE:
             _repin_follow(s['id'])   # canon4.20 goal 3: moved while booting
         ev = timeline(run / 'run')
         if 'first-ui-frame' in ev:
@@ -4878,6 +4916,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     _claim_bound_check(s, stop_file, update)
     if first_ui is None and app and proc.poll() is None and not stop_file.exists():
         # lab 2 wave 1 (H11): a generic app without UI keeps its session (screenshots, logs, snapshot, doctor) to the bound
+        boost.end()
         s = read_session() or s
         boot = boot_breakdown(s, None)
         loader = early_exit_loader_line(s) if s.get('app_exited_before_ui') else (None, None)   # tooling r8: dyld's own words
@@ -4911,7 +4950,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         except OSError:
             pass
     if app:
-        return _supervise_app_ready(s, proc, stop_file, update, run, deadline)
+        return _supervise_app_ready(s, proc, stop_file, update, run, deadline, boost)
+    boost.end()
     watch = HomeWatch(s)   # the lab fixture's session (its harness's criteria)
     deadline = time.time() + 300
     while time.time() < deadline and proc.poll() is None and not stop_file.exists() and watch.ready() is None:
