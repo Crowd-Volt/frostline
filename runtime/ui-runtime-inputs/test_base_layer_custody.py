@@ -442,6 +442,9 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
         patch = mock.patch.object(blc, '_verdicts_module', return_value=verdicts)
         patch.start()
         self.addCleanup(patch.stop)
+        spawn = mock.patch.object(blc, '_background', return_value=True)   # the real one is a detached process that sleeps 90 s
+        self.background = spawn.start()
+        self.addCleanup(spawn.stop)
 
     def module(self, fail=False):
         calls = self.calls
@@ -485,6 +488,7 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
         _, again = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir)
         self.assertEqual((again['mode'], again['cache']), ('fast', 'hit'))
         self.assertEqual(again['fingerprint'], info['fingerprint'])
+        self.background.assert_called_once_with(self.layer, self.cache_dir, info['fast_key'])   # the full walk is still owed
 
     def test_the_background_walk_agrees_with_the_seal_and_catches_a_change(self):
         _, info = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir)
