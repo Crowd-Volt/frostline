@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 )
 
 // StateDir is the account's state folder: FROSTLINE_STATE, else ~/.local/state/frostline. XDG_STATE_HOME is not asked: the
@@ -28,10 +30,20 @@ const namespaceState = "/var/lib/frostline"
 // InNamespace says how to run a Python verb the core does not serve: inside the account's device namespace, so the verb sees
 // the state at the path the core and the devices see (setup, doctor and the rest read and write the runtime there). Every
 // installed box is this one model; the holder is made first when it is not up, and the launcher says why when it cannot be.
-func InNamespace(kit, state string, argv []string) (path string, args, env []string) {
+// The namespace is the account's, so nothing here names its state folder from HOME: the namespace service knows it from the
+// account's passwd entry. A FROSTLINE_STATE in the environment is passed on, and the service refuses it when it is another folder.
+func InNamespace(kit string, argv []string) (path string, args, env []string) {
 	launcher := filepath.Join(kit, "stack", "tools", "frostline_launch.py")
-	_ = exec.CommandContext(context.Background(), launcher, "up", "--state", state).Run() //nolint:gosec,errcheck // `enter` below reports it
-	env = append(os.Environ(), "FROSTLINE_HOME="+kit, "FROSTLINE_STATE="+namespaceState)
+	var named []string
+	if state := os.Getenv("FROSTLINE_STATE"); state != "" && filepath.Clean(state) != namespaceState {
+		named = []string{"--state", filepath.Clean(state)}
+	}
+	_ = exec.CommandContext(context.Background(), launcher, append([]string{"up"}, named...)...).Run() //nolint:gosec,errcheck // `enter` below reports it
+	// The person's own values are dropped, not shadowed: of two entries of one name Python reads the first.
+	env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "FROSTLINE_HOME=") || strings.HasPrefix(entry, "FROSTLINE_STATE=")
+	})
+	env = append(env, "FROSTLINE_HOME="+kit, "FROSTLINE_STATE="+namespaceState)
 	python, client := LegacyClient(kit, argv)
-	return launcher, append([]string{"enter", "--", python}, client...), env
+	return launcher, append(append(append([]string{"enter"}, named...), "--", python), client...), env
 }

@@ -9,7 +9,8 @@ Reply     {"ok": true, ...} or {"ok": false, "err": "<one line>", "code": "<clas
 
 Operations of version 1 (frostline_nsd.OPS is the table; a new operation is one row there and one section in LAUNCHER.md):
   hello                                  who the service thinks you are, which kit it serves, whether your namespace is up
-  ns.up      {state}                     make (or find) the account's mount namespace; idempotent
+  ns.up      {state?}                    make (or find) the account's mount namespace; idempotent. The state folder is the
+                                         account's own (~/.local/state/frostline by its passwd entry): naming another is refused
   ns.down    {uid?}                      forget the namespace (root may name a uid); processes inside keep it until they exit
   ns.selftest                            make a throwaway namespace and mount in it; the installer's check
   mount      {argv}                      one of the three mount verbs, made inside the account's namespace (a launch's own folders)

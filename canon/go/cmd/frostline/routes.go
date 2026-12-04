@@ -48,7 +48,7 @@ func kitEnvironment(kit string) []string {
 
 // executeLegacyCaller runs a verb the core does not serve through the kit's Python client, as this account.
 func executeLegacyCaller(kit string, argv []string) int {
-	path, args, env := local.InNamespace(kit, local.StateDir(), argv)
+	path, args, env := local.InNamespace(kit, argv)
 	return execute(path, args, env)
 }
 

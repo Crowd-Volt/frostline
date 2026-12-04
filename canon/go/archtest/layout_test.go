@@ -122,7 +122,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/rn.go":                       4922,
 	"cmd/frostline/rn_linux.go":                 637,
 	"cmd/frostline/rn_other.go":                 325,
-	"cmd/frostline/routes.go":                   9902,
+	"cmd/frostline/routes.go":                   9884,
 	"cmd/frostline/screenshot.go":               3403,
 	"cmd/frostline/serve_linux.go":              3192,
 	"cmd/frostline/serve_other.go":              283,

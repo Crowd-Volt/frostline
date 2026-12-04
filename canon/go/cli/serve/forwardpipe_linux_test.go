@@ -54,10 +54,10 @@ func fwdBox(t *testing.T, script string, with ...func(*ForwardPipe, *Broker)) (*
 	if err = os.WriteFile(agent, []byte("#!/bin/sh\n"+script), 0o700); err != nil { //nolint:gosec // a test's own program
 		t.Fatal(err)
 	}
-	broker := &Broker{Kit: "/kit", State: "/state", Grace: 400 * time.Millisecond, Cgroup: peerCgroup(os.Getpid()),
+	broker := &Broker{Kit: "/kit", Grace: 400 * time.Millisecond, Cgroup: peerCgroup(os.Getpid()),
 		Env: []string{"PATH=/usr/bin:/bin"},
-		Launch: func(kit, state string, argv []string) (string, []string, []string) {
-			return agent, argv, []string{"PATH=/usr/bin:/bin", "SSH_ORIGINAL_COMMAND=x", "UNLISTED=1", "FROSTLINE_HOME=" + kit, "FROSTLINE_STATE=" + state, "XDG_RUNTIME_DIR=/run/user/1"}
+		Launch: func(kit string, argv []string) (string, []string, []string) {
+			return agent, argv, []string{"PATH=/usr/bin:/bin", "SSH_ORIGINAL_COMMAND=x", "UNLISTED=1", "FROSTLINE_HOME=" + kit, "FROSTLINE_STATE=/state", "XDG_RUNTIME_DIR=/run/user/1"}
 		}}
 	sock := filepath.Join(dir, "forward.sock")
 	pipe := &ForwardPipe{Socket: sock, Audit: &fwdAudit{}}

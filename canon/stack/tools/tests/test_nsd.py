@@ -621,6 +621,122 @@ class Cgroups(unittest.TestCase):
                 N.cgroup_procs_of(peer(cgroup=bad))
 
 
+def unused() -> socket.socket:
+    """The connection of an operation that is refused or answered before it reads or writes one."""
+    return mock.create_autospec(socket.socket, instance=True)
+
+
+class OneNamespaceAnAccount(unittest.TestCase):
+    """The namespace is the account's: no caller's environment moves it or ends it. 4.38.18: a call under another HOME removed the
+    account's namespace (or replaced it with one for the other folder), and every later launch hung until the core was restarted."""
+
+    HOME = "/home/someone"
+    OWN = "/home/someone/.local/state/frostline"
+    FOREIGN = (
+        "/tmp/other-home/.local/state/frostline",
+        "/home/someone",
+        "/var/lib/frostline",
+        "relative/state",
+        7,
+    )
+
+    def account(self) -> contextlib.AbstractContextManager[object]:
+        return mock.patch.object(
+            N, "account_of", return_value=(1000, 1000, "someone", self.HOME)
+        )
+
+    def test_the_state_folder_is_the_accounts_own(self) -> None:
+        for named in (
+            None,
+            self.OWN,
+            self.OWN + "/",
+            "/home//someone/./.local/state/frostline",
+        ):
+            self.assertEqual(N.own_state(named, self.HOME), self.OWN, named)
+        with (
+            scratch_dir() as d
+        ):  # a home that is a link: either name of the folder is the folder
+            os.makedirs(os.path.join(d, "disk/.local/state/frostline"))
+            os.symlink(os.path.join(d, "disk"), os.path.join(d, "home"))
+            own = os.path.join(d, "home/.local/state/frostline")
+            self.assertEqual(
+                N.own_state(
+                    os.path.join(d, "disk/.local/state/frostline"),
+                    os.path.join(d, "home"),
+                ),
+                own,
+            )
+        for named in self.FOREIGN:
+            with self.assertRaises(N.Refused) as no:
+                N.own_state(named, self.HOME)
+            self.assertEqual(no.exception.code, "state", named)
+
+    def test_a_request_that_names_another_folder_touches_nothing(self) -> None:
+        for named in self.FOREIGN:
+            with (
+                self.account(),
+                mock.patch.object(N, "ensure_ns") as ensure,
+                mock.patch.object(N, "down_ns") as down,
+                mock.patch.object(N, "ns_alive", return_value=True),
+                mock.patch.object(N, "Spawn") as spawn,
+            ):
+                with self.assertRaises(N.Refused):
+                    N.op_up(unused(), peer(), {"state": named}, [])
+                for kind in ("core", "enter"):
+                    with self.assertRaises(N.Refused):
+                        N.op_spawn(unused(), peer(), {"kind": kind, "state": named}, [])
+                ensure.assert_not_called()
+                down.assert_not_called()
+                spawn.assert_not_called()
+
+    def test_up_builds_for_the_accounts_own_folder_named_or_not(self) -> None:
+        for req in ({}, {"state": self.OWN}):
+            with (
+                self.account(),
+                mock.patch.object(N, "ensure_ns", return_value={}) as ensure,
+            ):
+                self.assertTrue(N.op_up(unused(), peer(), req, [])["ok"])
+            ensure.assert_called_once_with(1000, 1000, "someone", self.OWN)
+
+    @contextlib.contextmanager
+    def other_kits_namespace(
+        self, build: BaseException | Callable[..., dict[str, object]]
+    ) -> Generator[tuple[mock.MagicMock, Path]]:
+        """ensure_ns finds a live namespace of another kit (holder 4242); `build` is its builder. -> (end_holder, the record)."""
+        with scratch_dir() as d:
+            record = Path(d, "record.json")
+            record.write_text(json.dumps({"kit": "/old/kit"}))
+            with (
+                mock.patch.object(N, "account_dir", return_value=d),
+                mock.patch.object(N, "make_account_dir"),
+                mock.patch.object(N, "holder_of", return_value=4242),
+                mock.patch.object(N, "_build_and_bind", side_effect=build),
+                mock.patch.object(N, "end_holder") as end,
+            ):
+                yield end, record
+
+    def test_a_build_that_fails_leaves_the_account_the_namespace_it_had(self) -> None:
+        with self.other_kits_namespace(N.Refused("no state folder")) as (end, record):
+            with self.assertRaises(N.Refused):
+                N.ensure_ns(1000, 1000, "someone", self.OWN)
+            end.assert_not_called()
+            self.assertTrue(record.exists())
+
+    def test_the_old_namespace_ends_only_after_the_new_one_stands(self) -> None:
+        ended_before: list[int] = []
+
+        def build(*_: object) -> dict[str, object]:
+            ended_before.append(end.call_count)
+            return {"holder": 5}
+
+        with self.other_kits_namespace(build) as (end, _record):
+            self.assertEqual(
+                N.ensure_ns(1000, 1000, "someone", self.OWN), {"holder": 5}
+            )
+            end.assert_called_once_with(4242)
+        self.assertEqual(ended_before, [0])
+
+
 class Server(unittest.TestCase):
     """handle(): one connection, in a thread here (the real service forks a worker)."""
 

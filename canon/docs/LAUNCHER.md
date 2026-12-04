@@ -48,7 +48,7 @@ mount the service recorded as trusted.
 | Operation | What it does | Who |
 |---|---|---|
 | `hello` | the caller as the service sees it, the kit it serves, whether the account's namespace is up | anyone |
-| `ns.up {state}` | make (or find) the account's namespace; idempotent. A different kit or state folder replaces it | an account, not a device process |
+| `ns.up {state?}` | make (or find) the account's namespace; idempotent. Its state folder is the account's own (`~/.local/state/frostline` by its passwd entry): a request, here or on a `spawn`, that names another folder (another `HOME` or `FROSTLINE_STATE`) is refused before anything is touched. A namespace of another kit, or of a changed team, is replaced, and ends only after the new one stands | an account, not a device process |
 | `ns.down {uid?}` | forget the namespace (processes inside keep it until they exit); root names a uid (the installer, at a kit switch) | an account, root |
 | `ns.refresh {uid?}` | mount into the live namespace what was published for the account since it was built (a view, a dyld cache), so its running core sees it; `up` does the same when it finds the namespace for this kit. `frostline_store.py publish` and `attach` ask for it. It replaces and detaches nothing | an account, root |
 | `store.prune {dry_run?, uid?}` | the account's published shared caches that no installed kit admitted and no running device leases or maps (`frostline_store.py prune`): listed, and removed only with `dry_run: false`. `frostline gc` asks it | an account, root (names the uid) |

@@ -3,7 +3,8 @@
 no AppArmor label, and it makes no namespace and no mount itself. Everything privileged is done by frostline_nsd.py (root, started
 by systemd on the first connection to /run/frostline-nsd/nsd.sock), which takes the caller's identity from the kernel.
 
-  up      --state DIR                     make sure the account's namespace exists (idempotent)
+  up      [--state DIR]                   make sure the account's namespace exists (idempotent). Its state folder is the account's
+                                          own (~/.local/state/frostline by its passwd entry); a DIR that is another folder is refused
   core    --state DIR -- ARGS             the account's core: the kit's libexec/frostline-core ARGS, in the account's namespace, as
                                           the account, with the socket-activation descriptors and the unit's notifications intact.
                                           The program is fixed; only ARGS are the caller's.
@@ -17,10 +18,11 @@ by systemd on the first connection to /run/frostline-nsd/nsd.sock), which takes 
                                           devpts namespaces, the account's session hidden, Landlock, no capability, no supplementary
                                           group, no_new_privs. The program is the service's (frostline_tree.py tree); only the
                                           worker script, its arguments and its environment are the caller's
-  enter   [--cwd D --stdout F --stderr F] -- PROGRAM ARGS
+  enter   [--cwd D --stdout F --stderr F --state DIR] -- PROGRAM ARGS
                                           a kit tool (python3 + a file under <kit>/stack/tools) in the account's namespace, as the
                                           account, with no capability: the Python verbs the core does not serve, a unit's ExecStopPost.
-                                          A caller outside a user session (a CI job) is run again as a unit of its user manager
+                                          A caller outside a user session (a CI job) is run again as a unit of its user manager.
+                                          --state: the folder the caller's environment names, refused unless it is the account's
   selftest | status | down
 
 Every process the service starts for one of these is the account's own, placed in the caller's cgroup (the unit that asked owns it),
@@ -344,11 +346,9 @@ def from_a_user_session(args: list[str]) -> int:
 
 def op_up(args: list[str]) -> int:
     opts, _ = parse_opts(args + ["--"], ("state",))
-    if "state" not in opts:
-        raise Refused("up needs --state DIR")
     if inside_namespace():
         return 0
-    ask("ns.up", state=opts["state"])
+    ask("ns.up", **({"state": opts["state"]} if "state" in opts else {}))
     return 0
 
 
@@ -374,7 +374,7 @@ def op_supervise(args: list[str]) -> int:
 
 
 def op_enter(args: list[str]) -> int:
-    opts, rest = parse_opts(args, ("cwd", "stdout", "stderr"))
+    opts, rest = parse_opts(args, ("cwd", "stdout", "stderr", "state"))
     if not own_cgroup().startswith("/user.slice/"):
         return from_a_user_session(["enter", *args])
     os.environ.pop(REENTERED, None)
@@ -384,6 +384,7 @@ def op_enter(args: list[str]) -> int:
         cwd=abs_opt(opts, "cwd"),
         stdout=abs_opt(opts, "stdout"),
         stderr=abs_opt(opts, "stderr"),
+        state=opts.get("state"),
     )
 
 

@@ -16,7 +16,6 @@ import (
 	"syscall"
 
 	"frostline/api/local"
-	clilocal "frostline/cli/local"
 )
 
 // RunMCPBroker is the hidden front command `_mcp-broker` that the member's frostline-mcp-broker.service (a user unit) runs. It serves
@@ -79,7 +78,7 @@ func RunForwardBroker(ctx context.Context, errs io.Writer, kit string, protect f
 		_, _ = fmt.Fprintln(errs, "frostline: the forward broker could not make itself non-dumpable:", err)
 		return 2
 	}
-	broker := &Broker{Log: slog.New(slog.NewTextHandler(errs, nil)), Kit: kit, State: clilocal.StateDir(), Cgroup: MemberCgroup(os.Getuid()), Env: os.Environ()}
+	broker := &Broker{Log: slog.New(slog.NewTextHandler(errs, nil)), Kit: kit, Cgroup: MemberCgroup(os.Getuid()), Env: os.Environ()}
 	return runBroker(ctx, errs, func(stop context.Context) error { return broker.Serve(stop, listener) })
 }
 

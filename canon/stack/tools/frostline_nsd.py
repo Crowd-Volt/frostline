@@ -247,6 +247,25 @@ def account_state(state: str, uid: int) -> str:
     return real
 
 
+def own_state(named: object, home: str) -> str:
+    """The one state folder a namespace of the account is built for: its own, `<home>/.local/state/frostline` by its passwd entry
+    (the core's unit, the installer and the store all mean that one). A request may name it or leave it out. Any other folder (a
+    client under another HOME or FROSTLINE_STATE) is refused before anything is touched: the namespace is the account's, and what a
+    caller's environment says can neither move it nor end it. -> the account's state folder, as the service names it."""
+    own = os.path.join(os.path.normpath(home), ".local", "state", "frostline")
+    if named is None:
+        return own
+    if not isinstance(named, str) or not named.startswith("/") or "\0" in named:
+        raise Refused("the state folder must be an absolute path", "state")
+    want = os.path.normpath(named)
+    if want != own and os.path.realpath(want) != os.path.realpath(own):
+        raise Refused(
+            f"this account's Frostline state is {own}, not {want}: unset FROSTLINE_STATE",
+            "state",
+        )
+    return own
+
+
 def store_root() -> str | None:
     try:
         with open(STORE_POINTER) as f:
@@ -575,10 +594,14 @@ def down_ns(uid: int) -> None:
     except OSError:
         pass
     if pid is not None:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        end_holder(pid)
+
+
+def end_holder(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 def pin_below(base: str, rel: str, want_dir: bool) -> int:
@@ -867,7 +890,8 @@ def write_record(uid: int, rec: dict[str, Any]) -> None:
 def ensure_ns(
     uid: int, gid: int, name: str, state_arg: str, wrapper: str = WRAPPER
 ) -> dict[str, Any]:
-    """The account's namespace: the one that exists for this kit and state, else a new one. -> the record."""
+    """The account's namespace: the one that exists for this kit and state, else a new one. -> the record. The one it replaces (another
+    kit, a changed team) ends only after the new one stands: a build that fails leaves the account what it had."""
     make_account_dir(uid)
     with open(os.path.join(account_dir(uid), "lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # two callers must not both build one
@@ -893,8 +917,11 @@ def ensure_ns(
         ):
             refresh_ns(uid, gid, name)  # views published since it was built
             return read_record(uid) or rec
-        down_ns(uid)
-        return _build_and_bind(uid, gid, name, want, wrapper)
+        old = holder_of(uid, rec)
+        new = _build_and_bind(uid, gid, name, want, wrapper)
+        if old is not None:
+            end_holder(old)
+        return new
 
 
 def _build_and_bind(
@@ -1025,7 +1052,7 @@ def join_ns(uid: int) -> None:
     pid = holder_of(uid)
     if pid is None:
         raise Refused(
-            "the account's namespace is not up (frostline_launch.py up --state DIR)",
+            "the account's namespace is not up (frostline_launch.py up)",
             "no-namespace",
         )
     start = start_time(pid)
@@ -1033,7 +1060,7 @@ def join_ns(uid: int) -> None:
         fd = os.open(f"/proc/{pid}/ns/mnt", os.O_RDONLY | os.O_CLOEXEC)
     except OSError as e:
         raise Refused(
-            "the account's namespace is not up (frostline_launch.py up --state DIR)",
+            "the account's namespace is not up (frostline_launch.py up)",
             "no-namespace",
         ) from e
     try:
@@ -1624,11 +1651,8 @@ def op_up(
     conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
 ) -> Reply:
     check_kit(req)
-    uid, gid, name, _ = account_of(peer)
-    state = req.get("state")
-    if not isinstance(state, str):
-        raise Refused("ns.up needs state")
-    rec = ensure_ns(uid, gid, name, state)
+    uid, gid, name, home = account_of(peer)
+    rec = ensure_ns(uid, gid, name, own_state(req.get("state"), home))
     return {"ok": True, "real_state": rec.get("real_state")}
 
 
@@ -1809,14 +1833,14 @@ def op_spawn(
             )  # the unit's first and only process (or its ExecStopPost)
     check_kit(req)
     uid, gid, name, home = account_of(peer)
+    state = own_state(
+        req.get("state"), home
+    )  # a spawn that names another folder runs nothing
     if kind == "core":
-        state = req.get("state")
-        if not isinstance(state, str):
-            raise Refused("core needs state")
         ensure_ns(uid, gid, name, state)
     elif not ns_alive(uid):
         raise Refused(
-            "the account's namespace is not up (frostline_launch.py up --state DIR)",
+            "the account's namespace is not up (frostline_launch.py up)",
             "no-namespace",
         )
     spawn = Spawn(kind, req, fds, peer)

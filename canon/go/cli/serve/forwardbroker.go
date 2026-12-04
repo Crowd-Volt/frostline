@@ -43,10 +43,9 @@ const brokerFrameMax = 64 << 10
 type Broker struct {
 	Log    *slog.Logger // nil discards
 	Kit    string       // the kit the agent comes from
-	State  string       // the account's state folder
 	Cgroup string       // the peer's required /proc/PID/cgroup line, without the newline (the member's serve unit: MemberCgroup)
 	// Launch says how the agent's front verb is started (agentCommand when nil); tests replace it.
-	Launch  func(kit, state string, argv []string) (path string, args, env []string)
+	Launch  func(kit string, argv []string) (path string, args, env []string)
 	Env     []string
 	Grace   time.Duration // default 5 s
 	Max     int           // forwards at once (default 8)
@@ -62,8 +61,8 @@ func MemberCgroup(uid int) string {
 }
 
 // agentCommand is how the member's own forward agent starts: inside the namespace of the account's core. No sudo.
-func agentCommand(kit, state string, argv []string) (path string, args, env []string) {
-	return clilocal.InNamespace(kit, state, argv)
+func agentCommand(kit string, argv []string) (path string, args, env []string) {
+	return clilocal.InNamespace(kit, argv)
 }
 
 // Serve accepts connections until ctx ends.
@@ -197,7 +196,7 @@ func (b *Broker) run(ctx context.Context, in io.Reader, frames *brokerOut, conn 
 	if launch == nil {
 		launch = agentCommand
 	}
-	path, args, env := launch(b.Kit, b.State, words.AgentArgv())
+	path, args, env := launch(b.Kit, words.AgentArgv())
 	command := exec.CommandContext(context.WithoutCancel(ctx), path, args...) // #nosec G204 -- the member's own front verb with checked words
 	command.Env = keepEnv(env)
 	command.Dir = "/"
