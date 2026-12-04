@@ -85,8 +85,9 @@ type supervisor struct {
 	tlReader *bufio.Reader
 	bootNext float64
 
-	sessRev int64 // the revision of the session record last parsed
-	repinOn bool
+	sessRev   int64 // the revision of the session record last parsed
+	repinOn   bool
+	appCgroup string // the app unit's cgroup directory, once found
 
 	execHost  bool
 	execIdleS float64
@@ -690,7 +691,11 @@ func (s *supervisor) repinCheck() {
 	hasCpus := len(cur.Cpus) > 0 && string(cur.Cpus) != "null" && string(cur.Cpus) != "[]"
 	moved := cur.CPUBudget.MovedAt
 	s.repinOn = cur.ID == s.sid && hasCpus && moved > 0 && wall()-moved <= 600
-	if s.repinOn {
+	if !s.repinOn {
+		return
+	}
+	var cpus []int
+	if json.Unmarshal(cur.Cpus, &cpus) != nil || (s.cur == nil && s.repinNeeded(cpus)) {
 		s.request("repin", nil)
 	}
 }
