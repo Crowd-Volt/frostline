@@ -228,7 +228,9 @@ func (c *Client) TeamAdd(ctx context.Context, name string) (Member, error) {
 // Removed is the answer to `team.remove`.
 type Removed struct {
 	Removed string `json:"removed"`
-	Ended   struct {
+	// Problems are what could not be ended (a store view that stays mounted): the account is off the team all the same.
+	Problems []string `json:"problems,omitempty"`
+	Ended    struct {
 		Devices int `json:"devices"`
 	} `json:"ended"`
 }

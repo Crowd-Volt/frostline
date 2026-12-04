@@ -258,7 +258,7 @@ def own_state(named: object, home: str) -> str:
     if not isinstance(named, str) or not named.startswith("/") or "\0" in named:
         raise Refused("the state folder must be an absolute path", "state")
     want = os.path.normpath(named)
-    if want != own and os.path.realpath(want) != os.path.realpath(own):
+    if want != own:  # text only: root walks no path a caller chose (REVIEW-2112 2)
         raise Refused(
             f"this account's Frostline state is {own}, not {want}: unset FROSTLINE_STATE",
             "state",
@@ -887,11 +887,32 @@ def write_record(uid: int, rec: dict[str, Any]) -> None:
     os.replace(tmp, record_file(uid))
 
 
+def core_file(uid: int) -> str:
+    return os.path.join(account_dir(uid), "core")
+
+
+def core_runs(uid: int) -> bool:
+    """The core this service last started for the account still runs (same pid, same start time)."""
+    try:
+        with open(core_file(uid)) as f:
+            pid, start = (int(word) for word in f.read().split())
+    except (OSError, ValueError):
+        return False
+    return start_time(pid) == start
+
+
 def ensure_ns(
-    uid: int, gid: int, name: str, state_arg: str, wrapper: str = WRAPPER
+    uid: int,
+    gid: int,
+    name: str,
+    state_arg: str,
+    wrapper: str = WRAPPER,
+    for_core: bool = False,
 ) -> dict[str, Any]:
     """The account's namespace: the one that exists for this kit and state, else a new one. -> the record. The one it replaces (another
-    kit, a changed team) ends only after the new one stands: a build that fails leaves the account what it had."""
+    kit, a changed team) ends only after the new one stands: a build that fails leaves the account what it had. While the account's core
+    runs, only a start of the core replaces a live one: a core stays in the namespace it started in, and every launch after a build under
+    it waits for a first frame that never comes (REVIEW-2112 1: a plain `up` after a team or account change)."""
     make_account_dir(uid)
     with open(os.path.join(account_dir(uid), "lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # two callers must not both build one
@@ -901,12 +922,12 @@ def ensure_ns(
             rec.get("state_arg") == want
             or rec.get("real_state") == os.path.realpath(want)
         )
-        if (
-            rec
+        live = rec is not None and ns_alive(uid)
+        current = (
+            live
             and rec.get("kit") == KIT
             and rec.get("name") == name
             and same_state
-            and ns_alive(uid)
             and (
                 (
                     rec.get("net") == ARB.net_of(uid)
@@ -914,8 +935,17 @@ def ensure_ns(
                 )
                 or ARB.holds_any(uid)
             )  # a range or a team changed by `team` is taken at the next build: not under devices that run
-        ):
-            refresh_ns(uid, gid, name)  # views published since it was built
+        )
+        if live and (current or not for_core and core_runs(uid)):
+            if not current:
+                print(
+                    f"frostline-nsd: uid {uid}: its namespace is out of date and its core runs in it; "
+                    "the next start of the core builds a new one",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            if rec.get("kit") == KIT:
+                refresh_ns(uid, gid, name)  # views published since it was built
             return read_record(uid) or rec
         old = holder_of(uid, rec)
         new = _build_and_bind(uid, gid, name, want, wrapper)
@@ -1837,7 +1867,7 @@ def op_spawn(
         req.get("state"), home
     )  # a spawn that names another folder runs nothing
     if kind == "core":
-        ensure_ns(uid, gid, name, state)
+        ensure_ns(uid, gid, name, state, for_core=True)
     elif not ns_alive(uid):
         raise Refused(
             "the account's namespace is not up (frostline_launch.py up)",
@@ -1883,6 +1913,9 @@ def op_spawn(
             os._exit(status)
     os.close(errw)
     ARB.slot_child(slot, pid)
+    if kind == "core":
+        with open(core_file(uid), "w") as f:
+            f.write(f"{pid} {start_time(pid)}")
     for fd in fds:
         os.close(fd)
     fds.clear()

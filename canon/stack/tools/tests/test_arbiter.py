@@ -431,6 +431,27 @@ class Teardown(unittest.TestCase):
         self.assertTrue(any("detach --uid" in w for w in words))
         self.assertTrue(any("disable-linger" in w for w in words))
 
+    def test_a_store_view_that_stays_mounted_is_reported(self) -> None:
+        def fake(argv: list[str], timeout: float = 600) -> mock.Mock:
+            if "detach" in argv:
+                return mock.Mock(
+                    returncode=2, stdout="", stderr="frostline_store: still mounted: /v"
+                )
+            return mock.Mock(returncode=0)
+
+        with (
+            box(doc({MYNAME: member()})) as d,
+            mock.patch.object(ARB, "root_run", fake),
+            mock.patch.object(N, "down_ns"),
+            mock.patch.object(N, "make_account_dir"),
+            mock.patch.object(N, "account_dir", return_value=d),
+            mock.patch.object(ARB, "reapply_slices"),
+        ):
+            problems = ARB.end_member(ME + 50, "gone")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("detach the store view", problems[0])
+        self.assertIn("still mounted: /v", problems[0])
+
     def test_a_supervisor_is_killed_only_while_it_is_the_one_the_slot_named(
         self,
     ) -> None:

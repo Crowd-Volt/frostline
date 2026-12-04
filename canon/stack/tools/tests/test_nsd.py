@@ -655,17 +655,18 @@ class OneNamespaceAnAccount(unittest.TestCase):
             self.assertEqual(N.own_state(named, self.HOME), self.OWN, named)
         with (
             scratch_dir() as d
-        ):  # a home that is a link: either name of the folder is the folder
+        ):  # a path the caller chose is never walked: another name of the folder is refused (REVIEW-2112 2)
             os.makedirs(os.path.join(d, "disk/.local/state/frostline"))
             os.symlink(os.path.join(d, "disk"), os.path.join(d, "home"))
-            own = os.path.join(d, "home/.local/state/frostline")
-            self.assertEqual(
+            with (
+                mock.patch.object(N.os.path, "realpath") as walked,
+                self.assertRaises(N.Refused),
+            ):
                 N.own_state(
                     os.path.join(d, "disk/.local/state/frostline"),
                     os.path.join(d, "home"),
-                ),
-                own,
-            )
+                )
+            walked.assert_not_called()
         for named in self.FOREIGN:
             with self.assertRaises(N.Refused) as no:
                 N.own_state(named, self.HOME)
@@ -721,6 +722,29 @@ class OneNamespaceAnAccount(unittest.TestCase):
                 N.ensure_ns(1000, 1000, "someone", self.OWN)
             end.assert_not_called()
             self.assertTrue(record.exists())
+
+    def test_a_running_core_keeps_its_namespace_until_it_starts_again(self) -> None:
+        built: list[str] = []
+
+        def build(*_: object) -> dict[str, object]:
+            built.append("new")
+            return {"holder": 5}
+
+        with self.other_kits_namespace(build) as (end, record):
+            running = record.with_name("core")
+            running.write_text(f"{os.getpid()} {N.start_time(os.getpid())}")
+            # a plain `up` (REVIEW-2112 1: a team or account change) leaves the core where it is
+            self.assertEqual(
+                N.ensure_ns(1000, 1000, "someone", self.OWN), {"kit": "/old/kit"}
+            )
+            self.assertEqual((built, end.call_count), ([], 0))
+            # the core's own start replaces it
+            N.ensure_ns(1000, 1000, "someone", self.OWN, for_core=True)
+            self.assertEqual((built, end.call_count), (["new"], 1))
+            # and with no core running, so does a plain `up`
+            running.write_text(f"{os.getpid()} 1")
+            N.ensure_ns(1000, 1000, "someone", self.OWN)
+            self.assertEqual(built, ["new", "new"])
 
     def test_the_old_namespace_ends_only_after_the_new_one_stands(self) -> None:
         ended_before: list[int] = []

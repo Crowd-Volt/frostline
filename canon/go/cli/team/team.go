@@ -346,12 +346,19 @@ func (r *run) remove(ctx context.Context, call *teamCall) int {
 	if err != nil {
 		return r.failed(err, "remove", call.name)
 	}
+	code := 0
+	if len(removed.Problems) > 0 { // off the team, but something of the account's is left on the box: the admin must hear it
+		code = 1
+	}
 	if r.json {
 		_ = json.NewEncoder(r.Out).Encode(removed)
-		return 0
+		return code
 	}
 	_, _ = fmt.Fprintf(r.Out, "%s: serve stopped, %d devices ended, off the team (its home and state stay; tokens stay unusable until it is added again)\n", call.name, removed.Ended.Devices)
-	return 0
+	for _, problem := range removed.Problems {
+		_, _ = fmt.Fprintf(r.Err, "frostline: team remove %s: left behind: %s\n", call.name, problem)
+	}
+	return code
 }
 
 func (r *run) set(ctx context.Context, call *teamCall) int {

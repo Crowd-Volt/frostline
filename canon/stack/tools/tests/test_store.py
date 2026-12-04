@@ -774,5 +774,36 @@ class Publish(unittest.TestCase):
         self.assertEqual(len(report["published"]), 2)
 
 
+class Unmount(unittest.TestCase):
+    """REVIEW-2112 3: an idmapped bind of the store's own file system is no mount point to os.path.ismount, so `detach` said ok
+    and left a removed member's views mounted."""
+
+    def views(
+        self, table: list[list[str]], rc: int = 0
+    ) -> tuple[bool, list[list[str]]]:
+        ran: list[list[str]] = []
+
+        def run(argv: list[str], **_: object) -> mock.Mock:
+            ran.append(argv)
+            return mock.Mock(returncode=rc)
+
+        with (
+            mock.patch.object(S, "mounts_under", side_effect=table),
+            mock.patch.object(S.os.path, "ismount", return_value=False),
+            mock.patch.object(S.subprocess, "run", run),
+        ):
+            return S.unmount(Path("/nowhere/store.d/7")), ran
+
+    def test_every_mount_at_the_view_goes(self) -> None:
+        point = "/nowhere/store.d/7"
+        gone, ran = self.views([[point], [point], [point + "/below"]])
+        self.assertTrue(gone)
+        self.assertEqual(ran, [["/usr/bin/umount", point]] * 2)
+
+    def test_a_view_that_cannot_be_unmounted_is_said(self) -> None:
+        gone, ran = self.views([["/nowhere/store.d/7"]], rc=32)
+        self.assertEqual((gone, len(ran)), (False, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -614,6 +614,16 @@ def mounts_under(prefix: str) -> list[str]:
     ]
 
 
+def unmount(view: Path) -> bool:
+    """Unmount whatever is mounted at `view`; False when something stays. An idmapped bind of the same file system is no mount
+    point to os.path.ismount (REVIEW-2112 3: `detach` answered ok and left every view mounted), so the kernel's table is read."""
+    point = os.path.realpath(view)
+    while point in mounts_under(point):
+        if subprocess.run(["/usr/bin/umount", point], check=False).returncode:
+            return False
+    return True
+
+
 def namespace_mounts(uid: int) -> list[tuple[str, str, str]]:
     """[(mount point, root within its file system, major:minor)] of the account's live namespace (what its holder sees: the mounts the
     service and the launches made there are not in this one), [] when the account has none."""
@@ -686,8 +696,10 @@ def ensure_own(store: Path, uid: int) -> None:
     mine, marker = top / str(uid), top / f"{uid}.name"
     if mine.exists() and (not marker.exists() or marker.read_text().strip() != name):
         for view in (view_dir(store, uid, True), view_dir(store, uid)):
-            if os.path.ismount(view):
-                subprocess.run(["/usr/bin/umount", str(view)], check=False)
+            if not unmount(view):
+                die(
+                    f"{view} is still mounted: the folder of the uid's earlier account stays"
+                )
         mine.rename(top / f".retired-{uid}-{secrets.token_hex(4)}")
     for rel in ("", "protected", *KEYED):
         d = mine / rel
@@ -1350,8 +1362,8 @@ def attach(args: argparse.Namespace) -> int:
         os.chmod(view.parent, 0o755)
         view.mkdir(mode=0o755, exist_ok=True)
         if not is_view(view, source):
-            if os.path.ismount(view):
-                subprocess.run(["/usr/bin/umount", str(view)], check=False)
+            if not unmount(view):
+                die(f"{view} shows something else and cannot be unmounted")
             rc = subprocess.run(
                 [
                     "/usr/bin/mount",
@@ -1396,10 +1408,13 @@ def detach(args: argparse.Namespace) -> int:
     require_root()
     uid, _ = resolve_uid(args)
     store = store_dir(args.store)
-    for own in (True, False):
-        view = view_dir(store, uid, own)
-        if os.path.ismount(view):
-            subprocess.run(["/usr/bin/umount", str(view)], check=False)
+    left = [
+        str(view)
+        for view in (view_dir(store, uid, True), view_dir(store, uid))
+        if not unmount(view)
+    ]
+    if left:
+        die("still mounted: " + ", ".join(left))
     print(json.dumps({"ok": True, "view": str(view_dir(store, uid))}))
     return 0
 

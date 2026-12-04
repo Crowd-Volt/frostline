@@ -31,6 +31,7 @@ type fakeArbiter struct {
 	err     error // returned by every call when set
 	minted  string
 	calls   []string
+	left    []string // what a removal could not end
 	devices []arbiter.Device
 	listing arbiter.Listing
 	member  arbiter.Member
@@ -65,7 +66,7 @@ func (f *fakeArbiter) TeamAdd(_ context.Context, name string) (arbiter.Member, e
 
 func (f *fakeArbiter) TeamRemove(_ context.Context, name string, force bool) (arbiter.Removed, error) {
 	var r arbiter.Removed
-	r.Removed, r.Ended.Devices = name, 2
+	r.Removed, r.Ended.Devices, r.Problems = name, 2, f.left
 	return r, f.note("remove %s force=%t", name, force)
 }
 
@@ -111,6 +112,20 @@ func newEnv(t *testing.T, euid int) (*Env, *fakeArbiter, *bytes.Buffer, *bytes.B
 
 func runTeam(env *Env, jsonMode bool, argv ...string) int {
 	return Run(context.Background(), env, argv, jsonMode)
+}
+
+// REVIEW-2129 N1: what a removal could not end reaches the admin, and the command does not answer success.
+func TestTeamRemoveSaysWhatItLeftBehind(t *testing.T) {
+	for _, jsonMode := range []bool{false, true} {
+		env, fake, out, errOut := newEnv(t, 0)
+		fake.left = []string{"detach the store view: still mounted: /v/1005"}
+		if code := runTeam(env, jsonMode, "remove", "alice"); code != 1 {
+			t.Fatalf("code %d: %s %s", code, out, errOut)
+		}
+		if said := out.String() + errOut.String(); !strings.Contains(said, "still mounted: /v/1005") || !strings.Contains(out.String(), "alice") {
+			t.Fatalf("%q", said)
+		}
+	}
 }
 
 func TestTeamAddMintsAndPrintsTheInvite(t *testing.T) {

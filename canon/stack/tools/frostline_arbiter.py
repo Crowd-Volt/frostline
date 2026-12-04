@@ -1231,9 +1231,9 @@ def end_member(uid: int, name: str) -> list[str]:
             N.down_ns(uid)
 
     step("forget the namespace", forget)
-    step(
-        "detach the store view",
-        lambda: root_run(
+
+    def detach_view() -> None:
+        done = root_run(
             [
                 "/usr/bin/python3",
                 "-B",
@@ -1243,8 +1243,11 @@ def end_member(uid: int, name: str) -> list[str]:
                 str(uid),
             ],
             60,
-        ),
-    )
+        )
+        if done.returncode:
+            raise refused(_last(done), "store")
+
+    step("detach the store view", detach_view)
     step(
         "disable the store view's boot unit",
         lambda: root_run(
