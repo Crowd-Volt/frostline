@@ -15,12 +15,15 @@
 // read: the next tick finds those sources clean. The one hook is on -init, to know the instance.
 //
 // The Objective-C runtime and CoreFoundation are reached with dlsym, so the dylib links only libSystem. A runtime without one of
-// these classes, methods or fields gets no FIFO, says so on cfprefsd's stderr, and the host finds no flusher.
+// these classes, methods or fields, or with one of another type (REVIEW-2034 P1), gets no FIFO, says so on cfprefsd's stderr,
+// and the host finds no flusher. Only the runtime's own /usr/sbin/cfprefsd serves it, not any process of that name (P4).
 #include <Block.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <stdint.h>
 #include <os/lock.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -33,6 +36,7 @@
 #define FL_PREFS_FIFO "/frames/frostline-cfprefs-flush"
 #define FL_PREFS_DONE "/frames/frostline-cfprefs-flushed-"
 #define FL_PREFS_TOKEN 16
+#define FL_PREFS_ANSWERS 8   // per read: the host sends one; a flood leaves no more answer files than this a read (P2)
 
 typedef void *fl_id;
 typedef void *fl_sel;
@@ -49,14 +53,20 @@ static struct {
     fl_sel locked_sync, create_write, finished;
     ptrdiff_t queue, dirty, lock;        // the synchronizer's fields
     fl_id (*init)(fl_id, fl_sel);
+    void *(*class_of)(fl_id);            // object_getClass
+    void *synchronizer_class;
     fl_id synchronizer;
 } fl_prefs;
 
 static fl_id fl_prefs_init(fl_id self, fl_sel sel) {
     fl_id made = fl_prefs.init(self, sel);
-    __atomic_store_n(&fl_prefs.synchronizer, made, __ATOMIC_RELEASE);
+    if (made && fl_prefs.class_of(made) == fl_prefs.synchronizer_class)
+        __atomic_store_n(&fl_prefs.synchronizer, made, __ATOMIC_RELEASE);
     return made;
 }
+
+// The type encodings of the pinned runtime: a field or method of another type is not the one the flush was written against.
+static int fl_prefs_typed(const char *found, const char *want) { return found && !strcmp(found, want); }
 
 // Find everything the flush uses and hook -init. Runs in this dylib's initializer, before cfprefsd's main makes a synchronizer.
 static int fl_prefs_bind(void) {
@@ -69,12 +79,21 @@ static int fl_prefs_bind(void) {
     void *(*instance_method)(void *, fl_sel);
     void *(*variable)(void *, const char *);
     ptrdiff_t (*offset)(void *);
+    void *(*superclass)(void *);
+    const char *(*ivar_type)(void *);
+    const char *(*method_type)(void *);
+    void *(*implementation)(void *);
     void *(*replace)(void *, void *);
     FL_SYMBOL(get_class, objc_getClass);
     FL_SYMBOL(selector, sel_registerName);
     FL_SYMBOL(instance_method, class_getInstanceMethod);
     FL_SYMBOL(variable, class_getInstanceVariable);
     FL_SYMBOL(offset, ivar_getOffset);
+    FL_SYMBOL(superclass, class_getSuperclass);
+    FL_SYMBOL(ivar_type, ivar_getTypeEncoding);
+    FL_SYMBOL(method_type, method_getTypeEncoding);
+    FL_SYMBOL(implementation, method_getImplementation);
+    FL_SYMBOL(fl_prefs.class_of, object_getClass);
     FL_SYMBOL(replace, method_setImplementation);
     FL_SYMBOL(fl_prefs.msg, objc_msgSend);
     FL_SYMBOL(fl_prefs.pool_push, objc_autoreleasePoolPush);
@@ -89,12 +108,21 @@ static int fl_prefs_bind(void) {
     fl_prefs.locked_sync = selector("lockedSync:");
     fl_prefs.create_write = selector("createDiskWrite");
     fl_prefs.finished = selector("finishedNonRequestWriteWithResult:");
-    if (!instance_method(source, fl_prefs.locked_sync) || !instance_method(source, fl_prefs.create_write) ||
-        !instance_method(source, fl_prefs.finished))
+    void *locked_sync = instance_method(source, fl_prefs.locked_sync), *create = instance_method(source, fl_prefs.create_write),
+         *finished = instance_method(source, fl_prefs.finished);
+    if (!locked_sync || !create || !finished || !fl_prefs_typed(method_type(locked_sync), "v24@0:8@?16") ||
+        !fl_prefs_typed(method_type(create), "@?16@0:8") || !fl_prefs_typed(method_type(finished), "v24@0:8^{__CFDictionary=}16"))
         return 0;
     void *queue = variable(synchronizer, "_synchQueue"), *dirty = variable(synchronizer, "_dirtySources"),
-         *lock = variable(synchronizer, "_CFPrefsDirtySourcesLock"), *init = instance_method(synchronizer, selector("init"));
-    if (!queue || !dirty || !lock || !init) return 0;
+         *lock = variable(synchronizer, "_CFPrefsDirtySourcesLock"), *init = instance_method(synchronizer, selector("init")),
+         *inherited = instance_method(superclass(synchronizer), selector("init"));
+    if (!queue || !dirty || !lock || !init || !fl_prefs_typed(ivar_type(queue), "@\"NSObject<OS_dispatch_queue>\"") ||
+        !fl_prefs_typed(ivar_type(dirty), "^{__CFSet=}") ||
+        !fl_prefs_typed(ivar_type(lock), "{os_unfair_lock_s=\"_os_unfair_lock_opaque\"I}"))
+        return 0;
+    // an -init it only inherits is NSObject's: hooking that would take every object of cfprefsd for the synchronizer
+    if (!fl_prefs_typed(method_type(init), "@16@0:8") || (inherited && implementation(init) == implementation(inherited))) return 0;
+    fl_prefs.synchronizer_class = synchronizer;
     fl_prefs.queue = offset(queue);
     fl_prefs.dirty = offset(dirty);
     fl_prefs.lock = offset(lock);
@@ -163,11 +191,12 @@ static void *fl_prefs_main(void *arg) {
         if (got <= 0) break;   // we hold a write end, so this is an error, not the end: stop rather than spin
         len += (size_t)got;
         // one synchronize answers every request that had arrived before it started
-        int synced = 0;
+        int synced = 0, answered = 0;
         size_t start = 0;
         for (size_t i = 0; i < len; i++) {
             if (buf[i] != '\n') continue;
-            if (fl_prefs_token(buf + start, i - start) && (synced || (synced = fl_prefs_synchronize()))) {
+            if (answered < FL_PREFS_ANSWERS && fl_prefs_token(buf + start, i - start) && (synced || (synced = fl_prefs_synchronize()))) {
+                answered++;
                 char path[sizeof(FL_PREFS_DONE) + FL_PREFS_TOKEN];
                 snprintf(path, sizeof(path), FL_PREFS_DONE "%.*s", FL_PREFS_TOKEN, buf + start);
                 int done = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
@@ -186,6 +215,11 @@ static void *fl_prefs_main(void *arg) {
 static void frostline_cfprefs_flush_init(void) {
     const char *name = getprogname();
     if (!name || strcmp(name, "cfprefsd")) return;
+    static const char daemon[] = "/usr/sbin/cfprefsd";
+    char path[1024];
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size) || strlen(path) < strlen(daemon) || strcmp(path + strlen(path) - strlen(daemon), daemon))
+        return;
     if (!fl_prefs_bind()) {
         fprintf(stderr, "frostline-cfprefs-flush: this runtime's preference classes are not the ones it knows; no flush on request\n");
         return;
