@@ -56,9 +56,6 @@ Frostline is measured against Apple's iOS 26.5 Simulator on a Mac: the same apps
   `permission` (exit 2).
 - **A device takes 65,536 inputs in one app launch.** Typing into some fields uses one for every key. When the log is
   full, inputs are refused with nothing sent; run `frostline relaunch`.
-- **`relaunch` can drop a preference the app has just set.** It ends the device's preferences daemon, which writes changed
-  values about every 10 seconds, so a `UserDefaults` value set shortly before `relaunch` can be gone afterwards. To keep
-  it, use `frostline down` and then `up`: `down` writes the preferences before it saves the app's data.
 - **Typing under heavy load** (several busy devices) can need a retry. Check the field.
 - **React Native cells often have no label.** Tap them by point.
 - **Text in apps often holds no-break spaces.** Match with `--contains`, or a regular expression in a script.
