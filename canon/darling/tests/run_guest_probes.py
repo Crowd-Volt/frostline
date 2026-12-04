@@ -26,7 +26,10 @@ PROBES = (
     "kqueue_deferred_delete",
     "mach_wait_suspend",
     "workloop_pump_wait",
+    "workloop_fd_reuse",
 )
+# probes that rest past the pumps' and dispatchers' own retirement times need longer than the 45 s default
+SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120}
 
 
 def load_hello():
@@ -72,7 +75,7 @@ def run_probe(hello, build, runtime, work, name, extra_environment):
                 start_new_session=True,
             )
             try:
-                status = proc.wait(timeout=45)
+                status = proc.wait(timeout=SLOW.get(name, 45))
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()

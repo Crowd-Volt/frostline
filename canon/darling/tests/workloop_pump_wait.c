@@ -1,7 +1,7 @@
 /* D299 guest probe: a native workloop pump whose record has a live note waits without a timeout. Sources on serial queues (each
  * queue has its own workloop) must still be served by such a pump after it has slept: its own events (descriptor, Mach port,
  * timer), a registration that parks on its gate while it sleeps, the cancel that deletes its last note, and a close() of the
- * descriptor its only note watches. Then the leak check: after many workloops have come and gone the process holds no more
+ * descriptor its only note watches, with and without a cancel afterwards. Then the leak check: after many workloops have come and gone the process holds no more
  * threads and no more descriptors than after the first ones. A lost wake-up is a delivery that times out; a pump that is
  * never woken after its last note went is a thread and a descriptor that stay. Exits 0 when every check holds. */
 #include <dispatch/dispatch.h>
@@ -129,9 +129,6 @@ static void end(struct source *s)
 static int ended(struct source *s)
 {
     CHECK(waited(s->cancelled, 5000));
-    /* The shim's delete can still be on its way when the cancel handler runs, and a delete that lands after close() has let
-     * the number be reused removes the new registration (seen with and without D299). Not this probe's subject. */
-    usleep(20000);
     dispatch_release(s->source);
     dispatch_release(s->fired);
     dispatch_release(s->cancelled);
@@ -200,6 +197,38 @@ static int closed_under_note(void)
     return 0;
 }
 
+#define CLOSED_QUEUES 8
+/* longer than the dispatcher's own 5 s retirement, so the thread count below moves only with the pumps */
+#define SETTLE_S 7
+
+/* queues whose only note loses its descriptor to close() while their pumps sleep, and nothing cancels the source: each pump
+ * must be woken to see that its record is retired, or its thread stays */
+static int closed_without_cancel(void)
+{
+    dispatch_queue_t queue[CLOSED_QUEUES];
+    struct source r[CLOSED_QUEUES] = { 0 };
+    for (int i = 0; i < CLOSED_QUEUES; i++) {
+        queue[i] = dispatch_queue_create("d299.abandon", DISPATCH_QUEUE_SERIAL);
+        CHECK(reader(&r[i], queue[i]) == 0);
+        CHECK(poke(&r[i]) == 0);
+    }
+    sleep(SETTLE_S);
+    int before = threads();
+    for (int i = 0; i < CLOSED_QUEUES; i++)
+        CHECK(close(r[i].fds[0]) == 0);
+    sleep(4);
+    int after = threads();
+    printf("pump-wait closed-without-cancel threads %d -> %d\n", before, after);
+    CHECK(after <= before - CLOSED_QUEUES);
+    for (int i = 0; i < CLOSED_QUEUES; i++) {
+        end(&r[i]);
+        CHECK(ended(&r[i]) == 0);
+        close(r[i].fds[1]);
+        dispatch_release(queue[i]);
+    }
+    return 0;
+}
+
 /* short-lived workloops, several at once, with sources added and removed while their pumps sleep or are about to */
 static void *churn(void *context)
 {
@@ -244,9 +273,6 @@ static int churned(int workers, int ms, long *rounds)
     return 0;
 }
 
-/* idle dispatchers retire after 5 s, an idle pump within about 1 s */
-#define SETTLE_S 7
-
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -259,12 +285,14 @@ int main(void)
     puts("pump-wait after-rest ok");
     CHECK(closed_under_note() == 0);
     puts("pump-wait closed-descriptor ok");
+    CHECK(closed_without_cancel() == 0);
     CHECK(churned(4, 4000, &rounds) == 0);
     sleep(SETTLE_S);
     int end_threads = threads(), end_fds = open_fds();
     printf("pump-wait churn rounds=%ld threads=%d fds=%d\n", rounds, end_threads, end_fds);
     CHECK(rounds >= 40);
-    CHECK(end_threads <= base_threads + 4);
-    CHECK(end_fds <= base_fds + 4);
+    /* one pump that stays is a thread and about four descriptors; the dispatcher's own late thread is one and one */
+    CHECK(end_threads <= base_threads + 2);
+    CHECK(end_fds <= base_fds + 2);
     return 0;
 }

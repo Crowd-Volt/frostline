@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 4 Dec 2026 10:50:52 +0000
+Subject: [PATCH] fix(libsystem_kernel): a late fd delete leaves the next
+ registration on a reused number (D300)
+
+What: in wl_native_change_inner, a non-add EVFILT_READ or EVFILT_WRITE change whose udata is not the registered one is
+answered ENOENT without reaching the backend, when the change or the registration is EV_UDATA_SPECIFIC. A bounded line
+under DARLING_TRACE_KEVENT counts them.
+
+Why: XNU keys a udata-specific note by its udata (kevent_find_knote). libdispatch hands a cancelled source's delete over
+when the workloop drain returns, after the cancel handler ran; by then the app can have closed the descriptor and
+registered the number again. The shim keeps one note per number and filter and its backend deletes by number, so the old
+source's delete removed the new note and the new source never fired.
+
+Evidence: guest probes workloop_fd_reuse (four serial queues reusing numbers) and workloop_pump_wait (without its 20 ms
+pause after a cancel) fail on the core without this change.
+
+Origin: found while measuring D299; present without D299.
+---
+ .../src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 4f2a31d..e1ec81d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -1429,9 +1429,20 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+         if(is_fd) {
+             /* The pinned backend keys knotes by ident alone, so a second
+              * udata value for the same ident/filter cannot be represented.
+-             * Refuse the conflicting registration honestly; a non-add change
+-             * (enable/disable/delete) keeps the existing identity. */
++             * Refuse the conflicting registration honestly. */
+             if(e->flags&EV_ADD)return ENOTSUP;
++            /* D300: XNU keys an EV_UDATA_SPECIFIC note by its udata (kevent_find_knote), so a change naming another one
++             * finds nothing. libdispatch hands a cancelled source's delete over after its cancel handler ran: by then the
++             * descriptor can be closed and its number registered again, and applied by number alone that late delete
++             * removed the new note, whose source then never fired. */
++            if((e->flags|WL_NN(w,slot)->regflags)&EV_UDATA_SPECIFIC) {
++                static unsigned long long stale;unsigned long long stale_n;
++                if(getenv("DARLING_TRACE_KEVENT") && (stale_n=__frostline_diag_due(&stale,32)))
++                    __simple_fprintf(2,"darling: d300-stale-fd-change id=%llx ident=%llx filter=%d flags=%x udata=%llx registered=%llx n=%llu\n",
++                        (unsigned long long)id,(unsigned long long)e->ident,e->filter,e->flags,(unsigned long long)e->udata,
++                        (unsigned long long)WL_NN(w,slot)->udata,stale_n);
++                return ENOENT;
++            }
+         } else {
+             if(e->filter!=EVFILT_TIMER || !(e->flags&EV_ADD))return ENOTSUP;
+             static unsigned long long updates;unsigned long long updates_n;
+-- 
+2.43.0
+
