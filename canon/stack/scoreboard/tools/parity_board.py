@@ -466,8 +466,8 @@ def score(results, store, out, kit, masks_path, rescore_only, known=None):
 # motion-<step>.jsonl (the motion export: Frostline's observer on Linux, ParityMotion.dylib on Apple's simulator).
 # score-xct compares the two sides step by step:
 #   (c) direction  mac ok / lin ok: both ok -> compared; lin ok and mac not -> false_pass; mac ok and lin not -> false_fail
-#   (a) tree       per Apple element (type, id, label, occurrence): present, hittable (both directions), frame within FRAME_PT,
-#                  enabled; Frostline-only elements are counted as extra
+#   (a) tree       per Apple element (type, id, label; namesakes are paired by place, not tree order): present, hittable (both
+#                  directions), frame within FRAME_PT, enabled; Frostline-only elements are counted as extra
 #   (b) image      strict_pair at 1x points (as v1), landscape aware
 #   (e) behaviour  every element whose id has a probe prefix (env., sheets., alerts., pickers., kb., late., nav., motion.)
 #                  must carry the same label: the probe echoes its state there
@@ -650,6 +650,77 @@ def _keyed(nodes):
     return out
 
 
+def _frames(a, b):
+    """the two frames as compared (fold_line_only: y and height) and their largest difference in pt, None when not comparable"""
+    fa, fb = a.get('frame') or [0] * 4, b.get('frame') or [0] * 4
+    if (a.get('folded_text') or b.get('folded_text')) and len(fa) == 4 and len(fb) == 4:
+        fa, fb = [fa[1], fa[3]], [fb[1], fb[3]]
+    return fa, fb, max(abs(x - y) for x, y in zip(fa, fb)) if len(fa) == len(fb) and fa else None
+
+
+def _assign(cost):
+    """the least-total-cost one-to-one assignment of a rows <= columns matrix of integers: [column of row 0, ...] (Hungarian)"""
+    n, m = len(cost), len(cost[0])
+    u, v, p, way = [0] * (n + 1), [0] * (m + 1), [0] * (m + 1), [0] * (m + 1)
+    for i in range(1, n + 1):
+        p[0], j0 = i, 0
+        low, used = [float('inf')] * (m + 1), [False] * (m + 1)
+        while p[j0]:
+            used[j0] = True
+            i0, delta, j1 = p[j0], float('inf'), 0
+            for j in range(1, m + 1):
+                if not used[j]:
+                    cur = cost[i0 - 1][j - 1] - u[i0] - v[j]
+                    if cur < low[j]:
+                        low[j], way[j] = cur, j0
+                    if low[j] < delta:
+                        delta, j1 = low[j], j
+            for j in range(m + 1):
+                if used[j]:
+                    u[p[j]] += delta; v[j] -= delta
+                else:
+                    low[j] -= delta
+            j0 = j1
+        while j0:
+            p[j0], j0 = p[way[j0]], way[j0]
+    out = [0] * n
+    for j in range(1, m + 1):
+        if p[j]:
+            out[p[j] - 1] = j - 1
+    return out
+
+
+def keyed_pair(mac_nodes, lin_nodes, frame_pt=FRAME_PT):
+    """(mac, lin) as _keyed, the Linux side re-keyed so that equal keys are one pair. Elements pair only within one identity
+    (type, id, label). Among namesakes (two map clusters "2 places") tree order differs from run to run, so they are paired by
+    place: as many pairs within frame_pt as there can be, then the least total offset, then tree order."""
+    m, l = _keyed(mac_nodes), _keyed(lin_nodes)
+    groups = {}
+    for side, d in enumerate((m, l)):
+        for key in d:
+            groups.setdefault(key[:3], ([], []))[side].append(key)
+    out = {}
+    for base, (mk, lk) in groups.items():
+        partner = {}   # Linux key -> Mac key
+        if mk and lk:
+            def cost(i, j):
+                off = _frames(m[mk[i]], l[lk[j]])[2] or 0
+                return ((off > frame_pt) * 10 ** 15) + round(off * 1000) * 10 ** 6 + abs(i - j)
+            if len(mk) <= len(lk):
+                got = _assign([[cost(i, j) for j in range(len(lk))] for i in range(len(mk))])
+                partner = {lk[j]: mk[i] for i, j in enumerate(got)}
+            else:
+                got = _assign([[cost(i, j) for i in range(len(mk))] for j in range(len(lk))])
+                partner = {lk[j]: mk[i] for j, i in enumerate(got)}
+        spare = len(mk)   # unpaired Linux elements get keys no Mac element has
+        for key in lk:
+            if key in partner:
+                out[key] = partner[key]
+            else:
+                out[key] = base + (spare,); spare += 1
+    return m, {out[key]: n for key, n in l.items()}
+
+
 TIME_LABEL = re.compile(r'\d{1,2}:\d{2}(?:\s?[APap][Mm])?')
 
 
@@ -677,7 +748,7 @@ def tree_pair(mac_nodes, lin_nodes, frame_pt=FRAME_PT):
     """per-element compare of two XCUITest snapshots (Apple's is the reference)"""
     mac_nodes, dm = drop_status_bar_clock(mac_nodes)
     lin_nodes, dl = drop_status_bar_clock(lin_nodes)
-    m, l = _keyed(mac_nodes), _keyed(lin_nodes)
+    m, l = keyed_pair(mac_nodes, lin_nodes, frame_pt)
     r = {'mac_elements': len(m), 'lin_elements': len(l), 'present': 0, 'missing': [], 'extra': [], 'frame_off': [],
          'hit_false_pass': [], 'hit_false_fail': [], 'enabled_diff': [], 'behaviour_diff': [], 'status_bar_clock': dm + dl}
     for key, a in m.items():
@@ -687,10 +758,7 @@ def tree_pair(mac_nodes, lin_nodes, frame_pt=FRAME_PT):
             r['missing'].append(name)
             continue
         r['present'] += 1
-        fa, fb = a.get('frame') or [0] * 4, b.get('frame') or [0] * 4
-        if (a.get('folded_text') or b.get('folded_text')) and len(fa) == 4 and len(fb) == 4:
-            fa, fb = [fa[1], fa[3]], [fb[1], fb[3]]   # fold_line_only
-        off = max(abs(x - y) for x, y in zip(fa, fb)) if len(fa) == len(fb) and fa else None
+        fa, fb, off = _frames(a, b)
         if off is not None and off > frame_pt:
             r['frame_off'].append({'element': name, 'mac': fa, 'lin': fb, 'max_pt': round(off, 3)})
         ha, hb = a.get('hittable'), b.get('hittable')

@@ -35,6 +35,49 @@ def _app(root, name, files, sidecar=None):
     return d
 
 
+class Namesakes(unittest.TestCase):
+    """elements with one identity (two map clusters "2 places") are paired by place: tree order differs between runs"""
+
+    @staticmethod
+    def node(y, **kw):
+        n = {'type': 'other', 'type_raw': 1, 'id': '', 'label': '2 places', 'frame': [100, y, 40, 40], 'enabled': True}
+        n.update(kw)
+        return n
+
+    def test_swapped_order_agrees(self):
+        mac = [self.node(100, hittable=True), self.node(400, hittable=False)]
+        r = P.tree_pair(mac, [self.node(401, hittable=False), self.node(100, hittable=True)])
+        self.assertTrue(r['ok'], r)
+        self.assertEqual((r['present'], r['missing_count'], r['extra_count']), (2, 0, 0))
+
+    def test_what_differs_by_place_still_differs(self):
+        mac = [self.node(100, hittable=True), self.node(400, hittable=False)]
+        r = P.tree_pair(mac, [self.node(400, hittable=True), self.node(100, hittable=False)])
+        self.assertEqual((len(r['hit_false_pass']), len(r['hit_false_fail'])), (1, 1))
+        r = P.tree_pair(mac, [self.node(403), self.node(100)])
+        self.assertEqual([f['max_pt'] for f in r['frame_off']], [3])
+        self.assertFalse(r['ok'])
+
+    def test_the_missing_and_the_extra_one_are_chosen_by_place(self):
+        mac = [self.node(100), self.node(250), self.node(400)]
+        r = P.tree_pair(mac, [self.node(400), self.node(100)])
+        self.assertEqual((r['missing_count'], r['frame_off']), (1, []))
+        m, l = P.keyed_pair(mac, [self.node(400), self.node(100)])
+        self.assertEqual([m[k]['frame'][1] for k in m if k not in l], [250])
+        m, l = P.keyed_pair(mac[::2], [self.node(250), self.node(400), self.node(100)])
+        self.assertEqual([l[k]['frame'][1] for k in l if k not in m], [250])
+
+    def test_as_many_pairs_within_tolerance_as_there_can_be(self):
+        # nearest-first would take 3.0 with 1.6 (1.4 pt) and leave 0 with 4.5; both pair within 2 pt the other way
+        r = P.tree_pair([self.node(0), self.node(3.0)], [self.node(4.5), self.node(1.6)])
+        self.assertTrue(r['ok'], r)
+
+    def test_stacked_namesakes_keep_tree_order(self):
+        mac = [self.node(100, hittable=True), self.node(100, hittable=False)]
+        self.assertTrue(P.tree_pair(mac, [dict(n) for n in mac])['ok'])
+        self.assertFalse(P.tree_pair(mac, [dict(n) for n in mac[::-1]])['ok'])
+
+
 class Store(unittest.TestCase):
     def test_add_verify_sidecar_index(self):
         with tempfile.TemporaryDirectory() as t:
