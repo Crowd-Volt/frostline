@@ -38,6 +38,11 @@ their seconds are now the span from the suite's first job starting to its last e
 sum over the jobs (it was 2,971 + 6 scripts for canon/stack/tools before; test_read_route_roles.py, which ends in
 `unittest.main()` and takes its TestCase from another file, now counts as a unittest file: 2,986 + 5).
 
+Disk (2026-12-04). A check does not start under 15 GB free on the filesystems it writes to (CANNOT RUN, exit 2, nothing
+tested), and one whose failing tests were all refused for disk space on a box that fell under that is CANNOT RUN too. A pool
+runner runs canon/ci/pool_janitor.py before each check: the user's temporary entries older than a day that nothing holds, and
+the Go build cache over its cap.
+
 A memory budget (2026-11-21). On a box with a systemd user manager the tests run in a transient user scope
 (`frostline-pr-check-PID.scope`) with MemoryMax (RAM and tmpfs pages together, no swap) and the whole scope killed at once
 on an out-of-memory (OOMPolicy=kill); the run folder (the scratch; on the shared dev box TMPDIR=/dev/shm, which is RAM) has its own
@@ -2380,6 +2385,8 @@ cd "$W" || exit 97
 git checkout -q -f --detach "refs/check/$id" && git clean -q -ffdx && mkdir -p %(out)s || exit 97
 git -C %(repo)s update-ref -d "refs/check/$id"
 echo "PR-CHECK runner $(hostname): commit $(git rev-parse HEAD) (this worktree, as it was when the check started) in $W"
+# This user's temporary entries older than a day that nothing holds, and the Go build cache over its cap, go before each check.
+[ ! -f canon/ci/pool_janitor.py ] || python3 -B canon/ci/pool_janitor.py < /dev/null 3<&- 9>&- || echo "PR-CHECK janitor: failed; the check goes on"
 # Keep sharing the runner by active check count. The higher allowance covers time spent waiting on child processes.
 export FROSTLINE_PR_CHECK_WORKERS_PER_CPU=${FROSTLINE_PR_CHECK_WORKERS_PER_CPU:-1.5}
 export FROSTLINE_PR_CHECK_RUNNER_SLOTS=$n
@@ -2742,6 +2749,12 @@ def main(argv=None):
             say('PR-CHECK PASS 0s (--changed: nothing to run; not the check of record)')
             return 0
     if do_tests and not os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD'):
+        short = short_of_disk([tempfile.gettempdir(), SHORT_PARENT, Path.home(), REPO])
+        if short:
+            say(f'PR-CHECK CANNOT RUN: only {human(short[0])} is free on {short[1]} and a check needs {human(disk_floor())} free to start. '
+                f'Nothing was tested. Free space (python3 canon/ci/pool_janitor.py cleans this user\'s old temporary entries and the Go build '
+                f'cache; frostline gc the kit\'s own records) and run it again.')
+            return 2
         brc = budgeted(sys.argv[1:] if argv is None else list(argv), fast_checked=full)
         if brc is not None:
             return brc
@@ -2782,6 +2795,7 @@ def main(argv=None):
         env.pop('FROSTLINE_PR_CHECK_RUN_DIR', None)   # this run's folder: a nested check a test starts makes its own (inside this budget)
         env.pop(RUNNER_ENV, None)                    # a local fallback must also keep nested fixture checks local
         env.pop('FROSTLINE_PR_CHECK_REQUIRE_RUNNER', None)
+        env['FROSTLINE_PR_CHECK_DISK_FLOOR'] = '0'   # this run passed the floor: a fixture check a test starts is not the box's to refuse
         test_env = env
         tools = test_tools() if do_tests else None
         if tools:

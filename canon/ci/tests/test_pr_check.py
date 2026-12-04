@@ -152,8 +152,22 @@ class PrCheck(unittest.TestCase):
 
     # ---- a box short of disk
 
-    def test_tests_refused_for_disk_space_on_a_short_box_decide_nothing(self):
+    def test_a_check_does_not_start_on_a_box_short_of_disk(self):
         self.env['FROSTLINE_PR_CHECK_DISK_FLOOR'] = '1000000G'
+        rc, out = self.run_check('--suite', self.suite('s', test_leaky=LEAKY))
+        self.assertEqual(rc, 2, out)
+        self.assertRegex(out, r'PR-CHECK CANNOT RUN: only [0-9.]+ \wB is free on \S+ and a check needs [0-9.]+ GB free to start\. Nothing was tested\.')
+        self.assertNotIn('PR-CHECK tests', out)
+
+    def box_that_filled_up_after_the_check_started(self):
+        copy = self.repo / 'canon/ci/pr_check.py'
+        text = copy.read_text()
+        self.assertEqual(text.count('        short = short_of_disk([tempfile.gettempdir()'), 1)
+        copy.write_text(text.replace('        short = short_of_disk([tempfile.gettempdir()', '        short = None and short_of_disk([tempfile.gettempdir()'))
+        self.env['FROSTLINE_PR_CHECK_DISK_FLOOR'] = '1000000G'
+
+    def test_tests_refused_for_disk_space_on_a_short_box_decide_nothing(self):
+        self.box_that_filled_up_after_the_check_started()
         rc, out = self.run_check('--suite', self.suite('s', test_room=REFUSED))
         self.assertEqual(rc, 2, out)
         self.assertRegex(out, r'PR-CHECK tests CANNOT RUN: every failing test was refused for disk space and only [0-9.]+ \wB is free on ')
@@ -163,7 +177,7 @@ class PrCheck(unittest.TestCase):
         self.env['FROSTLINE_PR_CHECK_DISK_FLOOR'] = '1K'
         rc, out = self.run_check('--suite', self.suite('s', test_room=REFUSED))
         self.assertEqual(rc, 1, out)
-        self.env['FROSTLINE_PR_CHECK_DISK_FLOOR'] = '1000000G'
+        self.box_that_filled_up_after_the_check_started()
         rc, out = self.run_check('--suite', self.suite('t', test_room=REFUSED, test_broken=BROKEN))
         self.assertEqual(rc, 1, out)
         self.assertNotIn('CANNOT RUN', out)

@@ -114,6 +114,12 @@ class Runner(unittest.TestCase):
         refs = subprocess.run(['git', '--git-dir', str(self.runner_home / 'fl.git'), 'for-each-ref', 'refs/check'], capture_output=True, text=True).stdout
         self.assertEqual(refs, '', 'the runner removes the pushed ref once it is checked out')
 
+    def test_the_runner_cleans_before_each_check(self) -> None:
+        (self.repo / 'canon/ci/pool_janitor.py').write_text('print("PR-CHECK janitor: stand-in", flush=True)\n')
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's')
+        self.assertEqual(rc, 0, out)
+        self.assertLess(out.index('PR-CHECK janitor: stand-in'), out.index('PR-CHECK tests PASS suite=s'), out)
+
     def test_verb_catalog_input_runs_go_gate(self) -> None:
         spec = importlib.util.spec_from_file_location('pr_check_go_catalog', SRC)
         mod = importlib.util.module_from_spec(spec)
