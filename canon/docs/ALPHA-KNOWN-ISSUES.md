@@ -133,6 +133,22 @@ Density, from an independent verification on an 8-vCPU, 31 GiB ARM64 Linux host 
   kit or running device uses (the rollback kit's stays), and so does `frostline gc --yes` for your own. Releases up to
   4.38.12 never removed them.
 
+## What runs in Go, and what is still Python
+
+`frostline` is one Go program on the box and on a laptop, and the core that answers it on the box is Go. The loop an agent
+spends most of its time in is Go end to end: `look`, `tap`, `type`, `swipe`, `key`, `wait`, `expect`, `logs`, `app` and
+`device list` start no Python process. Some work still runs in Python behind the Go program:
+
+- **The device runtime stays Python:** the runner that starts and keeps each device, setup, the shared caches and the
+  namespace service. It uses close to no CPU between calls. No date: it moves only if it ever costs speed or density.
+- **`up`, `down` and `relaunch`** call Python steps (about 20 Python processes for an `up`, 15 for a `down`). They move to
+  Go by 2026-12-31.
+- **`test`, `record`, `report`, `setup`, `gc`, `doctor`, `autopsy`, `run`, `help`, `update`, `watch`, `motion`, `frame`,
+  `net`, `device rotate|appearance|trust|untrust`, `artifacts` and `token`** run all or part of their work in Python. They
+  move to Go by 2027-01-31.
+
+Each Python start adds roughly a quarter of a second to the command that needs it.
+
 ## Report a bug
 
 On the box, `frostline report --out /tmp` writes one scrubbed `.tar.gz` and never uploads it. Review it, then send it.
