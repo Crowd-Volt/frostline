@@ -23,7 +23,7 @@ from typing import TypedDict
 # separate serve entry point are reserved by the client too.
 PARSER_VERBS = frozenset("""
  app artifacts autopsy device
- doctor down expect frame gc gesture help key
+ doctor down expect fork frame gc gesture help key
  logs look motion net
  record relaunch report run state
  status swipe tap test

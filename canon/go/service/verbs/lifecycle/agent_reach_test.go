@@ -174,11 +174,12 @@ func TestAnAgentsUpClaimsTheDeviceBeforeTheLaunch(t *testing.T) {
 		var text strings.Builder
 		c := &service.Request{Output: wire.OutputJSON, Stdout: &text, Stderr: &strings.Builder{}, Args: args, Device: wire.DeviceID(device)}
 		c.RunOwnerOnly, c.Session = agent, "sessa"
-		c.SetCustody(holdingA, func(device, caller string, found bool) error {
+		c.SetCustody(holdingA, func(caller string, started *agentsession.Started) error {
+			device := started.Name
 			if boot.boots > 0 {
 				t.Errorf("the claim of %s came after the launch", device)
 			}
-			claims = append(claims, fmt.Sprintf("%s:%s found=%t", caller, device, found))
+			claims = append(claims, fmt.Sprintf("%s:%s found=%t", caller, device, started.Found))
 			if device == "theirs" {
 				return agentsession.ErrOwned
 			}
@@ -252,7 +253,7 @@ func TestAnAgentsUpSettlesItsClaimWithTheRunItMade(t *testing.T) {
 		c := &service.Request{Output: wire.OutputJSON, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Args: args, Device: "b"}
 		c.RunOwnerOnly, c.Session = true, "sessa"
 		var settled []string
-		c.SetCustody(holdingA, func(string, string, bool) error { return nil }, func(device, caller, run string) error {
+		c.SetCustody(holdingA, func(string, *agentsession.Started) error { return nil }, func(device, caller, run string) error {
 			settled = append(settled, caller+":"+device+"="+run)
 			return nil
 		}, nil)

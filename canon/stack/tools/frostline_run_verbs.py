@@ -38,7 +38,7 @@ limits report steps summary analysis proof saved renamed replaced files bytes
 on t_start time_scale timeline t hitch_count hitches t_s gap_ms span_s period_ms app_fps missed_total element
 element_held_frames time_base cx cy opacity sx sy angle distance duration_ms duration_s overshoot_pct residual_rms
 outputs n target accepted phase available why clock clock_why state ready_by profile root sha256 subject image_attached image_reason image_bounds image_scale image_error
-met step waited_app_ms timeout_s timeout_default slow
+met step waited_app_ms timeout_s timeout_default slow parent paused_ms waited_ms method copied not_copied recent_writes_may_be_missing ends
 """.split()
 )
 PRIVATE_KEY = re.compile(

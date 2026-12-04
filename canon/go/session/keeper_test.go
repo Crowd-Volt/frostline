@@ -523,7 +523,8 @@ func TestKeeperStopsTheDevicesTheSessionStarted(t *testing.T) {
 	}
 	if _, err = store.Update(record.ID, func(r *Record) {
 		r.Devices = []Started{{Name: "started-1", Ends: EndsSession, Run: "agent-1-started-1"}, {Name: "started-2", Ends: EndsSession, Run: "agent-2-started-2"},
-			{Name: "pending-3", Ends: EndsSession}, {Name: "persons-4", Ends: EndsSession, Run: "agent-4-persons-4", Found: true}}
+			{Name: "pending-3", Ends: EndsSession}, {Name: "persons-4", Ends: EndsSession, Run: "agent-4-persons-4", Found: true},
+			{Name: "fork-4", Ends: EndsRun, Script: "r-1", Parent: "a-sessk", Run: "agent-4-fork-4"}}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +552,8 @@ func TestKeeperStopsTheDevicesTheSessionStarted(t *testing.T) {
 	if !strings.Contains(text, "--device a-sessk down --json --why session keeper") {
 		t.Errorf("no down of a-sessk: %q", text)
 	}
-	for device, run := range map[string]string{"started-1": "agent-1-started-1", "started-2": "agent-2-started-2"} {
+	// a run's fork its run's end left up (REVIEW-2028b G6) ends with the session, its run alone
+	for device, run := range map[string]string{"started-1": "agent-1-started-1", "started-2": "agent-2-started-2", "fork-4": "agent-4-fork-4"} {
 		// REVIEW-2017 K1: only the run the claim's launch made is stopped, never whatever runs on the name now
 		if !regexp.MustCompile(`--device ` + device + ` down --json --why session keeper[^\n]*--session ` + run).MatchString(text) {
 			t.Errorf("no down of %s's run %s: %q", device, run, text)

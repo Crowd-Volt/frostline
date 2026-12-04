@@ -79,7 +79,9 @@ type Deps struct {
 	Host   *RuntimeReads
 	Record *Record
 	Flow   *Flow
-	stats  *Stats
+	// Fork is the running device a fork holds and copies: nil leaves the verb unregistered.
+	Fork  ports.ForkSource
+	stats *Stats
 	// WaitScreen is the share of `wait` that reads the screen (the observe family's); see Wait.Screen.
 	WaitScreen service.Part
 }
@@ -119,7 +121,12 @@ func (d *Deps) Family() service.Family {
 		(&Status{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files, Screen: d.WaitScreen}).Native(), (&Version{Kit: host.Kit}).Native(),
 		(&Doctor{Reads: reads}).Native()}
 	verbs = append(verbs, (&State{Reads: reads, Saved: d.Saved}).Natives()...)
-	return service.Family{Name: "lifecycle", Verbs: verbs}
+	var start func(context.Context)
+	if d.Fork != nil {
+		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
+		verbs, start = append(verbs, fork.Native()), fork.AtStart
+	}
+	return service.Family{Name: "lifecycle", Verbs: verbs, Start: start}
 }
 
 // StatsHandle answers `frame stats`, whose verb is the observe family's: it is ready once Family has been called.

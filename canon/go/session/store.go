@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -112,12 +113,16 @@ type Record struct {
 }
 
 // Started is one device a session's run started (DESIGN-multidev 4a.1). Ends says what ends it: "session", the session's end
-// (the keeper's teardown). Run is the device session its launch made ("" while the launch is under way): the claim holds only
-// while that run is live, and the keeper downs that run alone (REVIEW-2017 K1, K2).
+// (the keeper's teardown), or "run", the end of the script run Script names (a fork's, which the core stops; the keeper too, at
+// the session's end). Run is the device session its launch made ("" while the launch is under way): the claim holds only while
+// that run is the device's newest, and only that run is ever stopped by it (REVIEW-2017 K1, K2; REVIEW-2028b G1, G2). Parent
+// is the device a fork was copied from.
 type Started struct {
-	Name string `json:"name"`
-	Ends string `json:"ends"`
-	Run  string `json:"run,omitempty"`
+	Name   string `json:"name"`
+	Ends   string `json:"ends"`
+	Run    string `json:"run,omitempty"`
+	Parent string `json:"parent,omitempty"`
+	Script string `json:"script,omitempty"`
 	// Found says the device held saved app data before the claim (a person's, or another session's that was left): the session's
 	// end leaves that data where it is and clears only data the claim's own run made (REVIEW-2008c N1).
 	Found   bool    `json:"found,omitempty"`
@@ -131,11 +136,16 @@ const MaxStarted = 64
 // run (the core stopped mid-launch) leaves no lasting claim.
 const launchWindow = 10 * time.Minute
 
-// EndsSession is a started device that the session's end stops.
-const EndsSession = "session"
+// What ends a started device: the session's end, or the end of the script run that started it (a fork's).
+const (
+	EndsSession = "session"
+	EndsRun     = "run"
+)
 
 // holds says whether a started device's claim still holds: its launch is under way (no run yet, within launchWindow) or the
-// device's newest run is still the one it launched, live or ended. That run's saved app data stays the session's until the
+// device's newest run is still the one it launched, live or ended. A claim with no run yet holds over a live run only while this
+// core has its launch under way (launching): a core that ended before its launch settled the claim leaves it unbound, and the
+// next run of the name (a person's up) is not the session's (REVIEW-2028b H1). That run's saved app data stays the session's until the
 // session ends and clears it (REVIEW-2008b L2: as J3 for ids); a device that runs another run since (a person's) is no longer the
 // session's (REVIEW-2017 K1, K2). An ended run's claim holds while the session is connected, and while the keeper ends a
 // session whose connection went (GoneAt, until its grace ends and the keeper clears the data: REVIEW-2008d N4). A `--keep`
@@ -143,14 +153,14 @@ const EndsSession = "session"
 // N2: a kept session that left squats no name). Only the core knows a device's runs (WithCurrent):
 // without a Current a started claim holds nothing, and the front leaves started devices to the core, which checks every call
 // (REVIEW-2008b L4).
-func (s *Store) holds(r *Record, d Started) bool {
+func (s *Store) holds(r *Record, d *Started) bool {
 	if s.current == nil {
 		return false
 	}
-	if d.Run == "" {
-		return s.now().Sub(time.Unix(int64(d.Created), 0)) < launchWindow
-	}
 	run, live := s.current(d.Name)
+	if d.Run == "" {
+		return s.now().Sub(time.Unix(int64(d.Created), 0)) < launchWindow && (!live || s.launching.has(r.ID, d.Name))
+	}
 	if run != d.Run {
 		return false
 	}
@@ -158,8 +168,37 @@ func (s *Store) holds(r *Record, d Started) bool {
 	return live || connected || (!r.Keep && r.GoneAt != nil)
 }
 
+// launches is the claims whose launch this core has under way: from the claim (ClaimStarted) to its settling (Launched). It is
+// the core's memory, not the record's: a core that ends forgets them, so their claims stop holding over a live run (holds).
+type launches struct {
+	on map[string]bool // session id NUL device
+	mu sync.Mutex
+}
+
+func (l *launches) set(id ID, device string, on bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if on {
+		l.on[string(id)+"\x00"+device] = true
+	} else {
+		delete(l.on, string(id)+"\x00"+device)
+	}
+}
+
+func (l *launches) has(id ID, device string) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.on[string(id)+"\x00"+device]
+}
+
 // holdsNot is a claim that no longer holds (holds), for prune.
-func (s *Store) holdsNot(r *Record, d Started) bool { return !s.holds(r, d) }
+func (s *Store) holdsNot(r *Record, d *Started) bool { return !s.holds(r, d) }
 
 // DeviceName is the session's device: its record's, or a-<id>.
 func (r *Record) DeviceName() string {
@@ -220,6 +259,8 @@ var scopePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)
 type Store struct {
 	now     func() time.Time
 	current Current // which run each device runs now (WithCurrent); nil counts every claim as held
+	// launching is the launches of this core's view (WithCurrent): every store a WithCurrent made shares it with its folders' stores
+	launching *launches
 	root    string  // this caller's records: base, or a scope's folder under it
 	base    string  // every record of the account is here or in a scope folder under it (Owners)
 	uid     int
@@ -229,10 +270,11 @@ type Store struct {
 // of its own device records (hostfacts.DeviceScope.Current).
 type Current func(device string) (run string, live bool)
 
-// WithCurrent is the store that asks current whether a started device's claim still holds (Started.Run): the core's view.
+// WithCurrent is the store that asks current whether a started device's claim still holds (Started.Run): the core's view. Its
+// claims' launches are its own (launches): another view, such as a core started since, does not count them as under way.
 func (s *Store) WithCurrent(current Current) *Store {
 	copied := *s
-	copied.current = current
+	copied.current, copied.launching = current, &launches{on: map[string]bool{}}
 	return &copied
 }
 
@@ -484,7 +526,7 @@ func (s *Store) owners(device string) []owner {
 			record := s.readIn(dir, ID(id))
 			switch {
 			case record == nil:
-			case slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && s.holds(record, d) }):
+			case slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && s.holds(record, &d) }):
 				starters = append(starters, owner{id: record.ID, dir: dir})
 			case record.DeviceName() == device:
 				found = append(found, owner{id: record.ID, dir: dir})
@@ -524,7 +566,7 @@ func (s *Store) Holding(id ID, device string) (role, ends string) {
 			return "session", ""
 		}
 		for _, started := range record.Devices {
-			if started.Name == device && s.holds(record, started) {
+			if started.Name == device && s.holds(record, &started) {
 				return "started", started.Ends
 			}
 		}
@@ -545,6 +587,14 @@ var ErrTooMany = refuse("this agent session holds %d started devices: down some 
 // longer hold (holds) are dropped first: the session's own, and every session's of this device. FOUND says the device held saved
 // app data before this launch: the session's end then leaves it (Started.Found).
 func (s *Store) Claim(id ID, device string, found bool) error {
+	return s.ClaimStarted(id, &Started{Name: device, Ends: EndsSession, Found: found})
+}
+
+// ClaimStarted is Claim with what ends the device and where it came from. A device the session owns already is left as it is,
+// except that a fork's claim (one naming its parent) gives a started device the session holds started's Ends, Parent and
+// Script; its Run stays until the fork's launch settles it.
+func (s *Store) ClaimStarted(id ID, started *Started) error {
+	device := started.Name
 	if _, named := NamedOwner(device); named || device == "" {
 		if owners := s.Owners(device); len(owners) > 0 && !slices.Contains(owners, id) {
 			return ErrOwned
@@ -563,27 +613,44 @@ func (s *Store) Claim(id ID, device string, found bool) error {
 	defer unlock()
 	_ = s.prune(device, s.holdsNot) // a claim that cannot be dropped now is dropped by a later Claim
 	if owners := s.Owners(device); slices.Contains(owners, id) {
-		return nil
+		if started.Parent == "" {
+			return nil
+		}
+		_, err = s.in(folders[home]).Update(id, func(r *Record) {
+			for i := range r.Devices {
+				if r.Devices[i].Name == device && s.holds(r, &r.Devices[i]) {
+					r.Devices[i].Ends, r.Devices[i].Parent, r.Devices[i].Script = started.Ends, started.Parent, started.Script
+				}
+			}
+		})
+		return err
 	} else if len(owners) > 0 {
 		return ErrOwned
 	}
 	full := false
 	_, err = s.in(folders[home]).Update(id, func(r *Record) {
-		r.Devices = slices.DeleteFunc(r.Devices, func(d Started) bool { return !s.holds(r, d) })
+		r.Devices = slices.DeleteFunc(r.Devices, func(d Started) bool { return !s.holds(r, &d) })
 		if full = len(r.Devices) >= MaxStarted; !full {
-			r.Devices = append(r.Devices, Started{Name: device, Ends: EndsSession, Found: found, Created: roundSeconds(s.now())})
+			claimed := *started
+			claimed.Run, claimed.Created = "", roundSeconds(s.now())
+			r.Devices = append(r.Devices, claimed)
 		}
 	})
 	if err == nil && full {
 		return ErrTooMany
+	}
+	if err == nil {
+		s.launching.set(id, device, true)
 	}
 	return err
 }
 
 // Launched settles session id's claim of device once its launch has an answer: run is the device session the launch made, and
 // "" is a launch that failed, whose claim is dropped (REVIEW-2017 K2). A claim the session held from an earlier run of the device
-// (its data, REVIEW-2008b L2) takes the new run, or keeps the earlier one when this launch made none.
+// (its data, REVIEW-2008b L2) takes the new run, or keeps the earlier one when this launch made none. The launch is no longer
+// under way either way (launching).
 func (s *Store) Launched(id ID, device, run string) error {
+	defer s.launching.set(id, device, false)
 	unlock, err := s.claims()
 	if err != nil {
 		return err
@@ -620,13 +687,13 @@ func (s *Store) Release(device string) error {
 	}
 	defer unlock()
 	run, live := s.current(device)
-	return s.prune(device, func(_ *Record, d Started) bool { return d.Run != "" && (!live || run != d.Run) })
+	return s.prune(device, func(_ *Record, d *Started) bool { return d.Run != "" && (!live || run != d.Run) })
 }
 
 // prune drops every session's claim of device that drop says goes, under the claims lock (the caller's), and says the first
 // record it could not change. Claim drops those that no longer hold (holds): an ended device's name is free again. Release
 // drops those whose run ended.
-func (s *Store) prune(device string, drop func(r *Record, d Started) bool) error {
+func (s *Store) prune(device string, drop func(r *Record, d *Started) bool) error {
 	if s.current == nil {
 		return nil
 	}
@@ -642,9 +709,9 @@ func (s *Store) prune(device string, drop func(r *Record, d Started) bool) error
 				continue
 			}
 			if record := s.readIn(dir, ID(id)); record != nil &&
-				slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && drop(record, d) }) {
+				slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && drop(record, &d) }) {
 				if _, err := s.in(dir).Update(record.ID, func(r *Record) {
-					r.Devices = slices.DeleteFunc(r.Devices, func(d Started) bool { return d.Name == device && drop(r, d) })
+					r.Devices = slices.DeleteFunc(r.Devices, func(d Started) bool { return d.Name == device && drop(r, &d) })
 				}); err != nil && failed == nil {
 					failed = err // the other records are still pruned
 				}
@@ -652,6 +719,34 @@ func (s *Store) prune(device string, drop func(r *Record, d Started) bool) error
 		}
 	}
 	return failed
+}
+
+// AllStarted is every agent session's started devices whose claims still hold, by session: what a core that starts must end.
+func (s *Store) AllStarted() map[ID][]Started {
+	all := map[ID][]Started{}
+	if s == nil {
+		return all
+	}
+	for _, dir := range s.folders() {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			id, isRecord := strings.CutSuffix(entry.Name(), ".json")
+			if !isRecord || !Valid(id) {
+				continue
+			}
+			if record := s.readIn(dir, ID(id)); record != nil {
+				for _, d := range record.Devices {
+					if s.holds(record, &d) {
+						all[record.ID] = append(all[record.ID], d)
+					}
+				}
+			}
+		}
+	}
+	return all
 }
 
 // in is this store over the record folder dir (the base, or a scope's).

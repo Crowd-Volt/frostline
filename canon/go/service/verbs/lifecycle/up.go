@@ -303,7 +303,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	made := "" // the run this call's launch made: the only one its claim may settle with (REVIEW-2008b L7)
 	if claimed {
-		defer func() { h.launched(ctx, c, tgt.Device, made) }()
+		defer func() {
+			if claimed {
+				h.launched(ctx, c, tgt.Device, made)
+			}
+		}()
 	}
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
 	h.ups.finish(pending, err == nil && begun.Done == nil)
@@ -314,6 +318,13 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return h.answerLaunch(c, "up", started, plain(begun.Done), upLines)
 	}
 	made = begun.Session
+	if r := h.read(ctx, tgt.Device); claimed && made != "" && r != nil && str(r.doc, "id") == made {
+		// settled as soon as the record names the launch's run, so a core that ends during the up leaves the claim on that run
+		// (REVIEW-2028b G2): the end's settling would say the same, and is skipped
+		if settleErr := c.Launched(tgt.Device, made); settleErr == nil {
+			claimed = false
+		}
+	}
 	key := soloKey
 	if begun.Device != "" {
 		key = begun.Device

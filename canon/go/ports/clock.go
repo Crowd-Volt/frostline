@@ -63,6 +63,19 @@ func (c DeviceClock) HostTime(at model.MonotonicNS) (model.MonotonicNS, bool) {
 	return model.MonotonicNS(c.host + delta), true
 }
 
+// DeviceTime maps a host time onto the device clock, the inverse of HostTime. ok is false when the mapping is unknown or the result
+// is not a time.
+func (c DeviceClock) DeviceTime(at model.MonotonicNS) (model.MonotonicNS, bool) {
+	if c.rate < 1 || at < 0 {
+		return 0, false
+	}
+	device := c.app + (int64(at)-c.host)/c.rate // both host times are non-negative, so the difference cannot overflow
+	if device < 0 {
+		return 0, false
+	}
+	return model.MonotonicNS(device), true
+}
+
 // Hold is the freeze or take that holds the device clock, as a queued input's reply names it. Its fields are empty when only the
 // hold is known.
 type Hold struct {

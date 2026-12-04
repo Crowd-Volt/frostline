@@ -224,14 +224,15 @@ func serve(args []string) error {
 	if err := srv.Step(ev); err != nil {
 		return err
 	}
+	h, stop := context.WithCancel(context.Background())
+	defer stop()
+	cfg.Natives.Start(h)
 	notify := workspace.Notifier(os.Getenv("NOTIFY_SOCKET"))
 	if notify != nil {
 		notify("READY=1")
 	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
-	h, stop := context.WithCancel(context.Background())
-	defer stop()
 	if notify != nil {
 		go sampler.Heartbeat(h, sampler.Watchdog, 10*time.Second, func() { notify("WATCHDOG=1") })
 	}
@@ -401,6 +402,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		Flow:   &lv.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state)},
 	}
 	deps.Reads.TrustedRoots = hostfacts.TrustedRoots(state)
+	deps.Fork = hostfacts.NewForkSource(state, uid, bridge.owners)
 	families := []service.Family{
 		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)),
 			internal("_session", sessionHandler(store, state)), internal("_enroll", enrollHandler(store, member, sign))}},

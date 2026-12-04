@@ -1,5 +1,6 @@
 // Generated from verbs.json for the pre-run type check: one signature per method. fl.d.ts is the documented surface.
 type Appearance = "light" | "dark";
+type ForkEnds = "run" | "session";
 type Orientation = "portrait" | "upside-down" | "landscape-left" | "landscape-right" | "face-up" | "face-down";
 type MotionChannel = "cx" | "cy" | "w" | "h" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot";
 type MotionField = "t" | "x" | "y" | "w" | "h" | "cx" | "cy" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot" | "tx" | "ty" | "hidden" | "gone";
@@ -51,6 +52,8 @@ interface FrostlineArtifacts {
 }
 interface FrostlineTeardownResource { kind: "runtime-processes" | "private-mounts" | "supervisor" | "exec" | "device"; pid?: number; count?: number; device?: string | null }
 interface FrostlineTeardown extends FrostlineLifecycle { teardown: "complete" | "already-stopped"; remaining_resources: FrostlineTeardownResource[] }
+interface FrostlineForked extends FrostlineResult { parent: string; app: string; ends: "run" | "session"; paused_ms: number; waited_ms: number; bytes: number; copied: string[]; not_copied: string[]; recent_writes_may_be_missing?: true; devices: { device: string; ok: boolean; up_s?: number; error?: string; message?: string; landed?: { on: "first-screen" | "url"; matches_parent: boolean; missing?: string[]; error?: string } }[] }
+interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }
 interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number }
 interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }
 interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
@@ -71,6 +74,7 @@ interface FrostlineTest extends FrostlineResult { passed?: number; failed?: numb
 
 type UpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean };
 type UpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean };
+type ForkOptions = { name?: string; url?: string; ends?: ForkEnds; wait?: number };
 type RelaunchOptions = { clearState?: boolean };
 type OnArguments = { name: string };
 type LookOptions = { image?: boolean; labels?: number; allLabels?: boolean; raw?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean };
@@ -117,6 +121,7 @@ type ArtifactsReadOptions = { range?: { offset?: number; length?: number } };
 interface FrostlineDevice {
   up(app: UpArguments | string, options?: UpOptions): FrostlineLifecycle;
   down(options?: Record<string, never>): FrostlineTeardown;
+  fork(options?: ForkOptions): FrostlineFork;
   relaunch(options?: RelaunchOptions): FrostlineLifecycle;
   status(options?: Record<string, never>): FrostlineLifecycle;
   on(name: OnArguments | string): FrostlineDevice;

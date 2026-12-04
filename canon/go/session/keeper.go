@@ -115,7 +115,8 @@ func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float
 	return code, answer, true, cleared
 }
 
-// DownStarted stops the run each started device's launch made (Started.Run), for the devices that end with the session: `down
+// DownStarted stops the run each started device's launch made (Started.Run), for the devices that end with the session or with
+// one of its script runs (a fork that outlived its run's end): `down
 // --session RUN` stops nothing when the device runs another run now, so a device a person or another session started on that
 // name since is left alone (REVIEW-2017 K1). Then it clears that device's saved app data, which was the session's while its run
 // was the device's newest (REVIEW-2008b L2), unless the down left a newer run alone. A claim with no run (a launch that never
@@ -123,7 +124,7 @@ func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float
 func (t Teardown) DownStarted(ctx context.Context, record *Record, why string) bool {
 	finished := true
 	for _, started := range record.Devices {
-		if started.Ends != EndsSession {
+		if started.Ends != EndsSession && started.Ends != EndsRun { // a run's fork ends with the session too, if its run's end left it
 			continue
 		}
 		if started.Run == "" { // REVIEW-2008b L8: its launch never settled; whatever runs on the name is not known to be this session's

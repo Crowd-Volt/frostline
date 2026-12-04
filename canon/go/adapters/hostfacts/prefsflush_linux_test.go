@@ -10,6 +10,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"frostline/domain/model"
+	"frostline/ports"
 )
 
 // flushDevice is a state folder with one device's prefix and its frames folder.
@@ -54,7 +57,7 @@ func answer(t *testing.T, frames, stem string) <-chan string {
 func TestFlushPreferencesAsksAndWaitsForTheAnswer(t *testing.T) {
 	state, prefix, frames := flushDevice(t)
 	asked := answer(t, frames, prefsFlushedStem)
-	if err := FlushPreferences(context.Background(), state, uint32(os.Getuid()), prefix); err != nil { //nolint:gosec // a uid
+	if err := FlushPreferences(context.Background(), state, uint32(os.Getuid()), model.NewGuestPath(prefix)); err != nil { //nolint:gosec // a uid
 		t.Fatal(err)
 	}
 	token := <-asked
@@ -69,7 +72,7 @@ func TestFlushPreferencesAsksAndWaitsForTheAnswer(t *testing.T) {
 func TestFlushPreferencesWithoutAFlusherSaysSoAtOnce(t *testing.T) {
 	state, prefix, _ := flushDevice(t)
 	start := time.Now()
-	err := FlushPreferences(context.Background(), state, uint32(os.Getuid()), prefix) //nolint:gosec // a uid
+	err := FlushPreferences(context.Background(), state, uint32(os.Getuid()), model.NewGuestPath(prefix)) //nolint:gosec // a uid
 	if !errors.Is(err, ErrNoPrefsFlusher) || time.Since(start) > time.Second {
 		t.Fatalf("%v after %s", err, time.Since(start))
 	}
@@ -80,7 +83,7 @@ func TestFlushPreferencesGivesUpOnASilentFlusher(t *testing.T) {
 	asked := answer(t, frames, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	err := FlushPreferences(ctx, state, uint32(os.Getuid()), prefix) //nolint:gosec // a uid
+	err := FlushPreferences(ctx, state, uint32(os.Getuid()), model.NewGuestPath(prefix)) //nolint:gosec // a uid
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a flusher that never answers: %v", err)
 	}
@@ -91,8 +94,8 @@ func TestFlushPreferencesSaysAtOnceThatNothingWasWritten(t *testing.T) {
 	state, prefix, frames := flushDevice(t)
 	asked := answer(t, frames, prefsNotStem)
 	start := time.Now()
-	err := FlushPreferences(context.Background(), state, uint32(os.Getuid()), prefix) //nolint:gosec // a uid
-	if !errors.Is(err, ErrPrefsNotWritten) || time.Since(start) > time.Second {
+	err := FlushPreferences(context.Background(), state, uint32(os.Getuid()), model.NewGuestPath(prefix)) //nolint:gosec // a uid
+	if !errors.Is(err, ports.ErrPrefsNotWritten) || time.Since(start) > time.Second {
 		t.Fatalf("%v after %s", err, time.Since(start))
 	}
 	<-asked
@@ -110,7 +113,7 @@ func TestFlushPreferencesStaysBelowTheState(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, prefix := range []string{filepath.Join(other, "dn-0000abcd", "p"), filepath.Join(link, "p")} {
-		err := FlushPreferences(context.Background(), state, uint32(os.Getuid()), prefix) //nolint:gosec // a uid
+		err := FlushPreferences(context.Background(), state, uint32(os.Getuid()), model.NewGuestPath(prefix)) //nolint:gosec // a uid
 		if err == nil || errors.Is(err, ErrNoPrefsFlusher) {
 			t.Fatalf("prefix %s: %v", prefix, err)
 		}

@@ -54,6 +54,11 @@ func (f *fakeSaved) Snapshots(_ context.Context, member string) ([]appdata.Snaps
 	return f.snapshots[member], f.err
 }
 
+func (f *fakeSaved) CloneLive(context.Context, *ports.LiveClone) (ports.CloneReport, error) {
+	return ports.CloneReport{}, nil
+}
+func (f *fakeSaved) DropStages(context.Context) (int, error) { return 0, nil }
+
 func (f *fakeSaved) SnapshotBundle(_ context.Context, member, name string) (string, bool, error) {
 	b, ok := f.bundles[member+"/"+name]
 	if f.anyBundle {

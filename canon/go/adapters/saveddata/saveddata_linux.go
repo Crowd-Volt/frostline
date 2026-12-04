@@ -558,7 +558,7 @@ func (d Data) Save(ctx context.Context, req *ports.SnapshotSave) (ports.CloneRep
 			return ports.CloneReport{}, &ports.SavedError{Kind: "full", Message: fmt.Sprintf("this snapshot would go over your snapshot quota (%d MiB of saved data in total)", q.MiB),
 				Next: "frostline state list   (what you hold), then frostline state rm NAME", Bytes: f.bytes, Limit: f.limit}
 		}
-		return ports.CloneReport{}, savedErr(err, "--limit-mib")
+		return ports.CloneReport{}, savedErr(err)
 	}
 	report.Replaced = &dec.Replace
 	return report, nil
@@ -605,7 +605,80 @@ func (d Data) Restore(ctx context.Context, req *ports.SnapshotRestore) (ports.Cl
 	}
 	report, err := fork(ctx, filepath.Join(memberPath, req.Name), dst, limit, "", "", false)
 	if err != nil {
-		return ports.CloneReport{}, savedErr(err, "--limit-mib")
+		return ports.CloneReport{}, savedErr(err)
+	}
+	return report, nil
+}
+
+// CloneLive implements ports.SavedData (`fork`): the live home of a running device, which its caller holds still, cloned into a new
+// store and published with its receipt. The store must hold no saved data: a fork never replaces a device's data.
+func (d Data) CloneLive(ctx context.Context, req *ports.LiveClone) (ports.CloneReport, error) {
+	dst, err := d.storePath(req.Into)
+	if err != nil {
+		return ports.CloneReport{}, err
+	}
+	timedOut := &ports.SavedError{Kind: "timeout", Message: "the copy outlived the device's hold"}
+	release, err := lockStore(ctx, dst, false)
+	if err != nil && ctx.Err() != nil { // the store's lock was not had within the hold
+		return ports.CloneReport{}, timedOut
+	}
+	if err != nil {
+		return ports.CloneReport{}, err
+	}
+	defer release()
+	var st unix.Stat_t
+	for _, name := range []string{"home", "home.old"} {
+		if unix.Lstat(filepath.Join(dst, name), &st) == nil {
+			return ports.CloneReport{}, &ports.SavedError{Kind: "usage", Message: "the fork's device already keeps data for this app",
+				Next: "name another fork device, or clear that device's data: frostline --device NAME state clear APP"}
+		}
+	}
+	if unix.Lstat(dst, &st) == nil && st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return ports.CloneReport{}, &ports.SavedError{Kind: "usage", Message: "the fork's store is not a folder"}
+	}
+	limit := req.LimitMiB << 20
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	parent, base := filepath.Dir(dst), filepath.Base(dst)
+	stage, previous := filepath.Join(parent, "."+base+".fork-new"), filepath.Join(parent, "."+base+".fork-old")
+	defer func() {
+		if unix.Lstat(stage, &st) == nil {
+			_ = removeTree(stage)
+		}
+	}()
+	if unix.Lstat(stage, &st) == nil {
+		if rmErr := removeTree(stage); rmErr != nil {
+			return ports.CloneReport{}, rmErr
+		}
+	}
+	if mkErr := unix.Mkdir(stage, 0o700); mkErr != nil {
+		return ports.CloneReport{}, savedErr(&forkError{kind: kindCopyFailed, msg: mkErr.Error()})
+	}
+	report, err := cloneTree(ctx, req.Home, filepath.Join(stage, "home"), limit)
+	if err != nil && ctx.Err() != nil { // the copy ran out of its time: a timeout, whatever step it was in
+		return ports.CloneReport{}, timedOut
+	}
+	if err != nil {
+		var l *limitError
+		if errors.As(err, &l) {
+			return ports.CloneReport{}, savedErr(&forkError{kind: kindTooBig, msg: l.Error(), bytes: l.size, limit: l.limit})
+		}
+		return ports.CloneReport{}, savedErr(&forkError{kind: kindCopyFailed, msg: err.Error()})
+	}
+	if ctx.Err() != nil { // a copy that outlived its hold is torn: never published
+		return ports.CloneReport{}, timedOut
+	}
+	report.Method = "copy"
+	if report.CloneMode == "reflink" {
+		report.Method = "reflink"
+	}
+	report.Seconds = float64(int64(report.MS)) / 1000
+	if err := writeReceipt("", stage, &report, "", "", req.From); err != nil {
+		return ports.CloneReport{}, savedErr(&forkError{kind: kindCopyFailed, msg: err.Error()})
+	}
+	if err := publish(stage, previous, dst); err != nil {
+		return ports.CloneReport{}, savedErr(&forkError{kind: kindCopyFailed, msg: err.Error()})
 	}
 	return report, nil
 }
@@ -629,8 +702,52 @@ type forkError struct {
 
 func (e *forkError) Error() string { return e.msg }
 
+// DropStages implements ports.SavedData.
+func (d Data) DropStages(ctx context.Context) (int, error) {
+	keys, err := os.ReadDir(d.root())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read the saved data: %w", err)
+	}
+	dropped := 0
+	var failed []error
+	for _, key := range keys {
+		if !key.IsDir() || strings.HasPrefix(key.Name(), ".") {
+			continue
+		}
+		folder := filepath.Join(d.root(), key.Name())
+		entries, readErr := os.ReadDir(folder)
+		if readErr != nil {
+			continue
+		}
+		for _, entry := range entries {
+			bundle, isStage := strings.CutSuffix(entry.Name(), ".fork-new")
+			if !isStage || !strings.HasPrefix(bundle, ".") || len(bundle) < 2 {
+				continue
+			}
+			release, lockErr := lockStore(ctx, filepath.Join(folder, bundle[1:]), false)
+			if lockErr != nil {
+				failed = append(failed, lockErr)
+				continue
+			}
+			var st unix.Stat_t
+			if stage := filepath.Join(folder, entry.Name()); unix.Lstat(stage, &st) == nil {
+				if rmErr := removeTree(stage); rmErr != nil {
+					failed = append(failed, rmErr)
+				} else {
+					dropped++
+				}
+			}
+			release()
+		}
+	}
+	return dropped, errors.Join(failed...)
+}
+
 // savedErr is a clone's failure as the CLI said it (frostline_core._clone_app_data).
-func savedErr(err error, limitFlag string) error {
+func savedErr(err error) error {
 	var f *forkError
 	if !errors.As(err, &f) {
 		return err
@@ -648,7 +765,7 @@ func savedErr(err error, limitFlag string) error {
 			Next: "the app has saved nothing on that device yet: frostline up APP, use it, frostline down, then save again"}
 	case kindTooBig:
 		return &ports.SavedError{Kind: "usage", Message: f.msg, Bytes: f.bytes, Limit: f.limit,
-			Next: fmt.Sprintf("retry with %s N (the data is at least %d bytes)", limitFlag, f.bytes)}
+			Next: fmt.Sprintf("retry with --limit-mib N (the data is at least %d bytes)", f.bytes)}
 	}
 	return &ports.SavedError{Kind: "internal", Message: f.msg}
 }
@@ -737,7 +854,7 @@ func fork(ctx context.Context, src, dst string, limit int64, snapshotBundle, ses
 		report.Method = "reflink"
 	}
 	report.Seconds = float64(int64(report.MS)) / 1000
-	if err := writeReceipt(src, stage, &report, snapshotBundle, session); err != nil {
+	if err := writeReceipt(src, stage, &report, snapshotBundle, session, filepath.Base(filepath.Dir(src))); err != nil {
 		return ports.CloneReport{}, &forkError{kind: kindCopyFailed, msg: err.Error()}
 	}
 	if err := publish(stage, previous, dst); err != nil {
@@ -778,7 +895,7 @@ func publish(stage, previous, dst string) error {
 }
 
 // writeReceipt writes the stage's meta.json: the source's record, the clone's own numbers and where it came from.
-func writeReceipt(src, stage string, report *ports.CloneReport, snapshotBundle, session string) error {
+func writeReceipt(src, stage string, report *ports.CloneReport, snapshotBundle, session, forkedFrom string) error {
 	meta := map[string]json.RawMessage{}
 	if fd, err := openDirAt(unix.AT_FDCWD, src); err == nil {
 		if raw, rerr := readMeta(fd); rerr == nil {
@@ -810,7 +927,7 @@ func writeReceipt(src, stage string, report *ports.CloneReport, snapshotBundle, 
 	put("ms", report.MS)
 	put("method", report.Method)
 	put("seconds", report.Seconds)
-	put("forked_from", filepath.Base(filepath.Dir(src)))
+	put("forked_from", forkedFrom)
 	put("forked_at", float64(time.Now().UnixMicro())/1e6)
 	raw, err := json.Marshal(meta)
 	if err != nil {

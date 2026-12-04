@@ -93,7 +93,16 @@ var ErrNative = errors.New("native verb")
 
 // Natives is the registry of the Go verbs. It is built once at start and read only after.
 type Natives struct {
-	verbs map[string]Native
+	verbs  map[string]Native
+	starts []func(ctx context.Context)
+}
+
+// Start runs, one after another, the work every family asked to do before the core serves (Family.Start). ctx is the core's own:
+// work a start leaves running (in its own goroutine) ends with it.
+func (n *Natives) Start(ctx context.Context) {
+	for _, start := range n.starts {
+		start(ctx)
+	}
 }
 
 // NewNatives builds the registry. It refuses a verb that is registered twice or has no handler or repeat semantics, and a
@@ -154,6 +163,9 @@ func (n *Natives) Verbs() []Native {
 // every verb's policy (repeat, gate, read policy, scope) on the verb itself. NewFamilies is the one place they meet the registry, and
 // it refuses a verb whose declaration is not valid, naming the family that declared it.
 type Family struct {
+	// Start is work the family does once, before the core serves (what a core that ended may have left: a frozen device, a run's
+	// device). It returns quickly: what takes longer runs in its own goroutine. Nil for none.
+	Start func(ctx context.Context)
 	// Name is the package, in the words a refusal uses.
 	Name  string
 	Verbs []Native
@@ -166,8 +178,12 @@ var ErrFamily = errors.New("verb family")
 // has no name, is refused as every invalid declaration is (NewNatives), and the refusal names the family.
 func NewFamilies(families ...Family) (*Natives, error) {
 	var verbs []Native
+	var starts []func(context.Context)
 	owner := map[string]string{}
 	for _, f := range families {
+		if f.Start != nil {
+			starts = append(starts, f.Start)
+		}
 		if f.Name == "" {
 			return nil, fmt.Errorf("%w: a family with no name", ErrFamily)
 		}
@@ -182,5 +198,10 @@ func NewFamilies(families ...Family) (*Natives, error) {
 			verbs = append(verbs, v)
 		}
 	}
-	return NewNatives(verbs...)
+	natives, err := NewNatives(verbs...)
+	if err != nil {
+		return nil, err
+	}
+	natives.starts = starts
+	return natives, nil
 }

@@ -48,11 +48,11 @@ func TestAnExitWithNoReplyAndAnErrorWithNoExitAreBothAnswered(t *testing.T) {
 func TestAnAnswerThatWasWrittenOrIsNotWantedIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	failed := Reply{Code: 3, Err: &wire.Error{Code: wire.CodeNoSession, Message: "no app is running"}}
-	for name, tc := range map[string]struct { //nolint:govet // read order
-		out    Reply
+	for name, tc := range map[string]struct {
 		stdout string
 		reply  wire.ReplyMode
 		output wire.OutputMode
+		out    Reply
 		speak  bool
 	}{
 		"the handler answered":  {out: failed, stdout: "its own\n", reply: wire.ReplyText, output: wire.OutputJSON, speak: true},

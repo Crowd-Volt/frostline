@@ -278,7 +278,7 @@ REACHES = {
         "cpus": "none",
         "device_type": "none",
         "fixture_route": "none",
-        "from_device": "snapshot-or-device",
+        "from_device": "snapshot",
         "idle": "none",
         "label": "none",
         "language": "none",
@@ -295,6 +295,7 @@ REACHES = {
         "timezone": "none",
         "variant": "none",
     },
+    "fork": {"name": "device", "url": "none", "for_run": "none"},
     "update": {"sha256": "none", "src": "none", "xctest_platform": "none"},
     "wait": {
         "cond": "none",

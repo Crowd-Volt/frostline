@@ -17,9 +17,10 @@ var ErrNoPager = errors.New("this core does not serve swipe")
 // (the verbs that scroll are built before it), and the core's own `up` and `down` (open-url's stop and start of Safari run them as
 // part of its own work). Each is one typed field, set by the family that builds the verb: nothing is looked up by a verb's name.
 type Lent struct {
-	pager atomic.Pointer[Pager]
-	up    atomic.Pointer[Handler]
-	down  atomic.Pointer[Handler]
+	pager   atomic.Pointer[Pager]
+	up      atomic.Pointer[Handler]
+	down    atomic.Pointer[Handler]
+	openURL atomic.Pointer[Handler]
 }
 
 // LendLaunch makes the core's own `up` and `down` handlers available to the verbs that run them.
@@ -33,6 +34,16 @@ func (s *Lent) Up() Handler { return s.load(&s.up) }
 
 // Down is the core's `down` handler, nil until it is built.
 func (s *Lent) Down() Handler { return s.load(&s.down) }
+
+// LendOpenURL makes the core's own `device open-url` handler available to the verbs that run it (a fork's --url).
+func (s *Lent) LendOpenURL(openURL Handler) {
+	if s != nil {
+		s.openURL.Store(&openURL)
+	}
+}
+
+// OpenURL is the core's `device open-url` handler, nil until it is built.
+func (s *Lent) OpenURL() Handler { return s.load(&s.openURL) }
 
 func (s *Lent) load(slot *atomic.Pointer[Handler]) Handler {
 	if s == nil {

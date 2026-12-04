@@ -158,7 +158,7 @@ frostline state push MyApp seed.json "Library/Application Support/seed.json" --t
 
 - `state push` is the way to give an app photos, videos, contacts (a .vcf) or any other file: put it where the app reads it. `--to documents` (the default) is the app's Documents, `--to files` is On My iPhone, `--to home` takes a path inside the app's home.
 - There is no photo library or contacts verb: the system Photos library and contacts store cannot be filled from the CLI. Test the import path the app offers (a document picker, Files) with files pushed `--to files`.
-- The source is read with your permissions; `-` reads a tar on stdin. For whole app data (a logged-in state) use `frostline state save` and `state restore`, or `frostline up APP --from DEVICE`.
+- The source is read with your permissions; `-` reads a tar on stdin. For whole app data (a logged-in state) use `frostline state save` and `state restore`, or `frostline --device SRC fork NEW` (a running device's app data, as of now).
 
 '''
 

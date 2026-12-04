@@ -1311,6 +1311,8 @@ class Broker:
                     if why := AUTH.piped_flow_refusal(VERBS.read_plan(source).decode('utf-8')):
                         raise ValueError(why)
                 options['flags'].setdefault('output', f'out/{self.run_id}-{seq}')
+            if path == 'fork' and options['flags'].setdefault('ends', 'run') == 'run':   # the core downs it when this run ends
+                options['flags']['for-run'] = self.run_id
             return self._generic_call({'name': spec['route'], 'args': options}, seq, started)
         custom = spec['custom']
         if custom == 'artifacts':

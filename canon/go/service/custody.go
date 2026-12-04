@@ -17,8 +17,9 @@ type AgentSessions interface {
 	Owners(device string) []session.ID
 	// Holding says how session id holds device: its role ("session", "started") and what ends it; "" for a device it does not hold.
 	Holding(id session.ID, device string) (role, ends string)
-	// Claim records device as one session id's run started (session.Store.Claim): session.ErrOwned when another session owns it.
-	Claim(id session.ID, device string, found bool) error
+	// ClaimStarted records a device session id's run started (session.Store.ClaimStarted): session.ErrOwned when another session
+	// owns it.
+	ClaimStarted(id session.ID, started *session.Started) error
 	// Launched settles that claim with the run the launch made, "" for a failed launch (session.Store.Launched).
 	Launched(id session.ID, device, run string) error
 	// Release ends every session's ended claim of device after a person wrote its saved data (session.Store.Release).
@@ -81,7 +82,7 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Deni
 					Next:    "run frostline " + flag + " from a shell"}
 			case schema.ReachSession:
 				devices = append(devices, session.DeviceOf(session.ID(value)))
-			case schema.ReachDevice, schema.ReachSnapshotOrDevice: // a snapshot's custody is the state verbs'
+			case schema.ReachDevice: // a fork's new device too (fork NAME)
 				devices = append(devices, value)
 			case schema.ReachNone, schema.ReachSnapshot:
 			}
@@ -121,12 +122,12 @@ func (s *Server) ownerless(device string) bool {
 	return s.cfg.AgentSessions == nil || len(s.cfg.AgentSessions.Owners(device)) == 0
 }
 
-// claim records device as started by caller's session (AgentSessions.Claim); nil without a book or a session.
-func (s *Server) claim(device, caller string, found bool) error {
+// claim records a device as started by caller's session (AgentSessions.ClaimStarted); nil without a book or a session.
+func (s *Server) claim(caller string, started *session.Started) error {
 	if s.cfg.AgentSessions == nil || caller == "" {
 		return nil
 	}
-	return s.cfg.AgentSessions.Claim(session.ID(caller), device, found) //nolint:wrapcheck // the store's words are the refusal's
+	return s.cfg.AgentSessions.ClaimStarted(session.ID(caller), started) //nolint:wrapcheck // the store's words are the refusal's
 }
 
 // launched settles caller's claim of device with the run its launch made (AgentSessions.Launched).

@@ -79,6 +79,9 @@ type Verbs struct {
 
 // Family is the verbs, ready to register. Each is a device read; logs, report and autopsy judge the run they resolve.
 func (v *Verbs) Family() service.Family {
+	if v.URL != nil {
+		v.Pages.LendOpenURL(v.openURL)
+	}
 	read := func(name string, handle service.Handler, usage func(service.Args) *service.Failure) service.Native {
 		return service.Native{Name: name, Handle: handle, Usage: usage, Repeat: service.ReadOnly}
 	}

@@ -145,7 +145,7 @@ def fork(src, dst, limit=None, *, snapshot_bundle=None, replace=False):
             meta.pop('snapshot_bundle', None)
             if snapshot_bundle is not None:
                 meta['snapshot_bundle'] = snapshot_bundle
-            # Keep the coarse method and seconds fields for existing --from DEVICE clients.
+            # The coarse method and seconds fields, as the snapshot restore reply has them.
             out['method'] = 'reflink' if out['clone_mode'] == 'reflink' else 'copy'
             out['seconds'] = round(out['ms'] / 1000, 3)
             meta.update(out, forked_from=src.parent.name, forked_at=time.time())

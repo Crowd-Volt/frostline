@@ -382,8 +382,8 @@ function deviceObject(fields, namespace = "") {
 
 // d is the run's device; d.on(NAME) is the same API on another device of the caller's (on a shared box, NAME is in the
 // caller's own namespace, and the service checks every call against its owner).
-function makeDevice(device) {
-    const core = {};
+function makeDevice(device, extra = {}) {
+    const core = {...extra};
     const groups = Object.fromEntries(NAMESPACES.map(namespace => [namespace, {}]));
     for (const path of Object.keys(DECLARATIONS)) {
         const [first, second] = path.split(".");
@@ -396,6 +396,11 @@ function makeDevice(device) {
             method = (...given) => wait(device, given);
         } else if (path === "on") {
             method = on;
+        } else if (path === "fork") {   // a handle on the new device, its reply as forked (DESIGN-multidev 2a)
+            method = (...given) => {
+                const reply = invoke(path, shaped(path, given), device);
+                return makeDevice(reply.device, {forked: reply});
+            };
         } else if (Object.hasOwn(MACHINE, path)) {
             method = () => { throw machineRefusal(path, MACHINE[path]); };
         } else {

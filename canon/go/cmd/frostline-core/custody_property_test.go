@@ -130,7 +130,7 @@ func ownArguments(t *testing.T, verb, args, device, session string) string {
 		switch a.Reach {
 		case schema.ReachSession:
 			own[a.Name] = session
-		case schema.ReachDevice, schema.ReachSnapshotOrDevice:
+		case schema.ReachDevice:
 			if _, given := own[a.Name]; given {
 				own[a.Name] = device
 			}
@@ -203,7 +203,7 @@ func TestCodeModeCustodyArguments(t *testing.T) {
 		}
 	}
 	t.Logf("refused by reach: %v", covered)
-	for _, reach := range []schema.Reach{schema.ReachDevice, schema.ReachSession, schema.ReachRun, schema.ReachEvery, schema.ReachSnapshotOrDevice} {
+	for _, reach := range []schema.Reach{schema.ReachDevice, schema.ReachSession, schema.ReachRun, schema.ReachEvery} {
 		if covered[reach] == 0 {
 			t.Errorf("no callable argument of reach %s was checked: the catalog or this test changed", reach)
 		}

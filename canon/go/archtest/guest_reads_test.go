@@ -49,6 +49,17 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/run_records_linux.go:AppendRunFile",          // host: appends to a file of the pinned host run, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned
 		"adapters/hostfacts/cpu_burst_linux.go:readRunRecord",            // host: the session record under the pinned runs folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
 		"adapters/hostfacts/cpu_burst_linux.go:setUnitAffinity",          // host: the device unit's cgroup.procs and /proc task lists
+		"adapters/hostfacts/fork_linux.go:liveHome",                      // host: the device unit's cgroup.procs, /proc/PID/exe and an O_PATH of /proc/PID/root of a unit process; the home is pinned through adapters/guest
+		"adapters/hostfacts/fork_linux.go:freezeUnit",                    // host: the device unit's cgroup.events (cgroup.freeze is written)
+		"adapters/hostfacts/fork_linux.go:RunEnd",                        // host: lists the state folder for the account's script run records (run-dev-*.json)
+		"adapters/hostfacts/fork_linux.go:readOwnFile",                   // host: one such record, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 4 KiB
+		"adapters/hostfacts/fork_linux.go:lockHeld",                      // host: that run's lock file, O_NOFOLLOW, a non-blocking shared flock only
+		"adapters/hostfacts/fork_linux.go:Recover",                       // host: lists the state's own fork-holds folder (names and times only); a noted unit is thawed through freezeUnit
+		"adapters/hostfacts/fork_linux.go:Hold",                          // host: the device unit's cgroup.freeze, read before the hold (a unit frozen by another is refused)
+		"adapters/hostfacts/fork_linux.go:holdNotes",                     // host: the state's own fork-holds folder, O_DIRECTORY|O_NOFOLLOW, owner and mode checked
+		"adapters/hostfacts/fork_linux.go:readHoldNote",                  // host: one note of that folder, openat O_NOFOLLOW|O_NONBLOCK, regular, owner, 1 KiB
+		"adapters/hostfacts/fork_linux.go:writeHoldNote",                 // host: writes one note of the state's own fork-holds folder, O_NOFOLLOW, and syncs the folder
+		"adapters/hostfacts/fork_linux.go:markHoldNote",                  // host: rewrites one existing note of that folder in place (openat O_WRONLY|O_TRUNC|O_NOFOLLOW, no create)
 		"adapters/hostfacts/device_clock_linux.go:openControlRun",        // host: the runner's control folder under the pinned state root, 0700, owner pinned
 		"adapters/hostfacts/device_clock_linux.go:readControlFile",       // host: a record of that folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
 		"adapters/hostfacts/frame_linux.go:Create",                       // host: a new private file of the runner's control folder, O_EXCL|O_NOFOLLOW, under the pinned folder
@@ -69,6 +80,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/saveddata/saveddata_linux.go:removeTree",               // host: a clone or a snapshot being removed, whose folders may have a mode that cannot be entered
 		"adapters/saveddata/saveddata_linux.go:Restore",                  // host: the device's launch lock, O_NOFOLLOW
 		"adapters/saveddata/saveddata_linux.go:publish",                  // host: a folder of the saved data, to tell an empty target from one with data
+		"adapters/saveddata/saveddata_linux.go:DropStages",               // host: lists the saved data's own store folders (names only) for half-made clone stages
 		"adapters/hostfacts/markers_linux.go:ControlledFieldClasses",     // host: the installed kit's extension folder
 		"adapters/hostfacts/markers_linux.go:readInstalled",              // host: a kit file, O_NOFOLLOW|O_NONBLOCK, regular, owner and mode checked, bounded
 		"adapters/hostfacts/typist_linux.go:MainThreadWait",              // host: /proc schedstat of a pid placed inside the session's launch
@@ -205,6 +217,7 @@ func hostReadHelper(file, function string) bool {
 		"session/store.go:lockFile",                                      // host: a lock in the account's own session store
 		"session/store.go:owners",                                        // host: lists the caller's own session store (names only; Read opens each)
 		"session/store.go:folders",                                       // host: the scope folders of the account's own session store
+		"session/store.go:AllStarted",                                    // host: lists the account's own session store (names only; readIn opens each)
 		"session/store.go:write",                                         // host: the caller's own session store
 		"session/store.go:List",                                          // host: the caller's own session store
 		"session/store.go:binding",                                       // host: the account's own session id bindings (ids/ID)

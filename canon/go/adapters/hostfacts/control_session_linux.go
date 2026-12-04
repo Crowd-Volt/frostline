@@ -37,7 +37,13 @@ type ControlSession struct {
 	FixtureRoutes string
 	// DeviceType is the id of the device profile the session runs (iphone-17-pro-max), the session record's device_type.id.
 	DeviceType string
-	Owner      model.Owner
+	// Prefix is the device's prefix as the session record names it (a path in the device's own mount namespace): the live
+	// app home is Prefix/Users/runner there. A fork reads it; nothing else does.
+	Prefix model.GuestPath
+	// Unit is the systemd unit the app's launch runs in, as the supervisor recorded it before it spawned the launch (the record's
+	// unit, a name without .service): the core's own word, never a file of the run that the device can write.
+	Unit  string
+	Owner model.Owner
 	// Launch is the name of the app's launch run, which names the launch's host-owned control folder.
 	Launch    LaunchName
 	Endpoint  ControlEndpoint
@@ -147,6 +153,8 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 		Phase  string          `json:"state"`
 		Frames model.GuestPath `json:"frames"`
 		Run    string          `json:"run"`
+		Prefix model.GuestPath `json:"prefix"`
+		Unit   string          `json:"unit"`
 		Launch LaunchName      `json:"app_run"`
 		App    struct {
 			Dir      model.GuestPath `json:"dir"`
@@ -224,7 +232,7 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 	if !strings.HasPrefix(appExit, "{") {
 		appExit = ""
 	}
-	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, AppExit: appExit, RunShPID: runSh, Frames: session.Frames, Run: session.Run, Launch: session.Launch, AppDir: session.App.Dir, AppName: session.App.Name, BundleID: session.App.BundleID, Variant: session.Variant,
+	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, AppExit: appExit, RunShPID: runSh, Frames: session.Frames, Run: session.Run, Prefix: session.Prefix, Unit: session.Unit, Launch: session.Launch, AppDir: session.App.Dir, AppName: session.App.Name, BundleID: session.App.BundleID, Variant: session.Variant,
 		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Geometry: geometry, TimeScale: scale, DeviceType: session.Device.ID,
 		Endpoint: ControlEndpoint{Root: state, Key: ctrl.SessionKey(key), UID: uid, PID: session.PID}}, nil
 }

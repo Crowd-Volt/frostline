@@ -17,19 +17,18 @@ type Reach string
 
 // The reaches an argument declares.
 const (
-	ReachNone             Reach = "none"
-	ReachDevice           Reach = "device"             // a device name
-	ReachSession          Reach = "session"            // an agent session id: its a-ID device
-	ReachRun              Reach = "run"                // a run or device session, by id
-	ReachSnapshot         Reach = "snapshot"           // an app-data snapshot, by name
-	ReachSnapshotOrDevice Reach = "snapshot-or-device" // up --from
-	ReachEvery            Reach = "every"              // every device of the account
+	ReachNone     Reach = "none"
+	ReachDevice   Reach = "device"   // a device name
+	ReachSession  Reach = "session"  // an agent session id: its a-ID device
+	ReachRun      Reach = "run"      // a run or device session, by id
+	ReachSnapshot Reach = "snapshot" // an app-data snapshot, by name
+	ReachEvery    Reach = "every"    // every device of the account
 )
 
 // Valid says whether r is a reach the catalog may declare.
 func (r Reach) Valid() bool {
 	switch r {
-	case ReachNone, ReachDevice, ReachSession, ReachRun, ReachSnapshot, ReachSnapshotOrDevice, ReachEvery:
+	case ReachNone, ReachDevice, ReachSession, ReachRun, ReachSnapshot, ReachEvery:
 		return true
 	}
 	return false

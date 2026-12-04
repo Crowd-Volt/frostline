@@ -3818,38 +3818,22 @@ def _clone_app_data(src, dst, limit_mib=None, *, snapshot_bundle=None, limit_fla
         raise Fail(kinds.get(error.kind, 'internal'), error.message, **extra) from None
 
 
-def _saved_app_data_in_use(store):
-    return any((o.get('app_data') or {}).get('store') == str(store) for _, o in live_sessions())
-
-
 def app_data_fork(source, store, bundle_id, limit_mib=None):
-    """Seed an empty store from the caller's named snapshot or stopped device."""
+    """Seed an empty store from the caller's named snapshot. Another device's data is copied by `fork`, never by --from."""
     snapshot, snapshot_bundle = _snapshot_source(source)
-    if snapshot is not None:
-        if snapshot_bundle != bundle_id:
-            raise Fail('usage', 'snapshot %s belongs to %s, not %s' % (source, snapshot_bundle, bundle_id))
-        return dict(_clone_app_data(snapshot, store, limit_mib), snapshot=source)
-    if problem := NAMES.device_name_error(source, allow_auto=False):
-        raise Fail('usage', '--from: ' + problem)
-    if source == DEVICE:
-        raise Fail('usage', '--from names this device: it needs another device of yours')
-    src = app_data_store(bundle_id, app_data_device(source))
-    if not any((src / name).is_dir() for name in ('home', 'home.old')):
-        raise Fail('not-found', 'device %s has no saved data for %s to copy' % (source, bundle_id),
-                   next='frostline --device %s up APP   (log in there first, then down), or leave out --from' % source)
-    if _saved_app_data_in_use(src):
-        raise Fail('busy', 'device %s is running %s: its data is saved when it ends, so a copy now would miss the login in progress' % (source, bundle_id),
-                   next='frostline --device %s down   (then this up again)' % source)
-    if (store / 'home').is_dir() or (store / 'home.old').is_dir():
-        raise Fail('usage', 'device %s already has saved data for %s: --from never overwrites it' % (DEVICE or 'default', bundle_id),
-                   next='frostline state clear %s   (on this device, then this up again), or leave out --from' % bundle_id)
-    return dict(_clone_app_data(src, store, limit_mib), device=source)
+    if snapshot is None:
+        raise Fail('not-found', '--from takes a saved snapshot, and there is none called %s' % source,
+                   next='frostline state list   (your snapshots); to start from another device\'s app data: '
+                        'frostline --device %s fork NEW' % source)
+    if snapshot_bundle != bundle_id:
+        raise Fail('usage', 'snapshot %s belongs to %s, not %s' % (source, snapshot_bundle, bundle_id))
+    return dict(_clone_app_data(snapshot, store, limit_mib), snapshot=source)
 
 
 def _snapshot_app_target(name):
     _, bundle = _snapshot_source(name)
     if bundle is None:
-        raise Fail('usage', 'give the app to launch with --from DEVICE, or name a saved snapshot')
+        raise Fail('not-found', 'no saved snapshot called %s' % name, next='frostline state list')
     candidates = [app['name'] for app in H.list_apps(CFG) if app['bundle_id'] == bundle]
     if len(candidates) != 1:
         raise Fail('usage', 'pass the app for snapshot %s explicitly (bundle ID %s)' % (name, bundle))

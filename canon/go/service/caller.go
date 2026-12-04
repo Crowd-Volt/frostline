@@ -14,14 +14,15 @@ type Caller struct {
 	// holding is how the call's session holds a device (Server.holding), set by serveCall; nil reaches no session's book.
 	holding func(device, caller string) (role, ends string, mine bool)
 	// claim records a device an agent's call starts in its session's record (Server.claim), set by serveCall.
-	claim func(device, caller string, found bool) error
+	claim func(caller string, started *session.Started) error
 	// launched settles that claim with the run the launch made, or drops it for a failed launch (Server.launched).
 	launched func(device, caller, run string) error
 	// release ends every agent session's ended claim of a device a person's call wrote (Server.release).
 	release func(device string) error
 	// Origin is where the call came from (the CLI, serve, Code Mode, MCP); a restricted origin only narrows what the call may do.
 	Origin wire.Origin
-	// Session is the agent session the call comes from (wire.Call.Session), "" for none.
+	// Session is the agent session the call acts for (wire.Call.Session), "" for a call made outside one. A fork records the
+	// devices it starts as this session's.
 	Session string
 	// Principal is the admitted peer: the core's own account.
 	Principal principal.Principal
@@ -55,7 +56,7 @@ func (c *Caller) Holds(device string) (role, ends string, mine bool) {
 
 // SetCustody gives c its device lookup, its claim, the claim's settling and the release of claims a person's write ends
 // (serveCall gives Server.holding, Server.claim, Server.launched and Server.release; a handler's test its own).
-func (c *Caller) SetCustody(holding func(device, caller string) (role, ends string, mine bool), claim func(device, caller string, found bool) error,
+func (c *Caller) SetCustody(holding func(device, caller string) (role, ends string, mine bool), claim func(caller string, started *session.Started) error,
 	launched func(device, caller, run string) error, release func(device string) error) {
 	c.holding, c.claim, c.launched, c.release = holding, claim, launched, release
 }
@@ -87,10 +88,17 @@ func (c *Caller) Launched(device, run string) error {
 // on and its end stops it. Nil for a call that is not an agent session's; the custody refusal when another session owns the
 // device, and a session failure when the record could not take it. FOUND says the device already held saved app data.
 func (c *Caller) ClaimStarted(device string, found bool) *Failure {
+	return c.Claim(&session.Started{Name: device, Ends: session.EndsSession, Found: found})
+}
+
+// Claim is ClaimStarted with what ends the device and where it came from: a fork's claim names its parent, what ends it and the
+// script run it ends with (session.Store.ClaimStarted).
+func (c *Caller) Claim(started *session.Started) *Failure {
+	device := started.Name
 	if !c.RunOwnerOnly || c.Session == "" || c.claim == nil || device == "" {
 		return nil
 	}
-	if err := c.claim(device, c.Session, found); errors.Is(err, session.ErrOwned) {
+	if err := c.claim(c.Session, started); errors.Is(err, session.ErrOwned) {
 		return CustodyFailure(c, "device "+device)
 	} else if err != nil {
 		return Fail(ClassSession, "agent session "+c.Session+" could not record device "+device+" as its own: "+err.Error())

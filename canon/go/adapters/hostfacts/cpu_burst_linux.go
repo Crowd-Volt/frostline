@@ -60,7 +60,7 @@ func cpuBurstEnabled(roots burstRoots) bool {
 }
 
 // unitRE matches the systemd launch unit the runner names; anything else in a launch record is refused.
-var unitRE = regexp.MustCompile(`^ios-linux-app-[A-Za-z0-9_.@-]+\.service$`)
+var unitRE = regexp.MustCompile(`^ios-linux-app-[A-Za-z0-9_.@-]+$`)
 
 // ErrNoCPUBurst means the device has no CPU block to widen or its unit cannot be found. The caller continues without one.
 var ErrNoCPUBurst = errors.New("no cpu burst for this device")
@@ -219,8 +219,8 @@ func launchUnit(launch []byte) (string, bool) {
 		if end < 0 {
 			return "", false
 		}
-		if name := string(value[1 : 1+end]); unitRE.MatchString(name) {
-			return name, true
+		if name := string(value[1 : 1+end]); unitRE.MatchString(name) && !strings.Contains(name, "..") {
+			return strings.TrimSuffix(name, ".service") + ".service", true // the runner names it bare, as systemd-run --unit takes it
 		}
 	}
 }

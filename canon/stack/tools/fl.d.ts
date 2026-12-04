@@ -11,6 +11,7 @@
 // Typing. d.type types key by key by default: about 13 s a call, ASCII only, and exact for masked and formatted fields such as phone numbers. via: "text" sets the text in about 0.9 s and is exact for emoji and accents; use it for long or non-ASCII text and keep the default for masked fields.
 // Images. d.look({ image: true }) and d.watch attach an image only when the caller can receive one (MCP execute). Otherwise the reply says image_attached: false and image_reason: "no-image-channel", and d.watch still returns its measurements.
 type Appearance = "light" | "dark";
+type ForkEnds = "run" | "session";
 type Orientation = "portrait" | "upside-down" | "landscape-left" | "landscape-right" | "face-up" | "face-down";
 type MotionChannel = "cx" | "cy" | "w" | "h" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot";
 type MotionField = "t" | "x" | "y" | "w" | "h" | "cx" | "cy" | "opacity" | "eff_opacity" | "sx" | "sy" | "rot" | "tx" | "ty" | "hidden" | "gone";
@@ -62,6 +63,8 @@ interface FrostlineArtifacts {
 }
 interface FrostlineTeardownResource { kind: "runtime-processes" | "private-mounts" | "supervisor" | "exec" | "device"; pid?: number; count?: number; device?: string | null }
 interface FrostlineTeardown extends FrostlineLifecycle { teardown: "complete" | "already-stopped"; remaining_resources: FrostlineTeardownResource[] }
+interface FrostlineForked extends FrostlineResult { parent: string; app: string; ends: "run" | "session"; paused_ms: number; waited_ms: number; bytes: number; copied: string[]; not_copied: string[]; recent_writes_may_be_missing?: true; devices: { device: string; ok: boolean; up_s?: number; error?: string; message?: string; landed?: { on: "first-screen" | "url"; matches_parent: boolean; missing?: string[]; error?: string } }[] }
+interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }
 interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number }
 interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }
 interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
@@ -87,6 +90,9 @@ interface FrostlineDevice {
   /** Stop the selected device and release its resources. */
   down(): FrostlineTeardown;
   down(options: Record<string, never>): FrostlineTeardown;
+  /** A new device with this device's app data as of now, running the same app build: its container, keychain, defaults and group containers, copied while this device is held still for about 60 ms. Memory is never copied: the fork starts the app fresh, as if this app were killed now and opened on another phone. It has this device's preferences written first and copies at once; a device that cannot write them on request waits up to 10 s for its last preference writes (wait: S waits S seconds instead, wait: 0 copies at once). In a script the fork stops when the script ends unless ends: "session". The reply's landed says whether its screen matches this one's. An agent session forks only its own devices, onto a new name that keeps no data for this app. */
+  fork(options: { name?: string; url?: string; ends?: ForkEnds; wait?: number }): FrostlineFork;
+  fork(options?: { name?: string; url?: string; ends?: ForkEnds; wait?: number }): FrostlineFork;
   /** Restart the live app. */
   relaunch(options: { clearState?: boolean }): FrostlineLifecycle;
   relaunch(options?: { clearState?: boolean }): FrostlineLifecycle;

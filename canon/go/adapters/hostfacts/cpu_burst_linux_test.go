@@ -203,7 +203,10 @@ func TestLaunchUnit(t *testing.T) {
 	if name, ok := launchUnit([]byte(good)); !ok || name != "ios-linux-app-h85-I-20261125T1Z-a.service" {
 		t.Fatalf("launchUnit = %q, %v", name, ok)
 	}
-	for _, bad := range []string{``, `{"unit": "../../etc/passwd"}`, `{"unit": "other.service"}`, `{"unit": 7}`, `{"unit": "ios-linux-app-x`} {
+	if name, ok := launchUnit([]byte(`{"unit": "ios-linux-app-h85-I-20261203T231753Z-390fda"}`)); !ok || name != "ios-linux-app-h85-I-20261203T231753Z-390fda.service" {
+		t.Fatalf("a bare unit name (as the runner writes it) = %q, %v", name, ok)
+	}
+	for _, bad := range []string{``, `{"unit": "../../etc/passwd"}`, `{"unit": "ios-linux-app-..a"}`, `{"unit": "other.service"}`, `{"unit": 7}`, `{"unit": "ios-linux-app-x`} {
 		if name, ok := launchUnit([]byte(bad)); ok {
 			t.Fatalf("launchUnit(%q) = %q, want none", bad, name)
 		}

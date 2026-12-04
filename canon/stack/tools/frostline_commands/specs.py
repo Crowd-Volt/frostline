@@ -1428,6 +1428,37 @@ RELAUNCH = Command[RelaunchArgs, Host, Result](
 
 
 @dataclass(frozen=True, slots=True)
+class ForkArgs:
+    name: str | None = flag(
+        None, "name", nargs="?", metavar="NAME", help="its name (default PARENT-fN)"
+    )
+    url: str | None = flag(
+        None, "--url", metavar="URL", help="a deep link to open on the fork"
+    )
+    ends: str | None = flag(
+        None, "--ends", choices=("run", "session"), help="what ends it (session)"
+    )
+    wait: float | None = flag(
+        None, "--wait", convert=float, metavar="S", help="prefs wait (default: flush)"
+    )
+    for_run: str | None = flag(None, "--for-run", help=argparse.SUPPRESS)
+    deadline: float | None = None  # the global --deadline (no flag of its own)
+
+
+FORK = Command[ForkArgs, Host, Result](
+    name="fork",
+    args_type=ForkArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="start a new device with this running device's app data as of now (the app starts fresh: memory is not copied)",
+    examples=(
+        "frostline --device a fork            a-f1: a's app, a's data, on its first screen",
+        "frostline --device a fork b --url myapp://cart",
+    ),
+)
+
+
+@dataclass(frozen=True, slots=True)
 class TestArgs:
     target: str | None = flag(
         None,
@@ -1669,6 +1700,7 @@ LIFECYCLE_COMMANDS = (
     STATE_RM,
     DOWN,
     RELAUNCH,
+    FORK,
     TEST,
 )
 
@@ -2053,8 +2085,8 @@ class UpArgs:
         None,
         "--from",
         dest="from_device",
-        metavar="SNAPSHOT_OR_DEVICE",
-        help="start with a named app-data snapshot or clone the app data from another stopped device of yours",
+        metavar="SNAPSHOT",
+        help="start with a named app-data snapshot (another device's data: frostline --device SRC fork NEW)",
     )
     label: str | None = flag(
         None,

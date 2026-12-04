@@ -66,6 +66,16 @@ type SnapshotRestore struct {
 	LimitMiB int64
 }
 
+// LiveClone is one copy of a running device's live app home into a new store (`fork`): Home is the home as the device sees it,
+// read while its caller holds the device still; From names the device it came from, for the receipt. The store must hold no
+// saved data.
+type LiveClone struct {
+	Home     string
+	From     string
+	Into     StoreRef
+	LimitMiB int64
+}
+
 // SavedData is the box's saved app data (STATE/appdata/KEY/BUNDLE) and the named snapshots of it a caller keeps
 // (STATE/appdata-snapshots/MEMBER/NAME): the file operations of `data` and `snapshot`, each under the store's own lock so a save in
 // progress, a clear and a clone never interleave. Member is "local" on a box with no accounts and "@account" on a team box.
@@ -88,6 +98,12 @@ type SavedData interface {
 	Save(ctx context.Context, req *SnapshotSave) (CloneReport, error)
 	// Restore clones a snapshot into a store that holds no saved data.
 	Restore(ctx context.Context, req *SnapshotRestore) (CloneReport, error)
+	// CloneLive copies a running device's live home into a store that holds no saved data (see LiveClone). It never follows a link
+	// out of the home, and a copy that ends with ctx is not published.
+	CloneLive(ctx context.Context, req *LiveClone) (CloneReport, error)
+	// DropStages removes the half-made clones (a store's .fork-new stage) that a clone which ended with its process left behind, each
+	// under its store's lock, and says how many. A core calls it as it starts.
+	DropStages(ctx context.Context) (int, error)
 	// Remove deletes one of the member's snapshots; not-found when there is none.
 	Remove(ctx context.Context, member, name string) error
 	// Quota is what one member may keep: the box's environment names it, else the default.

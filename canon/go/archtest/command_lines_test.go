@@ -34,6 +34,7 @@ var hostPrograms = map[string]string{
 	"cli/local/call.go":                     "systemctl",
 	"cli/local/namespace.go":                "the namespace launcher, then the caller's own words",
 	"cli/rn/proxy_peer.go":                  "systemctl",
+	"adapters/hostfacts/fork_linux.go":      "systemctl (show FreezerState)",
 	"cli/rn/push_fs.go":                     "the project's exporter and compiler",
 	"cli/team/owner_units.go":               "systemctl",
 }

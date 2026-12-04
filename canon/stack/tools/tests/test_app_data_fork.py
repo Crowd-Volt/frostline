@@ -1,5 +1,5 @@
-"""R13 piece 3: `up --from DEVICE` starts a device with a copy of another stopped device's saved app data of the app being launched (one login
-serves N agents). Copy-on-write where the filesystem has it, a plain copy otherwise, a size cap, never an overwrite, only the caller's own devices.
+"""The clone of saved app data (copy-on-write where the filesystem has it, a plain copy otherwise, a size cap, never an overwrite),
+which `up --from SNAPSHOT` uses. Another device's data is copied by `fork` (Go core), never by `up --from` (DESIGN-multidev).
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_app_data_fork"""
 import errno
 import hashlib
@@ -164,7 +164,7 @@ class Fork(unittest.TestCase):
 
 
 class Command(unittest.TestCase):
-    """`up --from` as the core decides it: a stopped source, an empty target"""
+    """`up --from` takes a saved snapshot only: another device's data is copied by `fork` (DESIGN-multidev, one right way)"""
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
         self.addCleanup(self.td.cleanup)
@@ -183,44 +183,15 @@ class Command(unittest.TestCase):
     def fork(self, source='default', limit=None):
         return F.app_data_fork(source, self.store, BUNDLE, limit)
 
-    def test_a_session_device_starts_with_the_logged_in_data_of_the_default_device(self):
-        self.assertEqual(self.store, self.root / 'a-s1' / BUNDLE)
-        out = self.fork()
-        self.assertEqual((out['device'], out['bytes'] > 0), ('default', True))
-        self.assertEqual(digest(self.store / 'home'), digest(self.source / 'home'))
-        other = self.root / 'a-s2' / BUNDLE
-        with mock.patch.object(F, 'DEVICE', 'a-s2'):
-            F.app_data_fork('a-s1', other, BUNDLE)   # forks of forks work: every device is a source
-        self.assertEqual(digest(other / 'home'), digest(self.source / 'home'))
-
-    def test_a_running_source_is_refused_with_the_command_that_stops_it(self):
-        self.live = [(Path('x'), {'id': 's9', 'app_data': {'store': str(self.source)}})]
-        with self.assertRaises(F.Fail) as caught:
-            self.fork()
-        self.assertEqual(caught.exception.kind, 'busy')
-        self.assertIn('frostline --device default down', caught.exception.extra['next'])
+    def test_another_device_is_never_a_source_and_the_refusal_names_fork(self):
+        for source in ('default', 'a-s2'):
+            with self.assertRaises(F.Fail) as caught:
+                self.fork(source)
+            self.assertEqual(caught.exception.kind, 'not-found')
+            self.assertIn('fork', caught.exception.extra['next'])
+            self.assertIn(f'frostline --device {source} fork NEW', caught.exception.extra['next'])
         self.assertFalse((self.store / 'home').exists())
-
-
-    def test_the_target_is_never_overwritten_and_the_device_is_not_its_own_source(self):
-        self.fork()
-        with self.assertRaises(F.Fail) as caught:
-            self.fork()
-        self.assertEqual(caught.exception.kind, 'usage')
-        self.assertIn('never overwrites', caught.exception.message)
-        with self.assertRaises(F.Fail) as caught:
-            self.fork('a-s1')
-        self.assertIn('another device', caught.exception.message)
-        for bad in ('auto', '../x', 'a b'):
-            with self.assertRaises(F.Fail):
-                self.fork(bad)
-
-    def test_the_size_cap_refuses_before_anything_is_copied(self):
-        with self.assertRaises(F.Fail) as caught:
-            F.app_data_fork('default', self.store, BUNDLE, 0.0001)   # 104 bytes
-        self.assertEqual(caught.exception.kind, 'usage')
-        self.assertIn('a copy may carry', caught.exception.extra['next'])
-        self.assertFalse((self.store / 'home').exists())
+        self.assertTrue((self.source / 'home').is_dir())   # the other device's data is untouched
 
     def test_a_device_keeps_its_own_name_as_its_data_key(self):
         self.assertEqual(F.app_data_device('d2'), 'd2')
@@ -228,8 +199,8 @@ class Command(unittest.TestCase):
         self.assertEqual(F.app_data_device(), 'a-s1')
 
     def test_the_options_exist_for_the_cli_and_for_mcp(self):
-        args = F.parser().parse_args(['up', 'Hello', '--from', 'a-s1'])
-        self.assertEqual(args.from_device, 'a-s1')
+        args = F.parser().parse_args(['up', 'Hello', '--from', 'signed-in'])
+        self.assertEqual(args.from_device, 'signed-in')
         with self.assertRaises(SystemExit):   # SURFACE-V2 census: the copy limit is not an option
             F.parser().parse_args(['up', 'Hello', '--from', 'a-s1', '--from-limit-mib', '64'])
 

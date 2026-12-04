@@ -85,6 +85,7 @@
      "_enroll",
      "_evidence",
      "relaunch",
+     "fork",
      "_scrub",
      "_ls-prep",
      "_cache-build",
@@ -195,6 +196,11 @@
       "name": "autopsy",
       "help": "fast structured JSON forensics bundle for a crashed, hung or failed run",
       "metavar": "autopsy"
+     },
+     {
+      "name": "fork",
+      "help": "start a new device with this running device's app data as of now (the app starts fresh: memory is not copied)",
+      "metavar": "fork"
      }
     ],
     "reach": "none"
@@ -464,6 +470,7 @@
    },
    "types": {
     "Appearance": ["\"light\"", "\"dark\""],
+    "ForkEnds": ["\"run\"", "\"session\""],
     "Orientation": [
      "\"portrait\"",
      "\"upside-down\"",
@@ -513,6 +520,8 @@
    "replies": [
     "interface FrostlineTeardownResource { kind: \"runtime-processes\" | \"private-mounts\" | \"supervisor\" | \"exec\" | \"device\"; pid?: number; count?: number; device?: string | null }",
     "interface FrostlineTeardown extends FrostlineLifecycle { teardown: \"complete\" | \"already-stopped\"; remaining_resources: FrostlineTeardownResource[] }",
+    "interface FrostlineForked extends FrostlineResult { parent: string; app: string; ends: \"run\" | \"session\"; paused_ms: number; waited_ms: number; bytes: number; copied: string[]; not_copied: string[]; recent_writes_may_be_missing?: true; devices: { device: string; ok: boolean; up_s?: number; error?: string; message?: string; landed?: { on: \"first-screen\" | \"url\"; matches_parent: boolean; missing?: string[]; error?: string } }[] }",
+    "interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }",
     "interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number }",
     "interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }",
     "interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }",
@@ -1143,10 +1152,10 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "start with a named app-data snapshot or clone the app data from another stopped device of yours",
-     "metavar": "SNAPSHOT_OR_DEVICE",
+     "help": "start with a named app-data snapshot (another device's data: frostline --device SRC fork NEW)",
+     "metavar": "SNAPSHOT",
      "const": null,
-     "reach": "snapshot-or-device"
+     "reach": "snapshot"
     },
     {
      "name": "label",
@@ -1749,6 +1758,198 @@
    "flag_guesses": {
     "--clear-state": "--clear-state belongs to up, relaunch and test: frostline state clear NAME erases saved data"
    }
+  },
+  "fork": {
+   "exposure": "core",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["admin"]
+   },
+   "authz": {},
+   "kit": [
+    "frostline.py",
+    "frostline_commands/host.py",
+    "frostline_commands/host_reads.py",
+    "frostline_commands/schema.py",
+    "frostline_core.py",
+    "frostline_guard.py",
+    "frostline_human.py",
+    "frostline_parser.py"
+   ],
+   "policy": ["fork", "free"],
+   "skill": true,
+   "cli_only": "Use code mode for typed device operations.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "name",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": "?",
+     "default": null,
+     "required": false,
+     "help": "its name (default PARENT-fN)",
+     "metavar": "NAME",
+     "const": null,
+     "reach": "device"
+    },
+    {
+     "name": "url",
+     "flags": ["--url"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "a deep link to open on the fork",
+     "metavar": "URL",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "ends",
+     "flags": ["--ends"],
+     "action": "store",
+     "type": "str",
+     "choices": ["run", "session"],
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "what ends it (session)",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "wait",
+     "flags": ["--wait"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "prefs wait (default: flush)",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "for_run",
+     "flags": ["--for-run"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline fork",
+    "description": null,
+    "epilog": "examples:\n  frostline --device a fork            a-f1: a's app, a's data, on its first screen\n  frostline --device a fork b --url myapp://cart",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {
+      "title": "positional arguments",
+      "description": null,
+      "members": [1]
+     },
+     {
+      "title": "options",
+      "description": null,
+      "members": [0, 2, 3, 4, 5, 6]
+     }
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "fork",
+    "doc": "A new device with this device's app data as of now, running the same app build: its container, keychain, defaults and group containers, copied while this device is held still for about 60 ms. Memory is never copied: the fork starts the app fresh, as if this app were killed now and opened on another phone. It has this device's preferences written first and copies at once; a device that cannot write them on request waits up to 10 s for its last preference writes (wait: S waits S seconds instead, wait: 0 copies at once). In a script the fork stops when the script ends unless ends: \"session\". The reply's landed says whether its screen matches this one's. An agent session forks only its own devices, onto a new name that keeps no data for this app.",
+    "keywords": "fork copy clone duplicate branch second device parallel",
+    "args": {
+     "name?": "string",
+     "url?": "string",
+     "ends?": "ForkEnds",
+     "wait?": "number"
+    },
+    "reply": "FrostlineFork",
+    "route": "fork",
+    "positionals": ["name"],
+    "options": {"url": "url", "ends": "ends", "wait": "wait"},
+    "overloads": [
+     "options?: { name?: string; url?: string; ends?: ForkEnds; wait?: number }"
+    ]
+   },
+   "routes": {
+    "relaunch": {
+     "cli": ["relaunch"],
+     "scope": "drive",
+     "pos": [],
+     "flags": {
+      "--timeout": "N",
+      "--clear-state": "F",
+      "--app": "PI",
+      "--until": "W"
+     },
+     "writes": true
+    }
+   },
+   "routes": {
+    "fork": {"cli": ["fork"], "pos": ["W"], "flags": {"--url": "T", "--ends": "W", "--wait": "N:11", "--for-run": "RUN"}, "writes": true}
+   },
+   "guesses": [
+    {"words": ["clone", "duplicate", "copy"], "cli": "frostline fork"},
+    {"words": ["clone", "duplicate", "copy"], "call": "d.fork()"}
+   ]
   },
   "relaunch": {
    "exposure": "core",

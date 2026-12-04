@@ -352,6 +352,7 @@ def build_parser(
     registered("ENROLL")
     registered("EVIDENCE")
     registered("RELAUNCH")
+    registered("FORK")
     if wanted("_scrub"):
         sub.add_parser(
             "_scrub"
