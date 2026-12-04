@@ -244,7 +244,10 @@ def check(mode):
         nilaway = install_nilaway(cache, host, env)
         # GOMEMLIMIT keeps nilaway under pr_check's 3 GB cap: MEASURED 2.50 -> 1.90 GiB on main b8a0e0616 and
         # 2.92 -> 2.02 GiB with net/http linked (PR #1489), +4 s wall (inbox/go-core/w2-serve-nilaway-peak.txt).
-        run(nilaway, '-include-pkgs=frostline/', './...', env={**env, 'GOMEMLIMIT': '1800MiB'})
+        # nilaway reports what it could not analyse (a function of more than 500 blocks) at the FIRST file it parsed, whichever that
+        # is: with its default, this folder, the gate failed when that file happened to be one of ours and else passed with the
+        # whole package unchecked (12-04, domain/locator). Every file's findings are reported, so such a run always fails.
+        run(nilaway, '-include-pkgs=frostline/', '-include-errors-in-files=/', './...', env={**env, 'GOMEMLIMIT': '1800MiB'})
 
     def pins_lane():
         # pr_check says 0 when the diff changes nothing a pinned binary is built from; anything else builds them.

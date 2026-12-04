@@ -336,7 +336,7 @@ class Gate(unittest.TestCase):
     def test_every_step_of_the_gate_runs_with_the_lanes_at_once_or_not(self):
         for parallel in ('0', '1'):
             ran = '\n'.join(self.gate({'FROSTLINE_GO_GATE_PARALLEL': parallel}))
-            for want in ('golangci-lint run ./...', 'nilaway -include-pkgs=frostline/ ./...', 'go-pins.sh', 'go vet ./...',
+            for want in ('golangci-lint run ./...', 'nilaway -include-pkgs=frostline/ -include-errors-in-files=/ ./...', 'go-pins.sh', 'go vet ./...',
                          'go test -race -shuffle=on ./...', 'go test -json -list=^Fuzz ./...'):
                 self.assertIn(want, ran, (parallel, want))
 

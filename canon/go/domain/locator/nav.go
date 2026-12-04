@@ -53,6 +53,9 @@ func isBackLabel(name string) bool { return slices.Contains(backLabels[:], name)
 // signal items change on their own. The caller passes every node, status-bar items included.
 func NavOf(nodes []Node) NavSnapshot {
 	var snap NavSnapshot
+	if len(nodes) == 0 {
+		return snap
+	}
 	controls, _ := backNodes(nodes)
 	for _, index := range controls {
 		n := &nodes[index]

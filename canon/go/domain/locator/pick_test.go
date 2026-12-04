@@ -68,6 +68,9 @@ func TestPickComparesWordsLikePython(t *testing.T) {
 
 func TestPickSkipsHiddenNodes(t *testing.T) {
 	nodes := pickNodes(Node{Label: "Save"}, Node{Label: "Save"})
+	if len(nodes) != 2 {
+		t.Fatalf("two nodes in, %d out", len(nodes))
+	}
 	nodes[1].Visible = false
 	if got, ok := Pick(nodes, LabelQuery{Label: "Save"}, nil); !ok || got != 0 {
 		t.Fatalf("picked %d, %v, want the visible node", got, ok)
