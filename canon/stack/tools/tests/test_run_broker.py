@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -272,6 +273,23 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
         self.assertEqual(seen["wait"], "7")
         self.assertEqual(seen["lang"], "js")
         self.assertTrue(callable(seen["devices_up"]) and callable(seen["on_start"]))
+        import frostline_nsproto
+
+        rows = b'{"devices": [{"device": "a", "state": "ready"}, {"device": "b", "state": "ready"}]}'
+        listed = subprocess.CompletedProcess([], 0, rows)
+        for answer, base in (
+            (
+                {"ok": True, "slots": 6},
+                6,
+            ),  # a team member: the slots, however few devices are up
+            ({"ok": True, "free": True}, 2),  # a personal box: the devices up
+            (frostline_nsproto.ProtocolError("not reachable"), 2),
+        ):
+            with (
+                mock.patch.object(frostline_nsproto, "call", side_effect=[answer]),
+                mock.patch.object(subprocess, "run", return_value=listed),
+            ):
+                self.assertEqual(seen["devices_up"](), base, answer)
 
     def test_goru_requires_worker_on_every_layout_by_default(self) -> None:
         cli = mock.Mock()

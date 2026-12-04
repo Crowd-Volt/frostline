@@ -125,9 +125,9 @@ class AggregateBounds(Base):
         self.assertFalse(probe["ok"])
         self.assertIn("Failed to connect to bus", probe["error"])
 
-    def test_a_member_runs_one_script_more_than_the_devices_up(self) -> None:
+    def test_a_member_runs_one_script_more_than_the_slots(self) -> None:
         held = []
-        for k in range(7):  # 6 devices up, the default of a team member's slots
+        for k in range(7):  # 6, the default of a team member's slots
             locks, busy = RUN.acquire_run_locks(f"dev-{k}", 6, f"r-{k}")
             self.assertIsNotNone(locks, busy)
             held.append(locks)
@@ -138,7 +138,7 @@ class AggregateBounds(Base):
         res = RUN.busy_result(
             "dev-extra", busy, lambda e, m, **d: dict(error=e, message=m, **d)
         )
-        self.assertIn("6 device(s) up allow 7 concurrent runs", res["message"])
+        self.assertIn("run limit: 7 concurrent runs", res["message"])
 
     def test_a_busy_device_names_only_its_own_session_s_run(self) -> None:
         """REVIEW-2006 G3: the busy reply of a device another agent session's run holds gives no run id"""

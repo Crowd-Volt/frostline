@@ -1796,7 +1796,6 @@ def run_as_caller(argv, json_out, interactive, *, inline_script=None):
     device = DEVICE_ARG
     import pwd
     account = pwd.getpwuid(os.getuid()).pw_name
-    seen = {}
 
     # One policy decision for the whole admission (goru review finding 4): it is read once here and handed to run_script.
     token_policy = None
@@ -1810,15 +1809,18 @@ def run_as_caller(argv, json_out, interactive, *, inline_script=None):
             return fail('permission', getattr(error, 'message', str(error)))
     policy = RUN.policy_status()
 
-    def devices_up():   # read only when the run's first slot is taken: a lone run costs no extra call
-        try:
+    def devices_up():   # the base of the run ceiling: a team member's device slots, else the devices up; asked only past one run
+        import frostline_nsproto as ns
+        with contextlib.suppress(OSError, EOFError, ValueError, ns.ProtocolError):
+            if (slots := ns.call('slot.status', timeout=3).get('slots')) is not None:   # a personal box names none
+                return slots
+        with contextlib.suppress(OSError, ValueError, IndexError, subprocess.TimeoutExpired):
             query = subprocess.run(dispatch_argv(['device', 'list', '--json'], False),
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                    env=env_for(True), timeout=10)
-            seen['rows'] = json.loads(query.stdout.decode(errors='replace').strip().splitlines()[-1]) if not query.returncode else {}
-        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-            seen['rows'] = {}
-        return member_devices_up(seen.get('rows') or {}, account)
+            if not query.returncode:
+                return member_devices_up(json.loads(query.stdout.decode(errors='replace').strip().splitlines()[-1]), account)
+        return member_devices_up({}, account)
 
     if lang == 'flow':
         return flow_text_as_caller(script, source_name, device, token_policy, run_seconds, out_tokens, json_out, fail)
