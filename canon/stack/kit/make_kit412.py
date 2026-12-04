@@ -600,8 +600,11 @@ print('derive runtime', len(rows), 'entries (dropped', len(DROP), ')')
 
 # 7. install units, docs placeholder dir
 put('install/systemd/frostline-gc.service', text='[Unit]\nDescription=Frostline: remove launch prefixes and runs older than 7 days\n\n'
-    '[Service]\nType=oneshot\nEnvironment=FROSTLINE_STATE=%S/frostline\nExecStart=/bin/sh -c \'S="$FROSTLINE_STATE"; '
-    'find "$S" -maxdepth 1 -name "dn-*" -mtime +1 -exec rm -rf {} +; find "$S/runs" "$S/demoapp-launch/r" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} +\'\n'
+    '[Service]\nType=oneshot\nEnvironment=FROSTLINE_STATE=%S/frostline\nExecStart=/bin/sh -c \'S="$FROSTLINE_STATE"; rc=0; '
+    # a folder that is not there yet (an account that never launched) is nothing to clean, not a failed unit
+    'for d in "$S" "$S/runs" "$S/demoapp-launch/r"; do [ -d "$d" ] || continue; '
+    'if [ "$d" = "$S" ]; then set -- -name "dn-*" -mtime +1; else set -- -mtime +7; fi; '
+    'find "$d" -mindepth 1 -maxdepth 1 "$@" -exec rm -rf {} + || rc=1; done; exit $rc\'\n'
     # canon4.35: and interrupted shared-cache builds whose builder exited, plus views the GC rules let go (frostline _views-gc)
     'ExecStartPost=-/usr/local/bin/frostline _views-gc\n')
 put('install/systemd/frostline-gc.timer', text='[Unit]\nDescription=Frostline daily state cleanup\n\n[Timer]\nOnCalendar=daily\nPersistent=true\n\n'
