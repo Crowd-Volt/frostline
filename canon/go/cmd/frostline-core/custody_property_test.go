@@ -209,3 +209,20 @@ func TestCodeModeCustodyArguments(t *testing.T) {
 		}
 	}
 }
+
+// A Code Mode step's own store call (a Python step reading its device's session record: `device appearance`, `device rotate`)
+// is its agent session's when the call says so, as the front's and frostline_corecall's calls do: the session's own a-ID device is
+// then reached, and the same call that names no session is refused for custody (the seal audit's bug 1, where it failed
+// `internal` from MCP execute).
+func TestAStepsStoreCallOfItsOwnDeviceIsItsSessions(t *testing.T) {
+	g := newGateBox(t)
+	for _, tc := range []struct {
+		session string
+		refused bool
+	}{{sessionB, false}, {"", true}, {sessionA, true}} {
+		c := codeModeCall("_session", "", `{"action":"get","device":"`+deviceOfB+`"}`, tc.session)
+		if r := g.send(t, "_session", &c); custodyRefused(r) != tc.refused {
+			t.Errorf("session %q: the store read of %s refused for custody = %v, want %v: %q", tc.session, deviceOfB, custodyRefused(r), tc.refused, r.out+r.errText)
+		}
+	}
+}

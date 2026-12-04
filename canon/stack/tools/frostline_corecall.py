@@ -97,6 +97,15 @@ def core_call(verb: str, args: dict[str, Any], store: str, what: str) -> dict[st
         (wire for marker, wire in CALL_ORIGINS if marker in os.environ), None
     ):
         call["origin"] = origin
+    # the agent session the call acts for (wire.Call.Session), as the Go front sends it: custody counts its devices as its own
+    session = os.environ.get("FROSTLINE_SESSION", "")
+    if (
+        session.replace("-", "").isalnum()
+        and session[0].isalnum()
+        and session.isascii()
+        and len(session) <= 14
+    ):
+        call["session"] = session
     body = json.dumps(call, separators=(",", ":"), ensure_ascii=True).encode()
     if len(body) > CALL_MAX:
         too_big = CoreCallError(
