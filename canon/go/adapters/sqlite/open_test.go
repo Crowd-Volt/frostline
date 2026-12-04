@@ -122,7 +122,9 @@ func TestAServeTokenWriteOutlastsAnotherWriterHoldingTheLock(t *testing.T) {
 		return nil
 	}
 	for name, write := range map[string]func(context.Context, ports.ServeTokenBook) error{
-		"add": func(ctx context.Context, book ports.ServeTokenBook) error { return wrapped(book.AddServeToken(ctx, &row)) },
+		"add": func(ctx context.Context, book ports.ServeTokenBook) error {
+			return wrapped(book.AddServeToken(ctx, &row))
+		},
 		"revoke": func(ctx context.Context, book ports.ServeTokenBook) error {
 			_, err := book.RevokeServeToken(ctx, "none")
 			return wrapped(err)

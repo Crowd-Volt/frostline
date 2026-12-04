@@ -1,12 +1,12 @@
 package https
 
 import (
-	"slices"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"

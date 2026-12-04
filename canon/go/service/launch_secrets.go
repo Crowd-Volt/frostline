@@ -39,4 +39,3 @@ func CheckLaunchSecrets(args Args, values map[string]string) error {
 	}
 	return schema.CheckLaunchSecretEnv(up, values)
 }
-

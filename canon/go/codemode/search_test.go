@@ -74,12 +74,12 @@ func TestSearchAnswersTheWordsAnAgentUses(t *testing.T) {
 func TestSearchFindsNetForwardAndRNAndTheToolsThatDoThem(t *testing.T) {
 	surface := loadSurface(t)
 	for query, want := range map[string]string{
-		"forward":      "net",
-		"metro":        "rn",
-		"react native": "rn",
-		"expo":         "rn",
-		"backend":      "d.net.status",
-		"rn up":        "rn",
+		"forward":            "net",
+		"metro":              "rn",
+		"react native":       "rn",
+		"expo":               "rn",
+		"backend":            "d.net.status",
+		"rn up":              "rn",
 		"development server": "d.net.forward",
 	} {
 		got := searchPaths(t, surface, Quote(query, false))

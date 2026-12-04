@@ -57,4 +57,3 @@ func TestALateReadHandlerCommitsOnTheDeferral(t *testing.T) {
 		t.Fatalf("committed %v err %v reply %+v", committed, commitErr, r)
 	}
 }
-

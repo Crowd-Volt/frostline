@@ -1670,6 +1670,29 @@ def fast_tests(changed, suites):
                     yield suite, name
 
 
+def gofmt_check(paths, deadline):
+    """`gofmt -l` over the changed Go files, with the Go gate's pinned toolchain: a formatting slip fails in the fast pre-check,
+    before any queue, instead of reaching main (one did through #2028). 1 names the files, 2 when gofmt cannot run."""
+    try:
+        tools = go_tools()
+        gofmt = tools.toolchain(tools.cache_dir(os.environ)) / 'gofmt'
+        result = subprocess.run([str(gofmt), '-l', '--', *paths], cwd=REPO, capture_output=True, text=True,
+                                timeout=max(0.1, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        say(f'PR-CHECK CANNOT RUN: fast gofmt exceeded the {FAST_SECONDS}s budget')
+        return 2
+    except (OSError, ValueError, KeyError) as e:
+        say(f"PR-CHECK CANNOT RUN: fast gofmt needs the Go gate's pinned toolchain: {e}")
+        return 2
+    unformatted = result.stdout.split()
+    if result.returncode or unformatted:
+        say('PR-CHECK FAIL fast gofmt: ' + (' '.join(unformatted) or result.stderr.strip()[:2000]))
+        if unformatted:
+            say('  fix: gofmt -w ' + ' '.join(unformatted))
+        return 1
+    return 0
+
+
 def fast_check(suites):
     start = time.monotonic()
     deadline = start + FAST_SECONDS
@@ -1700,6 +1723,11 @@ def fast_check(suites):
         if lint_result.returncode:
             say('PR-CHECK FAIL fast Ruff')
             return 1
+    go_files = sorted(p for p in paths if p.endswith('.go') and '/vendor/' not in '/' + p and (REPO / p).is_file())
+    if go_files:
+        rc = gofmt_check(go_files, deadline)
+        if rc:
+            return rc
 
     selected = list(fast_tests(changed, suites))
     ratchets = [job for job in selected if job[1] == FAST_RATCHETS.get(job[0])]
@@ -2700,7 +2728,7 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Pull-request check: lint and the CLI unit tests.')
     ap.add_argument('--fast', action='store_true',
-                    help='compile and lint changed Python, run matching unittest modules and ratchets without a slot; '
+                    help='compile and lint changed Python, gofmt changed Go, run matching unittest modules and ratchets without a slot; '
                          'returns 124 if selected modules need the full check')
     ap.add_argument('--lint', action='store_true', help='lint only')
     ap.add_argument('--tests', action='store_true', help='tests only')

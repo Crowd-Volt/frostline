@@ -61,7 +61,7 @@ func (d *still) Observe(ctx context.Context, scope ports.EvidenceRequest, _ mode
 }
 
 type box struct { //nolint:govet // read order
-	piped io.Reader // the caller's stdin
+	piped   io.Reader // the caller's stdin
 	t       *testing.T
 	store   *fake.Store
 	clock   *fake.Clock
