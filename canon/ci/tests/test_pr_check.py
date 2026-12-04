@@ -76,6 +76,67 @@ class T(unittest.TestCase):
         self.assertTrue(False, {'ok': False, 'error': 'space', 'message': 'operation refused (space)'})
 '''
 
+# Ends every process of one fixture's runs: all of them inherit its FL_TEST_MARK. A check under test starts each of its test
+# processes in a session of its own, so one that is SIGKILLed leaves them behind (15 on the box, 12-04). The reaper has its
+# own session and acts when its stdin closes: at tearDown, or when the test process itself is gone (a check around this one
+# that timed out or was stopped kills that process's group, and no tearDown runs).
+REAPER = r'''
+import os, signal, sys, time
+mark = b'\0FL_TEST_MARK=' + os.fsencode(sys.argv[1]) + b'\0'
+def carries(pid):
+    try:
+        with open('/proc/%d/environ' % pid, 'rb') as f:
+            return mark in b'\0' + f.read()
+    except OSError:
+        return False
+sys.stdin.buffer.read()
+end = time.monotonic() + 20
+while True:
+    found = [int(n) for n in os.listdir('/proc') if n.isdigit() and int(n) != os.getpid() and carries(int(n))]
+    if not found:
+        sys.exit(0)
+    if time.monotonic() > end:
+        sys.exit('still running: %s' % found)
+    for pid in found:
+        try:
+            fd = os.pidfd_open(pid)
+        except OSError:
+            continue
+        try:
+            if carries(pid):      # the descriptor holds this process, and it is still one of ours
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    time.sleep(0.05)
+'''
+# a test process of its own that starts a check on the SLOW suite and then waits to be killed
+DRIVER = r'''
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import test_pr_check as t
+c = t.PrCheck('test_only_runs_one_file_without_a_slot_and_says_what_it_is')
+c.setUp()
+c.start('--suite', c.suite('s', test_slow=t.SLOW))
+c.wait_for(c.mark.exists, 'the slow test started')
+print(c.mark, flush=True)
+time.sleep(300)
+'''
+
+
+def marked(mark):
+    """the pids of the processes that carry the fixture's FL_TEST_MARK"""
+    want, found = b'\0FL_TEST_MARK=' + os.fsencode(mark) + b'\0', []
+    for name in os.listdir('/proc'):
+        if name.isdigit():
+            try:
+                if want in b'\0' + Path('/proc', name, 'environ').read_bytes():
+                    found.append(int(name))
+            except OSError:
+                pass
+    return found
+
 
 class PrCheck(unittest.TestCase):
     def setUp(self):
@@ -96,6 +157,8 @@ class PrCheck(unittest.TestCase):
             self.env.pop(k, None)
         self.env['FROSTLINE_PR_CHECK_BUDGET'] = 'off'           # these tests are about the folder and the slots; the budget has its own
         self.procs = []
+        self.reaper = subprocess.Popen([sys.executable, '-I', '-c', REAPER, str(self.mark)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.PIPE, start_new_session=True, env={k: v for k, v in os.environ.items() if k != 'FL_TEST_MARK'})
 
     def tearDown(self):
         for p in self.procs:
@@ -104,7 +167,15 @@ class PrCheck(unittest.TestCase):
             p.wait()
             if p.stdout:
                 p.stdout.close()
+        self.end_runs()
         self.t.cleanup()
+
+    def end_runs(self):
+        """every process any run of this fixture started is gone when this returns"""
+        if self.reaper.stdin.closed:
+            return
+        _, err = self.reaper.communicate(timeout=40)
+        self.assertEqual(self.reaper.returncode, 0, err)
 
     def suite(self, name, **files):
         d = self.repo / name / 'tests'
@@ -228,6 +299,28 @@ class PrCheck(unittest.TestCase):
             return Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()[0]
         except OSError:
             return 'Z'
+
+    def test_what_a_sigkilled_check_leaves_running_ends_with_the_fixture(self):
+        p = self.start('--suite', self.suite('s', test_slow=SLOW))
+        self.wait_for(self.mark.exists, 'the slow test started')
+        p.send_signal(signal.SIGKILL)
+        p.wait()
+        left = marked(self.mark)
+        self.assertGreaterEqual(len(left), 2, 'the test process and its child outlive a SIGKILLed check')
+        self.end_runs()
+        self.assertEqual(marked(self.mark), [])
+
+    def test_a_killed_test_process_leaves_none_of_its_runs_behind(self):
+        env = dict(self.env, TMPDIR=str(self.tmp))
+        driver = subprocess.Popen([sys.executable, '-B', '-c', DRIVER, str(Path(__file__).resolve().parent)], env=env,
+                                  stdout=subprocess.PIPE, text=True, start_new_session=True)
+        self.procs.append(driver)
+        mark = driver.stdout.readline().strip()
+        self.assertTrue(mark, 'the driver started its slow check')
+        self.assertGreaterEqual(len(marked(mark)), 3, 'its check, test process and child')
+        os.killpg(driver.pid, signal.SIGKILL)      # as a check around it ends a test process: its group, and no tearDown
+        driver.wait()
+        self.wait_for(lambda: not marked(mark), 'the driver\'s runs are gone', 30)
 
     def test_a_killed_runs_folder_is_removed_by_the_next_run(self):
         dead = subprocess.Popen([sys.executable, '-c', 'pass'])
