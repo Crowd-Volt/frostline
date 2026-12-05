@@ -45,11 +45,6 @@ DEFAULT_VERSION = MANIFESTS[DEFAULT_BUILD][0]
 PINS_DIGEST = digest({'default_build': DEFAULT_BUILD, 'manifests': MANIFESTS, 'additions': ADDITIONS})
 
 
-def known_runtime(version, build):
-    """True when (runtime_version, runtime_build) is a pinned runtime (a receipt's runtime fields agree with a descriptor)."""
-    return MANIFESTS.get(build, (None,))[0] == version
-
-
 def default_runtime(version, build):
     """True only for the default runtime's own (version, build): the Mac-captured inputs (fonts, TextInputUI) are pinned
     to the default's receipts, so another build's label is refused at the identity check (#1255 review R8)."""

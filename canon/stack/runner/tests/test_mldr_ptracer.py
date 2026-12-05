@@ -110,7 +110,7 @@ class D253Series(unittest.TestCase):
         # server exists; without a rewrite after the generation's grant, exec's mldr would find __mldr_ptracer unset
         m = re.search(r"env\['__mldr_ptracer'\] = ptracer_for\(server\.proc\.pid.*\n((?:.*\n){0,8})", RUN)
         self.assertIsNotNone(m)
-        self.assertIn("control_launch_write(control, record['launch']['argv'], env)", m.group(1))
+        self.assertIn("control_launch_write(control, record['launch']['argv'], env, args.device_host)", m.group(1))
 
 
 def FORK_C_AFTER():

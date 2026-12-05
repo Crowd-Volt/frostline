@@ -182,7 +182,8 @@ def ready_session(s, fl):
 
 def launch_record(s, fl):
     """lab 3 v163: the launch's environment and mldr from the runner's copy in the app run's host-owned control folder
-    (R/control/<run name>/launch.json). RUN/result.json is device-writable, so it never chooses exec's program or environment."""
+    (R/control/<run name>/launch.json). RUN/result.json is device-writable, so it never chooses exec's program or environment.
+    #2169: and whether the runner started the device host (the record says so; absent = no)."""
     try:
         fd, _ctl = fl.control_dir(s['app_run'])
     except (fl.Fail, KeyError, TypeError):
@@ -201,7 +202,7 @@ def launch_record(s, fl):
     mldr = next((a for a in argv if isinstance(a, str) and a.endswith('/mldr')), None)
     if not mldr or not os.access(mldr, os.X_OK):
         raise ExecError(EXIT_EXEC, 'the launch record names no mldr')
-    return env, mldr
+    return env, mldr, rec.get('device_host') is True
 
 
 # core-438 (review of D253 P1): the runner's checked darlingserver identity (__mldr_ptracer) and the other loader keys come
@@ -243,25 +244,38 @@ def tracer_still_current(env: Mapping[str, str], env_now: Mapping[str, str]) -> 
         raise ExecError(EXIT_EXEC, "the device's darlingserver is gone: start the device again (`frostline up`)")
 
 
-def donor_pid(s, mldr):
-    """the device's DisplayHost (stage two): its bootstrap port is the registry every app of this device inherits.
-    lab 3 v163: the PID receipts are device-written claims; a claim counts only when the kernel places that process below
-    this session's runner (frostline_runs.below_session, the runner's PID from the host-owned session record)."""
+def _proc_facts(pid):
+    try:   # (Linux parent, start ticks, exe, argv[0]) or None
+        st = Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()
+        return int(st[1]), int(st[19]), os.path.realpath('/proc/%d/exe' % pid), open('/proc/%d/cmdline' % pid, 'rb').read(8192).split(b'\0')[0]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def donor_pid(s, mldr, env, device_host):
+    """#2169: the registry this device's apps inherit (D303): DisplayHost's second stage, or with the device host (the runner's
+    host-owned record says so) the newest generation's second stage; with none yet, the device host. Kernel facts only, never
+    the device's PID receipts: the root is the oldest mldr image the runner started beside the session's darlingserver (same
+    Linux parent, inside the session, started no earlier: a reparented orphan never is); each step down is the oldest child."""
     import frostline_runs as FRU
-    prefix = s['prefix']
-    for rel in ('frames/provider-stage-pid.txt', 'device/host-stage-pid.txt'):
-        try:
-            pid = int((Path(prefix) / rel).read_text(errors='replace')[:32].strip())
-            exe = os.path.realpath('/proc/%d/exe' % pid)
-            argv0 = open('/proc/%d/cmdline' % pid, 'rb').read().split(b'\0')[0]
-        except (OSError, ValueError, IndexError):
-            continue
-        if not s.get('runsh_pid') or not FRU.below_session(s, pid):
-            continue
-        # an mldr image (its argv shows the Darwin argv: PREFIX/bin/DisplayHost)
-        if exe == os.path.realpath(mldr) and argv0.endswith(b'/bin/DisplayHost'):
-            return pid
-    return None
+    pid, _, start = str((env or {}).get('__mldr_ptracer') or '').partition(':')
+    server = _proc_facts(int(pid)) if pid.isdigit() and start.isdigit() and s.get('runsh_pid') else None
+    if not server or server[1] != int(start) or not (server[0] == s['runsh_pid'] or FRU.below_session(s, server[0])):
+        return None   # no runner, or the session's darlingserver is gone or not the runner's
+    image = os.path.realpath(mldr)
+    procs = {p: f for p, f in ((int(n), _proc_facts(int(n))) for n in os.listdir('/proc') if n.isdigit())
+             if f and f[2] == image and FRU.below_session(s, p)}
+    kids = lambda p: sorted((f[1], c) for c, f in procs.items() if f[0] == p)   # noqa: E731
+    roots = [r for r in sorted((f[1], p) for p, f in procs.items() if f[0] == server[0] and f[1] >= server[1])]
+    if not roots:
+        return None
+    stage = procs[roots[0][1]][3]
+    def oldest_stage(p):   # the oldest child, when it runs the stage image
+        k = kids(p)
+        return k[0][1] if k and procs[k[0][1]][3] == stage else None
+    second = oldest_stage(roots[0][1])
+    generations = [c for _, c in kids(second) if procs[c][3] == stage] if second and device_host else []
+    return (oldest_stage(generations[-1]) if generations else None) or second
 
 
 def auto_guest(host_path):
@@ -676,7 +690,7 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
     if getattr(a, '_test_tree', None) is not None:
         check_test_tree(fl, s, a._test_tree)
     prefix = s['prefix']
-    env0, mldr = launch_record(s, fl)
+    env0, mldr, _ = launch_record(s, fl)
     st = Path(fl.R)
     import tempfile
     tag = '%d-%d' % (int(t_start * 1000), os.getpid())
@@ -693,9 +707,6 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
     cache = env0.get('LINUX_CHILD_DYLD_CACHE_DIR')
     if cache and cache.startswith(SYSTEM_ROOT + '/'):   # as launcher.c gives the app child
         env.update(DYLD_SHARED_CACHE_DIR=cache, DYLD_SHARED_REGION='private')
-    donor = donor_pid(s, mldr)
-    if donor:
-        env['DARLING_BOOTSTRAP_DONOR_PID'] = str(donor)   # L3-0272
     diag = scratch / 'darling.log'
     env['DARLING_DIAG_FILE'] = str(diag)                  # L3-0271
     maps = Maps(prefix, a.map)
@@ -703,7 +714,7 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
     spawn = a.verb == 'device spawn'
     apply_env(env, a.env, RESERVED_SPAWN_ENV if spawn else RESERVED_LAUNCH_ENV)
     rep.update(device=fl.DEVICE or 'default', session=s.get('id'), app=(s.get('app') or {}).get('display'),
-               donor_pid=donor, program=a.program, maps=a.map, guests={str(hp): g for hp, g in maps.items},
+               program=a.program, maps=a.map, guests={str(hp): g for hp, g in maps.items},
                diag=str(diag), exec_up_s=s.get('exec_up_s'))
     if same.items:
         rep['same_paths'] = {g: str(hp) for hp, g in same.items}
@@ -742,7 +753,13 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             slot_record(fl.STATE, slot_i, program=os.path.basename(a.program or ''), t=time.time(),
                         session=(s or {}).get('id'))   # REVIEW-1286 F6: a down for another session leaves this exec alone
         activity(fl)   # canon4.25 goal 6: an exec-host device's idle clock restarts (and while the slot is held it never ends)
-        tracer_still_current(env, launch_record(s, fl)[0])   # core-438: the record may have moved on during the slot wait
+        env_now, _, device_host = launch_record(s, fl)
+        tracer_still_current(env, env_now)   # core-438: the record may have moved on during the slot wait
+        # #2169: the donor is chosen after the slot wait (a relaunch during it starts a new generation)
+        donor = donor_pid(s, mldr, env_now, device_host)
+        if donor:
+            env['DARLING_BOOTSTRAP_DONOR_PID'] = str(donor)   # L3-0272
+        rep['donor_pid'] = donor
         try:
             libc = __import__('ctypes').CDLL(None, use_errno=True)
             libc.prctl(36, 1, 0, 0, 0)   # PR_SET_CHILD_SUBREAPER: the tool's orphans come back here to be killed by PID

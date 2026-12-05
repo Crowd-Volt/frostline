@@ -6,7 +6,6 @@ import argparse
 import fcntl
 import json
 import os
-import stat
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -286,74 +285,6 @@ class _FrameWait:
             self.next = now + FRAME_ALIVE_EVERY_S
             if frame_runner_alive(self.cli, self.s) is False:
                 raise frame_runner_gone(self.cli, self.s, self.what)
-
-
-def _frame_write_new(dest: Path | str, data: bytes) -> None:
-    """review of #1284 (finding 1): write DEST through a fresh file in its folder and a rename, so a link already at DEST is
-    replaced, never followed (its target is untouched)"""
-    dest = Path(dest)
-    tmp = dest.parent / (f".{dest.name}.{os.urandom(4).hex()}.tmp")
-    fd = os.open(
-        tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644
-    )
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        os.replace(tmp, dest)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
-def frame_png_open(src_dir: Path, k: object) -> bytes | None:
-    """frame k's PNG in the runner's CONTROL/frame-step-<id>/ as bytes, or None: the name computed here (never a path from a
-    reply), the folder and the file opened without following links, a regular file of bounded size with the PNG magic"""
-    if not isinstance(k, int) or isinstance(k, bool) or not 0 <= k < 10**5:
-        return None
-    try:
-        dfd = os.open(
-            src_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-        )
-    except OSError:
-        return None
-    try:
-        fd = os.open(
-            f"f{k:05d}.png",
-            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-            dir_fd=dfd,
-        )
-    except OSError:
-        os.close(dfd)
-        return None
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > FRAME_PNG_MAX:
-            return None
-        with os.fdopen(os.dup(fd), "rb") as f:
-            data = f.read(FRAME_PNG_MAX + 1)
-        return (
-            data if len(data) <= FRAME_PNG_MAX and data.startswith(b"\x89PNG") else None
-        )
-    finally:
-        os.close(fd)
-        os.close(dfd)
-
-
-def frame_png_copy(src_dir: Path, k: object, dest: Path | str) -> Path | None:
-    """copy frame k's PNG from the runner's CONTROL/frame-step-<id>/ (frame_ctl: host-owned) to DEST, or None. The source name is
-    computed here (never a path from a reply), the folder and the file are opened without following links, and only a regular
-    file of bounded size is copied: defence in depth, kept from when the frames lived in the device-writable run folder. The
-    destination is written new and renamed into place (review of #1284, finding 1: a link at DEST is replaced, not followed)."""
-    data = frame_png_open(src_dir, k)
-    if data is None:
-        return None
-    _frame_write_new(dest, data)
-    return Path(dest)
-
-
-def _frame_rid(kind: str) -> str:
-    """a request id no other caller can pick (review of #1284, finding 4: milliseconds alone collided)"""
-    return f"{kind}{int(time.time() * 1000)}{os.urandom(4).hex()}"
 
 
 TAKE_PAUSE_WAIT_S = 120  # warm-up, an idle device (up to 30 s) and the frames up to the pause; the reply gets this plus 2 s a frame

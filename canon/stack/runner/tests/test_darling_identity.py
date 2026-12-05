@@ -27,6 +27,9 @@ SERIES = Path(os.environ.get('FROSTLINE_IDENTITY_SERIES') or REPO / 'canon/darli
 IDT = REPO / 'canon/darling/tests/identity'
 DS = 'src/external/darlingserver/'
 SLOTS = ('0236-D256', '0237-D257', '0238-D258', '0239-D259', '0240-D260', '0241-D261', '0242-D262', '0243-D263', '0244-D264')
+# D303 (#2169) widens D263's donor rule. Its hunks are numbered for the whole series (D295 moved process.cpp in between), so they
+# are placed by their context, which must occur once, on top of SLOTS.
+LATE_SLOTS = ('0283-D303',)
 FILES = {'call.cpp': DS + 'src/call.cpp', 'process.cpp': DS + 'src/process.cpp', 'thread.cpp': DS + 'src/thread.cpp'}
 ENOSYS, EPERM = 38, 1
 
@@ -77,6 +80,15 @@ def apply_hunks(text, hunks):
     return '\n'.join(out), applied
 
 
+def apply_by_context(text, hunks):
+    """apply hunks where their old lines (context and removed) occur, exactly once each"""
+    for _old_start, _old_len, _new_start, lines in hunks:
+        old = '\n'.join(ln[1:] for ln in lines if ln[0] in ' -')
+        assert text.count(old) == 1, ('hunk context is not unique', text.count(old), old[:200])
+        text = text.replace(old, '\n'.join(ln[1:] for ln in lines if ln[0] in ' +'), 1)
+    return text
+
+
 def identity_hpp():
     text = ''
     for slot in SLOTS:
@@ -93,6 +105,8 @@ def source(name, after):
     if after:
         for slot in SLOTS:
             text, _ = apply_hunks(text, file_hunks(series(slot), FILES[name]))
+        for slot in LATE_SLOTS:
+            text = apply_by_context(text, file_hunks(series(slot), FILES[name]))
     return text
 
 
@@ -533,11 +547,34 @@ class Holes(unittest.TestCase):
             'trace_parent_attach': '0', 'trace_parent_sigexc': '0', 'trace_me_names_stranger': str(EPERM),
             'trace_me_names_parent': '0', 'trace_self_sigexc': '0'})
 
+    def test_d303_the_donor_task_is_read_locked_and_retained(self):
+        # security read of #2169: a second layer behind Identity::live (no deterministic race isolates it), pinned by text: the
+        # donor's task is read under its lock, only while its death is not recorded, retained across the copy, then released
+        ctor = body_of(source('process.cpp', True), 'DarlingServer::Process::Process(ID id, NSID nsid, Architecture architecture, int pipe):')
+        lock = ctor.index('std::shared_lock donorLock(portDonor->_rwlock);')
+        self.assertLess(lock, ctor.index('if (!portDonor->_dead && portDonor->_dtapeTask) {'))
+        self.assertLess(ctor.index('dtape_task_retain(donorTask);'), ctor.index('_dtapeTask = dtape_task_create(parentProcess ? parentProcess->_dtapeTask : donorTask'))
+        self.assertLess(ctor.index('_dtapeTask = dtape_task_create('), ctor.index('dtape_task_release(donorTask);'))
+        self.assertNotIn('portDonor->_dtapeTask, _nspid', ctor)
+
     def test_d263_port_donor(self):
         before, _ = run('before', 'port-donor')
-        self.assertEqual(pick(before, 'donor_'), {'donor_device_root': '1', 'donor_app_child': '1', 'donor_dead_root': '1'})
+        # REPRODUCED: any registered same-uid process (an entry already marked dead still gave its task, unlocked)
+        self.assertEqual(set(pick(before, 'donor_').values()), {'1'}, before)
+        self.assertEqual(len(pick(before, 'donor_')), 19, before)
         after, _ = run('after', 'port-donor')
-        self.assertEqual(pick(after, 'donor_'), {'donor_device_root': '1', 'donor_app_child': '0', 'donor_dead_root': '0'})
+        self.assertEqual(pick(after, 'donor_'), {
+            'donor_device_root': '1', 'donor_app_child': '0', 'donor_dead_root': '0',
+            # D303 (#2169): DisplayHost's stages below a live root, every one running the root's image, at most three down
+            'donor_root_with_path': '1', 'donor_stage_1': '1', 'donor_stage_3': '1',
+            # still refused: too deep, an app, its child, a daemon, the image under an app, another root's image, no
+            # image yet, a dead stage between, a dead root
+            'donor_stage_4_deep': '0', 'donor_app': '0', 'donor_app_forked_child': '0', 'donor_daemon': '0',
+            'donor_stage_path_below_app': '0', 'donor_other_root_image': '0', 'donor_no_path': '0',
+            'donor_stage_dead_parent': '0', 'donor_stage_dead_root': '0',
+            'donor_no_paths': '0', 'donor_parent_entry_gone': '0', 'donor_entry_dead': '0',
+            # the documented residual: a process reports its own path, so one claiming DisplayHost's offers its own ports
+            'donor_claimed_path': '1'})
 
 
 if __name__ == '__main__':

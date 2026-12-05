@@ -761,9 +761,10 @@ class WhatASpawnMayDo(unittest.TestCase):
                 lambda s, fl: (
                     {"DYLD_ROOT_PATH": frostline_exec.SYSTEM_ROOT + str(self.runtime)},
                     "/bin/true",
+                    False,
                 ),
             ),
-            ("donor_pid", lambda s, mldr: None),
+            ("donor_pid", lambda s, mldr, env, device_host: None),
             ("load_guard", lambda fl: landlock),
             ("slot", lambda state, timeout: (os.open(os.devnull, os.O_RDONLY), 0, 0.0)),
             ("slot_record", lambda *a, **k: None),

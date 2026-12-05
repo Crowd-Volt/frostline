@@ -1048,12 +1048,6 @@ def owner_lease(spec):
     return gone
 
 
-def owner_spec(pid=None):
-    """PID:START_TICKS of PID (default: this process), for --owner"""
-    pid = os.getpid() if pid is None else pid
-    return '%d:%s' % (pid, (Path('/proc') / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()[19])
-
-
 def publish_identity(out, session):
     """Only the actual recording worker publishes its process and original take binding."""
     import tempfile
@@ -1562,7 +1556,6 @@ class FrameStream:
             except OSError:
                 pass
         return out
-
 
 
 class NativeRecorder(_LiveClock):

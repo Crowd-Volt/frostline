@@ -183,7 +183,6 @@ def available_keys() -> list[str]:
     return [p.stem for p in _stems()]
 
 
-
 def load_descriptor(key: str | None = None, path: str | Path | None = None) -> dict:
     """A descriptor of the checked catalog (``key`` defaults to the catalog's default; a setup key is an alias).
 
@@ -647,14 +646,6 @@ def setup_rows() -> dict[str, dict]:
 def default_setup_key() -> str:
     """The default runtime's setup key (``ios-26.5-23F77-arm64`` today)."""
     return load_descriptor()['runtime']['cache_key']
-
-
-def descriptor_for_build(build: str, arch: str = 'arm64') -> dict:
-    for d in all_descriptors():
-        if d['runtime']['build'] == build and d['runtime']['arch'] == arch:
-            return d
-    raise DescriptorError('no runtime descriptor for build %s/%s (known: %s)' % (
-        build, arch, ', '.join(available_keys()) or 'none'))
 
 
 def base_layer_manifests() -> dict[str, tuple[str, str]]:

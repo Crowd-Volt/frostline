@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 5 Dec 2026 19:41:49 +0000
+Subject: [PATCH] fix(darlingserver): a port donor may be a DisplayHost stage
+ below a device root (D303)
+
+#2169: D263 took only a device root (a process with no Darling parent) as the DARLING_BOOTSTRAP_DONOR_PID donor. The
+registry every app of a device inherits is DisplayHost's second stage, one Darling parent below the root (and, under the
+device host, a generation's second stage, three below), so since D263 a tool frostline exec starts (device spawn, test
+xctest --headless) got no bootstrap port: UIKit waited 5 s for a display server, saw a 0x0 screen, and
+makeKeyAndVisible trapped.
+
+Rule now: the donor is a live device root, or a live process whose Darling parent chain reaches a live device root in
+at most three steps, every process on it (the donor included) running the root's own executable (the path its mldr
+reported to set_executable_path). DisplayHost's stages all run the protected DisplayHost image, so they pass. An app,
+a daemon (each runs its own image), an app's child, a dead entry, and anything four or more below a root stay refused.
+A process reports its own path, so a guest that claims DisplayHost's path makes only its own ports available.
+---
+ src/external/darlingserver/src/process.cpp | 55 ++++++++++++++++++++--
+ 1 file changed, 52 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index a9a414f..f7d6bcd 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -155,6 +155,40 @@ DarlingServer::Process::Process(ID id, NSID nsid, Architecture architecture, int
+ 	// special and exception ports it inherits instead, as a child of that process would. Only the ports: the donor is
+ 	// not its parent (no fork wait, no NOTE_FORK, no vchroot or groups). Unset, or a parent exists: unchanged.
+ 	std::shared_ptr<Process> portDonor = nullptr;
++	// Darling D303 (#2169): D263 took only a device root, but the registry a device's apps inherit is its DisplayHost's second
++	// stage (and, under the device host, a generation's second stage): one to three Darling parents below the root, so a
++	// tool frostline exec started got no bootstrap port again. A donor is now a live device root, or a live process whose
++	// Darling parent chain reaches a live device root in at most three steps with every process on it (the donor included)
++	// running the root's own executable (the path its mldr reported): DisplayHost's stages, which all run the protected
++	// DisplayHost image. An app, a daemon, an app's child, a dead entry and anything deeper stay refused. A process can
++	// claim the path itself (set_executable_path is its own report), so a guest that does so offers only its own ports.
++	auto donorStage = [](const std::shared_ptr<Process>& donor) -> bool {
++		if (donor->_rootProcess) {
++			return Identity::live(donor.get());
++		}
++		std::vector<std::shared_ptr<Process>> below{donor};
++		for (int step = 0; step < 3; ++step) {
++			auto up = below.back()->_parentProcess.lock();
++			if (!up) {
++				return false;
++			}
++			if (!up->_rootProcess) {
++				below.push_back(up);
++				continue;
++			}
++			std::string image = up->executablePath();
++			if (image.empty() || !Identity::live(up.get())) {
++				return false;
++			}
++			for (auto& p: below) {
++				if (p->executablePath() != image || !Identity::live(p.get())) {
++					return false;
++				}
++			}
++			return true;
++		}
++		return false;
++	};
+ 	if (!parentProcess) {
+ 		std::ifstream environFile("/proc/" + std::to_string(id) + "/environ", std::ios::binary);
+ 		std::string entry;
+@@ -186,8 +220,8 @@ DarlingServer::Process::Process(ID id, NSID nsid, Architecture architecture, int
+ 					// which frostline exec names) whose Linux process is alive. Before, any process with no Darling parent
+ 					// (one started outside Darling, or a guest's double-forked grandchild) named any Darling process of
+ 					// the same uid and took its special and exception ports and its audit token, or a dead process's
+-					// entry whose pid had been reused.
+-					if (!mine.empty() && mine == uidOf(donorID) && (*maybeDonor)->_rootProcess && Identity::live(maybeDonor->get())) {
++					// entry whose pid had been reused. Darling D303: or a DisplayHost stage below a device root (donorStage).
++					if (!mine.empty() && mine == uidOf(donorID) && donorStage(*maybeDonor)) {
+ 						portDonor = *maybeDonor;
+ 					}
+ 				}
+@@ -205,8 +239,23 @@ DarlingServer::Process::Process(ID id, NSID nsid, Architecture architecture, int
+ 
+ 	_rootProcess = !parentProcess;   // Darling D263
+ 
++	// Darling D303 (security read of #2169): the donor's task is read under its lock and retained while the new task copies its
++	// ports, as TaskIdentityForPidfd does (a Darwin exec or the death release frees it on another thread). D303 made a
++	// generation's DisplayHost, which ends with every relaunch, the usual donor. A donor that died or lost its task gives none.
++	dtape_task_t* donorTask = nullptr;
++	if (portDonor) {
++		std::shared_lock donorLock(portDonor->_rwlock);
++		if (!portDonor->_dead && portDonor->_dtapeTask) {
++			donorTask = portDonor->_dtapeTask;
++			dtape_task_retain(donorTask);
++		}
++	}
++
+ 	// NOTE: see thread.cpp for why it's okay to use `this` here
+-	_dtapeTask = dtape_task_create(parentProcess ? parentProcess->_dtapeTask : (portDonor ? portDonor->_dtapeTask : nullptr), _nspid, this, static_cast<dserver_rpc_architecture_t>(_architecture));
++	_dtapeTask = dtape_task_create(parentProcess ? parentProcess->_dtapeTask : donorTask, _nspid, this, static_cast<dserver_rpc_architecture_t>(_architecture));
++	if (donorTask) {
++		dtape_task_release(donorTask);
++	}
+ 	_dtapeForkWaitSemaphore = dtape_semaphore_create(_dtapeTask, 0);
+ 
+ 	processLog.info() << "New process created with ID " << _pid << " and NSID " << _nspid;
+-- 
+2.43.0
+

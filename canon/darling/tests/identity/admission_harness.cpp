@@ -1,4 +1,4 @@
-/* Darling D256-D263 host harness (0BSD; lane darling-identity). Runs darlingserver's own code against real Linux
+/* Darling D256-D263, D303 host harness (0BSD; lane darling-identity). Runs darlingserver's own code against real Linux
  * processes: Call::callFromMessage's process and thread lookup (admission-block.inc), Process::Process
  * (process-ctor.inc), the tid lookup of Thread::Thread (thread-tid.inc), the task release of Process::notifyDead
  * (death-release.inc) and the call handlers the series changes (call-*.inc). test_darling_identity.py extracts them
@@ -1269,6 +1269,68 @@ static void portDonor() {
 	ROW("donor_app_child=%d", takes(chain[1], 21));
 	ROW("donor_dead_root=%d", takes(gone, 22));
 	(void)rp;
+
+	// D303: DisplayHost's stages below a device root. A chain of real processes, each registered under its Linux parent
+	// (chain[0] has no Darling parent: a device root), each given the path its mldr would report.
+	static const std::string displayHost = "/state/.display-bootstrap-x/DisplayHost";
+	int sock = 30;
+	auto chainOf = [&](const std::vector<std::string>& paths) {
+		auto pids = spawnChain((int)paths.size());
+		for (size_t i = 0; i < pids.size(); ++i) {
+			auto r = admit(message(pids[i], dserver_callnum_checkin, pids[i], pids[i], sock++));
+			if (r.outcome != "ok") {
+				die("d303-checkins");
+			}
+			entryOf(pids[i])->setExecutablePath(paths[i]);
+		}
+		return pids;
+	};
+	auto stage = chainOf({ displayHost, displayHost, displayHost, displayHost });    // device host: R, S2, G1, G2
+	entryOf(d)->setExecutablePath(displayHost);
+	ROW("donor_root_with_path=%d", takes(d, sock++));
+	ROW("donor_stage_1=%d", takes(stage[1], sock++));                                 // plain launch: the second stage
+	ROW("donor_stage_3=%d", takes(stage[3], sock++));                                 // device host: a generation's second stage
+	auto deep = chainOf({ displayHost, displayHost, displayHost, displayHost, displayHost });
+	ROW("donor_stage_4_deep=%d", takes(deep[4], sock++));
+	auto app = chainOf({ displayHost, displayHost, "/apps/Settings.app/Settings", "/apps/Settings.app/Settings" });
+	ROW("donor_app=%d", takes(app[2], sock++));                                       // an app of the plain launch
+	ROW("donor_app_forked_child=%d", takes(app[3], sock++));                          // its child, still the app's image
+	auto daemon = chainOf({ displayHost, displayHost, "/runtime/usr/libexec/trustd" });
+	ROW("donor_daemon=%d", takes(daemon[2], sock++));
+	auto under = chainOf({ displayHost, displayHost, "/apps/A.app/A", displayHost });
+	ROW("donor_stage_path_below_app=%d", takes(under[3], sock++));                    // DisplayHost's path under an app: refused
+	auto other = chainOf({ "/tools/flibtool", displayHost });
+	ROW("donor_other_root_image=%d", takes(other[1], sock++));                        // not the root's image
+	auto unset = chainOf({ displayHost, "" });
+	ROW("donor_no_path=%d", takes(unset[1], sock++));                                 // forked, not yet exec'd
+	auto claimed = chainOf({ displayHost, displayHost, displayHost });
+	ROW("donor_claimed_path=%d", takes(claimed[2], sock++));                          // residual: an app claiming the path
+	auto dead = chainOf({ displayHost, displayHost, displayHost });
+	kill(dead[1], SIGKILL);                                                           // its parent chain[0] never reaps it
+	for (int i = 0; i < 500; ++i) {
+		char st = 0;
+		FILE* f = fopen(("/proc/" + std::to_string(dead[1]) + "/stat").c_str(), "r");
+		if (f) {
+			char comm[64];
+			int pid = 0;
+			if (fscanf(f, "%d %63s %c", &pid, comm, &st) != 3) st = 0;
+			fclose(f);
+		}
+		if (st == 'Z') break;
+		usleep(2000);
+	}
+	ROW("donor_stage_dead_parent=%d", takes(dead[2], sock++));
+	auto deadRoot = chainOf({ displayHost, displayHost });
+	killNoReap(deadRoot[0]);
+	ROW("donor_stage_dead_root=%d", takes(deadRoot[1], sock++));
+	auto noPaths = chainOf({ "", "" });                                               // a root and child that reported no image
+	ROW("donor_no_paths=%d", takes(noPaths[1], sock++));
+	auto unlisted = chainOf({ displayHost, displayHost, displayHost });
+	entryOf(unlisted[1])->notifyDead();                                                   // its entry leaves the registry, alive or not
+	ROW("donor_parent_entry_gone=%d", takes(unlisted[2], sock++));
+	auto ended = chainOf({ displayHost, displayHost });
+	entryOf(ended[1])->_dead = true;                                                  // its death being recorded: no task to copy
+	ROW("donor_entry_dead=%d", takes(ended[1], sock++));
 }
 
 int main(int argc, char** argv) {

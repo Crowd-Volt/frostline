@@ -198,7 +198,7 @@ class LaunchInputFindings(unittest.TestCase):
         with self.assertRaisesRegex(self.X.ExecError, 'darlingserver is gone'):
             self.X.tracer_still_current(env, dict(env))
         src = (TOOLS / 'frostline_exec.py').read_text()
-        self.assertLess(src.index('tracer_still_current(env, launch_record(s, fl)[0])'), src.index('proc = subprocess.Popen([mldr, host_prog]'))
+        self.assertLess(src.index('tracer_still_current(env, env_now)'), src.index('proc = subprocess.Popen([mldr, host_prog]'))
 
 
 @unittest.skipUnless(sys.platform.startswith('linux') and os.uname().machine == 'aarch64' and shutil.which('cc') and YAMA.is_file()

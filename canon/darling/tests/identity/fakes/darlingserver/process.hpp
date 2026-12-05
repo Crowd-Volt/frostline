@@ -56,6 +56,7 @@ namespace DarlingServer {
 		std::shared_ptr<FD> _vchrootDescriptor;
 		std::string _cachedVchrootPath;
 		std::vector<uint32_t> _groups;
+		std::string _executablePath;   // D303: what mldr reported (set_executable_path)
 		dtape_task_t* _dtapeTask = nullptr;
 		dtape_semaphore_t* _dtapeForkWaitSemaphore = nullptr;
 
@@ -71,6 +72,14 @@ namespace DarlingServer {
 			return _dead;
 		}
 		std::shared_ptr<Process> parentProcess() const { return _parentProcess.lock(); }
+		std::string executablePath() const {   // as process.cpp
+			std::shared_lock lock(_rwlock);
+			return _executablePath;
+		}
+		void setExecutablePath(std::string path) {
+			std::unique_lock lock(_rwlock);
+			_executablePath = std::move(path);
+		}
 		std::shared_ptr<Process> tracerProcess() const {
 			std::shared_lock lock(_rwlock);
 			return _tracerProcess.lock();
