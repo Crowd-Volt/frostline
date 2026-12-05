@@ -135,6 +135,8 @@ There is no rate limit (calls per minute).
 
 What applies to you now: `frostline status --json` gives the box's device cap as `config.resources.max_devices` (and
 `max_from`, what set it); `frostline device list --json` gives `limits`, your account's call share and how many calls you hold.
+`frostline limits` shows both with how to raise them, and `frostline usage --since 24h --by app` shows what your runs used
+(by run, device or app): device time, CPU-seconds, peak memory, calls and failed calls.
 
 ## Tests
 

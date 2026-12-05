@@ -1,0 +1,155 @@
+#!/usr/bin/python3 -IB
+"""frostline limits: the limits that apply to you now, read from the core through the public CLI.
+
+Every value comes from where it is enforced: the box's device cap from `status` (`config.resources.max_devices`, the formula
+`up` checks) and the account's call share from `device list` (`limits`, as the core holds calls to it). Nothing is recomputed
+here, so this view cannot drift from what the core does. Every other limit is a constant documented in the Limits table of
+ALPHA-KNOWN-ISSUES.md.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+CLI_TIMEOUT_S = 60
+OTHER = "every other limit, and how to raise it: the Limits table in ALPHA-KNOWN-ISSUES.md (the kit's docs folder)"
+DEVICE_SOURCES = {
+    "cpus": "the box's CPUs",
+    "memory": "the box's memory",
+    "FROSTLINE_MAX_DEVICES": "FROSTLINE_MAX_DEVICES",
+}
+DEVICES_RAISE = "an administrator sets FROSTLINE_MAX_DEVICES on the core's unit (systemctl --user edit frostline-core)"
+CALLS_RAISE = (
+    "each device you have up adds calls, up to a fixed ceiling; or send fewer at once"
+)
+
+
+class Failed(Exception):
+    pass
+
+
+def cli(executable: str, *argv: str) -> dict[str, Any]:
+    """one public CLI read with --json: its object, or Failed with what it said"""
+    try:
+        done = subprocess.run(
+            [executable, "--json", *argv],
+            capture_output=True,
+            text=True,
+            timeout=CLI_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Failed(f"frostline {' '.join(argv)} did not answer: {exc}") from exc
+    try:
+        doc = json.loads(done.stdout)
+    except ValueError:
+        raise Failed(
+            f"frostline {' '.join(argv)} answered no JSON: {done.stderr.strip()[-300:]}"
+        ) from None
+    if not isinstance(doc, dict) or doc.get("ok") is False:
+        message = (
+            doc.get("message") or doc.get("error") if isinstance(doc, dict) else None
+        )
+        raise Failed(
+            f"frostline {' '.join(argv)} failed: {message or done.stderr.strip()[-300:]}"
+        )
+    return doc
+
+
+def limits(executable: str) -> list[dict[str, Any]]:
+    """the limits rows: [{name, scope, value, used, source, raise}]"""
+    status, devices = cli(executable, "status"), cli(executable, "device", "list")
+    rows = []
+    resources = (status.get("config") or {}).get("resources") or {}
+    if isinstance(resources.get("max_devices"), int):
+        source = resources.get("max_from")
+        rows.append(
+            {
+                "name": "devices",
+                "scope": "box",
+                "value": resources["max_devices"],
+                "used": devices.get("live"),
+                "source": DEVICE_SOURCES.get(source, source),
+                "raise": DEVICES_RAISE,
+            }
+        )
+    for limit in devices.get("limits") or []:
+        if isinstance(limit, dict) and limit.get("name") == "calls":
+            rows.append(
+                {
+                    "name": "calls",
+                    "scope": limit.get("scope"),
+                    "value": limit.get("value"),
+                    "used": limit.get("used"),
+                    "source": "your devices up",
+                    "raise": CALLS_RAISE,
+                }
+            )
+    return rows
+
+
+def lines(rows: list[dict[str, Any]]) -> list[str]:
+    said = {
+        "devices": lambda r: f"{r['value']} devices on this box ({r['source']})",
+        "calls": lambda r: (
+            f"{r['value']} calls at once for your account ({r['source']})"
+        ),
+    }
+    used = {"devices": "{} up", "calls": "{} open, this one among them"}
+    out = []
+    for r in rows:
+        out.append(
+            f"{r['name']:<8} {said[r['name']](r):<46} {used[r['name']].format(r['used'])}"
+        )
+        out.append(f"{'':<8} raise: {r['raise']}")
+    if not rows:
+        out.append(
+            "this core reports no limits (it predates them): see the Limits table in ALPHA-KNOWN-ISSUES.md"
+        )
+    else:
+        out.append(OTHER)
+    return out
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="frostline limits",
+        description="the limits that apply to you now, and how to raise them",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="one JSON object: {ok, limits: [{name, scope, value, used, source, raise}]}",
+    )
+    return p
+
+
+def main() -> int:
+    args = parser().parse_args()
+    as_json = args.json or os.environ.get("FROSTLINE_JSON") == "1"
+    executable = os.environ.get("FROSTLINE_BIN", "")
+    if not Path(executable).is_absolute() or not os.access(executable, os.X_OK):
+        parser().error(
+            "FROSTLINE_BIN must be an absolute path to the public frostline executable"
+        )
+    try:
+        rows = limits(executable)
+    except Failed as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": "failed", "message": str(exc)}))
+        else:
+            print(f"frostline limits: {exc}", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps({"ok": True, "limits": rows, "other": OTHER}))
+    else:
+        print("\n".join(lines(rows)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

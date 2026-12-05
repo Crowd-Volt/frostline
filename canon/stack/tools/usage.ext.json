@@ -1,0 +1,1 @@
+{"public": true, "description": "what your runs used of the box: device time, CPU, memory, calls", "example": "frostline usage --since 24h --by app"}

@@ -240,6 +240,9 @@ class CLI:
         if cmd == 'exec':
             m = _load('frostline_exec_doccheck', TOOLS / 'frostline_exec.py')
             return self._guarded(lambda: m.parse(toks[1:]))
+        if cmd in ('limits', 'usage'):   # kit-shipped extensions (libexec/frostline/frostline-NAME): their own parsers
+            m = _load('frostline_%s_doccheck' % cmd, TOOLS / ('frostline_%s.py' % cmd))
+            return self._guarded(lambda: m.parser().parse_args(toks[1:]))
         if cmd == 'net' and toks[1:2] == ['forward']:
             # The laptop transport creates and removes listeners: check the documented laptop forms
             # (go/cmd/frostline/forward_context.go forwardUsage).
