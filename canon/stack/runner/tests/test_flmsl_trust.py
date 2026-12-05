@@ -8,8 +8,8 @@ Pool tests, no compiler needed (compile_msl is replaced where a request is serve
   nothing is created through it;
 - flmslc serve: requests are untrusted (no link, FIFO or oversize file; identifier macros; name = key of the contents, else
   dropped with no result); results go through a pinned cache descriptor with O_EXCL|O_NOFOLLOW, so a link in the cache
-  cannot redirect a write; each request compiles in its own scratch in CACHE/tmp; the compile worker has no socket of any kind (seccomp) and the
-  cache keeps a byte cap;
+  cannot redirect a write; each request compiles in its own scratch in CACHE/tmp; the compile worker has no socket of any kind (seccomp), no
+  system call from 463 up, and the cache keeps a byte cap, shared ones within their rescan windows;
 - run.py msl_request_folder: the grant is refused for a link or a foreign directory anywhere from STATE/flmsl to req/, and
   without the guest write guard; source_guard.checked_output refuses a grant through a non-root link.
 """
@@ -17,6 +17,7 @@ import contextlib
 import errno
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import signal
@@ -860,6 +861,43 @@ class Hostile(Serve):
         self.assertEqual(self.results(c), sorted(k + '.metallib' for k in keys[2:]))
         self.assertIn('TRIM 2 keys left the cache', (c / 'serve.log').read_text())
 
+    def shared_cache_peaks(self, services, size, **caps):
+        """SERVICES services take turns writing results of SIZE bytes into one cache, each with its own memory of it
+        (_usage), as processes that share it have. -> the most keys and charged bytes the folder held"""
+        c = self.td / ('shared-%d' % services)
+        c.mkdir(mode=0o700)
+        fd = os.open(c, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        usages = [{} for _ in range(services)]
+        most_keys = most_bytes = 0
+        with mock.patch.multiple(FC, **caps):
+            for i in range(400):
+                with mock.patch.object(FC, '_usage', usages[i % services]):
+                    self.assertTrue(FC._results(fd, io.StringIO(), '%064x' % i, [('%064x.err' % i, b'x' * size)]))
+                names = os.listdir(c)
+                most_keys = max(most_keys, len(names))
+                most_bytes = max(most_bytes, sum(FC._charge((c / n).stat().st_size) for n in names))
+        return most_keys, most_bytes
+
+    def test_services_sharing_a_cache_pass_its_key_cap_by_no_more_than_their_rescan_windows(self):
+        for n in (2, 4):
+            keys, _ = self.shared_cache_peaks(n, 1, CACHE_KEYS=64)
+            self.assertLessEqual(keys, 64 + (n - 1) * 64 // 8, '%d services' % n)
+
+    def test_services_sharing_a_cache_pass_its_byte_cap_by_no_more_than_their_rescan_windows(self):
+        cap = 64 * 4096
+        for n in (2, 4):
+            _, used = self.shared_cache_peaks(n, 1, CACHE_CAP=cap)
+            self.assertLessEqual(used, cap + (n - 1) * cap // 8, '%d services' % n)
+
+    def test_the_head_cap_fits_a_compile_error_however_it_is_escaped(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        message = '\U0001F600' * 70000   # JSON writes each as 12 bytes; the worker keeps 65536 characters
+        self.serve(c, compile_error=message)
+        self.assertEqual((c / (key + '.err')).read_text(encoding='utf-8'), message[:65536])
+
     def test_a_full_log_starts_over(self):
         c = self.cache()
         (c / 'serve.log').write_text('x' * 5000 + '\n')
@@ -962,6 +1000,64 @@ class Hostile(Serve):
         self.assertEqual(compiles[-1]['seen'], {'userns': 'EPERM', 'netns': 'EPERM', 'clone3': 'ENOSYS', 'chmod': 'EPERM',
                                                 'utime': 'EPERM', 'xattr': 'EPERM', 'thread': 'ran', 'child': 'ran'})
         self.assertEqual(stat.S_IMODE(host.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(sys.platform.startswith('linux') and os.uname().machine in FC._SECCOMP, 'seccomp')
+    def test_the_worker_has_none_of_the_newer_calls_that_change_a_files_attributes(self):
+        import ctypes, struct
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        host = self.td / 'host-folder'
+        host.mkdir()
+        host.chmod(0o700)
+
+        def probe(src, macros):
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.syscall.restype = ctypes.c_long
+            cwd, path = ctypes.c_long(-100), str(host).encode()   # AT_FDCWD
+
+            def call(nr, *args):
+                return errno.errorcode[ctypes.get_errno()] if libc.syscall(ctypes.c_long(nr), *args) < 0 else 'ok'
+
+            class XattrArgs(ctypes.Structure):
+                _fields_ = [('value', ctypes.c_uint64), ('size', ctypes.c_uint32), ('flags', ctypes.c_uint32)]
+            # an access ACL of owner, group and other only is a mode: this one is 0722
+            acl = struct.pack('<I', 2) + b''.join(struct.pack('<HHI', tag, bits, 0xFFFFFFFF) for tag, bits in ((1, 7), (4, 2), (0x20, 2)))
+            value = ctypes.create_string_buffer(acl, len(acl))
+            args = XattrArgs(ctypes.addressof(value), len(acl), 0)
+            attr = ctypes.create_string_buffer(struct.pack('=QIIII', 0x80, 0, 0, 0, 0))   # struct file_attr: FS_XFLAG_NODUMP
+            none, name = ctypes.c_long(0), b'system.posix_acl_access'
+            _fake_compile_record({'seen': {
+                'setxattrat': call(463, cwd, path, none, name, ctypes.byref(args), ctypes.c_long(ctypes.sizeof(args))),
+                'removexattrat': call(466, cwd, path, none, name),
+                'file_setattr': call(469, cwd, path, attr, ctypes.c_long(24), none),
+                'not yet made': call(1000)}})
+            return b'MTLB', {}, []
+        compiles = self.serve(c, compile_fn=probe)
+        self.assertEqual(compiles[-1]['seen'], dict.fromkeys(('setxattrat', 'removexattrat', 'file_setattr', 'not yet made'), 'ENOSYS'))
+        self.assertEqual(stat.S_IMODE(host.stat().st_mode), 0o700)
+
+    def test_the_filter_answers_enosys_to_every_call_from_463_up(self):
+        def verdict(rows, arch, nr):   # the classic BPF the filter uses, run on one call's (arch, nr); args are zero
+            data, at, a = {0: nr, 4: arch, 16: 0}, 0, 0
+            while True:
+                code, jt, jf, k = rows[at]
+                at += 1
+                if code == 0x06:
+                    return k
+                if code == 0x20:
+                    a = data[k]
+                else:
+                    at += jt if {0x15: a == k, 0x35: a >= k, 0x45: bool(a & k)}[code] else jf
+        enosys, eperm, allow = 0x00050000 | errno.ENOSYS, 0x00050000 | errno.EPERM, 0x7FFF0000
+        for machine, (arch, calls, clone) in FC._SECCOMP.items():
+            rows = FC._socket_filter(machine)
+            self.assertEqual({verdict(rows, arch, nr) for nr in [*range(463, 1024), 0x3FFFFFFF]}, {enosys}, machine)
+            self.assertEqual(verdict(rows, arch, 462), allow, machine)
+            self.assertEqual({verdict(rows, arch, nr) for nr in calls}, {eperm}, machine)
+            self.assertEqual(verdict(rows, arch ^ 1, 463), eperm, machine)
+            if machine == 'x86_64':
+                self.assertEqual(verdict(rows, arch, 0x40000000 + 463), eperm)
 
     def test_the_filter_refuses_another_architecture_and_x32(self):
         for machine, (arch, calls, clone) in FC._SECCOMP.items():

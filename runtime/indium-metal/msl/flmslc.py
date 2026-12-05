@@ -2729,6 +2729,9 @@ def _landlock(reads, writes):
 # request_key keyctl unshare setns; and what Landlock leaves open on any file of the user's, which no compiler needs:
 # fchmod fchmodat fchmodat2 fchown fchownat utimensat and the six calls that set or remove an extended attribute
 # (x86_64 also: chmod chown lchown utime utimes futimesat).
+# Every call numbered _NEW_CALLS or higher answers ENOSYS, as a kernel without it would: the newer ones do the
+# same by other names (setxattrat sets an ACL, which is a chmod; removexattrat; file_setattr), and the next kernel's are
+# unknown here. The C library and the compilers fall back to the older calls.
 _SECCOMP = {  # machine: (AUDIT_ARCH, the refused calls, clone)
     'aarch64': (0xC00000B7, (198, 199, 200, 201, 202, 242, 203, 206, 211, 269, 212, 243, 425,
                              186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 217, 218, 219, 97, 268,
@@ -2739,18 +2742,21 @@ _SECCOMP = {  # machine: (AUDIT_ARCH, the refused calls, clone)
 }
 _CLONE3 = 435                  # its flags are in memory, which a filter cannot read: ENOSYS, so the C library uses clone
 _CLONE_NAMESPACES = 0x7E020000   # CLONE_NEWNS | NEWCGROUP | NEWUTS | NEWIPC | NEWUSER | NEWPID | NEWNET
+_NEW_CALLS = 463                 # setxattrat (Linux 6.13), the first call past those weighed; one number on both machines
 
 
 def _socket_filter(machine):
     """The seccomp program of _no_sockets as (code, jt, jf, k) rows: another architecture's call (or x86_64's x32 form),
-    each listed call and a clone that makes a namespace answer EPERM, clone3 answers ENOSYS, everything else runs."""
+    each listed call and a clone that makes a namespace answer EPERM, clone3 and every call from _NEW_CALLS up answer
+    ENOSYS, everything else runs."""
     arch, calls, clone = _SECCOMP[machine]
     load, equal, at_least, any_bit, ret = 0x20, 0x15, 0x35, 0x45, 0x06   # BPF_LD|W|ABS, BPF_JMP|JEQ/JGE/JSET|K, BPF_RET|K
     deny, allow = (ret, 0, 0, 0x00050000 | errno.EPERM), (ret, 0, 0, 0x7FFF0000)   # SECCOMP_RET_ERRNO, SECCOMP_RET_ALLOW
     rows = [(load, 0, 0, 4), (equal, 1, 0, arch), deny, (load, 0, 0, 0)]   # seccomp_data: arch at 4, nr at 0
     if machine == 'x86_64':
         rows += [(at_least, 0, 1, 0x40000000), deny]
-    rows += [(equal, 0, 1, _CLONE3), (ret, 0, 0, 0x00050000 | errno.ENOSYS)]
+    absent = (ret, 0, 0, 0x00050000 | errno.ENOSYS)
+    rows += [(at_least, 0, 1, _NEW_CALLS), absent, (equal, 0, 1, _CLONE3), absent]
     rows += [(equal, 0, 4, clone), (load, 0, 0, 16), (any_bit, 0, 1, _CLONE_NAMESPACES), deny, allow]   # args[0]: the flags
     for nr in calls:
         rows += [(equal, 0, 1, nr), deny]
@@ -2933,7 +2939,7 @@ def _log(log, text):
         pass
 
 
-CACHE_CAP = 512 << 20   # SEC-2147 A2: disk bytes of results one cache keeps; a page can ask for any number of distinct shaders
+CACHE_CAP = 512 << 20   # SEC-2147 A2: disk bytes of results a cache is kept to (shared: see _trim); a page can ask for any number
 CACHE_KEYS = 16384      # and the keys (at most three files each): millions of tiny ones would fill inodes and stall the service
 LOG_CAP = 8 << 20       # serve.log starts over past this
 RESULT_NAME = re.compile(r'([0-9a-f]{64})\.(?:metallib|err|metal|macros\.json)')
@@ -2949,7 +2955,10 @@ def _charge(size):
 def _trim(cache_fd, log, sizes):
     """Make room for one key's result files of SIZES bytes: when they would take the cache past CACHE_CAP bytes on disk or
     CACHE_KEYS keys, whole keys leave it, the longest-written first, down to seven eighths of both, so that the folder is
-    read again only after many more results. A key that leaves is compiled again when it is next asked for."""
+    read again only after many more results. A key that leaves is compiled again when it is next asked for.
+    Services sharing a cache do not see each other's results until they read the folder again, so N of them can take it to
+    CACHE_CAP + (N - 1) * CACHE_CAP // 8 bytes and CACHE_KEYS + (N - 1) * min(RESCAN, CACHE_KEYS // 8) keys, plus the
+    results being written at that moment."""
     incoming = sum(map(_charge, sizes))
     if (_usage and _usage['written'] + incoming <= CACHE_CAP // 8 and _usage['written_keys'] < min(RESCAN, CACHE_KEYS // 8)
             and _usage['bytes'] + incoming <= CACHE_CAP and _usage['keys'] < CACHE_KEYS):

@@ -50,9 +50,13 @@ flmslc.py serve <cache>                          (host process, outside the app)
 
 - **The cache** is keyed by the source and macros only, so a library compiles once per cache directory, ever. The
   compiler version is in the directory name (`$FROSTLINE_STATE/flmsl/<receipt>`), so a compiler change starts a fresh
-  cache. Errors are cached too (`<key>.err`, the source beside it as `<key>.metal`); delete them to retry. A cache keeps
-  at most 512 MiB of results on disk (each file charged at least a 4 KiB block) and 16384 keys, the longest-written keys
-  leaving first (a page can ask for any number of shaders), and `serve.log` starts over past 8 MiB.
+  cache. Errors are cached too (`<key>.err`, the source beside it as `<key>.metal`); delete them to retry. A service
+  keeps its cache to 512 MiB of results on disk (each file charged at least a 4 KiB block) and 16384 keys, the
+  longest-written keys leaving first (a page can ask for any number of shaders), and `serve.log` starts over past 8 MiB.
+  Each running app with the variant has its own service, and those of one state and kit share the cache. A service sees
+  the others' results only when it reads the folder again (after at most 64 MiB or 256 keys of its own), so with N of them
+  the cache can reach 512 + (N − 1) × 64 MiB and 16384 + (N − 1) × 256 keys, plus the results being written at that moment
+  (two services, 4 MiB results: 570 MiB at the peak, measured).
 - **Where the cache lives, and who may write it:** flmslc runs as the launch user outside the guest's Landlock domain,
   and the app runs as the same host user, so nothing the guest can write may steer flmslc. The cache is host space outside
   every guest write root; the guest reads results there (Landlock limits writes only) through the host's libc and
@@ -72,8 +76,9 @@ flmslc.py serve <cache>                          (host process, outside the app)
   calls and `io_uring_setup` answer `EPERM`: Landlock alone let it connect to the host's pathname unix sockets, SEC-2147
   A1), nor System V IPC, the kernel keyrings, `unshare`, `setns` or a `clone` into a new namespace (`clone3` answers
   `ENOSYS`), nor a change of any file's mode, owner, times or extended attributes, which Landlock does not cover
-  The service reads at most one library of 64 MiB from it (a larger library is a compile error) and
-  parses a result head of at most 1 MiB.
+  Every system call numbered 463 or higher answers `ENOSYS`, so the newer calls that do the same
+  (`setxattrat`, `removexattrat`, `file_setattr`) and whatever a later kernel adds are not there. The service reads at
+  most one library of 64 MiB from it (a larger library is a compile error) and parses a result head of at most 1 MiB.
   `#include` may name only a regular file in `stub-include/` or the prelude's folder (the preprocessor's dependency list is
   checked; no directive may be left after preprocessing), so a FIFO, `/dev/zero` or a host file is refused. Every
   exception per request and every failed result or log write is logged and skipped.
