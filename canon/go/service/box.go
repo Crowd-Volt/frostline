@@ -50,6 +50,8 @@ type Limit struct {
 	Scope string `json:"scope"`
 	Value int    `json:"value"`
 	Used  int    `json:"used,omitempty"` // 0 when the cap does not say (a device queue full for the device or for one account)
+	// WaitedMS is how long the call waited for the limit to have room before it was refused (0: it was refused at once).
+	WaitedMS int `json:"waited_ms,omitempty"`
 }
 
 // limitRefusal is busy for a call one of the core's caps refused: besides the reason it names the limit, the next step and, when

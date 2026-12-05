@@ -28,15 +28,18 @@ import (
 
 // Limits (design §3, root's rulings 9).
 const (
-	MaxPerUID     = 8                       // calls one uid with up to 4 devices up may hold at once (root is exempt; CallShare)
-	MaxCallShare  = 24                      // the most calls one uid's share grows to, two for each device up
-	MaxStoreConns = 32                      // store calls (`_session`, `_owner`) one uid may hold besides, each made by a call above
-	MaxDiagCalls  = MaxCallShare            // `doctor` and `ps` calls one uid may hold besides its share: one for each call that may need one
-	QueueBound    = 16                      // calls admitted per device, running or waiting
-	CallReadLimit = 5 * time.Second         // time a peer has to send its call frame after it connects
-	DrainCap      = 5 * time.Second         // how long a stop waits for calls in flight before it ends them
-	KillGrace     = 2 * time.Second         // SIGINT to SIGKILL for a cancelled legacy call (the adapter's)
-	exitGrace     = KillGrace + time.Second // how long a drained call has to deliver its exit frame
+	MaxPerUID     = 8            // calls one uid with up to 4 devices up may hold at once (root is exempt; CallShare)
+	MaxCallShare  = 24           // the most calls one uid's share grows to, two for each device up
+	MaxStoreConns = 32           // store calls (`_session`, `_owner`) one uid may hold besides, each made by a call above
+	MaxDiagCalls  = MaxCallShare // `doctor` and `ps` calls one uid may hold besides its share: one for each call that may need one
+	// MaxConnsPerUID is the connections one uid may hold: each lane's ceiling of calls held and waiting (sharewait.go laneCeiling),
+	// so calls waiting in one lane never take the connections another lane was promised (REVIEW-2131 F1).
+	MaxConnsPerUID = 2*MaxCallShare + MaxStoreConns + MaxDiagCalls
+	QueueBound     = 16                      // calls admitted per device, running or waiting
+	CallReadLimit  = 5 * time.Second         // time a peer has to send its call frame after it connects
+	DrainCap       = 5 * time.Second         // how long a stop waits for calls in flight before it ends them
+	KillGrace      = 2 * time.Second         // SIGINT to SIGKILL for a cancelled legacy call (the adapter's)
+	exitGrace      = KillGrace + time.Second // how long a drained call has to deliver its exit frame
 )
 
 // Reply is what a handler reports when it ends.
@@ -174,11 +177,13 @@ func (s semaphore) Release() { <-s }
 
 // Server is the box service.
 type Server struct {
-	perUID     map[uint32]int // connections, from accept to the end of the call
-	callsUID   map[uint32]int // calls other than store calls, from the decoded verb to the end of the call
-	upsUID     map[uint32]int // the `up` calls among them: each is a device being started (takeCall)
-	storesUID  map[uint32]int // store calls
-	diagUID    map[uint32]int // diagnostic calls (authz.Diagnostic)
+	perUID     map[uint32]int               // connections, from accept to the end of the call
+	callsUID   map[uint32]int               // calls other than store calls, from the decoded verb to the end of the call
+	upsUID     map[uint32]int               // the `up` calls among them: each is a device being started (takeCall)
+	storesUID  map[uint32]int               // store calls
+	diagUID    map[uint32]int               // diagnostic calls (authz.Diagnostic)
+	shareQ     map[shareLane][]*shareWaiter // the calls waiting for their account's share, first come first served (sharewait.go)
+	shareCh    map[uint32]chan struct{}     // closed when uid's share may have room: a call ended, one left the line or an `up` started
 	admitting  semaphore
 	box        *box
 	devices    *devices
@@ -245,7 +250,7 @@ func NewServer(config *Config) (*Server, error) {
 	}
 	return &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads}, box: newBox(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
 		acceptDone: make(chan struct{}),
-		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, upsUID: map[uint32]int{}, storesUID: map[uint32]int{}, diagUID: map[uint32]int{}, state: Starting}, nil
+		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, upsUID: map[uint32]int{}, storesUID: map[uint32]int{}, diagUID: map[uint32]int{}, shareQ: map[shareLane][]*shareWaiter{}, shareCh: map[uint32]chan struct{}{}, state: Starting}, nil
 }
 
 // DeviceActors is how many devices have a live actor (tests: idle devices are retired, so it does not grow with names seen).
@@ -432,8 +437,8 @@ func (s *Server) handle(raw *net.UnixConn) {
 		return
 	}
 	if !s.takeSlot(kuid) {
-		s.refuse(c, "", wire.OutputHuman, limitRefusal("connections", fmt.Sprintf("this account already has %d Frostline connections open; retry when one ends", MaxCallShare+MaxStoreConns),
-			Limit{Name: "connections", Scope: "account", Value: MaxCallShare + MaxStoreConns, Used: MaxCallShare + MaxStoreConns}, "retry when one of your calls ends", ""))
+		s.refuse(c, "", wire.OutputHuman, limitRefusal("connections", fmt.Sprintf("this account already has %d Frostline connections open; retry when one ends", MaxConnsPerUID),
+			Limit{Name: "connections", Scope: "account", Value: MaxConnsPerUID, Used: MaxConnsPerUID}, "retry when one of your calls ends", ""))
 		return
 	}
 	defer s.dropSlot(kuid)
@@ -529,7 +534,7 @@ func (s *Server) admitSender(wc *wire.Conn, p principal.Principal) error {
 func (s *Server) takeSlot(uid uint32) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if uid != 0 && s.perUID[uid] >= MaxCallShare+MaxStoreConns+MaxDiagCalls {
+	if uid != 0 && s.perUID[uid] >= MaxConnsPerUID {
 		return false
 	}
 	s.perUID[uid]++
@@ -543,26 +548,62 @@ func (s *Server) takeSlot(uid uint32) bool {
 // and MaxDiagCalls diagnostic calls (`doctor` is what a user runs to learn why the box is busy, and `ps` is what the tools of a
 // running call ask: neither is refused because the account's own calls fill their share. 12-01 canary check 5, `doctor --host`
 // with four devices running; 12-02, the 8-device typing proof: a step's `ps` refused while its own 8 calls held the share).
-// limit is the ceiling the call was held to.
-func (s *Server) takeCall(uid uint32, up int, starts, store, diag bool) (release func(), limit int, ok bool) {
+// A call over its share waits in line for up to wait (sharewait.go) and is refused with the limit only after that; nothing is
+// sent anywhere before it holds its share.
+func (s *Server) takeCall(uid uint32, starts, store, diag bool, wait time.Duration) (func(), *Failure) {
+	key := shareLane{uid: uid, lane: laneOf(store, diag)}
+	up := 0
+	if key.lane == laneCalls {
+		up = s.devicesUp(uid)
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	starting := 0
+	release, limit, ok := s.tryTake(key, up, starts, nil)
+	if ok || wait <= 0 {
+		s.mu.Unlock()
+		if ok {
+			return release, nil
+		}
+		return nil, callShareRefusal(limit, store, diag, 0)
+	}
+	if s.laneHeld(key)+len(s.shareQ[key]) >= laneCeiling(key.lane) { // the line is full: refused at once (REVIEW-2131 F1)
+		s.mu.Unlock()
+		return nil, callShareRefusal(limit, store, diag, 0)
+	}
+	me := &shareWaiter{}
+	s.shareQ[key] = append(s.shareQ[key], me)
+	changed := s.shareChange(uid) // taken with the place in line, under one lock: no release between them goes unseen
+	s.mu.Unlock()
+	return s.waitShare(key, me, changed, starts, up, limit, wait)
+}
+
+// tryTake takes one of key's share for a call if it fits and none waits ahead of it (me is the call's place in line, nil
+// for one not in line). Under s.mu. release gives it back; limit is the ceiling the call was held to.
+func (s *Server) tryTake(key shareLane, up int, starts bool, me *shareWaiter) (release func(), limit int, ok bool) {
+	uid, starting := key.uid, 0
 	if starts {
 		starting = 1
 	}
 	held, limit := s.callsUID, CallShare(up+s.upsUID[uid]+starting)
-	switch {
-	case store:
+	switch key.lane {
+	case laneStore:
 		held, limit = s.storesUID, MaxStoreConns
-	case diag:
+	case laneDiag:
 		held, limit = s.diagUID, MaxDiagCalls
 	}
-	if uid != 0 && held[uid] >= limit {
+	// An `up` whose own start grows the share takes without waiting its turn: it adds at least two places and takes one, so the
+	// line is never worse off (REVIEW-2131 F2).
+	grows := starting > 0 && CallShare(up+s.upsUID[uid]+starting) > CallShare(up+s.upsUID[uid])
+	if line := s.shareQ[key]; uid != 0 && (held[uid] >= limit || (len(line) > 0 && line[0] != me && !grows)) {
 		return nil, limit, false
+	}
+	if me != nil {
+		s.dropWaiter(key, me) // the next in line looks again
 	}
 	held[uid]++
 	s.upsUID[uid] += starting
+	if starting > 0 {
+		s.shareChanged(uid) // an `up` grows the share: the head of the line may fit now
+	}
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -572,6 +613,7 @@ func (s *Server) takeCall(uid uint32, up int, starts, store, diag bool) (release
 		if held[uid]--; held[uid] <= 0 {
 			delete(held, uid)
 		}
+		s.shareChanged(uid)
 	}, limit, true
 }
 
@@ -614,20 +656,6 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, usage("unknown command "+string(w.Verb)))
 		return
 	}
-	store, diag := authz.StoreVerb(verb.Name), authz.Diagnostic(verb.Name)
-	up := 0
-	if !store && !diag {
-		up = s.devicesUp(p.UID)
-	}
-	releaseCall, open, ok := s.takeCall(p.UID, up, verb.Name == "up", store, diag)
-	if !ok {
-		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, callShareRefusal(open, store, diag))
-		return
-	}
-	var slotOnce sync.Once
-	freeCall := func() { slotOnce.Do(releaseCall) } // the call's slot is given back when its reply is sent: a settle watch does not hold it
-	defer freeCall()
 	// A declared origin can only narrow a call. Privileged forwarding stays
 	// on the direct sudo path, and a Code Mode call is checked for custody below (custody.go).
 	if forwardStepRefused(w.Origin, verb.Name) {
@@ -736,6 +764,18 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 			return
 		}
 	}
+	// The share is taken once the call is known to be well formed and the caller's to make: a call refused for what it is
+	// never waits in line first (REVIEW-2131 F4).
+	store, diag := authz.StoreVerb(verb.Name), authz.Diagnostic(verb.Name)
+	releaseCall, refused := s.takeCall(p.UID, verb.Name == "up", store, diag, shareWait(w.DeadlineMS))
+	if refused != nil {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, refused)
+		return
+	}
+	var slotOnce sync.Once
+	freeCall := func() { slotOnce.Do(releaseCall) } // the call's slot is given back when its reply is sent: a settle watch does not hold it
+	defer freeCall()
 	step(CeDecoded)
 	env := map[string]string{}
 	for k, v := range w.Env {

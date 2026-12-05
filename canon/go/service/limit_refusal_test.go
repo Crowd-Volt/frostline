@@ -24,7 +24,7 @@ func TestCallShareRefusalNamesTheLimit(t *testing.T) {
 		{"diagnostic lane", "diagnostic-calls", "", "doctor and ps calls open", MaxDiagCalls, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := callShareRefusal(tc.limit, tc.store, tc.diag)
+			f := callShareRefusal(tc.limit, tc.store, tc.diag, 0)
 			if f.Class != ClassBusy || !strings.Contains(f.Message, tc.wantPhrase) || f.Next == "" {
 				t.Fatalf("refusal = %+v", f)
 			}

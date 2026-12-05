@@ -46,12 +46,16 @@ func TestTheCallShareGrowsWithTheDevicesUp(t *testing.T) {
 					t.Fatalf("call %d of %d was not accepted: %+v", i+1, want, frame)
 				}
 			}
-			r := roundTrip(t, b.sock, call("look", "dx", `{}`, nil))
+			over := call("look", "dx", `{}`, nil)
+			over.DeadlineMS = 200 // it waits that long for one of the calls to end, then is refused
+			r := roundTrip(t, b.sock, over)
 			if r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeBusy {
 				t.Fatalf("call %d was not refused: %+v", want+1, r)
 			}
-			if said := "already has " + strconv.Itoa(want) + " Frostline calls open"; !strings.Contains(r.exit.Error.Message, said) {
-				t.Errorf("%q does not say %q", r.exit.Error.Message, said)
+			for _, said := range []string{"already has " + strconv.Itoa(want) + " Frostline calls open", "for one to end"} {
+				if !strings.Contains(r.exit.Error.Message, said) {
+					t.Errorf("%q does not say %q", r.exit.Error.Message, said)
+				}
 			}
 		})
 	}
@@ -73,9 +77,11 @@ func TestUpsInFlightCountTowardTheCallShare(t *testing.T) {
 	}
 	b := newBoxPark(t, time.Second, map[string]service.Handler{"up": held(ups), "look": held(looks)}, nil, nil, nil,
 		func(cfg *service.Config, _ string) { cfg.Sessions = devicesUp(0) })
-	accepted := func(verb, device string) bool {
+	accepted := func(verb, device string, waitMS int64) bool {
 		w := dial(t, b.sock)
-		must(t, w.Send(call(verb, device, `{}`, nil)))
+		c := call(verb, device, `{}`, nil)
+		c.DeadlineMS = waitMS // 0: none; a call over the share waits this long before it is refused
+		must(t, w.Send(c))
 		frame, fds, err := w.Recv()
 		must(t, err)
 		for _, fd := range fds {
@@ -85,11 +91,11 @@ func TestUpsInFlightCountTowardTheCallShare(t *testing.T) {
 		return ok
 	}
 	for i := range service.MaxCallShare {
-		if !accepted("up", "d"+strconv.Itoa(i)) {
+		if !accepted("up", "d"+strconv.Itoa(i), 0) {
 			t.Fatalf("up %d was not accepted", i+1)
 		}
 	}
-	if accepted("up", "dx") {
+	if accepted("up", "dx", 200) {
 		t.Fatal("a call past the ceiling was accepted")
 	}
 	close(ups)
@@ -98,11 +104,71 @@ func TestUpsInFlightCountTowardTheCallShare(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	for i := range service.MaxPerUID {
-		if !accepted("look", "l"+strconv.Itoa(i)) {
+		if !accepted("look", "l"+strconv.Itoa(i), 0) {
 			t.Fatalf("look %d was not accepted", i+1)
 		}
 	}
-	if accepted("look", "lx") {
+	if accepted("look", "lx", 200) {
 		t.Fatal("the ended ups still count")
 	}
+}
+
+// A call over its account's share waits in line instead of failing (founder 12-04): when one of the account's calls ends, the
+// first in line is accepted, and the next waits on.
+func TestACallOverItsShareWaitsInLine(t *testing.T) {
+	release := make(chan struct{})
+	b := newBoxPark(t, time.Second, map[string]service.Handler{
+		"look": func(ctx context.Context, _ *service.Request) (service.Reply, error) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return service.Reply{}, nil
+		},
+	}, nil, nil, nil, func(cfg *service.Config, _ string) { cfg.Sessions = devicesUp(0) })
+	uid := uint32(os.Getuid()) //nolint:gosec // G115: a uid
+	waitFor := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !done(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting until %s", what)
+			}
+		}
+	}
+	send := func(device string) *wire.Conn {
+		w := dial(t, b.sock)
+		must(t, w.Send(call("look", device, `{}`, nil)))
+		return w
+	}
+	first := func(w *wire.Conn) wire.Frame {
+		frame, fds, err := w.Recv()
+		must(t, err)
+		for _, fd := range fds {
+			_ = fd.Close()
+		}
+		return frame
+	}
+	for i := range service.MaxPerUID {
+		if frame := first(send("d" + strconv.Itoa(i))); frame == nil {
+			t.Fatal("no frame")
+		} else if _, ok := frame.(wire.Accepted); !ok {
+			t.Fatalf("call %d was not accepted: %+v", i+1, frame)
+		}
+	}
+	a := send("wa")
+	waitFor("the first waits", func() bool { return b.srv.Waiting(uid) == 1 })
+	z := send("wz")
+	waitFor("the second waits", func() bool { return b.srv.Waiting(uid) == 2 })
+	release <- struct{}{} // one call ends: the first in line is accepted, the second waits on
+	if frame, ok := first(a).(wire.Accepted); !ok {
+		t.Fatalf("the first in line was not accepted: %+v", frame)
+	}
+	if got := b.srv.Waiting(uid); got != 1 {
+		t.Fatalf("%d wait, want the second still in line", got)
+	}
+	release <- struct{}{}
+	if frame, ok := first(z).(wire.Accepted); !ok {
+		t.Fatalf("the second in line was not accepted: %+v", frame)
+	}
+	close(release)
 }
