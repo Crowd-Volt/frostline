@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"frostline/cli/argparse"
@@ -55,7 +57,9 @@ func Front(ctx context.Context, argv []string, stdin io.Reader, stdout io.Writer
 	if err != nil {
 		return refuse(stdout, jsonMode, "run cannot find the frostline front: "+err.Error()), true
 	}
-	result := Fan(ctx, devices, rest, Exec(self, os.Environ(), grace))
+	stopped, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP) // the children end with the front
+	defer stop()
+	result := Fan(stopped, devices, rest, Exec(self, os.Environ(), grace))
 	if jsonMode {
 		return answer(stdout, result), true
 	}

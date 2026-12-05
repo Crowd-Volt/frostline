@@ -19,6 +19,8 @@ import (
 const (
 	orphanEach  = "FL_TEST_EACH_ORPHAN"
 	orphanChild = "FL_TEST_EACH_CHILD_PID"
+	cliFront    = "FL_TEST_EACH_CLI"
+	childDir    = "FL_TEST_EACH_CHILD_DIR"
 )
 
 func TestMain(m *testing.M) {
@@ -28,6 +30,14 @@ func TestMain(m *testing.M) {
 		request := `{"devices":["a"],"source":"d => 1","args":"null","timeout":null,"lent":[],"nonce":"","timeout_s":60,"calls_each":5}`
 		code, _ := Front(context.Background(), []string{Command}, strings.NewReader(request), io.Discard, false, os.Getenv)
 		os.Exit(code)
+	case os.Getenv(cliFront) != "": // `frostline run f.js --device a --device b`, the front the test SIGTERMs
+		_ = os.Unsetenv(cliFront)
+		code, _ := Front(context.Background(), []string{"run", "f.js", "--device", "a", "--device", "b"}, strings.NewReader(""), io.Discard, false, os.Getenv)
+		os.Exit(code)
+	case os.Getenv(childDir) != "":
+		_ = os.WriteFile(filepath.Join(os.Getenv(childDir), strconv.Itoa(os.Getpid())), nil, 0o600)
+		time.Sleep(time.Minute)
+		os.Exit(0)
 	case os.Getenv(orphanChild) != "":
 		_ = os.WriteFile(os.Getenv(orphanChild), []byte(strconv.Itoa(os.Getpid())), 0o600)
 		time.Sleep(time.Minute)
@@ -97,4 +107,43 @@ func TestWhileParentEndsWhenTheParentIsGone(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("still running after the parent left")
 	}
+}
+
+// SIGTERM (or Ctrl-C, or a closed terminal) to `frostline run FILE --device a --device b` ends its child runs with it.
+func TestASignalledCLIFanOutEndsItsChildRuns(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	front := exec.CommandContext(t.Context(), self) // #nosec G204 -- the test binary itself
+	front.Env = append(os.Environ(), cliFront+"=1", childDir+"="+dir)
+	if err = front.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var children []int
+	for deadline := time.Now().Add(20 * time.Second); len(children) < 2 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		children = children[:0]
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			if pid, convErr := strconv.Atoi(entry.Name()); convErr == nil {
+				children = append(children, pid)
+			}
+		}
+	}
+	for _, pid := range children {
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	}
+	if len(children) < 2 {
+		_ = front.Process.Kill()
+		t.Fatalf("children started: %v", children)
+	}
+	t.Cleanup(func() { _ = front.Process.Kill(); _ = front.Wait() })
+	_ = front.Process.Signal(syscall.SIGTERM)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if ended(children[0]) && ended(children[1]) {
+			return
+		}
+	}
+	t.Errorf("child runs %v still run 5 s after their front got SIGTERM", children)
 }
