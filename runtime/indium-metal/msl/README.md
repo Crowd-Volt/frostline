@@ -50,7 +50,9 @@ flmslc.py serve <cache>                          (host process, outside the app)
 
 - **The cache** is keyed by the source and macros only, so a library compiles once per cache directory, ever. The
   compiler version is in the directory name (`$FROSTLINE_STATE/flmsl/<receipt>`), so a compiler change starts a fresh
-  cache. Errors are cached too (`<key>.err`, the source beside it as `<key>.metal`); delete them to retry.
+  cache. Errors are cached too (`<key>.err`, the source beside it as `<key>.metal`); delete them to retry. A cache keeps
+  at most 512 MiB of results, the longest-written keys leaving first (a page can ask for any number of shaders), and
+  `serve.log` starts over past 8 MiB.
 - **Where the cache lives, and who may write it:** flmslc runs as the launch user outside the guest's Landlock domain,
   and the app runs as the same host user, so nothing the guest can write may steer flmslc. The cache is host space outside
   every guest write root; the guest reads results there (Landlock limits writes only) through the host's libc and
@@ -63,9 +65,11 @@ flmslc.py serve <cache>                          (host process, outside the app)
   is parsed or compiled (a request that crashes or hangs a compile is never replayed by a later service), then parsed
   (strict UTF-8, `json.loads`) and compiled in a forked worker: its own process group, `RLIMIT_AS` 4 GiB, 60 s of wall time
   per compiler step and 150 s per request (then the whole group is killed), and a Landlock domain that may read only `/usr`,
-  the toolchain's own prefixes, this folder, the kit plugin's folder and the request scratch, write only `<cache>/tmp`, and
-  (where the kernel's Landlock has them) open no TCP connection, signal no process and reach no abstract unix socket outside
-  it. The service reads at most one library of 64 MiB from it (a larger library is a compile error).
+  the toolchain's own prefixes, this folder, the kit plugin's folder and the request scratch, write only `<cache>/tmp`,
+  and (where the kernel's Landlock has it) signal no process outside it. A seccomp filter leaves it no socket at all
+  (`socket`, `socketpair`, `connect`, `bind`, `send*`, `io_uring_setup` answer `EPERM`): Landlock alone let it connect to
+  the host's pathname unix sockets. The service reads at most one library of 64 MiB from it (a larger
+  library is a compile error).
   `#include` may name only a regular file in `stub-include/` or the prelude's folder (the preprocessor's dependency list is
   checked; no directive may be left after preprocessing), so a FIFO, `/dev/zero` or a host file is refused. Every
   exception per request and every failed result or log write is logged and skipped.

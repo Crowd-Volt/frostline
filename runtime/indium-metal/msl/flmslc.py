@@ -20,7 +20,7 @@ Pipeline (each step is a separate tool so the IR can be inspected; --keep keeps 
  5. llvm-link + opt (internalize to the entry points, inline, flmsl-infer-as, O2), triple/datalayout set to AIR's.
  6. llvm-as-19 -> make-metallib.py (Indium's MTLB container writer).
 """
-import hashlib, json, os, re, resource, select, shutil, signal, stat, struct, subprocess, sys, tempfile, time
+import contextlib, errno, hashlib, json, os, re, resource, select, shutil, signal, stat, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLANG = os.environ.get('FLMSL_CLANG', 'clang-19')
@@ -2719,6 +2719,50 @@ def _landlock(reads, writes):
     return abi
 
 
+# SEC-2147 A1: Landlock mediates no connect to a pathname unix socket (its ABI 6 scope is abstract sockets only) and no UDP or
+# netlink, so a worker a hostile shader took over could still talk to the host's services (MEASURED 12-04: the user and system
+# D-Bus sockets from a plain shell; in a live service's namespace journal, resolved, uuidd and the device's own sockets). A
+# compiler needs no socket: the calls that make or use one, and io_uring (which makes sockets itself), answer EPERM.
+_SECCOMP = {  # machine: (AUDIT_ARCH, socket socketpair bind connect sendto sendmsg sendmmsg io_uring_setup)
+    'aarch64': (0xC00000B7, (198, 199, 200, 203, 206, 211, 269, 425)),
+    'x86_64': (0xC000003E, (41, 53, 49, 42, 44, 46, 307, 425)),
+}
+
+
+def _socket_filter(machine):
+    """The seccomp program of _no_sockets as (code, jt, jf, k) rows: another architecture's call (or x86_64's x32 form) and
+    each listed call answer EPERM, everything else runs."""
+    arch, calls = _SECCOMP[machine]
+    load, equal, at_least, ret = 0x20, 0x15, 0x35, 0x06   # BPF_LD|W|ABS, BPF_JMP|JEQ|K, BPF_JMP|JGE|K, BPF_RET|K
+    deny = (ret, 0, 0, 0x00050000 | errno.EPERM)          # SECCOMP_RET_ERRNO
+    rows = [(load, 0, 0, 4), (equal, 1, 0, arch), deny, (load, 0, 0, 0)]   # seccomp_data: arch at 4, nr at 0
+    if machine == 'x86_64':
+        rows += [(at_least, 0, 1, 0x40000000), deny]
+    for nr in calls:
+        rows += [(equal, 0, 1, nr), deny]
+    return rows + [(ret, 0, 0, 0x7FFF0000)]               # SECCOMP_RET_ALLOW
+
+
+def _no_sockets():
+    """Put this process (and everything it runs) under _socket_filter; no_new_privs is set already (_landlock). Raises OSError,
+    also on a machine with no table, so a worker never compiles without it."""
+    import ctypes
+    machine = os.uname().machine
+    if machine not in _SECCOMP:
+        raise OSError('seccomp: no socket filter for %s' % machine)
+    rows = _socket_filter(machine)
+
+    class Instruction(ctypes.Structure):
+        _fields_ = [('code', ctypes.c_ushort), ('jt', ctypes.c_ubyte), ('jf', ctypes.c_ubyte), ('k', ctypes.c_uint32)]
+
+    class Program(ctypes.Structure):
+        _fields_ = [('len', ctypes.c_ushort), ('filter', ctypes.POINTER(Instruction))]
+    program = Program(len(rows), (Instruction * len(rows))(*(Instruction(*row) for row in rows)))
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(22, ctypes.c_ulong(2), ctypes.byref(program), ctypes.c_ulong(0), ctypes.c_ulong(0)):   # PR_SET_SECCOMP, filter
+        e = ctypes.get_errno(); raise OSError(e, 'seccomp: ' + os.strerror(e))
+
+
 def sandbox_roots(scratch):
     """What a compile may read: the toolchain (system /usr, each tool's own install prefix, the dynamic loader cache), this
     folder (stub headers, prelude, make-metallib.py), the kit plugin's folder and the request scratch. Nothing in /dev
@@ -2745,6 +2789,7 @@ def _worker(name, data, scratch, out_fd):
         resource.setrlimit(resource.RLIMIT_CPU, (REQUEST_TIMEOUT + 10, REQUEST_TIMEOUT + 10))
         reads, writes = sandbox_roots(scratch)
         _landlock(reads, writes)
+        _no_sockets()
         LIMITED, INCLUDE_ROOTS = True, (STUBS, os.path.dirname(os.path.abspath(PRELUDE)))
         try:
             key, source, macros = parse_request(name, data)
@@ -2780,8 +2825,8 @@ MAX_WORKER_OUTPUT = MAX_LIBRARY + MAX_REQUEST + (1 << 20)   # a payload and its 
 
 def _compile_isolated(name, data, scratch, close=()):
     """Parse and compile one untrusted request (NAME, its bytes DATA) in a forked worker: its own process group, RLIMIT_AS, a
-    Landlock domain that reads only the toolchain and writes only the scratch (no network, no signal or abstract socket
-    outside it), STEP_TIMEOUT per step and REQUEST_TIMEOUT in all (then the group is killed). The service reads at most
+    Landlock domain that reads only the toolchain and writes only the scratch (no signal outside it), no socket at all
+    (_no_sockets), STEP_TIMEOUT per step and REQUEST_TIMEOUT in all (then the group is killed). The service reads at most
     MAX_WORKER_OUTPUT from it. -> (status, payload, head): ('ok', lib bytes, head) | ('error', message, head; head['metal'] and
     head['macros_json'] when sent) | ('badmacros' | 'badreq' | 'transient', message, head)"""
     r, w = os.pipe()
@@ -2851,16 +2896,57 @@ def _compile_isolated(name, data, scratch, close=()):
 
 
 def _log(log, text):
-    """One serve.log line; a failed log write (full disk) never stops the service."""
+    """One serve.log line; a failed log write (full disk) never stops the service. Past LOG_CAP the log starts over."""
+    with contextlib.suppress(Exception):
+        if os.fstat(log.fileno()).st_size > LOG_CAP:
+            os.ftruncate(log.fileno(), 0)   # opened O_APPEND: the next line starts at 0
     try:
         log.write(f'{time.strftime("%FT%T")} {text}\n')
     except Exception:
         pass
 
 
+CACHE_CAP = 512 << 20   # SEC-2147 A2: bytes of results one cache keeps; a page can ask for any number of distinct shaders
+LOG_CAP = 8 << 20       # serve.log starts over past this
+RESULT_NAME = re.compile(r'([0-9a-f]{64})\.(?:metallib|err|metal|macros\.json)')
+
+
+def _trim(cache_fd, log, incoming):
+    """Make room for INCOMING bytes of results: whole keys leave the cache, the longest-written first, until it holds no more
+    than CACHE_CAP with them. A key that leaves is compiled again when it is next asked for."""
+    keys = {}
+    for name in os.listdir(cache_fd):
+        m = RESULT_NAME.fullmatch(name)
+        if not m:
+            continue
+        try:
+            st = os.stat(name, dir_fd=cache_fd, follow_symlinks=False)
+        except OSError:
+            continue
+        row = keys.setdefault(m.group(1), [0, 0, []])
+        row[0], row[1] = max(row[0], st.st_mtime_ns), row[1] + st.st_size
+        row[2].append(name)
+    total, gone = sum(row[1] for row in keys.values()), 0
+    for _written, size, names in sorted(keys.values()):
+        if total + incoming <= CACHE_CAP:
+            break
+        for name in names:
+            try:
+                os.unlink(name, dir_fd=cache_fd)
+            except OSError:
+                pass
+        total, gone = total - size, gone + 1
+    if gone:
+        _log(log, f'TRIM {gone} keys left the cache')
+
+
 def _results(cache_fd, log, key, files):
     """Write each (name, data) through the pinned cache descriptor; the first failure is logged and the rest skipped (the
     layer then waits and fails, and a later request retries), never fatal."""
+    try:
+        _trim(cache_fd, log, sum(len(data) for _, data in files))
+    except Exception as ex:
+        _log(log, f'TRIMFAIL {str(ex)[:200]!r}')
     for name, data in files:
         try:
             _write_at(cache_fd, name, data)

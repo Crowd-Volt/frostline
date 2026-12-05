@@ -8,7 +8,8 @@ Pool tests, no compiler needed (compile_msl is replaced where a request is serve
   nothing is created through it;
 - flmslc serve: requests are untrusted (no link, FIFO or oversize file; identifier macros; name = key of the contents, else
   dropped with no result); results go through a pinned cache descriptor with O_EXCL|O_NOFOLLOW, so a link in the cache
-  cannot redirect a write; compiler scratch is CACHE/tmp;
+  cannot redirect a write; compiler scratch is CACHE/tmp; the compile worker has no socket of any kind (seccomp) and the
+  cache keeps a byte cap;
 - run.py msl_request_folder: the grant is refused for a link or a foreign directory anywhere from STATE/flmsl to req/, and
   without the guest write guard; source_guard.checked_output refuses a grant through a non-root link.
 """
@@ -702,6 +703,79 @@ class Hostile(Serve):
         self.assertEqual(self.results(c), [])
         self.assertIn('TRANSIENT', (c / 'serve.log').read_text())
 
+    def test_the_cache_keeps_its_cap_the_longest_written_keys_going_first(self):
+        c = self.cache()
+        keys = []
+        for i in range(4):
+            key, body = request('kernel void f%d() {}' % i)
+            keys.append(key)
+            (c / 'req' / (key + '.json')).write_text(body)
+            self.serve(c, compile_fn=lambda src, macros: (b'M' * 1000, {}, []), extra=[mock.patch.object(FC, 'CACHE_CAP', 2500)])
+            os.utime(c / (key + '.metallib'), (1000 + i, 1000 + i))
+        self.assertEqual(self.results(c), sorted(k + '.metallib' for k in keys[2:]))
+        self.assertIn('TRIM 1 keys left the cache', (c / 'serve.log').read_text())
+
+    def test_a_full_log_starts_over(self):
+        c = self.cache()
+        (c / 'serve.log').write_text('x' * 5000 + '\n')
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        self.serve(c, extra=[mock.patch.object(FC, 'LOG_CAP', 4096)])
+        log = (c / 'serve.log').read_text()
+        self.assertLess(len(log), 4096)
+        self.assertNotIn('xxx', log)
+
+    @unittest.skipUnless(sys.platform.startswith('linux') and os.uname().machine in FC._SECCOMP, 'seccomp')
+    def test_the_worker_has_no_socket_of_any_kind(self):
+        import ctypes, socket
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        listening = socket.socket(socket.AF_UNIX)
+        listening.bind(str(self.td / 'host.sock'))   # a pathname socket: what Landlock does not mediate (SEC-2147 A1)
+        listening.listen(1)
+        self.addCleanup(listening.close)
+        made = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)   # a socket the worker would inherit
+        self.addCleanup(made.close)
+
+        def probe(src, macros):
+            seen = {}
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.syscall.restype = ctypes.c_long
+
+            def io_uring():
+                if libc.syscall(ctypes.c_long(425), ctypes.c_uint(1), ctypes.create_string_buffer(256)) < 0:
+                    raise OSError(ctypes.get_errno(), 'io_uring_setup')
+            for label, step in (('unix', lambda: socket.socket(socket.AF_UNIX)), ('udp', lambda: socket.socket(type=socket.SOCK_DGRAM)),
+                                ('tcp', lambda: socket.socket()), ('netlink', lambda: socket.socket(16, socket.SOCK_RAW)),
+                                ('pair', socket.socketpair), ('connect', lambda: made.connect(str(self.td / 'host.sock'))),
+                                ('sendto', lambda: made.sendto(b'x', str(self.td / 'host.sock'))), ('io_uring', io_uring)):
+                try:
+                    step()
+                    seen[label] = 'ok'
+                except OSError as e:
+                    seen[label] = errno.errorcode[e.errno]
+            # the compiler's own steps still start: a child process through the same filter
+            seen['child'] = subprocess.run([sys.executable, '-I', '-c', 'import socket\ntry: socket.socket()\nexcept OSError as e: print(e.errno)'],
+                                           capture_output=True, text=True).stdout.strip()
+            _fake_compile_record({'seen': seen})
+            return b'MTLB', {}, []
+        compiles = self.serve(c, compile_fn=probe)
+        want = dict.fromkeys('unix udp tcp netlink pair connect sendto io_uring'.split(), 'EPERM')
+        self.assertEqual(compiles[-1]['seen'], dict(want, child=str(errno.EPERM)))
+
+    def test_the_filter_refuses_another_architecture_and_x32(self):
+        for machine, (arch, calls) in FC._SECCOMP.items():
+            rows = FC._socket_filter(machine)
+            deny, allow = (0x06, 0, 0, 0x00050000 | errno.EPERM), (0x06, 0, 0, 0x7FFF0000)
+            self.assertEqual(rows[:3], [(0x20, 0, 0, 4), (0x15, 1, 0, arch), deny])
+            self.assertEqual(rows[-1], allow)
+            self.assertEqual((0x35, 0, 1, 0x40000000) in rows, machine == 'x86_64')
+            for nr in calls:
+                self.assertEqual(rows[rows.index((0x15, 0, 1, nr)) + 1], deny)
+        with mock.patch.object(FC.os, 'uname', return_value=mock.Mock(machine='riscv64')):
+            self.assertRaises(OSError, FC._no_sockets)
+
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Landlock')
     def test_the_worker_reads_only_the_toolchain_and_writes_only_the_scratch(self):
         c = self.cache()
@@ -732,49 +806,28 @@ class Hostile(Serve):
         self.assertFalse((self.td / 'new').exists())
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Landlock')
-    def test_the_worker_has_no_network_and_no_signal_or_abstract_socket_outside(self):
-        import ctypes, socket
+    def test_the_worker_signals_no_process_outside(self):
+        import ctypes
         libc = ctypes.CDLL(None, use_errno=True)
         libc.syscall.restype = ctypes.c_long
         abi = libc.syscall(ctypes.c_long(444), None, ctypes.c_size_t(0), ctypes.c_uint(1))
-        if abi < 4:
-            self.skipTest('Landlock ABI %d has no network rules' % abi)
+        if abi < 6:
+            self.skipTest('Landlock ABI %d does not scope signals' % abi)
         c = self.cache()
         key, body = request('kernel void f() {}')
         (c / 'req' / (key + '.json')).write_text(body)
-        tcp = socket.socket()
-        tcp.bind(('127.0.0.1', 0))
-        tcp.listen(1)
-        abstract = socket.socket(socket.AF_UNIX)
-        abstract.bind('\0flmslc-test-%d' % os.getpid())
-        abstract.listen(1)
-        self.addCleanup(tcp.close)
-        self.addCleanup(abstract.close)
         service = os.getpid()
 
         def probe(src, macros):
-            seen = {}
-            for label, family, addr in (('tcp', socket.AF_INET, tcp.getsockname()), ('abstract', socket.AF_UNIX, abstract.getsockname())):
-                s = socket.socket(family)
-                try:
-                    s.connect(addr)
-                    seen[label] = 'ok'
-                except OSError as e:
-                    seen[label] = errno.errorcode[e.errno]
-                finally:
-                    s.close()
             try:
                 os.kill(service, 0)
-                seen['signal'] = 'ok'
+                seen = 'ok'
             except OSError as e:
-                seen['signal'] = errno.errorcode[e.errno]
-            _fake_compile_record({'seen': seen})
+                seen = errno.errorcode[e.errno]
+            _fake_compile_record({'signal': seen})
             return b'MTLB', {}, []
         compiles = self.serve(c, compile_fn=probe)
-        self.assertEqual(compiles[-1]['seen']['tcp'], 'EACCES')
-        if abi >= 6:
-            self.assertEqual(compiles[-1]['seen']['abstract'], 'EPERM')
-            self.assertEqual(compiles[-1]['seen']['signal'], 'EPERM')
+        self.assertEqual(compiles[-1]['signal'], 'EPERM')
 
     def test_the_worker_runs_with_the_include_check_and_step_limits(self):
         c = self.cache()
