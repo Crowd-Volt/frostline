@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""The headless tool runner behind `frostline test xctest --headless`: one simulator-runtime Mach-O run to completion on an up device
-(lab 3 v48, L3-0273). `frostline exec` itself is no verb any more: the box refuses it (cliux.RUN_LOCALLY), and nothing here
-parses a command line of its own.
+"""The headless tool runner behind `frostline device spawn` and `frostline test xctest --headless`: one simulator-runtime Mach-O run
+to completion on an up device (lab 3 v48, L3-0273). Both are answered by the Go core, which hands this module private copies of
+the caller's folders; the run itself happens inside the device's launch tree.
 
 The tool is one more Darwin process on the device's darlingserver: no DisplayHost, no install, no LaunchServices. It
 gets the device's bootstrap port (darlingserver port donor, L3-0272: the device's DisplayHost), so it can look up the
-same services an app can. Darling's own diagnostics go to a file (L3-0271), never to the tool's stdout or stderr.
+same services an app can. Darling's own diagnostics go to a file (L3-0271), never to the tool's stdout or stderr. Its
+standard input is empty.
 
 Exit status of a run: the tool's; 128+N if it died of signal N; 124 after the timeout (the tool and its descendants are
-killed by exact PID); 125 = it could not run (no device, bad map, ...); 126 = PROGRAM is not an arm64 Mach-O; 127 = PROGRAM
-not found.
+killed by exact PID); 125 = it could not run (no device, bad folder, ...); 126 = PROGRAM is not an arm64 Mach-O; 127 =
+PROGRAM not found.
 
-A map HOST:/GUEST shows the host directory HOST at /GUEST inside the device (a link in the device prefix, removed when the
-last user ends). GUEST is one top-level name (/work). Two concurrent runs may share a GUEST only for the same HOST. A map
-HOST (no guest) gets /fl-<16 hex of sha256(the resolved host path)>. {MAP} / {MAP0}..{MAPn} in PROGRAM, ARGS, the
-working directory and environment values are replaced by the same guest paths. The tool may write only the mapped
-directories, the device prefix and the state's tmp/ (Landlock, the launch's own write boundary).
+--same-path HOST[=GUEST] shows the folder HOST inside the device at its own path (or at GUEST). PROGRAM is a path inside the
+device: a runtime path (/usr/..., /System/...) or a file below one of these folders. The tool may write the device prefix and
+the state's tmp/, and the folders too with --same-path-rw (Landlock, the launch's own write boundary).
 """
 import argparse
 import contextlib
@@ -30,7 +29,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -38,9 +37,7 @@ import frostline_sessions as SS
 
 EXIT_TIMEOUT, EXIT_EXEC, EXIT_NOT_RUNNABLE, EXIT_NOT_FOUND = 124, 125, 126, 127
 SYSTEM_ROOT = '/Volumes/SystemRoot'
-GUEST_RE = re.compile(r'^/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
-AUTO_PREFIX = 'fl-'                    # --map HOST: /fl-<16 hex>, keyed by the resolved host path
-SUBST_RE = re.compile(r'\{MAP(\d*)\}')
+AUTO_PREFIX = 'fl-'                    # a mapped folder: /fl-<16 hex>, keyed by the resolved host path
 # what the tool inherits from the launch's app environment: the runtime roots, the device identity, the Darling
 # launch keys and the home. Nothing about the display, UI observer, daemons or the app.
 ENV_KEYS = ('DYLD_ROOT_PATH', 'IPHONE_SIMULATOR_ROOT', 'SIMULATOR_ROOT', 'HOME', 'CFFIXED_USER_HOME', 'TMPDIR', 'PATH',
@@ -55,8 +52,8 @@ class ExecError(Exception):
         self.code = code
 
 
-def say(msg):
-    sys.stderr.write('frostline test: %s\n' % msg)   # the exec verb is gone; this module runs test xctest --headless
+def say(msg, verb='test'):
+    sys.stderr.write('frostline %s: %s\n' % (verb, msg))
     sys.stderr.flush()
 
 
@@ -91,30 +88,38 @@ def proc_start(pid):
         return None
 
 
-def parse(argv):
-    ap = argparse.ArgumentParser(prog='frostline exec', description=__doc__.split('\n\n')[0])
-    ap.add_argument('--map', action='append', default=[], metavar='HOST[:/GUEST]',
-                    help='show host directory HOST at /GUEST; without :/GUEST exec picks a unique name (/fl-<hash>)')
+SPAWN_SUMMARY = 'run one simulator command-line tool on an up device'
+
+
+def spawn_grammar(ap: argparse.ArgumentParser) -> None:
+    """`device spawn`'s words: the one definition, of the CLI's parser (help, the catalog) and of the runtime's"""
     ap.add_argument('--same-path', action='append', default=[], metavar='HOST[=GUEST]',
-                    help='lab 3 v58: show host directory HOST at its own absolute path inside the device (an identity map, '
-                         'read-only); HOST=GUEST shows HOST at the absolute path GUEST (a staged copy at its original path)')
-    ap.add_argument('--same-path-rw', action='store_true', help='the --same-path directories are writable too (Landlock)')
+                    help='show the folder HOST inside the device, at its own path or at GUEST (repeatable)')
+    ap.add_argument('--same-path-rw', action='store_true',
+                    help='the tool may write the --same-path folders: what it adds or changes comes back below --evidence-dir')
+    ap.add_argument('--evidence-dir', metavar='DIR', help='where the written files go: DIR/same-path/N/, N counting --same-path from 0')
     ap.add_argument('--env', action='append', default=[], metavar='K=V', help='extra environment for the tool')
     ap.add_argument('--timeout', type=float, default=None,
-                    help='kill the tool after S seconds (exit 124); 0 = none (default %d, or FROSTLINE_EXEC_TIMEOUT)' % DEFAULT_TIMEOUT_S)
-    ap.add_argument('--cwd', help='working directory: a mapped guest path (default: the first map, else a scratch dir)')
-    ap.add_argument('--up', nargs='?', const='settings', metavar='APP',
-                    help='no device up: start one with this app first (default Settings) and leave it up')
-    ap.add_argument('--diag', help="keep Darling's own diagnostics in this file (default: kept only when the tool fails)")
-    ap.add_argument('--no-subst', action='store_true', help='leave {MAP} / {MAPn} in PROGRAM, ARGS, --cwd and --env as they are')
-    ap.add_argument('program')
+                    help='kill the tool after S seconds (exit 124), at most 7200 (default %d)' % DEFAULT_TIMEOUT_S)
+    ap.add_argument('--check', action='store_true', help='exit 0 when a device is up and ready to run a tool, 125 when not')
+    ap.add_argument('program', nargs='?', help='a runtime path, or a file below a --same-path folder')
     ap.add_argument('args', nargs=argparse.REMAINDER)
-    if argv[:1] == ['--']:
-        argv = argv[1:]
-    a = ap.parse_args(argv)
-    if a.args[:1] == ['--']:
-        a.args = a.args[1:]
-    return a
+
+
+def spawn_args(argv: list[str]) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(prog='frostline device spawn', description=SPAWN_SUMMARY)
+    spawn_grammar(ap)
+    return ap.parse_args(argv)
+
+
+def tool_spec(program: str, args: list[str], *, session: dict | None, tree: tuple[str, str] | None, timeout: float,
+              maps: Iterable[str] = (), same_path: Iterable[str] = (), same_path_rw: bool = False, env: Iterable[str] = (),
+              up: str | None = None, verb: str = 'test') -> argparse.Namespace:
+    """What `run` runs, for both of its callers: mapped folders (named by this module), --same-path folders
+    (HOST[=GUEST]), the extra environment, and the session record and launch tree a headless worker was handed."""
+    return argparse.Namespace(program=program, args=list(args), map=list(maps), same_path=list(same_path),
+                              same_path_rw=same_path_rw, env=list(env), timeout=timeout, up=up, verb=verb,
+                              _session=session, _test_tree=tree)
 
 
 def tool_device(fl):
@@ -202,15 +207,18 @@ def launch_record(s, fl):
 # core-438 (review of D253 P1): the runner's checked darlingserver identity (__mldr_ptracer) and the other loader keys come
 # only from the host-owned launch record; no exec --env or test-plan environment may replace them
 RESERVED_LAUNCH_ENV = '__mldr_'
+# REVIEW-2137 F2: `device spawn --env` also leaves the loaders' and the device's own words alone (a test plan sets DYLD_ paths)
+RESERVED_SPAWN_ENV = (RESERVED_LAUNCH_ENV, 'DYLD_', 'DARLING_', 'LD_', 'IPHONE_SIMULATOR_ROOT', 'SIMULATOR_', 'XPC_SIMULATOR_')
 
 
-def apply_env(env: dict[str, str], assignments: Iterable[str] | None) -> dict[str, str]:
-    """the caller's --env K=V over the launch environment; a reserved loader key is an error, never an override"""
+def apply_env(env: dict[str, str], assignments: Iterable[str] | None,
+              reserved: str | tuple[str, ...] = RESERVED_LAUNCH_ENV) -> dict[str, str]:
+    """the caller's --env K=V over the launch environment; a reserved key is an error, never an override"""
     for kv in assignments or []:
         k, sep, v = kv.partition('=')
         if not sep or not k:
             raise ExecError(EXIT_EXEC, f'--env wants K=V, got {kv!r}')
-        if k.startswith(RESERVED_LAUNCH_ENV):
+        if k.startswith(reserved):
             raise ExecError(EXIT_EXEC, f'--env {k} is reserved: the runner sets it for the device')
         env[k] = v
     return env
@@ -257,55 +265,29 @@ def donor_pid(s, mldr):
 
 
 def auto_guest(host_path):
-    """the guest name exec gives --map HOST: one per resolved host path, the same on every call"""
+    """the guest name of a mapped folder: one per resolved host path, the same on every call"""
     return '/' + AUTO_PREFIX + hashlib.sha256(str(host_path).encode()).hexdigest()[:16]
 
 
-def split_map(spec):
-    """HOST:/GUEST -> (HOST, /GUEST); HOST or HOST: -> (HOST, None) (exec names it). A HOST whose own name holds ':/'
-    must use the explicit form."""
-    host, sep, guest = spec.rpartition(':')
-    if sep and host and guest.startswith('/'):
-        return host, guest
-    if sep and host and not guest:
-        return host, None
-    return spec, None
-
-
 class Maps:
-    """--map HOST:/GUEST as links PREFIX/GUEST -> /Volumes/SystemRoot/HOST. A per-GUEST lock file held shared by every
-    exec using it; the link is replaced or removed only when nobody holds it (all under one prefix mutex). The last
-    user removes the link and its lock file; links a killed exec left are swept the next time maps are taken."""
+    """A host folder (the headless test's bundle) as a link PREFIX/GUEST -> /Volumes/SystemRoot/HOST. A per-GUEST lock file
+    held shared by every run using it; the link is removed only when nobody holds it (all under one prefix mutex). The last
+    user removes the link and its lock file; links a killed run left are swept the next time maps are taken."""
 
-    def __init__(self, prefix, specs):
+    def __init__(self, prefix, hosts):
         self.prefix, self.items, self.held = Path(prefix), [], []
-        for spec in specs:
-            host, guest = split_map(spec)
-            if not host:
-                raise ExecError(EXIT_EXEC, '--map wants HOST or HOST:/GUEST, got %r' % spec)
-            if guest is None:
-                guest = auto_guest(Path(host).expanduser().resolve())
-            elif guest[1:].startswith(AUTO_PREFIX) and guest != auto_guest(Path(host).expanduser().resolve()):
-                raise ExecError(EXIT_EXEC, '--map guest names starting /%s are exec\'s own (--map HOST picks one), got %r'
-                                % (AUTO_PREFIX, guest))
-            if not GUEST_RE.match(guest):
-                raise ExecError(EXIT_EXEC, '--map guest path must be one top-level name like /work, got %r' % guest)
+        for host in hosts:
             hp = Path(host).expanduser().resolve()
             try:
                 os.listdir(hp)
             except FileNotFoundError:
-                raise ExecError(EXIT_EXEC, '--map host directory %s does not exist' % hp)
+                raise ExecError(EXIT_EXEC, 'the folder %s does not exist' % hp)
             except NotADirectoryError:
-                raise ExecError(EXIT_EXEC, '--map %s is not a directory' % hp)
+                raise ExecError(EXIT_EXEC, '%s is not a folder' % hp)
             except PermissionError:
-                raise ExecError(EXIT_EXEC, '--map %s: %s' % (hp, unreadable_why(hp)))
-            if any(g == guest for _, g in self.items):
-                raise ExecError(EXIT_EXEC, '--map %s given twice' % guest)
-            self.items.append((hp, guest))
+                raise ExecError(EXIT_EXEC, '%s: %s' % (hp, unreadable_why(hp)))
+            self.items.append((hp, auto_guest(hp)))
         self.lockdir = self.prefix / '.frostline-exec'
-
-    def guests(self):
-        return [g for _, g in self.items]
 
     def _sweep(self):
         """under the mutex: links whose lock nobody holds (an exec killed before its cleanup) and their lock files"""
@@ -351,21 +333,11 @@ class Maps:
             for hp, guest in self.items:
                 link, target = self.prefix / guest[1:], SYSTEM_ROOT + str(hp)
                 lk = os.open(self.lockdir / (guest[1:] + '.lock'), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-                if os.path.lexists(link):
-                    cur = os.readlink(link) if link.is_symlink() else None
-                    if cur is None or not cur.startswith(SYSTEM_ROOT + '/'):
-                        os.close(lk)
-                        raise ExecError(EXIT_EXEC, '--map %s: the device already has %s (not an exec map)' % (guest, guest))
-                    if cur != target:
-                        try:
-                            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        except OSError:
-                            os.close(lk)
-                            raise ExecError(EXIT_EXEC, '--map %s: a running exec maps %s to %s; use another guest name'
-                                            % (guest, guest, cur[len(SYSTEM_ROOT):]))
-                        os.unlink(link)
                 if not os.path.lexists(link):
                     os.symlink(target, link)
+                elif not link.is_symlink() or os.readlink(link) != target:
+                    os.close(lk)
+                    raise ExecError(EXIT_EXEC, 'the device already has %s' % guest)
                 fcntl.flock(lk, fcntl.LOCK_SH)
                 self.held.append((lk, link))
         finally:
@@ -397,6 +369,15 @@ class Maps:
             if guest_path == guest or guest_path.startswith(guest + '/'):
                 return str(hp) + guest_path[len(guest):]
         return None
+
+
+def unheld(lock: int) -> bool:
+    """whether no run holds LOCK, a link's lock file (then held alone by this one, under the maps mutex)"""
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
 
 
 SAME_REFUSE = ('/Volumes', '/System', '/usr', '/bin', '/sbin', '/Library', '/Applications', '/dev', '/private/var/db')
@@ -454,6 +435,10 @@ class SamePaths:
                     raise ExecError(EXIT_EXEC, '--same-path %s: %s leads out of the device' % (guest, '/' + str(anc.relative_to(self.prefix))))
                 key = self._key(guest)
                 lk = os.open(self.lockdir / (key + '.lock'), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+                record = self.lockdir / (key + '.made')
+                before = json.loads(record.read_text()) if record.exists() else None
+                if before is not None and link.is_symlink() and os.readlink(link) != target and unheld(lk):
+                    os.unlink(link)   # a run killed before it could take its link away left it (VERIFY-2137 C1)
                 if os.path.lexists(link):
                     cur = os.readlink(link) if link.is_symlink() else None
                     if cur != target:
@@ -468,7 +453,7 @@ class SamePaths:
                     for d in reversed(made):
                         os.mkdir(d, 0o755)
                     os.symlink(target, link)
-                    (self.lockdir / (key + '.made')).write_text(json.dumps([str(x) for x in made]))
+                    record.write_text(json.dumps(list(dict.fromkeys([str(x) for x in made] + (before or [])))))
                 fcntl.flock(lk, fcntl.LOCK_SH)
                 self.held.append((lk, link, key))
         finally:
@@ -507,24 +492,6 @@ class SamePaths:
             if guest_path == guest or guest_path.startswith(guest + '/'):
                 return str(hp) + guest_path[len(guest):]
         return None
-
-
-def substitute(a, specs):
-    """{MAP} / {MAP0}..{MAPn} -> the guest paths of the --map list (before the maps are taken, so PROGRAM resolves)"""
-    guests = [g for _, g in specs]
-
-    def one(v):
-        def put(m):
-            i = int(m.group(1) or 0)
-            if i >= len(guests):
-                raise ExecError(EXIT_EXEC, '%s: there are only %d --map entries' % (m.group(0), len(guests)))
-            return guests[i]
-        return SUBST_RE.sub(put, v)
-    a.program = one(a.program)
-    a.args = [one(x) for x in a.args]
-    if a.cwd:
-        a.cwd = one(a.cwd)
-    a.env = [one(x) for x in a.env]
 
 
 def unreadable_why(path):
@@ -695,6 +662,14 @@ def in_runtime(host_prog, roots):
     return any(resolved.startswith(os.path.realpath(root).rstrip('/') + '/') for root in roots if root and os.path.realpath(root) != '/')
 
 
+def only_staged(writable: Iterable[Path], fl: ModuleType | SimpleNamespace) -> None:
+    """REVIEW-2137 F1: whoever asked the launch tree, a caller's folder is writable only as the core's own copy of it"""
+    stage = (Path(fl.R) / 'device-io').resolve()
+    for folder in writable:
+        if not folder.is_relative_to(stage):
+            raise ExecError(EXIT_EXEC, '%s: only the folders the core staged for this call are writable' % folder)
+
+
 def run(a, fl, rep, t_start, capture=None, watchdog=None):
     handed = getattr(a, '_session', None)
     s = device_session(fl, a.up) if handed is None else ready_session(handed, fl)
@@ -721,17 +696,12 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
     donor = donor_pid(s, mldr)
     if donor:
         env['DARLING_BOOTSTRAP_DONOR_PID'] = str(donor)   # L3-0272
-    diag = Path(a.diag).resolve() if a.diag else scratch / 'darling.log'   # a member's --diag: here, copied out at the end
+    diag = scratch / 'darling.log'
     env['DARLING_DIAG_FILE'] = str(diag)                  # L3-0271
     maps = Maps(prefix, a.map)
     same = SamePaths(prefix, getattr(a, 'same_path', None) or [])
-    if not a.no_subst:
-        substitute(a, maps.items)
-    for i, g in enumerate(maps.guests()):   # v50: the tool learns where its maps are
-        env['FROSTLINE_MAP%d' % i] = g
-        if i == 0:
-            env['FROSTLINE_MAP'] = g
-    apply_env(env, a.env)
+    spawn = a.verb == 'device spawn'
+    apply_env(env, a.env, RESERVED_SPAWN_ENV if spawn else RESERVED_LAUNCH_ENV)
     rep.update(device=fl.DEVICE or 'default', session=s.get('id'), app=(s.get('app') or {}).get('display'),
                donor_pid=donor, program=a.program, maps=a.map, guests={str(hp): g for hp, g in maps.items},
                diag=str(diag), exec_up_s=s.get('exec_up_s'))
@@ -753,21 +723,18 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         through_member = bool(a.program.startswith('/') and (maps.host_of(a.program) or same.host_of(a.program))) \
             or any(os.path.normpath(host_prog).startswith(os.path.normpath(d).rstrip('/') + '/') for d in member_dirs)
         resolved_program = os.path.realpath(host_prog)
+        if spawn and not (same.host_of(a.program) or in_runtime(resolved_program, [runtime_root] + base_roots)):
+            raise ExecError(EXIT_EXEC, '%s: PROGRAM is a runtime path, or a file below a --same-path folder' % a.program)
         from_runtime = not through_member and in_runtime(resolved_program, runtime_roots)
         if from_runtime and in_runtime(resolved_program, base_roots):
             host_prog = resolved_program
-        if a.cwd:
-            cwd = maps.host_of(a.cwd)
-            if not cwd or not os.path.isdir(cwd):
-                raise ExecError(EXIT_EXEC, '--cwd %s is not a mapped directory' % a.cwd)
-        elif maps.items:
-            cwd = str(maps.items[0][0])
-        else:
-            cwd = str(scratch)
+        shown = maps.items or same.items
+        cwd = str(shown[0][0] if shown else scratch)   # mldr's own: a program resolves no relative path against it
         outputs = sorted({str(scratch), str(Path(prefix).parent)}
                          | {str(hp) for hp, _ in maps.items}
-                         | ({str(hp) for hp, _ in same.items} if getattr(a, 'same_path_rw', False) else set())
-                         | ({str(diag.parent)} if a.diag else set()))
+                         | ({str(hp) for hp, _ in same.items} if a.same_path_rw else set()))
+        if a._test_tree is not None:
+            only_staged([hp for hp, _ in maps.items + (same.items if a.same_path_rw else [])], fl)
         guard = load_guard(fl)
         slot_fd, slot_i, slot_wait = slot(fl.STATE, a.timeout)
         rep.update(slot=slot_i, slot_wait_s=slot_wait, landlock=outputs, timeout_s=a.timeout)
@@ -781,11 +748,12 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             libc.prctl(36, 1, 0, 0, 0)   # PR_SET_CHILD_SUBREAPER: the tool's orphans come back here to be killed by PID
 
             def confine():
-                guard.restrict(outputs, scope=1)   # abstract sockets only (Landlock ABI 6 scope)
+                # Landlock ABI 6 scopes: 1 = abstract sockets, 2 = signals to processes outside the tool's domain
+                guard.restrict(outputs, scope=3 if spawn else 1)
             t0 = time.monotonic()
             pipe = subprocess.PIPE if capture else None
             proc = subprocess.Popen([mldr, host_prog] + list(a.args), env=env, cwd=cwd, preexec_fn=confine,
-                                    close_fds=True, stdout=pipe, stderr=pipe)
+                                    close_fds=True, stdin=subprocess.DEVNULL, stdout=pipe, stderr=pipe)
             rep['pid'] = proc.pid
             with contextlib.suppress(OSError):
                 slot_record(fl.STATE, slot_i, tool=proc.pid)
@@ -832,10 +800,10 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             activity(fl)
             slot_record(fl.STATE, slot_i)
             os.close(slot_fd)
-    keep_diag = bool(a.diag)
+    keep_diag = False
     if timed_out:
         rc = EXIT_TIMEOUT
-        say('%s timed out after %.0f s; killed pid %s; Darling log %s' % (a.program, a.timeout, ' '.join(map(str, rep['killed'])), diag))
+        say('%s timed out after %.0f s; killed pid %s; Darling log %s' % (a.program, a.timeout, ' '.join(map(str, rep['killed'])), diag), a.verb)
         keep_diag = True
     elif status < 0:
         rc = 128 - status
@@ -843,20 +811,14 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             name = signal.Signals(-status).name
         except ValueError:
             name = 'signal %d' % -status
-        say('%s died of %s (exit %d); Darling log %s' % (a.program, name, rc, diag))
+        say('%s died of %s (exit %d); Darling log %s' % (a.program, name, rc, diag), a.verb)
         keep_diag = True
     else:
         rc = status
         if rc != 0:
             keep_diag = True
-    keep_diag = keep_diag or bool(getattr(a, 'diag_member', None))
-    if not keep_diag:
-        try:
-            diag.unlink()
-        except OSError:
-            pass
+    if not keep_diag:   # the per-run scratch goes (a failed tool's diagnostics stay in it)
         rep['diag'] = None
-    if not keep_diag or a.diag:   # the per-exec scratch goes (a failed tool's default diag file stays in it, as before)
         import shutil
         shutil.rmtree(scratch, ignore_errors=True)
     rep['ok'] = rc == 0
@@ -1015,30 +977,76 @@ def check_test_tree(fl: ModuleType | SimpleNamespace, session: Mapping[str, str]
         raise ExecError(EXIT_EXEC, 'the requested headless XCTest device generation is no longer ready')
 
 
-def test_dispatch(argv: list[str], fl: ModuleType | SimpleNamespace) -> int:
-    """Select or start the device on the host, then re-enter the fixed headless command in its launch tree."""
+def in_launch_tree(command: list[str], session: dict, fl: ModuleType | SimpleNamespace) -> int:
+    """Run COMMAND, a fixed headless command of this kit, in the launch tree of SESSION's device. -> its exit status."""
     from frostline_tree import headless
 
+    controller = fl.launch_controller(session.get('run'))
+    if controller is None:
+        raise ExecError(EXIT_EXEC, 'a headless run needs an installed launch controller')
+    code, message = headless(fl.R, controller, session, command, fl.DEVICE)
+    if message:
+        say(message, command[0])
+    return code
+
+
+def dispatched(verb: str, run_it: Callable[[], int]) -> int:
     try:
-        a = test_args(argv)
-        session = device_session(fl, a.up)
-        controller = fl.launch_controller(session.get('run'))
-        if controller is None:
-            raise ExecError(EXIT_EXEC, 'headless XCTest needs an installed launch controller')
-        args = list(argv)
-        args.remove('--headless')
-        code, message = headless(fl.R, controller, session, args, fl.DEVICE)
-        if message:
-            say(message)
-        return code
+        return run_it()
     except SystemExit as error:
         return 0 if not error.code else EXIT_EXEC
     except (OSError, ValueError, EOFError) as error:
-        say(f'could not reach the headless XCTest worker: {error}')
+        say(f'could not reach the headless worker: {error}', verb)
         return EXIT_EXEC
     except ExecError as error:
-        say(str(error))
+        say(str(error), verb)
         return error.code
+
+
+def test_dispatch(argv: list[str], fl: ModuleType | SimpleNamespace) -> int:
+    """Select or start the device on the host, then re-enter the fixed headless command in its launch tree."""
+
+    def start() -> int:
+        session = device_session(fl, test_args(argv).up)
+        args = list(argv)
+        args.remove('--headless')
+        return in_launch_tree(['test', '--headless', *args], session, fl)
+
+    return dispatched('test', start)
+
+
+def spawn_dispatch(argv: list[str], fl: ModuleType | SimpleNamespace) -> int:
+    """`device spawn` on the host: the device that is up (the named one, else the default session or a tool device), then the
+    run in its launch tree. --check stops once the device is known to be ready."""
+
+    def start() -> int:
+        a = spawn_args(argv)
+        session = device_session(fl, None)
+        if a.check:
+            say('a device is ready', 'device spawn')
+            return 0
+        if not a.program:
+            raise ExecError(EXIT_EXEC, 'name the PROGRAM to run')
+        return in_launch_tree(['device', 'spawn', *argv], session, fl)
+
+    return dispatched('device spawn', start)
+
+
+def spawn_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[str, str], session: dict) -> int:
+    """`device spawn` inside the launch tree: SESSION is the record the host side handed over."""
+
+    def start() -> int:
+        a = spawn_args(argv)
+        check_test_tree(fl, ready_session(session, fl), tree)
+        validate_program_path(a.program)
+        if not a.program or not a.program.startswith('/'):
+            raise ExecError(EXIT_EXEC, 'PROGRAM must be an absolute path inside the device: a runtime path, or a file below a '
+                            '--same-path folder')
+        spec = tool_spec(a.program, a.args, session=session, tree=tree, same_path=a.same_path, same_path_rw=a.same_path_rw,
+                         env=a.env, timeout=DEFAULT_TIMEOUT_S if a.timeout is None else a.timeout, verb='device spawn')
+        return run(spec, fl, {}, time.time())
+
+    return dispatched('device spawn', start)
 
 
 def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[str, str] | None = None,
@@ -1169,14 +1177,8 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
         if left < 5:
             break
         # v50: exec names the guest (one per bundle directory), so parallel headless runs of different bundles never collide
-        xargv = ['--map', str(root), '--timeout', str(int(left))] + (['--up', a.up] if a.up else [])
-        for sp in same:
-            xargv += ['--same-path', sp]
-        for k, v in env.items():
-            xargv += ['--env', '%s=%s' % (k, v)]
-        xa = parse(xargv + ['--', str(plat / 'Developer/Library/Xcode/Agents/xctest')] + args)
-        xa._test_tree = tree
-        xa._session = session
+        xa = tool_spec(str(plat / 'Developer/Library/Xcode/Agents/xctest'), args, session=session, tree=tree,
+                       timeout=float(int(left)), maps=[str(root)], same_path=same, env=['%s=%s' % x for x in env.items()], up=a.up)
         irep = {}
         hang = {}
         try:

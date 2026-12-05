@@ -45,6 +45,17 @@ func TestAnExitWithNoReplyAndAnErrorWithNoExitAreBothAnswered(t *testing.T) {
 	}
 }
 
+// A tool's own exit with nothing on stdout is its whole answer: no JSON of the core's is added to what a caller parses.
+func TestAProgramsOwnExitIsNotAnsweredForIt(t *testing.T) {
+	t.Parallel()
+	server, req, stdout, stderr, said := answering(wire.ReplyText, wire.OutputJSON)
+	out := Reply{Code: 1, Own: true}
+	server.answer(req, &out, said)
+	if stdout.Len() != 0 || stderr.Len() != 0 || out.Code != 1 {
+		t.Fatalf("stdout %q, stderr %q, exit %d", stdout.String(), stderr.String(), out.Code)
+	}
+}
+
 func TestAnAnswerThatWasWrittenOrIsNotWantedIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	failed := Reply{Code: 3, Err: &wire.Error{Code: wire.CodeNoSession, Message: "no app is running"}}

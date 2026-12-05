@@ -99,6 +99,13 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"test", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}, {Name: "same_path-1", Kind: wire.FDInDir}}, false},
 		{"test", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}, {Name: "xctestrun", Kind: wire.FDInFile}}, false},
 		{"test", ImplGo, []*os.File{input, pipe}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}, {Name: "same_path-0", Kind: wire.FDInDir}}, false},
+		// device spawn: a tar for each --same-path folder, in order, or none
+		{"device spawn", ImplGo, nil, nil, true},
+		{"device spawn", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "same_path-0", Kind: wire.FDInDir}, {Name: "same_path-1", Kind: wire.FDInDir}}, true},
+		{"device spawn", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "same_path-1", Kind: wire.FDInDir}}, false},
+		{"device spawn", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "same_path-0", Kind: wire.FDInFile}}, false},
+		{"device spawn", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "same_path-0", Kind: wire.FDInDir}}, false},
+		{"device spawn", ImplGo, nil, []wire.FDSpec{{Name: "same_path-0", Kind: wire.FDInDir}}, false},
 		{"device list", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, false},
 		// the capture verbs: the take or export folder a caller names arrives as one tar, or no folder at all
 		{"motion", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}}, true},

@@ -27,9 +27,9 @@ import (
 
 // runnerStub is the host's XCTest runner: it records what each phase was asked and answers what the test set.
 type runnerStub struct {
-	check, list, run, headless func(t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error)
-	targets                    []ports.RunAs
-	words                      [][]string
+	check, list, run, headless, spawn func(t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error)
+	targets                           []ports.RunAs
+	words                             [][]string
 }
 
 func (r *runnerStub) note(t ports.RunAs, in *ports.TestIn) {
@@ -59,6 +59,11 @@ func (r *runnerStub) Run(_ context.Context, t ports.RunAs, in *ports.TestIn) (po
 func (r *runnerStub) Headless(_ context.Context, t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 	r.note(t, in)
 	return r.headless(t, in)
+}
+
+func (r *runnerStub) Spawn(_ context.Context, t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+	r.note(t, in)
+	return r.spawn(t, in)
 }
 
 // flagValue is the value of --flag=VALUE among words ("" for none).

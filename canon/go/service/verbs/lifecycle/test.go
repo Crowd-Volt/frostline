@@ -292,6 +292,16 @@ func (h *Test) extractInputs(ctx context.Context, c *service.Request, s *stage, 
 	if len(c.Inputs) != len(samePaths) {
 		return products{}, nil, stageRefusal("could not stage the directories --same-path names")
 	}
+	maps, failed := h.extractSame(ctx, s, inputFiles(c), samePaths, admit)
+	if failed != nil {
+		return products{}, nil, failed
+	}
+	return p, maps, nil
+}
+
+// extractSame expands one archive for each --same-path into the folder the device reads. It answers each as COPY=GUEST, the guest
+// being the caller's own path unless the spec names another.
+func (h *Test) extractSame(ctx context.Context, s *stage, archives []*os.File, samePaths []string, admit func(entries int) error) ([]string, *service.Failure) {
 	maps := make([]string, 0, len(samePaths))
 	for i, spec := range samePaths {
 		host, guest, hasGuest := strings.Cut(spec, "=")
@@ -299,13 +309,28 @@ func (h *Test) extractInputs(ctx context.Context, c *service.Request, s *stage, 
 			guest = host
 		}
 		dir := filepath.Join(s.seen, fmt.Sprintf("same-%d", i))
-		if err := h.extract(ctx, c.Inputs[i].File, dir, admit); err != nil {
-			return products{}, nil, stagingFailure("could not stage "+host, err)
+		if err := h.extract(ctx, archives[i], dir, admit); err != nil {
+			return nil, stagingFailure("could not stage "+host, err)
 		}
 		s.shown[dir] = host
 		maps = append(maps, dir+"="+guest)
 	}
-	return p, maps, nil
+	return maps, nil
+}
+
+// stamp marks the writable --same-path copies before any device sees them, so only what the run adds or changes comes back.
+func (h *Test) stamp(s *stage, maps []string) *service.Failure {
+	dirs := make([]string, 0, len(maps))
+	for _, m := range maps {
+		dir, _, _ := strings.Cut(m, "=")
+		dirs = append(dirs, dir)
+	}
+	written, err := h.Work.Stamp(dirs)
+	if err != nil {
+		return stageRefusal("could not stage the writable --same-path folders: " + err.Error())
+	}
+	s.writable = written
+	return nil
 }
 
 // callEntries is the files and folders a stage takes of its own besides what its archives make, and archiveEntries what each
@@ -466,15 +491,8 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 		argv = append(argv, "--same-path="+m)
 	}
 	if isSet(args.SamePathRw) {
-		// stamped before any device sees them, so only what the run adds or changes comes back
-		dirs := make([]string, 0, len(same))
-		for _, m := range same {
-			dir, _, _ := strings.Cut(m, "=")
-			dirs = append(dirs, dir)
-		}
-		var stampErr error
-		if st.writable, stampErr = h.Work.Stamp(dirs); stampErr != nil {
-			return h.refuse(c, started, stageRefusal("could not stage the writable --same-path folders: "+stampErr.Error()))
+		if failed := h.stamp(st, same); failed != nil {
+			return h.refuse(c, started, failed)
 		}
 	}
 	if !list {
@@ -870,10 +888,10 @@ func (h *Test) headless(ctx context.Context, c *service.Request, started time.Ti
 		return h.refuse(c, started, failureOf(err))
 	}
 	answer := plain(res)
-	if err := st.say("headless.stdout", c.Stdout); err != nil {
+	if err := st.say(st.evidence, "headless.stdout", c.Stdout); err != nil {
 		return h.refuse(c, started, lostOutput(err))
 	}
-	if err := st.say("headless.stderr", c.Stderr); err != nil {
+	if err := st.say(st.evidence, "headless.stderr", c.Stderr); err != nil {
 		return h.refuse(c, started, lostOutput(err))
 	}
 	if deref(args.Junit) != "" {
@@ -893,9 +911,9 @@ func lostOutput(err error) *service.Failure {
 // maxSaidBytes bounds one stream of a headless run: the runner already keeps only the end of each.
 const maxSaidBytes = 64 << 20
 
-// say copies one stream the headless run printed (the runner's file in the stage) to the caller's.
-func (s *stage) say(name string, to io.Writer) error {
-	file, _, err := openPlain(filepath.Join(s.evidence, name))
+// say copies one stream a headless run printed (the runner's file in dir, a folder of the stage) to the caller's.
+func (s *stage) say(dir, name string, to io.Writer) error {
+	file, _, err := openPlain(filepath.Join(dir, name))
 	if err != nil {
 		return err
 	}

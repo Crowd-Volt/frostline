@@ -1254,8 +1254,11 @@ def test_step(a: argparse.Namespace, host: Host) -> Result:
     if a.phase == "check":
         return {}
     argv = json.loads(a.argv)
-    if a.phase == "headless":
-        return _headless_step(argv, host)
+    if a.phase in ("headless", "spawn"):
+        import frostline_exec as FX
+
+        run_it = FX.test_dispatch if a.phase == "headless" else FX.spawn_dispatch
+        return _headless_step(argv, host, run_it, whole=a.phase == "spawn")
     ta = host.parser().parse_args(["test", *argv])  # argv starts at `xctest`
     if a.phase == "list":
         return _cmd_test(host, ta, None, ft, None)
@@ -1278,10 +1281,12 @@ def _keep_end(pipe: int, end: bytearray, most: int) -> None:
             del end[:-most]
 
 
-def _headless_step(argv: list[str], host: Host) -> Result:
-    """the logic-test route (frostline_exec.test_dispatch): what the worker printed and its exit are the answer. The two
-    streams go back as files in the core's folder (--said-dir=): the step's own stdout carries only its answer line."""
-    import frostline_exec as FX
+def _headless_step(
+    argv: list[str], host: Host, run_it: Callable[..., int], *, whole: bool = False
+) -> Result:
+    """the headless routes (frostline_exec.test_dispatch and spawn_dispatch): what the worker printed and its exit are the
+    answer. The two streams go back as files in the core's folder (--said-dir=): the step's own stdout carries only its answer
+    line. WHOLE: the caller reads stdout as the tool's product, so a success whose stdout was cut is not one."""
     from frostline_scrub import gather_secrets, scrub_bytes
 
     secrets = gather_secrets(host.CFG, None)
@@ -1289,12 +1294,13 @@ def _headless_step(argv: list[str], host: Host) -> Result:
     def scrub(raw: bytes) -> bytes:
         return scrub_bytes(raw, secrets, redact_ip_email=False)
 
-    said_dir = next(
-        (x.partition("=")[2] for x in argv if x.startswith("--said-dir=")), ""
-    )
-    if not said_dir:
+    # the core's own word, ahead of the tool's: everything from a `--` on is the tool's
+    own = argv.index("--") if "--" in argv else len(argv)
+    named = [i for i in range(own) if argv[i].startswith("--said-dir=")]
+    if not named:
         raise host.Fail("usage", "the headless step needs --said-dir")
-    argv = [x for x in argv if not x.startswith("--said-dir=")]
+    said_dir = argv[named[0]].partition("=")[2]
+    argv = [x for i, x in enumerate(argv) if i not in named]
     # fds 1 and 2 become pipes of which only the end is held, with a margin so that a secret across the cut is still whole
     margin = 1 << 16
     most, streams = HEADLESS_SAID_BYTES + margin, []
@@ -1308,22 +1314,35 @@ def _headless_step(argv: list[str], host: Host) -> Result:
             streams.append((fd, stream, os.dup(fd), reader, end))
             os.dup2(write, fd)
             os.close(write)
-        code = FX.test_dispatch(argv, host)  # ty: ignore[invalid-argument-type]
+        code = run_it(argv, host)
     finally:
         for fd, stream, kept, _, _ in streams:
             stream.flush()
             os.dup2(kept, fd)
             os.close(kept)
     deadline = time.monotonic() + 10
+    lost = b""
     for (_, _, _, reader, end), name in zip(streams, ("stdout", "stderr"), strict=True):
         reader.join(max(0.0, deadline - time.monotonic()))
         text = bytes(end)
         # a full window may start inside a secret: cut the margin from the scrubbed text (trimming by size can keep it)
         cut = margin if len(text) >= most else 0
+        body = scrub(text)[cut:]
+        # a redaction can be longer than the secret it replaces, so the cap is judged on what is written
+        if whole and name == "stdout" and (cut or len(body) > HEADLESS_SAID_BYTES):
+            code = code or 125
+            lost = (
+                b"frostline device spawn: stdout passed %d bytes and only its end is here;"
+                b" have the tool write to a --same-path-rw folder\n"
+                % HEADLESS_SAID_BYTES
+            )
         Path(said_dir, "headless." + name).write_bytes(
-            scrub(text)[cut:][-HEADLESS_SAID_BYTES:]
+            body[-HEADLESS_SAID_BYTES:] + (lost if name == "stderr" else b"")
         )
-    junit = next((x.partition("=")[2] for x in argv if x.startswith("--junit=")), "")
+    own = argv.index("--") if "--" in argv else len(argv)
+    junit = next(
+        (x.partition("=")[2] for x in argv[:own] if x.startswith("--junit=")), ""
+    )
     # only scrubbed text leaves the core's folder
     if os.path.isfile(junit) and not os.path.islink(junit):
         Path(junit).write_bytes(scrub(Path(junit).read_bytes()))

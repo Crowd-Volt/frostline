@@ -27,10 +27,10 @@ import frostline_guard as G  # noqa: E402
 class Stdin(unittest.TestCase):
     def test_which_commands_read_stdin(self):
         yes = (['type', '--secret'], ['up', 'X', '--secrets', '-'], ['up', 'X', '--secrets=-'], ['test', 'flow', 'f.yaml', '--env-file', '-'],
-               ['add', '-', '--from-name', 'A.app'], ['push-file', 'X', '-'], ['photos', 'add', '-'], ['mcp'], ['exec', 'ls'],
+               ['add', '-', '--from-name', 'A.app'], ['push-file', 'X', '-'], ['photos', 'add', '-'], ['mcp'],
                ['setup'], ['update', '--list'], ['_scrub'], ['_forward-agent', '--id', 'x', '--port', '8081'])   # the agent reads the laptop's frames
         no = (['status'], ['net', 'status'], ['up', 'X'], ['tap', '1', '2'], ['type', 'hello'], ['type', '--', '-'], ['type', '--', '--secret'],
-              ['tap-label', '--', '-'], ['down'], ['logs', '--tail', '5'], ['up', 'X', '--secrets', 'f.json'], [])
+              ['tap-label', '--', '-'], ['device', 'spawn', '--', '/usr/bin/xmllint', '-'], ['down'], ['logs', '--tail', '5'], ['up', 'X', '--secrets', 'f.json'], [])
         for argv in yes:
             self.assertTrue(G.needs_stdin(argv), argv)
         for argv in no:

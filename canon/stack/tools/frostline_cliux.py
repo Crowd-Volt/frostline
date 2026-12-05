@@ -129,6 +129,7 @@ def minutes(value):
 
 
 RUN_LOCALLY = 'Run it yourself on your machine and use `frostline net forward PORT`.'
+SPAWN_INSTEAD = 'exec is now `frostline device spawn [--same-path DIR] -- PROGRAM [ARGS]`: one simulator tool on an up device.'
 BUILD_LOCALLY = 'Build on your machine or build service, then upload the app with `frostline app add PATH`.'
 LOOK_THEN_TAP = 'Use `frostline look --only buttons`, then `frostline tap REF`.'
 REMOVED_NAMES = Path(__file__).resolve().with_name('removed_verbs.json')
@@ -163,7 +164,9 @@ def removed_box_command(argv: list[str]) -> str | None:
     typed = argv[1:argv.index('--')] if '--' in argv else argv[1:]
     if verb in ('tap', 'type') and any(word.partition('=')[0] == '--locate' for word in typed):
         return LOOK_THEN_TAP
-    if verb in ('svc', 'job', 'exec') or (verb in ('dev', 'compare') and '--backend' in flags):
+    if verb == 'exec':
+        return SPAWN_INSTEAD
+    if verb in ('svc', 'job') or (verb in ('dev', 'compare') and '--backend' in flags):
         return RUN_LOCALLY
     if verb == 'wait':
         condition = next((argv[i + 1] if word == '--for' and i + 1 < len(argv) else word[6:]

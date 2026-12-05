@@ -62,6 +62,20 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		return nil
 	}
+	if verb.Name == "device spawn" { // Go's: a tar for each --same-path folder, in order; none when no folder is shown
+		if len(specs) != len(files) {
+			return errFileSlot
+		}
+		for i, spec := range specs {
+			if spec.Kind != wire.FDInDir || spec.Name != wire.SlotName("same_path-"+strconv.Itoa(i)) {
+				return errFileSlot
+			}
+			if err := wire.CheckFD(spec.Kind, files[i]); err != nil {
+				return err //nolint:wrapcheck // the descriptor's own refusal
+			}
+		}
+		return nil
+	}
 	if verb.Name == "motion" && len(files) > 0 { // Go's: the export folder the caller names, as a tar
 		if len(files) != 1 || len(specs) != 1 || specs[0] != (wire.FDSpec{Name: "dir", Kind: wire.FDInDir}) {
 			return errFileSlot

@@ -83,6 +83,33 @@ be copied back are left out and listed in `same_path_skipped`. Files the test de
 `frostline setup --status --json` has an `xctest` object: `{"derived": true, "version": "27.2", "build": "27B49",
 "form": "derived", "files": 85}`, or `{"derived": false}` before `install.sh --yes --xctest-platform DIR`.
 
+## One simulator tool: `device spawn`
+
+`frostline device spawn` runs one command-line program built for the iOS simulator to its end on a device that is up, as
+`xcrun simctl spawn` does.
+
+```
+frostline up settings
+frostline device spawn -- /usr/bin/xmllint --version                      # a program of the runtime
+frostline device spawn --same-path build/tools -- "$PWD/build/tools/mytool" --version
+frostline device spawn --same-path work --same-path-rw --evidence-dir out -- "$PWD/work/mytool" "$PWD/work/in"
+frostline device spawn --check                                            # exit 0: a device is ready; 125: none
+```
+
+- `PROGRAM` is a path inside the device: a runtime path (`/usr/...`) or a file below a `--same-path` folder. Everything
+  after `--` is the program's own.
+- `--same-path DIR` (or `HOST=GUEST`, repeatable) shows a copy of your folder at its own absolute path (or at `GUEST`), as
+  for [tests](#files-the-tests-read-at-their-build-path). Your folder is never changed. With `--same-path-rw` the program
+  may write there; the files it added or changed come back as `DIR/same-path/N/` below `--evidence-dir DIR`, `N` counting
+  `--same-path` from 0.
+- Name files by absolute path: the program does not start in a folder of yours, so a relative path finds nothing.
+- `--env K=V` adds to its environment, `--timeout S` ends it after S seconds (default 1800; 0: never). Its standard
+  input is empty.
+- What it printed arrives when it has ended: the last 16 MiB of each of stdout and stderr, with the box's secrets removed.
+- The exit status is the program's, or 128+N when signal N ended it, 124 after the timeout, 125 when it could not run (no
+  device up, a folder that cannot be shown), 126 when `PROGRAM` is no arm64 program, 127 when there is none.
+- A device runs up to 8 of these at once; further calls wait for one to end.
+
 ## Devices
 
 `frostline device list --json` marks internal runtime devices (such as a background shared-cache build) with

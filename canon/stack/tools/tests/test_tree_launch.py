@@ -88,7 +88,13 @@ class TreeLaunch(unittest.TestCase):
                 mock.patch.object(sys, "stderr", stream),
             ):
                 self.assertEqual(
-                    tree.headless("/state", Path("/ctl"), {"id": "s-1"}, [], None),
+                    tree.headless(
+                        "/state",
+                        Path("/ctl"),
+                        {"id": "s-1"},
+                        ["test", "--headless"],
+                        None,
+                    ),
                     (0, ""),
                 )
                 self.assertEqual(sent.call_args.args[1]["env"], expected)
@@ -217,8 +223,9 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             "app_run": "/app-run",
             "prefix": "/p",
         }
-        a = frostline_exec.parse(["--", "/bin/true"])
-        a._test_tree, a._session = ("s-1", "/ctl"), record
+        a = frostline_exec.tool_spec(
+            "/bin/true", [], session=record, tree=("s-1", "/ctl"), timeout=1.0
+        )
         with self.assertRaisesRegex(frostline_exec.ExecError, "launch record"):
             frostline_exec.run(a, fl, {}, time.time())
         self.assertEqual(asked, ["/app-run"])
@@ -251,7 +258,7 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             "/state",
             Path("/ctl"),
             {"id": "s-1", "run": "run"},
-            ["Logic.xctest", "--up"],
+            ["test", "--headless", "Logic.xctest", "--up"],
             "device-1",
         )
 
@@ -262,6 +269,76 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
         for supplied in (("s-2", "/ctl"), ("s-1", "/other")):
             with self.assertRaises(frostline_exec.ExecError):
                 frostline_exec.check_test_tree(fl, session, supplied)
+
+    def test_a_launch_tree_runs_the_two_headless_commands_and_no_other(self) -> None:
+        doc = {"session": "s-1", "env": {}, "cwd": "/"}
+        for argv in (["test", "--headless", "x"], ["device", "spawn", "--", "/t"]):
+            self.assertEqual(tree.test_request(dict(doc, argv=argv))[1], argv)
+        for argv in (["device", "list"], ["device"], ["spawn"], ["up", "Settings"]):
+            with self.assertRaises(ValueError, msg=argv):
+                tree.test_request(dict(doc, argv=argv))
+
+    def test_a_spawn_env_leaves_the_loaders_and_the_devices_words_alone(self) -> None:
+        reserved = frostline_exec.RESERVED_SPAWN_ENV
+        for name in (
+            "DYLD_ROOT_PATH",
+            "DARLING_DIAG_FILE",
+            "LD_PRELOAD",
+            "SIMULATOR_UDID",
+            "IPHONE_SIMULATOR_ROOT",
+            "__mldr_ptracer",
+        ):
+            with self.assertRaises(frostline_exec.ExecError, msg=name):
+                frostline_exec.apply_env({}, [f"{name}=x"], reserved)
+        self.assertEqual(
+            frostline_exec.apply_env({}, ["TOOL_MODE=a"], reserved), {"TOOL_MODE": "a"}
+        )
+        # a test plan's loader paths are its own
+        self.assertIn(
+            "DYLD_LIBRARY_PATH", frostline_exec.apply_env({}, ["DYLD_LIBRARY_PATH=/t"])
+        )
+
+    def test_a_launch_tree_makes_only_the_cores_copies_writable(self) -> None:
+        with tempfile.TemporaryDirectory() as state:
+            fl = SimpleNamespace(R=state)
+            staged = Path(state).resolve() / "device-io/test-1/same-0"
+            frostline_exec.only_staged([staged], fl)
+            for other in (Path(state).resolve(), Path("/var/tmp"), staged / "../../.."):
+                with self.assertRaises(frostline_exec.ExecError, msg=str(other)):
+                    frostline_exec.only_staged([other.resolve()], fl)
+
+    def test_the_listener_takes_no_request_of_a_device_tree(self) -> None:
+        mask = f"9 8 0:7 / /run/user/{os.getuid()} ro,nosuid - tmpfs frostline-nsguard ro\n"
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with a, b:
+            with mock.patch.object(
+                Path, "read_text", return_value="1 0 8:1 / / rw - ext4 /dev/root rw\n"
+            ):
+                self.assertFalse(tree.from_a_device(a))
+            with mock.patch.object(Path, "read_text", return_value=mask):
+                self.assertTrue(tree.from_a_device(a))
+            with mock.patch.object(Path, "read_text", side_effect=FileNotFoundError):
+                self.assertTrue(tree.from_a_device(a))
+
+    def test_the_tools_flags_stay_the_tools(self) -> None:
+        a = frostline_exec.spawn_args(
+            [
+                "--timeout=60",
+                "--same-path=/copy=/work",
+                "--",
+                "/usr/bin/t",
+                "--timeout",
+                "9",
+                "--same-path-rw",
+                "--",
+                "last",
+            ]
+        )
+        self.assertEqual(
+            (a.program, a.timeout, a.same_path, a.same_path_rw),
+            ("/usr/bin/t", 60.0, ["/copy=/work"], False),
+        )
+        self.assertEqual(a.args, ["--timeout", "9", "--same-path-rw", "--", "last"])
 
     def test_headless_rejects_non_test_commands_unlisted_env_and_extra_fds(
         self,
@@ -538,7 +615,11 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             handler.start()
             try:
                 result = tree.headless(
-                    "/state", Path("/ctl"), {"id": "s-1"}, ["Logic.xctest"], None
+                    "/state",
+                    Path("/ctl"),
+                    {"id": "s-1"},
+                    ["test", "--headless", "Logic.xctest"],
+                    None,
                 )
             finally:
                 first.close()
@@ -641,6 +722,203 @@ def wait_file(path: Path, *, empty: bool = False) -> str:
                 return text
         time.sleep(0.02)
     raise AssertionError(f"{path} did not appear")
+
+
+class WhatASpawnMayDo(unittest.TestCase):
+    """frostline_exec.run with a stand-in device: each restriction of `device spawn` is applied by the run itself"""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.state = self.root / "state"
+        self.staged = self.state / "device-io/test-1/same-0"
+        self.runtime = self.root / "runtime"
+        self.prefix = self.root / "dn/p"
+        for folder in (
+            self.staged,
+            self.runtime / "usr/bin",
+            self.prefix,
+            self.root / "else",
+        ):
+            folder.mkdir(parents=True)
+        for program in (
+            self.runtime / "usr/bin/tool",
+            self.root / "else/tool",
+            self.staged / "tool",
+        ):
+            program.write_bytes(bytes.fromhex("cffaedfe0c000001"))
+        self.scope = self.root / "scope"
+        guard_record = self.scope
+        landlock = SimpleNamespace(
+            restrict=lambda outputs, scope: guard_record.write_text(str(scope))
+        )
+        for name, value in (
+            ("ready_session", lambda session, fl: session),
+            ("check_test_tree", lambda *a: None),
+            (
+                "launch_record",
+                lambda s, fl: (
+                    {"DYLD_ROOT_PATH": frostline_exec.SYSTEM_ROOT + str(self.runtime)},
+                    "/bin/true",
+                ),
+            ),
+            ("donor_pid", lambda s, mldr: None),
+            ("load_guard", lambda fl: landlock),
+            ("slot", lambda state, timeout: (os.open(os.devnull, os.O_RDONLY), 0, 0.0)),
+            ("slot_record", lambda *a, **k: None),
+            ("activity", lambda fl: None),
+            ("tracer_still_current", lambda *a: None),
+            ("runtime_base_roots", lambda fl: []),
+        ):
+            patch = mock.patch.object(frostline_exec, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_tool(
+        self,
+        program: str,
+        *,
+        verb: str = "device spawn",
+        env: tuple[str, ...] = (),
+        same_path: tuple[str, ...] = (),
+        same_path_rw: bool = False,
+    ) -> int:
+        fl = SimpleNamespace(R=self.state, STATE=self.state, DEVICE=None)
+        a = frostline_exec.tool_spec(
+            program,
+            [],
+            session={"id": "s", "prefix": str(self.prefix)},
+            tree=("s", "/ctl"),
+            timeout=30,
+            verb=verb,
+            env=env,
+            same_path=same_path,
+            same_path_rw=same_path_rw,
+        )
+        # the run is the tool's subreaper and takes the signals: this process gets its own handlers back
+        kept = {s: signal.getsignal(s) for s in tree.SIGNALS}
+        try:
+            return frostline_exec.run(a, fl, {}, time.time())
+        finally:
+            for number, handler in kept.items():
+                signal.signal(number, handler)
+
+    def test_a_spawned_tools_domain_scopes_signals_and_a_tests_does_not(self) -> None:
+        for verb, scope in (("device spawn", "3"), ("test", "1")):
+            self.assertEqual(self.run_tool("/usr/bin/tool", verb=verb), 0)
+            self.assertEqual(self.scope.read_text(), scope, verb)
+
+    def test_a_program_is_the_runtimes_or_below_a_shown_folder(self) -> None:
+        shown = f"{self.staged}=/work"
+        self.assertEqual(self.run_tool("/work/tool", same_path=(shown,)), 0)
+        with self.assertRaisesRegex(
+            frostline_exec.ExecError, "PROGRAM is a runtime path"
+        ):
+            self.run_tool(str(self.root / "else/tool"))
+
+    def test_the_loader_words_are_the_spawns_to_leave_alone(self) -> None:
+        with self.assertRaisesRegex(frostline_exec.ExecError, "reserved"):
+            self.run_tool("/usr/bin/tool", env=("DYLD_INSERT_LIBRARIES=/x",))
+        self.assertEqual(
+            self.run_tool(
+                "/usr/bin/tool", verb="test", env=("DYLD_INSERT_LIBRARIES=/x",)
+            ),
+            0,
+        )
+
+    def test_only_a_staged_copy_is_made_writable(self) -> None:
+        self.assertEqual(
+            self.run_tool(
+                "/usr/bin/tool", same_path=(f"{self.staged}=/work",), same_path_rw=True
+            ),
+            0,
+        )
+        other = f"{self.root / 'else'}=/other"
+        self.assertEqual(self.run_tool("/usr/bin/tool", same_path=(other,)), 0)
+        with self.assertRaisesRegex(
+            frostline_exec.ExecError, "only the folders the core staged"
+        ):
+            self.run_tool("/usr/bin/tool", same_path=(other,), same_path_rw=True)
+
+    def test_a_link_a_killed_run_left_is_replaced_and_a_held_one_is_not(self) -> None:
+        old, new = self.staged, self.root / "else"
+        left = frostline_exec.SamePaths(self.prefix, [f"{old}=/work"])
+        left.__enter__()
+        with self.assertRaisesRegex(frostline_exec.ExecError, "already has"):
+            frostline_exec.SamePaths(self.prefix, [f"{new}=/work"]).__enter__()
+        for (
+            lock,
+            _,
+            _,
+        ) in left.held:  # the run is killed: its locks go with it, its link stays
+            os.close(lock)
+        with frostline_exec.SamePaths(self.prefix, [f"{new}=/work"]):
+            self.assertEqual(
+                os.readlink(self.prefix / "work"), frostline_exec.SYSTEM_ROOT + str(new)
+            )
+        self.assertFalse(os.path.lexists(self.prefix / "work"))
+
+
+class WhenTheCallerIsGone(unittest.TestCase):
+    def test_the_tool_is_ended_first_and_the_worker_leaves_its_blocks_itself(
+        self,
+    ) -> None:
+        tool = (
+            "import os,signal,sys,time\n"
+            "os.setsid()\n"
+            "[signal.signal(s, signal.SIG_IGN) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]\n"
+            "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+            "time.sleep(60)\n"
+        )
+        worker = (
+            "import ctypes,subprocess,sys\n"
+            "ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)\n"
+            "try:\n"
+            "    subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]]).wait()\n"
+            "finally:\n"
+            "    open(sys.argv[3], 'w').write('left')\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file, left = Path(tmp, "pid"), Path(tmp, "left")
+            child = subprocess.Popen(
+                [sys.executable, "-c", worker, tool, str(pid_file), str(left)],
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + 20
+            while (
+                not (pid_file.exists() and pid_file.read_text())
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.02)
+            pid = int(pid_file.read_text())
+            tree.stop_worker(child)
+            self.assertEqual((child.returncode, left.read_text()), (0, "left"))
+            self.assertFalse(Path(f"/proc/{pid}").exists())
+
+    def test_the_listener_forwards_a_hosts_request_and_drops_a_devices(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener,
+        ):
+            listener.bind(os.path.join(tmp, "s"))
+            listener.listen(4)
+            ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with ours, theirs:
+                theirs.setblocking(False)
+                for device in (True, False):
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as caller:
+                        caller.connect(os.path.join(tmp, "s"))
+                        with mock.patch.object(
+                            tree, "from_a_device", return_value=device
+                        ):
+                            tree.forward_request(listener, ours)
+                    if device:
+                        with self.assertRaises(BlockingIOError):
+                            theirs.recv(64)
+                    else:
+                        with tree.receive(theirs, 1) as (operation, _):
+                            self.assertEqual(operation, "test")
 
 
 class KernelMounts(tree.ViewMounts):

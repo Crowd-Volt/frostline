@@ -38,6 +38,11 @@ func (s Tester) Run(ctx context.Context, t ports.RunAs, in *ports.TestIn) (ports
 	return s.run(ctx, t, "run", in)
 }
 
+// Spawn implements ports.TestRunner.
+func (s Tester) Spawn(ctx context.Context, t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+	return s.run(ctx, t, "spawn", in)
+}
+
 // Headless implements ports.TestRunner.
 func (s Tester) Headless(ctx context.Context, t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 	return s.run(ctx, t, "headless", in)

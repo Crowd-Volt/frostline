@@ -15,6 +15,9 @@ import (
 )
 
 const runLocally = "Run it yourself on your machine and use `frostline net forward PORT`."
+
+const spawnInstead = "exec is now `frostline device spawn [--same-path DIR] -- PROGRAM [ARGS]`: one simulator tool on an up device."
+
 const buildLocally = "Build on your machine or build service, then upload the app with `frostline app add PATH`."
 
 // A packager belongs to `frostline rn`: the launch and registration options that used to take one name it.
@@ -52,7 +55,9 @@ func Removed(argv []string) string {
 		if len(argv) > 1 && argv[1] == "add" && packager("--metro-url") {
 			return addThenRNUp
 		}
-	case "svc", "job", "exec":
+	case "exec":
+		return spawnInstead
+	case "svc", "job":
 		return runLocally
 	case "dev":
 		if flags["--backend"] {

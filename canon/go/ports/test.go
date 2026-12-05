@@ -23,6 +23,8 @@ type TestRunner interface {
 	Run(ctx context.Context, t RunAs, in *TestIn) (StopAnswer, error)
 	// Headless is the logic-test route: what it said on stderr and its exit status.
 	Headless(ctx context.Context, t RunAs, in *TestIn) (StopAnswer, error)
+	// Spawn is `device spawn`: one simulator tool in the device's launch tree, answered as Headless is.
+	Spawn(ctx context.Context, t RunAs, in *TestIn) (StopAnswer, error)
 }
 
 // TreeExtractor expands the tar a caller's folder arrived as into a private folder of the core's: regular files, folders and

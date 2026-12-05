@@ -251,7 +251,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box and their settings: list, types, claim, rotate, appearance, open-url, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, appearance, open-url, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -278,6 +278,19 @@ def build_parser(
             help="wait up to S s (0.1-20; default 4) for a new frame",
         )
         link.add_argument("--inline-png", action="store_true", help=argparse.SUPPRESS)
+        import frostline_exec as EXEC
+
+        EXEC.spawn_grammar(
+            group.add_parser(
+                "spawn",
+                help=EXEC.SPAWN_SUMMARY,
+                description=EXEC.SPAWN_SUMMARY,
+                **ex(
+                    "frostline device spawn -- /usr/bin/xmllint --version",
+                    'frostline device spawn --same-path build/tools -- "$PWD/build/tools/mytool" --version',
+                ),
+            )
+        )
         trust = group.add_parser(
             "trust",
             help="trust a root certificate on every later launch of the selected device (an admin)",
@@ -415,7 +428,7 @@ def build_parser(
         ts = sub.add_parser(
             "_test-step"
         )  # (core-only): the XCTest runner behind `frostline test`, one phase per process, asked by the Go verb (service/verbs/lifecycle/test.go)
-        ts.add_argument("phase", choices=["check", "list", "run", "headless"])
+        ts.add_argument("phase", choices=["check", "list", "run", "headless", "spawn"])
         ts.add_argument("--argv", required=True)
     if wanted("_order-check"):
         oc = sub.add_parser(

@@ -122,6 +122,28 @@ class TheHeadlessStepCatchesWhatTheWorkerPrints(unittest.TestCase):
     """the worker is handed the process's real stdout and stderr: the step takes both there, scrubs them and leaves them as
     files in the core's folder, so nothing the test prints shares the step's answer line"""
 
+    def test_the_tools_words_after_the_dashes_name_nothing_of_the_cores(self) -> None:
+        import frostline_scrub
+
+        seen: list[list[str]] = []
+
+        def run_it(argv: list[str], _: object) -> int:
+            seen.append(argv)
+            return 0
+
+        with (
+            tempfile.TemporaryDirectory() as said,
+            tempfile.TemporaryDirectory() as other,
+            mock.patch.object(frostline_scrub, "gather_secrets", return_value=[]),
+        ):
+            tool = ["--", "/t", f"--said-dir={other}", f"--junit={other}/j"]
+            lifecycle._headless_step([f"--said-dir={said}", *tool], mock.Mock(), run_it)
+            self.assertEqual(seen, [tool])
+            self.assertEqual(os.listdir(other), [])
+            self.assertEqual(
+                sorted(os.listdir(said)), ["headless.stderr", "headless.stdout"]
+            )
+
     def test_what_the_worker_writes_is_scrubbed_into_the_cores_folder(self) -> None:
         import frostline_exec
         import frostline_scrub
@@ -144,7 +166,9 @@ class TheHeadlessStepCatchesWhatTheWorkerPrints(unittest.TestCase):
             mock.patch.object(frostline_scrub, "scrub_bytes", scrub),
         ):
             got = lifecycle._headless_step(
-                ["--headless", f"--said-dir={said}", "/x.xctest"], mock.Mock()
+                ["--headless", f"--said-dir={said}", "/x.xctest"],
+                mock.Mock(),
+                frostline_exec.test_dispatch,
             )
             self.assertEqual(got, {"exit": 3})
             self.assertEqual(
@@ -175,7 +199,9 @@ class OnlyTheEndOfAVerboseRunIsHeld(unittest.TestCase):
             mock.patch.object(frostline_scrub, "scrub_bytes", scrub),
         ):
             lifecycle._headless_step(
-                ["--headless", f"--said-dir={said}", "/x.xctest"], mock.Mock()
+                ["--headless", f"--said-dir={said}", "/x.xctest"],
+                mock.Mock(),
+                frostline_exec.test_dispatch,
             )
             out = Path(said, "headless.stdout").read_bytes()
         self.assertEqual(out, b"ret]" + b"y" * 996)
@@ -202,10 +228,57 @@ class OnlyTheEndOfAVerboseRunIsHeld(unittest.TestCase):
             mock.patch.object(frostline_scrub, "scrub_bytes", scrub),
         ):
             lifecycle._headless_step(
-                ["--headless", f"--said-dir={said}", "/x.xctest"], mock.Mock()
+                ["--headless", f"--said-dir={said}", "/x.xctest"],
+                mock.Mock(),
+                frostline_exec.test_dispatch,
             )
             out = Path(said, "headless.stdout").read_bytes()
         self.assertNotIn(b"ter2", out)
+
+
+class ACutStdoutIsNoSuccessOfASpawn(unittest.TestCase):
+    def test_spawn_fails_and_says_so_where_a_test_run_keeps_its_exit(self) -> None:
+        import frostline_scrub
+
+        def dispatch(argv: list[str], host: object) -> int:
+            os.write(1, b"x" * 1001)
+            return 0
+
+        for whole, code in ((True, 125), (False, 0)):
+            with (
+                tempfile.TemporaryDirectory() as said,
+                mock.patch.object(lifecycle, "HEADLESS_SAID_BYTES", 1000),
+                mock.patch.object(frostline_scrub, "gather_secrets", return_value=[]),
+            ):
+                got = lifecycle._headless_step(
+                    [f"--said-dir={said}"], mock.Mock(), dispatch, whole=whole
+                )
+                note = Path(said, "headless.stderr").read_bytes()
+            self.assertEqual((got, b"only its end" in note), ({"exit": code}, whole))
+
+    def test_a_redaction_that_grows_stdout_past_the_cap_is_no_success_either(
+        self,
+    ) -> None:
+        import frostline_scrub
+
+        def dispatch(argv: list[str], host: object) -> int:
+            os.write(1, b"s" * 600)
+            return 0
+
+        with (
+            tempfile.TemporaryDirectory() as said,
+            mock.patch.object(lifecycle, "HEADLESS_SAID_BYTES", 1000),
+            mock.patch.object(frostline_scrub, "gather_secrets", return_value=[]),
+            mock.patch.object(
+                frostline_scrub,
+                "scrub_bytes",
+                lambda raw, *a, **k: raw.replace(b"s", b"[s]"),
+            ),
+        ):
+            got = lifecycle._headless_step(
+                [f"--said-dir={said}"], mock.Mock(), dispatch, whole=True
+            )
+        self.assertEqual(got, {"exit": 125})
 
 
 if __name__ == "__main__":

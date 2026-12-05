@@ -16,8 +16,10 @@ import select
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
+import time
 from collections.abc import Generator, Sequence
 from functools import partial
 from pathlib import Path
@@ -42,7 +44,10 @@ TEST_ENV = (
     "FROSTLINE_OUTPUT",
 )
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+# the two commands a launch tree runs for the core: nothing else of this kit's CLI starts there
+HEADLESS_COMMANDS = (("test", "--headless"), ("device", "spawn"))
 OUTPUT_MODES = ("json", "human", "plain")
+STOP_GRACE_S = 5.0
 
 
 def decode_json(data: bytes | str) -> object:
@@ -253,6 +258,27 @@ def only_the_tree_operation(argv: list[str]) -> None:
         raise ValueError("the supervisor starts only the launcher's tree operation")
 
 
+def from_a_device(conn: socket.socket) -> bool:
+    """whether the peer is a process of a device tree, by the mask every tree has over /run/user/UID (REVIEW-2137 F1: the
+    tree's mount namespace hides the listener; this refuses a device's request should it reach it all the same)"""
+    peer = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    pid, uid, _ = struct.unpack("3i", peer)
+    try:
+        mounts = Path(f"/proc/{pid}/mountinfo").read_text()
+    except OSError:
+        return True
+    return uid != os.getuid() or any(
+        line.split()[4] == f"/run/user/{uid}" and " - tmpfs frostline-nsguard " in line
+        for line in mounts.splitlines()
+    )
+
+
+def forward_request(listener: socket.socket, tree: socket.socket) -> None:
+    with listener.accept()[0] as conn:
+        if not from_a_device(conn):
+            packet(tree, "test", [conn.fileno()])
+
+
 def host(state: Path, controller: Path, views: ViewMounts, argv: list[str]) -> int:
     only_the_tree_operation(argv)
     with (
@@ -280,8 +306,7 @@ def host(state: Path, controller: Path, views: ViewMounts, argv: list[str]) -> i
                     except (EOFError, BrokenPipeError, ConnectionResetError):
                         mount_active = False
                 if listener in ready:
-                    with listener.accept()[0] as conn:
-                        packet(tree, "test", [conn.fileno()])
+                    forward_request(listener, tree)
 
 
 def tree(argv: list[str]) -> int:
@@ -331,7 +356,7 @@ def test_request(doc: object) -> tuple[str, list[str], dict[str, str], str]:
         not isinstance(session, str)
         or not re.fullmatch(r"[a-zA-Z0-9.-]+", session)
         or not isinstance(argv, list)
-        or argv[:2] != ["test", "--headless"]
+        or tuple(argv[:2]) not in HEADLESS_COMMANDS
         or not all(isinstance(arg, str) and "\0" not in arg for arg in argv)
         or not isinstance(env, dict)
         or set(env) - set(TEST_ENV)
@@ -372,6 +397,23 @@ def no_new_privs() -> None:
     set_process_flag(
         PR_SET_NO_NEW_PRIVS, 1, "cannot set no-new-privileges for headless XCTest"
     )
+
+
+def stop_worker(child: subprocess.Popen[bytes]) -> None:
+    """The caller is gone. What the worker started is ended first, so the worker leaves its own blocks (the folder links, the
+    tool slot); it is the tool's subreaper, so nothing of the tool gets away while it lives. Only a worker that stays is
+    killed (VERIFY-2137 C1)."""
+    from frostline_exec import children_of, kill_exact
+
+    end = time.monotonic() + STOP_GRACE_S
+    while child.poll() is None and time.monotonic() < end:
+        kill_exact(children_of(child.pid))
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(0.2)
+    if child.poll() is None:
+        kill_exact(children_of(child.pid))
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
 
 
 def handle_test(conn: socket.socket, controller: Path) -> None:
@@ -419,8 +461,7 @@ def handle_test(conn: socket.socket, controller: Path) -> None:
                         child.send_signal(signum)
             finally:
                 if child.poll() is None:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
+                    stop_worker(child)
     except EOFError:
         return
     except (OSError, ValueError) as error:
@@ -471,7 +512,7 @@ def headless(
     state: str | Path,
     controller: Path,
     record: dict[str, Any],
-    args: list[str],
+    command: list[str],
     device: str | None,
 ) -> tuple[int, str]:
     env = {
@@ -489,7 +530,7 @@ def headless(
             conn,
             {
                 "session": record["id"],
-                "argv": ["test", "--headless", *args],
+                "argv": command,
                 "env": env,
                 "cwd": os.getcwd(),
             },

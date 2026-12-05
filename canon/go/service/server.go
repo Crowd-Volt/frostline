@@ -52,6 +52,9 @@ type Reply struct {
 	DeviceNS int64
 	Code     int
 	Started  bool
+	// Own marks a call whose answer is another program's (`device spawn`): its exit status and what it printed are all of it,
+	// and the pipeline adds nothing beside them.
+	Own bool
 	// RowBare keeps the call's arguments out of the call-log row, which then holds the verb's name alone (a bounded logs read's cursor).
 	RowBare bool
 }
@@ -708,7 +711,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	}
 	var inputApp *os.File
 	var inputs []Input
-	if verb.Name == "test" && !flowCall {
+	if verb.Name == "test" && !flowCall || verb.Name == "device spawn" {
 		for i := 1; i < len(files); i++ {
 			inputs = append(inputs, Input{Slot: w.FDs[i].Name, Kind: w.FDs[i].Kind, File: files[i]})
 		}

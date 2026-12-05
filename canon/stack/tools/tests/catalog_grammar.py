@@ -53,6 +53,7 @@ IO_KINDS = {
         "junit": "out-file",
         "same_path": "in-dir",
     },
+    "device spawn": {"same_path": "in-dir", "evidence_dir": "out-dir"},
     "update": {"src": "in-file", "xctest_platform": "in-dir"},
 }
 
@@ -116,15 +117,12 @@ REACHES = {
     "device trust": {"certificate": "none"},
     "device untrust": {"certificate": "none"},
     "down": {"all": "every", "session": "run", "unclaimed": "every", "why": "none"},
-    "exec": {
+    "device spawn": {
         "args": "none",
-        "cwd": "none",
-        "diag": "none",
         "env": "none",
-        "map": "none",
+        "evidence_dir": "none",
         "program": "none",
         "same_path": "none",
-        "up": "none",
     },
     "expect": {
         "gone": "none",
@@ -470,7 +468,6 @@ def separate_parsers() -> Iterator[tuple[str, argparse.ArgumentParser]]:
     import frostline_update
 
     entry_points = {
-        "exec": lambda: frostline_exec.parse([]),
         "mcp": lambda: mcp_options([]),
         "setup": lambda: frostline_setup.main([]),
         "test xctest --headless": lambda: frostline_exec.test_main([], frostline_core),

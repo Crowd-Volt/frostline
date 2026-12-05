@@ -178,29 +178,14 @@ RUN_OWNER_ONLY = _take_flag('--run-owner-only')
 # would outlive the run (goru review finding 5)
 IN_RUN = RUN_OWNER_ONLY or bool(os.environ.get('FROSTLINE_RUN_ID'))
 # lab 4 L4-0232 (team decision a): the solo (whole-box) session only on an explicit --solo
-# lab 4 L4-0237 (#443 review P4): only a --solo that is this CLI's: before `--`, and for exec before its PROGRAM (a tool's own
-# --solo argument was taken away and the member refused)
-EXEC_VALUE_OPTS = {'--map', '--same-path', '--env', '--timeout', '--cwd', '--report', '--diag', '--umask'}
-
-
+# lab 4 L4-0237 (#443 review P4): only a --solo that is this CLI's: before `--`
 def _take_solo(argv):
-    cmd, i = None, 1
-    while i < len(argv):
-        x = argv[i]
+    for i, x in enumerate(argv[1:], 1):
         if x == '--':
-            return False
+            break
         if x == '--solo':
             del argv[i]
             return True
-        if cmd is None:
-            if not x.startswith('-'):
-                cmd = x
-        elif cmd == 'exec':
-            if x in EXEC_VALUE_OPTS or (x == '--up' and i + 1 < len(argv) and not argv[i + 1].startswith('-')):
-                i += 1   # its value
-            elif not x.startswith('-'):
-                return False   # PROGRAM: everything after it is the tool's
-        i += 1
     return False
 
 
@@ -8852,7 +8837,7 @@ def place_hosted(s, r, trees, *, deadline: float | None = None):
 
 
 def core_only_verb(a):
-    """find is served by the Go core; this CLI only declares its arguments."""
+    """a verb the Go core serves; this CLI only declares its arguments."""
     raise Fail('usage', '%s runs through the Go core' % a.cmd, next='use the installed frostline command')
 
 
@@ -14862,7 +14847,8 @@ def main(*, headless_tree=None):
     if removed := CU.removed_box_command(argv):
         emit({'ok': False, 'cmd': argv[0], 'error': 'removed', 'message': removed})
         sys.exit(EXIT['usage'])
-    if headless_tree is not None and (argv[:1] != ['test'] or '--headless' not in argv):
+    spawning = argv[:2] == ['device', 'spawn']
+    if headless_tree is not None and not (spawning or argv[:1] == ['test'] and '--headless' in argv):
         sys.exit(EXIT['usage'])
     if argv[:1] == ['setup']:   # canon4.8: frostline setup (stack/tools/frostline_setup.py; setup --help)
         setup = Path(CLI_FILE).resolve().with_name('frostline_setup.py')
@@ -14870,13 +14856,13 @@ def main(*, headless_tree=None):
     if argv[:1] == ['update']:   # lab 4 t65 (L4-0180): move to a fixed kit in one command (frostline_update.py)
         upd = Path(CLI_FILE).resolve().with_name('frostline_update.py')
         os.execv(sys.executable, [sys.executable, '-B', str(upd)] + sys.argv[2:])
-    if headless_tree is not None:   # the launch tree's re-entry of `test --headless` (the core's _test-step started it)
+    if headless_tree is not None:   # the launch tree's re-entry of `test --headless` or `device spawn` (the core's _test-step)
         GATED = False
         import frostline_exec
         raw = sys.argv[1:]
         sid, controller, record = headless_tree
-        sys.exit(frostline_exec.test_main(raw[raw.index('test') + 1:], sys.modules[__name__], tree=(sid, controller),
-                                          session=record))
+        run_it, after = (frostline_exec.spawn_main, 'spawn') if spawning else (frostline_exec.test_main, 'test')
+        sys.exit(run_it(raw[raw.index(after) + 1:], sys.modules[__name__], tree=(sid, controller), session=record))
     if argv[:1] == ['watch']:
         import frostline_client_main as client
         client.DEVICE_ARG = _DEV_ARG
@@ -14945,12 +14931,12 @@ def main(*, headless_tree=None):
             sys.exit(0)
         if SK.guide(topic):   # the guide first, then the verb's own options
             print(SK.guide(topic) + '\n')
-        if topic in CU.EXTRA_VERBS and topic not in ('setup', 'update', 'exec'):
+        if topic in CU.EXTRA_VERBS and topic not in ('setup', 'update'):
             print('frostline %s: %s' % (topic, CU.EXTRA_VERBS[topic]))
             print('\nexamples:\n' + '\n'.join('  ' + l for l in CU.EXAMPLES.get(topic, [])))
             sys.exit(0)
         argv = [topic, '--help']   # `frostline help up` = `frostline up --help`
-        if topic in ('setup', 'update', 'exec'):
+        if topic in ('setup', 'update'):
             sys.argv = sys.argv[:1] + argv
     elif argv[:1] == ['help'] or (argv[:1] in (['-h'], ['--help']) and len(argv) == 1):
         print('\n'.join(H.help_lines(UIO)))
@@ -15015,7 +15001,7 @@ def main(*, headless_tree=None):
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
-            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': core_only_verb, 'device open-url': core_only_verb,
+            fn = {'_prewarm': cmd_prewarm, 'device trust': cmd_trust, 'device untrust': cmd_trust, 'device appearance': core_only_verb, 'device open-url': core_only_verb, 'device spawn': core_only_verb,
                   'frame': core_only_verb,
                   '_ocr': cmd_ocr,
                   '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,

@@ -98,7 +98,7 @@ func (r *Request) listen() *spoken {
 // that wrote its own answer is the answer: nothing is added beside it. The failure is the caller's to read from stdout; the wire
 // error in the exit frame is for the callers that read it (the typed reply, the call log).
 func (s *Server) answer(req *Request, out *Reply, said *spoken) {
-	if said == nil || said.out.n.Load() > 0 || out.Code == 0 && out.Err == nil || req.Output != wire.OutputJSON && said.err != nil && said.err.n.Load() > 0 {
+	if said == nil || out.Own || said.out.n.Load() > 0 || out.Code == 0 && out.Err == nil || req.Output != wire.OutputJSON && said.err != nil && said.err.n.Load() > 0 {
 		return
 	}
 	failed := out.Err
