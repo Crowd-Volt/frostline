@@ -79,6 +79,37 @@ def lock(root: Path) -> tuple[int, Recorder]:
         os.close(fd)
 
 
+class AttachAtBoot(unittest.TestCase):
+    """at boot one attach unit per account runs at once, and each writes /etc/frostline/store"""
+
+    def test_a_second_accounts_attach_in_the_middle_of_the_first_fails_neither(
+        self,
+    ) -> None:
+        with scratch() as root:
+            pointer, store = root / "etc/store", root / "store"
+            real_replace = os.replace
+            other: list[bool] = []
+
+            def replace(source: str, target: str) -> None:
+                if (
+                    not other
+                ):  # the other account's unit runs between the write and the rename
+                    other.append(True)
+                    S.ensure_store(store)
+                real_replace(source, target)
+
+            with (
+                mock.patch.object(S, "POINTER", pointer),
+                mock.patch.object(S.os, "chown"),
+                mock.patch.object(S.os, "replace", replace),
+            ):
+                S.ensure_store(store)
+            self.assertEqual(other, [True])
+            self.assertEqual(pointer.read_text(), f"{store}\n")
+            self.assertEqual(stat.S_IMODE(pointer.stat().st_mode), 0o644)
+            self.assertEqual([p.name for p in pointer.parent.iterdir()], ["store"])
+
+
 class LockTree(unittest.TestCase):
     def test_plain_tree_is_taken_and_modes_are_cleaned(self) -> None:
         with scratch() as d:

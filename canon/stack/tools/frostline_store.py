@@ -30,6 +30,7 @@ Nothing here is ever copied: a copy of a built layer has other inodes and its se
 
 import argparse
 import collections
+import contextlib
 import dataclasses
 import fcntl
 import hashlib
@@ -43,6 +44,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import ModuleType
 from typing import NoReturn, cast
@@ -86,10 +88,17 @@ def ensure_store(store: Path) -> None:
         os.chmod(d, 0o755)
         os.chown(d, 0, 0)
     POINTER.parent.mkdir(mode=0o755, exist_ok=True)
-    tmp = POINTER.with_name(".store.tmp")
-    tmp.write_text(f"{store}\n")
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, POINTER)
+    # a name of this call's own: at boot every account's attach unit writes the pointer at once, and with one shared name the
+    # loser's file was already renamed away, so that account came up with no view and its core refused to start
+    handle, tmp = tempfile.mkstemp(prefix=".store.", dir=POINTER.parent)
+    try:
+        with os.fdopen(handle, "w") as out:
+            os.fchmod(out.fileno(), 0o644)
+            out.write(f"{store}\n")
+        os.replace(tmp, POINTER)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
 
 
 def build(args: argparse.Namespace) -> int:
