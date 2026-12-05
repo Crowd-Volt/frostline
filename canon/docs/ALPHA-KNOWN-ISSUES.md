@@ -18,8 +18,11 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
 - **WebGL in web views starts off:** until an app has asked for it, `canvas.getContext('webgl')` and `'webgl2'` return
   `null`, so three.js and model viewers in a `WKWebView` (also React Native WebViews) stay blank in its first launch.
   Frostline remembers the first refused request: the next `look` says so (`look --out` does not; `down` does when no
-  look has), and from its next `up` the app starts with WebGL on (an agent on MCP: `d.down()`, then `d.up()` the app
-  again; `relaunch` does not add it, and says so, as does `status`: "on at next up"). A page that only probes for WebGL counts too, and from then on any page in the app's web views can use WebGL:
+  look has), and from its next `up` the app starts with WebGL on. `frostline relaunch` (MCP: `d.relaunch()`) does it
+  for you: it restarts the device (`down`, then `up`, same device and app data, about as long as an `up`) and says so. It leaves the device running, and says why, when that would end something: a launch with
+  secrets or no app data (`--ephemeral`), a live `net forward`, a recording, frozen frames, a motion capture, an exec
+  host, `relaunch --app` or `--until`; then run `down` and `up` yourself, and `status` reads "on at next up" until then.
+  A page that only probes for WebGL counts too, and from then on any page in the app's web views can use WebGL:
   its shaders are compiled on the host. `frostline up APP --variant webgl` turns it on from the first launch and
   `--variant nowebgl` turns it off: either is saved for the app (by bundle id), and every later `up` follows it, also
   with `--no-recipe`, until you give the other one. An app set off is not noticed again. `frostline status` and

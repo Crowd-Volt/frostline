@@ -73,6 +73,8 @@ type Verbs struct {
 	Frame ports.ClockOpener
 	// Stats answers `frame stats` (the lifecycle family's handler; nil: this core cannot).
 	Stats service.Handler
+	// Leased says whether something is reading a device's frames now (nil: this core cannot tell).
+	Leased func(ctx context.Context, device model.DeviceID) bool
 	// live and last are the capture verbs' own memory (media_motion_store.go): a started export's record, and each caller's last stop.
 	live    map[string]liveRecord
 	last    map[string]*lastStop

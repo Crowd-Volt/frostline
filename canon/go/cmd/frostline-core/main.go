@@ -337,6 +337,7 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 		Autopsy: hostfacts.NewAutopsy(), Threads: pyruntime.Runtime{CLI: bridge.r},
 		Media: hostfacts.OpenMedia(state, uid, bridge.owners), Seal: workspace.Sealed, Frame: hostfacts.OpenClock(state, uid, bridge.owners),
 		URL: hostfacts.OpenURLDevice(state, uid, bridge.owners), Probe: hostfacts.NewProbeFiles(), Forwards: hostfacts.NewForwards(state, bridge.owners),
+		Leased:  hostfacts.FramesLeased(state, uid, bridge.owners),
 		Browser: &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},
 	}
 	lifecycle.WaitScreen, lifecycle.Reads.Capture = verbs.WaitScreen(), verbs.CaptureState
@@ -344,7 +345,7 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 	family := verbs.Family()
 	asked := &webgl.Watch{Logs: verbs.Logs, Apps: hostfacts.WebGLApps{State: state, UID: uid}} // an app that asked for WebGL: `look` and `down`
 	if lifecycle.Down != nil {
-		lifecycle.Down.WebGL = asked
+		lifecycle.Down.WebGL, lifecycle.Down.InUse = asked, verbs.InUse
 	}
 	family.Verbs = append(family.Verbs, lookNative(verbs, bridge, state, uid, asked))
 	observeverbs.GiveUsage(family.Verbs)

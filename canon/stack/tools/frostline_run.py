@@ -430,7 +430,7 @@ ORIENTATIONS = ('portrait', 'upside-down', 'landscape-left', 'landscape-right', 
 DEVICE_REPLY_FIELDS = {
     'up': ('state', 'session', 'device', 'ready_by', 'ui', 'already'),
     'down': ('state', 'session', 'stopped', 'cleanup_verified'),
-    'relaunch': ('generation', 'relaunch_s', 'home_by'),
+    'relaunch': ('generation', 'relaunch_s', 'home_by', 'restarted', 'session'),
     'device_rotate': ('device', 'interface', 'interface_before', 'followed'),
     'device_appearance': ('appearance', 'applied_scenes', 'settled'),
     'inspect': ('session', 'state', 'device', 'ready_by', 'remaining_s', 'app_alive', 'supervisor_alive', 'profile'),
@@ -468,6 +468,10 @@ def teardown_reply(reply: dict[str, Any]) -> dict[str, Any]:
 def device_reply(op, reply):
     if op in DEVICE_REPLY_FIELDS:
         out = dict(ok=True, **project_scalars(reply, DEVICE_REPLY_FIELDS[op]))
+        if op in ('up', 'relaunch', 'inspect') and isinstance(gl := reply.get('webgl'), dict):   # the core's word on WebGL
+            out['webgl'] = project_scalars(gl, ('on', 'next_up', 'by'))
+            if isinstance(note := reply.get('webgl_note'), str):
+                out['webgl_note'] = note[:800]
         if op == 'down':
             out.update(teardown_reply(reply))
             if isinstance(reply.get('shutdown_resources'), dict):

@@ -41,6 +41,9 @@ type Down struct {
 	Exit func(ctx context.Context, pid int, within time.Duration) (bool, error)
 	// WebGL files an app that asked for WebGL in a launch without it (nil: nothing watches).
 	WebGL *webgl.Watch
+	// InUse says why the call's device is in the middle of something that ends with its launch (a recording, a forward), ""
+	// when nothing is; `relaunch` asks before it starts a device again (nil: nothing to ask).
+	InUse func(ctx context.Context, c *service.Request) string
 	// ups are the launches in flight (Family shares them with up).
 	ups *launches
 	Reads

@@ -23,8 +23,8 @@ const (
 	// Mark is the bridge's line for a refused WebGL request.
 	Mark = "frostline-webgl-wanted"
 	// LookNote is what the one look that tells the agent says.
-	LookNote = "this app asked for WebGL, which this launch has off. Run `frostline down`, then `up` it again: from then on it " +
-		"starts with WebGL on (`--variant nowebgl` keeps it off)."
+	LookNote = "this app asked for WebGL, which this launch has off. Run `frostline relaunch`: it restarts the device with WebGL " +
+		"on, and every later `up` of the app starts with it (`--variant nowebgl` keeps it off)."
 	// DownNote is what `down` says when no look had told the agent.
 	DownNote = "this app asked for WebGL, which this launch had off: from its next `up` it starts with WebGL on " +
 		"(`--variant nowebgl` keeps it off)."

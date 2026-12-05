@@ -1,0 +1,241 @@
+package lifecycleverbs
+
+// A launch keeps what its `up` started it with, so a WebGL setting saved or learned since then reaches the app only through
+// a new launch. `relaunch` makes one itself (the core's own `down` and `up`, same device, same saved app data, the words the
+// launch's `up` was given), unless the device holds something a new launch would end.
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/domain/lifecycle"
+	"frostline/domain/status"
+	"frostline/schema"
+	"frostline/service"
+)
+
+// keptField is where a session record keeps what a relaunch that starts the device again needs of its `up`.
+const keptField = "up_words"
+
+// keptUp is that: the words of the call (nil when it was given launch secrets, which are never kept), the WebGL setting it
+// started the app with ("on", "off", "" for none), and the app it started.
+type keptUp struct {
+	Words  map[string]any `json:"words,omitempty"`
+	WebGL  string         `json:"webgl,omitempty"`
+	Bundle string         `json:"bundle,omitempty"`
+	Source string         `json:"source,omitempty"`
+}
+
+// onceWords are the words of an `up` that must not be done a second time, or that name this launch alone: a snapshot or
+// another device's data copied in, a clear, a session name (single use), and how the call itself waited.
+var onceWords = []string{"from_device", "take_over_data", "clear_state", "force", "keychain", "keep_keychain", "name", //nolint:gochecknoglobals // a fixed list
+	"no_wait", "standby", "standby_idle", "deadline"}
+
+// sessionFacts is what of a session record the restart reads.
+type sessionFacts struct {
+	Kept *keptUp `json:"up_words"`
+	App  struct {
+		BundleID string `json:"bundle_id"`
+		Source   string `json:"source"`
+	} `json:"app"`
+	AppData struct {
+		Store string `json:"store"`
+	} `json:"app_data"`
+	ID         string          `json:"id"`
+	ExecHost   json.RawMessage `json:"exec_host"`
+	DevOverlay json.RawMessage `json:"dev_overlay"`
+}
+
+func webglWord(setting lifecycle.WebGLSetting, found bool) string {
+	switch {
+	case !found:
+		return ""
+	case setting.On:
+		return "on"
+	}
+	return "off"
+}
+
+// upWords are a call's words as a later `up` takes them again; ok is false for a launch with secrets.
+func upWords(args *schema.UpArgs, uploaded string, secrets int) (words map[string]any, ok bool) {
+	if secrets > 0 || args.Secrets != nil || len(args.SecretEnv) > 0 || slices.ContainsFunc(args.AppArg, func(a schema.LaunchArg) bool { return a.Secret != nil }) {
+		return nil, false
+	}
+	raw, err := json.Marshal(args)
+	words = map[string]any{}
+	if err != nil || json.Unmarshal(raw, &words) != nil {
+		return nil, false
+	}
+	for _, word := range onceWords {
+		delete(words, word)
+	}
+	if uploaded != "" { // an uploaded app folder is in the registry now: the next up takes it from there
+		delete(words, "target")
+		words["app"] = uploaded
+	}
+	return words, true
+}
+
+// keepUp writes on the record of the session an `up` made what a relaunch would need to make it again. What cannot be kept
+// only means a later relaunch says to run `down` and `up`.
+func (h *Up) keepUp(ctx context.Context, key, session string, args *schema.UpArgs, uploaded string, secrets int) {
+	if h.Sessions == nil || h.WebGL == nil || session == "" {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	raw, found, err := h.Sessions.Get(ctx, key)
+	var facts sessionFacts
+	if err != nil || !found || json.Unmarshal(raw, &facts) != nil || facts.ID != session {
+		return
+	}
+	kept := keptUp{Bundle: facts.App.BundleID, Source: facts.App.Source}
+	kept.Words, _ = upWords(args, uploaded, secrets)
+	kept.WebGL = webglWord(h.WebGL.WebGLSetting(facts.App.BundleID))
+	doc, err := json.Marshal(map[string]any{keptField: kept})
+	if err != nil {
+		return
+	}
+	id, _ := json.Marshal(session) //nolint:errchkjson // a string
+	_, _ = h.Sessions.Merge(ctx, key, doc, []string{keptField}, map[string]json.RawMessage{"id": id})
+}
+
+// restartPlan is a relaunch that has to make a new launch: the words of the next `up` and why.
+type restartPlan struct {
+	words   map[string]any
+	by      string
+	session string // the launch that was judged: nothing else is stopped
+	on      bool
+}
+
+// restartFor says whether this relaunch must start the device again to apply the WebGL setting of its app: plan is nil when
+// the running launch already has it, and held says why a launch that lacks it is left running.
+func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *schema.RelaunchArgs, key string) (plan *restartPlan, held string) {
+	if h.Down == nil || h.Down.Sessions == nil {
+		return nil, ""
+	}
+	raw, found, err := h.Down.Sessions.Get(ctx, key)
+	if err != nil || !found {
+		return nil, ""
+	}
+	setting, device, has := h.webglOf(raw)
+	var facts sessionFacts
+	if !has || device.On == nil || *device.On == setting.On || json.Unmarshal(raw, &facts) != nil {
+		return nil, ""
+	}
+	kept := facts.Kept
+	switch {
+	case kept == nil:
+		return nil, "this core does not know what the device's `up` was given"
+	case kept.Bundle == facts.App.BundleID && kept.WebGL == webglWord(setting, true):
+		return nil, "" // its up had this setting already and the app did not take it: another launch would not either
+	case c.Origin == wire.OriginGated:
+		return nil, "it is a step of another command"
+	case args.App != nil || deref(args.Until) == "first-ui" || c.InputFile != nil: // the front fills --until's default, ready
+		return nil, "relaunch --app and --until restart only the app (a plain `frostline relaunch` restarts the device)"
+	case kept.Bundle != facts.App.BundleID || kept.Source != facts.App.Source:
+		return nil, "the app was switched since the device's `up`"
+	case kept.Words == nil:
+		return nil, "the launch was given secrets, which are not kept"
+	case facts.AppData.Store == "":
+		return nil, "the launch keeps no app data, which a new launch would lose"
+	case given(facts.DevOverlay):
+		return nil, "the launch runs a development overlay"
+	case given(facts.ExecHost):
+		return nil, "the device is an exec host"
+	}
+	if h.Owners != nil && key != soloKey {
+		for _, owner := range h.Owners(ctx).Owners(key) {
+			if string(owner) != c.Session {
+				return nil, "an agent session other than this call's holds the device"
+			}
+		}
+	}
+	if h.Down.InUse != nil {
+		if why := h.Down.InUse(ctx, c); why != "" {
+			return nil, why
+		}
+	}
+	words := maps.Clone(kept.Words)
+	if variant, ok := words["variant"].(string); ok { // the saved setting decides, and the restart saves none
+		if variant = lifecycle.WithoutWebGL(variant); variant == "" {
+			delete(words, "variant")
+		} else {
+			words["variant"] = variant
+		}
+	}
+	if args.ClearState != nil && *args.ClearState {
+		words["clear_state"] = true
+	}
+	return &restartPlan{words: words, session: facts.ID, on: setting.On, by: setting.By}, ""
+}
+
+// given says whether a record's field holds something.
+func given(field json.RawMessage) bool {
+	text := string(field)
+	return text != "" && text != "null" && text != "false" && text != "{}"
+}
+
+// restart stops the device and starts it again with plan's words, as the caller, and answers as `relaunch`.
+func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time.Time, device string, plan *restartPlan) (service.Reply, error) {
+	step := func(ctx context.Context, verb string, words map[string]any, handle service.Handler, decode service.ArgsDecoder) (map[string]any, *service.Failure) {
+		raw, err := json.Marshal(words)
+		if err != nil {
+			return nil, cliFail("internal", err.Error(), nil)
+		}
+		args, err := decode(raw)
+		if err != nil {
+			return nil, cliFail("internal", "relaunch could not make its own "+verb+": "+err.Error(), nil)
+		}
+		sub := lentCall(c, device, verb, args)
+		sub.Reply, sub.Env = wire.ReplyTyped, c.Env
+		reply, err := handle(ctx, sub)
+		if err != nil {
+			return nil, failureOf(err)
+		}
+		if reply.Err != nil {
+			return nil, cliFail(string(reply.Err.Code), reply.Err.Message, nil)
+		}
+		answer := map[string]any{}
+		_ = json.Unmarshal(reply.Result, &answer)
+		if answer["ok"] == false {
+			return nil, cliFail(str(answer, "error"), str(answer, "message"), nil)
+		}
+		return answer, nil
+	}
+	state := "on"
+	if !plan.on {
+		state = "off"
+	}
+	if h.Up == nil || h.Stop == nil || h.DecodeUp == nil || h.DecodeDown == nil {
+		return h.refuseLaunch(c, "relaunch", started, cliFail("internal", "relaunch cannot start the device here", nil)), nil
+	}
+	stopped, f := step(ctx, "down", map[string]any{"why": "relaunch: WebGL " + state, "wait": true, "session": plan.session}, h.Stop, h.DecodeDown)
+	if f != nil {
+		f.Message = "relaunch had to stop the device to turn WebGL " + state + " and could not: " + f.Message
+		return h.refuseLaunch(c, "relaunch", started, f), nil
+	}
+	if stopped["already"] == true || stopped["not_current"] == true { // another call ended or replaced the launch first
+		return h.refuseLaunch(c, "relaunch", started, cliFail("busy", "another call stopped or replaced the device's launch during "+
+			"this relaunch: nothing was started", map[string]any{"next": "frostline status"})), nil
+	}
+	// the device is down now: the up runs to its end even when the caller has gone
+	answer, f := step(context.WithoutCancel(ctx), "up", plan.words, h.Up, h.DecodeUp)
+	if f != nil {
+		f.Message = "relaunch stopped the device to turn WebGL " + state + " and the new launch failed; the device is down: " + f.Message
+		f.Next = "frostline up " + cmp.Or(str(plan.words, "target"), str(plan.words, "app"), "NAME") + "   (the same device keeps its app data)"
+		return h.refuseLaunch(c, "relaunch", started, f), nil
+	}
+	took := h.now().Sub(started).Seconds()
+	answer["restarted"] = true
+	answer["relaunch_s"] = round1(took)
+	answer["webgl"] = map[string]any{"on": plan.on, "by": plan.by}
+	answer["webgl_note"] = "relaunch restarted the device (down, then up) to turn WebGL " + state + " for this app, which a launch " +
+		"takes only at its `up`: it took longer than a relaunch. Same device and app data; appearance, location and rotation " +
+		"set since the earlier `up` are back to its own."
+	return h.reply(c, "relaunch", started, answer, func(m status.Marks) []string { return relaunchLines(m, answer) })
+}

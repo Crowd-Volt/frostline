@@ -7,6 +7,7 @@ import (
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/render"
+	"frostline/schema"
 	"frostline/service"
 	agentsession "frostline/session"
 )
@@ -112,7 +113,10 @@ func (d *Deps) Family() service.Family {
 	d.stats = &Stats{Reads: reads}
 	down.ups = &launches{}
 	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, ups: down.ups, Saved: d.Saved, Reads: reads}
-	relaunch := &Relaunch{Runtime: rt, Add: add, Down: down, Reads: reads}
+	relaunch := &Relaunch{Runtime: rt, Add: add, Down: down, Up: up.Handle, Stop: down.Handle, Reads: reads}
+	if cat, err := schema.Commands(); err == nil {
+		relaunch.DecodeUp, relaunch.DecodeDown = service.SchemaDecoder(&cat, "up"), service.SchemaDecoder(&cat, "down")
+	}
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)
 	test := &Test{Flow: d.Flow, Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}
@@ -129,6 +133,7 @@ func (d *Deps) Family() service.Family {
 	start := func(ctx context.Context) { settleClaims(ctx, agentsession.AccountBook(), down.Sessions) }
 	if d.Fork != nil {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
+		relaunch.Owners = fork.Owners
 		verbs = append(verbs, fork.Native())
 		start = func(ctx context.Context) {
 			settleClaims(ctx, agentsession.AccountBook(), down.Sessions)

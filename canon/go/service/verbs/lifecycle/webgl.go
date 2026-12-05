@@ -110,6 +110,20 @@ func (r *Reads) sayMissingWebGL(ctx context.Context, sessions DownSessions, devi
 	return answer
 }
 
+// sayHeldWebGL is sayMissingWebGL for a relaunch that would have started the device again and held says why it did not.
+func (r *Reads) sayHeldWebGL(ctx context.Context, sessions DownSessions, device, held string, answer map[string]any) map[string]any {
+	answer = r.sayMissingWebGL(ctx, sessions, device, answer)
+	if held == "" || answer["ok"] != true {
+		return answer
+	}
+	note, _ := answer["webgl_note"].(string)
+	if note == "" { // the other direction: set off while this launch has it on
+		note = lifecycle.WebGLStillOn
+	}
+	answer["webgl_note"] = note + " relaunch did not restart the device itself: " + held + "."
+	return answer
+}
+
 // webglLine is up's and relaunch's line about WebGL: "" when the answer says nothing of it.
 func webglLine(o map[string]any) string {
 	if note := str(o, "webgl_note"); note != "" {

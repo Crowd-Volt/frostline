@@ -83,7 +83,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/blob_store.go":          35723,
 	"cmd/frostline-core/device_broker_linux.go": 8230,
 	"cmd/frostline-core/enroll_handler.go":      7420,
-	"cmd/frostline-core/main.go":                16499, // +63: the saved WebGL settings `up`, status and `app list` read; +24: the sealer motion's plot is handed back through; +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start); +265: the WebGL watch look and down share
+	"cmd/frostline-core/main.go":                16596, // +97: what a relaunch that restarts the device asks is in use; +63: the saved WebGL settings `up`, status and `app list` read; +24: the sealer motion's plot is handed back through; +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start); +265: the WebGL watch look and down share
 	"cmd/frostline-core/observe_history.go":     1753,
 	"cmd/frostline-core/observe_look.go":        13248, // +226: webgl_note on the labels reply
 	"cmd/frostline-core/observe_look_early.go":  2036,

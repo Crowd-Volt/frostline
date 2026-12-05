@@ -60,8 +60,11 @@ type WebGLDevice struct {
 
 // WebGLNotInLaunch is what `relaunch`, and an `up` of a running device, say of a launch without the WebGL the app's next
 // up takes.
-const WebGLNotInLaunch = "WebGL is not on in this launch, and relaunch does not add it (a launch keeps what `up` started " +
-	"it with). Run `frostline down`, then `up` the app again: it starts with WebGL on (`--variant nowebgl` keeps it off)."
+const WebGLNotInLaunch = "WebGL is not on in this launch (a launch keeps what `up` started it with). Run `frostline down`, " +
+	"then `up` the app again: it starts with WebGL on (`--variant nowebgl` keeps it off)."
+
+// WebGLStillOn is what `relaunch` says of a launch with WebGL on whose app has it saved off.
+const WebGLStillOn = "WebGL is still on in this launch; the app's saved setting is off from the next `up`."
 
 // Device is the setting beside the running launch: on says whether that launch has WebGL, known whether one could be read.
 func (s WebGLSetting) Device(on, known bool) WebGLDevice {
@@ -85,7 +88,7 @@ func (s WebGLSetting) DeviceSentence(d WebGLDevice) string {
 	case d.NextUp == nil:
 		return s.Sentence()
 	case d.Missing():
-		return "off in this launch, on at next up (" + s.By + "); relaunch does not add it: frostline down, then up"
+		return "off in this launch, on at next up (" + s.By + "); relaunch restarts the device to add it when it can"
 	case d.On != nil && *d.On:
 		return "on in this launch, off at next up (" + s.By + ")"
 	case s.On:

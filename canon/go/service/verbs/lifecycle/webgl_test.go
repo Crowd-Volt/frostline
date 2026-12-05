@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -51,6 +52,10 @@ func (r appRecord) Get(context.Context, string) ([]byte, bool, error) {
 	return []byte(r.doc), r.doc != "", nil
 }
 func (appRecord) Changed(string) <-chan struct{} { return nil }
+
+func (appRecord) Merge(context.Context, string, []byte, []string, map[string]json.RawMessage) (bool, error) {
+	return true, nil
+}
 
 func upWithVariant(t *testing.T, variant string, origin wire.Origin, started *ports.Launch, doc string, box *savedWebGL) map[string]any {
 	t.Helper()
@@ -191,6 +196,11 @@ func TestStatusSaysWebGLIsOnOnlyForALaunchThatHasIt(t *testing.T) {
 // relaunched runs one `relaunch` of a device whose record is learnedRecord and answers with its reply.
 func relaunched(t *testing.T, h *Relaunch) (string, map[string]any) {
 	t.Helper()
+	return relaunchedOn(t, h, "")
+}
+
+func relaunchedOn(t *testing.T, h *Relaunch, device string) (string, map[string]any) {
+	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)
@@ -200,7 +210,7 @@ func relaunched(t *testing.T, h *Relaunch) (string, map[string]any) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &strings.Builder{}, Args: args}
+	c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &strings.Builder{}, Args: args, Device: wire.DeviceID(device)}
 	if _, err := h.Handle(t.Context(), c); err != nil {
 		t.Fatal(err)
 	}
@@ -229,10 +239,10 @@ func TestRelaunchSaysTheLaunchLacksTheWebGLTheNextUpTakes(t *testing.T) {
 		out, answer := relaunched(t, h)
 		gl, _ := answer["webgl"].(map[string]any)
 		note, _ := answer["webgl_note"].(string)
-		if c.told != (note == lifecycle.WebGLNotInLaunch) || c.told != (gl != nil && gl["on"] == false && gl["next_up"] == true) {
+		if c.told != strings.HasPrefix(note, lifecycle.WebGLNotInLaunch) || c.told != (gl != nil && gl["on"] == false && gl["next_up"] == true) {
 			t.Fatalf("%s answered %s", name, out)
 		}
-		if line := webglLine(answer); c.told != strings.Contains(line, "relaunch does not add it") {
+		if line := webglLine(answer); c.told != strings.Contains(line, "Run `frostline down`") {
 			t.Fatalf("%s printed %q", name, line)
 		}
 	}
@@ -250,7 +260,7 @@ func TestRelaunchFilesARequestNoLookRead(t *testing.T) {
 		return fake.ReportOf(`{"ok":true,"relaunch_s":1}`), nil
 	}}
 	out, answer := relaunched(t, &Relaunch{Runtime: runtime, Down: down, Reads: Reads{WebGL: box}})
-	if !box.rows["com.example.a"] || answer["webgl_note"] != lifecycle.WebGLNotInLaunch {
+	if !box.rows["com.example.a"] || !strings.HasPrefix(fmt.Sprint(answer["webgl_note"]), lifecycle.WebGLNotInLaunch) {
 		t.Fatalf("filed %v, answered %s", box.rows, out)
 	}
 }

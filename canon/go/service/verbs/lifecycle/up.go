@@ -1,6 +1,7 @@
 package lifecycleverbs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,7 +57,14 @@ type Relaunch struct {
 	Add     *Add
 	// Down is the core's `down`, for its sessions and its WebGL watch, which relaunch shares (nil: neither).
 	Down *Down
+	// Up and Stop are the core's `up` and `down`, which start a device again to apply a setting only a new launch takes, and
+	// DecodeUp and DecodeDown make their words (nil: relaunch only says so).
+	Up, Stop             service.Handler
+	DecodeUp, DecodeDown service.ArgsDecoder
+	// Owners reads who owns a device (nil: nobody to ask).
+	Owners func(ctx context.Context) SessionOwners
 	Reads
+	restarts namedLocks // one restart of a device at a time, from its check to its new launch
 }
 
 // Native is `relaunch`, ready to register (see Up.Native).
@@ -323,6 +331,8 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		answer := saved.tell(plain(begun.Done))
 		if already, _ := answer["already"].(bool); already {
 			answer = h.sayMissingWebGL(ctx, h.Sessions, tgt.Device, answer)
+		} else if ok, _ := answer["ok"].(bool); ok {
+			h.keepUp(ctx, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), args, spec.AppPath, len(c.LaunchSecrets))
 		}
 		return h.answerLaunch(c, "up", started, answer, upLines)
 	}
@@ -347,7 +357,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
 	}
-	return h.answerLaunch(c, "up", started, saved.tell(plain(finished)), upLines)
+	answer := saved.tell(plain(finished))
+	if ok, _ := answer["ok"].(bool); ok {
+		h.keepUp(ctx, key, begun.Session, args, spec.AppPath, len(c.LaunchSecrets))
+	}
+	return h.answerLaunch(c, "up", started, answer, upLines)
 }
 
 // progress is the call's view of its own wait: nothing for a call that has no stderr or whose environment says no progress.
@@ -561,17 +575,27 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 		// a request no look has read yet: the generation this relaunch ends takes its log with it
 		h.Down.WebGL.Check(ctx, tgt.Device, "")
 	}
+	unlock := h.restarts.lock(cmp.Or(tgt.Device, soloKey))
+	defer unlock() // a relaunch that waited here reads the launch the other one made
+	plan, held := h.restartFor(ctx, c, args, cmp.Or(tgt.Device, soloKey))
+	if plan != nil {
+		return h.restart(ctx, c, started, tgt.Device, plan)
+	}
 	res, err := h.Runtime.Relaunch(ctx, tgt, &spec)
 	if err != nil {
 		return h.refuseLaunch(c, "relaunch", started, failureOf(err)), nil
 	}
-	return h.answerLaunch(c, "relaunch", started, h.sayMissingWebGL(ctx, sessions, tgt.Device, plain(res)), relaunchLines)
+	return h.answerLaunch(c, "relaunch", started, h.sayHeldWebGL(ctx, sessions, tgt.Device, held, plain(res)), relaunchLines)
 }
 
 // relaunchLines is frostline_human.RENDER.relaunch (no colour).
 func relaunchLines(m status.Marks, o map[string]any) []string {
 	took, _ := o["relaunch_s"].(float64)
-	lines := []string{m.OK + " Relaunched  (" + status.HumanTime(took) + ")"}
+	did := " Relaunched  ("
+	if o["restarted"] == true {
+		did = " Restarted the device  ("
+	}
+	lines := []string{m.OK + did + status.HumanTime(took) + ")"}
 	if line := webglLine(o); line != "" {
 		lines = append(lines, line)
 	}
