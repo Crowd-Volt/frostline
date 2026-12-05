@@ -65,8 +65,56 @@ func (s webglSaved) tell(answer map[string]any) map[string]any {
 	return answer
 }
 
-// webglLine is up's line about WebGL: "" when its answer says nothing of it.
+// webglOf is the saved WebGL setting of a session record's app beside what its launch started with. found is false for an
+// app with no setting.
+func (r *Reads) webglOf(session []byte) (setting lifecycle.WebGLSetting, device lifecycle.WebGLDevice, found bool) {
+	var doc struct {
+		App struct {
+			BundleID string `json:"bundle_id"`
+		} `json:"app"`
+		State string `json:"state"`
+		Run   string `json:"run"`
+	}
+	if r.WebGL == nil || json.Unmarshal(session, &doc) != nil || doc.App.BundleID == "" {
+		return setting, device, false
+	}
+	if setting, found = r.WebGL.WebGLSetting(doc.App.BundleID); !found {
+		return setting, device, false
+	}
+	on, known := false, false
+	if doc.State == "ready" || doc.State == "relaunching" { // only a running launch has the app
+		on, known = r.WebGL.LaunchWebGL(doc.Run)
+	}
+	return setting, setting.Device(on, known), true
+}
+
+// sayMissingWebGL puts in an answer about a running device that its launch lacks the WebGL the app's next up takes:
+// `relaunch`, and an `up` that found the app already running, start no new launch, so neither applies a setting saved or
+// learned since the launch's `up`. device is the call's; the answer's own names the one a call left to be picked.
+func (r *Reads) sayMissingWebGL(ctx context.Context, sessions DownSessions, device string, answer map[string]any) map[string]any {
+	key := cmp.Or(str(answer, "device"), device, soloKey)
+	if key == "auto" {
+		key = soloKey
+	}
+	if ok, _ := answer["ok"].(bool); !ok || sessions == nil {
+		return answer
+	}
+	raw, found, err := sessions.Get(ctx, key)
+	if err != nil || !found {
+		return answer
+	}
+	if _, gl, has := r.webglOf(raw); has && gl.Missing() {
+		answer["webgl"] = map[string]any{"on": false, "next_up": true, "by": gl.By}
+		answer["webgl_note"] = lifecycle.WebGLNotInLaunch
+	}
+	return answer
+}
+
+// webglLine is up's and relaunch's line about WebGL: "" when the answer says nothing of it.
 func webglLine(o map[string]any) string {
+	if note := str(o, "webgl_note"); note != "" {
+		return "  WebGL       " + note
+	}
 	if warning := str(o, "webgl_warning"); warning != "" {
 		return "  WebGL       " + warning
 	}

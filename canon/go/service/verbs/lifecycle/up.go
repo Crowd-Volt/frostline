@@ -54,6 +54,8 @@ func (h *Up) Native() service.Native {
 type Relaunch struct {
 	Runtime ports.Booter
 	Add     *Add
+	// Down is the core's `down`, for its sessions and its WebGL watch, which relaunch shares (nil: neither).
+	Down *Down
 	Reads
 }
 
@@ -318,7 +320,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	saved := h.saveWebGL(ctx, c, deref(args.Variant), tgt.Device, &begun)
 	if begun.Done != nil {
-		return h.answerLaunch(c, "up", started, saved.tell(plain(begun.Done)), upLines)
+		answer := saved.tell(plain(begun.Done))
+		if already, _ := answer["already"].(bool); already {
+			answer = h.sayMissingWebGL(ctx, h.Sessions, tgt.Device, answer)
+		}
+		return h.answerLaunch(c, "up", started, answer, upLines)
 	}
 	made = begun.Session
 	if r := h.read(ctx, tgt.Device); claimed && made != "" && r != nil && str(r.doc, "id") == made {
@@ -549,17 +555,27 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 		}
 		spec.AppPath = path
 	}
+	var sessions DownSessions
+	if h.Down != nil {
+		sessions = h.Down.Sessions
+		// a request no look has read yet: the generation this relaunch ends takes its log with it
+		h.Down.WebGL.Check(ctx, tgt.Device, "")
+	}
 	res, err := h.Runtime.Relaunch(ctx, tgt, &spec)
 	if err != nil {
 		return h.refuseLaunch(c, "relaunch", started, failureOf(err)), nil
 	}
-	return h.answerLaunch(c, "relaunch", started, plain(res), relaunchLines)
+	return h.answerLaunch(c, "relaunch", started, h.sayMissingWebGL(ctx, sessions, tgt.Device, plain(res)), relaunchLines)
 }
 
 // relaunchLines is frostline_human.RENDER.relaunch (no colour).
 func relaunchLines(m status.Marks, o map[string]any) []string {
 	took, _ := o["relaunch_s"].(float64)
-	return []string{m.OK + " Relaunched  (" + status.HumanTime(took) + ")"}
+	lines := []string{m.OK + " Relaunched  (" + status.HumanTime(took) + ")"}
+	if line := webglLine(o); line != "" {
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 var errUploadName = errors.New("the directory source must be an absolute .app path")

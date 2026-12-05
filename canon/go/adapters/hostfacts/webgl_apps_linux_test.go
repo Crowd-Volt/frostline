@@ -115,3 +115,46 @@ func TestTheSavedSettingOutlivesARequest(t *testing.T) {
 	}
 	expect(lifecycle.WebGLSetting{}, false)
 }
+
+// The launch of a run has WebGL when the runner said so on its stdout; a record that is a link, or none, says nothing.
+func TestALaunchHasWebGLWhenTheRunnerSaidSo(t *testing.T) {
+	apps, _ := webGLBox(t)
+	run := filepath.Join(apps.State, "runs", "r1")
+	if err := os.MkdirAll(filepath.Join(run, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(run, "run", "launch.stdout")
+	expect := func(on, known bool) {
+		t.Helper()
+		if gotOn, gotKnown := apps.LaunchWebGL(run); gotOn != on || gotKnown != known {
+			t.Fatalf("on=%v known=%v, want %v %v", gotOn, gotKnown, on, known)
+		}
+	}
+	expect(false, false) // no record yet
+	for text, on := range map[string]bool{
+		"webgl: WKWebView WebGL on (Indium Metal layer)\n":                    true,
+		"canon3 webkit bridge on\nwebgl: WKWebView WebGL on (x)\n{}\n":        true,
+		"canon3 webkit bridge on\n":                                           false,
+		`{"app_args": "webgl: WKWebView WebGL on"}` + "\n":                    false,
+		"frostline: variant webgl ignored: the WebKit bridge is off\nready\n": false,
+	} {
+		if err := os.WriteFile(record, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		expect(on, true)
+	}
+	elsewhere := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(elsewhere, []byte("webgl: WKWebView WebGL on\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, record); err != nil {
+		t.Fatal(err)
+	}
+	expect(false, false)
+	if _, known := apps.LaunchWebGL(t.TempDir()); known {
+		t.Fatal("a folder outside runs was read")
+	}
+}

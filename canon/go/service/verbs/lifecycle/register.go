@@ -112,7 +112,7 @@ func (d *Deps) Family() service.Family {
 	d.stats = &Stats{Reads: reads}
 	down.ups = &launches{}
 	up := &Up{Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, ups: down.ups, Saved: d.Saved, Reads: reads}
-	relaunch := &Relaunch{Runtime: rt, Add: add, Reads: reads}
+	relaunch := &Relaunch{Runtime: rt, Add: add, Down: down, Reads: reads}
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)
 	test := &Test{Flow: d.Flow, Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, Work: tests.Work, Reads: reads}

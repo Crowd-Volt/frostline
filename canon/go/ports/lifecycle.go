@@ -42,6 +42,9 @@ type LifecycleHost interface {
 type WebGLSettings interface {
 	// WebGLSetting is the app's setting; found is false for an app with none.
 	WebGLSetting(bundleID string) (setting lifecycle.WebGLSetting, found bool)
+	// LaunchWebGL says whether the launch whose run folder is run started with WebGL on; known is false when its record
+	// cannot be read.
+	LaunchWebGL(run string) (on, known bool)
 	// SetWebGL saves the setting a caller's `up` gave, over whatever the app had.
 	SetWebGL(bundleID string, on bool) error
 }

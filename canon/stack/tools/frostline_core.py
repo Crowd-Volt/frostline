@@ -707,7 +707,12 @@ def counter_get(s, name):
 
 def counter_set(s, name, value):
     tmp = counter_path(s, name).with_suffix('.tmp')
-    tmp.write_text(str(value))
+    # never group-writable, whatever the umask: the core refuses a counter that is (a team box runs with 002, so the text
+    # command an `up` sends left a counter that failed every later open-url and type of the device as device-failed)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    with os.fdopen(fd, 'w') as f:
+        os.fchmod(fd, 0o644)   # a leftover .tmp keeps the mode it had
+        f.write(str(value))
     os.rename(tmp, counter_path(s, name))
 
 

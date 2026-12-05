@@ -1,28 +1,38 @@
 package lifecycleverbs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/model"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service"
+	"frostline/service/webgl"
 )
 
 type savedWebGL struct {
 	err  error
 	rows map[string]bool
+	runs map[string]bool // a run folder's launch: whether it has WebGL; a run not here cannot be read
 }
 
 func (s *savedWebGL) WebGLSetting(id string) (lifecycle.WebGLSetting, bool) {
 	on, found := s.rows[id]
 	return lifecycle.WebGLSetting{On: on, By: lifecycle.WebGLSet}, found
+}
+
+func (s *savedWebGL) LaunchWebGL(run string) (bool, bool) {
+	on, known := s.runs[run]
+	return on, known
 }
 
 func (s *savedWebGL) SetWebGL(id string, on bool) error {
@@ -130,11 +140,11 @@ func TestStatusAndTheAppListSayTheSavedWebGLSetting(t *testing.T) {
 	t.Parallel()
 	box := &savedWebGL{rows: map[string]bool{"com.example.a": false}}
 	reads := Reads{WebGL: box}
-	body, setting := (&Status{Reads: reads}).withWebGL([]byte(`{"state":"ready"}`), []byte(`{"app":{"bundle_id":"com.example.a"}}`))
-	if setting == nil || !strings.Contains(string(body), `"webgl":{"by":"set","on":false}`) {
+	body, line := (&Status{Reads: reads}).withWebGL([]byte(`{"state":"ready"}`), []byte(`{"app":{"bundle_id":"com.example.a"}}`))
+	if line == "" || !strings.Contains(string(body), `"webgl":{"next_up":false,"by":"set"}`) {
 		t.Fatalf("status answered %s", body)
 	}
-	if got, none := (&Status{Reads: reads}).withWebGL(body[:0], []byte(`{"app":{"bundle_id":"com.example.b"}}`)); none != nil || len(got) != 0 {
+	if got, none := (&Status{Reads: reads}).withWebGL(body[:0], []byte(`{"app":{"bundle_id":"com.example.b"}}`)); none != "" || len(got) != 0 {
 		t.Fatalf("an app with none got %s", got)
 	}
 	a, b := "com.example.a", "com.example.b"
@@ -146,4 +156,137 @@ func TestStatusAndTheAppListSayTheSavedWebGLSetting(t *testing.T) {
 	if !strings.HasSuffix(lines[0], "up replays: --variant lean --minutes 9  WebGL off (set)") || !strings.HasSuffix(lines[1], "up replays: --variant webgl") {
 		t.Fatalf("%q", lines)
 	}
+}
+
+const learnedRecord = `{"id":"s1","state":"ready","run":"/s/runs/r1","app":{"bundle_id":"com.example.a"}}`
+
+// A setting saved since the launch's `up` is not in the running app: status says so, and never that it is on.
+func TestStatusSaysWebGLIsOnOnlyForALaunchThatHasIt(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		runs   map[string]bool
+		record string
+		json   string
+		line   string
+		saved  bool
+	}{
+		"learned since up": {map[string]bool{"/s/runs/r1": false}, learnedRecord,
+			`"webgl":{"on":false,"next_up":true,"by":"set"}`, "off in this launch, on at next up", true},
+		"in the launch": {map[string]bool{"/s/runs/r1": true}, learnedRecord,
+			`"webgl":{"on":true,"by":"set"}`, "on at every up of this app", true},
+		"set off since up": {map[string]bool{"/s/runs/r1": true}, learnedRecord,
+			`"webgl":{"on":true,"next_up":false,"by":"set"}`, "on in this launch, off at next up", false},
+		"unreadable launch": {nil, learnedRecord, `"webgl":{"next_up":true,"by":"set"}`, "on at next up", true},
+		"no running launch": {map[string]bool{"/s/runs/r1": true}, strings.Replace(learnedRecord, "ready", "failed", 1),
+			`"webgl":{"next_up":true,"by":"set"}`, "on at next up", true},
+	} {
+		reads := Reads{WebGL: &savedWebGL{rows: map[string]bool{"com.example.a": c.saved}, runs: c.runs}}
+		body, line := (&Status{Reads: reads}).withWebGL([]byte(`{}`), []byte(c.record))
+		if !strings.Contains(string(body), c.json) || !strings.HasPrefix(line, c.line) {
+			t.Fatalf("%s: %s %q", name, body, line)
+		}
+	}
+}
+
+// relaunched runs one `relaunch` of a device whose record is learnedRecord and answers with its reply.
+func relaunched(t *testing.T, h *Relaunch) (string, map[string]any) {
+	t.Helper()
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := service.NativeDecoders(&cat)["relaunch"]([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &strings.Builder{}, Args: args}
+	if _, err := h.Handle(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	var answer map[string]any
+	if err := json.Unmarshal([]byte(out.String()), &answer); err != nil {
+		t.Fatalf("%v: %q", err, out.String())
+	}
+	return out.String(), answer
+}
+
+func TestRelaunchSaysTheLaunchLacksTheWebGLTheNextUpTakes(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		runs  map[string]bool
+		saved map[string]bool
+		told  bool
+	}{
+		"learned since up":  {map[string]bool{"/s/runs/r1": false}, map[string]bool{"com.example.a": true}, true},
+		"in the launch":     {map[string]bool{"/s/runs/r1": true}, map[string]bool{"com.example.a": true}, false},
+		"set off":           {map[string]bool{"/s/runs/r1": false}, map[string]bool{"com.example.a": false}, false},
+		"no setting":        {map[string]bool{"/s/runs/r1": false}, map[string]bool{}, false},
+		"unreadable launch": {nil, map[string]bool{"com.example.a": true}, false},
+	} {
+		down := &Down{Sessions: appRecord{doc: learnedRecord}}
+		h := &Relaunch{Runtime: &fake.Runtime{}, Down: down, Reads: Reads{WebGL: &savedWebGL{rows: c.saved, runs: c.runs}}}
+		out, answer := relaunched(t, h)
+		gl, _ := answer["webgl"].(map[string]any)
+		note, _ := answer["webgl_note"].(string)
+		if c.told != (note == lifecycle.WebGLNotInLaunch) || c.told != (gl != nil && gl["on"] == false && gl["next_up"] == true) {
+			t.Fatalf("%s answered %s", name, out)
+		}
+		if line := webglLine(answer); c.told != strings.Contains(line, "relaunch does not add it") {
+			t.Fatalf("%s printed %q", name, line)
+		}
+	}
+}
+
+// The log that holds the request ends with the generation: `relaunch` reads it first, so a session with no `look` still
+// files the app, and its answer says the launch lacks it.
+func TestRelaunchFilesARequestNoLookRead(t *testing.T) {
+	t.Parallel()
+	box := &savedWebGL{rows: map[string]bool{}, runs: map[string]bool{"/s/runs/r1": false}}
+	logs := &webglLog{doc: `{"id":"s1","app_run":"/s/launch/r/1","app":{"bundle_id":"com.example.a"}}`}
+	down := &Down{Sessions: appRecord{doc: learnedRecord}, WebGL: &webgl.Watch{Logs: logs, Apps: filing{box}}}
+	runtime := &fake.Runtime{RelaunchFn: func(ports.RunAs, *ports.RelaunchSpec) (ports.Report, error) {
+		logs.gone = true
+		return fake.ReportOf(`{"ok":true,"relaunch_s":1}`), nil
+	}}
+	out, answer := relaunched(t, &Relaunch{Runtime: runtime, Down: down, Reads: Reads{WebGL: box}})
+	if !box.rows["com.example.a"] || answer["webgl_note"] != lifecycle.WebGLNotInLaunch {
+		t.Fatalf("filed %v, answered %s", box.rows, out)
+	}
+}
+
+// `up` of a device that is already up starts nothing, so it says the same.
+func TestUpOfARunningDeviceSaysTheLaunchLacksWebGL(t *testing.T) {
+	t.Parallel()
+	box := &savedWebGL{rows: map[string]bool{"com.example.a": true}, runs: map[string]bool{"/s/runs/r1": false}}
+	done := ports.Launch{Done: ports.Report{"ok": json.RawMessage(`true`), "already": json.RawMessage(`true`)}}
+	if answer := upWithVariant(t, "", wire.OriginCLI, &done, learnedRecord, box); answer["webgl_note"] != lifecycle.WebGLNotInLaunch {
+		t.Fatalf("answered %v", answer)
+	}
+}
+
+type webglLog struct {
+	doc  string
+	gone bool
+}
+
+func (l *webglLog) Session(context.Context, string) ([]byte, error) { return []byte(l.doc), nil }
+
+func (l *webglLog) Open(context.Context, model.GuestPath, string) (ports.LogFile, error) {
+	if l.gone {
+		return nil, os.ErrNotExist
+	}
+	return markedLog{bytes.NewReader([]byte(webgl.Mark + "\n"))}, nil
+}
+
+type markedLog struct{ *bytes.Reader }
+
+func (markedLog) Close() error               { return nil }
+func (markedLog) Identity() (uint64, uint64) { return 1, 1 }
+
+type filing struct{ box *savedWebGL }
+
+func (f filing) AskedForWebGL(_ context.Context, id string) (bool, error) {
+	f.box.rows[id] = true
+	return true, nil
 }

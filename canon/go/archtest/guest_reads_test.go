@@ -45,6 +45,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/webgl_apps_linux.go:AskedForWebGL",           // host: files a bundle id under the pinned agent folder
 		"adapters/hostfacts/webgl_apps_linux.go:SetWebGL",                // host: writes the row of a bundle id under the pinned agent folder
 		"adapters/hostfacts/webgl_apps_linux.go:word",                    // host: reads that row, no link followed, a few bytes
+		"adapters/hostfacts/webgl_apps_linux.go:LaunchWebGL",             // host: the head of the run's launch.stdout, pinned, a regular file, no link followed
 		"adapters/hostfacts/observation_shot_linux.go:SaveScreenshot",    // host: opens the configured host state root
 		"adapters/hostfacts/observation_shot_linux.go:openShotDirectory", // host: the run's host-owned shots folder
 		"adapters/hostfacts/observation_shot_linux.go:SaveEvidence",      // host: opens the configured host state root; writes the failed expectation's files in the pinned run

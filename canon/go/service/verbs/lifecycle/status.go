@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"frostline/api/wire"
-	"frostline/domain/lifecycle"
 	"frostline/domain/limits"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -68,7 +67,7 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	}
 	body = h.withHostRecords(ctx, c, body)
 	body = h.withTrustedRoots(body, device)
-	var webgl *lifecycle.WebGLSetting
+	webgl := ""
 	if read.Found {
 		body, webgl = h.withWebGL(body, sess.Raw)
 	}
@@ -84,8 +83,8 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	if c.Output != wire.OutputJSON {
 		// frostline_human.render as the caller's CLI printed it: no colour, the marks of the caller's locale
 		lines := status.HumanLines(h.statusMarks(c), body)
-		if webgl != nil && len(lines) > 0 {
-			lines = append(lines, "  WebGL   "+webgl.Sentence())
+		if webgl != "" && len(lines) > 0 {
+			lines = append(lines, "  WebGL   "+webgl)
 		}
 		if len(lines) > 0 {
 			if _, err := fmt.Fprintln(c.Stdout, strings.Join(lines, "\n")); err != nil {
@@ -151,32 +150,24 @@ func (h *Status) withTrustedRoots(body []byte, device string) []byte {
 	return merged
 }
 
-// withWebGL adds `webgl`, the saved WebGL setting of the session's app (up --variant webgl or nowebgl set it, or the app
-// asked): what its next up takes. An app with none has no field.
-func (h *Status) withWebGL(body, session []byte) ([]byte, *lifecycle.WebGLSetting) {
-	var doc struct {
-		App struct {
-			BundleID string `json:"bundle_id"`
-		} `json:"app"`
-	}
+// withWebGL adds `webgl`: the saved WebGL setting of the session's app (up --variant webgl or nowebgl set it, or the app
+// asked) beside the running launch (lifecycle.WebGLDevice). An app with no setting has no field. line is what the human
+// form says, "" for no field.
+func (h *Status) withWebGL(body, session []byte) (merged []byte, line string) {
 	var answer map[string]json.RawMessage
-	if h.WebGL == nil || json.Unmarshal(session, &doc) != nil || doc.App.BundleID == "" || json.Unmarshal(body, &answer) != nil || answer == nil {
-		return body, nil
+	setting, device, found := h.webglOf(session)
+	if !found || json.Unmarshal(body, &answer) != nil || answer == nil {
+		return body, ""
 	}
-	setting, found := h.WebGL.WebGLSetting(doc.App.BundleID)
-	if !found {
-		return body, nil
-	}
-	value, err := json.Marshal(setting)
+	value, err := json.Marshal(device)
 	if err != nil {
-		return body, nil
+		return body, ""
 	}
 	answer["webgl"] = value
-	merged, err := json.Marshal(answer)
-	if err != nil {
-		return body, nil
+	if merged, err = json.Marshal(answer); err != nil {
+		return body, ""
 	}
-	return merged, &setting
+	return merged, setting.DeviceSentence(device)
 }
 
 // withCapture adds `capture`, the motion capture state of a live device (`motion status` was its verb): whether a capture runs and what

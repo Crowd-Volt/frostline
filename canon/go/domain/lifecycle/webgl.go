@@ -49,6 +49,51 @@ func (s WebGLSetting) Sentence() string {
 	return "on at every up of this app (set); --variant nowebgl turns it off"
 }
 
+// WebGLDevice is what status, `relaunch` and an `up` of a running device say of the app's saved setting: On is whether
+// the running launch has WebGL (nil: no running launch can be read), NextUp the saved setting when that differs. A launch
+// keeps what its `up` started it with, so a setting saved or learned since reaches the app only through down and up.
+type WebGLDevice struct {
+	On     *bool  `json:"on,omitempty"`
+	NextUp *bool  `json:"next_up,omitempty"`
+	By     string `json:"by"`
+}
+
+// WebGLNotInLaunch is what `relaunch`, and an `up` of a running device, say of a launch without the WebGL the app's next
+// up takes.
+const WebGLNotInLaunch = "WebGL is not on in this launch, and relaunch does not add it (a launch keeps what `up` started " +
+	"it with). Run `frostline down`, then `up` the app again: it starts with WebGL on (`--variant nowebgl` keeps it off)."
+
+// Device is the setting beside the running launch: on says whether that launch has WebGL, known whether one could be read.
+func (s WebGLSetting) Device(on, known bool) WebGLDevice {
+	d := WebGLDevice{By: s.By}
+	next := s.On
+	if known {
+		d.On = &on
+	}
+	if !known || on != s.On {
+		d.NextUp = &next
+	}
+	return d
+}
+
+// Missing says the running launch lacks the WebGL the next up takes.
+func (d WebGLDevice) Missing() bool { return d.On != nil && !*d.On && d.NextUp != nil && *d.NextUp }
+
+// DeviceSentence is the setting as status says it of a device. It says "on" of the running launch only when it has it.
+func (s WebGLSetting) DeviceSentence(d WebGLDevice) string {
+	switch {
+	case d.NextUp == nil:
+		return s.Sentence()
+	case d.Missing():
+		return "off in this launch, on at next up (" + s.By + "); relaunch does not add it: frostline down, then up"
+	case d.On != nil && *d.On:
+		return "on in this launch, off at next up (" + s.By + ")"
+	case s.On:
+		return "on at next up (" + s.By + "); --variant nowebgl turns it off"
+	}
+	return s.Sentence()
+}
+
 // WithoutWebGL is a variant without the words that name a WebGL setting: what a recipe's replay still decides of an app
 // that has a saved one.
 func WithoutWebGL(variant string) string {

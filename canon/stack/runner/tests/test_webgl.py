@@ -78,6 +78,8 @@ class WebGLDecision(unittest.TestCase):
         on, note = launch.webgl_decision({'webgl'}, True)
         self.assertTrue(on)
         self.assertIn("GPU helper", note)
+        # the core reads this line from the run's launch.stdout to say whether the running launch has WebGL
+        self.assertTrue(note.startswith('webgl: WKWebView WebGL on'), note)
         on, note = launch.webgl_decision({'webgl'}, False)
         self.assertFalse(on)
         self.assertIn('ignored', note)
