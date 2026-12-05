@@ -51,6 +51,13 @@ class T(unittest.TestCase):
 '''
 
 
+def setUpModule():
+    # an operator's own wake hook must never run from these tests, in this process or in the ones they start
+    patcher = patch.dict(os.environ, {'FROSTLINE_PR_CHECK_RUNNER_WAKE': ''})
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 class Runner(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
@@ -246,6 +253,17 @@ class T(unittest.TestCase):
         self.assertEqual(mod.runner_env({'FROSTLINE_PORT_RANGE': '1'}), ['FROSTLINE_PORT_RANGE=1'])
         self.assertEqual(mod.runner_env({'FROSTLINE_CLI_QUALITY_BASE': 'x; rm -rf ~'}), [])
         self.assertEqual(mod.runner_env({}), [])
+
+    def test_the_wake_hook_gets_the_pool_before_a_runner_is_chosen(self):
+        called = self.root / 'woken'
+        hook = self.root / 'wake'
+        hook.write_text(f'#!/bin/sh\necho "$@" >> {called}\n[ -e {self.ssh_log} ] || echo before-ssh >> {called}\nexit 3\n')
+        hook.chmod(0o755)
+        rc, out = self.check('--runner', 'fake-host,second-host', '--suite', 's', FROSTLINE_PR_CHECK_RUNNER_WAKE=str(hook),
+                             FL_SECOND_RUNNER_HOME=str(self.runner_home))
+        self.assertEqual(rc, 0, out)
+        self.assertIn(': 3; the check goes on', out)
+        self.assertEqual(called.read_text().splitlines(), ['fake-host second-host', 'before-ssh'])
 
     def test_a_failure_on_the_runner_is_this_runs_failure(self):
         (self.repo / 's/tests/test_bad.py').write_text(FAILING)

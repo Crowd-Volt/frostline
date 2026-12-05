@@ -2379,6 +2379,10 @@ RUNNER_MARK = 'PR-CHECK runner '
 RUNNER_HEARTBEAT = RUNNER_MARK + 'heartbeat'
 RUNNER_ADMITTED = RUNNER_MARK + 'admitted'
 RUNNER_SILENCE_S = 100
+# A runner may be powered only while checks need it. The operator's wake hook, an executable outside the repository, gets the
+# hosts as arguments before one is chosen and starts what is needed; whatever it does, the check goes on as it would without.
+RUNNER_WAKE_ENV = 'FROSTLINE_PR_CHECK_RUNNER_WAKE'      # the hook's path; empty: none (default: ~/.config/frostline/runner-wake if there)
+RUNNER_WAKE_S = 420
 RUNNER_SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
               '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=4']
 # Variables that decide what a check compares against travel with it: a frozen release line sets FROSTLINE_CLI_QUALITY_BASE to its
@@ -2623,9 +2627,25 @@ def runner_lines(stream, silence=RUNNER_SILENCE_S):
             yield line.decode(errors='replace') + '\n'
 
 
+def wake_runners(hosts):
+    hook = os.environ.get(RUNNER_WAKE_ENV)
+    if hook is None:
+        default = Path.home() / '.config/frostline/runner-wake'
+        hook = str(default) if default.is_file() else ''
+    if not hook:
+        return
+    try:
+        rc = subprocess.run([hook, *hosts], stdin=subprocess.DEVNULL, timeout=RUNNER_WAKE_S).returncode
+    except (OSError, subprocess.TimeoutExpired) as e:
+        rc = type(e).__name__
+    if rc != 0:
+        say(f'{RUNNER_MARK}wake hook {hook}: {rc}; the check goes on')
+
+
 def run_on_runner(host, args, fetch=None, *, allow_local=True):
     """Return the runner's exit status, or None when the caller may fall back locally."""
     hosts = runner_hosts(host)
+    wake_runners(hosts)
     if len(hosts) == 1:
         return run_on_selected_runner(hosts[0], args, fetch, allow_local=allow_local)
 
