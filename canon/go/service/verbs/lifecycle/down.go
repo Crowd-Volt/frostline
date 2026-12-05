@@ -250,6 +250,9 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if ask.StartedBefore != nil && !lifecycle.ValidStartedBefore(*ask.StartedBefore) {
 		return h.refuse(c, started, cliFail("usage", fmt.Sprintf("--started-before takes a time in seconds since 1970 (got %v)", *ask.StartedBefore), nil)), nil
 	}
+	// No standby takes the place of an agent's device, nor of a device an agent session holds: a standby is a newer run, which
+	// would end the session's claim and hand its saved data to the next `up` (REVIEW-2180 F1).
+	opts.noRefill = opts.noRefill || c.RunOwnerOnly || c.AgentOwned(string(c.Device))
 	res, err := h.one(ctx, c, string(c.Device), ask, opts, started)
 	if err != nil {
 		return h.refuse(c, started, failureOf(err)), nil

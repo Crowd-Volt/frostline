@@ -56,6 +56,16 @@ func (c *Caller) Holds(device string) (role, ends string, mine bool) {
 	return c.holding(device, c.Session)
 }
 
+// AgentOwned says whether an agent session other than an a-ID's own owns device: one its run started, or one its record names.
+// False without a custody lookup (a handler's test) and for an a-ID, which is its session's by name.
+func (c *Caller) AgentOwned(device string) bool {
+	if c.holding == nil || device == "" || session.IsSessionDevice(device) {
+		return false
+	}
+	_, _, free := c.holding(device, "")
+	return !free
+}
+
 // SetCustody gives c its device lookup, its claim, the claim's settling and the release of claims a person's write ends
 // (serveCall gives Server.holding, Server.claim, Server.launched and Server.release; a handler's test its own).
 func (c *Caller) SetCustody(holding func(device, caller string) (role, ends string, mine bool), claim func(caller string, started *session.Started) error,

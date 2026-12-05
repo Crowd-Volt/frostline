@@ -56,7 +56,7 @@ func newGateBox(t *testing.T) *gateBox {
 		t.Fatal(err)
 	}
 	b := newBoxPark(t, 0, nil, nil, nil, nil, func(cfg *service.Config, state string) {
-		cfg.AgentSessions = agents
+		cfg.AgentSessions, cfg.Sessions = agents, gateRuns{}
 		bridge, ok := cfg.Legacy.(*legacyBridge)
 		if !ok {
 			t.Fatalf("the test box's legacy runner is %T", cfg.Legacy)

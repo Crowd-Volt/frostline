@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"frostline/api/wire"
+	"frostline/domain/model"
 	"frostline/schema"
 	"frostline/service/authz"
 	agentsession "frostline/session"
@@ -22,6 +25,9 @@ const (
 	sessionC       = "sessc"   // an agent session whose record names a device that is not a-sessc
 	deviceOfC      = "named-c" // the device C's record names (`up --device auto` recorded it)
 	unownedDevice  = "plain-b" // a device of the account no agent session owns: d.on("plain-b") is another device of A's
+	sessionK       = "sessk"   // a `--keep` agent session whose connection is gone
+	deviceOfK      = "kept-k"  // a device K's run started and downed before K left: its saved data is K's while K is away
+	runOfK         = "run-kept-k"
 	custodyRefusal = "an agent acts only on its own session's devices"
 	reachRefusal   = "an agent session's call cannot use"
 )
@@ -43,13 +49,37 @@ func custodyRefused(r reply) bool {
 	return strings.Contains(text, custodyRefusal) || strings.Contains(text, reachRefusal)
 }
 
-// agentBook gives the gate box an agent session book with C's record naming deviceOfC.
+// gateRuns is the gate box's runs (service.Sessions): deviceOfK's newest run is K's, ended; no other device runs anything here.
+// Its live count cannot be read, as without a Sessions, so no wait is scaled and no box cap is judged.
+type gateRuns struct{}
+
+func (gateRuns) TimeScale(context.Context, string) (model.TimeScale, error) { return 1, nil }
+func (gateRuns) LiveDevices(context.Context) (int, error) {
+	return 0, errors.New("not read in the gate box")
+}
+func (gateRuns) Current(_ context.Context, device string) (string, bool) {
+	if device == deviceOfK {
+		return runOfK, false
+	}
+	return "", false
+}
+
+// agentBook gives the gate box an agent session book with C's record naming deviceOfC, and K, a `--keep` session that left,
+// whose record holds deviceOfK, started by its run runOfK, which has ended.
 func agentBook(t *testing.T, g *gateBox) {
 	t.Helper()
 	if _, err := g.agents.Start(sessionC, agentsession.StartOptions{Kind: agentsession.KindMCP, Keep: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.agents.Update(sessionC, func(r *agentsession.Record) { r.Device = deviceOfC }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.agents.Start(sessionK, agentsession.StartOptions{Kind: agentsession.KindMCP, Keep: true}); err != nil { // no PID: not connected
+		t.Fatal(err)
+	}
+	if _, err := g.agents.Update(sessionK, func(r *agentsession.Record) {
+		r.Devices = []agentsession.Started{{Name: deviceOfK, Ends: agentsession.EndsSession, Run: runOfK, Created: r.Created}}
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -78,12 +108,20 @@ func TestCodeModeCustodyEveryVerb(t *testing.T) {
 				{"B's a-ID device from an MCP child (a flow, a file)", deviceOfB, sessionA, wire.OriginMCP},
 				{"B's a-ID device under SSH_ORIGINAL_COMMAND", deviceOfB, sessionA, wire.OriginSSHForced},
 				{"B's a-ID device under FROSTLINE_SERVE_CHILD", deviceOfB, sessionA, wire.OriginServe},
+				{"the downed device of kept session K, which is away", deviceOfK, sessionA, wire.OriginCodeMode},
 			} {
 				before := g.spy.ranCount(native.Name)
 				c := agentCall(native.Name, refused.device, args, refused.session, refused.origin)
 				r := g.send(t, native.Name, &c)
 				if !custodyRefused(r) {
 					t.Errorf("%s: a Code Mode call on %s was not refused for custody: exit %+v out %q", native.Name, refused.why, r.exit, r.out+r.errText)
+				}
+				if free := "ask the person to run, in a shell, frostline --device " + refused.device + " up APP"; refused.device == deviceOfK &&
+					strings.Contains(r.out+r.errText, custodyRefusal) && !strings.Contains(r.out+r.errText, free) {
+					t.Errorf("%s: the refusal on %s does not say how a person frees it: %q", native.Name, refused.why, r.out+r.errText)
+				}
+				if refused.device != deviceOfK && strings.Contains(r.out+r.errText, "ask the person") {
+					t.Errorf("%s: the refusal on %s, which no run started, tells a person to free it: %q", native.Name, refused.why, r.out+r.errText)
 				}
 				if g.spy.ranCount(native.Name) != before {
 					t.Errorf("%s ran its handler on %s", native.Name, refused.why)
@@ -93,6 +131,7 @@ func TestCodeModeCustodyEveryVerb(t *testing.T) {
 				{"its own session's device", deviceOfB, sessionB},
 				{"the device its own record names", deviceOfC, sessionC},
 				{"a device no session owns (d.on)", unownedDevice, sessionA},
+				{"the downed device its kept run started, once it is back", deviceOfK, sessionK},
 			} {
 				c := codeModeCall(native.Name, allowed.device, ownArguments(t, native.Name, args, allowed.device, allowed.session), allowed.session)
 				if r := g.send(t, native.Name, &c); custodyRefused(r) {

@@ -280,6 +280,35 @@ func TestAKilledRunnersSessionIsEndedAfterItsTeardown(t *testing.T) {
 	}
 }
 
+// REVIEW-2180 F1: no standby takes the place of a device an agent stops, or of one an agent session holds: a standby is a newer
+// run, which would end the session's claim and hand its saved data to the next `up`. A person's down of a device no agent
+// session holds may refill as before.
+func TestADownLeavesNoStandbyOnAnAgentsDevice(t *testing.T) {
+	for _, c := range []struct {
+		why          string
+		agent, owned bool
+		refill       bool
+	}{
+		{"a person's down of a device no agent session holds", false, false, true},
+		{"an agent's down", true, false, false},
+		{"a person's down of a device an agent session holds", false, true, false},
+	} {
+		t.Run(c.why, func(t *testing.T) {
+			h := newDown(t, map[string]string{"d1": liveDoc})
+			var out bytes.Buffer
+			req := &service.Request{Caller: service.Caller{Principal: member, RunOwnerOnly: c.agent, Session: map[bool]string{true: "sessa"}[c.agent]},
+				Stdout: &out, Output: wire.OutputJSON, Args: downArgs(t, `{}`), Device: "d1"}
+			req.SetCustody(func(string, string) (string, string, bool) { return "", "", !c.owned }, nil, nil, nil)
+			if _, err := h.down().Handle(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.words[0].NoRefill; got == c.refill {
+				t.Errorf("no_refill %v", got)
+			}
+		})
+	}
+}
+
 // Design 2.4 (b): `team remove` downs a member's device by its session, through the front, as the member: a device that is
 // already down answers as stock, and the same words again change nothing (re-runnable).
 func TestATeamRemoveDownIsRerunnable(t *testing.T) {

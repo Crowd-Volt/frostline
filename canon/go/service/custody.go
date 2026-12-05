@@ -94,12 +94,32 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *authz.Deni
 			if w.Session != "" {
 				mine = "this call is agent session " + w.Session + "'s"
 			}
+			next := "use d for your own device, or d.on(\"NAME\") with a device no other agent session owns"
+			if s.startedByAnother(device) { // a person frees what a run started, never an a-ID or a device a record names (REVIEW-2180 F2)
+				next += "; a device another agent session started stays that session's while it is away, until that session ends " +
+					"(a --keep session about 7 days after it left). Only a person can free it sooner: ask the person to run, in a shell, " +
+					"frostline --device " + device + " up APP (its saved data becomes theirs) or frostline --device " + device +
+					" state clear APP"
+			}
 			return &authz.Denial{Rule: custodyRule,
 				Message: fmt.Sprintf("device %s belongs to another agent session and %s: an agent acts only on its own session's devices", device, mine),
-				Next:    "use d for your own device, or d.on(\"NAME\") with a device no other agent session owns"}
+				Next:    next}
 		}
 	}
 	return nil
+}
+
+// startedByAnother says whether device is one an agent session's run started (a claim that holds), the kind a person frees.
+func (s *Server) startedByAnother(device string) bool {
+	if s.cfg.AgentSessions == nil || session.IsSessionDevice(device) {
+		return false
+	}
+	for _, owner := range s.cfg.AgentSessions.Owners(device) {
+		if role, _ := s.cfg.AgentSessions.Holding(owner, device); role == "started" {
+			return true
+		}
+	}
+	return false
 }
 
 // holding is how caller's session holds device (AgentSessions.Holding); a call of no session holds every device no session owns.

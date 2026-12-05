@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -101,18 +102,12 @@ func TestKeeperTearsDownAfterTheGrace(t *testing.T) {
 	}
 }
 
-func TestKeeperStopsForKeptEndedAndUnwatchedSessions(t *testing.T) {
+func TestKeeperStopsForEndedAndUnwatchedSessions(t *testing.T) {
 	store := testStore(t)
 	teardown, _ := fakeTeardown(t)
 	keeper := Keeper{Store: store, Teardown: teardown, Await: func(context.Context, *Record, bool, time.Time) error { return nil }}
 	if stop, _ := keeper.Run(context.Background(), "gone1"); stop != StopEnded {
 		t.Fatalf("missing session: %q", stop)
-	}
-	if _, err := store.Start("kept1", StartOptions{Kind: KindMCP, Keep: true, PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
-	if stop, _ := keeper.Run(context.Background(), "kept1"); stop != StopKept {
-		t.Fatalf("kept session: %q", stop)
 	}
 	if _, err := store.Start("cli1", StartOptions{Kind: KindMCP}); err != nil {
 		t.Fatal(err)
@@ -261,11 +256,9 @@ func TestKeeperYieldsToAReconnect(t *testing.T) {
 	store := testStore(t)
 	teardown, log := fakeTeardown(t)
 	record := goneRecord(t, store, true, 1_799_999_000)
+	stop := errors.New("the test's last wait")
 	keeper := Keeper{Store: store, Teardown: teardown, Clock: func() time.Time { return time.Unix(1_800_000_000, 0) },
-		Await: func(context.Context, *Record, bool, time.Time) error {
-			_, _ = store.Update(record.ID, func(r *Record) { r.Keep = true })
-			return nil
-		}}
+		Await: func(context.Context, *Record, bool, time.Time) error { return stop }}
 	// The keeper sees the connection gone past the grace and waits for the record lock; the reconnect writes a live
 	// connection under that lock first. The keeper must re-read and leave the session alone.
 	unlock, err := store.Lock(record.ID)
@@ -284,9 +277,8 @@ func TestKeeperYieldsToAReconnect(t *testing.T) {
 		}
 		unlock()
 	}()
-	stop, err := keeper.Run(context.Background(), record.ID)
-	if err != nil || stop != StopKept {
-		t.Fatalf("keeper %q %v", stop, err)
+	if got, err := keeper.Run(context.Background(), record.ID); !errors.Is(err, stop) {
+		t.Fatalf("keeper %q %v: it did not wait on the reconnected session", got, err)
 	}
 	if calls := readCalls(t, log); len(calls) != 0 {
 		t.Fatalf("a reconnected session was torn down: %q", calls)
@@ -569,7 +561,8 @@ func TestKeeperStopsTheDevicesTheSessionStarted(t *testing.T) {
 
 // REVIEW-2008d N4: when a session's connection goes, the data of the devices its runs started stays its own (another agent
 // session's state.save or up of them is refused) until its keeper ends it after the grace and clears that data. A `--keep`
-// session's keeper never ends it, so once it disconnects its ended runs hold nothing (root's ruling on REVIEW-2008c N2).
+// session's keeper never ends it, so its ended runs stay its own while it is away, until it reconnects or a person frees them:
+// a person's write of the saved data (Release) or a person's own run of the device.
 func TestALeavingSessionsStartedDataStaysItsUntilItsKeeperEndsIt(t *testing.T) {
 	store := testStore(t)
 	teardown, log := fakeTeardown(t)
@@ -605,8 +598,8 @@ func TestALeavingSessionsStartedDataStaysItsUntilItsKeeperEndsIt(t *testing.T) {
 	}
 	_ = child.Process.Kill()
 	_ = child.Wait()
-	if other("kl7") {
-		t.Error("a --keep session that disconnected still holds its ended kl7")
+	if !other("kl7") || !errors.Is(core.Claim("sessa", "kl7", false), ErrOwned) {
+		t.Error("a --keep session disconnected, and another agent session reaches its ended kl7")
 	}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
 	waits := 0
@@ -626,5 +619,111 @@ func TestALeavingSessionsStartedDataStaysItsUntilItsKeeperEndsIt(t *testing.T) {
 	}
 	if other("gw7") || core.Claim("sessa", "gw7", false) != nil {
 		t.Error("gw7 is still held after sessv's keeper ended it")
+	}
+	if !other("kl7") || !errors.Is(core.Claim("sessa", "kl7", false), ErrOwned) {
+		t.Error("kept sessk's kl7 went free while sessk is away: nothing ends a kept session by time")
+	}
+	if err := core.Release("kl7"); err != nil { // a person cleared or restored kl7's saved data from a shell
+		t.Fatal(err)
+	}
+	if other("kl7") || core.Claim("sessa", "kl7", false) != nil {
+		t.Error("a person's write of kl7's data did not free it from kept sessk")
+	}
+	if _, err := store.Update("sessk", func(r *Record) { // sessk's earlier run of kl8, downed before it left
+		r.Devices = []Started{{Name: "kl8", Ends: EndsSession, Run: "agent-1-kl8", Created: r.Created}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runs["kl8"] = "agent-1-kl8"
+	if !other("kl8") {
+		t.Fatal("kept sessk's ended kl8 is not its own")
+	}
+	runs["kl8"] = "agent-2-kl8" // a person ran kl8 from a shell: the person's run, not sessk's
+	if other("kl8") {
+		t.Error("a person's run of kl8 did not free it from kept sessk")
+	}
+}
+
+// A `--keep` session's keeper ends it KeepHoldSeconds after its connection went, whatever --grace said: until then its devices
+// and the data its runs made stay its own; then it downs them, clears that data and ends the record, as any keeper does. A
+// reconnect before the hold ends keeps it.
+func TestAKeptSessionsKeeperEndsItAfterItsHold(t *testing.T) {
+	store := testStore(t)
+	teardown, log := fakeTeardown(t)
+	gone := exec.CommandContext(t.Context(), "true")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	grace := 5
+	if _, err := store.Start("kept1", StartOptions{Kind: KindMCP, Keep: true, Grace: &grace, PID: gone.Process.Pid}); err != nil {
+		t.Fatal(err)
+	}
+	runs := map[string]string{"kd1": "agent-1-kd1"}
+	core := store.WithCurrent(func(device string) (string, bool) { return runs[device], false })
+	if _, err := store.Update("kept1", func(r *Record) {
+		r.Devices = []Started{{Name: "kd1", Ends: EndsSession, Run: "agent-1-kd1", Created: r.Created}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
+	var deadlines []time.Time
+	keeper := Keeper{Store: store, Teardown: teardown, Clock: clock.Now, Await: func(ctx context.Context, r *Record, live bool, deadline time.Time) error {
+		deadlines = append(deadlines, deadline)
+		if r.GoneAt != nil && clock.now.Before(deadline) && !core.ForeignTo("other")("kd1") {
+			t.Errorf("inside kept1's hold (gone at %v), another session reaches its kd1", *r.GoneAt)
+		}
+		return clock.Await(ctx, r, live, deadline)
+	}}
+	stop, err := keeper.Run(context.Background(), "kept1")
+	if err != nil || stop != StopLeft {
+		t.Fatalf("keeper stopped with %q, %v", stop, err)
+	}
+	if len(deadlines) == 0 || deadlines[len(deadlines)-1] != time.Unix(1_800_000_000+KeepHoldSeconds, 0) {
+		t.Errorf("the hold did not end %d s after the connection went: deadlines %v", KeepHoldSeconds, deadlines)
+	}
+	calls := strings.Join(readCalls(t, log), "\n")
+	if !strings.Contains(calls, "--device kd1 state clear --all --json") || !strings.Contains(calls, "--device a-kept1 down") {
+		t.Errorf("the hold's end did not down and clear what kept1 started: %q", calls)
+	}
+	if store.Read("kept1") != nil {
+		t.Error("kept1 outlived its hold")
+	}
+}
+
+// ReviveKeepers starts a keeper for each watched session whose keeper is gone, never a second one, nor one for the caller's own
+// session or a session with no connection to watch.
+func TestReviveKeepersStartsTheMissingOnes(t *testing.T) {
+	store := testStore(t)
+	dir := t.TempDir()
+	front, started := filepath.Join(dir, "frostline"), filepath.Join(dir, "started")
+	if err := os.WriteFile(front, []byte("#!/bin/sh\necho \"$2\" >> "+started+"\n"), 0o700); err != nil { //nolint:gosec // a test executable
+		t.Fatal(err)
+	}
+	t.Setenv(PipeEnv, "")
+	for _, id := range []ID{"own1", "away1", "held1"} {
+		if _, err := store.Start(id, StartOptions{Kind: KindMCP, Keep: true, PID: os.Getpid()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Start("cli1", StartOptions{Kind: KindMCP}); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.OpenFile(filepath.Join(store.Root(), "held1.keeper.lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil { // #nosec G115 -- a descriptor fits in int
+		t.Fatal(err)
+	}
+	if n := store.ReviveKeepers(t.Context(), front, "own1"); n != 1 {
+		t.Fatalf("revived %d keepers, want 1 (away1)", n)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if data, readErr := os.ReadFile(started); readErr == nil && string(data) == "away1\n" { //nolint:gosec // the test's own file
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("started keepers: %q", data)
+		}
 	}
 }

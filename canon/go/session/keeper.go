@@ -280,6 +280,40 @@ func (s *Store) StartKeeper(ctx context.Context, id ID, client string) (bool, er
 	return true, nil
 }
 
+// StartKeepers starts session id's keeper (StartKeeper) and puts back the keepers of the store's other sessions (ReviveKeepers):
+// what a connection's start runs. The error is id's own keeper's.
+func (s *Store) StartKeepers(ctx context.Context, id ID, client string) error {
+	_, err := s.StartKeeper(ctx, id, client)
+	s.ReviveKeepers(ctx, client, id)
+	return err
+}
+
+// ReviveKeepers starts the keeper of every session in this store's folder that has a connection to watch and no keeper
+// running (its keeper lock is free), but id's, which the caller starts itself: a keeper ends after a day (the front's
+// lifetime for it) and with the box, while a kept session's hold lasts KeepHoldSeconds, so every `frostline mcp` start of
+// the account puts each session's keeper back and a session that left is still ended when its grace or hold is over. It
+// says how many it started; a keeper that cannot start is left for the next start.
+func (s *Store) ReviveKeepers(ctx context.Context, client string, id ID) int {
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		return 0
+	}
+	started := 0
+	for _, entry := range entries {
+		other, isRecord := strings.CutSuffix(entry.Name(), ".json")
+		if !isRecord || !Valid(other) || ID(other) == id {
+			continue
+		}
+		if record := s.Read(ID(other)); record == nil || record.PID <= 0 {
+			continue // nothing to watch (a CLI session ends only by its end), or a record the keeper would only report
+		}
+		if ok, startErr := s.StartKeeper(ctx, ID(other), client); ok && startErr == nil {
+			started++
+		}
+	}
+	return started
+}
+
 // errDownUnfinished keeps a session whose device's down did not finish, so it can be retried.
 var errDownUnfinished = errors.New("the device's down did not finish; the session is kept")
 
@@ -288,9 +322,8 @@ type Stop string
 
 // Keeper outcomes.
 const (
-	StopLeft  Stop = "left"  // the connection was gone for the grace: the device went down and the session ended
+	StopLeft  Stop = "left"  // the connection was gone for the grace (a kept session's: KeepHoldSeconds): the session ended
 	StopEnded Stop = "ended" // the record went (session end)
-	StopKept  Stop = "kept"  // a kept session outlives its connection
 	StopCLI   Stop = "cli"   // no connection to watch: only session end ends it
 	// StopUnreadable is a record the keeper cannot read: it is kept, never taken for an ended session (REVIEW-2017 K3).
 	StopUnreadable Stop = "unreadable"
@@ -329,8 +362,6 @@ func (k *Keeper) Run(ctx context.Context, id ID) (Stop, error) {
 			return StopUnreadable, nil
 		case record == nil:
 			return StopEnded, nil
-		case record.Keep:
-			return StopKept, nil
 		}
 		live, watched := Connected(record)
 		if !watched {
@@ -374,6 +405,14 @@ func graceEnd(record *Record) time.Time {
 	return time.Unix(int64(end), int64((end-float64(int64(end)))*1e9))
 }
 
+// now is the keeper's clock.
+func (k *Keeper) now() time.Time {
+	if k.Clock != nil {
+		return k.Clock()
+	}
+	return time.Now()
+}
+
 // leave tears the session down under its lock, unless a reconnect won in this instant.
 func (k *Keeper) leave(ctx context.Context, id ID) (bool, error) {
 	unlock, err := k.Store.Lock(id)
@@ -382,8 +421,8 @@ func (k *Keeper) leave(ctx context.Context, id ID) (bool, error) {
 	}
 	defer unlock()
 	again := k.Store.Read(id)
-	if again == nil || again.GoneAt == nil || again.Keep {
-		return false, nil
+	if again == nil || again.GoneAt == nil || roundSeconds(k.now())-*again.GoneAt < again.Grace() {
+		return false, nil // ended, reconnected, or made a kept session (a longer grace) since the keeper decided
 	}
 	if live, _ := Connected(again); live {
 		return false, nil

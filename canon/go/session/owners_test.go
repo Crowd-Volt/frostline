@@ -421,7 +421,9 @@ func TestAStartedDevicesClaimHoldsWhileItsRunIsLive(t *testing.T) {
 	if err = core.Launched("sessa", "kx", "agent-3-kx"); err != nil || !slices.Equal(core.Owners("kx"), []ID{"sessa"}) {
 		t.Fatalf("sessa's own relaunch lost its claim: %v %v", err, core.Owners("kx"))
 	}
-	// REVIEW-2008c N2 (root's ruling): an ended run's claim holds only while its session is connected, --keep or not
+	// A --keep session's ended run's claim holds while its record lasts, connected or not: no other agent session reaches the
+	// data of a device it started while it is away (known issue of alpha-4.38.26, closed for 0.1). A session that is not kept
+	// and has no keeper's GoneAt holds it only while connected.
 	gone := exec.CommandContext(t.Context(), "true")
 	if err = gone.Run(); err != nil {
 		t.Fatal(err)
@@ -430,10 +432,25 @@ func TestAStartedDevicesClaimHoldsWhileItsRunIsLive(t *testing.T) {
 	if _, err = plain.Update("sessa", func(r *Record) { r.PID = gone.Process.Pid }); err != nil {
 		t.Fatal(err)
 	}
-	if got := core.Owners("kx"); got != nil {
-		t.Errorf("sessa left, yet its ended kx is owned by %v", got)
+	if got := core.Owners("kx"); !slices.Equal(got, []ID{"sessa"}) || !errors.Is(core.Claim("sessb", "kx", false), ErrOwned) || !core.ForeignTo("sessb")("kx") {
+		t.Errorf("kept sessa left, and another agent session reaches its ended kx: owners %v", got)
 	}
-	if _, err = plain.Update("sessa", func(r *Record) { r.PID = os.Getpid() }); err != nil {
+	if role, ends := core.Holding("sessa", "kx"); role != "started" || ends != EndsSession {
+		t.Errorf("kept sessa, away, does not hold its ended kx: %q %q", role, ends)
+	}
+	if _, err = plain.Update("sessa", func(r *Record) { r.Keep = false }); err != nil {
+		t.Fatal(err)
+	}
+	if got := core.Owners("kx"); !slices.Equal(got, []ID{"sessa"}) { // REVIEW-2180 F7: its keeper (a reboot ended it) marks it when revived
+		t.Errorf("sessa, not kept, left with no keeper's mark, and another session reaches its ended kx: owners %v", got)
+	}
+	if _, err = plain.Update("sessa", func(r *Record) { r.PID = 0 }); err != nil {
+		t.Fatal(err)
+	}
+	if got := core.Owners("kx"); got != nil {
+		t.Errorf("sessa, a CLI session (no connection to watch), still holds its ended kx when not connected: %v", got)
+	}
+	if _, err = plain.Update("sessa", func(r *Record) { r.Keep, r.PID = true, os.Getpid() }); err != nil {
 		t.Fatal(err)
 	}
 	if record := plain.Read("sessa"); record == nil || len(record.Devices) == 0 {

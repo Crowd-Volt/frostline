@@ -80,8 +80,12 @@ const (
 	GraceDefaultSeconds = 120
 	GraceMinSeconds     = 5
 	GraceMaxSeconds     = 3600
-	devicePrefix        = "a-"
-	maxRecordBytes      = 64 << 10
+	// KeepHoldSeconds is a `--keep` session's grace, whatever --grace says: its devices, and the saved data of the devices its
+	// runs started, stay its own for 7 days after its connection went; then its keeper ends it as any session's keeper does
+	// (downs its devices, clears the data its runs made, ends the record), so no name is held for ever.
+	KeepHoldSeconds = 7 * 24 * 3600
+	devicePrefix    = "a-"
+	maxRecordBytes  = 64 << 10
 )
 
 // ID names a session. Its device is a-<ID>, so it is at most 14 characters.
@@ -168,8 +172,11 @@ const (
 // session ends and clears it (REVIEW-2008b L2: as J3 for ids); a device that runs another run since (a person's) is no longer the
 // session's (REVIEW-2017 K1, K2). An ended run's claim holds while the session is connected, and while the keeper ends a
 // session whose connection went (GoneAt, until its grace ends and the keeper clears the data: REVIEW-2008d N4). A `--keep`
-// session's keeper never ends it, so once it disconnects its ended runs' claims hold nothing (root's ruling on REVIEW-2008c
-// N2: a kept session that left squats no name). Only the core knows a device's runs (WithCurrent):
+// session's ended runs' claims hold while its record lasts, connected or not, keeper running or not: no other agent session
+// reaches their data while it is away. Its keeper ends it KeepHoldSeconds after its connection went; before that only its
+// reconnect or a person frees them: a person's run of the device (K1) or a person's write of its saved data (Release). This
+// reverses root's REVIEW-2008c N2 ruling for the 0.1 seal: a kept session that left holds the names it started, at most
+// MaxStarted, for at most KeepHoldSeconds. Only the core knows a device's runs (WithCurrent):
 // without a Current a started claim holds nothing, and the front leaves started devices to the core, which checks every call
 // (REVIEW-2008b L4).
 func (s *Store) holds(r *Record, d *Started) bool {
@@ -184,7 +191,7 @@ func (s *Store) holds(r *Record, d *Started) bool {
 		return false
 	}
 	connected, _ := Connected(r)
-	return live || connected || (!r.Keep && r.GoneAt != nil)
+	return live || connected || r.Keep || r.GoneAt != nil || r.PID > 0 // a watched record its keeper has not marked yet holds too (REVIEW-2180 F7)
 }
 
 // launches is the claims whose launch this core has under way: from the claim (ClaimStarted) to its settling (Launched). It is
@@ -227,8 +234,11 @@ func (r *Record) DeviceName() string {
 	return DeviceOf(r.ID)
 }
 
-// Grace is the record's grace in seconds.
+// Grace is the record's grace in seconds: KeepHoldSeconds for a `--keep` session.
 func (r *Record) Grace() float64 {
+	if r.Keep {
+		return KeepHoldSeconds
+	}
 	if r.GraceS != nil && *r.GraceS > 0 {
 		return float64(*r.GraceS)
 	}
