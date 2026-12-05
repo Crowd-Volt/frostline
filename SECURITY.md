@@ -34,6 +34,33 @@ Read `install-*.sh` before running it. `sudo bash ./install-RELEASE.sh --yes` pe
 - **Apple runtime verification:** `frostline setup` downloads Apple's iOS 26.5 simulator runtime (~8.5 GB) directly from Apple (`gdmf.apple.com`, TLS-pinned to Apple's Root CA SHA-256, and `updates.cdn-apple.com`) without root or an Apple ID, verifies the full archive SHA-256, decrypts in memory, and checks all 524,052 extracted files (727,863 manifest entries) against the kit's pinned SHA-256 manifest before sealing the layer read-only. Any disk snapshot of an installed machine contains Apple's runtime: keep snapshots private to your own account and never publish or share them.
 - **No sudo at run time:** the installer leaves no setuid helper and no sudoers entry, and neither the core nor the front calls `sudo`. The only root service is the namespace service (`frostline-nsd`), which prepares each account's mount namespace, enforces team slot caps, and holds forward leases (`canon/docs/LAUNCHER.md`, `canon/docs/ARBITER.md`). Run Frostline on an isolated VM that holds no unrelated credentials or secrets.
 
+## Team Boxes: What Members Can See of Each Other (0.1)
+
+A team box separates members the way any shared Linux host separates shell accounts. In 0.1 that holds for what a member **does**:
+no member can reach another member's core, devices, state, runs, recordings, screens, apps or serve, or start, stop or drive
+anything of theirs. It does **not** hold for what a member can **see** about the others, or for services a member runs on loopback.
+Measured on a team box with one member as the victim and another as the observer (`canon/valtools/common/xaccount.py`, a
+canary-lite step), these are open in 0.1:
+
+- **Processes and command lines** (#2134). `/proc` is mounted without `hidepid`, so every account can list every other account's
+  processes and read their command lines and status: which apps a member runs, their run folders, and the launcher's arguments,
+  including the `--env NAME=VALUE` settings a launch passes to the app. Launch secrets (`up --secret-env`, `--secret-arg`,
+  `--secrets`) travel in a file the launcher reads and deletes, never on a command line. A `hidepid` mount
+  for team boxes is planned after 0.1; it needs changes in Frostline first, because the core also finds its own processes in `/proc`.
+- **Resource usage** (#2124). The cgroup counters of every account's devices (CPU time, memory, pressure) and the device unit names
+  are readable by every account, so a member can tell when another member's devices run and how hard. No one can change them.
+- **A device's mDNS listener** (#2135). Each device's `mdnsd` listens on UDP 5353 and two other ports on all interfaces. It answers
+  no query from another account (measured), but it is a listener on the box's network that nothing needs.
+- **Loopback services** (#2136). All accounts share the box's loopback, so a service a member starts on `127.0.0.1`, such as a
+  Metro packager or a development server, accepts connections from every other account on the box: they can fetch that member's
+  JavaScript bundle or call its dev server. Socket names in `/proc/net/unix` and files a member leaves in the shared `/tmp` are
+  visible the same way.
+
+**Recommended setup:** give a team box only to people who may see each other's work, the way they would share a build machine. Keep
+secrets out of command lines and out of loopback services; a member who runs a packager or dev server on the box should treat it as
+readable by every member, or run it on their laptop and give the device its port with `frostline net forward PORT` from the
+laptop. People who must not see each other's activity need separate VMs.
+
 ## Out of Scope
 
 - Denial of service caused by an app consuming host CPU, memory, or disk up to configured limits.
