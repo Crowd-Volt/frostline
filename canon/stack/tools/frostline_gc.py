@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import time
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
@@ -825,6 +826,15 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
         os.close(lock)
 
 
+def expire(state_dir: str | os.PathLike, older_than_h: float, now: float | None = None) -> dict:
+    """the account's daily cleanup: the run and launch records not written for OLDER_THAN_H hours that no pin holds go
+    -> {removed_count, refused}"""
+    runs, launch, names = Path(state_dir) / 'runs', launch_roots(state_dir), pins(state_dir)
+    items = plan(runs, launch, [], names, older_than_h, keep=0, now=now, sizes=False)['remove']
+    done, refused = remove(items, runs, launch, names, [])
+    return {'removed_count': len(done), 'refused': refused[:10]}
+
+
 # ---------------------------------------------------------------------------------------------------- host tools (row 15)
 
 # (name, how to find it, the verbs that need it, the install line). A missing one is a warning: the verb says so at use.
@@ -887,3 +897,9 @@ def floor_check(free_gb, floor_gb, margin_gb=5.0):
         return 'warn', saw + ' (%.1f GB of room: one recording or install can cross it)' % (free_gb - floor_gb), \
             'frostline gc --dry-run   (what can go and how much it frees)'
     return 'ok', saw, None
+
+
+if __name__ == '__main__':   # the daily cleanup unit (make_kit412.py): frostline_gc.py STATE HOURS
+    result = expire(sys.argv[1], float(sys.argv[2]))
+    print(json.dumps(result))
+    sys.exit(bool(result['refused']))

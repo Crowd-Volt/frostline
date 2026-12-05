@@ -621,12 +621,15 @@ put('derive/runtime/receipt.template.json', text=(COMBINED / 'receipt.json').rea
 print('derive runtime', len(rows), 'entries (dropped', len(DROP), ')')
 
 # 7. install units, docs placeholder dir
-put('install/systemd/frostline-gc.service', text='[Unit]\nDescription=Frostline: remove launch prefixes and runs older than 7 days\n\n'
-    '[Service]\nType=oneshot\nEnvironment=FROSTLINE_STATE=%S/frostline\nExecStart=/bin/sh -c \'S="$FROSTLINE_STATE"; rc=0; '
-    # a folder that is not there yet (an account that never launched) is nothing to clean, not a failed unit
-    'for d in "$S" "$S/runs" "$S/demoapp-launch/r"; do [ -d "$d" ] || continue; '
-    'if [ "$d" = "$S" ]; then set -- -name "dn-*" -mtime +1; else set -- -mtime +7; fi; '
-    'find "$d" -mindepth 1 -maxdepth 1 "$@" -exec rm -rf {} + || rc=1; done; exit $rc\'\n'
+put('install/systemd/frostline-gc.service', text='[Unit]\nDescription=Frostline: remove launch prefixes, and runs older than 7 days that no pin holds\n\n'
+    '[Service]\nType=oneshot\nEnvironment=FROSTLINE_STATE=%S/frostline\n'
+    # a folder that is not there yet (an account that never launched) is nothing to clean, not a failed unit; every step runs
+    'ExecStart=/bin/sh -c \'S="$FROSTLINE_STATE"; [ -d "$S" ] || exit 0; rc=0; find "$S" -mindepth 1 -maxdepth 1 -name "dn-*" -mtime +1 -exec rm -rf {} + || rc=1; '
+    # records go by gc's own pin rules (PINNED, KEEP, .pin, gc-pins.json): a find of its own removed pinned ones. 192 h is
+    # the age `find -mtime +7` meant
+    '/usr/bin/python3 -IB @PREFIX@/stack/tools/frostline_gc.py "$S" 192 || rc=1; '
+    # what is no record (a test run's .lock file, a link, a hidden folder): gc never lists it, so it goes by its own age
+    'for d in "$S/runs" "$S/demoapp-launch/r"; do [ ! -d "$d" ] || find "$d" -mindepth 1 -maxdepth 1 "(" ! -type d -o -name ".*" ")" -mtime +7 -exec rm -rf {} + || rc=1; done; exit $rc\'\n'
     # canon4.35: and interrupted shared-cache builds whose builder exited, plus views the GC rules let go (frostline _views-gc)
     'ExecStartPost=-/usr/local/bin/frostline _views-gc\n')
 put('install/systemd/frostline-gc.timer', text='[Unit]\nDescription=Frostline daily state cleanup\n\n[Timer]\nOnCalendar=daily\nPersistent=true\n\n'

@@ -26,10 +26,19 @@ def unit_text() -> str:
     raise AssertionError("make_kit412.py no longer writes " + UNIT)
 
 
-def gc_command() -> list[str]:
+def gc_commands(state: Path) -> list[list[str]]:
+    """every ExecStart, as install.sh writes it (@PREFIX@) and the account's manager reads it (%S); the repository's canon
+    folder stands for the kit"""
     start = "ExecStart="
-    line = next(row for row in unit_text().splitlines() if row.startswith(start))
-    return shlex.split(line[len(start) :])
+    return [
+        shlex.split(
+            row[len(start) :]
+            .replace("@PREFIX@", str(BUILDER.parents[2]))
+            .replace("%S", str(state.parent))
+        )
+        for row in unit_text().splitlines()
+        if row.startswith(start)
+    ]
 
 
 class CleanupUnit(unittest.TestCase):
@@ -38,19 +47,24 @@ class CleanupUnit(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name) / "frostline"
 
-    def item(self, rel: str, days: int) -> Path:
+    def item(self, rel: str, days: float) -> Path:
         path = self.state / rel
         path.mkdir(parents=True)
         (path / "record").write_text("x")
         then = time.time() - days * 86400
+        os.utime(path / "record", (then, then))
         os.utime(path, (then, then))
         return path
 
     def run_unit(self) -> "subprocess.CompletedProcess[str]":
         env = dict(os.environ, FROSTLINE_STATE=str(self.state))
-        return subprocess.run(
-            gc_command(), env=env, capture_output=True, text=True, timeout=60
-        )
+        for command in gc_commands(self.state):  # a oneshot unit stops at a failed step
+            done = subprocess.run(
+                command, env=env, capture_output=True, text=True, timeout=60
+            )
+            if done.returncode:
+                break
+        return done
 
     def test_an_account_with_no_state_is_not_a_failure(self) -> None:
         done = self.run_unit()
@@ -71,6 +85,7 @@ class CleanupUnit(unittest.TestCase):
         kept = [
             self.item("dn-new", 0),
             self.item("runs/five-days", 5),
+            self.item("runs/seven-and-a-half-days", 7.5),
             self.item("demoapp-launch/r/five-days", 5),
             self.item("apps", 30),
         ]
@@ -79,11 +94,62 @@ class CleanupUnit(unittest.TestCase):
         self.assertEqual([p.name for p in gone if p.exists()], [])
         self.assertEqual([p.name for p in kept if not p.exists()], [])
 
+    def test_a_pinned_record_stays_however_old(self) -> None:
+        kept = []
+        for folder in ("runs", "demoapp-launch/r"):
+            for marker in ("KEEP", "PINNED", ".pin"):
+                path = self.item(f"{folder}/by-{marker.strip('.')}", 30)
+                (path / marker).write_text("")
+                then = time.time() - 30 * 86400
+                os.utime(path / marker, (then, then))
+                os.utime(path, (then, then))
+                kept.append(path)
+            kept.append(self.item(f"{folder}/listed", 30))
+        (self.state / "gc-pins.json").write_text('["listed"]')
+        gone = self.item("runs/plain", 30)
+        done = self.run_unit()
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual([str(p) for p in kept if not p.exists()], [])
+        self.assertFalse(gone.exists())
+
+    def test_what_is_no_record_goes_by_its_own_age(self) -> None:
+        gone: list[Path] = []
+        kept: list[Path] = []
+        for folder in ("runs", "demoapp-launch/r"):
+            for days, rows in ((9, gone), (5, kept)):
+                hidden = self.item(f"{folder}/.stage-{days}", days)
+                lock = self.state / folder / f"{days}.test.lock"
+                lock.write_text("")
+                link = self.state / folder / f"{days}.link"
+                link.symlink_to(self.state / "apps")
+                then = time.time() - days * 86400
+                for path in (lock, link):
+                    os.utime(path, (then, then), follow_symlinks=False)
+                rows += [hidden, lock, link]
+        target = self.item("apps", 30)
+        done = self.run_unit()
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual([str(p) for p in gone if os.path.lexists(p)], [])
+        self.assertEqual([str(p) for p in kept if not os.path.lexists(p)], [])
+        self.assertTrue((target / "record").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root can delete from any folder")
+    def test_a_prefix_it_cannot_delete_does_not_stop_the_records(self) -> None:
+        locked = self.item("dn-stuck/locked", 3)
+        locked.chmod(0o500)
+        self.addCleanup(locked.chmod, 0o700)
+        then = time.time() - 3 * 86400
+        os.utime(locked.parent, (then, then))
+        old = self.item("runs/old", 9)
+        done = self.run_unit()
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertFalse(old.exists())
+
     @unittest.skipIf(os.geteuid() == 0, "root can delete from any folder")
     def test_an_item_it_cannot_delete_fails_the_unit_and_the_rest_is_still_cleaned(
         self,
     ) -> None:
-        locked = self.item("runs/stuck/locked", 0)
+        locked = self.item("runs/stuck/locked", 10)
         locked.chmod(0o500)
         self.addCleanup(locked.chmod, 0o700)
         then = time.time() - 10 * 86400
