@@ -284,6 +284,7 @@ interface FrostlineSnapshot {
   diff(previous: FrostlineSnapshot, max?: number): FrostlineDiff;
   alerts(max?: number): FrostlineSelection<FrostlineAlert>;
 }
+interface FrostlineEachResult<R> { ok: boolean; failed: string[]; devices: ({ device: string; calls: number; stdout?: string } & ({ ok: true; value: R; ms?: number } | { ok: false; error: string; message: string; next?: string }))[]; call_ms: number }
 interface FrostlineHelpers {
   snapshot(): FrostlineSnapshot;
   /** Returns the first truthy match, or null at the swipe limit or on an unchanged screen. Directions refer to the content to reveal. */
@@ -292,6 +293,8 @@ interface FrostlineHelpers {
   dismiss_alerts(allow?: readonly string[], max?: number): string[];
   /** Optionally check recent JS and native logs, or new entries when the script already read that source. issues says what was wrong. incomplete says why the check could not be conclusive (a truncated tree, skipped accessibility nodes, truncated logs). It stays within timeout app seconds (default 20): each log read is skipped, and reported, once the budget is spent. */
   assert_clean(options?: { check_logs?: boolean; timeout?: number }): { ok: boolean; issues: string[]; incomplete: string[]; elapsed_ms: number };
+  /** Runs fn on each device at once, each in a run of its own where d is that device. fn is sent as its source text: it sees (d, args) and the globals, never this script's variables. args and each returned value are JSON (64 KiB each). Never throws for one device: its row says why. */
+  each<A, R>(devices: readonly (FrostlineDevice | string)[] | { readonly members: readonly FrostlineDevice[] }, fn: (d: FrostlineDevice, args: A) => R | Promise<R>, options?: { args?: A; timeout?: number }): FrostlineEachResult<R>;
 }
 declare const fl: FrostlineHelpers;
 declare const console: { log(...values: unknown[]): void; info(...values: unknown[]): void; warn(...values: unknown[]): void; error(...values: unknown[]): void; debug(...values: unknown[]): void };

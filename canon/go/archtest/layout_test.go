@@ -112,7 +112,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/extension_linux.go":          4537,
 	"cmd/frostline/forward_context.go":          11327,
 	"cmd/frostline/keeper.go":                   2072,
-	"cmd/frostline/main.go":                     19705,
+	"cmd/frostline/main.go":                     19556,
 	"cmd/frostline/mcp.go":                      13057,
 	"cmd/frostline/mcp_remote.go":               3194,
 	"cmd/frostline/mcpbroker_linux.go":          530,

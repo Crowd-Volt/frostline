@@ -454,6 +454,36 @@ function all(...given) {
     return groupObject(fields, "");
 }
 
+// fl.each(devices, fn, {args, timeout}) runs fn on each device at once, each in a run of its own (its own worker, budget and
+// teardown) where d is that device. fn is sent as its source text: it sees (d, args) and the globals, never this script's
+// variables. args and each value fn returns are JSON (64 KiB each). One row per device, in order; one device's failure is its row.
+function each(...given) {
+    const fail = problem => {
+        const error = new TypeError("fl.each " + problem + ". Accepted: fl.each(devices, (d, args) => value, {args?, timeout?})");
+        usages.add(error);
+        error.kind = error.code = "usage";
+        return error;
+    };
+    const [devices, fn, opts = {}] = given;
+    const group = devices !== null && typeof devices === "object" && !handles.has(devices) && !Array.isArray(devices);
+    const list = Array.isArray(devices) ? devices : group && Array.isArray(devices.members) ? devices.members : null;
+    if (given.length < 2 || given.length > 3 || !list) throw fail("takes a list of devices (or a group) and a function");
+    if (typeof fn !== "function") throw fail("takes the function to run on each device second");
+    if (!plainObject(opts) || Object.keys(opts).some(key => key !== "args" && key !== "timeout")) throw fail("takes options {args, timeout}");
+    const names = list.map(item => {
+        if (handles.has(item)) return handles.get(item);
+        if (typeof item === "string" && /^[0-9A-Za-z][0-9A-Za-z-]{0,15}$/.test(item)) return item;
+        throw fail("takes devices (d, d.on(\"b\")) or device names");
+    });
+    const source = String(fn);   // the worker locks Function.prototype.toString down; String(fn) is the source text
+    const args = JSON.stringify(opts.args === undefined ? null : opts.args);
+    if (source.includes("[native code]")) throw fail("runs a function written in the script, not a built-in one");
+    if (args === undefined || args.length > 65536) throw fail("takes args as one JSON value of at most 64 KiB");
+    const reply = rpc("each", {devices: names, source, args, timeout: opts.timeout === undefined ? null : opts.timeout});
+    if (!Array.isArray(reply.devices)) checked("each", reply);
+    return reply;
+}
+
 function groupObject(fields, prefix) {
     return new Proxy(Object.freeze(Object.assign(Object.create(null), fields)), {
         get(target, prop) {
@@ -511,7 +541,7 @@ Object.defineProperty(globalThis, "fl", {
         const internal = {...d, tree: args => checked("tree", rpc("tree", args)), rows: args => checked("rows", rpc("rows", args))};
         const device = Object.freeze(Object.fromEntries(Object.entries(internal).filter(([, method]) => typeof method === "function")));
         const helpers = (device => { return {{REDUCERS}} })(device);
-        const reducers = new Proxy(Object.freeze({...helpers}), {
+        const reducers = new Proxy(Object.freeze({...helpers, each}), {
             get(target, prop) {
                 if (typeof prop === "string" && !Object.hasOwn(target, prop) && Object.hasOwn(FLRENAMED, prop)) {
                     const error = new TypeError("fl." + prop + " is now " + FLRENAMED[prop]);

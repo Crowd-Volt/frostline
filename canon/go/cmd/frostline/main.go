@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
 	"frostline/cli/compare"
+	"frostline/cli/each"
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/refusal"
@@ -83,6 +83,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return code
 	}
 	if code, handled := brokercmd.Run(ctx, argv, app.stdin, app.stdout, app.stderr, configuredKit()); handled {
+		return code
+	}
+	if code, handled := each.Front(ctx, argv, app.stdin, app.stdout, app.tty.Stdout, app.getenv); handled {
 		return code
 	}
 	dispatchOnly := len(argv) >= 2 && argv[0] == "_dispatch" && argv[1] == "--"
@@ -159,7 +162,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		if problem := deviceProblem(device, command); problem != "" {
 			return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
 		}
-		if err = render.Version(ctx, app.stdout, installedKit(kit), jsonMode); err != nil {
+		if err = render.Version(ctx, app.stdout, local.InstalledKit(kit), jsonMode); err != nil {
 			return writeFailure(app.stderr, err)
 		}
 		return 0
@@ -491,13 +494,4 @@ func reservedExtension(name string) bool {
 	default:
 		return false
 	}
-}
-
-type installedKit string
-
-func (kit installedKit) ReadKitFile(ctx context.Context, path string) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(filepath.Join(string(kit), path)) // #nosec G304 -- fixed installed metadata file names.
 }

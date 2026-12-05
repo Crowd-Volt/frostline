@@ -201,7 +201,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/callerio/output.go:openOutputRoot",                          // host: opens the caller's own output directory
 		"cli/callerio/transfer.go:installedState",                        // host: reads installed host configuration
 		"cmd/frostline/extension_linux.go:openExtension",                 // host: opens the caller's extension file without following links
-		"cmd/frostline/main.go:ReadKitFile",                              // host: reads fixed metadata names in the installed kit
+		"cli/local/namespace.go:ReadKitFile",                             // host: reads fixed metadata names in the installed kit
 		"cmd/frostline/routes.go:configuredKit",                          // host: reads installed host configuration
 		"cmd/frostline/routes.go:serviceUser",                            // host: reads installed host configuration
 		"cmd/frostline/routes.go:installedWrapper",                       // host: reads installed host configuration

@@ -47,3 +47,14 @@ func InNamespace(kit string, argv []string) (path string, args, env []string) {
 	python, client := LegacyClient(kit, argv)
 	return launcher, append(append(append([]string{"enter"}, named...), "--", python), client...), env
 }
+
+// InstalledKit reads the installed kit's metadata files (render.Version).
+type InstalledKit string
+
+// ReadKitFile reads one file of the kit by its path inside it.
+func (kit InstalledKit) ReadKitFile(ctx context.Context, path string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(string(kit), path)) // #nosec G304 -- fixed installed metadata file names.
+}

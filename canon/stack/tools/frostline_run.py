@@ -421,7 +421,7 @@ ARG_KEYS = {
     'device_list': 'all', 'device_rotate': 'orientation',
     'device_appearance': 'style', 'inspect': '',
 }
-GUEST_OPS = ('device', 'group', 'watch', 'tree', 'rows', 'artifacts', 'search', 'uncaught', 'clock')
+GUEST_OPS = ('device', 'group', 'watch', 'tree', 'rows', 'artifacts', 'search', 'uncaught', 'clock', 'each')
 BOOL_KEYS = {'settle', 'contains', 'clear', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native', 'raw'}
 
 
@@ -521,6 +521,7 @@ class Broker:
         self._local = threading.local()   # .device: the call in progress names one (d.on(NAME).*, a group member's thread)
         self._member_stops: dict[str, dict[str, Any]] = {}   # group member -> the failure that left it unverified: only it stops
         self._member_locks: dict[str, RunLocks] = {}   # group member -> its device run lock, held to the end of the run
+        self._each_proc: subprocess.Popen[bytes] | None = None   # a running fl.each's `_each`
         self._member_calls: dict[str, int] = {}        # group member -> its calls in flight; its lock outlives the run until 0 (M3)
         self.max_calls = max_calls
         self.journal = journal
@@ -564,6 +565,17 @@ class Broker:
             locks.release()
         if self.active_watch is not None:
             self._watch_finish(publish=False)
+        self._stop_each()
+
+    def _stop_each(self) -> None:
+        """kill a running fl.each's process group: `_each` and its child runs' launchers, whose runs end with them"""
+        with self._lock:
+            proc, self._each_proc = self._each_proc, None
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                proc.wait(timeout=5)
 
     def _new_take_dir(self):
         base = VERBS.workspace(artifact_root(self.token_policy, state_dir())) / 'takes'
@@ -1669,6 +1681,38 @@ class Broker:
                     key = VERBS.shown_key(bad) if bad else 'options'
                     raise TypedArgsError(typed_path, f'refused {key}', [key])
                 return self._group_call(typed_path, args['options'], self._group_names(args['devices']))   # 1 call + 1 per member
+            if op == 'each':   # fl.each: the Go front fans out (`frostline _each`: one `frostline run` per device, as this caller)
+                if self.token_policy is not None or os.environ.get('FROSTLINE_EACH_CHILD') or not isinstance(args, dict):
+                    raise ValueError('fl.each runs from a script of your own session: not inside fl.each or a run on several devices, and not under a token')
+                if not set(args) <= {'devices', 'source', 'args', 'timeout'}:   # the budgets below are the broker's alone (REVIEW-2110 F1)
+                    raise ValueError('fl.each takes devices, fn and {args, timeout}')
+                names = self._group_names(args.get('devices'))
+                lent, nonce = [n for n in names if n == self._device or n in self._member_locks], secrets.token_hex(10)
+                request = {'devices': names, 'source': args.get('source'), 'args': args.get('args'), 'timeout': args.get('timeout'), 'lent': lent,
+                           'nonce': nonce, 'timeout_s': (self.deadline or 0.0) - time.monotonic(), 'calls_each': (self.max_calls - self.calls) // len(names)}
+                try:
+                    for name in lent:   # the device locks this run holds go to that device's child (acquire_run_locks)
+                        write_record(state_dir() / ('run-dev-%s.lend' % device_key(name)), {'run_id': nonce, 'pid': os.getpid(), 'started': time.time()})
+                    with self._lock:   # its own process group: teardown kills `_each` and the child runs' launchers (REVIEW-2110 F2)
+                        if self.closed:
+                            raise ValueError('the run is over')
+                        proc = self._each_proc = subprocess.Popen([str(SEARCH_FRONT), '_each'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                                  stderr=subprocess.DEVNULL, start_new_session=True)
+                    try:
+                        out = proc.communicate(json.dumps(request).encode(), timeout=request['timeout_s'] + 60)[0]
+                    finally:
+                        self._stop_each()
+                    reply = json.loads(out.decode(errors='replace').strip().splitlines()[-1])
+                except (subprocess.SubprocessError, IndexError) as error:
+                    raise ValueError('fl.each ended without its rows (%s)' % type(error).__name__) from error
+                finally:
+                    for name in lent:
+                        (state_dir() / ('run-dev-%s.lend' % device_key(name))).unlink(missing_ok=True)
+                with self._lock:
+                    self.calls += int(reply.pop('calls', 0) or 0)
+                for image in reply.pop('images', None) or []:
+                    self._capture_image(image.get('data'), 'fl.each on %s' % image.get('device'))
+                return reply
             if op == 'device':
                 if not isinstance(args, dict) or set(args) != {'path', 'options'}:
                     raise MalformedCall('expected a typed device method and its options')
@@ -1722,7 +1766,7 @@ class Broker:
                 error = TypedArgsError(typed_path, 'refused its options')
             return self._reject(typed_path or op, seq, t0, str(error), error=error.kind, terminal=typed_path is None and op != 'watch', extra=error.record())
         except (OSError, ValueError, OverflowError, TypeError, RecursionError) as e:
-            if typed_path or op in ('artifacts', 'screenshot', 'record', 'watch', 'search'):
+            if typed_path or op in ('artifacts', 'screenshot', 'record', 'watch', 'search', 'each'):
                 accepted = call_declaration(typed_path or op)
                 why = str(e)[:200] if isinstance(e, ValueError) and str(e) else 'the arguments were refused'
                 return self._reject(op, seq, t0, why + (f'. Accepted: {accepted}' if accepted else ''),
@@ -2214,7 +2258,7 @@ def read_holder(info_path):
     try:
         info = json.loads(Path(info_path).read_bytes()[:1024])   # the run's own small record, in its own folder
         os.kill(int(info['pid']), 0)
-        return {'run_id': str(info['run_id'])[:20], 'started': float(info['started']), 'session': str(info.get('session', ''))[:14]}
+        return {'run_id': str(info['run_id'])[:20], 'started': float(info['started']), 'session': str(info.get('session', ''))[:14], 'pid': int(info['pid'])}
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -2242,22 +2286,29 @@ class RunLocks:
                     os.close(fd)
 
 
+def write_record(path: Path, record: dict[str, Any]) -> None:
+    """a small JSON record in the run's own folder, written whole: never through a link, mode 0600, replaced in one step"""
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+    with os.fdopen(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), 'w') as f:
+        json.dump(record, f)
+    os.replace(tmp, path)
+
+
 def hold_device(device_fd, info_path, run_id, slot_fd=None):
     """RunLocks over a device lock just taken (and the run's member slot), with the holder record other runs' busy answers read"""
-    tmp = info_path.with_name(f'{info_path.stem}.{os.getpid()}.tmp')
     try:
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'w') as f:
-            json.dump({'run_id': run_id, 'pid': os.getpid(), 'started': time.time(), 'session': SESSION.run_session()}, f)
-        os.replace(tmp, info_path)
+        if device_fd is not None:   # a lent lock (fl.each) stays its holder's record
+            write_record(info_path, {'run_id': run_id, 'pid': os.getpid(), 'started': time.time(), 'session': SESSION.run_session()})
     except OSError:
         pass
     return RunLocks([fd for fd in (slot_fd, device_fd) if fd is not None], info_path, run_id)
 
 
-def acquire_run_locks(device, devices_up, run_id, wait_s=0.0):
+def acquire_run_locks(device, devices_up, run_id, wait_s=0.0, lent: str | None = None):
     """(RunLocks, None) once this device is free and the member is under its ceiling; (None, (why, holder)) when it is not,
-    after waiting up to WAIT_S seconds for it. why is 'device' (holder: who runs there) or 'ceiling' (slots: the limit)."""
+    after waiting up to WAIT_S seconds for it. why is 'device' (holder: who runs there) or 'ceiling' (slots: the limit).
+    LENT: the nonce under which the run holding this device's lock lends it to this one (fl.each): then only a slot is taken; the
+    lend record must name the process the holder record names (REVIEW-2110 F3)."""
     base = state_dir()
     key = device_key(device)
     lock_path, info_path = base / ('run-dev-%s.lock' % key), base / ('run-dev-%s.json' % key)
@@ -2265,7 +2316,8 @@ def acquire_run_locks(device, devices_up, run_id, wait_s=0.0):
     count = None
     while True:
         device_fd = _try_flock(lock_path)
-        if device_fd is not None:
+        lend, holder = (read_holder(lock_path.with_suffix('.lend')), read_holder(info_path)) if lent and device_fd is None else (None, None)
+        if device_fd is not None or lend and holder and lend['run_id'] == lent and lend['pid'] == holder['pid']:   # lent by the lock's holder
             slots, k = 1 if count is None else count, 0
             while k < slots:
                 slot_fd = _try_flock(base / ('run-slot-%d.lock' % k))
@@ -2278,7 +2330,8 @@ def acquire_run_locks(device, devices_up, run_id, wait_s=0.0):
                 k += 1
                 if slot_fd is not None:
                     return hold_device(device_fd, info_path, run_id, slot_fd), None
-            os.close(device_fd)
+            if device_fd is not None:
+                os.close(device_fd)
             busy = ('ceiling', slots)
         else:
             busy = ('device', read_holder(info_path))
@@ -2417,7 +2470,9 @@ def run_script(script, exec_cli, *, device=None, timeout=DEFAULT_TIMEOUT_S,
 
     run_id = 'r-' + secrets.token_hex(6)
     # One run per member and device at a time (flock per device); at most `devices_up` + 1 runs of the member at once
-    locks, busy = acquire_run_locks(device, devices_up, run_id, wait)
+    if (share := os.environ.pop('FROSTLINE_RUN_MAX_CALLS', '')).isdigit():   # fl.each: a child run's share of its parent's calls
+        max_calls = min(max_calls, int(share))
+    locks, busy = acquire_run_locks(device, devices_up, run_id, wait, os.environ.pop('FROSTLINE_RUN_LENT_LOCK', None))
     if locks is None:
         return busy_result(device, busy, failure)
     types = None
