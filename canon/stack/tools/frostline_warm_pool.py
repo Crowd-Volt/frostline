@@ -540,8 +540,8 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             )
         stage("app_decisions")
         why = fl._standby_refusal(prof, want, fl._learned_all().get(rc["bundle_id"]))
-        if not why and fl._webgl_learned(rc["bundle_id"]):  # a standby has it off
-            why = "this app asked for WebGL before; start it with a normal up"
+        if not why and fl._webgl_saved(rc["bundle_id"]) in ("learned", "set"):
+            why = "this app starts with WebGL, which a standby has off; use a normal up"
         stage("compatibility")
         if why:
             raise fl.Fail(

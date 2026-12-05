@@ -16,6 +16,7 @@ type App struct {
 	Executable *string         `json:"executable"`
 	Owner      *string         `json:"owner"`
 	Up         *string         `json:"up"`
+	WebGL      *WebGLSetting   `json:"webgl,omitempty"`
 	Name       string          `json:"name"`
 	Path       string          `json:"path"`
 	Display    string          `json:"display"`

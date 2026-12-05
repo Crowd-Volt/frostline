@@ -20,9 +20,12 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
   Frostline remembers the first refused request: the next `look` says so (`look --out` does not; `down` does when no
   look has), and from its next `up` the app starts with WebGL on (an agent on MCP: `d.down()`, then `d.up()` the app
   again). A page that only probes for WebGL counts too, and from then on any page in the app's web views can use WebGL:
-  its shaders are compiled on the host. `frostline up APP --variant webgl` turns it on from the first launch; `--variant
-  nowebgl` keeps it off. Not noticed: a request made only in a Web Worker or in a web sign-in sheet, and one in a
-  session that ends with neither a `look` nor a `down` after it. With it on, WebGL draws on the CPU: the first shader
+  its shaders are compiled on the host. `frostline up APP --variant webgl` turns it on from the first launch and
+  `--variant nowebgl` turns it off: either is saved for the app (by bundle id), and every later `up` follows it, also
+  with `--no-recipe`, until you give the other one. An app set off is not noticed again. `frostline status` and
+  `frostline app list` show the setting and whether it was learned (the app asked) or set. Not noticed: a request made
+  only in a Web Worker or in a web sign-in sheet, and one in a session that ends with neither a `look` nor a `down`
+  after it. With it on, WebGL draws on the CPU: the first shader
   compile takes a few seconds, a lit 3D model rotates at about 12 frames a second on 8 cores, and WebKit's GPU process
   adds memory (about 450 MB while a textured model is on screen, about 75 MB for a page without WebGL). Not yet: HDR
   environment maps draw black (three.js's HDR examples), `test xctest` refuses the variant, web sign-in sheets open but

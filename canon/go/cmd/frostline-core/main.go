@@ -406,7 +406,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		Record: &lv.Record{Steps: pyruntime.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}},
 		Flow:   &lv.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state)},
 	}
-	deps.Reads.TrustedRoots = hostfacts.TrustedRoots(state)
+	deps.Reads.TrustedRoots, deps.Reads.WebGL = hostfacts.TrustedRoots(state), hostfacts.WebGLApps{State: state, UID: uid}
 	deps.Fork = hostfacts.NewForkSource(state, uid, bridge.owners)
 	families := []service.Family{
 		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)),

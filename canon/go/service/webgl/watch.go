@@ -1,7 +1,8 @@
 // Package webgl notices that a running app asked for WebGL in a launch that has it off. The WebKit bridge logs one line in
 // the app's stderr when WebKit's WebGL context creation finds no Metal device (runtime/linux-webkit-bridge/webkit_bridge.m);
-// the first `look` or `down` to read it files the app, whose every later `up` takes WebGL, and tells the agent once. The
-// line is the app's to write: a forged one does no more than a getContext('webgl') call, which any app can make.
+// the first `look` or `down` to read it files the app, whose every later `up` takes WebGL, and tells the agent once. An
+// app a caller's `up --variant nowebgl` set off is left off. The line is the app's to write: a forged one does no more than
+// a getContext('webgl') call, which any app can make.
 package webgl
 
 import (
@@ -39,9 +40,10 @@ type Logs interface {
 	Open(ctx context.Context, dir model.GuestPath, name string) (ports.LogFile, error)
 }
 
-// Apps files the apps that asked: ports.LogHost's box keeps one row per bundle id, which `up` reads.
+// Apps files the apps that asked: the box keeps one row per bundle id, which `up` reads. takes is false for an app set
+// off, which has nothing to tell.
 type Apps interface {
-	AskedForWebGL(ctx context.Context, bundleID string) error
+	AskedForWebGL(ctx context.Context, bundleID string) (takes bool, err error)
 }
 
 // Watch remembers how far each session's app log has been read. Its zero value with Logs and Apps set is ready.
@@ -105,8 +107,9 @@ func (w *Watch) Check(ctx context.Context, device, id string) bool {
 	if !s.asked || s.filed {
 		return false
 	}
-	s.filed = w.Apps.AskedForWebGL(ctx, doc.App.BundleID) == nil
-	return s.filed
+	takes, err := w.Apps.AskedForWebGL(ctx, doc.App.BundleID)
+	s.filed = err == nil
+	return s.filed && takes
 }
 
 // Note is LookNote for the one look of a device's session that learns its app asked, and "" for every other.

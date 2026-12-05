@@ -316,8 +316,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
 	}
+	saved := h.saveWebGL(ctx, c, deref(args.Variant), tgt.Device, &begun)
 	if begun.Done != nil {
-		return h.answerLaunch(c, "up", started, plain(begun.Done), upLines)
+		return h.answerLaunch(c, "up", started, saved.tell(plain(begun.Done)), upLines)
 	}
 	made = begun.Session
 	if r := h.read(ctx, tgt.Device); claimed && made != "" && r != nil && str(r.doc, "id") == made {
@@ -340,7 +341,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
 	}
-	return h.answerLaunch(c, "up", started, plain(finished), upLines)
+	return h.answerLaunch(c, "up", started, saved.tell(plain(finished)), upLines)
 }
 
 // progress is the call's view of its own wait: nothing for a call that has no stderr or whose environment says no progress.
@@ -514,8 +515,8 @@ func upLines(m status.Marks, o map[string]any) []string {
 	if metal, ok := o["metal"].(map[string]any); ok && str(metal, "hint") != "" {
 		lines = append(lines, "  Metal       off: "+str(metal, "hint"))
 	}
-	if gl, ok := o["webgl"].(map[string]any); ok && str(gl, "by") == "learned" {
-		lines = append(lines, "  WebGL       on: this app asked for it in an earlier launch (--variant nowebgl keeps it off)")
+	if line := webglLine(o); line != "" {
+		lines = append(lines, line)
 	}
 	if life, ok := o["lifetime"].(map[string]any); ok {
 		if scale, _ := life["time_scale"].(float64); scale > 1 {

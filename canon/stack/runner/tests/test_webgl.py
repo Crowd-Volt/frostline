@@ -585,27 +585,31 @@ class BridgeReceipt(unittest.TestCase):
         self.assertIn('wkb_rebind("/WebCore.framework/WebCore", ', body(src, 'static void wkb_watch_webgl(void) {', '\n}\n'))
 
 
-class LearnedVariant(unittest.TestCase):
+class SavedSetting(unittest.TestCase):
     def test_tokens(self):
-        for tokens, learned, want in (
-                ({'lean'}, False, ({'lean'}, False)),
-                ({'lean'}, True, ({'lean', 'webgl'}, True)),
-                ({'webgl'}, True, ({'webgl'}, False)),
-                ({'nowebgl'}, True, ({'nowebgl'}, False)),
-                ({'webgl', 'nowebgl'}, False, ({'nowebgl'}, False))):
-            self.assertEqual(launch.webgl_tokens(tokens, learned), want, (tokens, learned))
+        for tokens, saved, want in (
+                ({'lean'}, False, ({'lean'}, '')),
+                ({'lean'}, 'learned', ({'lean', 'webgl'}, 'learned')),
+                ({'lean'}, 'set', ({'lean', 'webgl'}, 'set')),
+                ({'nowebgl'}, 'set', ({'webgl'}, 'set')),   # over what a recipe replays
+                ({'lean', 'webgl'}, 'off', ({'lean'}, '')),
+                ({'webgl'}, None, ({'webgl'}, '')),
+                ({'nowebgl'}, '', ({'nowebgl'}, '')),
+                ({'webgl', 'nowebgl'}, False, ({'nowebgl'}, ''))):
+            self.assertEqual(launch.webgl_tokens(tokens, saved), want, (tokens, saved))
         self.assertIn('nowebgl', launch.ACCEPTED_TOKENS)
 
     def test_wiring(self):
         src = (ROOT / 'canon/stack/runner/launch.py').read_text()
-        self.assertIn("os.environ.get('FROSTLINE_WEBGL_LEARNED') and INSTALLED and not args.xct)", src)
+        self.assertIn("INSTALLED and not args.xct and os.environ.get('FROSTLINE_WEBGL_SAVED'))", src)
         # applied before anything reads the webgl token
-        self.assertLess(src.index('tokens, webgl_learned = webgl_tokens('), src.index("'webgl' in tokens) and INSTALLED"))
+        self.assertLess(src.index('tokens, webgl_by = webgl_tokens('), src.index("'webgl' in tokens) and INSTALLED"))
         up = (ROOT / 'canon/stack/tools/frostline_commands/up_effects.py').read_text()
-        self.assertIn('env.pop("FROSTLINE_WEBGL_LEARNED", None)', up)
-        self.assertIn('env["FROSTLINE_WEBGL_LEARNED"] = "1"', up)
-        self.assertIn('r"^webgl launch: on, learned$"', up)
-        self.assertIn("print('webgl launch: on, learned', flush=True)", src)
+        self.assertIn('env.pop("FROSTLINE_WEBGL_SAVED", None)', up)
+        self.assertIn('env["FROSTLINE_WEBGL_SAVED"] = saved', up)
+        self.assertIn('(not said or "variant" in intent.replayed)', up)   # a replayed recipe is not the caller's word
+        self.assertIn('r"^webgl launch: on, (learned|set)$"', up)
+        self.assertIn("print('webgl launch: on, ' + webgl_by, flush=True)", src)
 
 
 class IndiumWebGLMode(unittest.TestCase):

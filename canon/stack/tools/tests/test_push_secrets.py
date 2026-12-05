@@ -96,12 +96,12 @@ class Secrets(unittest.TestCase):
         host.APP_DATA = self.d
         host.app_data_device.return_value = 'd1'
         host._learned_all.return_value = {}
-        host._webgl_learned.return_value = False
+        host._webgl_saved.return_value = ''
         host._bg_processes.return_value = []
         host._bg_freeze.return_value = None
         host._cache_launch_warning.return_value = None
         staged = mock.Mock(session={'id': 'sid8'}, sid='sid8', run=run, launch_secrets_file=pending)
-        intent = mock.Mock(overlay_source=None, overlay_expected=None)
+        intent = mock.Mock(overlay_source=None, overlay_expected=None, replayed={})
         reservation = mock.Mock(lock_fd=os.open(os.devnull, os.O_RDONLY), host_fd=None, bg_stopped=None)
         self.addCleanup(lambda: os.close(reservation.lock_fd))
         with mock.patch.object(up_effects.subprocess, 'Popen', popen), self.assertRaises(Started):

@@ -44,13 +44,14 @@ func (l *logs) Open(_ context.Context, dir model.GuestPath, name string) (ports.
 type apps struct {
 	err   error
 	filed []string
+	off   bool
 }
 
-func (a *apps) AskedForWebGL(_ context.Context, bundleID string) error {
+func (a *apps) AskedForWebGL(_ context.Context, bundleID string) (bool, error) {
 	if a.err == nil {
 		a.filed = append(a.filed, bundleID)
 	}
-	return a.err
+	return !a.off, a.err
 }
 
 func watch(l *logs) *Watch { return &Watch{Logs: l, Apps: &apps{}} }
@@ -156,6 +157,19 @@ func TestAnAppThatCouldNotBeFiledIsTriedAgain(t *testing.T) {
 	box.err = nil
 	if got := w.Note(t.Context(), ""); got != LookNote {
 		t.Fatalf("the next look got %q", got)
+	}
+}
+
+func TestAnAppSetOffIsNotToldOfNorFiledAgain(t *testing.T) {
+	box := &apps{off: true}
+	w := &Watch{Logs: &logs{doc: plain, text: marked}, Apps: box}
+	for range 2 {
+		if got := w.Note(t.Context(), ""); got != "" {
+			t.Fatalf("an agent was told of an app set off: %q", got)
+		}
+	}
+	if len(box.filed) != 1 {
+		t.Fatalf("asked of the box %v", box.filed)
 	}
 }
 

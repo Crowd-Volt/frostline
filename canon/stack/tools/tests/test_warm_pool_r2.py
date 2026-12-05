@@ -179,7 +179,7 @@ class Box:
             _launch_module=lambda: None,
             _standby_decisions=decisions,
             _learned_all=lambda: {},
-            _webgl_learned=lambda bid: False,
+            _webgl_saved=lambda bid: "",
             app_data_store=lambda bid: box.root / "appdata/dev" / bid,
             app_data_holder=lambda *x: None,
             app_data_device=lambda: "dev",
@@ -313,11 +313,25 @@ class Claim(unittest.TestCase):
         box = Box(self)
         ns = box.ns()
         asked: list[str] = []
-        ns["_webgl_learned"] = lambda bid: asked.append(bid) or True
-        with self.assertRaisesRegex(Fail, "asked for WebGL"):
+        ns["_webgl_saved"] = lambda bid: asked.append(bid) or "set"
+        with self.assertRaisesRegex(Fail, "starts with WebGL"):
             ns["_up_warm"](warm_args())
         self.assertEqual(len(asked), 1)
         self.assertEqual(box.writes, [], "the standby is not claimed")
+
+    def test_a_standby_serves_an_app_set_off_webgl(self) -> None:
+        box = Box(self)
+        ns = box.ns()
+        ns["_webgl_saved"] = lambda bid: "off"
+        real_write = ns["control_write"]
+
+        def write_then_ready(fd: int, name: str, body: Record) -> None:
+            real_write(fd, name, body)
+            box.session.update(state="ready", ready_at=time.time(), ui=True)
+
+        ns["control_write"] = write_then_ready
+        ns["_up_warm"](warm_args())
+        self.assertTrue(box.writes, "the standby is claimed")
 
     def test_v196_kept_profile_decisions_and_the_same_app_skip_both_rule_runs(
         self,

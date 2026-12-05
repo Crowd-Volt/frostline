@@ -37,3 +37,11 @@ type LifecycleHost interface {
 	// DeviceUsage is what one device used of the host (cpu, memory, time up), nil when nothing could be read.
 	DeviceUsage(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsage
 }
+
+// WebGLSettings is each app's saved WebGL setting, by bundle id.
+type WebGLSettings interface {
+	// WebGLSetting is the app's setting; found is false for an app with none.
+	WebGLSetting(bundleID string) (setting lifecycle.WebGLSetting, found bool)
+	// SetWebGL saves the setting a caller's `up` gave, over whatever the app had.
+	SetWebGL(bundleID string, on bool) error
+}

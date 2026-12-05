@@ -617,9 +617,9 @@ func (openLog) Identity() (uint64, uint64) { return 1, 2 }
 
 type filedApps struct{ ids []string }
 
-func (a *filedApps) AskedForWebGL(_ context.Context, bundleID string) error {
+func (a *filedApps) AskedForWebGL(_ context.Context, bundleID string) (bool, error) {
 	a.ids = append(a.ids, bundleID)
-	return nil
+	return true, nil
 }
 
 // A down files an app that asked for WebGL in a launch without it, and says so unless a look already had.

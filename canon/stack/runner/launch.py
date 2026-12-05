@@ -379,9 +379,9 @@ def main():
     core_tokens = [t for t in tokens if t.startswith('core-')]
     assert len(core_tokens) <= 1, args.variant
     tokens -= set(core_tokens)
-    tokens, webgl_learned = webgl_tokens(tokens, os.environ.get('FROSTLINE_WEBGL_LEARNED') and INSTALLED and not args.xct)   # route-exception: webgl
-    if webgl_learned:
-        print('webgl launch: on, learned', flush=True)   # read by frostline (up's reply)
+    tokens, webgl_by = webgl_tokens(tokens, INSTALLED and not args.xct and os.environ.get('FROSTLINE_WEBGL_SAVED'))   # route-exception: webgl
+    if webgl_by:
+        print('webgl launch: on, ' + webgl_by, flush=True)   # read by frostline (up's reply)
     # canon4.10 H12 (lab 2 H14): arg.<hex utf-8> = one more app argument each, in the order given (frostline up --app-arg)
     app_args = [bytes.fromhex(t[4:]).decode() for t in (args.variant.split('+') if args.variant else []) if t.startswith('arg.')]
     tokens -= {t for t in tokens if t.startswith('arg.')}
@@ -1535,14 +1535,15 @@ def _images_containing(images, needles):
     return None
 
 
-def webgl_tokens(tokens, learned):
-    """(tokens, by_learning): nowebgl takes webgl away; otherwise an app that asked for WebGL in an earlier launch (LEARNED:
-    frostline up's FROSTLINE_WEBGL_LEARNED on an installed kit, never a UI test, which cannot take the variant) gets it."""
-    if 'nowebgl' in tokens:
-        return tokens - {'webgl'}, False
-    if learned and 'webgl' not in tokens:
-        return tokens | {'webgl'}, True
-    return tokens, False
+def webgl_tokens(tokens, saved):
+    """(tokens, by): the app's SAVED WebGL setting (frostline up's FROSTLINE_WEBGL_SAVED on an installed kit: 'learned', 'set' or 'off';
+    none when the caller's variant names webgl or nowebgl, or on a UI test, which cannot take the variant) decides over what a
+    recipe replays, and by is who turned WebGL on by it. Without one, nowebgl takes webgl away."""
+    if saved in ('learned', 'set'):
+        return (tokens - {'nowebgl'}) | {'webgl'}, saved
+    if saved == 'off' or 'nowebgl' in tokens:
+        return tokens - {'webgl'}, ''
+    return tokens, ''
 
 
 def webgl_decision(tokens, webkit):

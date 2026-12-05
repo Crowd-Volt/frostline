@@ -23,7 +23,7 @@ func (h *Apps) Handle(_ context.Context, c *service.Request) (service.Reply, err
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the app registry could not be read")
 	}
-	apps = withUpNames(apps)
+	apps = h.withWebGL(withUpNames(apps))
 	if apps == nil {
 		apps = []lifecycle.App{}
 	}
@@ -36,6 +36,19 @@ func withUpNames(apps []lifecycle.App) []lifecycle.App {
 	for i := range apps {
 		name := apps[i].Name
 		apps[i].Up = &name
+	}
+	return apps
+}
+
+// withWebGL gives each app its saved WebGL setting.
+func (h *Apps) withWebGL(apps []lifecycle.App) []lifecycle.App {
+	for i := range apps {
+		if h.WebGL == nil || apps[i].BundleID == nil {
+			continue
+		}
+		if setting, found := h.WebGL.WebGLSetting(*apps[i].BundleID); found {
+			apps[i].WebGL = &setting
+		}
 	}
 	return apps
 }
@@ -53,16 +66,20 @@ func appsLines(apps []lifecycle.App) []string {
 	for i := range apps {
 		a := &apps[i]
 		line := fmt.Sprintf("%-*s  %-10s %s", width, a.Name, deref(a.Version), deref(a.BundleID))
-		if recipe := recipeLine(a.Launch); recipe != "" {
+		if recipe := recipeLine(a.Launch, a.WebGL != nil); recipe != "" {
 			line += "  up replays: " + recipe
+		}
+		if a.WebGL != nil {
+			line += "  " + a.WebGL.Brief()
 		}
 		lines = append(lines, line)
 	}
 	return append(lines, "Launch one: frostline up NAME")
 }
 
-// recipeLine is frostline_human.recipe_line over an app's launch settings.
-func recipeLine(launch json.RawMessage) string {
+// recipeLine is frostline_human.recipe_line over an app's launch settings. An app with a saved WebGL setting takes it over
+// whatever its recipe's variant says, so those words are left out (saved).
+func recipeLine(launch json.RawMessage, saved bool) string {
 	var doc struct {
 		Recipe map[string]any `json:"recipe"`
 	}
@@ -76,6 +93,9 @@ func recipeLine(launch json.RawMessage) string {
 		switch v := doc.Recipe[k].(type) {
 		case nil:
 		case string:
+			if k == "variant" && saved {
+				v = lifecycle.WithoutWebGL(v)
+			}
 			if v != "" {
 				parts = append(parts, "--"+k+" "+v)
 			}

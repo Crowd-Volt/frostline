@@ -43,6 +43,8 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	TrustedRoots func(device string) []lifecycle.TrustedRoot
 	// Capture is the device's motion capture state (the observe family's: `motion status` was its verb), as status shows it; nil: none.
 	Capture func(ctx context.Context, c *service.Request) json.RawMessage
+	// WebGL keeps each app's saved WebGL setting, which `up` saves and status and `app list` show (nil: none kept).
+	WebGL ports.WebGLSettings
 	// Usage is a device's use of the host (cpu, memory, time up) for its `device list` row; nil: none shown.
 	Usage      func(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsage
 	ServiceUID uint32
