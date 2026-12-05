@@ -202,6 +202,13 @@ class CapacityRefusal(_Fl):
                 b = self.FL.device_budget()
             self.assertEqual((b['max_devices'], b['max_from']), (limit, source), (cpus, gib))
 
+    def test_status_reports_the_device_cap_it_enforces(self) -> None:
+        # DESIGN-limits-usage L4: `status` config.resources carries device_budget's cap and its source, not a second formula
+        with mock.patch.object(self.FL, 'host_cpus', return_value=list(range(16))), \
+                mock.patch.object(self.FL, '_mem_total_gb', return_value=15.6):
+            r = self.FL.cmd_status_config()['resources']
+        self.assertEqual((r['max_devices'], r['max_from']), (9, 'memory'))
+
     def test_a_box_full_by_its_memory_says_so(self):
         with mock.patch.object(self.FL, '_mem_total_gb', lambda: 7.7), \
                 mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)):

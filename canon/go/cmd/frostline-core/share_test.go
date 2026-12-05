@@ -172,3 +172,39 @@ func TestACallOverItsShareWaitsInLine(t *testing.T) {
 	}
 	close(release)
 }
+
+// A call reads its account's share as the server holds calls to it (what `device list` reports as limits): every device up
+// counts, even below MaxPerUID held, and so does an `up` in flight; used is the calls held, this one among them.
+func TestACallReadsItsAccountsCallShare(t *testing.T) {
+	release, seen := make(chan struct{}), make(chan service.Limit, 1)
+	defer close(release)
+	held := func(ctx context.Context, _ *service.Request) (service.Reply, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return service.Reply{}, nil
+	}
+	b := newBoxPark(t, time.Second, map[string]service.Handler{"up": held, "look": held,
+		"status": func(_ context.Context, c *service.Request) (service.Reply, error) {
+			share, _ := c.CallShare()
+			seen <- share
+			return service.Reply{}, nil
+		}}, nil, nil, nil, func(cfg *service.Config, _ string) { cfg.Sessions = devicesUp(6) })
+	for i, verb := range []string{"look", "look", "look", "up"} {
+		w := dial(t, b.sock)
+		must(t, w.Send(call(verb, "d"+strconv.Itoa(i), `{}`, nil)))
+		frame, fds, err := w.Recv()
+		must(t, err)
+		for _, fd := range fds {
+			_ = fd.Close()
+		}
+		if _, ok := frame.(wire.Accepted); !ok {
+			t.Fatalf("%s %d was not accepted: %+v", verb, i, frame)
+		}
+	}
+	roundTrip(t, b.sock, call("status", "dx", `{}`, nil))
+	if got, want := <-seen, (service.Limit{Name: "calls", Scope: "account", Value: service.CallShare(7), Used: 5}); got != want {
+		t.Fatalf("share = %+v, want %+v", got, want)
+	}
+}

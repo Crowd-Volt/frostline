@@ -617,6 +617,15 @@ func (s *Server) tryTake(key shareLane, up int, starts bool, me *shareWaiter) (r
 	}, limit, true
 }
 
+// callShare is uid's call share now, as takeCall holds a call to it: CallShare of its devices up and its `up` calls in flight,
+// and the calls it holds. A device count that cannot be read counts none, as devicesUp does.
+func (s *Server) callShare(uid uint32) Limit {
+	up, _ := s.liveDevices(context.Background(), uid)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Limit{Name: "calls", Scope: "account", Value: CallShare(up + s.upsUID[uid]), Used: s.callsUID[uid]}
+}
+
 // heldCalls is how many calls of its share uid holds now.
 func (s *Server) heldCalls(uid uint32) int {
 	s.mu.Lock()
@@ -673,6 +682,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	}
 	made := NewCaller(p, w.Origin, w.RunOwnerOnly, w.Session) // the caller of this call, made once, here
 	made.SetCustody(s.holding, s.claim, s.launched, s.release)
+	made.SetShare(func() Limit { return s.callShare(p.UID) })
 	w.RunOwnerOnly = made.RunOwnerOnly
 	if d := s.custodyRefusal(&made, w, &verb); d != nil {
 		// one check for every verb, before anything reads the call's arguments or its device: a Code Mode run never reaches

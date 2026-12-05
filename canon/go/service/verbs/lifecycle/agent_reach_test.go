@@ -308,7 +308,8 @@ func TestAnAgentsDeviceListUsageIsItsOwn(t *testing.T) {
 	c := call(&buf)
 	c.Args = decoded(t, "device list", `{}`)
 	c.SetCustody(holdingA, nil, nil, nil)
-	c.RunOwnerOnly, c.Session = true, "sessa"
+	c.SetShare(func() service.Limit { return service.Limit{Name: "calls", Scope: "account", Value: 12, Used: 3} })
+	c.RunOwnerOnly, c.Session, c.Principal.UID = true, "sessa", 1000
 	if out, err := (&Devices{Reads: reads}).Handle(context.Background(), c); err != nil || out.Err != nil {
 		t.Fatalf("%v %v", err, out.Err)
 	}
@@ -317,6 +318,7 @@ func TestAnAgentsDeviceListUsageIsItsOwn(t *testing.T) {
 			Usage  map[string]any
 			Device string
 		}
+		Limits []service.Limit
 	}
 	if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
 		t.Fatalf("%v %s", err, buf.String())
@@ -326,5 +328,8 @@ func TestAnAgentsDeviceListUsageIsItsOwn(t *testing.T) {
 	}
 	if strings.Join(asked, " ") != "/r/a-sessa" {
 		t.Fatalf("usage was read for %v", asked)
+	}
+	if len(reply.Limits) != 1 || reply.Limits[0] != (service.Limit{Name: "calls", Scope: "account", Value: 12, Used: 3}) {
+		t.Fatalf("limits = %+v", reply.Limits) // the account's call share, as the server holds calls to it
 	}
 }

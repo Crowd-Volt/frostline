@@ -6215,7 +6215,7 @@ def _comm(p):
 
 
 def cmd_status_config():
-    return dict(CFG.as_dict(), resources=FC.resources(CFG))
+    return dict(CFG.as_dict(), resources=dict(FC.resources(CFG), **{k: v for k, v in device_budget().items() if k in ('max_devices', 'max_from')}))
 
 
 CACHE_RETRY = 'frostline setup   (retry the shared cache build), then frostline wait --for cache-ready'

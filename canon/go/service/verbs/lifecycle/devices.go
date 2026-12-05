@@ -79,6 +79,9 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		}
 		res["devices"] = nonNil(shown)
 	}
+	if calls, ok := c.CallShare(); ok { // the core's own limits; the box's device cap is Python's (status config.resources)
+		res["limits"] = []service.Limit{calls}
+	}
 	h.statusFields(c, all, res)
 	return h.reply(c, "device list", started, res, func(status.Marks) []string { return deviceLines(res) })
 }

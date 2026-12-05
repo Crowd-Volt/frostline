@@ -133,6 +133,9 @@ temporary: retry when a call or run ends.
 
 There is no rate limit (calls per minute).
 
+What applies to you now: `frostline status --json` gives the box's device cap as `config.resources.max_devices` (and
+`max_from`, what set it); `frostline device list --json` gives `limits`, your account's call share and how many calls you hold.
+
 ## Tests
 
 - XCTest and XCUITest need Xcode's XCTest files, copied once from a Mac (Xcode 26.6 or later). `frostline test xctest DIR --list`

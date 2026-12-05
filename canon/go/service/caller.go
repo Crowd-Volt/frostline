@@ -19,6 +19,8 @@ type Caller struct {
 	launched func(device, caller, run string) error
 	// release ends every agent session's ended claim of a device a person's call wrote (Server.release).
 	release func(device string) error
+	// share is the account's call share now (Server.callShare), set by serveCall; nil in a call the server did not make.
+	share func() Limit
 	// Origin is where the call came from (the CLI, serve, Code Mode, MCP); a restricted origin only narrows what the call may do.
 	Origin wire.Origin
 	// Session is the agent session the call acts for (wire.Call.Session), "" for a call made outside one. A fork records the
@@ -60,6 +62,18 @@ func (c *Caller) SetCustody(holding func(device, caller string) (role, ends stri
 	launched func(device, caller, run string) error, release func(device string) error) {
 	c.holding, c.claim, c.launched, c.release = holding, claim, launched, release
 }
+
+// CallShare is the account's call share as this call sees it (limit "calls"): how many calls the account may hold at once and how
+// many it holds, this one among them. False for a call the server did not make (tests) and for root, whom no share holds.
+func (c *Caller) CallShare() (Limit, bool) {
+	if c.share == nil || c.Principal.UID == 0 {
+		return Limit{}, false
+	}
+	return c.share(), true
+}
+
+// SetShare gives c the read of its account's call share (serveCall gives Server.callShare; a handler's test its own).
+func (c *Caller) SetShare(share func() Limit) { c.share = share }
 
 // PersonWrote ends every agent session's ended claim of device once a person's call (no agent session's: not owner-only, no
 // session) has written the device's saved data (state restore, state clear): the data is the person's now, so no session's end
