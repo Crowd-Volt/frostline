@@ -162,6 +162,12 @@ func docState(m map[string]json.RawMessage) (string, bool) {
 	return state, true
 }
 
+// over reports whether a record is of a finished session.
+func over(m map[string]json.RawMessage) bool {
+	state, _ := docState(m)
+	return lifecycle.Finished(state)
+}
+
 // follow is the one gate on a change of `state` within a session: next, the whole record after the write, must be a state
 // domain/lifecycle lets cur move to. A supervisor named by the same write counts.
 func follow(key string, cur, next map[string]json.RawMessage, rev int64) error {
@@ -184,6 +190,7 @@ func follow(key string, cur, next map[string]json.RawMessage, rev int64) error {
 // as domain/lifecycle allows. A new id starts a new record, over an empty slot or a session that is over: failed, ended,
 // or one gone says is dead (nil: none is). Anything else is a *lifecycle.TransitionError and nothing is written. With box, the
 // write is the box's own, and an app-run folder it names for the first time is recorded beside the run's owner (runlaunch.go).
+// A record written finished, or under a new id over another, ends the device's input row with it (endInput).
 func (s *Store) PutSession(ctx context.Context, key string, doc []byte, gone func(stored []byte) bool, box ...lifecycle.BoxState) (int64, error) {
 	if err := ValidSessionKey(key); err != nil {
 		return 0, err
@@ -227,6 +234,11 @@ func (s *Store) PutSession(ctx context.Context, key string, doc []byte, gone fun
 		if e != nil {
 			return fmt.Errorf("sqlite: put session %s: %w", key, e)
 		}
+		if over(m) || (cur != nil && sessionID(cur) != sessionID(m)) {
+			if e := s.endInput(ctx, tx, key); e != nil {
+				return e
+			}
+		}
 		return s.recordLaunch(ctx, tx, key, cur, m, box)
 	})
 	if err == nil {
@@ -238,7 +250,8 @@ func (s *Store) PutSession(ctx context.Context, key string, doc []byte, gone fun
 // MergeSession is the compare-and-set of the legacy write_session(fields=, expect=), in one transaction: nothing is written
 // unless a record exists, its id is doc's id, and every expect field holds its value; then only the named fields of doc are
 // copied in (stop_by only while the record has none). It reports whether it wrote. A change of `state` that
-// domain/lifecycle does not allow is a *lifecycle.TransitionError and nothing is written. box is PutSession's.
+// domain/lifecycle does not allow is a *lifecycle.TransitionError and nothing is written. box is PutSession's. A merge that
+// leaves the record finished ends the device's input row with it (endInput).
 func (s *Store) MergeSession(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage,
 	box ...lifecycle.BoxState) (wrote bool, rev int64, err error) {
 	if verr := ValidSessionKey(key); verr != nil {
@@ -287,6 +300,11 @@ func (s *Store) MergeSession(ctx context.Context, key string, doc []byte, fields
 		if _, e := tx.ExecContext(ctx, `UPDATE session_docs SET session_id = ?, doc = ?, doc_rev = ?, updated = ? WHERE device = ?`,
 			sessionID(cur), string(merged), rev, s.opts.Now().UnixMilli(), key); e != nil {
 			return fmt.Errorf("sqlite: merge session %s: %w", key, e)
+		}
+		if over(cur) {
+			if e := s.endInput(ctx, tx, key); e != nil {
+				return e
+			}
 		}
 		if e := s.recordLaunch(ctx, tx, key, before, cur, box); e != nil {
 			return e

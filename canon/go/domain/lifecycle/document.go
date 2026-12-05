@@ -148,6 +148,9 @@ func sessionEvent(kind EventKind, id SessionEvent) Event {
 // Claimable reports whether state is one a new session's record starts in.
 func Claimable(state string) bool { return state == StateBooting || state == StateLaunching }
 
+// Finished reports whether a record in state is of a session that is over: no change of state leaves it (docChanges).
+func Finished(state string) bool { return state == StateFailed || state == StateEnded }
+
 // Replace judges a new session (a new id, stored in state to) over the record f describes; f is nil for an empty slot. The
 // old session must be over: terminal, or not terminal but gone (its supervisor died, or another boot), which is a Fault
 // through the table first.
@@ -155,7 +158,7 @@ func Replace(f *LegacyFacts, gone bool, to string) error {
 	if !Claimable(to) {
 		return &TransitionError{To: to}
 	}
-	if f == nil || f.State == StateFailed || f.State == StateEnded {
+	if f == nil || Finished(f.State) {
 		return nil
 	}
 	refused := &TransitionError{From: f.State, To: claimTarget}

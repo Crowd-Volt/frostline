@@ -254,29 +254,50 @@ func (s *Store) CompareAndSwap(ctx context.Context, expected, replacement *model
 		if (expected == nil && ok) || (expected != nil && (!ok || current != *expected)) {
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (device, revision, generation, owner, phase, app_epoch,
-			time_scale) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (device) DO UPDATE SET revision = excluded.revision,
-			generation = excluded.generation, owner = excluded.owner, phase = excluded.phase,
-			app_epoch = excluded.app_epoch, time_scale = excluded.time_scale`,
-			string(device), int64(replacement.Revision), int64(replacement.Session.Generation),
-			string(replacement.Owner), replacement.Phase.String(), int64(replacement.AppEpoch),
-			int64(replacement.TimeScale)); err != nil {
-			return fmt.Errorf("sqlite: write session %s: %w", device, err)
-		}
 		from := ""
 		if ok {
 			from = current.Phase.String()
 		}
-		if err := s.appendTransition(ctx, tx, &transition{
-			kind: "session", device: device, generation: replacement.Session.Generation, owner: replacement.Owner,
-			from: from, to: replacement.Phase.String(), revision: replacement.Revision,
-		}); err != nil {
+		if err := s.writeSnapshot(ctx, tx, from, replacement); err != nil {
 			return err
 		}
 		swapped = true
 		return nil
 	})
 	return swapped, err
+}
+
+// writeSnapshot stores replacement as its device's row and logs the change from the phase from ("" for a new row).
+func (s *Store) writeSnapshot(ctx context.Context, tx *sql.Tx, from string, replacement *model.Snapshot) error {
+	device := replacement.Session.DeviceID
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (device, revision, generation, owner, phase, app_epoch,
+		time_scale) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (device) DO UPDATE SET revision = excluded.revision,
+		generation = excluded.generation, owner = excluded.owner, phase = excluded.phase,
+		app_epoch = excluded.app_epoch, time_scale = excluded.time_scale`,
+		string(device), int64(replacement.Revision), int64(replacement.Session.Generation),
+		string(replacement.Owner), replacement.Phase.String(), int64(replacement.AppEpoch),
+		int64(replacement.TimeScale)); err != nil {
+		return fmt.Errorf("sqlite: write session %s: %w", device, err)
+	}
+	return s.appendTransition(ctx, tx, &transition{
+		kind: "session", device: device, generation: replacement.Session.Generation, owner: replacement.Owner,
+		from: from, to: replacement.Phase.String(), revision: replacement.Revision,
+	})
+}
+
+// endInput ends the input row of the device at key, in the transaction that ends or replaces its session record: input of a
+// session that is over has no authority, and a row left ready reads as a live device. A key with no row, or an ended one,
+// is left as it is. Operations are not touched: what a pending one did is not known here, and the journal's reconcile
+// settles it.
+func (s *Store) endInput(ctx context.Context, tx *sql.Tx, key string) error {
+	current, found, err := scanSnapshot(tx.QueryRowContext(ctx, selectSnapshot, key), model.DeviceID(key))
+	if err != nil || !found || current.Phase.Terminal() {
+		return err
+	}
+	ended := current
+	ended.Revision++
+	ended.Phase = model.PhaseEnded
+	return s.writeSnapshot(ctx, tx, current.Phase.String(), &ended)
 }
 
 // evictedPhase marks a tombstone: the request id had a settled record that was evicted. It is a store-level phase,
