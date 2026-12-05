@@ -96,6 +96,11 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
 - **A disconnected `--keep` agent session's started devices are open to other agents.** Until it reconnects, other agent
   sessions of the account can save or start the devices its runs started, with the app data on them. Clear that data
   (`d.on("NAME").state.clear("APP")` for each app) before you disconnect a kept session.
+- **An open agent session keeps its device's saved app data while it is down.** A `--keep` session does not end by
+  itself, and neither does one whose keeper could not end it (the box restarted while it was connected, or it stayed
+  connected for more than 24 h), so that data is not reclaimed. `frostline state list` shows it, and
+  `frostline --device a-ID state clear --all` frees it. A session that is not `--keep` also ends if you connect to it
+  again (`--session ID`), disconnect, and wait out its grace (2 minutes unless it chose another).
 - **Frame stepping** (`frame`, `d.frame`) works on every running device: no relaunch. A device
   started with `--variant noframestep` or `--time-scale`, a `frostline test xctest` run, or a box whose admin wrote `off` in
   `/etc/frostline/frame-step` answers `unsupported` with why and the next step. While the clock is frozen, `tap X Y`,

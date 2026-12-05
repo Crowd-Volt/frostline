@@ -653,10 +653,30 @@ def _cap_items(runs_dir: str | os.PathLike, launch_list: list, protected: set, p
     return items
 
 
+def open_session_devices(state_dir: str | os.PathLike) -> set:
+    """the devices of the agent sessions that have not ended: a session's record stays until its end removes it (go/session
+    Store.End), and until then it may `up` its device again over the data saved on it. A record that cannot be read still names
+    a-ID by its file; a folder that cannot be listed raises, so nothing is taken for ended."""
+    base = Path(state_dir) / 'sessions'
+    folders, out = [base], set()
+    with contextlib.suppress(FileNotFoundError):
+        folders += [Path(e.path) for e in os.scandir(base / 'scopes') if e.is_dir(follow_symlinks=False)]
+    for folder in folders:
+        try:
+            records = [e for e in os.scandir(folder) if e.name.endswith('.json') and not e.name.startswith('.')]
+        except FileNotFoundError:
+            continue
+        for e in records:
+            out.add(SESSION_DEVICE_PREFIX + e.name[:-len('.json')])
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                out.add(str(json.loads(Path(e.path).read_text())['device']))
+    return out
+
+
 def reclaim_session_data(appdata_root: str | os.PathLike, live_devices: Collection[str], older_than_h: float, now: float, t_end: float, clock: Callable[[], float] = time.time,
                          pin_names: Collection[str] = ()) -> dict:
     """Saved app data of ended agent sessions and proofs (STATE/appdata/KEY, the device being the last @-part of KEY, named a-ID
-    or proof-HEX): such a device is never named again, and its data counts against the account's 20 GiB archive share (canary 11-30: 632 stores, 31 GiB,
+    or proof-HEX): such a device is never named again once its session ends, and its data counts against the account's 20 GiB archive share (canary 11-30: 632 stores, 31 GiB,
     `test` refused with "no room"). One bounded pass, oldest first, at least WORK_MIN_ATTEMPTS whatever the budget: a store no live
     session holds, no pin names (the key or the device in PIN_NAMES, or a pin file in the folder) and nothing has written for
     OLDER_THAN_H hours (never under 15 minutes) goes, each bundle under its own save lock.
@@ -764,7 +784,8 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
             if cfg['older_than_h'] > 0:   # the age bound needs no measuring: it goes first
                 deferred += work(plan(runs_dir, launch_list, protected, pin_names, cfg['older_than_h'], cfg['keep'], now,
                                       sizes=False)['remove'])
-            sdata = reclaim_session_data(appdata_root, live_devices, SESSION_DATA_IDLE_H, now, t_end, clock, pin_names) if appdata_root else {}
+            sdata = reclaim_session_data(appdata_root, {*live_devices, *open_session_devices(state_dir)}, SESSION_DATA_IDLE_H, now, t_end,
+                                         clock, pin_names) if appdata_root else {}
             deferred += sdata.get('deferred', 0)
             cap_status: dict = {}
             if cfg['max_bytes'] > 0 and not deferred and clock() < t_end:

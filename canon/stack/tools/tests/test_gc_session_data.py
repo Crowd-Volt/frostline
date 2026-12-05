@@ -128,6 +128,36 @@ class SessionData(unittest.TestCase):
         self.assertFalse(solo.exists() or member.exists())
         self.assertTrue(live.exists() and young.exists())
 
+    def session(self, rel: str, text: str) -> None:
+        path = self.root / "sessions" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def test_an_open_sessions_device_keeps_its_data_however_long_it_is_down(
+        self,
+    ) -> None:
+        mine = self.store("a-mine", 500)
+        scoped = self.store("@rowan@a-scoped", 500)
+        torn = self.store("a-torn", 500)
+        slot = self.store("a-recorded", 500)
+        over = self.store("a-over", 500)
+        self.session("mine.json", '{"id":"mine","device":"a-mine"}')
+        self.session("scopes/tok/scoped.json", '{"id":"scoped"}')
+        self.session("torn.json", "{")
+        self.session("other.json", '{"id":"other","device":"a-recorded"}')
+        self.session(".over.123.tmp", "{}")
+        self.session("over.keeper.lock", "")
+        self.auto()
+        self.assertTrue(all(p.exists() for p in (mine, scoped, torn, slot)))
+        self.assertFalse(over.exists())
+
+    def test_a_sessions_folder_that_cannot_be_listed_removes_no_data(self) -> None:
+        old = self.store("a-abc123", 48)
+        (self.root / "sessions").write_text("not a folder")
+        out = self.auto()
+        self.assertTrue(old.exists())
+        self.assertIn("NotADirectoryError", out["error"])
+
     def test_a_pinned_store_stays(self) -> None:
         marked = self.store("proof-1111111111", 30)
         (marked / "KEEP").write_text("")
