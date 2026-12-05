@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 5 Dec 2026 05:09:32 +0000
+Subject: [PATCH] fix(mldr): an RPC socket takes datagrams from darlingserver
+ alone (D302)
+
+What: __mldr_create_rpc_socket connects every new RPC socket to the darlingserver address before it autobinds its abstract
+name. A connected Unix datagram socket receives only from its peer: the kernel refuses every other sender's datagram and
+connect() with EPERM, and queues nothing of theirs. Every RPC socket of mldr and of libsystem_kernel's threads is made
+there; darlingserver sends every datagram from the one socket bound at that address, and the sockets' own sends name the
+server address as before.
+
+Why: the sockets were autobound abstract names any process on the box could find in /proc/net/unix and reach. Both receive
+hooks act on what arrives without asking who sent it (mldr aborts on an S2C call; libsystem_kernel runs S2C mmap, mprotect,
+msync and munmap in the receiving process). On a team box one 4-byte datagram from another account's shell crashed an app of
+another member (#2132, AUDIT-isolation row 1): any account could kill every member's apps and reach a memory-mapping
+primitive in them.
+
+Evidence: host probe run_rpc_sender_test.sh compiles the tree's __mldr_create_rpc_socket: without this change a stranger's
+datagram and connect() reach the socket; with it both get EPERM, nothing is queued, and the server's replies still arrive.
+The audit's cross-account probe (xaccount.py, rpc rows) on a team-layout lab: refused instead of connected.
+
+darlingserver's send path classes EPERM (a client socket connected to another peer than its listener: after a server
+restart, or a process that re-connected its own RPC socket) as bad-recipient, drops that one message and logs it under
+that class instead of unknown (REVIEW-2146 item 7).
+
+Origin: iso-audit-01 (AUDIT-isolation, #2132).
+---
+ src/external/darlingserver/src/message.cpp |  5 +++--
+ src/startup/mldr/mldr.c                    | 10 ++++++++++
+ 2 files changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/src/message.cpp b/src/external/darlingserver/src/message.cpp
+index b45a978..d33f1fd 100644
+--- a/src/external/darlingserver/src/message.cpp
++++ b/src/external/darlingserver/src/message.cpp
+@@ -685,10 +685,11 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 				// we'll just drop that message and try the others.
+ 				_messages.pop_front();
+ 				ret = 0;
+-			} else if (errno == ENOTCONN || errno == ENOENT || errno == EMSGSIZE || errno == EDESTADDRREQ || errno == EINVAL) {
++			} else if (errno == ENOTCONN || errno == ENOENT || errno == EMSGSIZE || errno == EDESTADDRREQ || errno == EINVAL || errno == EPERM) {
+ 				/* lab 3 v82 (D187, review 4.35 F1) + D202: errors that belong to the first message's recipient, not to the
+ 				 * server: a reply to a client socket that has no address (ENOTCONN), a vanished path (ENOENT), a datagram
+-				 * too large (EMSGSIZE), a bad address. The throw used to escape the epoll loop and terminate() ended
++				 * too large (EMSGSIZE), a bad address, a client RPC socket connected to another peer than this listener
++				 * (EPERM, D302: after a server restart, or a process that re-connected its own RPC socket). The throw used to escape the epoll loop and terminate() ended
+ 				 * darlingserver for every process of the device (MEASURED lab 3 v82 fuzz82). That message is dropped and
+ 				 * logged; DARLINGSERVER_STRICT=1 throws as before (debugging). */
+ 				if (dserverSendStrict()) {
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index fbc80ad..f13deba 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -1134,6 +1134,16 @@ int __mldr_create_rpc_socket(void) {
+ 		goto err_out;
+ 	}
+ 
++	// D302 (#2132): darlingserver sends every datagram from its one socket, the one bound at __dserver_socket_address_data.
++	// Connected to that socket before it has a name, this one takes datagrams from it alone: the kernel refuses every other
++	// sender's connect() and send (EPERM) before anything is queued, so no other process, another account's included, reaches
++	// the RPC receive hooks here and in libsystem_kernel, which act on what arrives (an S2C call maps, protects and unmaps this
++	// process's memory). It is named (autobound) only after, so its name never takes an unchecked datagram. Every RPC socket of
++	// mldr and of libsystem_kernel's threads is made here. Sends name the server address as before; a connected socket may.
++	if (connect(fd, (const struct sockaddr*)&__dserver_socket_address_data, sizeof(__dserver_socket_address_data)) < 0) {
++		goto err_out;
++	}
++
+ 	sa_family_t family = AF_UNIX;
+ 	if (bind(fd, (const struct sockaddr*)&family, sizeof(family)) < 0) {
+ 		goto err_out;
+-- 
+2.43.0
+
