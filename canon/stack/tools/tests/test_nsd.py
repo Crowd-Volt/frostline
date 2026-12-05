@@ -822,5 +822,29 @@ class Server(unittest.TestCase):
         self.assertEqual(set(L.ARB_ROOT_OPS), set(N.ARB.ROOT_OPS))
 
 
+class StandInFolder(unittest.TestCase):
+    """#2136: another account must not list an account's stand-ins (launcher pids); the account's core reads one by pid."""
+
+    def test_the_folder_is_not_listable_by_others_and_a_stand_in_is_readable_by_pid(
+        self,
+    ) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(N, "STANDIN_DIR", tmp),
+        ):
+            os.makedirs(
+                os.path.join(tmp, "1000"), mode=0o755
+            )  # left by an older service
+            os.chmod(os.path.join(tmp, "1000"), 0o755)
+            path = N.register_standin(1000, 4242, 777)
+            assert path is not None
+            self.assertEqual(path, os.path.join(tmp, "1000", "4242"))
+            self.assertEqual(os.stat(os.path.join(tmp, "1000")).st_mode & 0o777, 0o711)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o644)
+            self.assertEqual(Path(path).read_text(), "777\n")
+            N.register_standin(1001, 1, 2)
+            self.assertEqual(os.stat(os.path.join(tmp, "1001")).st_mode & 0o777, 0o711)
+
+
 if __name__ == "__main__":
     unittest.main()

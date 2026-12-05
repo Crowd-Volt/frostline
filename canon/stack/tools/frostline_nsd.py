@@ -572,8 +572,13 @@ def register_standin(uid: int, pid: int, start: int | None) -> str | None:
     if start is None:
         return None
     try:
-        os.makedirs(os.path.join(STANDIN_DIR, str(uid)), mode=0o755, exist_ok=True)
-        path = os.path.join(STANDIN_DIR, str(uid), str(pid))
+        # #2136: 0711, not 0755: the account's core reads its stand-ins by pid and never lists them; another account listed them
+        folder = os.path.join(STANDIN_DIR, str(uid))
+        os.makedirs(folder, mode=0o711, exist_ok=True)
+        os.chmod(
+            folder, 0o711
+        )  # one made before (the folder outlives a restart of the service)
+        path = os.path.join(folder, str(pid))
         with open(path, "w") as f:
             f.write(f"{start}\n")
         os.chmod(path, 0o644)
