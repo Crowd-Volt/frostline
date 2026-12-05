@@ -8,11 +8,12 @@ Pool tests, no compiler needed (compile_msl is replaced where a request is serve
   nothing is created through it;
 - flmslc serve: requests are untrusted (no link, FIFO or oversize file; identifier macros; name = key of the contents, else
   dropped with no result); results go through a pinned cache descriptor with O_EXCL|O_NOFOLLOW, so a link in the cache
-  cannot redirect a write; compiler scratch is CACHE/tmp; the compile worker has no socket of any kind (seccomp) and the
+  cannot redirect a write; each request compiles in its own scratch in CACHE/tmp; the compile worker has no socket of any kind (seccomp) and the
   cache keeps a byte cap;
 - run.py msl_request_folder: the grant is refused for a link or a foreign directory anywhere from STATE/flmsl to req/, and
   without the guest write guard; source_guard.checked_output refuses a grant through a non-root link.
 """
+import contextlib
 import errno
 import hashlib
 import importlib.util
@@ -305,9 +306,23 @@ class Requests(Tmp):
 
 
 def _fake_compile_record(entry):
-    """In the compile worker (Landlock: writes only CACHE/tmp): one JSON line per compile in CACHE/tmp/compiles.jsonl."""
+    """In the compile worker (Landlock: writes only its request's scratch): one JSON line per compile in compiles.jsonl
+    there, which _keep_records moves to CACHE/tmp before the scratch goes."""
     with open(os.path.join(FC.tempfile.gettempdir(), 'compiles.jsonl'), 'a') as f:
         f.write(json.dumps(entry) + '\n')
+
+
+_DROP = FC._drop_scratch
+
+
+def _keep_records(scratch, log):
+    for name in ('compiles.jsonl', 'grandchild.pid'):
+        made = Path(scratch) / name
+        with contextlib.suppress(PermissionError):   # a swept scratch shut by its mode: nothing of ours in it
+            if made.is_file():
+                with open(Path(scratch).parent / name, 'a') as f:
+                    f.write(made.read_text())
+    _DROP(scratch, log)
 
 
 class Serve(Tmp):
@@ -341,7 +356,7 @@ class Serve(Tmp):
                 return FakeWatch()
 
         def fake_compile(src, macros=None, **kw):
-            req = os.path.join(os.path.dirname(FC.tempfile.gettempdir()), 'req')
+            req = os.path.join(os.path.dirname(os.path.dirname(FC.tempfile.gettempdir())), 'req')
             _fake_compile_record({'src': src, 'macros': macros, 'tmp': FC.tempfile.gettempdir(), 'limited': FC.LIMITED,
                                   'claimed': not any(os.path.lexists(os.path.join(req, n)) for n in [FC.request_key(src, macros or {}) + '.json'])})
             if compile_fn:
@@ -350,6 +365,7 @@ class Serve(Tmp):
                 raise FC.CompileError(compile_error)
             return compile_result or b'MTLB', {}, []
         with mock.patch.object(FC, '_load_watch_module', return_value=FakeWM()), \
+                mock.patch.object(FC, '_drop_scratch', side_effect=_keep_records), \
                 mock.patch.object(FC, 'compile_msl', side_effect=fake_compile), mock.patch.dict(os.environ), \
                 mock.patch.object(FC.tempfile, 'tempdir', None):
             for e in extra:
@@ -372,7 +388,9 @@ class Serve(Tmp):
         key, body = request('kernel void f() {}')
         (c / 'req' / (key + '.json')).write_text(body)
         compiles = self.serve(c)
-        self.assertEqual(compiles[0]['tmp'], str(c / 'tmp'))
+        own = Path(compiles[0]['tmp'])
+        self.assertEqual(own.parent, c / 'tmp')
+        self.assertFalse(own.exists())
         self.assertTrue(compiles[0]['limited'])
         self.assertEqual(FC.PLUGIN, '/kit/flmsl-plugin.so')
         self.assertEqual((c / (key + '.metallib')).read_bytes(), b'MTLB')
@@ -657,7 +675,8 @@ class Hostile(Serve):
         pidfile = c / 'tmp' / 'grandchild.pid'
 
         def slow(src, macros):
-            FC.run([sys.executable, '-c', 'import os, sys, time\nif os.fork() == 0:\n    open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(60)\ntime.sleep(60)', str(pidfile)])
+            FC.run([sys.executable, '-c', 'import os, sys, time\nif os.fork() == 0:\n    open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(60)\ntime.sleep(60)',
+                    os.path.join(FC.tempfile.gettempdir(), 'grandchild.pid')])
             return b'MTLB', {}, []
         t0 = time.monotonic()
         self.serve(c, compile_fn=slow, extra=[mock.patch.object(FC, 'STEP_TIMEOUT', 2), mock.patch.object(FC, 'REQUEST_TIMEOUT', 15)])
@@ -703,6 +722,132 @@ class Hostile(Serve):
         self.assertEqual(self.results(c), [])
         self.assertIn('TRANSIENT', (c / 'serve.log').read_text())
 
+    def test_a_cap_counts_a_block_for_every_result_file(self):
+        c = self.cache()
+        for i in range(12):
+            key, body = request('kernel void e%d() {}' % i)
+            (c / 'req' / (key + '.json')).write_text(body)
+        self.serve(c, compile_error='no', extra=[mock.patch.object(FC, 'CACHE_CAP', 8 * 3 * 4096)])
+        files = self.results(c)
+        self.assertLessEqual(len(files) * 4096, 8 * 3 * 4096)   # three small files a key: their bytes would never trim
+        self.assertGreaterEqual(len(files), 6 * 3)
+        self.assertIn('TRIM', (c / 'serve.log').read_text())
+
+    def test_the_cache_keeps_at_most_its_keys(self):
+        c = self.cache()
+        for i in range(20):
+            key, body = request('kernel void k%d() {}' % i)
+            (c / 'req' / (key + '.json')).write_text(body)
+        self.serve(c, extra=[mock.patch.object(FC, 'CACHE_KEYS', 8)])
+        self.assertLessEqual(len(self.results(c)), 8)
+        self.assertGreaterEqual(len(self.results(c)), 6)
+
+    def test_a_cache_far_from_its_caps_is_not_read_for_every_result(self):
+        c = self.cache()
+        for i in range(10):
+            key, body = request('kernel void r%d() {}' % i)
+            (c / 'req' / (key + '.json')).write_text(body)
+        listed = []
+        real = os.listdir
+
+        def listing(at):
+            if isinstance(at, int):   # the service reads req/ and the cache through descriptors
+                listed.append(os.readlink('/proc/self/fd/%d' % at))
+            return real(at)
+        self.serve(c, extra=[mock.patch.object(FC.os, 'listdir', side_effect=listing)])
+        self.assertEqual(len(self.results(c)), 10)
+        self.assertEqual(listed.count(str(c)), 1)
+
+    def test_each_request_has_its_own_scratch_and_an_old_one_is_swept(self):
+        c = self.cache()
+        stale, fresh = c / 'tmp' / 'r-stale', c / 'tmp' / 'r-fresh'
+        for d in (c / 'tmp', stale, fresh):
+            d.mkdir(mode=0o700, exist_ok=True)
+        (self.td / 'kept').write_text('host file')
+        (stale / 'link').symlink_to(self.td)
+        old = time.time() - FC.STALE_SCRATCH - 60
+        os.utime(stale, (old, old))
+        owns = []
+        for i in range(2):
+            key, body = request('kernel void s%d() {}' % i)
+            (c / 'req' / (key + '.json')).write_text(body)
+        compiles = self.serve(c)
+        owns = {row['tmp'] for row in compiles}
+        self.assertEqual(len(owns), 2)
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.exists())   # another service's request may still be in it
+        self.assertEqual((self.td / 'kept').read_text(), 'host file')
+        self.assertFalse(any(os.path.exists(own) for own in owns))
+
+    def test_no_scratch_shape_stops_the_sweep_or_stays(self):
+        c = self.cache()
+        (c / 'tmp').mkdir(mode=0o700)
+        deep, locked, kept = c / 'tmp' / 'r-deep', c / 'tmp' / 'r-locked', self.td / 'kept'
+        kept.mkdir()
+        (kept / 'file').write_text('host file')
+        kept.chmod(0o750)
+        deep.mkdir()
+        at = os.open(deep, os.O_RDONLY)
+        for _ in range(1500):   # past Python's recursion limit and the descriptor limit; its path is longer than a name may be
+            os.mkdir('a', dir_fd=at)
+            below = os.open('a', os.O_RDONLY, dir_fd=at)
+            os.close(at)
+            at = below
+        os.symlink(kept, 'link', dir_fd=at)
+        os.close(at)
+        (locked / 'no' / 'entry').mkdir(parents=True)
+        (locked / 'no' / 'entry' / 'f').write_text('x')
+        (locked / 'no' / 'way').symlink_to(kept)
+        (locked / 'no' / 'entry').chmod(0)
+        (locked / 'no').chmod(0)
+        locked.chmod(0)
+        old = time.time() - FC.STALE_SCRATCH - 60
+        for d in (deep, locked):
+            os.utime(d, (old, old))
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        self.serve(c)
+        self.assertEqual(self.results(c), [key + '.metallib'])
+        self.assertEqual(sorted(p.name for p in (c / 'tmp').iterdir()), ['compiles.jsonl'], (c / 'serve.log').read_text())
+        self.assertEqual((stat.S_IMODE(kept.stat().st_mode), (kept / 'file').read_text()), (0o750, 'host file'))
+        self.assertNotIn('SCRATCH', (c / 'serve.log').read_text())
+
+    def test_a_scratch_that_cannot_be_removed_is_logged_not_fatal(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        with mock.patch.object(FC, '_remove_tree', side_effect=RecursionError('deep')):
+            self.serve(c, extra=[mock.patch.object(FC, '_drop_scratch', _DROP)])
+        self.assertEqual(self.results(c), [key + '.metallib'])
+        self.assertIn('SCRATCH left', (c / 'serve.log').read_text())
+
+    def test_a_worker_writes_no_file_past_its_cap(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+
+        def big(src, macros):
+            seen = 'ok'
+            try:
+                with open(os.path.join(FC.tempfile.gettempdir(), 'big'), 'wb') as f:
+                    f.write(b'x' * 8192)
+            except OSError as e:
+                seen = errno.errorcode[e.errno]
+            child = subprocess.run([sys.executable, '-I', '-c', 'import os\nwith open(os.environ["TMPDIR"] + "/b", "wb") as f: f.write(b"x" * 8192)'],
+                                   capture_output=True).returncode
+            _fake_compile_record({'seen': seen, 'child': child != 0})
+            return b'MTLB', {}, []
+        compiles = self.serve(c, compile_fn=big, extra=[mock.patch.object(FC, 'WORKER_FILE_CAP', 4096)])
+        self.assertEqual((compiles[-1]['seen'], compiles[-1]['child']), ('EFBIG', True))
+
+    def test_a_head_past_its_cap_is_not_parsed(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        self.serve(c, extra=[mock.patch.object(FC, 'MAX_HEAD', 16)])
+        self.assertEqual(self.results(c), [])
+        self.assertIn('a head of more than 16 bytes', (c / 'serve.log').read_text())
+
     def test_the_cache_keeps_its_cap_the_longest_written_keys_going_first(self):
         c = self.cache()
         keys = []
@@ -710,10 +855,10 @@ class Hostile(Serve):
             key, body = request('kernel void f%d() {}' % i)
             keys.append(key)
             (c / 'req' / (key + '.json')).write_text(body)
-            self.serve(c, compile_fn=lambda src, macros: (b'M' * 1000, {}, []), extra=[mock.patch.object(FC, 'CACHE_CAP', 2500)])
+            self.serve(c, compile_fn=lambda src, macros: (b'M' * 1000, {}, []), extra=[mock.patch.object(FC, 'CACHE_CAP', 3 * 4096)])
             os.utime(c / (key + '.metallib'), (1000 + i, 1000 + i))
         self.assertEqual(self.results(c), sorted(k + '.metallib' for k in keys[2:]))
-        self.assertIn('TRIM 1 keys left the cache', (c / 'serve.log').read_text())
+        self.assertIn('TRIM 2 keys left the cache', (c / 'serve.log').read_text())
 
     def test_a_full_log_starts_over(self):
         c = self.cache()
@@ -738,6 +883,8 @@ class Hostile(Serve):
         made = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)   # a socket the worker would inherit
         self.addCleanup(made.close)
 
+        held = (made.fileno(), listening.fileno())
+
         def probe(src, macros):
             seen = {}
             libc = ctypes.CDLL(None, use_errno=True)
@@ -746,10 +893,20 @@ class Hostile(Serve):
             def io_uring():
                 if libc.syscall(ctypes.c_long(425), ctypes.c_uint(1), ctypes.create_string_buffer(256)) < 0:
                     raise OSError(ctypes.get_errno(), 'io_uring_setup')
+            # SEC-2148 B3/B4: refused whatever they name (a bad descriptor would answer EBADF without the filter)
+            for nr in FC._SECCOMP[os.uname().machine][1]:
+                if nr != 425:
+                    got = libc.syscall(ctypes.c_long(nr), *[ctypes.c_long(-1)] * 6)
+                    seen[str(nr)] = errno.errorcode[ctypes.get_errno()] if got < 0 else 'ok'
+            for label, fd in (('socket', held[0]), ('listener', held[1])):
+                try:
+                    os.fstat(fd)
+                    seen[label] = 'held'
+                except OSError as e:
+                    seen[label] = errno.errorcode[e.errno]
             for label, step in (('unix', lambda: socket.socket(socket.AF_UNIX)), ('udp', lambda: socket.socket(type=socket.SOCK_DGRAM)),
                                 ('tcp', lambda: socket.socket()), ('netlink', lambda: socket.socket(16, socket.SOCK_RAW)),
-                                ('pair', socket.socketpair), ('connect', lambda: made.connect(str(self.td / 'host.sock'))),
-                                ('sendto', lambda: made.sendto(b'x', str(self.td / 'host.sock'))), ('io_uring', io_uring)):
+                                ('pair', socket.socketpair), ('io_uring', io_uring)):
                 try:
                     step()
                     seen[label] = 'ok'
@@ -761,16 +918,62 @@ class Hostile(Serve):
             _fake_compile_record({'seen': seen})
             return b'MTLB', {}, []
         compiles = self.serve(c, compile_fn=probe)
-        want = dict.fromkeys('unix udp tcp netlink pair connect sendto io_uring'.split(), 'EPERM')
-        self.assertEqual(compiles[-1]['seen'], dict(want, child=str(errno.EPERM)))
+        calls = [str(nr) for nr in FC._SECCOMP[os.uname().machine][1] if nr != 425]
+        want = dict.fromkeys('unix udp tcp netlink pair io_uring'.split() + calls, 'EPERM')
+        self.assertEqual(compiles[-1]['seen'], dict(want, socket='EBADF', listener='EBADF', child=str(errno.EPERM)))
+
+    @unittest.skipUnless(sys.platform.startswith('linux') and os.uname().machine in FC._SECCOMP, 'seccomp')
+    def test_the_worker_makes_no_namespace_and_changes_no_files_mode(self):
+        import ctypes, threading
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        host = self.td / 'host-file'
+        host.write_text('x')
+        host.chmod(0o600)
+
+        def probe(src, macros):
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.syscall.restype = ctypes.c_long
+            clone = FC._SECCOMP[os.uname().machine][2]
+
+            def call(*args):
+                got = libc.syscall(*map(ctypes.c_long, args))
+                if got == 0 and args[0] != 435:
+                    os._exit(0)   # a child the filter let through
+                return errno.errorcode[ctypes.get_errno()] if got < 0 else 'ok'
+            seen = {'userns': call(clone, 0x10000000 | signal.SIGCHLD, 0, 0, 0, 0), 'netns': call(clone, 0x40000000 | signal.SIGCHLD, 0, 0, 0, 0),
+                    'clone3': call(435, 0, 0)}
+            for label, step in (('chmod', lambda: os.chmod(host, 0o777)), ('utime', lambda: os.utime(host, (1, 1))),
+                                ('xattr', lambda: os.setxattr(host, 'user.fl', b'1'))):
+                try:
+                    step()
+                    seen[label] = 'ok'
+                except OSError as e:
+                    seen[label] = errno.errorcode[e.errno]
+            # threads and child processes still start (the C library falls back from clone3)
+            thread = threading.Thread(target=lambda: seen.__setitem__('thread', 'ran'))
+            thread.start()
+            thread.join()
+            seen['child'] = subprocess.run([sys.executable, '-I', '-c', 'print("ran")'], capture_output=True, text=True).stdout.strip()
+            _fake_compile_record({'seen': seen})
+            return b'MTLB', {}, []
+        compiles = self.serve(c, compile_fn=probe)
+        self.assertEqual(compiles[-1]['seen'], {'userns': 'EPERM', 'netns': 'EPERM', 'clone3': 'ENOSYS', 'chmod': 'EPERM',
+                                                'utime': 'EPERM', 'xattr': 'EPERM', 'thread': 'ran', 'child': 'ran'})
+        self.assertEqual(stat.S_IMODE(host.stat().st_mode), 0o600)
 
     def test_the_filter_refuses_another_architecture_and_x32(self):
-        for machine, (arch, calls) in FC._SECCOMP.items():
+        for machine, (arch, calls, clone) in FC._SECCOMP.items():
             rows = FC._socket_filter(machine)
             deny, allow = (0x06, 0, 0, 0x00050000 | errno.EPERM), (0x06, 0, 0, 0x7FFF0000)
             self.assertEqual(rows[:3], [(0x20, 0, 0, 4), (0x15, 1, 0, arch), deny])
             self.assertEqual(rows[-1], allow)
             self.assertEqual((0x35, 0, 1, 0x40000000) in rows, machine == 'x86_64')
+            at = rows.index((0x15, 0, 4, clone))
+            self.assertEqual(rows[at + 1:at + 5], [(0x20, 0, 0, 16), (0x45, 0, 1, FC._CLONE_NAMESPACES), deny, allow])
+            self.assertNotIn(clone, calls)
+            self.assertEqual(len(set(calls)), len(calls))
             for nr in calls:
                 self.assertEqual(rows[rows.index((0x15, 0, 1, nr)) + 1], deny)
         with mock.patch.object(FC.os, 'uname', return_value=mock.Mock(machine='riscv64')):
@@ -791,7 +994,8 @@ class Hostile(Serve):
                                       ('result', c / 'planted.metallib', os.O_WRONLY | os.O_CREAT),
                                       ('request', c / 'req' / 'x', os.O_WRONLY | os.O_CREAT),
                                       ('toolchain', sys.executable, os.O_RDONLY), ('stubs', os.path.join(FC.STUBS, 'metal_stdlib'), os.O_RDONLY),
-                                      ('scratch', c / 'tmp' / 'w', os.O_WRONLY | os.O_CREAT), ('null', '/dev/null', os.O_WRONLY)]:
+                                      ('scratch', os.path.join(FC.tempfile.gettempdir(), 'w'), os.O_WRONLY | os.O_CREAT),
+                                      ('shared-tmp', c / 'tmp' / 'w', os.O_WRONLY | os.O_CREAT), ('null', '/dev/null', os.O_WRONLY)]:
                 try:
                     os.close(os.open(path, flags | os.O_CLOEXEC, 0o600))
                     seen[name] = 'ok'
@@ -802,7 +1006,7 @@ class Hostile(Serve):
         compiles = self.serve(c, compile_fn=probe)
         self.assertEqual(compiles[-1]['seen'], {'fifo': 'EACCES', 'zero': 'EACCES', 'secret': 'EACCES', 'write-outside': 'EACCES',
                                                 'result': 'EACCES', 'request': 'EACCES', 'toolchain': 'ok', 'stubs': 'ok',
-                                                'scratch': 'ok', 'null': 'ok'})
+                                                'scratch': 'ok', 'shared-tmp': 'EACCES', 'null': 'ok'})
         self.assertFalse((self.td / 'new').exists())
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Landlock')

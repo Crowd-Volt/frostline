@@ -51,8 +51,8 @@ flmslc.py serve <cache>                          (host process, outside the app)
 - **The cache** is keyed by the source and macros only, so a library compiles once per cache directory, ever. The
   compiler version is in the directory name (`$FROSTLINE_STATE/flmsl/<receipt>`), so a compiler change starts a fresh
   cache. Errors are cached too (`<key>.err`, the source beside it as `<key>.metal`); delete them to retry. A cache keeps
-  at most 512 MiB of results, the longest-written keys leaving first (a page can ask for any number of shaders), and
-  `serve.log` starts over past 8 MiB.
+  at most 512 MiB of results on disk (each file charged at least a 4 KiB block) and 16384 keys, the longest-written keys
+  leaving first (a page can ask for any number of shaders), and `serve.log` starts over past 8 MiB.
 - **Where the cache lives, and who may write it:** flmslc runs as the launch user outside the guest's Landlock domain,
   and the app runs as the same host user, so nothing the guest can write may steer flmslc. The cache is host space outside
   every guest write root; the guest reads results there (Landlock limits writes only) through the host's libc and
@@ -60,16 +60,20 @@ flmslc.py serve <cache>                          (host process, outside the app)
   `--msl-cache` grants after checking that the cache and `req/` are real directories the launch user owns. flmslc treats
   every request as untrusted: a regular file (no link, FIFO or device) of at most 16 MiB, `{source, macros}` with identifier
   macro names, whose file name is the key of its contents (else dropped, and no result is written). Every write goes through
-  a pinned descriptor of the cache with `O_EXCL|O_NOFOLLOW` and a rename. Compiler scratch is `<cache>/tmp`.
+  a pinned descriptor of the cache with `O_EXCL|O_NOFOLLOW` and a rename. Each request's compiler scratch is its own folder
+  in `<cache>/tmp`, removed after it; a start sweeps what a killed service left there.
 - **Nothing a request does stops the service** (review #1514 F1/F2). A request is read once, removed from `req/` before it
   is parsed or compiled (a request that crashes or hangs a compile is never replayed by a later service), then parsed
   (strict UTF-8, `json.loads`) and compiled in a forked worker: its own process group, `RLIMIT_AS` 4 GiB, 60 s of wall time
   per compiler step and 150 s per request (then the whole group is killed), and a Landlock domain that may read only `/usr`,
-  the toolchain's own prefixes, this folder, the kit plugin's folder and the request scratch, write only `<cache>/tmp`,
-  and (where the kernel's Landlock has it) signal no process outside it. A seccomp filter leaves it no socket at all
-  (`socket`, `socketpair`, `connect`, `bind`, `send*`, `io_uring_setup` answer `EPERM`): Landlock alone let it connect to
-  the host's pathname unix sockets. The service reads at most one library of 64 MiB from it (a larger
-  library is a compile error).
+  the toolchain's own prefixes, this folder, the kit plugin's folder and the request scratch, write only the request
+  scratch, and (where the kernel's Landlock has it) signal no process outside it. It closes every descriptor of the
+  service's, writes no file past 256 MiB (`RLIMIT_FSIZE`), and a seccomp filter leaves it no socket at all (the socket
+  calls and `io_uring_setup` answer `EPERM`: Landlock alone let it connect to the host's pathname unix sockets, SEC-2147
+  A1), nor System V IPC, the kernel keyrings, `unshare`, `setns` or a `clone` into a new namespace (`clone3` answers
+  `ENOSYS`), nor a change of any file's mode, owner, times or extended attributes, which Landlock does not cover
+  The service reads at most one library of 64 MiB from it (a larger library is a compile error) and
+  parses a result head of at most 1 MiB.
   `#include` may name only a regular file in `stub-include/` or the prelude's folder (the preprocessor's dependency list is
   checked; no directive may be left after preprocessing), so a FIFO, `/dev/zero` or a host file is refused. Every
   exception per request and every failed result or log write is logged and skipped.

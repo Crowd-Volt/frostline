@@ -2722,25 +2722,39 @@ def _landlock(reads, writes):
 # SEC-2147 A1: Landlock mediates no connect to a pathname unix socket (its ABI 6 scope is abstract sockets only) and no UDP or
 # netlink, so a worker a hostile shader took over could still talk to the host's services (MEASURED 12-04: the user and system
 # D-Bus sockets from a plain shell; in a live service's namespace journal, resolved, uuidd and the device's own sockets). A
-# compiler needs no socket: the calls that make or use one, and io_uring (which makes sockets itself), answer EPERM.
-_SECCOMP = {  # machine: (AUDIT_ARCH, socket socketpair bind connect sendto sendmsg sendmmsg io_uring_setup)
-    'aarch64': (0xC00000B7, (198, 199, 200, 203, 206, 211, 269, 425)),
-    'x86_64': (0xC000003E, (41, 53, 49, 42, 44, 46, 307, 425)),
+# compiler needs no socket: the calls that make or use one, and io_uring (which makes sockets itself), answer EPERM. So do the
+# other ways to talk to the host that Landlock leaves open: System V IPC, the kernel keyrings, unshare and setns.
+# The refused calls, per machine: socket socketpair bind listen accept accept4 connect sendto sendmsg sendmmsg recvmsg
+# recvmmsg io_uring_setup; msgget msgctl msgrcv msgsnd semget semctl semtimedop semop shmget shmctl shmat; add_key
+# request_key keyctl unshare setns; and what Landlock leaves open on any file of the user's, which no compiler needs:
+# fchmod fchmodat fchmodat2 fchown fchownat utimensat and the six calls that set or remove an extended attribute
+# (x86_64 also: chmod chown lchown utime utimes futimesat).
+_SECCOMP = {  # machine: (AUDIT_ARCH, the refused calls, clone)
+    'aarch64': (0xC00000B7, (198, 199, 200, 201, 202, 242, 203, 206, 211, 269, 212, 243, 425,
+                             186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 217, 218, 219, 97, 268,
+                             52, 53, 452, 55, 54, 88, 5, 6, 7, 14, 15, 16), 220),
+    'x86_64': (0xC000003E, (41, 53, 49, 50, 43, 288, 42, 44, 46, 307, 47, 299, 425,
+                            68, 71, 70, 69, 64, 66, 220, 65, 29, 31, 30, 248, 249, 250, 272, 308,
+                            91, 268, 452, 93, 260, 280, 188, 189, 190, 197, 198, 199, 90, 92, 94, 132, 235, 261), 56),
 }
+_CLONE3 = 435                  # its flags are in memory, which a filter cannot read: ENOSYS, so the C library uses clone
+_CLONE_NAMESPACES = 0x7E020000   # CLONE_NEWNS | NEWCGROUP | NEWUTS | NEWIPC | NEWUSER | NEWPID | NEWNET
 
 
 def _socket_filter(machine):
-    """The seccomp program of _no_sockets as (code, jt, jf, k) rows: another architecture's call (or x86_64's x32 form) and
-    each listed call answer EPERM, everything else runs."""
-    arch, calls = _SECCOMP[machine]
-    load, equal, at_least, ret = 0x20, 0x15, 0x35, 0x06   # BPF_LD|W|ABS, BPF_JMP|JEQ|K, BPF_JMP|JGE|K, BPF_RET|K
-    deny = (ret, 0, 0, 0x00050000 | errno.EPERM)          # SECCOMP_RET_ERRNO
+    """The seccomp program of _no_sockets as (code, jt, jf, k) rows: another architecture's call (or x86_64's x32 form),
+    each listed call and a clone that makes a namespace answer EPERM, clone3 answers ENOSYS, everything else runs."""
+    arch, calls, clone = _SECCOMP[machine]
+    load, equal, at_least, any_bit, ret = 0x20, 0x15, 0x35, 0x45, 0x06   # BPF_LD|W|ABS, BPF_JMP|JEQ/JGE/JSET|K, BPF_RET|K
+    deny, allow = (ret, 0, 0, 0x00050000 | errno.EPERM), (ret, 0, 0, 0x7FFF0000)   # SECCOMP_RET_ERRNO, SECCOMP_RET_ALLOW
     rows = [(load, 0, 0, 4), (equal, 1, 0, arch), deny, (load, 0, 0, 0)]   # seccomp_data: arch at 4, nr at 0
     if machine == 'x86_64':
         rows += [(at_least, 0, 1, 0x40000000), deny]
+    rows += [(equal, 0, 1, _CLONE3), (ret, 0, 0, 0x00050000 | errno.ENOSYS)]
+    rows += [(equal, 0, 4, clone), (load, 0, 0, 16), (any_bit, 0, 1, _CLONE_NAMESPACES), deny, allow]   # args[0]: the flags
     for nr in calls:
         rows += [(equal, 0, 1, nr), deny]
-    return rows + [(ret, 0, 0, 0x7FFF0000)]               # SECCOMP_RET_ALLOW
+    return rows + [allow]
 
 
 def _no_sockets():
@@ -2775,6 +2789,18 @@ def sandbox_roots(scratch):
     return sorted(reads), [scratch]
 
 
+WORKER_FILE_CAP = 256 << 20   # the largest file a worker or a compiler step may write (SEC-2148): far past any step's output
+
+
+def _close_others(keep):
+    """Close every descriptor above stderr but KEEP: the filter refuses new sockets, not the use of one a worker was handed,
+    so a worker holds nothing of the service's."""
+    for fd in [int(n) for n in os.listdir('/proc/self/fd')]:
+        if fd > 2 and fd != keep:
+            with contextlib.suppress(OSError):   # the listing's own descriptor is gone already
+                os.close(fd)
+
+
 def _worker(name, data, scratch, out_fd):
     """In the forked worker: limits, Landlock, then the request is parsed (parse_request) and compiled, and one JSON header
     line plus its payload goes to out_fd. Head status: ok (payload: the library), error (payload: the .metal and .macros.json
@@ -2784,6 +2810,9 @@ def _worker(name, data, scratch, out_fd):
     payload = b''
     try:
         os.setpgid(0, 0)
+        _close_others(out_fd)
+        tempfile.tempdir = os.environ['TMPDIR'] = scratch
+        resource.setrlimit(resource.RLIMIT_FSIZE, (WORKER_FILE_CAP, WORKER_FILE_CAP))
         resource.setrlimit(resource.RLIMIT_AS, (STEP_MEMORY, STEP_MEMORY))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         resource.setrlimit(resource.RLIMIT_CPU, (REQUEST_TIMEOUT + 10, REQUEST_TIMEOUT + 10))
@@ -2821,23 +2850,19 @@ def _worker(name, data, scratch, out_fd):
 
 
 MAX_WORKER_OUTPUT = MAX_LIBRARY + MAX_REQUEST + (1 << 20)   # a payload and its head; more: the worker is killed (transient)
+MAX_HEAD = 1 << 20   # the head line, which the service parses: past a compile error's message however it is escaped (SEC-2148 B2)
 
 
-def _compile_isolated(name, data, scratch, close=()):
+def _compile_isolated(name, data, scratch):
     """Parse and compile one untrusted request (NAME, its bytes DATA) in a forked worker: its own process group, RLIMIT_AS, a
-    Landlock domain that reads only the toolchain and writes only the scratch (no signal outside it), no socket at all
-    (_no_sockets), STEP_TIMEOUT per step and REQUEST_TIMEOUT in all (then the group is killed). The service reads at most
-    MAX_WORKER_OUTPUT from it. -> (status, payload, head): ('ok', lib bytes, head) | ('error', message, head; head['metal'] and
-    head['macros_json'] when sent) | ('badmacros' | 'badreq' | 'transient', message, head)"""
+    Landlock domain that reads only the toolchain and writes only the scratch (no signal outside it), no descriptor of the
+    service's, no socket at all (_no_sockets), no file past WORKER_FILE_CAP, STEP_TIMEOUT per step and REQUEST_TIMEOUT in
+    all (then the group is killed). The service reads at most MAX_WORKER_OUTPUT from it, and parses a head of at most MAX_HEAD.
+    -> (status, payload, head): ('ok', lib bytes, head) | ('error', message, head; head['metal'] and head['macros_json']
+    when sent) | ('badmacros' | 'badreq' | 'transient', message, head)"""
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
-        os.close(r)
-        for fd in close:   # the service's cache, req/ and log descriptors stay with the service
-            try:
-                os.close(fd)
-            except OSError:
-                pass
         _worker(name, data, scratch, w)
     os.close(w)
     chunks, got, deadline, timed_out, too_big = [], 0, time.monotonic() + REQUEST_TIMEOUT, False, False
@@ -2874,6 +2899,8 @@ def _compile_isolated(name, data, scratch, close=()):
         return 'transient', 'the compile worker sent more than %d bytes' % MAX_WORKER_OUTPUT, {}
     out = b''.join(chunks)
     head_line, nl, payload = out.partition(b'\n')
+    if len(head_line) > MAX_HEAD:
+        return 'transient', 'the compile worker sent a head of more than %d bytes' % MAX_HEAD, {}
     try:
         head = json.loads(head_line) if nl else None
     except ValueError:
@@ -2906,14 +2933,29 @@ def _log(log, text):
         pass
 
 
-CACHE_CAP = 512 << 20   # SEC-2147 A2: bytes of results one cache keeps; a page can ask for any number of distinct shaders
+CACHE_CAP = 512 << 20   # SEC-2147 A2: disk bytes of results one cache keeps; a page can ask for any number of distinct shaders
+CACHE_KEYS = 16384      # and the keys (at most three files each): millions of tiny ones would fill inodes and stall the service
 LOG_CAP = 8 << 20       # serve.log starts over past this
 RESULT_NAME = re.compile(r'([0-9a-f]{64})\.(?:metallib|err|metal|macros\.json)')
+_BLOCK = 4096           # the least a result file is charged (SEC-2148 B1): its block on disk
+RESCAN = 256            # the keys (or an eighth of either cap) written between two scans of a cache far from its caps: another
+_usage = {}             # service may share it. The cache served, as of the last scan plus since: bytes, keys; written, written_keys
 
 
-def _trim(cache_fd, log, incoming):
-    """Make room for INCOMING bytes of results: whole keys leave the cache, the longest-written first, until it holds no more
-    than CACHE_CAP with them. A key that leaves is compiled again when it is next asked for."""
+def _charge(size):
+    return max(1, (size + _BLOCK - 1) // _BLOCK) * _BLOCK
+
+
+def _trim(cache_fd, log, sizes):
+    """Make room for one key's result files of SIZES bytes: when they would take the cache past CACHE_CAP bytes on disk or
+    CACHE_KEYS keys, whole keys leave it, the longest-written first, down to seven eighths of both, so that the folder is
+    read again only after many more results. A key that leaves is compiled again when it is next asked for."""
+    incoming = sum(map(_charge, sizes))
+    if (_usage and _usage['written'] + incoming <= CACHE_CAP // 8 and _usage['written_keys'] < min(RESCAN, CACHE_KEYS // 8)
+            and _usage['bytes'] + incoming <= CACHE_CAP and _usage['keys'] < CACHE_KEYS):
+        for name, more in (('bytes', incoming), ('written', incoming), ('keys', 1), ('written_keys', 1)):
+            _usage[name] += more
+        return
     keys = {}
     for name in os.listdir(cache_fd):
         m = RESULT_NAME.fullmatch(name)
@@ -2924,18 +2966,20 @@ def _trim(cache_fd, log, incoming):
         except OSError:
             continue
         row = keys.setdefault(m.group(1), [0, 0, []])
-        row[0], row[1] = max(row[0], st.st_mtime_ns), row[1] + st.st_size
+        row[0], row[1] = max(row[0], st.st_mtime_ns), row[1] + max(_charge(st.st_size), st.st_blocks * 512)
         row[2].append(name)
-    total, gone = sum(row[1] for row in keys.values()), 0
-    for _written, size, names in sorted(keys.values()):
-        if total + incoming <= CACHE_CAP:
-            break
-        for name in names:
-            try:
-                os.unlink(name, dir_fd=cache_fd)
-            except OSError:
-                pass
-        total, gone = total - size, gone + 1
+    total, count, gone = sum(row[1] for row in keys.values()), len(keys), 0
+    if total + incoming > CACHE_CAP or count >= CACHE_KEYS:
+        for _written, size, names in sorted(keys.values()):
+            if total + incoming <= CACHE_CAP - CACHE_CAP // 8 and count < CACHE_KEYS - CACHE_KEYS // 8:
+                break
+            for name in names:
+                try:
+                    os.unlink(name, dir_fd=cache_fd)
+                except OSError:
+                    pass
+            total, count, gone = total - size, count - 1, gone + 1
+    _usage.update(bytes=total + incoming, keys=count + 1, written=0, written_keys=0)
     if gone:
         _log(log, f'TRIM {gone} keys left the cache')
 
@@ -2944,8 +2988,9 @@ def _results(cache_fd, log, key, files):
     """Write each (name, data) through the pinned cache descriptor; the first failure is logged and the rest skipped (the
     layer then waits and fails, and a later request retries), never fatal."""
     try:
-        _trim(cache_fd, log, sum(len(data) for _, data in files))
+        _trim(cache_fd, log, [len(data) for _, data in files])
     except Exception as ex:
+        _usage.clear()
         _log(log, f'TRIMFAIL {str(ex)[:200]!r}')
     for name, data in files:
         try:
@@ -2954,6 +2999,66 @@ def _results(cache_fd, log, key, files):
             _log(log, f'WRITEFAIL {key[:16]} {name[64:]} {str(ex)[:200]!r}')
             return False
     return True
+
+
+STALE_SCRATCH = 4 * REQUEST_TIMEOUT   # a scratch this old belongs to no running request (its service was killed)
+
+
+def _remove_tree(path):
+    """Remove PATH and all under it, however a worker taken over shaped it: no recursion and two descriptors
+    at any depth (a folder's folders move up to PATH before it goes), no link followed, and every folder made 0700 before
+    it is opened."""
+    if not stat.S_ISDIR(os.lstat(path).st_mode):
+        os.unlink(path)
+        return
+    os.chmod(path, 0o700)
+    top = os.open(path, _DIR)
+    try:
+        pending = os.listdir(top)
+        while pending:
+            name = pending.pop()
+            if not stat.S_ISDIR(os.stat(name, dir_fd=top, follow_symlinks=False).st_mode):
+                os.unlink(name, dir_fd=top)
+                continue
+            os.chmod(name, 0o700, dir_fd=top)
+            folder = os.open(name, _DIR, dir_fd=top)
+            try:
+                for child in os.listdir(folder):
+                    if not stat.S_ISDIR(os.stat(child, dir_fd=folder, follow_symlinks=False).st_mode):
+                        os.unlink(child, dir_fd=folder)
+                        continue
+                    os.chmod(child, 0o700, dir_fd=folder)
+                    up = '.up-' + os.urandom(8).hex()
+                    os.rename(child, up, src_dir_fd=folder, dst_dir_fd=top)
+                    pending.append(up)
+            finally:
+                os.close(folder)
+            os.rmdir(name, dir_fd=top)
+    finally:
+        os.close(top)
+    os.rmdir(path)
+
+
+def _drop_scratch(path, log):
+    """Remove one request's scratch (_remove_tree). What cannot be removed is logged, never fatal."""
+    try:
+        _remove_tree(path)
+    except Exception as ex:
+        _log(log, f'SCRATCH left {os.path.basename(path)[:80]!r} {type(ex).__name__}: {str(ex)[:200]!r}')
+
+
+def _sweep_scratch(scratch, log):
+    """The scratch a killed service left behind in CACHE/tmp. Nothing there stops the service."""
+    try:
+        with os.scandir(scratch) as entries:
+            found = list(entries)
+    except OSError as ex:
+        _log(log, f'SCRATCH unread {str(ex)[:200]!r}')
+        return
+    for entry in found:
+        with contextlib.suppress(OSError):   # gone meanwhile: another service swept it
+            if time.time() - entry.stat(follow_symlinks=False).st_mtime >= STALE_SCRATCH:
+                _drop_scratch(entry.path, log)
 
 
 def _claim(req_fd, name):
@@ -2987,7 +3092,11 @@ def serve_one(cache_fd, req_fd, log, f, scratch):
         return False
     key = f[:64]
     try:
-        status, payload, head = _compile_isolated(f, data, scratch, close=(cache_fd, req_fd, log.fileno()))
+        own = tempfile.mkdtemp(prefix='r-', dir=scratch)   # this request's alone: all its worker may write (SEC-2148)
+        try:
+            status, payload, head = _compile_isolated(f, data, own)
+        finally:
+            _drop_scratch(own, log)
     except Exception as ex:   # fork/pipe failure: the host is short of something, not the source's fault
         status, payload, head = 'transient', '%s: %s' % (type(ex).__name__, ex), {}
     ms = round((time.time() - t0) * 1000)
@@ -3013,7 +3122,8 @@ def serve(cache, plugin):
     """compile CACHE/req/<key>.json {source, macros} -> CACHE/<key>.metallib (or <key>.err). CACHE is host-owned; only req/
     is guest-writable (flmsl_service.py), so every request is untrusted: it is read once (read_request_bytes), removed from
     req/ before it is parsed, then parsed (parse_request) and compiled in a limited, sandboxed worker (_compile_isolated).
-    Every write goes through a pinned descriptor of CACHE with O_NOFOLLOW (_write_at). Compiler scratch lives in CACHE/tmp.
+    Every write goes through a pinned descriptor of CACHE with O_NOFOLLOW (_write_at). Each request's compiler scratch is its
+    own folder in CACHE/tmp, removed after it.
     Nothing a request does stops the service."""
     global PLUGIN
     PLUGIN = plugin
@@ -3026,6 +3136,8 @@ def serve(cache, plugin):
     log_fd = os.open('serve.log', os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=cache_fd)
     log = os.fdopen(log_fd, 'a', buffering=1)
     _log(log, f'serve pid={os.getpid()}')
+    _usage.clear()
+    _sweep_scratch(scratch, log)
     wm = _load_watch_module()
     watch = wm.PathWatch([(os.path.join(cache, 'req'), wm.IN_CREATE | wm.IN_MOVED_TO)]) if wm is not None else None
     stuck = {}   # name -> inode of a request that could not be removed: skipped until it changes
