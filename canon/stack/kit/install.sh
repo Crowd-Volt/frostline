@@ -44,7 +44,7 @@
 # The state (the iOS runtime, your apps, their data) is kept; setup reuses the runtime and rebuilds only what changed.
 # A box that still runs the service-user layout (4.38 and older: the `frostline` account, /var/lib/frostline, sudoers) is moved to
 # this one in one step, with every device down: your apps and their data are copied to your own state, the old units, sudo rules
-# and caller policy are removed, and the old state is left where it is, untouched, for you to delete.
+# and caller policy are removed, and the old state is left where it is for you to delete, closed to every account but root.
 #
 # What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.8 with PROCMAP_QUERY (6.11+), 4 KiB pages, >= 2 CPUs, an 8 GiB machine or larger,
 # >= 45 GB free for a first install: the floors are one block, FLOOR_MEM_MIB .. FLOOR_DISK_GB, below), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
@@ -1400,7 +1400,8 @@ fi
 # Until 4.38 Frostline ran as a `frostline` service user behind a sudoers file, a root-owned caller policy and system units. A box
 # in that layout is moved here, once and in this order: the state is read as it is (never chowned: its views share inodes with the
 # sealed kit), every device must be down, the old units, sudo rules and policy go, and the apps and their data are COPIED into the
-# account's own state. The old state folder is left untouched for the person to delete. Nothing is kept as a way back: a rollback
+# account's own state. The old state folder is left for the person to delete, its contents untouched; its top folder is closed to every
+# account but root when nothing reads it any more (close_old_state, the end of this installer). Nothing is kept as a way back: a rollback
 # below this kit across this move is refused.
 OLD_STATE=""; OLD_SVC=""; OLD_TEAM=0
 if [ "$OLD_LAYOUT" = 1 ]; then
@@ -1913,6 +1914,24 @@ if [ "$OLD_TEAM" = 1 ] && [ "$PHASE" = apply ] && [ -f "$TEAM_PLAN" ]; then
   rm -f "$TEAM_PLAN.where" "$TEAM_STARTED"
 elif [ "$TEAM" = 1 ] && [ "$PHASE" = apply ] && [ ! -f /etc/frostline/team.json ]; then
   doit "Team box: $ACCOUNT is the first administrator ($BOX_SLOTS device slots)" "$WRAP" team box --slots "$BOX_SLOTS" --admin "$ACCOUNT"
+fi
+# #2133: the host's /var/lib/frostline is a mount point (each account's namespace binds its own state over it) or, on a box moved from
+# the 4.38 service-user layout, that layout's old state: every app, run and app data of the old team, which any account could read.
+# Root's alone from here on: 0700 on the top folder, nothing inside changed or deleted. It runs on every install, so a box moved by an
+# older kit is closed by the next one; never while a team move is still to finish (its copy reads the old tree as the service user).
+close_old_state() {  # close_old_state DIR...: each one that is a folder below root's own folders becomes root's, 0700
+  local d
+  for d in "$@"; do
+    case "$d" in /*) ;; *) continue ;; esac
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    state_parents_ok "$d" >/dev/null || { echo "$d: a folder above it is not root's alone, left as it is" >&2; continue; }
+    chown root:root -- "$d" && chmod 0700 -- "$d" || return 1   # the folder itself only; nothing inside is changed
+  done
+}
+if [ "$PHASE" = apply ] && [ ! -f "$TEAM_PLAN" ] && [ ! -f "$TEAM_STARTED" ]; then
+  # where the old state is: /var/lib/frostline, the folder this run moved from, the one a finished team move recorded
+  DONE_STATE=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["where"]["state"])' /etc/frostline/team-migration.done.json 2>/dev/null) || DONE_STATE=""
+  doit "The old state closed to every account but root" close_old_state /var/lib/frostline ${OLD_STATE:+"$OLD_STATE"} ${DONE_STATE:+"$DONE_STATE"}
 fi
 
 # lab 5 r34 (root's ruling on #1183): device page merging (KSM). MEASURED lab 5 r33: 12-15 -> 23-24 idle devices in 14 GiB.

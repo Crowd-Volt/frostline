@@ -186,7 +186,7 @@ before that is refused with the command to run. `publish` and `attach` ask the s
 | Need | How | Reverse |
 |---|---|---|
 | the namespace service | `userns-setup.sh` writes `frostline-nsd.socket`, `frostline-nsd-root.socket` and `.service` (system units) and enables the sockets | `systemctl disable --now frostline-nsd.socket frostline-nsd-root.socket frostline-nsd.service`, delete the units |
-| mount points `/var/lib/frostline`, `/etc/frostline` | made by `userns-setup.sh` (empty, root's) | remove |
+| mount points `/var/lib/frostline`, `/etc/frostline` | made by `userns-setup.sh` (empty, root's; `/var/lib/frostline` 0700, as is a moved box's old state there) | remove |
 | privileged ports | `net.ipv4.ip_unprivileged_port_start=80` in `/etc/sysctl.d/62-frostline-ports.conf` (box-wide; 1-79 stay root's; `--no-low-ports` skips it) | delete, `sysctl -w net.ipv4.ip_unprivileged_port_start=1024` |
 | many devices | the installer's existing floors: `fs.inotify.max_user_instances=8192`, `max_user_watches=262144` | |
 | the store view per account | `frostline_store.py attach` and `frostline-store@UID.service` | `detach`, disable the unit |

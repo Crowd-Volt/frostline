@@ -38,8 +38,11 @@ if [ -e /etc/sysctl.d/61-frostline-userns.conf ]; then
   say "removed the fallback that switched kernel.apparmor_restrict_unprivileged_userns off (it is on again)"
 fi
 
-# 2. mount points (only mount points: the namespace puts the account's own folders over them; nothing is written there)
-install -d -m 0755 -o root -g root /var/lib/frostline /etc/frostline
+# 2. mount points (only mount points: the namespace puts the account's own folders over them; nothing is written there).
+# /var/lib/frostline is root's alone (0700: a mount needs no access to its target): on a box moved from the 4.38 service-user layout it
+# is that layout's old state, which the installer closes once no move still reads it (#2133). An existing one is not reopened here.
+install -d -m 0755 -o root -g root /etc/frostline
+[ -d /var/lib/frostline ] || install -d -m 0700 -o root -g root /var/lib/frostline
 
 # 1. the service: units for this kit, started now, restarted when the kit it serves changed. The kit is root's, and so is every folder
 # above it (the units run its files as root); its path goes into a unit file, so it has plain characters only.
