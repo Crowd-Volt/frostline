@@ -136,7 +136,7 @@ func TestSpawnGivesBackWhatTheToolWroteInItsWritableFolders(t *testing.T) {
 
 func TestSpawnRefusesAWrongCallBeforeAnythingRuns(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{`{}`, `{"program":"/usr/bin/t","same_path_rw":true,"evidence_dir":"/ev"}`, `{"program":"/usr/bin/t","same_path":["/a"],"same_path_rw":true}`, `{"program":"/usr/bin/t","timeout":0}`, `{"program":"/usr/bin/t","timeout":7201}`} {
+	for _, raw := range []string{`{}`, `{"program":"/usr/bin/t","same_path_rw":true,"evidence_dir":"/ev"}`, `{"program":"/usr/bin/t","same_path":["/a"],"same_path_rw":true}`, `{"program":"/usr/bin/t","timeout":0}`, `{"program":"/usr/bin/t","timeout":0.5}`, `{"program":"/usr/bin/t","timeout":7201}`} {
 		s := newTestStage(t)
 		c, out, _ := spawnCall(t, s, raw, 0, nil)
 		reply, err := (Spawn{s.handle}).Handle(t.Context(), c)

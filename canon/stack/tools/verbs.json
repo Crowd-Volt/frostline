@@ -9281,7 +9281,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "kill the tool after S seconds (exit 124), at most 7200 (default 1800)",
+     "help": "kill the tool after S seconds (exit 124), 1 to 7200 (default 1800)",
      "metavar": null,
      "const": null,
      "reach": "none"

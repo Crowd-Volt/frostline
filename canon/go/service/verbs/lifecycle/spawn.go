@@ -41,8 +41,8 @@ func (h Spawn) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		return h.refused(c, started, cliFail("usage", "--same-path-rw needs a --same-path folder, and --evidence-dir for what comes back", nil)), nil
 	case !isSet(args.Check) && deref(args.Program) == "":
 		return h.refused(c, started, cliFail("usage", "name the PROGRAM to run", nil)), nil
-	case args.Timeout != nil && !(*args.Timeout > 0 && *args.Timeout <= maxSpawnSeconds):
-		return h.refused(c, started, cliFail("usage", "--timeout is in seconds, more than 0 and at most "+strconv.Itoa(maxSpawnSeconds), nil)), nil
+	case args.Timeout != nil && !(*args.Timeout >= 1 && *args.Timeout <= maxSpawnSeconds):
+		return h.refused(c, started, cliFail("usage", "--timeout is in seconds, 1 to "+strconv.Itoa(maxSpawnSeconds), nil)), nil
 	}
 	tgt := launchTarget(c)
 	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
