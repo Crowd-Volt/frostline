@@ -95,6 +95,7 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
   folder when an agent session first uses its own `out/`, so no session reads them. Delete what you no longer need.
 - **An open agent session keeps its device's saved app data while it is down.** A session ends, and that data is
   reclaimed, only when its keeper ends it: after its grace (2 minutes unless it chose another; about 7 days for `--keep`).
+  Snapshots the session saved (`state save`) are kept.
   A keeper that the box's restart or its own 24 h lifetime ended is started again by the next `frostline mcp` of the
   account, so until then such a session keeps its data. `frostline state list` shows it, and
   `frostline --device a-ID state clear --all` frees it.

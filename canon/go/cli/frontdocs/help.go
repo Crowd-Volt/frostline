@@ -65,7 +65,7 @@ connection ends, the device and its services go down after the grace (--grace SE
 the grace is 7 days. Reconnect with --session ID within the grace and it is the same session. The agent is told its ID when it
 connects. Until the grace ends, the session's devices and the saved app data of every device its runs started stay its own: no
 other agent session can use, save or start them. Then the session ends: its devices go down and the app data its runs made is
-cleared. Its keeper does this; each frostline mcp start restarts the keepers a reboot or their one-day lifetime ended, and
+cleared; snapshots it saved (state save) are kept. Its keeper does this; each frostline mcp start restarts the keepers a reboot or their one-day lifetime ended, and
 uninstall leaves sessions in your state folder. A person frees a device a session started, from a shell:
 frostline --device NAME up APP (the data becomes the person's) or frostline --device NAME state clear APP.
 
