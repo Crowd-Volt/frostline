@@ -576,6 +576,13 @@ class Add(unittest.TestCase):
         self.assertEqual(len(restart), 1, calls)
         self.assertTrue(enable < restart[0] < first_setup, calls)
 
+    def test_the_first_setup_leaves_its_background_build_running(self) -> None:
+        """#2174 (lab 4, 12-05): setup spawns the member's shared-cache build and returns; the unit must not end it."""
+        first_setup = next(
+            c for c in self.run_prepare(held=0) if "--unit=frostline-first-setup" in c
+        )
+        self.assertIn("--property=KillMode=process", first_setup.split())
+
     def test_units_a_call_before_joining_left_failed_are_reset_before_they_start(
         self,
     ) -> None:

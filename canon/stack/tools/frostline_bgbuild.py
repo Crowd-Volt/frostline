@@ -18,7 +18,11 @@ GIB = 1 << 30
 
 
 class LeaseError(Exception):
-    """The service answered no: the build does not run (the message says why)."""
+    """The service answered no: the build does not run (the message says why; code is the service's, when it gave one)."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class Lease:
@@ -63,7 +67,7 @@ class Lease:
                     reply.get("code") == "protocol"
                 ):  # an older service: no lease, as before
                     return None
-                raise LeaseError(str(reply.get("err") or "refused"))
+                raise LeaseError(str(reply.get("err") or "refused"), reply.get("code"))
             if reply.get("state") == "granted":
                 self.sock.settimeout(None)
                 return reply
@@ -81,11 +85,23 @@ def take(on_wait: Callable[[str], None]) -> tuple[Lease | None, str | None]:
     """The box's one build at a time and the memory it needs. Returns (lease, None), or (None, why) when the box did not give the build its
     turn. A box without the service, or a personal one, gives nothing and takes nothing: the build runs as it always did."""
     lease = Lease()
-    try:
-        lease.acquire(WAIT_S, on_wait)
-    except LeaseError as e:
-        return None, f"the shared-cache build did not start: {e}"
-    return lease, None
+    for attempt in range(BUSY_RETRIES + 1):
+        try:
+            lease.acquire(WAIT_S, on_wait)
+            return lease, None
+        except LeaseError as e:
+            # #2174: setup's first launch holds the account's one request until just before it starts this build; the service
+            # sees that connection end within a tick, so a "busy" right after it is waited out
+            if e.code != "busy" or attempt == BUSY_RETRIES:
+                return None, f"the shared-cache build did not start: {e}"
+        time.sleep(BUSY_RETRY_S)
+    return None, "the shared-cache build did not start"  # not reached
+
+
+BUSY_RETRIES, BUSY_RETRY_S = (
+    5,
+    2.0,
+)  # the service looks at a peer every 2 s (frostline_buildlease.TICK_S)
 
 
 def oom_kill(s: dict[str, Any], cgroup_dir: Path | None) -> dict[str, Any] | None:

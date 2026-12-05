@@ -1061,6 +1061,10 @@ def start_first_setup(pw: pwd.struct_passwd) -> None:
             "--unit=frostline-first-setup",
             f"--setenv=FROSTLINE_HOME={N.KIT}",
             "--property=Nice=10",
+            # #2174: setup starts the shared-cache build detached and returns; the unit's default control-group kill ended that
+            # build with setup (MEASURED lab 4: the worker started, wrote nothing, gone with the unit), so no member's cache
+            # was ever built. Stopping the unit signals setup alone, as frostline-core.service does.
+            "--property=KillMode=process",
             "--",
             front(),
             "setup",

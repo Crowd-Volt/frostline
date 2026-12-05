@@ -13096,7 +13096,9 @@ def cmd_prewarm(a):
     budget = (['--cpus', a.cpus] if getattr(a, 'cpus', None) else []) + (['--slots', str(a.slots)] if getattr(a, 'slots', None) else [])
     def shared():   # checked right before each traced launch
         return bool(DEVICE) and any(x.get('device') != DEVICE for _, x in live_sessions())
-    rows = []
+    # #2174: setup's first launches take turns on a team box's build lease (one-time heavy work as a build is: four at once ran
+    # past the launch bound and queued no build), given back before the build asks for it; no turn in time: launch anyway
+    rows, (lease, turn) = [], _prewarm_turn() if INSTALLED else (None, None)
     for i, app in enumerate(a.app):
         path = Path(app).resolve()
         if not (path / 'Info.plist').is_file():
@@ -13150,10 +13152,24 @@ def cmd_prewarm(a):
             rows.append(_order_provisional(path, a, _order_over_budget(rows[-1])))
         elif rows[-1]['ok']:
             rows.append(_prewarm_order(me, env, path, a, budget))   # lab 4 L4-0081
-    out = {'ok': all(r['ok'] for r in rows), 'apps': rows}
+    if lease is not None:
+        lease.release()
+    out = {'ok': all(r['ok'] for r in rows), 'apps': rows, **({'box_turn': turn} if turn else {})}
     if getattr(a, 'cache', 'now') == 'later' and out['ok'] and INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off':
         out['shared_cache'] = _cache_spawn(a.app[0], a.variant or '', why='setup')   # canon4.15
     return out
+
+
+def _prewarm_turn(wait_s=900):
+    """(the held build lease or None, how long it waited and behind whom, or None when nothing was shared)"""
+    lease, waits, t = _bb().Lease(), [], time.monotonic()
+    try:
+        got = lease.acquire(wait_s, waits.append)
+    except _bb().LeaseError as e:
+        return None, {'waited_s': round(time.monotonic() - t, 1), 'taken': False, 'why': str(e)[:200]}
+    if got is None:
+        return lease.release(), None   # no service, or one without the operation: a personal box
+    return lease, {'waited_s': round(time.monotonic() - t, 1), 'taken': True, 'behind': waits[-1][:200]} if waits else None
 
 
 BG_RECORD = AGENT_ROOT / 'bgcache.json'
@@ -13341,10 +13357,20 @@ def _cache_lazy(s, a):
     rec = _bg_record()
     if _bg_building():   # canon4.25: a live build holds the lock (an order pass holding it gets the build queued below)
         return {'state': 'building', 'uncached': True, 'note': 'this launch ran without the shared cache (slower) while it builds'}
-    tries = (rec.get('tries') or {}).get(dc['key'], 0)
-    if tries >= 2 or not rec.get('app') or not Path(rec['app']).is_dir():
+    # #2174: a member whose setup started no build has no app in its record: the runtime's Settings, as doctor promises
+    app = rec.get('app') if rec.get('app') and Path(rec['app']).is_dir() else _runtime_settings_app()
+    if (rec.get('tries') or {}).get(dc['key'], 0) >= 2 or not app or not Path(app).is_dir():
         return None
-    return dict(_cache_spawn(rec['app'], s.get('variant') or '', why='no generation for key %s' % dc['key'][:12]), key=dc['key'][:12])
+    return dict(_cache_spawn(str(app), s.get('variant') or '', why='no generation for key %s' % dc['key'][:12]), key=dc['key'][:12])
+
+
+def _runtime_settings_app(machine=None):
+    """the derived runtime's Settings (machine.json's runtime base), the app a shared-cache build launches, or None"""
+    try:
+        machine = machine or json.loads((R / 'machine.json').read_text())
+        return Path(machine['runtime_base']['path']) / 'RuntimeRoot/Applications/Preferences.app'
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def cmd_warm_wait(a):
@@ -13358,10 +13384,7 @@ def cmd_warm_wait(a):
     problem = 'the shared cache is disabled (FROSTLINE_DYLD_CACHE=off)' if _cache_disabled() else _cache_tools_problem()
     if problem:
         return {'ok': False, 'state': 'failed', 'message': problem}
-    try:
-        machine = json.loads((R / 'machine.json').read_text())
-        app = Path(machine['runtime_base']['path']) / 'RuntimeRoot/Applications/Preferences.app'
-    except (OSError, ValueError, KeyError):
+    if not (app := _runtime_settings_app()):
         return {'ok': False, 'state': 'failed', 'message': 'no derived runtime'}
     since = a.since or t0
     initial = _bg_record()
