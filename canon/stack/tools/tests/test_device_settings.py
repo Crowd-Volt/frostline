@@ -29,7 +29,7 @@ def _run_py_defs():
     """DEVICE_SETTINGS and seed_device_preferences from run.py's source (run.py itself needs the lab runtime to import)."""
     tree = ast.parse(RUN_PY.read_text())
     keep = [n for n in tree.body if (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'DEVICE_SETTINGS' for t in n.targets))
-            or (isinstance(n, ast.FunctionDef) and n.name == 'seed_device_preferences')]
+            or (isinstance(n, ast.FunctionDef) and n.name in ('seed_device_preferences', 'accessibility_on'))]
     ns = {'Path': Path, 'plistlib': plistlib}
     exec(compile(ast.Module(body=keep, type_ignores=[]), str(RUN_PY), 'exec'), ns)
     return ns
@@ -91,6 +91,41 @@ class DeviceSettings(unittest.TestCase):
             paths, now = ns['seed_device_preferences'](Path(t) / 'p', 'com.apple.keyboard.preferences', {}, Path(t) / 'store')
             self.assertEqual(now, {})
             self.assertFalse(paths[0].exists() or paths[1].exists())
+
+
+class AccessibilitySeed(unittest.TestCase):
+    """fix-keep-read8: a device's first launch seeds accessibility on as its later launches already had it (the first tree read
+    saved it in the device's preferences), so the AccessibilityBundles load at launch, never inside the first screen read."""
+
+    @staticmethod
+    def args(**on: bool) -> object:
+        flags = ('ax_systemwide_server', 'no_lazy_accessibility_runtime', 'lazy_accessibility_switch_only', 'accessibility_runtime')
+        return type('Args', (), {f: on.get(f, False) for f in flags})()
+
+    def test_the_default_and_axrt_seed_it_on(self) -> None:
+        on = _run_py_defs()['accessibility_on']
+        self.assertTrue(on(self.args(), {}))
+        self.assertTrue(on(self.args(accessibility_runtime=True), {}))
+
+    def test_axswitch_and_noaxlazy_leave_it(self) -> None:
+        on = _run_py_defs()['accessibility_on']
+        self.assertFalse(on(self.args(lazy_accessibility_switch_only=True), {}))
+        self.assertFalse(on(self.args(no_lazy_accessibility_runtime=True), {}))
+
+    def test_axrt_wins_over_axswitch_and_noaxlazy_as_in_the_env_chain(self) -> None:
+        on = _run_py_defs()['accessibility_on']
+        self.assertTrue(on(self.args(accessibility_runtime=True, no_lazy_accessibility_runtime=True), {}))
+        self.assertTrue(on(self.args(accessibility_runtime=True, lazy_accessibility_switch_only=True), {}))
+
+    def test_the_veto_holds_in_every_mode(self) -> None:
+        on = _run_py_defs()['accessibility_on']
+        for args in (self.args(), self.args(accessibility_runtime=True), self.args(ax_systemwide_server=True)):
+            self.assertFalse(on(args, {'FROSTLINE_UITEST_AX_SEED': '0'}))
+
+    def test_a_ui_test_run_seeds_it_unless_told_not_to(self) -> None:
+        on = _run_py_defs()['accessibility_on']
+        self.assertTrue(on(self.args(ax_systemwide_server=True, no_lazy_accessibility_runtime=True), {}))
+        self.assertFalse(on(self.args(ax_systemwide_server=True, no_lazy_accessibility_runtime=True), {'FROSTLINE_UITEST_AX_SEED': '0'}))
 
 
 if __name__ == '__main__':
