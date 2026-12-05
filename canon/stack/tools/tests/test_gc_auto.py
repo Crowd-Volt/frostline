@@ -1184,6 +1184,19 @@ class Wiring(unittest.TestCase):
         self.assertEqual(sorted(args[3]), ["/l/a", "/l/b", "/r/a", "/r/b"])
         self.assertEqual(sorted(args[4]), ["/l/a", "/r/a"])
 
+    def test_a_finished_proofs_record_is_not_held_by_the_automatic_pass(self) -> None:
+        files = {
+            "proof-0123456789": {"state": "ended", "run": "/r/p", "app_run": "/l/p"},
+            "rowan-2": {"state": "ended", "run": "/r/b", "app_run": "/l/b"},
+        }
+        with (
+            mock.patch.object(GC, "auto", return_value={}) as auto,
+            mock.patch.object(F, "stored_sessions", return_value=files),
+        ):
+            F.auto_gc()
+        args, _ = auto.call_args
+        self.assertEqual(sorted(args[3]), ["/l/b", "/r/b"])
+
     def test_the_saved_data_pass_is_given_the_appdata_folder_and_only_the_live_devices(
         self,
     ) -> None:
@@ -1200,6 +1213,44 @@ class Wiring(unittest.TestCase):
         _, kw = auto.call_args
         self.assertEqual(kw["appdata_root"], F.APP_DATA)
         self.assertEqual(kw["live_devices"], {"a-live"})
+
+    def test_a_proofs_saved_data_waits_for_its_records_end_and_for_a_pin(self) -> None:
+        def session(state: str, run: str) -> dict:
+            return {"state": state, "run": f"/r/{run}", "app_run": f"/l/{run}"}
+
+        files = {
+            "proof-0000000001": session("starting", "unsupervised"),
+            "proof-0000000002": session("ready", "orphaned"),
+            "proof-0000000003": session("ended", "pinned-run"),
+            "proof-0000000004": session("ended", "done"),
+            "proof-0000000005": session("failed", "failed"),
+            "a-orphaned": session("ready", "agent"),
+        }
+        with (
+            mock.patch.object(GC, "auto", return_value={}) as auto,
+            mock.patch.object(GC, "pins", return_value={"pinned-run"}),
+            mock.patch.object(F, "stored_sessions", return_value=files),
+            mock.patch.object(F, "supervisor_alive", return_value=False),
+        ):
+            F.auto_gc()
+        _, kw = auto.call_args
+        self.assertEqual(
+            kw["live_devices"],
+            {"proof-0000000001", "proof-0000000002", "proof-0000000003"},
+        )
+
+    def test_a_live_sessions_device_is_named_as_its_saved_data_key_names_it(
+        self,
+    ) -> None:
+        files = {"@rowan@proof-0000000006": {"state": "ready"}}
+        with (
+            mock.patch.object(GC, "auto", return_value={}) as auto,
+            mock.patch.object(F, "stored_sessions", return_value=files),
+            mock.patch.object(F, "supervisor_alive", return_value=True),
+        ):
+            F.auto_gc()
+        _, kw = auto.call_args
+        self.assertEqual(kw["live_devices"], {"proof-0000000006"})
 
 
 if __name__ == "__main__":

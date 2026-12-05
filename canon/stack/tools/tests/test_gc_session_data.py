@@ -1,4 +1,4 @@
-"""The saved app data of ended agent sessions (frostline_gc.session_data / auto).
+"""The saved app data of ended agent sessions and proofs (frostline_gc.reclaim_session_data / auto / held_records).
 
 Canary r12 (11-30): lab 2's STATE/appdata held 632 folders of @rowan@a-ID (31 GiB, each a session's Settings and Safari data),
 more than the account's 20 GiB archive share, so the Go `test` verb refused every call with "no room: account for appdata" and the
@@ -15,6 +15,7 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
+from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -63,6 +64,7 @@ class SessionData(unittest.TestCase):
         env: dict | None = None,
         budget_s: float = 20.0,
         clock: Callable[[], float] = time.time,
+        pins: frozenset = frozenset(),
     ) -> dict:
         return GC.auto(
             self.root,
@@ -70,7 +72,7 @@ class SessionData(unittest.TestCase):
             [self.root / "launch"],
             [],
             [],
-            set(),
+            set(pins),
             env=env or {},
             now=self.now,
             force=True,
@@ -102,7 +104,10 @@ class SessionData(unittest.TestCase):
     def test_what_is_not_a_session_device_is_never_touched(self) -> None:
         keep = [
             self.store("@rowan", 500),  # the account's own default device
-            self.store("@rowan@proof-03164ea31c", 500),
+            self.store(
+                "@rowan@proof-mine", 500
+            ),  # a person's device that only starts like a proof's
+            self.store("proof-03164ea31c-2", 500),
             self.store("@frostline-board@frostline-boar-2", 500),
             self.store("default", 500),
             self.store("@rowan@banana", 500),  # contains "a" but not a-ID
@@ -113,6 +118,55 @@ class SessionData(unittest.TestCase):
         out = self.auto()
         self.assertTrue(all(p.exists() for p in keep))
         self.assertNotIn("session_data", out)
+
+    def test_a_finished_proof_devices_store_goes_and_a_live_ones_stays(self) -> None:
+        solo = self.store("proof-0123456789", 30)
+        member = self.store("@rowan@proof-03164ea31c", 30)
+        live = self.store("@rowan@proof-abcdefabcd", 30)
+        young = self.store("proof-9999999999", 1)
+        self.auto(live=frozenset({"proof-abcdefabcd"}))
+        self.assertFalse(solo.exists() or member.exists())
+        self.assertTrue(live.exists() and young.exists())
+
+    def test_a_pinned_store_stays(self) -> None:
+        marked = self.store("proof-1111111111", 30)
+        (marked / "KEEP").write_text("")
+        old = self.now - 30 * 3600
+        os.utime(marked, (old, old))
+        by_key = self.store("@rowan@proof-2222222222", 30)
+        by_device = self.store("@rowan@a-kept", 30)
+        other = self.store("proof-3333333333", 30)
+        self.auto(pins=frozenset({"@rowan@proof-2222222222", "a-kept"}))
+        self.assertTrue(marked.exists() and by_key.exists() and by_device.exists())
+        self.assertFalse(other.exists())
+
+    def test_the_proof_pattern_matches_how_the_runner_names_devices(self) -> None:
+        runner = HERE.parents[1] / "proofs" / "runner.py"
+        if not runner.exists():
+            self.skipTest("canon/proofs is not part of this copy")
+        self.assertIn('"proof-" + uuid4().hex[:10]', runner.read_text())
+        self.assertTrue(GC.PROOF_DEVICE.fullmatch("proof-" + uuid4().hex[:10]))
+
+    def test_only_a_finished_proof_devices_last_record_is_not_held(self) -> None:
+        def session(state: str, name: str) -> dict:
+            return {"state": state, "run": f"/r/{name}", "app_run": f"/l/{name}"}
+
+        held = GC.held_records(
+            {
+                "proof-0123456789": session("ended", "done"),
+                "@rowan@proof-03164ea31c": session("failed", "failed"),
+                "proof-abcdefabcd": session("ready", "live"),
+                "a-abc123": session("ended", "agent"),
+                "rowan-2": session("ended", "mine"),
+                "@solo": session("ended", "solo"),
+            }
+        )
+        self.assertEqual(
+            sorted(held),
+            sorted(
+                f"/{d}/{n}" for d in "rl" for n in ("live", "agent", "mine", "solo")
+            ),
+        )
 
     def test_a_young_store_a_live_session_and_a_recently_written_one_stay(self) -> None:
         young = self.store("@rowan@a-young", 1)

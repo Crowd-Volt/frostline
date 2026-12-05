@@ -2455,18 +2455,19 @@ def _bg_release_if_due():
 
 def auto_gc(budget_s=20.0, force=False):
     """Bounded retention of run and launch records (frostline_gc.auto): leftover view spills, records past 24 h beyond the newest 20, and
-    the oldest records past 4 GiB, and the saved data of ended agent sessions. Runs at every launch's preflight and every session's end, at most once in 10 minutes; never raises.
+    the oldest records past 4 GiB, and the saved data of ended agent sessions and proofs. Runs at every launch's preflight and every session's end, at most once in 10 minutes; never raises.
     Soak lab 6: 207 launches held 10.4 GiB of records in two hours, and the daily timer only removes records older than 7 days."""
     try:
         import frostline_gc as GC
-        protected, live, devices = [], [], set()
-        for k, s in stored_sessions().items():   # live sessions and the last session of every device, as `frostline gc` reads them
-            paths = [s.get('run'), s.get('app_run')]
-            protected += paths
-            if s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
-                live += paths
-                devices.add(k)
-        return GC.auto(R, RUNS, GC.launch_roots(R), protected, live, GC.pins(R), budget_s=budget_s, force=force, appdata_root=APP_DATA, live_devices=devices)
+        sessions, pins = stored_sessions(), GC.pins(R)
+        protected, live, devices = GC.held_records(sessions), [], set()   # as `frostline gc` reads them
+        for k, s in sessions.items():
+            alive = s.get('state') not in ('ended', 'failed') and supervisor_alive(s)
+            if alive:
+                live += [s.get('run'), s.get('app_run')]
+            if alive or GC.keeps_data(k, s, pins):
+                devices.add(k.rsplit('@', 1)[-1])   # as a saved-data key names it
+        return GC.auto(R, RUNS, GC.launch_roots(R), protected, live, pins, budget_s=budget_s, force=force, appdata_root=APP_DATA, live_devices=devices)
     except Exception as e:   # noqa: BLE001 - retention never fails a launch or a session end
         return {'ran': False, 'error': repr(e)[:200]}
 

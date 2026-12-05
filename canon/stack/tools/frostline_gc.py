@@ -7,7 +7,9 @@ test that did not hold. `gc --dry-run` lists what can go and how much it frees; 
 What gc may remove: run records (RUNS/NAME) and their launch records (LAUNCH/r/STAMP) older than --older-than hours,
 beyond the newest --keep (age = the last change of the record or of a file directly in it; never under 15 minutes).
 What it never removes:
-  - anything of a live session, and the last session of every device (its record is what `run show last` and doctor read)
+  - anything of a live session, and the last session of every device (its record is what `run show last` and doctor read),
+    except a finished proof device's: its name is random and never used again, so its record ages like any other. Its saved
+    app data goes only when its record says the session is over and no pin holds its run, its launch record or the store
   - a pinned run: a file named PINNED, KEEP or .pin inside it; a name in STATE/gc-pins.json or FROSTLINE_GC_PIN (comma
     separated); and the names in ALWAYS_PINNED (the lab's baseline run, by rule in every lab brief)
   - anything that is not a direct child of RUNS or LAUNCH/r, a symlink, or a path that resolves elsewhere
@@ -21,6 +23,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import shutil
 import stat
 import time
@@ -43,6 +46,7 @@ WORK_MIN_ATTEMPTS = 3   # records tried per pass before the budget can stop it, 
 AUTO_MORE_EVERY_S = 60.0   # after a pass that stopped at its time budget with records left
 AUTO_STAMP = 'gc-auto.json'
 SESSION_DEVICE_PREFIX, SESSION_DATA_IDLE_H = 'a-', 3.0   # frostline_session.DEVICE_PREFIX; hours an ended session's 114 MB of data may sit unwritten (24 h kept the canary lab at its 20 GiB share)
+PROOF_DEVICE = re.compile(r'proof-[0-9a-f]{10}')   # canon/proofs/runner.py names each proof's devices once (canary lab, 12-05: 533 of them left 42 GiB)
 
 
 def pins(state_dir, env=None):
@@ -60,6 +64,30 @@ def pins(state_dir, env=None):
 def is_pinned(path, names):
     p = Path(path)
     return p.name in names or any((p / f).exists() for f in PIN_FILES)
+
+
+def is_proof(key: str) -> bool:
+    """whether a session or saved-data key (the device being its last @-part) names a proof's device"""
+    return PROOF_DEVICE.fullmatch(key.rsplit('@', 1)[-1]) is not None
+
+
+def keeps_data(key: str, session: Mapping, pin_names: set) -> bool:
+    """whether a proof device's saved data stays although no supervisor of it answers: its record does not say the session is over
+    yet (an `up` before its supervisor, or a supervisor that died), or a pin holds its run or launch record"""
+    return is_proof(key) and (session.get('state') not in ('ended', 'failed')
+                              or any(p and is_pinned(p, pin_names) for p in (session.get('run'), session.get('app_run'))))
+
+
+def held_records(sessions: Mapping[str, Mapping]) -> list:
+    """the run and launch records no pass may remove, from the stored sessions by device key: every live session's and every
+    device's last one. A finished proof device is never named again, so nothing reads its last record: it is not held (canary lab,
+    12-05: each of 1190 proof devices held its record for good and `gc` had no candidate)."""
+    held = []
+    for key, s in sessions.items():
+        if s.get('state') in ('ended', 'failed') and is_proof(key):
+            continue
+        held += [s.get('run'), s.get('app_run')]
+    return held
 
 
 def tree_bytes(path, cap_files=400000):
@@ -625,11 +653,13 @@ def _cap_items(runs_dir: str | os.PathLike, launch_list: list, protected: set, p
     return items
 
 
-def reclaim_session_data(appdata_root: str | os.PathLike, live_devices: Collection[str], older_than_h: float, now: float, t_end: float, clock: Callable[[], float] = time.time) -> dict:
-    """Saved app data of ended agent sessions (STATE/appdata/KEY, the device being the last @-part of KEY, named a-ID): a session's
-    device is never named again, and its data counts against the account's 20 GiB archive share (canary 11-30: 632 stores, 31 GiB,
+def reclaim_session_data(appdata_root: str | os.PathLike, live_devices: Collection[str], older_than_h: float, now: float, t_end: float, clock: Callable[[], float] = time.time,
+                         pin_names: Collection[str] = ()) -> dict:
+    """Saved app data of ended agent sessions and proofs (STATE/appdata/KEY, the device being the last @-part of KEY, named a-ID
+    or proof-HEX): such a device is never named again, and its data counts against the account's 20 GiB archive share (canary 11-30: 632 stores, 31 GiB,
     `test` refused with "no room"). One bounded pass, oldest first, at least WORK_MIN_ATTEMPTS whatever the budget: a store no live
-    session holds and nothing has written for OLDER_THAN_H hours (never under 15 minutes) goes, each bundle under its own save lock.
+    session holds, no pin names (the key or the device in PIN_NAMES, or a pin file in the folder) and nothing has written for
+    OLDER_THAN_H hours (never under 15 minutes) goes, each bundle under its own save lock.
     Never raises. -> {removed, refused, deferred}"""
     import appdata
     items = []
@@ -638,7 +668,8 @@ def reclaim_session_data(appdata_root: str | os.PathLike, live_devices: Collecti
             if e.name.startswith('.') or not e.is_dir(follow_symlinks=False):
                 continue
             device = e.name.rsplit('@', 1)[-1]
-            if device.startswith(SESSION_DEVICE_PREFIX) and device not in live_devices:
+            if ((device.startswith(SESSION_DEVICE_PREFIX) or is_proof(device)) and device not in live_devices
+                    and device not in pin_names and not is_pinned(e.path, pin_names)):
                 with contextlib.suppress(OSError):   # the newest write in the folder, in each bundle's store and what sits in it
                     t = max(last_change(Path(x)) for x in [e.path, *(b.path for b in os.scandir(e.path) if b.is_dir(follow_symlinks=False))])
                     if now - t >= 3600 * max(older_than_h, MIN_AGE_H):
@@ -733,7 +764,7 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
             if cfg['older_than_h'] > 0:   # the age bound needs no measuring: it goes first
                 deferred += work(plan(runs_dir, launch_list, protected, pin_names, cfg['older_than_h'], cfg['keep'], now,
                                       sizes=False)['remove'])
-            sdata = reclaim_session_data(appdata_root, live_devices, SESSION_DATA_IDLE_H, now, t_end, clock) if appdata_root else {}
+            sdata = reclaim_session_data(appdata_root, live_devices, SESSION_DATA_IDLE_H, now, t_end, clock, pin_names) if appdata_root else {}
             deferred += sdata.get('deferred', 0)
             cap_status: dict = {}
             if cfg['max_bytes'] > 0 and not deferred and clock() < t_end:

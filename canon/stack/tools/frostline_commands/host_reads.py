@@ -114,11 +114,7 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     """tooling lane (audit row 12): what can go from this state and how much it frees; removes it only with --yes"""
     import frostline_gc as GC
 
-    protected = []
-    for s in (
-        host.stored_sessions().values()
-    ):  # live sessions and the last session of every device
-        protected += [s.get("run"), s.get("app_run")]
+    protected = GC.held_records(host.stored_sessions())
     launch_r = GC.launch_roots(
         host.R
     )  # tooling r8: both spellings (STATE/demoapp-launch/r, STATE/launch/r), each once
@@ -141,7 +137,7 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
         "kept": dict(pl["kept"], pinned_names=sorted(names)),
         "free_gb": round(free, 1),
         "floor_gb": floor,
-        "rule": f"run and launch records older than {max(a.older_than, GC.MIN_AGE_H):g} h, beyond the newest {int(a.keep):d}; never a live or last session, never a pinned run",
+        "rule": f"run and launch records older than {max(a.older_than, GC.MIN_AGE_H):g} h, beyond the newest {int(a.keep):d}; never a live or last session (a finished proof's is not kept), never a pinned run",
         "caller_stages": GC.stages(older_than_h=a.older_than),
         # tooling r8: what every record folder holds, old enough or not (lab 3: 52 GB of launch records, none listed)
         "records": pl["roots"],
