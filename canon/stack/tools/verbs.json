@@ -263,6 +263,14 @@
  "code_mode": {
   "surface": {
    "saved_check_lifecycle": "In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit d.up, d.down, and d.relaunch.",
+   "several_devices": "Several devices: d.all([d, d.on(\"b\")]).tap(\"Sign in\") makes one call on each device at once; fl.each(devices, (d, args) => { ... }) runs a script on each device in parallel runs of its own; d.fork() starts a new device with this one's app data.",
+   "helper_keywords": {
+    "snapshot": "tree nodes elements rows find visible text diff alerts",
+    "scroll_until": "scroll swipe reveal list find search until",
+    "dismiss_alerts": "alert dialog popup permission prompt dismiss allow",
+    "assert_clean": "errors crash red box warnings logs health clean assert",
+    "each": "parallel concurrent simultaneously at once many several multiple every each devices multi fan out group script"
+   },
    "conventions": [
     "Type check. Before its first call the whole script is checked against these declarations: an unknown method, option, argument or device name, or a syntax error, runs nothing and answers error type with each line, column and a suggestion; other findings come back in warnings. A first line // @ts-nocheck skips the check.",
     "Failures. A call that does not succeed throws a FrostlineError (code, message, reply and the verb's evidence); a call that returns always has ok: true. Bad arguments throw a TypeError that prints the accepted shape.",
@@ -411,6 +419,7 @@
    "}",
    "interface FrostlineEachResult<R> { ok: boolean; failed: string[]; devices: ({ device: string; calls: number; stdout?: string } & ({ ok: true; value: R; ms?: number } | { ok: false; error: string; message: string; next?: string }))[]; call_ms: number }",
    "declare const fl: {",
+   "  /** Reads the screen's accessibility tree once: find, all, visible_text, alerts and diff then work on that copy without another device call. */",
    "  snapshot(): FrostlineSnapshot;",
    "  /** Returns the first truthy match, or null at the swipe limit or on an unchanged screen. Directions refer to the content to reveal. */",
    "  scroll_until<T>(predicate: (snapshot: FrostlineSnapshot) => T, options?: { dir?: \"down\" | \"up\" | \"left\" | \"right\"; max_swipes?: number; settle_ms?: number }): NonNullable<T> | null;",
@@ -1739,7 +1748,7 @@
    "agent": {
     "path": "fork",
     "doc": "A new device with this device's app data as of now, running the same app build: its container, keychain, defaults and group containers, copied while this device is held still for about 60 ms. Memory is never copied: the fork starts the app fresh, as if this app were killed now and opened on another phone. It has this device's preferences written first and copies at once; a device that cannot write them on request waits up to 10 s for its last preference writes (wait: S waits S seconds instead, wait: 0 copies at once). In a script the fork stops when the script ends unless ends: \"session\". The reply's landed says whether its screen matches this one's. An agent session forks only its own devices, onto a new name that keeps no data for this app.",
-    "keywords": "fork copy clone duplicate branch second device parallel",
+    "keywords": "fork copy clone duplicate branch second device app state data",
     "args": {
      "name?": "string",
      "url?": "string",
@@ -2044,7 +2053,7 @@
    "agent": {
     "path": "all",
     "doc": "The same call on several devices at once: d.all([d, d.on(\"b\")]).tap(\"Sign in\") taps on both in parallel, and d.all() is every device of this session that is up. Each method answers {ok, failed, devices: [{device, ...that device's reply}]} in the group's order, and never throws for one device's failure: ok is false and failed names them. A failure that leaves a device unverified stops that device alone (its later calls answer run-stopped with stopped: true); the others go on. A call costs one call plus one per device. g.members[i] is one member, for a call that is not a group method (watch, a wait with a predicate). A device another run drives answers busy in its slot.",
-    "keywords": "group many several multiple devices parallel at once every each fan out all",
+    "keywords": "group many several multiple devices multi parallel concurrent simultaneously at once every each fan out all",
     "args": {"devices?": "DeviceName[]"},
     "optional": true,
     "reply": "FrostlineGroup",

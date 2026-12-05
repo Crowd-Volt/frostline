@@ -128,26 +128,6 @@ def _entries(capabilities: tuple[str, ...]) -> tuple[dict[str, str], ...]:
     )
 
 
-def execute_description() -> str:
-    available = entries()
-    lines = [
-        "Run a contained JavaScript or TypeScript check. Device calls finish synchronously.",
-        surface()["saved_check_lifecycle"],
-        "Core device methods:",
-        *(entry["signature"] for entry in available if entry["path"].count(".") == 1),
-        'Use search({namespace}) or search("query") in the script or call the MCP search tool:',
-    ]
-    for namespace, description in surface()["namespaces"].items():
-        count = sum(entry["path"].startswith(f"d.{namespace}.") for entry in available)
-        lines.append(f"d.{namespace} ({count}) · {description}")
-    advanced = [
-        entry["path"] for entry in available if entry.get("group") == "advanced"
-    ]
-    if advanced:
-        lines.append("Advanced device methods: " + ", ".join(advanced))
-    return "\n".join(lines)
-
-
 def mismatch(value: object, shape: object) -> str | None:
     """Return the first failing property. An empty string means the value itself."""
     if isinstance(shape, list):

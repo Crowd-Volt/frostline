@@ -15,29 +15,6 @@ from frostline_commands.host import Host
 from test_flow_maestro import F
 
 
-class TypedDiscovery(unittest.TestCase):
-    def test_inline_signatures_and_namespace_index(self) -> None:
-        execute = code.execute_description().splitlines()
-        self.assertEqual(
-            [line for line in execute if line.startswith("d.") and ":" in line],
-            [row["signature"] for row in code.entries() if row["path"].count(".") == 1],
-        )
-        self.assertEqual(
-            [line.split(" · ")[0] for line in execute if " · " in line],
-            [
-                "d.frame (4)",
-                "d.motion (5)",
-                "d.net (3)",
-                "d.state (6)",
-                "d.device (4)",
-                "d.test (2)",
-                "d.artifacts (2)",
-            ],
-        )
-        self.assertIn(code.surface()["saved_check_lifecycle"], execute)
-        self.assertLess(len("\n".join(execute)), 3500)
-
-
 class TypedBroker(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(

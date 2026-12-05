@@ -51,7 +51,6 @@ class RunTypes(unittest.TestCase):
             with mock.patch.object(
                 code, "kit_capabilities", return_value=capabilities, create=True
             ):
-                self.assertNotIn("d.net.record", code.execute_description())
                 self.assertEqual(
                     [
                         x["path"]

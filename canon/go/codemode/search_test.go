@@ -157,3 +157,65 @@ func TestSearchRefusesBadArguments(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// The words an agent uses for work on several devices. No eval agent found fl.each through search before it was a search
+// entry (SCORECARD 12-04 #2110); each wanted method must be among the first three results.
+func TestSearchFindsTheMultiDeviceMethods(t *testing.T) {
+	surface := loadSurface(t)
+	for query, want := range map[string][]string{
+		"parallel":                    {"fl.each", "d.all"},
+		"many devices":                {"fl.each", "d.all"},
+		"every device":                {"fl.each", "d.all"},
+		"each":                        {"fl.each", "d.all"},
+		"each device":                 {"fl.each", "d.all"},
+		"group":                       {"d.all"},
+		"fork":                        {"d.fork"},
+		"copy device":                 {"d.fork"},
+		"clone device":                {"d.fork"},
+		"duplicate app state":         {"d.fork"},
+		"run on several devices":      {"fl.each", "d.all"},
+		"multiple devices at once":    {"fl.each", "d.all"},
+		"same script on many devices": {"fl.each"},
+		"run in parallel":             {"fl.each"},
+		"fan out":                     {"fl.each", "d.all"},
+		"concurrent":                  {"fl.each", "d.all"},
+		"multi-device":                {"fl.each", "d.all"},
+	} {
+		got := searchPaths(t, surface, Quote(query, false))
+		for _, path := range want {
+			if !slices.Contains(got[:min(3, len(got))], path) {
+				t.Errorf("search(%q): %s is not in the first three of %v", query, path, got)
+			}
+		}
+	}
+}
+
+// Every member of fl is a search entry with its declaration and documentation, and the execute description names the
+// ways to work on several devices.
+func TestSearchListsEveryHelperOfFl(t *testing.T) {
+	surface := loadSurface(t)
+	helpers := surface.helperSearchEntries()
+	names := surface.HelperNames()
+	if len(helpers) != len(names) || len(names) == 0 {
+		t.Fatalf("%d entries for helpers %v", len(helpers), names)
+	}
+	for i := range helpers {
+		entry := helpers[i].Entry
+		if entry.Path != "fl."+names[i] || entry.Description == "" || !strings.HasPrefix(entry.Signature, entry.Path) {
+			t.Errorf("entry %+v", entry)
+		}
+	}
+	page, err := surface.Search([]byte(`"each"`))
+	if err != nil || page.Items[0].Path != "fl.each" || !strings.Contains(page.Items[0].Signature, "FrostlineEachResult<R>") {
+		t.Fatalf("%v %+v", err, page.Items[0])
+	}
+	if only := searchPaths(t, surface, `{"namespace":"device","query":"each"}`); slices.Contains(only, "fl.each") {
+		t.Fatalf("a namespace search listed a helper: %v", only)
+	}
+	description := surface.ExecuteDescription()
+	for _, named := range []string{"d.all(", "fl.each(", "d.fork("} {
+		if !strings.Contains(description, named) {
+			t.Errorf("the execute description does not name %s", named)
+		}
+	}
+}

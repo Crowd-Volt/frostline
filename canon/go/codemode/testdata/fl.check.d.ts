@@ -286,6 +286,7 @@ interface FrostlineSnapshot {
 }
 interface FrostlineEachResult<R> { ok: boolean; failed: string[]; devices: ({ device: string; calls: number; stdout?: string } & ({ ok: true; value: R; ms?: number } | { ok: false; error: string; message: string; next?: string }))[]; call_ms: number }
 interface FrostlineHelpers {
+  /** Reads the screen's accessibility tree once: find, all, visible_text, alerts and diff then work on that copy without another device call. */
   snapshot(): FrostlineSnapshot;
   /** Returns the first truthy match, or null at the swipe limit or on an unchanged screen. Directions refer to the content to reveal. */
   scroll_until<T>(predicate: (snapshot: FrostlineSnapshot) => T, options?: { dir?: "down" | "up" | "left" | "right"; max_swipes?: number; settle_ms?: number }): NonNullable<T> | null;

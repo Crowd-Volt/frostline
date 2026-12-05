@@ -19,16 +19,16 @@ os.environ.setdefault('FROSTLINE_HOME', str(TOOLS_DIR.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-df1w-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline_code_mode as CODE  # noqa: E402
 import frostline_human as H  # noqa: E402
+from _agent_texts import agent_texts  # noqa: E402
 
 INTERNAL = re.compile(r'\blab \d|\bL4-\d|\bC\d{3}\b|canon4|LAUNCH\.lock|DisplayHost|darlingserver|\bDarling\b|on this host|this box')
 
 
 class Wording(unittest.TestCase):
     def test_no_internal_words(self):
-        # The MCP tool schemas are the Go front's (canon/go/api/mcp); the execute description is still written here.
-        self.assertIsNone(INTERNAL.search(CODE.execute_description()))
+        # The MCP tool schemas and the execute description are the Go front's (canon/go); they are made of these catalog texts.
+        self.assertIsNone(INTERNAL.search(agent_texts()))
 
 
 

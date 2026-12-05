@@ -16,7 +16,6 @@ import (
 type oracleLine struct {
 	Kind    string       `json:"kind"`
 	Text    string       `json:"text"`
-	Execute string       `json:"execute"`
 	Prelude string       `json:"prelude"`
 	Body    string       `json:"body"`
 	Caps    []Capability `json:"caps"`
@@ -24,7 +23,7 @@ type oracleLine struct {
 }
 
 // TestPythonParity checks that the Go surface renders exactly what frostline_code_mode.py and frostline_run.py render
-// today: entries, the execute description and the worker prelude. Search is only here (search_test.go).
+// today: entries and the worker prelude. The execute description is Go's alone (surface_test.go). Search is only here (search_test.go).
 func TestPythonParity(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("Python supplied by the CLI check environment")
@@ -62,9 +61,6 @@ func TestPythonParity(t *testing.T) {
 			surface := surfaceFor(line.Caps)
 			if got := surface.Entries(); !slices.Equal(got, line.Entries) {
 				t.Errorf("caps %v: entries differ (%d vs %d)", line.Caps, len(got), len(line.Entries))
-			}
-			if got := surface.ExecuteDescription(); got != line.Execute {
-				t.Errorf("caps %v: execute description differs:\n%s", line.Caps, firstDifference(got, line.Execute))
 			}
 			if got := surface.Prelude(1700000000123); got != line.Prelude {
 				t.Errorf("caps %v: prelude differs:\n%s", line.Caps, firstDifference(got, line.Prelude))

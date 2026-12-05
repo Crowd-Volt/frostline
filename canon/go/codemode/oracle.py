@@ -18,7 +18,6 @@ def main():
     for caps in ((), ("network-tape",)):
         CODE.kit_capabilities = lambda caps=caps: caps
         print(json.dumps({"kind": "surface", "caps": list(caps), "entries": list(CODE.entries()),
-                          "execute": CODE.execute_description(),
                           "prelude": RUN.goru_prelude(started_ms=1700000000123.9)}))
     for script in SCRIPTS:
         print(json.dumps({"kind": "guest", "text": script, "body": RUN.guest_body(script)}))

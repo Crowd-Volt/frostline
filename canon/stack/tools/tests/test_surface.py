@@ -30,7 +30,7 @@ _spec.loader.exec_module(DC)
 _argv = sys.argv
 sys.argv = ['frostline']
 import frostline_cliux as CU   # noqa: E402
-import frostline_code_mode as CODE  # noqa: E402
+from _agent_texts import agent_texts  # noqa: E402
 import frostline_skill as SK   # noqa: E402
 sys.argv = _argv
 
@@ -110,11 +110,11 @@ class Verbs(unittest.TestCase):
 
 
 class McpTools(unittest.TestCase):
-    # The MCP server, its tool schemas and instructions are the Go front's (canon/go/api/mcp); the execute
-    # description it serves is still written here.
+    # The MCP server, its tool schemas, instructions and execute description are the Go front's (canon/go); the
+    # description is made of the catalog texts checked here.
 
     def test_no_internal_words(self):
-        self.assertEqual(DC.internal_words(CODE.execute_description()), [])
+        self.assertEqual(DC.internal_words(agent_texts()), [])
 
     def test_go_mcp_text_has_no_internal_words(self) -> None:
         """Every string literal of the Go MCP server, its tool schemas and the front's `mcp` help reaches agents: the

@@ -111,6 +111,9 @@ func (s *Surface) ranked(terms []string, namespace string) []Entry {
 		}
 	}
 	if namespace == "" {
+		for _, helper := range s.helperSearchEntries() {
+			pool = append(pool, candidate{helper.Entry, helper.keywords})
+		}
 		for _, tool := range s.machineSearchEntries() {
 			pool = append(pool, candidate{tool.Entry, tool.keywords})
 		}
@@ -149,8 +152,36 @@ func (s *Surface) ranked(terms []string, namespace string) []Entry {
 	return result
 }
 
+// helperSearchEntries lists the members of fl (fl.each, fl.snapshot, ...) as search shows them: each one's declaration and
+// its documentation comment from the reducers' declaration of fl, and the catalog's keywords for it.
+func (s *Surface) helperSearchEntries() []machineEntry {
+	keywords := s.catalog.get("helper_keywords")
+	var entries []machineEntry
+	doc, inside := "", false
+	for _, line := range s.contract.strings("reducers") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case line == helpersOpen:
+			inside = true
+		case !inside:
+		case strings.HasPrefix(line, "}"):
+			inside = false
+		case strings.HasPrefix(trimmed, "/**") && strings.HasSuffix(trimmed, "*/"):
+			doc = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "/**"), "*/"))
+		default:
+			if match := helperMember.FindStringSubmatch(line); match != nil {
+				entries = append(entries, machineEntry{Entry{
+					Path: "fl." + match[1], Description: doc, Signature: "fl." + strings.TrimSuffix(trimmed, ";"),
+				}, keywords.text(match[1])})
+			}
+			doc = ""
+		}
+	}
+	return entries
+}
+
 func documentOf(entry *Entry, keywords string) document {
-	name := strings.TrimPrefix(entry.Path, "d.")
+	name := strings.TrimPrefix(strings.TrimPrefix(entry.Path, "d."), "fl.")
 	text := entry.Path + " " + entry.Description + " " + entry.Group
 	return document{
 		name: words(name), keywords: words(keywords), types: words(entry.Signature), doc: words(entry.Description + " " + entry.Group),

@@ -194,7 +194,8 @@ func (s *Surface) ExecuteDescription() string {
 			lines = append(lines, entry.Signature)
 		}
 	}
-	lines = append(lines, `Use search({namespace}) or search("query") in the script or call the MCP search tool:`)
+	lines = append(lines, s.catalog.text("several_devices"),
+		`Use search({namespace}) or search("query") in the script or call the MCP search tool:`)
 	for _, namespace := range s.Namespaces() {
 		count := 0
 		for _, entry := range available {

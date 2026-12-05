@@ -71,6 +71,45 @@ func TestCapabilityGatedMethods(t *testing.T) {
 	}
 }
 
+// The execute description (what an agent reads before its first call): every core signature inline, one line per namespace with its
+// count, the saved-check rule, the ways to work on several devices, and short. It was once also rendered by Python for a parity
+// test; the Go front serves it, so it is checked here.
+func TestExecuteDescriptionListsTheCoreAndTheNamespaces(t *testing.T) {
+	for _, caps := range [][]Capability{nil, {"network-tape"}} {
+		surface, err := Load(caps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(surface.ExecuteDescription(), "\n")
+		var signatures, core, namespaces []string
+		for _, line := range lines {
+			if strings.HasPrefix(line, "d.") && strings.Contains(line, ":") && !strings.Contains(line, " · ") {
+				signatures = append(signatures, line)
+			}
+			if head, _, found := strings.Cut(line, " · "); found {
+				namespaces = append(namespaces, head)
+			}
+		}
+		for _, entry := range surface.Entries() {
+			if strings.Count(entry.Path, ".") == 1 {
+				core = append(core, entry.Signature)
+			}
+		}
+		want := []string{"d.frame (4)", "d.motion (5)", "d.net (3)", "d.state (6)", "d.device (4)", "d.test (2)", "d.artifacts (2)"}
+		description := strings.Join(lines, "\n")
+		switch {
+		case !slices.Equal(signatures, core):
+			t.Errorf("caps %v: signatures %q, want %q", caps, signatures, core)
+		case !slices.Equal(namespaces, want):
+			t.Errorf("caps %v: namespaces %q", caps, namespaces)
+		case !slices.Contains(lines, surface.catalog.text("saved_check_lifecycle")) || !slices.Contains(lines, surface.catalog.text("several_devices")):
+			t.Errorf("caps %v: a catalog line is missing", caps)
+		case strings.Contains(description, "d.net.record") || len(description) >= 3500:
+			t.Errorf("caps %v: %d bytes or a deleted method", caps, len(description))
+		}
+	}
+}
+
 func TestPreludeFillsEveryPlaceholder(t *testing.T) {
 	surface, err := Load(nil)
 	if err != nil {
