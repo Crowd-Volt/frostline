@@ -62,3 +62,33 @@ type flagsOnly []string
 func (f flagsOnly) Argv() []string  { return f }
 func (f flagsOnly) Flags() []string { return f }
 func (flagsOnly) Sub() string       { return "" }
+
+// A `wait --for CONDITION --timeout S` bounds itself; the call deadline must not be the verb's shorter default. 4.38.26's
+// canary: `wait --for cache-ready --timeout 2400` after an update ended at 300 s with error deadline while the cache built.
+func TestAConditionWaitGetsItsOwnTimeout(t *testing.T) {
+	cat := catalog(t)
+	short := 300.0
+	verb := Verb{Name: "wait", Impl: ImplGo, Guard: Guard{DefaultDeadlineS: &short}}
+	for _, c := range []struct {
+		raw  string
+		ms   int64
+		want time.Duration
+	}{
+		{`{"cond":["cache-ready"],"timeout":2400}`, 0, 2430 * time.Second},
+		{`{"cond":["file","/tmp/x"],"timeout":330}`, 0, 360 * time.Second},
+		{`{"cond":["cache-ready"],"timeout":60}`, 0, 300 * time.Second},
+		{`{"cond":["cache-ready"]}`, 0, 300 * time.Second},
+		{`{"cond":["cache-ready"],"timeout":2400}`, 5000, 5 * time.Second},
+		{`{"label":"Done","timeout":900}`, 0, 300 * time.Second}, // a label's --timeout is app time: not this rule
+		{`{"cond":["cache-ready"],"timeout":1e12}`, 0, 24*time.Hour + 30*time.Second},
+	} {
+		args, err := SchemaDecoder(cat, "wait")([]byte(c.raw))
+		if err != nil || args == nil {
+			t.Fatalf("%s: %v", c.raw, err)
+		}
+		start := time.Unix(123, 0)
+		if got := awaitedDeadline(start, c.ms, &verb, args, func() model.TimeScale { return 1 }).Sub(start); got != c.want {
+			t.Fatalf("%s, %d ms: %s, want %s", c.raw, c.ms, got, c.want)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/principal"
 	"frostline/ports"
+	"frostline/schema"
 	"frostline/service/authz"
 	"frostline/service/calllog"
 	"frostline/session"
@@ -986,12 +988,42 @@ const (
 // so on a --time-scale N device the room is N times as long, up to maxAwaitedWallTime. scale is read only for such a call.
 func awaitedDeadline(start time.Time, requestedMS int64, verb *Verb, args Args, scale func() model.TimeScale) time.Time {
 	deadline := callDeadline(start, requestedMS, verb)
+	if verb.Impl == ImplGo && requestedMS <= 0 && !deadline.IsZero() {
+		if own, ok := conditionWaitTimeout(args); ok {
+			deadline = later(deadline, start.Add(own+conditionWaitGrace))
+		}
+	}
 	if verb.Impl != ImplGo || requestedMS > 0 || deadline.IsZero() ||
 		!slices.ContainsFunc(args.Flags(), func(flag string) bool { return strings.HasPrefix(flag, "--expect-") }) {
 		return deadline
 	}
 	factor := time.Duration(min(max(scale(), 1), model.TimeScale(maxAwaitedWallTime/maxLegacyWallTime)))
 	return deadline.Add(maxLegacyWallTime * factor)
+}
+
+// conditionWaitGrace is the room a `wait --for` call gets past its own --timeout to answer its timeout reply.
+const conditionWaitGrace = 30 * time.Second
+
+// conditionWaitTimeout is the wall time a `wait --for CONDITION --timeout S` asks for. Its --timeout is the wait's own bound
+// (wall seconds, up to a day), so the call's deadline must not be the verb's shorter default: `wait --for cache-ready
+// --timeout 1800` after an update was cut at 300 s with error deadline while the shared cache was still building.
+func conditionWaitTimeout(args Args) (time.Duration, bool) {
+	w, ok := TypedArguments(args).(*schema.WaitArgs)
+	if !ok || w == nil || len(w.Cond) == 0 || w.Timeout == nil || w.Timeout.Number == nil {
+		return 0, false
+	}
+	s := *w.Timeout.Number
+	if math.IsNaN(s) || s <= 0 {
+		return 0, false
+	}
+	return time.Duration(min(s, float64(wire.MaxDeadline)/1000) * float64(time.Second)), true
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 func callDeadline(start time.Time, requestedMS int64, verb *Verb) time.Time {
