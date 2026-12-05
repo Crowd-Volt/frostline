@@ -4324,7 +4324,7 @@ def _warm_cli():
         _boot_id=_boot_id, _capacity_why=_capacity_why,
         _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
         _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
-        _launch_module=_launch_module, _learned_all=_learned_all, _mem_available_gb=_mem_available_gb,
+        _launch_module=_launch_module, _learned_all=_learned_all, _webgl_learned=_webgl_learned, _mem_available_gb=_mem_available_gb,
         _pool_cancel_request=_pool_cancel_request,
         _pool_cgroup_headroom_gb=_pool_cgroup_headroom_gb, _pool_discard=_pool_discard, _pool_epoch=_pool_epoch,
         _pool_lock=_pool_lock, _pool_memory=_pool_memory, _pool_psi_some10=_pool_psi_some10,
@@ -5994,6 +5994,11 @@ def _learn_services_at_down(s, alive):
         return None
     _learned_put(bid, row)
     return row
+
+
+def _webgl_learned(bid):
+    """webgl lane: whether app BID asked for WebGL in an earlier launch: the core filed it (canon/go/adapters/hostfacts)"""
+    return bool(bid) and '/' not in bid and (AGENT_ROOT / 'webgl-apps' / bid).is_file()
 
 
 def release_dead_mounts(s: dict) -> None:

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"frostline/domain/model"
+	"frostline/service/webgl"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +37,7 @@ type downHarness struct {
 	log      []string
 	words    []ports.StopSpec
 	asked    []string
+	watch    *webgl.Watch
 	claimed  []string // the device each claim was for
 	sent     []string // the documents merged into a record, as sent
 	claims   int
@@ -120,7 +123,7 @@ func (h *downHarness) down() *Down {
 		Judge: func() service.Judge { return service.Judge{Procfs: h.proc, Now: time.Unix(1100, 0)} },
 		Now:   func() time.Time { return time.Unix(1100, 0) },
 	}
-	return &Down{Reads: reads, Stopper: h.stopper, Sessions: h, Appear: 50 * time.Millisecond,
+	return &Down{Reads: reads, Stopper: h.stopper, Sessions: h, WebGL: h.watch, Appear: 50 * time.Millisecond,
 		Claim: func(_ context.Context, device string, _ time.Duration) (func(), error) {
 			h.claims++
 			h.claimed = append(h.claimed, device)
@@ -596,5 +599,58 @@ func TestEveryRecordWriteDownSendsNamesItsSession(t *testing.T) {
 	}
 	if h.state("d1") != "ended" || !strings.Contains(h.docs["d1"], `"stop_by"`) {
 		t.Fatalf("the record: %s", h.docs["d1"])
+	}
+}
+
+// appLog is a session whose app's stderr holds TEXT.
+type appLog struct{ doc, text string }
+
+func (l appLog) Session(context.Context, string) ([]byte, error) { return []byte(l.doc), nil }
+func (l appLog) Open(context.Context, model.GuestPath, string) (ports.LogFile, error) {
+	return openLog{strings.NewReader(l.text)}, nil
+}
+
+type openLog struct{ *strings.Reader }
+
+func (openLog) Close() error               { return nil }
+func (openLog) Identity() (uint64, uint64) { return 1, 2 }
+
+type filedApps struct{ ids []string }
+
+func (a *filedApps) AskedForWebGL(_ context.Context, bundleID string) error {
+	a.ids = append(a.ids, bundleID)
+	return nil
+}
+
+// A down files an app that asked for WebGL in a launch without it, and says so unless a look already had.
+func TestADownFilesAWebGLRequest(t *testing.T) {
+	logged := appLog{doc: `{"id":"s1","app_run":"/s/launch/r/1","app":{"bundle_id":"com.example.a"}}`, text: "x " + webgl.Mark + ": a page asked\n"}
+	for name, c := range map[string]struct {
+		log          appLog
+		looked, note bool
+		filed        int
+	}{
+		"nothing asked":         {log: appLog{doc: logged.doc, text: "quiet\n"}},
+		"no look had told":      {log: logged, note: true, filed: 1},
+		"a look had told":       {log: logged, looked: true, filed: 1},
+		"another session's log": {log: appLog{doc: strings.Replace(logged.doc, "s1", "s9", 1), text: logged.text}},
+	} {
+		h := newDown(t, map[string]string{"d1": liveDoc})
+		box := &filedApps{}
+		h.watch = &webgl.Watch{Logs: c.log, Apps: box}
+		if c.looked {
+			h.watch.Check(t.Context(), "d1", "")
+		}
+		reply, obj := h.call(member, "d1", `{"session":"s1"}`)
+		if reply.Err != nil || len(box.ids) != c.filed {
+			t.Fatalf("%s: %+v filed %v", name, reply.Err, box.ids)
+		}
+		if note, _ := obj["webgl_note"].(string); (note == webgl.DownNote) != c.note || (!c.note && note != "") {
+			t.Fatalf("%s: note %q", name, note)
+		}
+		lines := strings.Join(downLines(status.Marks{OK: "ok"}, obj), "\n")
+		if strings.Contains(lines, webgl.DownNote) != c.note {
+			t.Fatalf("%s: lines %q", name, lines)
+		}
 	}
 }

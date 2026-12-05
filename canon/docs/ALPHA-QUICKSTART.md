@@ -276,7 +276,9 @@ connection to the serve.
 ## Limits
 
 - Apps run in software on Linux. Some frameworks draw wrong or not at all; there is no camera.
-- WebGL in web views (three.js, 3D product viewers) is off by default: `frostline up APP --variant webgl` turns it on.
+- WebGL in web views (three.js, 3D product viewers) starts off. When an app asks for it, `look` says so: run
+  `frostline down`, then `up` the app again, and it starts with WebGL on from then on (`--variant webgl` from the first
+  launch; `--variant nowebgl` keeps it off).
 - Speed, density and compatibility figures for 0.1:
 
   Frostline is measured against Apple's iOS 26.5 Simulator on a Mac: the same apps and the same scripted taps, compared by screenshot and accessibility tree. On alpha-4.38.12, 75–77% of comparable steps across 77 apps match the Mac (two full runs: 77.2% and 74.8%; steps spoiled by live content or capture timing are not counted, and counting them as misses gives 69–73%). In a separate ladder of 104 apps, 98–100 launch and stay up, 95–98 respond to input, and the first screen matches the Mac for 44–51 of the 74 apps with a reference capture. The biggest sources of difference are live server data, maps, some graphics engines, and screens captured before an app finishes drawing.

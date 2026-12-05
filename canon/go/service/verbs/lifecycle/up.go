@@ -514,6 +514,9 @@ func upLines(m status.Marks, o map[string]any) []string {
 	if metal, ok := o["metal"].(map[string]any); ok && str(metal, "hint") != "" {
 		lines = append(lines, "  Metal       off: "+str(metal, "hint"))
 	}
+	if gl, ok := o["webgl"].(map[string]any); ok && str(gl, "by") == "learned" {
+		lines = append(lines, "  WebGL       on: this app asked for it in an earlier launch (--variant nowebgl keeps it off)")
+	}
 	if life, ok := o["lifetime"].(map[string]any); ok {
 		if scale, _ := life["time_scale"].(float64); scale > 1 {
 			host, _ := life["host_minutes"].(float64)

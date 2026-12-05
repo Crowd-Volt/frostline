@@ -55,7 +55,7 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 	native := map[string]service.Handler{
 		"look": func(ctx context.Context, c *service.Request) (service.Reply, error) {
 			<-boxed
-			return renderObservationFailure(c, lookLabels(ctx, c, state, uid, b.owners, &lookHistory{}, &observe.LabelMemory{})), nil
+			return renderObservationFailure(c, lookLabels(ctx, c, state, uid, b.owners, &lookHistory{}, &observe.LabelMemory{}, nil)), nil
 		},
 		"status": func(context.Context, *service.Request) (service.Reply, error) {
 			return service.Reply{Started: true}, nil

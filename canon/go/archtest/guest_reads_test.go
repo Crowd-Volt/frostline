@@ -42,6 +42,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/ref_frame_linux.go:readRefDoc",               // host: reads the host-owned frame
 		"adapters/hostfacts/input_held_linux.go:readPlanCounter",         // host: the plan counter in the pinned state folder, O_NOFOLLOW, owner and type checked, 32 bytes
 		"adapters/hostfacts/ref_frame_linux.go:writeRefDoc",              // host: replaces the host-owned frame atomically
+		"adapters/hostfacts/webgl_apps_linux.go:AskedForWebGL",           // host: files a bundle id under the pinned agent folder
 		"adapters/hostfacts/observation_shot_linux.go:SaveScreenshot",    // host: opens the configured host state root
 		"adapters/hostfacts/observation_shot_linux.go:openShotDirectory", // host: the run's host-owned shots folder
 		"adapters/hostfacts/observation_shot_linux.go:SaveEvidence",      // host: opens the configured host state root; writes the failed expectation's files in the pinned run

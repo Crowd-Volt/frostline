@@ -179,6 +179,7 @@ class Box:
             _launch_module=lambda: None,
             _standby_decisions=decisions,
             _learned_all=lambda: {},
+            _webgl_learned=lambda bid: False,
             app_data_store=lambda bid: box.root / "appdata/dev" / bid,
             app_data_holder=lambda *x: None,
             app_data_device=lambda: "dev",
@@ -307,6 +308,16 @@ class Claim(unittest.TestCase):
 
         ns["control_write"] = write_then_ready
         return ns, ns["_up_warm"](warm_args())
+
+    def test_a_standby_is_refused_to_an_app_that_asked_for_webgl(self) -> None:
+        box = Box(self)
+        ns = box.ns()
+        asked: list[str] = []
+        ns["_webgl_learned"] = lambda bid: asked.append(bid) or True
+        with self.assertRaisesRegex(Fail, "asked for WebGL"):
+            ns["_up_warm"](warm_args())
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(box.writes, [], "the standby is not claimed")
 
     def test_v196_kept_profile_decisions_and_the_same_app_skip_both_rule_runs(
         self,

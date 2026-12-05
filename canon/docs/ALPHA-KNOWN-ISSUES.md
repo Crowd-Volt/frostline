@@ -15,14 +15,19 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
 - **Drawing is on the CPU.** Heavy 3D scenes run at the CPU renderer's speed, and a moving screen can drop frames. For
   every frame of an animation, start the device with `frostline up APP --time-scale 8`.
 - **Maps (MapKit)** can show the loading grid in place of map tiles. Overlays that the app draws itself do draw.
-- **WebGL in web views is opt-in:** by default `canvas.getContext('webgl')` and `'webgl2'` return `null`, so three.js
-  and model viewers in a `WKWebView` (also React Native WebViews) stay blank. Turn it on at launch:
-  `frostline up APP --variant webgl` (an agent on MCP runs that in its shell first; `d.up` takes no variant). It draws on
-  the CPU: the first shader compile takes a few seconds, a lit 3D model rotates at about 12 frames a second on 8 cores,
-  and WebKit's GPU process adds memory (about 450 MB while a textured model is on screen, about 75 MB for a page without
-  WebGL). Not yet: HDR environment maps draw black (three.js's HDR examples), `test xctest` refuses the variant, web
-  sign-in sheets open but have no WebGL, and a page that runs an animation loop without drawing costs CPU while idle.
-  Native Metal, SceneKit and SpriteKit drawing are separate and need no variant.
+- **WebGL in web views starts off:** until an app has asked for it, `canvas.getContext('webgl')` and `'webgl2'` return
+  `null`, so three.js and model viewers in a `WKWebView` (also React Native WebViews) stay blank in its first launch.
+  Frostline remembers the first refused request: the next `look` says so (`look --out` does not; `down` does when no
+  look has), and from its next `up` the app starts with WebGL on (an agent on MCP: `d.down()`, then `d.up()` the app
+  again). A page that only probes for WebGL counts too, and from then on any page in the app's web views can use WebGL:
+  its shaders are compiled on the host. `frostline up APP --variant webgl` turns it on from the first launch; `--variant
+  nowebgl` keeps it off. Not noticed: a request made only in a Web Worker or in a web sign-in sheet, and one in a
+  session that ends with neither a `look` nor a `down` after it. With it on, WebGL draws on the CPU: the first shader
+  compile takes a few seconds, a lit 3D model rotates at about 12 frames a second on 8 cores, and WebKit's GPU process
+  adds memory (about 450 MB while a textured model is on screen, about 75 MB for a page without WebGL). Not yet: HDR
+  environment maps draw black (three.js's HDR examples), `test xctest` refuses the variant, web sign-in sheets open but
+  have no WebGL, and a page that runs an animation loop without drawing costs CPU while idle. Native Metal, SceneKit and
+  SpriteKit drawing are separate and need no variant.
 - **React Native Skia on the Graphite renderer** draws blank canvases. The Ganesh Metal renderer draws.
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
 - **No camera.**

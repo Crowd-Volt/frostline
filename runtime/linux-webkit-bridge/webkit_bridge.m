@@ -800,6 +800,27 @@ static void wkb_webgl_snapshot(void) {
     else WKB_LOG("ui WebGL on: GPU helper layer %s, Vulkan %s, MSL cache %s", wkb_webgl.layer, wkb_webgl.vulkan, wkb_webgl.msl[0] ? wkb_webgl.msl : "none");
 }
 
+/* WebGL off: WebKit's WebGL context creation in WebContent (GraphicsContextGLCocoa::platformInitializeContext) asks Metal for
+ * a device through WebCore's slot and gets none (MEASURED webgl lane, 12-04, lab 4: webgl, webgl2, experimental-webgl and a
+ * main-thread OffscreenCanvas; no call from 2D canvas, CSS 3D, SVG or video pages; a request from a Worker made no call). The
+ * answer stays Metal's own, so the page gets what it got before. The first refused request logs one line, which the core reads
+ * from the app's stderr (canon/go/service/webgl) to tell the agent and to start this app with WebGL from its next launch. */
+static void *(*wkb_metal_device)(void);
+static void *wkb_webgl_asked(void) {
+    void *device = wkb_metal_device();
+    static atomic_int said;
+    Dl_info caller;
+    if (!device && !atomic_load(&said) && dladdr(__builtin_return_address(0), &caller) && caller.dli_sname &&
+        strstr(caller.dli_sname, "GraphicsContextGL") && !atomic_exchange(&said, 1))
+        WKB_LOG("frostline-webgl-wanted: a page asked for WebGL and this launch has it off");
+    return device;
+}
+static void wkb_watch_webgl(void) {
+    wkb_metal_device = (void *(*)(void))dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice");
+    int slots = wkb_metal_device ? wkb_rebind("/WebCore.framework/WebCore", (const void *)wkb_metal_device, (const void *)&wkb_webgl_asked) : 0;
+    WKB_LOG("helper WebGL off: watching WebCore's Metal device requests, slots=%d", slots);
+}
+
 static char **wkb_child_env(const char *service, const char *bundle) {
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     NSString *inserts = nil;
@@ -825,6 +846,7 @@ static char **wkb_child_env(const char *service, const char *bundle) {
     if (webgl) WKB_LOG("ui helper %s: WebGL on (Indium layer %s, device for WebCore and ANGLE only)", service, wkb_webgl.layer);
     [out addObject:[@"DYLD_INSERT_LIBRARIES=" stringByAppendingString:@(keep)]];
     [out addObject:[NSString stringWithFormat:@"FROSTLINE_WK_SERVICE=%s", service]];
+    if (!wkb_webgl_ready && helper && helper->role == WKB_ROLE_WEBCONTENT) [out addObject:@"FROSTLINE_WK_WEBGL_WATCH=1"];
     if (getenv("FROSTLINE_WK_GOTLOG_CHILD")) [out addObject:@"FROSTLINE_WK_GOTLOG=1"];
     /* JIT-less helpers for bring-up: the WebContent process jumped into invalid CSS selector JIT code
      * (MEASURED l4-wk14: SIGILL pc=0xfffffc10c insn 0 from WebCore::Style::ElementRuleCollector::ruleMatches).
@@ -1479,6 +1501,7 @@ __attribute__((constructor)) static void wkb_init(void) {
         int32_t mi = wkb_main_index();
         WKB_LOG("helper role loaded into %s; NSExtensionMain slots rebound=%d AppExtension.main slots=%d", mi >= 0 ? _dyld_get_image_name((uint32_t)mi) : "?", n, m);
         _dyld_register_func_for_add_image(wkb_ax_image_added);
+        if (getenv("FROSTLINE_WK_WEBGL_WATCH")) wkb_watch_webgl();
         return;
     }
     WKB_LOG("ui role loaded");

@@ -57,7 +57,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'standby',   # lab 3 v193 (Wave 2C): a warm-pool standby device (runner --standby-claim)
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nosysd', 'timescalelive', 'framestep', 'noframestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
-                      'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'webgl', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
+                      'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
                       'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
@@ -204,9 +204,10 @@ def sub1(text, a, b, what):
 TEST_ROUTE_PARITY_GATES = ('viewsvc', 'location', 'securecontrol', 'pwsearchd')
 # Gates that stay route-specific on purpose, each marked `# route-exception: NAME` on its line: the opt-in services and their per-app
 # learning (services_auto, services), the share group and Indium/WebKit/dyld-tools rules that already name hosted tests, app group
-# containers (H12's own test rule), app data (a test run is ephemeral), the car additions (XCTest has its own) and xct_label.
+# containers (H12's own test rule), app data (a test run is ephemeral), the car additions (XCTest has its own), xct_label and the
+# learned WebGL variant (a UI test refuses it).
 TEST_ROUTE_EXCEPTIONS = ('services_auto', 'services', 'sharegroup', 'indiummetal', 'dyld_tools', 'appgroup', 'webkit', 'app_data',
-                         'car', 'xct_label', 'locprewarm')
+                         'car', 'xct_label', 'locprewarm', 'webgl')
 
 
 def launch_names():
@@ -378,6 +379,9 @@ def main():
     core_tokens = [t for t in tokens if t.startswith('core-')]
     assert len(core_tokens) <= 1, args.variant
     tokens -= set(core_tokens)
+    tokens, webgl_learned = webgl_tokens(tokens, os.environ.get('FROSTLINE_WEBGL_LEARNED') and INSTALLED and not args.xct)   # route-exception: webgl
+    if webgl_learned:
+        print('webgl launch: on, learned', flush=True)   # read by frostline (up's reply)
     # canon4.10 H12 (lab 2 H14): arg.<hex utf-8> = one more app argument each, in the order given (frostline up --app-arg)
     app_args = [bytes.fromhex(t[4:]).decode() for t in (args.variant.split('+') if args.variant else []) if t.startswith('arg.')]
     tokens -= {t for t in tokens if t.startswith('arg.')}
@@ -1529,6 +1533,16 @@ def _images_containing(images, needles):
         except (OSError, ValueError):
             continue
     return None
+
+
+def webgl_tokens(tokens, learned):
+    """(tokens, by_learning): nowebgl takes webgl away; otherwise an app that asked for WebGL in an earlier launch (LEARNED:
+    frostline up's FROSTLINE_WEBGL_LEARNED on an installed kit, never a UI test, which cannot take the variant) gets it."""
+    if 'nowebgl' in tokens:
+        return tokens - {'webgl'}, False
+    if learned and 'webgl' not in tokens:
+        return tokens | {'webgl'}, True
+    return tokens, False
 
 
 def webgl_decision(tokens, webkit):

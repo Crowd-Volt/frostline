@@ -530,7 +530,7 @@ class BridgeReceipt(unittest.TestCase):
         self.assertIn('(unsigned int)wkb_linux(WKB_L_GETUID, 0, 0, 0, 0, 0), .kit_owner = 0', snap)
         self.assertIn('wkb_webgl_load(&sys, receipt, &wkb_webgl)', snap)
         self.assertIn('wkb_webgl_ready = !why;', snap)
-        self.assertEqual(src.count('getenv("FROSTLINE_WK_WEBGL'), 1)
+        self.assertEqual(src.count('getenv("FROSTLINE_WK_WEBGL'), 2)   # the receipt, and the WebContent helper's watch
         opener = body(src, 'static long wkb_l_open_at(', '\n}\n')
         self.assertIn('how == WKB_OPEN_DIR ? WKB_LO_PATH | WKB_LO_DIRECTORY | WKB_LO_NOFOLLOW', opener)
         self.assertIn('how == WKB_OPEN_READ ? WKB_LO_NONBLOCK | WKB_LO_NOFOLLOW', opener)
@@ -563,6 +563,49 @@ class BridgeReceipt(unittest.TestCase):
         self.assertIn('@"WebKit2GPUProcessForDOMRendering": @(wkb_webgl_ready != 0)', ui)
         self.assertIn('if (wkb_webgl_ready)\n                WKB_LOG("ui WKWebView init: accelerated drawing kept (WebGL on)");', ui)
         self.assertIn('&& wkb_webgl_ready) {', ui)
+
+
+    def test_a_refused_request_is_logged_and_unchanged(self):
+        src = (ROOT / 'runtime/linux-webkit-bridge/webkit_bridge.m').read_text()
+        env = body(src, 'static char **wkb_child_env(', 'struct wkb_reap {')
+        # only a WebContent helper of a launch without WebGL watches
+        self.assertIn('if (!wkb_webgl_ready && helper && helper->role == WKB_ROLE_WEBCONTENT) '
+                      '[out addObject:@"FROSTLINE_WK_WEBGL_WATCH=1"];', env)
+        helper = body(src, '    if (getenv("FROSTLINE_WK_SERVICE")) {', '    WKB_LOG("ui role loaded");')
+        self.assertIn('if (getenv("FROSTLINE_WK_WEBGL_WATCH")) wkb_watch_webgl();', helper)
+        asked = body(src, 'static void *wkb_webgl_asked(void) {', '\n}\n')
+        self.assertIn('void *device = wkb_metal_device();', asked)
+        self.assertTrue(asked.rstrip().endswith('return device;'))   # Metal's own answer
+        self.assertIn('!device && ', asked)
+        self.assertIn('strstr(caller.dli_sname, "GraphicsContextGL")', asked)
+        # the line the core looks for
+        go = (ROOT / 'canon/go/service/webgl/watch.go').read_text()
+        self.assertIn('Mark = "frostline-webgl-wanted"', go)
+        self.assertIn('WKB_LOG("frostline-webgl-wanted: ', asked)
+        self.assertIn('wkb_rebind("/WebCore.framework/WebCore", ', body(src, 'static void wkb_watch_webgl(void) {', '\n}\n'))
+
+
+class LearnedVariant(unittest.TestCase):
+    def test_tokens(self):
+        for tokens, learned, want in (
+                ({'lean'}, False, ({'lean'}, False)),
+                ({'lean'}, True, ({'lean', 'webgl'}, True)),
+                ({'webgl'}, True, ({'webgl'}, False)),
+                ({'nowebgl'}, True, ({'nowebgl'}, False)),
+                ({'webgl', 'nowebgl'}, False, ({'nowebgl'}, False))):
+            self.assertEqual(launch.webgl_tokens(tokens, learned), want, (tokens, learned))
+        self.assertIn('nowebgl', launch.ACCEPTED_TOKENS)
+
+    def test_wiring(self):
+        src = (ROOT / 'canon/stack/runner/launch.py').read_text()
+        self.assertIn("os.environ.get('FROSTLINE_WEBGL_LEARNED') and INSTALLED and not args.xct)", src)
+        # applied before anything reads the webgl token
+        self.assertLess(src.index('tokens, webgl_learned = webgl_tokens('), src.index("'webgl' in tokens) and INSTALLED"))
+        up = (ROOT / 'canon/stack/tools/frostline_commands/up_effects.py').read_text()
+        self.assertIn('env.pop("FROSTLINE_WEBGL_LEARNED", None)', up)
+        self.assertIn('env["FROSTLINE_WEBGL_LEARNED"] = "1"', up)
+        self.assertIn('r"^webgl launch: on, learned$"', up)
+        self.assertIn("print('webgl launch: on, learned', flush=True)", src)
 
 
 class IndiumWebGLMode(unittest.TestCase):

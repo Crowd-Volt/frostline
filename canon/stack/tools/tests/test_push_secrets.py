@@ -96,6 +96,7 @@ class Secrets(unittest.TestCase):
         host.APP_DATA = self.d
         host.app_data_device.return_value = 'd1'
         host._learned_all.return_value = {}
+        host._webgl_learned.return_value = False
         host._bg_processes.return_value = []
         host._bg_freeze.return_value = None
         host._cache_launch_warning.return_value = None

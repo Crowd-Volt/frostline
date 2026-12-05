@@ -17,6 +17,7 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
+	"frostline/service/webgl"
 )
 
 // DownSessions is the session records `down` reads and writes: the core's own store, written as the core (the same write as
@@ -38,6 +39,8 @@ type Down struct {
 	Claim func(ctx context.Context, device string, within time.Duration) (release func(), err error)
 	// Exit returns once the process is gone, after within, or when ctx ends, and reports whether it is gone.
 	Exit func(ctx context.Context, pid int, within time.Duration) (bool, error)
+	// WebGL files an app that asked for WebGL in a launch without it (nil: nothing watches).
+	WebGL *webgl.Watch
 	// ups are the launches in flight (Family shares them with up).
 	ups *launches
 	Reads
@@ -368,11 +371,15 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 	if after != nil && after.id == cur.id {
 		before = after.state // a newer session on the device is the step's to name (it reads the store), never this down's to end
 	}
+	tell := h.WebGL.Check(ctx, device, cur.id) // the app is gone: its log is complete
 	answered, err := h.Stopper.Finish(ctx, tgt, words, cur.id, fin)
 	if err != nil {
 		return nil, err
 	}
 	res := plain(answered.Report)
+	if tell {
+		res["webgl_note"] = webgl.DownNote
+	}
 	// the record is ended after the teardown, by the core: a session whose supervisor did not finish it is ended here, but only
 	// while the record is still this session's
 	if !terminal(before) && terminal(answered.State) {
@@ -495,6 +502,9 @@ func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o
 		}
 		if v, ok := res["superseded_by"]; ok && truthy(v) {
 			row["superseded_by"] = v
+		}
+		if v, ok := res["webgl_note"]; ok {
+			row["webgl_note"] = v
 		}
 		if res["ok"] != true {
 			row["message"] = res["message"]
@@ -752,7 +762,11 @@ func downLines(m status.Marks, o map[string]any) []string {
 	if math.IsNaN(seconds) {
 		seconds = 0
 	}
-	return append([]string{ok("Stopped  (" + status.HumanTime(seconds) + ")")}, newer...)
+	lines := []string{ok("Stopped  (" + status.HumanTime(seconds) + ")")}
+	if note, _ := o["webgl_note"].(string); note != "" {
+		lines = append(lines, "  "+note)
+	}
+	return append(lines, newer...)
 }
 
 // Native is down, ready to register: a stop that repeats finds the device stopped, and answers so.

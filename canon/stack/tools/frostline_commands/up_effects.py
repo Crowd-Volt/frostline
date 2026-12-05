@@ -1004,6 +1004,7 @@ def start_supervisor(
     log = open(run / "supervisor.log", "ab")
     env = dict(os.environ, FROSTLINE_LOCK_FD=str(lock_fd), OS_ACTIVITY_MODE="disable")
     env.pop("FROSTLINE_SERVICES_LEARNED", None)
+    env.pop("FROSTLINE_WEBGL_LEARNED", None)
     env.pop("FROSTLINE_APP_DATA_STORE", None)
     env.pop("FROSTLINE_LAUNCH_SECRETS", None)
     if launch_secrets_file:  # canon4.26 goal 2: the runner reads it once and deletes it
@@ -1036,6 +1037,12 @@ def start_supervisor(
         )
         s["services_learned"] = lr["state"]
         host.write_session(s, fields=("services_learned",))
+    if (  # webgl lane: the app asked for WebGL before; launch.py adds the variant
+        host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
+        and not getattr(a, "standby", False)  # a standby is refused to such an app
+        and host._webgl_learned((s.get("app") or {}).get("bundle_id"))
+    ):
+        env["FROSTLINE_WEBGL_LEARNED"] = "1"
     if host.DEVICE:
         env["FROSTLINE_DEVICE"] = (
             host.DEVICE
@@ -1280,6 +1287,8 @@ def finish_launch(
             }
         elif re.search(r"(?:^|[+ ])indiummetal(?:$|[+ ])", s.get("variant") or ""):
             out["metal"] = {"on": True, "by": "variant"}
+        if re.search(r"^webgl launch: on, learned$", lo, re.M):  # webgl lane
+            out["webgl"] = {"on": True, "by": "learned"}
     except OSError:
         pass
     if s.get("state") == "ready" and s.get("ui") is False:

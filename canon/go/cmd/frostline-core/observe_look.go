@@ -18,6 +18,7 @@ import (
 	"frostline/domain/observe"
 	"frostline/schema"
 	"frostline/service"
+	"frostline/service/webgl"
 )
 
 type lookLabelReply struct {
@@ -41,6 +42,7 @@ type lookLabelReply struct {
 	Command       string   `json:"cmd"`
 	Verdict       string   `json:"verdict"`
 	LabelsNote    string   `json:"labels_note,omitempty"`
+	WebGLNote     string   `json:"webgl_note,omitempty"`
 	TreeNote      string   `json:"tree_note,omitempty"`
 	TreeNext      string   `json:"tree_next,omitempty"`
 	Image         []byte   `json:"image_b64,omitempty"`
@@ -75,7 +77,7 @@ func (r *lookLabelReply) noteTreeCut(cut *observe.TreeCut) {
 
 // lookLabels serves look from the device's resident control socket.
 func lookLabels(ctx context.Context, c *service.Request, state string, uid uint32, owners hostfacts.StateBook,
-	history *lookHistory, diffs *observe.LabelMemory) (answered service.Reply) {
+	history *lookHistory, diffs *observe.LabelMemory, asked *webgl.Watch) (answered service.Reply) {
 	args, ok := service.TypedArguments(c.Args).(*schema.LookArgs)
 	if !ok {
 		return observeError(wire.CodeUsage, "invalid look arguments")
@@ -191,6 +193,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 			out.DiffNote = "no earlier look in this session: this look is the baseline"
 		}
 	}
+	out.WebGLNote = asked.Note(ctx, string(c.Device))
 	out.Milliseconds = float64(time.Since(started).Microseconds()) / 1_000
 	body, marshalErr := json.Marshal(out)
 	if marshalErr != nil {
@@ -200,6 +203,9 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	if c.Reply == wire.ReplyText && c.Output == wire.OutputHuman {
 		var page strings.Builder
 		fmt.Fprintln(&page, "✓ Screen "+out.Verdict)
+		if out.WebGLNote != "" {
+			fmt.Fprintln(&page, "  "+out.WebGLNote)
+		}
 		if len(out.Image) > 0 || len(out.InlinePNG) > 0 {
 			line := "  Inline image available with --json"
 			if out.ImageReason != "" {

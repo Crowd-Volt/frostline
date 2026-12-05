@@ -83,9 +83,9 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/blob_store.go":          35723,
 	"cmd/frostline-core/device_broker_linux.go": 8230,
 	"cmd/frostline-core/enroll_handler.go":      7420,
-	"cmd/frostline-core/main.go":                16171, // +24: the sealer motion's plot is handed back through; +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start)
+	"cmd/frostline-core/main.go":                16436, // +24: the sealer motion's plot is handed back through; +64: the fork source (deps.Fork), one line; +22: the families' start work (Natives.Start); +265: the WebGL watch look and down share
 	"cmd/frostline-core/observe_history.go":     1753,
-	"cmd/frostline-core/observe_look.go":        13022,
+	"cmd/frostline-core/observe_look.go":        13248, // +226: webgl_note on the labels reply
 	"cmd/frostline-core/observe_look_early.go":  2036,
 	"cmd/frostline-core/observe_output.go":      1618,  // +221: the size cap on its own, where a test reaches it (REVIEW-2101 S7)
 	"cmd/frostline-core/observe_screenshot.go":  11059, // +138: the import and case that answer a held clock's native refusal

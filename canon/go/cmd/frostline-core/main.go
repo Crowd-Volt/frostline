@@ -36,6 +36,7 @@ import (
 	"frostline/service/calllog"
 	lv "frostline/service/verbs/lifecycle"
 	observeverbs "frostline/service/verbs/observe"
+	"frostline/service/webgl"
 	"frostline/session"
 )
 
@@ -309,7 +310,7 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	}}, nil
 }
 
-func lookNative(verbs *observeverbs.Verbs, bridge *legacyBridge, state string, uid uint32) service.Native {
+func lookNative(verbs *observeverbs.Verbs, bridge *legacyBridge, state string, uid uint32, asked *webgl.Watch) service.Native {
 	history, diffs, trees := &lookHistory{}, &observe.LabelMemory{}, &treeHistory{}
 	routes := observeverbs.LookRoutes{
 		Out: func(x context.Context, c *service.Request, p string, n bool) service.Reply {
@@ -319,7 +320,7 @@ func lookNative(verbs *observeverbs.Verbs, bridge *legacyBridge, state string, u
 			return uiTreeRead(x, c, state, uid, bridge.owners, trees, d)
 		},
 		Labels: func(x context.Context, c *service.Request) service.Reply {
-			return lookLabels(x, c, state, uid, bridge.owners, history, diffs)
+			return lookLabels(x, c, state, uid, bridge.owners, history, diffs, asked)
 		},
 	}
 	return verbs.ScreenRead("look", func(ctx context.Context, call *service.Request) service.Reply {
@@ -341,7 +342,11 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 	lifecycle.WaitScreen, lifecycle.Reads.Capture = verbs.WaitScreen(), verbs.CaptureState
 	verbs.Stats = lifecycle.StatsHandle()
 	family := verbs.Family()
-	family.Verbs = append(family.Verbs, lookNative(verbs, bridge, state, uid))
+	asked := &webgl.Watch{Logs: verbs.Logs, Apps: hostfacts.WebGLApps{State: state, UID: uid}} // an app that asked for WebGL: `look` and `down`
+	if lifecycle.Down != nil {
+		lifecycle.Down.WebGL = asked
+	}
+	family.Verbs = append(family.Verbs, lookNative(verbs, bridge, state, uid, asked))
 	observeverbs.GiveUsage(family.Verbs)
 	return family
 }
