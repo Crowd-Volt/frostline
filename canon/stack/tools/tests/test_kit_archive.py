@@ -259,6 +259,9 @@ class KitArchive(unittest.TestCase):
         source.write_bytes(b'fixture source')
         self.offer = {'tarball': source.name, 'sha256': update.sha256_file(source), 'bytes': source.stat().st_size}
         self.put('stack/SOURCE-OFFER.json', text=json.dumps(self.offer))
+        transfer = self.put('infra/runtime-transfer/receipt.json', text='{"manifest": {}}\n')   # kit_verify pins its derived copy
+        (self.root / 'rt').mkdir()
+        shutil.copy(transfer, self.root / 'rt/receipt.json')
         files = {str(p.relative_to(self.stage)): update.sha256_file(p) for p in self.stage.rglob('*')
                  if p.is_file() and p.name not in ('core.json', 'KIT-FILES.json')}
         self.pin = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
@@ -272,7 +275,8 @@ class KitArchive(unittest.TestCase):
             'kit_recipe_sha256': self.pin,
             'runtime_base': {'path': str(self.root), 'inventory_sha256': 'fixture-inventory',
                              'receipt_sha256': update.sha256_file(layer_receipt)},
-            'derived': {'runtime': {'path': str(self.root), 'receipt_sha256': update.sha256_file(layer_receipt)}},
+            'derived': {'runtime': {'path': str(self.root), 'receipt_sha256': update.sha256_file(layer_receipt)},
+                        'runtime-transfer': {'path': str(self.root / 'rt'), 'receipt_sha256': update.sha256_file(transfer)}},
         }))
 
     def test_stage_setup_vendor_omits_only_ipsw_by_default(self):

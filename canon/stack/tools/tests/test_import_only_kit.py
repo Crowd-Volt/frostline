@@ -3,9 +3,12 @@ Apple-derived file list or download route (kit_variant.py), and derive putting t
 Everything runs on a synthetic runtime: no Apple file is used.
 Run: python3 -m unittest canon/stack/tools/tests/test_import_only_kit.py"""
 
+import bz2
 import contextlib
+import gzip
 import hashlib
 import importlib.util
+import io
 import json
 import lzma
 import os
@@ -19,6 +22,7 @@ import unittest
 from collections.abc import Generator
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -37,6 +41,7 @@ def load(name: str, path: Path) -> ModuleType:
 
 
 KV = load("kit_variant_t", STACK / "kit/kit_variant.py")
+KVER = load("kit_verify_t", TOOLS / "kit_verify.py")
 CPU = 0x0100000C
 BUILD, VERSION = "99Z1", "99.1"
 
@@ -633,6 +638,25 @@ class TheVariant(unittest.TestCase):
                     }
                 )
             ),
+            "hash list in a gzip": lambda: (self.stage / "derive/g.gz").write_bytes(
+                gzip.compress(
+                    b"".join(b'{"sha256": "%s"}\n' % h.encode() for h in self.hashes)
+                )
+            ),
+            "hash list in a bzip2": lambda: (self.stage / "derive/b.bz2").write_bytes(
+                bz2.compress(b'{"sha256": "%s"}\n' % self.hashes[1].encode())
+            ),
+            "address in a gzip of an xz": lambda: (
+                self.stage / "derive/x.gz"
+            ).write_bytes(
+                gzip.compress(lzma.compress(b"https://gdmf.apple.com/v2/assets\n"))
+            ),
+            "zstd member": lambda: (self.stage / "derive/z.zst").write_bytes(
+                b"\x28\xb5\x2f\xfd" + b"\0" * 20
+            ),
+            "damaged gzip": lambda: (self.stage / "derive/d.gz").write_bytes(
+                gzip.compress(b"x" * 99)[:-9]
+            ),
             "descriptor": lambda: shutil.copy(
                 STACK / "runtimes/ios-26.5-23F77.json",
                 self.stage / "stack/runtimes/ios-26.5-23F77.json",
@@ -649,6 +673,39 @@ class TheVariant(unittest.TestCase):
                 shutil.copytree(snapshot, self.stage, symlinks=True)
                 undo()
                 self.assertNotEqual(self.problems(), [], name)
+
+    def test_a_check_without_the_apple_manifest_fails_and_the_variant_needs_it(
+        self,
+    ) -> None:
+        with mock.patch.object(KV, "ALLOW", self.top / "no-allow.json"):
+            self.assertTrue(any("--apple-manifest" in p for p in KV.check(self.stage)))
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as stop,
+        ):
+            KV.main(
+                [
+                    "import-only",
+                    str(self.stage),
+                    "--layer-inventory",
+                    str(self.inventory),
+                ]
+            )
+        self.assertEqual(stop.exception.code, 2)
+
+    def test_compressed_members_are_read_through_every_layer(self) -> None:
+        data = b"https://gdmf.apple.com/\n"
+        for packed in (
+            lzma.compress(data),
+            gzip.compress(data),
+            bz2.compress(data),
+            gzip.compress(bz2.compress(lzma.compress(data))),
+        ):
+            self.assertEqual(KV.unwrapped(packed), data)
+        self.assertEqual(KV.unwrapped(b"plain BZh text"), b"plain BZh text")
+        self.assertIsNone(KV.unwrapped(b"\x28\xb5\x2f\xfd" + b"\0" * 9))
+        self.assertIsNone(KV.unwrapped(lzma.compress(data)[:-5]))
+        self.assertIsNone(KV.unwrapped(b"\x1f\x8b\x08\x00" + b"\0" * 6 + b"\xff" * 20))
 
     def test_repin_keeps_the_derived_pins_and_repins_a_changed_runner(self) -> None:
         kit = self.top / "kit"
@@ -697,6 +754,162 @@ class TheVariant(unittest.TestCase):
         shutil.copy(STACK / "runtimes/ios-26.5-23F77.json", kit / "stack/runtimes")
         self.assertEqual(KV.check(kit, route="download"), [])
         self.assertNotEqual(KV.check(self.stage, route="download"), [])
+
+
+class TheClaimsAreTrue(unittest.TestCase):
+    def test_no_document_says_the_kit_ships_no_list_of_apple_files(self) -> None:
+        """REVIEW-2198 R5: paths, sizes and 300 file-identity hashes remain, so only hashes and contents are claimed absent"""
+        for doc in (
+            REPO / "INSTALL.md",
+            REPO / "canon/docs/SETUP.md",
+            TOOLS / "frostline_setup.py",
+        ):
+            text = doc.read_text()
+            for phrase in ("ships no list of Apple", "no list ships"):
+                self.assertNotIn(phrase, text, doc.name)
+
+
+class TheTransferReceiptIsPinned(unittest.TestCase):
+    """REVIEW-2198 R3: kit_verify checks the derived runtime-transfer receipt against the kit and against machine.json"""
+
+    REL = "infra/runtime-transfer/receipt.json"
+
+    def kit(self, tokenised: bool) -> None:
+        self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        home, state = self.top / "home", self.top / "state"
+        self.receipt = b'{"manifest": {"sha256": "' + b"d" * 64 + b'"}}\n'
+        shipped = b'{"manifest": {"sha256": "@L1@"}}\n' if tokenised else self.receipt
+        files = {self.REL: shipped}
+        if tokenised:
+            files["derive/TOKENS.json"] = json.dumps(
+                {
+                    "files": {
+                        self.REL: {"sha256": hashlib.sha256(self.receipt).hexdigest()}
+                    }
+                }
+            ).encode()
+        for rel, data in files.items():
+            (home / rel).parent.mkdir(parents=True, exist_ok=True)
+            (home / rel).write_bytes(data)
+        kf = {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
+        content = hashlib.sha256(json.dumps(kf, sort_keys=True).encode()).hexdigest()
+        (home / "stack").mkdir()
+        (home / "stack/KIT-FILES.json").write_text(
+            json.dumps({"files": kf, "content_sha256": content})
+        )
+        inv = "i" * 64
+        (home / "stack/core.json").write_text(
+            json.dumps(
+                {
+                    "version": "t",
+                    "kit": {"recipe_content_sha256": content},
+                    "derived": {},
+                    "runtime_base": {"inventory_sha256": inv},
+                }
+            )
+        )
+        layer, out = self.top / "layer", state / "derived/runtime-transfer"
+        for d in (layer, out, state / "derived/runtime"):
+            d.mkdir(parents=True)
+        for d in (layer, state / "derived/runtime"):
+            (d / "receipt.json").write_text("{}")
+        out.joinpath("receipt.json").write_bytes(self.receipt)
+        self.machine: dict[str, Any] = {
+            "kit_recipe_sha256": content,
+            "runtime_base": {
+                "path": str(layer),
+                "receipt_sha256": KVER.sha(layer / "receipt.json"),
+                "inventory_sha256": inv,
+            },
+            "derived": {
+                "runtime": {
+                    "path": str(state / "derived/runtime"),
+                    "receipt_sha256": KVER.sha(layer / "receipt.json"),
+                },
+                "runtime-transfer": {
+                    "path": str(out),
+                    "receipt_sha256": hashlib.sha256(self.receipt).hexdigest(),
+                },
+            },
+        }
+        self.out, self.state_dir, self.home = out, state, home
+        self.write_machine()
+
+    def write_machine(self) -> None:
+        (self.state_dir / "machine.json").write_text(json.dumps(self.machine))
+
+    def verify(self) -> int:
+        with (
+            mock.patch.object(KVER, "HOME", self.home),
+            mock.patch.object(KVER, "STATE", self.state_dir),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            return KVER.verify(read_only=True)
+
+    def test_the_receipt_as_made_passes_in_both_kits(self) -> None:
+        for tokenised in (False, True):
+            with self.subTest(tokenised=tokenised):
+                self.kit(tokenised)
+                self.assertEqual(self.verify(), 0)
+
+    def test_a_changed_receipt_fails_in_both_kits(self) -> None:
+        for tokenised in (False, True):
+            with self.subTest(tokenised=tokenised):
+                self.kit(tokenised)
+                self.out.joinpath("receipt.json").write_bytes(
+                    self.receipt.replace(b"d", b"e")
+                )
+                self.assertEqual(self.verify(), 1)
+
+    def test_a_receipt_matching_only_machine_json_fails(self) -> None:
+        """whoever rewrote the receipt also rewrote machine.json's record of it: the kit's pin still refuses it"""
+        for tokenised in (False, True):
+            with self.subTest(tokenised=tokenised):
+                self.kit(tokenised)
+                forged = self.receipt.replace(b"d", b"e")
+                self.out.joinpath("receipt.json").write_bytes(forged)
+                self.machine["derived"]["runtime-transfer"]["receipt_sha256"] = (
+                    hashlib.sha256(forged).hexdigest()
+                )
+                self.write_machine()
+                self.assertEqual(self.verify(), 1)
+
+    def test_a_receipt_matching_only_the_kit_fails_when_machine_json_records_another(
+        self,
+    ) -> None:
+        for tokenised in (False, True):
+            with self.subTest(tokenised=tokenised):
+                self.kit(tokenised)
+                self.machine["derived"]["runtime-transfer"]["receipt_sha256"] = "0" * 64
+                self.write_machine()
+                self.assertEqual(self.verify(), 1)
+
+    def test_a_planted_tokens_file_is_no_pin_and_a_malformed_one_fails(self) -> None:
+        """TOKENS.json counts only when the kit lists it: in the download kit, a file put there names nothing"""
+        self.kit(False)
+        forged = self.receipt.replace(b"d", b"e")
+        self.out.joinpath("receipt.json").write_bytes(forged)
+        forged_sha = hashlib.sha256(forged).hexdigest()
+        self.machine["derived"]["runtime-transfer"]["receipt_sha256"] = forged_sha
+        self.write_machine()
+        (self.home / "derive").mkdir(exist_ok=True)
+        (self.home / "derive/TOKENS.json").write_text(
+            json.dumps({"files": {self.REL: {"sha256": forged_sha}}})
+        )
+        self.assertEqual(self.verify(), 1)
+        self.kit(True)
+        for shape in ({"files": {self.REL: ["x"]}}, {"files": []}, {}):
+            (self.home / "derive/TOKENS.json").write_text(json.dumps(shape))
+            self.assertEqual(self.verify(), 1, shape)
+
+    def test_a_missing_receipt_or_record_fails(self) -> None:
+        self.kit(False)
+        self.out.joinpath("receipt.json").unlink()
+        self.assertEqual(self.verify(), 1)
+        self.kit(False)
+        del self.machine["derived"]["runtime-transfer"]
+        self.write_machine()
+        self.assertEqual(self.verify(), 1)
 
 
 if __name__ == "__main__":

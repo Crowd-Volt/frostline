@@ -1011,11 +1011,12 @@ if [ "$mem_mib" -ge "$WARN_MEM_MIB" ]; then ok "memory" "${mem} GiB"
 elif [ "$mem_mib" -ge "$FLOOR_MEM_MIB" ]; then warn "memory" "${mem} GiB (works; 12 GiB or more is recommended, 16 GiB is the tested size)"
 else bad "memory" "${mem} GiB (needs an 8 GiB machine or larger)"; fi
 # runtime_here STATE [POINTER]: the sealed runtime is on this machine: in the shared store (root's, named in /etc/frostline/store,
-# where an installed box keeps it; the account's state only has the mount point) or still in a state from before the store.
+# where an installed box keeps it; the account's state only has the mount point) or still in a state from before the store. Sealed
+# means the layer's receipt is there (a stale folder without it is not a runtime).
 runtime_here() {
   local store root
   store=$(cat -- "${2:-/etc/frostline/store}" 2>/dev/null) || store=/var/lib/frostline-store
-  for root in "$1" "$store"; do [ ! -d "$root/cache/runtimes/ios-26.5-23F77-arm64" ] || return 0; done
+  for root in "$1" "$store"; do [ ! -f "$root/cache/runtimes/ios-26.5-23F77-arm64/receipt.json" ] || return 0; done
   return 1
 }
 # others_can_write PATH: prints the first of PATH and its parents that an account other than root and the caller (SUDO_UID) can

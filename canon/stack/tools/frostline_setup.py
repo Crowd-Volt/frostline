@@ -691,7 +691,7 @@ def inspect_import(root, row, jobs, module_path=None):
     """An imported runtime, checked with no manifest (the import route of every kit). The structure checks (structure_ok), then
     the runtime's fingerprint: the tree's canonical base-layer inventory (path, kind, exec bit, size, sha256, link text of every
     entry) must have the digest the runtime descriptor pins (pins.base_layer.inventory_sha256). A match means every byte, link and
-    path equals the runtime that digest was taken from; a mismatch cannot name the entry that differs, since no list ships.
+    path equals the runtime that digest was taken from; a mismatch cannot name the entry that differs, since the kit holds no hash of Apple's files to compare with.
     Every file is read once; the hashes are reused by the seal. Returns (report, {relative path: sha256})."""
     t0 = time.monotonic()
     m, _ = base_layer_module(module_path)

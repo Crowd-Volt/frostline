@@ -6,7 +6,6 @@ import argparse
 import fcntl
 import json
 import os
-import time
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -197,9 +196,6 @@ def plan_done(r: dict[str, Any]) -> bool:
     return r.get("status") in ("done", "queued")
 
 
-FRAME_ALIVE_EVERY_S = 0.5
-
-
 def frame_page_path(
     cli: ModuleType | SimpleNamespace, s: dict[str, Any]
 ) -> Path | None:
@@ -266,23 +262,6 @@ def frame_runner_gone(
         next="frostline status; frostline down",
         warden=note or None,
     )
-
-
-class _FrameWait:
-    """one client wait: checks the runner's liveness every FRAME_ALIVE_EVERY_S and raises runner-gone when it is not alive"""
-
-    def __init__(
-        self, cli: ModuleType | SimpleNamespace, s: dict[str, Any], what: str
-    ) -> None:
-        self.cli = cli
-        self.s, self.what, self.next = s, what, 0.0
-
-    def check(self) -> None:
-        now = time.monotonic()
-        if now >= self.next:
-            self.next = now + FRAME_ALIVE_EVERY_S
-            if frame_runner_alive(self.cli, self.s) is False:
-                raise frame_runner_gone(self.cli, self.s, self.what)
 
 
 def add_parsers(

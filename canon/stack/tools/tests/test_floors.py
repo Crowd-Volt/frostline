@@ -68,17 +68,23 @@ class Floors(unittest.TestCase):
                                       check=False).returncode == 0
 
             self.assertFalse(here())
-            (store / 'cache/runtimes/ios-26.5-23F77-arm64').mkdir(parents=True)
+            layer = store / 'cache/runtimes/ios-26.5-23F77-arm64'
+            layer.mkdir(parents=True)
+            self.assertFalse(here())   # REVIEW-2198 R6: a stale folder with no seal is no runtime
+            (layer / 'receipt.json').write_text('{}')
             self.assertTrue(here())
-            (store / 'cache/runtimes/ios-26.5-23F77-arm64').rmdir()
+            (layer / 'receipt.json').unlink()
+            layer.rmdir()
             (state / 'cache/runtimes/ios-26.5-23F77-arm64').mkdir()
+            self.assertFalse(here())
+            (state / 'cache/runtimes/ios-26.5-23F77-arm64/receipt.json').write_text('{}')
             self.assertTrue(here())
 
     def test_the_disk_check_looks_for_the_runtime_setup_installs(self) -> None:
         # SEC-1965 H3: were the default runtime to move, the old one on a machine would lower the floor for a download of the new
         import frostline_setup as S
 
-        self.assertIn(f'"$root/cache/runtimes/{S.DEFAULT_KEY}"', INSTALL)
+        self.assertIn(f'"$root/cache/runtimes/{S.DEFAULT_KEY}/receipt.json"', INSTALL)
 
     def test_setup_does_not_refuse_a_machine_the_installer_accepted(self):
         # the installer reads `df -BG` (GiB, rounded up): a reading of FLOOR_DISK_GB means more than FLOOR_DISK_GB - 1 GiB.

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""The import-only kit: the same kit with no Apple-derived file list, no Apple download address and no decrypt path.
+"""The import-only kit: the same kit with no hash of an Apple file (runtime paths and sizes remain), no Apple download
+address and no decrypt path.
 
-  kit_variant.py import-only KIT --layer-inventory INVENTORY.jsonl.xz [--apple-manifest MANIFEST.jsonl.xz]
-  kit_variant.py check KIT [--apple-manifest MANIFEST.jsonl.xz] [--route import-only|download]
+  kit_variant.py import-only KIT --layer-inventory INVENTORY.jsonl.xz --apple-manifest MANIFEST.jsonl.xz
+  kit_variant.py check KIT --apple-manifest MANIFEST.jsonl.xz [--route import-only|download]
 
 KIT is an unpacked sealed kit (the release's frostline-kit-*.tar, unpacked). `import-only` turns it into its import-only kit
 in place and pins it again (stack/KIT-FILES.json, the content digest in stack/core.json and stack/KIT-VERSION.json,
@@ -21,17 +22,21 @@ descriptor's pins.base_layer.inventory_sha256) and seals it; DESIGN-import-only.
     the sha256 recorded here in derive/TOKENS.json; the transfer manifest ships uncompressed for the same reason.
 
 `check` fails on anything of the download route or an Apple download address in KIT. With the runtime's manifest (the build
-lab has it) it also counts every Apple file hash left in every file: no file or count beyond import_only_allow.json (single
-identity pins of Apple files: in our runtime code, and the two simruntime bundle plists outside RuntimeRoot that the tokenised
-receipts name; listed for the lawyer).
+lab has it; an import-only check without it fails) it also counts every Apple file hash left in every file: no file or count
+beyond import_only_allow.json (single identity pins of Apple files: in our runtime code, and the two simruntime bundle plists
+outside RuntimeRoot that the tokenised receipts name; listed for the lawyer). It reads every member as it would be
+read: through any layers of xz, gzip and bzip2, and a member it cannot open (zstd, damaged) is a problem.
 """
 import argparse
+import bz2
+import gzip
 import hashlib
 import importlib.util
 import json
 import lzma
 import re
 import sys
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -52,6 +57,9 @@ FORBIDDEN = re.compile(rb'gdmf\.apple\.com|cdn-apple\.com|mesu\.apple\.com|swcdn
                        rb'02d8e57e-dd1c-4090-aa50-b4ed2aef0062|dvtdownloadableindex')
 HEX64 = re.compile(rb'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
 TOKEN = re.compile(rb'@L([0-9]+)@')
+# a compressed member's first bytes, and how to open it
+LAYERS = ((re.compile(rb'\xfd7zXZ\x00'), lzma.decompress), (re.compile(rb'\x1f\x8b\x08'), gzip.decompress),
+          (re.compile(rb'BZh[1-9]1AY&SY'), bz2.decompress), (re.compile(rb'\x28\xb5\x2f\xfd'), None))
 
 
 def sha(b: bytes) -> str:
@@ -69,6 +77,21 @@ def descriptor_module(kit: Path):
 def inventory_hashes(path: Path) -> list:
     """The runtime's canonical inventory, row by row: a file's sha256, else None."""
     return [json.loads(line).get('h') for line in lzma.decompress(Path(path).read_bytes()).splitlines()]
+
+
+def unwrapped(data: bytes) -> bytes | None:
+    """A member's bytes with its compression layers off (a gzip of an xz is two); None when a layer cannot be opened."""
+    for _ in range(8):
+        for magic, opener in LAYERS:
+            if magic.match(data):
+                try:
+                    data = opener(data)
+                except (TypeError, OSError, EOFError, ValueError, lzma.LZMAError, zlib.error):
+                    return None
+                break
+        else:
+            return data
+    return None
 
 
 def tokenise(data: bytes, index: dict) -> bytes:
@@ -216,7 +239,9 @@ def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-on
     if not (kit / TOKENS).is_file():
         problems.append(TOKENS + ': missing (frostline_derive cannot put the hashes back)')
     apple = set()
-    if apple_manifest is not None:
+    if apple_manifest is None:
+        problems.append('no --apple-manifest: the Apple file hashes left in the kit cannot be counted')
+    else:
         for line in lzma.open(apple_manifest, 'rt'):
             r = json.loads(line)
             if r.get('sha256') and r.get('size'):   # an empty file's hash names nothing of Apple's
@@ -226,12 +251,10 @@ def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-on
         if not p.is_file() or p.is_symlink():
             continue
         rel = str(p.relative_to(kit))
-        data = p.read_bytes()
-        if data[:6] == b'\xfd7zXZ\x00':
-            try:
-                data = lzma.decompress(data)
-            except lzma.LZMAError:
-                pass
+        data = unwrapped(p.read_bytes())
+        if data is None:
+            problems.append('%s: compressed in a way this check cannot open' % rel)
+            continue
         for m in sorted(set(FORBIDDEN.findall(data))):
             problems.append('%s: %s' % (rel, m.decode(errors='replace')))
         if rel == XCT_LAYOUT and any(e.get('src') == 'xcode' and (e.get('h') or e.get('sha256'))
@@ -258,10 +281,10 @@ def main(argv=None) -> int:
     m = sub.add_parser('import-only', help='turn an unpacked sealed kit into its import-only kit, pinned again')
     m.add_argument('kit', type=Path)
     m.add_argument('--layer-inventory', type=Path, required=True, help="the sealed runtime's inventory.jsonl.xz")
-    m.add_argument('--apple-manifest', type=Path, help="the runtime's full manifest: check the result against it")
+    m.add_argument('--apple-manifest', type=Path, required=True, help="the runtime's full manifest: check the result against it")
     c = sub.add_parser('check', help='check a kit (a folder) for the route it claims')
     c.add_argument('kit', type=Path)
-    c.add_argument('--apple-manifest', type=Path, help="the runtime's full manifest: count every Apple file hash left")
+    c.add_argument('--apple-manifest', type=Path, help="the runtime's full manifest: count every Apple file hash left (import-only: required)")
     c.add_argument('--route', choices=('import-only', 'download'), default='import-only')
     a = ap.parse_args(argv)
     kit = a.kit.resolve()

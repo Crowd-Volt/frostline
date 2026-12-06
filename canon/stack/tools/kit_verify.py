@@ -187,6 +187,15 @@ def verify(read_only: bool = False):
         rt = mj['derived'].get('runtime')
         if not rt or sha(Path(rt['path']) / 'receipt.json') != rt['receipt_sha256']:
             problems.append('derived composed runtime receipt differs')
+        # REVIEW-2198 R3: the transfer receipt launch reads hashes as the kit says (derive/TOKENS.json, a kit file, when it ships
+        # tokenised) and as machine.json recorded
+        xr, tr, toks = mj['derived'].get('runtime-transfer'), 'infra/runtime-transfer/receipt.json', HOME / 'derive/TOKENS.json'
+        try:   # TOKENS.json counts only as the kit file it is (listed, so checked above): a planted one names nothing
+            pin = json.loads(toks.read_text())['files'].get(tr, {}).get('sha256') if 'derive/TOKENS.json' in kf['files'] else None
+            if (got := sha(Path(xr['path']) / 'receipt.json')) != (pin or kf['files'][tr]) or got != xr['receipt_sha256']:
+                problems.append('derived runtime transfer receipt differs from the kit pin')
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
+            problems.append('derived runtime transfer receipt missing')
     for p in problems[:40]:
         print('kit verify: ' + p)
     rbw = recipe['runtime_base']
