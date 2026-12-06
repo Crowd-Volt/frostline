@@ -5,8 +5,10 @@ import ast
 import contextlib
 import json
 import os
+import secrets
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -40,10 +42,11 @@ def _runner_geo_caches():
     if src is None:
         return None
     tree = ast.parse(src.read_text())
-    names = {'geo_caches', 'device_cache_merge', 'device_cache_held_copy'}
+    names = {'geo_caches', 'device_cache_merge', '_guest_cache_dir', '_stat_at', '_copy_fd', '_write_all'}
     body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in names)
-            or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'DEVICE_CACHES' for t in n.targets))]
-    ns = {'os': os, 'shutil': shutil, 'time': time, 'Path': Path, 'contextlib': contextlib, 'sqlite3': sqlite3}
+            or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '').startswith('DEVICE_CACHE') for t in n.targets))]
+    ns = {'os': os, 'shutil': shutil, 'time': time, 'Path': Path, 'contextlib': contextlib, 'sqlite3': sqlite3,
+          'stat': stat, 'secrets': secrets}
     exec(compile(ast.Module(body=body, type_ignores=[]), str(src), 'exec'), ns)
     return ns['geo_caches']
 
@@ -122,65 +125,56 @@ class GeoDeviceCacheTest(unittest.TestCase):
         self.assertEqual(self.geo(u, dev, seed=False)['geod'], 2)
         db.close()
         kept = dev / 'geod/Vault/MapTiles'
-        self.assertEqual(sorted(p.name for p in kept.iterdir()), ['MapTiles.sqlitedb', 'x.sqlite'])   # no -wal, -shm or -journal
+        self.assertEqual(sorted(p.name for p in kept.iterdir()), ['MapTiles.sqlitedb', 'MapTiles.sqlitedb-wal', 'x.sqlite'])   # db + log kept
         with sqlite3.connect(kept / 'MapTiles.sqlitedb') as copy:
             self.assertEqual(copy.execute('select k from t').fetchall(), [(7,)])
 
-    def test_a_database_the_guest_holds_exclusively_is_copied_with_its_log_and_never_stops_the_runner(self) -> None:
-        # 4.38.12 to 4.38.14: geod held its database, backup() retried for ever inside the runner's loop, and 15 s into a launch
-        # nothing was answered any more (relaunch timed out, the runner never parked, its time limit never came). After that
-        # was bounded the file was skipped for as long as geod ran, which is every save: no launch ever kept the map caches.
+    def test_a_database_the_guest_holds_is_snapshotted_with_its_log_and_never_stops_the_runner(self) -> None:
+        # 4.38.12 to 4.38.14: the merge ran SQLite's backup API on the LIVE db; geod held it, backup() retried for ever inside the
+        # runner's loop, and 15 s into a launch nothing was answered any more (relaunch timed out, the runner never parked).
+        # SEC-geocache: the merge now copies each db's bytes through descriptors and folds the copied WAL in its OWN copy, never
+        # opening the live db -- so a held db's committed state is snapshotted and the runner never blocks on the guest.
         dev = self.d / 'dev'
         u = self.d / 'p/Users/runner'
         vault = u / 'Library/Caches/com.apple.geod/Vault'
         self.wal_db(vault / 'wal.db', 1).close()
-        wal = sqlite3.connect(vault / 'wal.db', isolation_level=None)
-        wal.execute('pragma locking_mode=exclusive')
-        wal.execute('pragma wal_autocheckpoint=0')
-        wal.execute('insert into t values (2)')   # only in the log
-        rollback = sqlite3.connect(vault / 'rollback.db', isolation_level=None)
-        rollback.execute('create table t (k integer)')
-        rollback.execute('begin exclusive')   # no log to take with it: left for next time
-        for p in vault.iterdir():
-            os.utime(p, (time.time() - 100, time.time() - 100))
+        held = sqlite3.connect(vault / 'wal.db', isolation_level=None)
+        held.execute('pragma locking_mode=exclusive')
+        held.execute('pragma wal_autocheckpoint=0')
+        held.execute('insert into t values (2)')   # committed, still only in the log
         self.put(vault / 'plain.pbd', b'still copied')
-        os.mkfifo(vault / 'fifo')   # an open() of it would wait for a writer
+        os.mkfifo(vault / 'fifo')   # a non-regular file is skipped, never opened (an open() of it would wait for a writer)
+        for p in vault.iterdir():
+            if p.is_file():
+                os.utime(p, (time.time() - 100, time.time() - 100))
         got: list = []
         call = threading.Thread(target=lambda: got.append(self.geo(u, dev, seed=False)['geod']), daemon=True)
         call.start()
         call.join(30)
-        self.assertFalse(call.is_alive(), 'the copy waited for the guest')
-        self.assertEqual(got, [2])
-        self.assertEqual(sorted(os.listdir(dev / 'geod/Vault')), ['plain.pbd', 'wal.db'])   # no log or half copy left
+        self.assertFalse(call.is_alive(), 'the merge waited for the guest-held db')
+        self.assertEqual(got, [2])   # wal.db and plain.pbd; the fifo is skipped
+        self.assertEqual(sorted(os.listdir(dev / 'geod/Vault')), ['plain.pbd', 'wal.db', 'wal.db-wal'])   # db + its log kept (not folded)
         with contextlib.closing(sqlite3.connect(dev / 'geod/Vault/wal.db')) as copy:
-            self.assertEqual(copy.execute('select k from t order by k').fetchall(), [(1,), (2,)])
-        wal.close()
-        rollback.rollback()
-        rollback.close()
-        os.utime(vault / 'rollback.db', (time.time() - 100, time.time() - 100))
-        self.assertGreaterEqual(self.geo(u, dev, seed=False)['geod'], 1)   # once let go
-        self.assertIn('rollback.db', os.listdir(dev / 'geod/Vault'))
+            self.assertEqual(copy.execute('select k from t order by k').fetchall(), [(1,), (2,)])   # the log was folded in
+        held.close()
 
-    def test_a_held_database_that_changes_while_it_is_copied_is_left_for_next_time(self) -> None:
+    def test_a_database_that_changes_while_it_is_copied_is_left_for_next_time(self) -> None:
+        # geod appends to the log while the merge copies it: the copy would be torn, so the snapshot is dropped and retried next time.
         dev = self.d / 'dev'
         u = self.d / 'p/Users/runner'
         vault = u / 'Library/Caches/com.apple.geod/Vault'
         self.wal_db(vault / 'wal.db', 1).close()
-        wal = sqlite3.connect(vault / 'wal.db', isolation_level=None)
-        wal.execute('pragma locking_mode=exclusive')
-        wal.execute('insert into t values (2)')
         for p in vault.iterdir():
             os.utime(p, (time.time() - 100, time.time() - 100))
-        real = shutil.copyfile
+        real_read = os.read
 
-        def written_meanwhile(src: str | Path, out: str | Path) -> None:
-            real(src, out)
-            if str(src).endswith('-wal'):
-                os.utime(src, (time.time() - 99, time.time() - 99))
-        with mock.patch.object(shutil, 'copyfile', written_meanwhile):
+        def read_then_touch(fd: int, length: int) -> bytes:
+            data = real_read(fd, length)
+            os.utime(vault / 'wal.db-wal', (time.time() - 50, time.time() - 50))   # the source's log grew mid-copy
+            return data
+        with mock.patch.object(os, 'read', side_effect=read_then_touch):
             self.assertEqual(self.geo(u, dev, seed=False)['geod'], 0)
-        self.assertEqual(os.listdir(dev / 'geod/Vault'), [])
-        wal.close()
+        self.assertEqual(os.listdir(dev / 'geod/Vault'), [])   # nothing half-copied is installed
 
     def test_seeding_replaces_an_older_database_and_its_log_but_not_a_newer_one(self) -> None:
         dev = self.d / 'dev'
@@ -215,6 +209,248 @@ class GeoDeviceCacheTest(unittest.TestCase):
         self.assertIn(r['GeoServices'], (2, 3))
         self.assertTrue((dev / 'GeoServices/a.pbd').exists() and (dev / 'GeoServices/c.pbd').exists())
         self.assertEqual([p.name for p in (dev / 'GeoServices').iterdir() if p.name.startswith('.')], [])   # no temp left
+
+    def test_a_guest_planted_link_in_the_home_never_reaches_a_host_file(self) -> None:
+        # SEC-geocache (from cv-flake-01 #1): the whole app home is guest-writable. If a DEVICE_CACHES folder, or any component
+        # of its path, is a symlink the guest planted, the end-of-launch merge (seed=False) must not follow it and copy host
+        # files into the device cache; nor must the seed (seed=True) write through such a link. MEASURED on 4.38.27 before the
+        # fix: GeoServices -> /etc/frostline copied the host directory's files into STATE and seeded them back to the guest.
+        host = self.d / 'host-only'                      # a host tree the guest cannot reach through the device
+        self.put(host / 'id_ed25519', b'PRIVATE-KEY')
+        self.put(host / 'sub/creds', b'AWS-SECRET')
+        dev = self.d / 'dev'
+
+        def host_reached() -> list:
+            return [p.name for p in (dev / 'GeoServices').rglob('*') if p.is_file()] if (dev / 'GeoServices').is_dir() else []
+
+        # READ side (seed=False, home->device): a link anywhere in or below the cache folder must not pull a host file in.
+        n = 0
+        for plant in (('Library/Caches/GeoServices', host),            # the cache folder itself is a link
+                      ('Library/Caches', host),                        # an intermediate component is a link
+                      ('Library/Caches/GeoServices/sub', host),        # a sub-folder below the cache folder is a link
+                      ('Library/Caches/GeoServices/id_ed25519', host / 'id_ed25519')):   # a file below it is a link
+            n += 1
+            u = self.d / f'pr{n}' / 'Users/runner'
+            (u / Path(plant[0]).parent).mkdir(parents=True)
+            os.symlink(plant[1], u / plant[0])
+            self.geo(u, dev, seed=False)
+            self.assertEqual(host_reached(), [], f'a host file reached the device cache through the link at {plant[0]}')
+            shutil.rmtree(dev, ignore_errors=True)
+
+        # WRITE side (seed=True, device->home): a link in or below the home cache folder must not be written through.
+        sink = self.d / 'host-sink'
+        sink.mkdir()
+        n = 0
+        for plant in ('Library/Caches/GeoServices',                    # the cache folder itself is a link to the sink
+                      'Library/Caches/GeoServices/sub'):               # a sub-folder below it is a link to the sink
+            n += 1
+            shutil.rmtree(dev, ignore_errors=True)
+            self.put(dev / 'GeoServices/ActiveTileGroup.pbd', b'tiles')
+            self.put(dev / 'GeoServices/sub/MapTiles.pbd', b'more')
+            u = self.d / f'pw{n}' / 'Users/runner'
+            (u / Path(plant).parent).mkdir(parents=True)
+            os.symlink(sink, u / plant)
+            self.geo(u, dev, seed=True)
+            self.assertEqual(list(sink.iterdir()), [], f'the seed wrote device bytes through the link at {plant}')
+
+    def test_a_sqlite_database_round_trips_and_the_seed_never_opens_sqlite_in_the_home(self) -> None:
+        # SEC-geocache second read: the seed must never hand SQLite a path inside the guest-writable home (a guest could race a
+        # link over the temp and have SQLite create/write through it). The STATE copy is already a folded single file, so the seed
+        # copies its bytes and opens no SQLite in the home.
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        db = self.wal_db(u / 'Library/Caches/com.apple.geod/Vault/MapTiles.sqlitedb', 7)   # kept open, so its mtime stays aged
+        self.assertEqual(self.geo(u, dev, seed=False)['geod'], 1)   # folded into STATE
+        db.close()
+        kept = dev / 'geod/Vault'
+        self.assertEqual(sorted(p.name for p in kept.iterdir()), ['MapTiles.sqlitedb', 'MapTiles.sqlitedb-wal'])   # db + log kept
+        with contextlib.closing(sqlite3.connect(kept / 'MapTiles.sqlitedb')) as c:
+            self.assertEqual(c.execute('select k from t').fetchall(), [(7,)])
+        for p in kept.iterdir():   # opening the db above checkpointed it and bumped its mtime; re-age so the 2 s guard passes
+            os.utime(p, (time.time() - 100, time.time() - 100))
+        home = self.d / 'p2/Users/runner'
+        home.mkdir(parents=True)
+        connect = mock.Mock(side_effect=sqlite3.connect)
+        with mock.patch.object(sqlite3, 'connect', connect):
+            self.assertEqual(self.geo(home, dev, seed=True)['geod'], 1)
+        self.assertEqual(connect.call_args_list, [], 'the seed opened SQLite (it would be a path in the guest home)')
+        with contextlib.closing(sqlite3.connect(home / 'Library/Caches/com.apple.geod/Vault/MapTiles.sqlitedb')) as c:
+            self.assertEqual(c.execute('select k from t').fetchall(), [(7,)])   # the seeded db is valid and complete
+
+    def test_a_source_file_that_vanishes_during_the_copy_leaves_no_temp(self) -> None:
+        # SEC-geocache second read: the change guard must treat a vanished source as "changed" (no AttributeError, no leftover temp).
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        big = self.put(u / 'Library/Caches/GeoServices/big.bin', b'x' * (4 << 20))
+        real_read = os.read
+
+        def read_then_unlink(fd: int, length: int) -> bytes:
+            data = real_read(fd, length)
+            with contextlib.suppress(FileNotFoundError):
+                big.unlink()   # geod removed the file while it was being copied
+            return data
+        with mock.patch.object(os, 'read', read_then_unlink):
+            self.assertEqual(self.geo(u, dev, seed=False)['GeoServices'], 0)   # nothing installed, no exception raised out
+        left = [p.name for p in (dev / 'GeoServices').iterdir()] if (dev / 'GeoServices').is_dir() else []
+        self.assertEqual(left, [], f'a temp was left behind: {left}')
+
+    def test_a_destination_path_component_that_is_a_file_does_not_corrupt_descriptors(self) -> None:
+        # SEC-geocache second read: when the dst already holds a plain file where the src now has a nested folder, the descent of
+        # EACH file in that folder must fail cleanly without closing the caller's dst fd. The old code left its "owned" flag set on
+        # a half-done descent, so the next file in the folder closed dst_fd and the key raised TypeError (and could close an fd
+        # another runner thread had reused). This needs a two-level path (first component opens, second fails) with two files.
+        dev = self.d / 'dev'
+        u1 = self.d / 'p1/Users/runner'
+        self.put(u1 / 'Library/Caches/GeoServices/sub/leaf', b'a file, not a folder')   # STATE keeps GeoServices/sub/leaf a file
+        self.assertEqual(self.geo(u1, dev, seed=False)['GeoServices'], 1)
+        self.assertTrue((dev / 'GeoServices/sub/leaf').is_file())
+        u2 = self.d / 'p2/Users/runner'
+        self.put(u2 / 'Library/Caches/GeoServices/sub/leaf/x.pbd', b'x')   # now 'leaf' is a folder with two files on the src
+        self.put(u2 / 'Library/Caches/GeoServices/sub/leaf/y.pbd', b'y')
+        self.put(u2 / 'Library/Caches/GeoServices/top.pbd', b'top')
+        r = self.geo(u2, dev, seed=False)['GeoServices']
+        self.assertIsInstance(r, int)   # not 'error TypeError': the descent failed cleanly and left dst_fd and the key intact
+        self.assertEqual((dev / 'GeoServices/top.pbd').read_bytes(), b'top')   # the sibling at the top still copied
+
+    def test_a_link_at_Users_above_the_home_is_not_followed(self) -> None:
+        # SEC-geocache third read: the whole device prefix is guest-writable, not just the home, so a link at <prefix>/Users (above
+        # Users/runner) must not be followed either -- else device A could read device B's caches and write into B's home.
+        dev = self.d / 'dev'
+        victim = self.d / 'deviceB' / 'Users'   # stands in for another device's prefix/Users
+        self.put(victim / 'runner/Library/Caches/GeoServices/secret.pbd', b'DEVICE-B-PRIVATE')
+        prefix = self.d / 'deviceA'
+        prefix.mkdir()
+        os.symlink(victim, prefix / 'Users')   # device A points its own Users at device B's
+        users = prefix / 'Users/runner'
+        self.assertEqual(self.geo(users, dev, seed=False)['GeoServices'], 'none')
+        self.assertFalse((dev / 'GeoServices').exists(), 'device B\'s cache was read through the Users link')
+        self.put(dev / 'GeoServices/tile.pbd', b'A-tile')
+        self.assertEqual(self.geo(users, dev, seed=True)['GeoServices'], 'none')
+        self.assertFalse((victim / 'runner/Library/Caches/GeoServices/tile.pbd').exists(), 'wrote into device B through the Users link')
+
+    def test_a_fifo_source_or_wal_is_skipped_and_never_blocks_the_runner(self) -> None:
+        # SEC-geocache third read: a guest FIFO as a cache file or as a -wal sidecar must never block the runner's copy loop (opens
+        # use O_NONBLOCK and then require a regular file); the 4.38.12 hang must stay impossible.
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        g = u / 'Library/Caches/GeoServices'
+        g.mkdir(parents=True)
+        self.put(g / 'ok.pbd', b'copied')
+        os.mkfifo(g / 'blocker.bin')   # a FIFO where a cache file would be
+        self.put(g / 'db.sqlite', b'SQLite format 3\x00' + b'\x00' * 200)   # looks like a db; its -wal is a FIFO
+        os.mkfifo(g / 'db.sqlite-wal')
+        for p in (g / 'blocker.bin', g / 'db.sqlite-wal'):
+            os.utime(p, (time.time() - 100, time.time() - 100), follow_symlinks=False)   # age so the 2 s freshness guard passes
+        got: list = []
+        call = threading.Thread(target=lambda: got.append(self.geo(u, dev, seed=False)['GeoServices']), daemon=True)
+        call.start()
+        call.join(30)
+        self.assertFalse(call.is_alive(), 'a FIFO blocked the merge')
+        self.assertTrue((dev / 'GeoServices/ok.pbd').exists())   # the real file still copied
+        self.assertFalse((dev / 'GeoServices/blocker.bin').exists())
+        self.assertTrue((dev / 'GeoServices/db.sqlite').exists())   # db copied as plain bytes; its FIFO -wal is skipped, never opened
+        self.assertFalse((dev / 'GeoServices/db.sqlite-wal').exists())
+
+    def test_a_huge_or_sparse_source_file_is_skipped_so_the_runner_is_not_stalled(self) -> None:
+        # SEC-geocache fourth read: a guest can ftruncate a cache file to a huge (even sparse) size; copying it in the 15 s loop
+        # would stall the runner (or fill STATE). Anything over the per-file cap is left out of the cache.
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        g = u / 'Library/Caches/GeoServices'
+        g.mkdir(parents=True)
+        self.put(g / 'ok.pbd', b'real')
+        huge = g / 'huge.bin'
+        with open(huge, 'wb') as f:
+            f.truncate((1 << 30) + 1)   # 1 GiB + 1 byte, sparse (no data blocks)
+        os.utime(huge, (time.time() - 100, time.time() - 100))
+        self.assertEqual(self.geo(u, dev, seed=False)['GeoServices'], 1)   # only ok.pbd
+        self.assertTrue((dev / 'GeoServices/ok.pbd').exists())
+        self.assertFalse((dev / 'GeoServices/huge.bin').exists(), 'an over-cap file was copied')
+
+    def test_setuid_and_setgid_bits_are_not_carried_through_the_cache(self) -> None:
+        # SEC-geocache fourth read: the runner and guests are the same user; a setuid/setgid cache file must not survive the copy.
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        f = self.put(u / 'Library/Caches/GeoServices/tool', b'x')
+        os.chmod(f, 0o6755)   # setuid + setgid + rwxr-xr-x
+        self.assertEqual(self.geo(u, dev, seed=False)['GeoServices'], 1)
+        self.assertEqual(stat.S_IMODE((dev / 'GeoServices/tool').stat().st_mode) & 0o7000, 0, 'setuid/setgid/sticky survived')
+
+    def test_a_source_grown_after_it_is_opened_is_read_bounded_and_not_installed(self) -> None:
+        # SEC-geocache fifth read: the size cap is checked before open, so a guest growing the file right after the open (a race,
+        # or ftruncate) must not make the copy read without bound. _copy_fd reads at most the cap, then the change guard discards it.
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        g = u / 'Library/Caches/GeoServices'
+        g.mkdir(parents=True)
+        self.put(g / 't.bin', b'x' * 4096)
+        self.geo.__globals__['DEVICE_CACHE_MAX_FILE'] = 1 << 20   # 1 MiB cap for the test
+        self.addCleanup(self.geo.__globals__.__setitem__, 'DEVICE_CACHE_MAX_FILE', 1 << 30)
+        total, grew, real_read = [0], [False], os.read
+
+        def grow(fd: int, length: int) -> bytes:
+            data = real_read(fd, length)
+            total[0] += len(data)
+            if not grew[0]:
+                grew[0] = True
+                with open(g / 't.bin', 'r+b') as fh:
+                    fh.truncate(64 << 20)   # the guest grows the source to 64 MiB after the runner has opened it
+            return data
+        with mock.patch.object(os, 'read', grow):
+            self.geo(u, dev, seed=False)
+        self.assertLess(total[0], 4 << 20, 'the grown source was read without bound')   # ~1 MiB, not 64 MiB
+        self.assertFalse((dev / 'GeoServices/t.bin').exists())   # the grown snapshot is discarded, not installed
+
+    def test_the_walk_does_not_descend_past_the_depth_cap(self) -> None:
+        # SEC-geocache sixth read: a guest cannot make a deep tree stall or crash (RecursionError) the walk; files past the cap wait.
+        self.geo.__globals__['DEVICE_CACHE_MAX_DEPTH'] = 3
+        self.addCleanup(self.geo.__globals__.__setitem__, 'DEVICE_CACHE_MAX_DEPTH', 24)
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        g = u / 'Library/Caches/GeoServices'
+        self.put(g / 'shallow.pbd', b's')
+        self.put(g / 'a/b/c/d/e/deep.pbd', b'd')   # well past the depth cap
+        self.geo(u, dev, seed=False)
+        self.assertTrue((dev / 'GeoServices/shallow.pbd').exists())
+        self.assertFalse(any(p.name == 'deep.pbd' for p in (dev / 'GeoServices').rglob('*')), 'the walk descended past the depth cap')
+
+    def test_a_call_stops_at_the_byte_budget_and_the_rest_syncs_next_call(self) -> None:
+        # SEC-geocache sixth read: the whole call shares one byte budget, so a guest cannot keep the inline loop merging forever.
+        self.geo.__globals__['DEVICE_CACHE_MAX_BYTES'] = 50   # smaller than one file, shared across the call
+        self.addCleanup(self.geo.__globals__.__setitem__, 'DEVICE_CACHE_MAX_BYTES', 4 << 30)
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        g = u / 'Library/Caches/GeoServices'
+        for i in range(3):
+            self.put(g / f'f{i}.pbd', b'x' * 80)
+        first = self.geo(u, dev, seed=False)['GeoServices']
+        self.assertLess(first, 3, 'the call did not stop at the budget')   # one file, then the budget is spent
+        for _ in range(4):
+            self.geo(u, dev, seed=False)   # later calls finish the rest
+        self.assertEqual(len([p for p in (dev / 'GeoServices').iterdir() if p.is_file()]), 3)
+
+    def test_a_crafted_database_schema_cannot_stall_the_check(self) -> None:
+        # SEC-geocache seventh read: `pragma quick_check` evaluates the guest's own schema (a VIRTUAL generated column, a CHECK)
+        # once per row, and a quadratic expression makes a SINGLE SQLite opcode run for minutes, which no progress handler can
+        # interrupt -- stalling the inline runner loop. The merge folds the WAL (page-level, no row code) and does NOT run
+        # quick_check, so a crafted schema is handled in milliseconds.
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        evil = u / 'Library/Caches/com.apple.geod/Vault/evil.db'
+        evil.parent.mkdir(parents=True)
+        db = sqlite3.connect(evil)
+        # a VIRTUAL generated column is not computed on insert, but quick_check would compute this ~4 s quadratic instr() per row.
+        db.execute("create table t(n int, v int generated always as "
+                   "(instr(printf('%.*c', n, 'a'), printf('%.*c', n / 2, 'a') || 'b')) virtual not null)")
+        db.execute('insert into t values (1000000)')
+        db.commit()
+        db.close()
+        for p in evil.parent.iterdir():
+            if p.is_file():
+                os.utime(p, (time.time() - 100, time.time() - 100))
+        begin = time.monotonic()
+        self.geo(u, dev, seed=False)
+        self.assertLess(time.monotonic() - begin, 2.0, 'a crafted schema stalled the merge (quick_check must not run)')
 
 
 class AppDataTest(unittest.TestCase):
