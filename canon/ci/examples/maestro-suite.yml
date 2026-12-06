@@ -104,7 +104,7 @@ jobs:
       - name: Run the suite on ${{ env.DEVICES }} devices
         # Flows are chosen as Maestro chooses them: the folder's config.yaml (or --config) `flows:` globs and tags; a flow
         # may runFlow any file inside the folder. --pin runs flows that share fixture state one after another on the first
-        # device. The order uses flow times from --timings (a previous run's summary.json, for example from the default
+        # device; it orders flows the config chooses, and a pin that matches none of them is refused. The order uses flow times from --timings (a previous run's summary.json, for example from the default
         # branch's last run), else 60 s each. Exit 0: all passed; 11: a flow failed at a step.
         run: |
           timings=(); [ -f .github/frostline/timings.json ] && timings=(--timings .github/frostline/timings.json)

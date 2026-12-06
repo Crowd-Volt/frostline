@@ -655,7 +655,7 @@ class FlowArgs:
         "--pin",
         action="append",
         metavar="GLOB",
-        help="a suite: flows matching GLOB (a path in the folder) run on the first device, one after another, after its other flows (flows that share fixture state)",
+        help="a suite: flows matching GLOB (a path in the folder) run on the first device, one after another, after its other flows (flows that share fixture state); a pin orders flows the config chooses, and one that matches none of them is refused",
     )
     timings: str | None = flag(
         None,

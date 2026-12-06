@@ -101,6 +101,14 @@ func TestSelectChoosesFlowsAsMaestroDoes(t *testing.T) {
 	if _, err = suite.Select(&suite.Options{Dir: dir, Pins: []string{"../x"}}); err == nil {
 		t.Error("a glob that leaves the folder was taken")
 	}
+	// A pin that matches no chosen flow is refused, not dropped: visual/lab.yaml exists but excludeTags drops it, and
+	// payments/* names no file at all.
+	for _, pin := range []string{"visual/lab.yaml", "payments/*"} {
+		_, err = suite.Select(&suite.Options{Dir: dir, Config: filepath.Join(dir, "config.yaml"), Pins: []string{"e2e/b*", pin}})
+		if err == nil || !strings.Contains(err.Error(), "--pin \""+pin+"\" matches none of the 3 flows") {
+			t.Errorf("pin %s: %v", pin, err)
+		}
+	}
 }
 
 // fakeBox answers the calls of a suite: each device runs one call at a time, flows take their scripted time.

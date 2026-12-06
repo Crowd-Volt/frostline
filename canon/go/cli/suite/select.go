@@ -98,6 +98,12 @@ func Select(o *Options) ([]Flow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the suite folder: %w", err)
 	}
+	// A pin orders flows the config chose; it never adds one. A pin that matches none of them would be dropped without a word.
+	for _, pin := range o.Pins {
+		if !slices.ContainsFunc(flows, func(f Flow) bool { return matchAny([]string{pin}, f.Rel) }) {
+			return nil, fmt.Errorf("--pin %q matches none of the %d flows the suite runs: a pin orders flows the config's flows: globs and tags choose, so add the files there or drop the pin", pin, len(flows))
+		}
+	}
 	sort.SliceStable(flows, func(i, j int) bool {
 		if flows[i].Pin != flows[j].Pin {
 			return !flows[i].Pin

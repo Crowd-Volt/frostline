@@ -66,7 +66,8 @@ guard in its own `if`.
    (`suite-1` .. `suite-N`, all of the runner's own account) come up one at a time; flows then run in parallel, the
    longest first, each on the device that frees first. Flows are chosen as Maestro chooses them (`flows:` globs,
    `includeTags`/`excludeTags`); a flow may `runFlow` any file inside the suite folder (`../common/login.yaml`), never
-   outside it. `--pin GLOB` runs flows that share fixture state one after another on the first device. The order uses
+   outside it. `--pin GLOB` runs flows that share fixture state one after another on the first device (it orders flows the config
+   chooses; a pin that matches none of them is refused). The order uses
    `--timings` (a previous run's `summary.json`), else 60 s per flow. A flow that ends for a reason other than a step
    (the device, a timeout) runs once more on its device and counts as infra. The exit code is one flow's: 0 all passed,
    11 a flow failed at a step, 2 a flow the engine refused, else the infra failure's code.
