@@ -1951,7 +1951,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     env = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'PYTHONDONTWRITEBYTECODE': '1', 'GIT_OPTIONAL_LOCKS': '0',
            'ARM_RUNTIME_OUTPUT_ROOT': str(FL_STATE), 'TMPDIR': str(ctl / 'tmp'), 'FROSTLINE_HOME': str(FL_HOME),
            'FROSTLINE_STATE': str(FL_STATE), 'FROSTLINE_CACHE': str(FL_CACHE), 'OS_ACTIVITY_MODE': 'disable',
-           'FROSTLINE_RUNTIME_TRANSFER': str(FL_HOME / 'infra/runtime-transfer'),
+           'FROSTLINE_RUNTIME_TRANSFER': str(d['runtime-transfer']['path']),   # derive's copy: receipt + uncompressed manifest
            'FROSTLINE_PROVIDER_HEAD': (FL_HOME / 'frostline/PROVIDER-HEAD').read_text().strip(),
            'FROSTLINE_OVERLAY_VERSION': recipe['kit'].get('frostline_overlay_version', recipe['kit']['recipe_content_sha256']),
            'FROSTLINE_VIEW_CHANNEL': '1', 'FROSTLINE_VIEW_MOUNT': json.dumps(tree_helper + ['view', 'mount']),

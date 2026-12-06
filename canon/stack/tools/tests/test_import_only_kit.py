@@ -1,0 +1,703 @@
+"""The import-only kit (DESIGN-import-only): an import checked by the runtime's fingerprint alone, the kit made without any
+Apple-derived file list or download route (kit_variant.py), and derive putting the tokenised hashes back from the sealed layer.
+Everything runs on a synthetic runtime: no Apple file is used.
+Run: python3 -m unittest canon/stack/tools/tests/test_import_only_kit.py"""
+
+import contextlib
+import hashlib
+import importlib.util
+import json
+import lzma
+import os
+import plistlib
+import re
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+from collections.abc import Generator
+from pathlib import Path
+from types import ModuleType
+from unittest import mock
+
+TOOLS = Path(__file__).resolve().parents[1]
+STACK = TOOLS.parent
+REPO = STACK.parents[1]
+sys.path.insert(0, str(TOOLS))
+import frostline_setup as S  # noqa: E402
+
+
+def load(name: str, path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None, path
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+KV = load("kit_variant_t", STACK / "kit/kit_variant.py")
+CPU = 0x0100000C
+BUILD, VERSION = "99Z1", "99.1"
+
+
+def macho() -> bytes:
+    return struct.pack("<II", 0xFEEDFACF, CPU) + os.urandom(64)
+
+
+def runtime_tree(root: Path) -> None:
+    """a tiny RuntimeRoot: SystemVersion, the four key binaries, a link, an empty folder, an executable"""
+    (root / "System/Library/CoreServices").mkdir(parents=True)
+    (root / "System/Library/CoreServices/SystemVersion.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "ProductName": "iPhone OS",
+                "ProductVersion": VERSION,
+                "ProductBuildVersion": BUILD,
+            }
+        )
+    )
+    for rel in S.KEY_BINARIES:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(macho())
+    (root / "usr/lib/libz.dylib").write_bytes(macho())
+    os.symlink("libz.dylib", root / "usr/lib/libz.1.dylib")
+    (root / "usr/share/empty").mkdir(parents=True)
+    (root / "usr/bin").mkdir()
+    (root / "usr/bin/tool").write_bytes(macho())
+    (root / "usr/bin/tool").chmod(0o755)
+
+
+@contextlib.contextmanager
+def pinned_base_layer(top: Path, pin: str | None) -> Generator[Path]:
+    """base_layer.py beside a stand-in runtime_pins.py whose one runtime has fingerprint PIN"""
+    d = top / "bl"
+    d.mkdir()
+    shutil.copy(REPO / "runtime/ui-runtime-inputs/base_layer.py", d / "base_layer.py")
+    inv = {pin: [BUILD, VERSION, "f" * 64]} if pin else {}
+    (d / "runtime_pins.py").write_text(
+        f"MANIFESTS = {{{BUILD!r}: ({VERSION!r}, {'f' * 64!r})}}\nINVENTORIES = {inv!r}\nADDITIONS = {{}}\n"
+        f'DEFAULT_BUILD = {BUILD!r}\ndef digest(table):\n    return "0" * 64\n'
+    )
+    yield d / "base_layer.py"
+
+
+def row(pin: str | None) -> dict:
+    return {
+        "platform": "iOS",
+        "version": VERSION,
+        "build": BUILD,
+        "arch": "arm64",
+        "download": False,
+        "mach_o_cpu": CPU,
+        "volume_runtime_root": "X/RuntimeRoot",
+        "manifest_sha256": "f" * 64,
+        "manifest_prefix": "Contents/Resources/RuntimeRoot/",
+        "inventory_sha256": pin,
+        "runtime_tools_sha256": None,
+        "runtime_bytes": 0,
+    }
+
+
+class TheFingerprint(unittest.TestCase):
+    def setUp(self) -> None:
+        self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.src = self.top / "src/RuntimeRoot"
+        runtime_tree(self.src)
+        bl = load("bl_probe", REPO / "runtime/ui-runtime-inputs/base_layer.py")
+        self.pin = bl.tree_inventory(self.src)[1]
+
+    def test_a_genuine_copy_passes_and_is_sealed_with_the_same_inventory(self) -> None:
+        with pinned_base_layer(self.top, self.pin) as blp:
+            report, shas = S.inspect_import(self.src, row(self.pin), 2, blp)
+            self.assertTrue(report["ok"], report.get("failure"))
+            self.assertEqual(report["inventory_sha256"], self.pin)
+            stage = self.top / "stage"
+            stage.mkdir()
+            shutil.copytree(self.src, stage / "RuntimeRoot", symlinks=True)
+            digest, record, _, _ = S.seal(
+                stage, row(self.pin), shas, 2, blp, manifest=None
+            )
+            self.assertEqual(record["inventory_sha256"], self.pin)
+            self.assertTrue(record["complete"])
+            self.assertEqual(record["source_full_manifest_sha256"], "f" * 64)
+
+    def test_one_flipped_byte_one_extra_file_or_one_lost_link_is_refused(self) -> None:
+        for change in ("byte", "extra", "link", "exec"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as t:
+                copy = Path(t) / "RuntimeRoot"
+                shutil.copytree(self.src, copy, symlinks=True)
+                if change == "byte":
+                    data = bytearray((copy / "usr/lib/libz.dylib").read_bytes())
+                    data[-1] ^= 1
+                    (copy / "usr/lib/libz.dylib").write_bytes(bytes(data))
+                elif change == "extra":
+                    (copy / "usr/share/empty/x").write_text("x")
+                elif change == "link":
+                    (copy / "usr/lib/libz.1.dylib").unlink()
+                else:
+                    (copy / "usr/bin/tool").chmod(0o644)
+                with pinned_base_layer(Path(t), self.pin) as blp:
+                    report, _ = S.inspect_import(copy, row(self.pin), 1, blp)
+                self.assertFalse(report["ok"])
+                self.assertIn("differs from the iOS", report["failure"])
+
+    def test_the_seal_checks_the_fingerprint_again(self) -> None:
+        """a tree changed after the check (or never checked) is not sealed: base_layer.make reads it again"""
+        with pinned_base_layer(self.top, self.pin) as blp:
+            stage = self.top / "stage"
+            stage.mkdir()
+            shutil.copytree(self.src, stage / "RuntimeRoot", symlinks=True)
+            (stage / "RuntimeRoot/usr/share/empty/late").write_text("x")
+            with self.assertRaisesRegex(
+                AssertionError,
+                f"differs from the {BUILD} runtime this kit pins",
+            ):
+                S.seal(stage, row(self.pin), {}, 1, blp, manifest=None)
+
+    def test_another_build_or_architecture_is_named_as_such(self) -> None:
+        plist = self.src / "System/Library/CoreServices/SystemVersion.plist"
+        plist.write_bytes(
+            plistlib.dumps(
+                {
+                    "ProductName": "iPhone OS",
+                    "ProductVersion": "1.0",
+                    "ProductBuildVersion": "1A1",
+                }
+            )
+        )
+        with pinned_base_layer(self.top, self.pin) as blp:
+            report, _ = S.inspect_import(self.src, row(self.pin), 1, blp)
+        self.assertFalse(report["ok"])
+        self.assertIn(f"is not iOS {VERSION}", report["failure"])
+
+    def test_no_pin_no_import_and_the_seal_refuses_an_unpinned_fingerprint(
+        self,
+    ) -> None:
+        with pinned_base_layer(self.top, None) as blp:
+            report, shas = S.inspect_import(self.src, row(None), 1, blp)
+            self.assertFalse(report["ok"])
+            stage = self.top / "stage"
+            stage.mkdir()
+            shutil.copytree(self.src, stage / "RuntimeRoot", symlinks=True)
+            with self.assertRaisesRegex(AssertionError, "no runtime fingerprint pins"):
+                S.seal(stage, row(self.pin), shas, 1, blp, manifest=None)
+
+
+class TheImportOnlyKitsSetup(unittest.TestCase):
+    def test_setup_without_import_from_names_the_import(self) -> None:
+        with self.assertRaisesRegex(
+            S.SetupError, "only from your own copy: frostline setup --import-from"
+        ):
+            S._fetch(row("a" * 64))
+        what, _why, nxt = S.explain(S.IMPORT_ONLY, "/c")
+        self.assertIn("your own copy", what)
+        self.assertIn("--import-from", nxt)
+
+    def test_an_installed_runtime_is_kept_without_a_route(self) -> None:
+        """the fresh-VM proof: the installer's own `frostline setup` (no --import-from) on a box whose runtime is set up"""
+        with tempfile.TemporaryDirectory() as t:
+            key = "k"
+            (Path(t) / "runtimes" / key).mkdir(parents=True)
+            (Path(t) / "runtimes" / (key + ".setup.json")).write_text("{}")
+            ui = mock.Mock()
+            ui.elapsed.return_value = 0.0
+            with (
+                mock.patch.dict(
+                    "os.environ", {"FROSTLINE_HOME": t, "FROSTLINE_STATE": t}
+                ),
+                mock.patch.dict(
+                    sys.modules,
+                    {"frostline_ui": mock.Mock(UI=mock.Mock(return_value=ui))},
+                ),
+                mock.patch.object(S, "select", return_value=(key, row("a" * 64))),
+                mock.patch.object(S, "require_available"),
+                mock.patch.object(S, "image_layer"),
+                mock.patch.object(
+                    S, "already_set_up", return_value={"already": True, "key": key}
+                ) as kept,
+                mock.patch.object(
+                    S,
+                    "_fetch",
+                    side_effect=AssertionError("no route for a set-up runtime"),
+                ),
+                mock.patch.object(S, "start_lab2_check"),
+                mock.patch.object(S, "refresh_base_layer_custody"),
+                mock.patch.object(S, "derive_stale", return_value=False),
+                mock.patch.object(S, "data_only", return_value=False),
+                mock.patch.object(S, "_prewarm_core", return_value=(None, None, None)),
+                mock.patch.object(S, "_prewarm_kits", return_value=(None, [])),
+                mock.patch.object(S, "kick_shared_cache"),
+                mock.patch.object(S, "gc_views_after_derive"),
+            ):
+                self.assertEqual(S.main(["--cache-dir", t, "--json", "--quiet"]), 0)
+            kept.assert_called_once()
+
+    def test_the_state_and_image_routes_say_they_need_the_download_kit(self) -> None:
+        with self.assertRaisesRegex(
+            S.SetupError, "--import works only with the download kit"
+        ):
+            S.needs_manifest(row("a" * 64), "--import")
+
+    def test_an_export_folder_resolves_to_its_large_dmg(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / "Restore").mkdir()
+            (Path(t) / "Restore/small.dmg").write_bytes(b"x")
+            (Path(t) / "Restore/094-00000-000.dmg").write_bytes(b"x" * 100)
+            self.assertEqual(
+                S.locate_import(Path(t), row(None)).name, "094-00000-000.dmg"
+            )
+
+    def test_the_runtime_tools_are_checked_by_their_one_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            top = Path(t)
+            (top / "ex").mkdir()
+            sources = {}
+            for n in S.RUNTIME_TOOLS:
+                data = macho() if n == S.RUNTIME_TOOLS[0] else b"/usr/lib/x\n"
+                (top / "ex" / n).write_bytes(data)
+                sources[n] = {
+                    "bytes": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                }
+            r = dict(row(None), runtime_tools_sha256=S.tools_digest(sources))
+            with mock.patch.object(S, "retarget_builder", lambda data: (data, [])):
+                S.runtime_tools(r, top / "ex", {}, top / "layer", "r")
+                (top / "ex" / S.RUNTIME_TOOLS[1]).write_bytes(b"/usr/lib/y\n")
+                with self.assertRaisesRegex(
+                    S.SetupError, "differ from the ones this kit pins"
+                ):
+                    S.runtime_tools(r, top / "ex", {}, top / "layer2", "r")
+
+    def test_setup_ships_no_apple_address_or_decrypt_word(self) -> None:
+        """frostline_setup.py, frostline_hostcheck.py and frostline_derive.py ship in the import-only kit"""
+        for name in (
+            "frostline_setup.py",
+            "frostline_hostcheck.py",
+            "frostline_derive.py",
+        ):
+            self.assertEqual(
+                KV.FORBIDDEN.findall((TOOLS / name).read_bytes()), [], name
+            )
+
+    def test_no_kept_module_imports_the_download_route_at_load(self) -> None:
+        dropped = {Path(p).stem for p in KV.DROP_FILES if p.startswith("stack/tools/")}
+        top_level = re.compile(
+            r"^(?:import|from)\s+({})\b".format("|".join(dropped)), re.M
+        )
+        for p in sorted(TOOLS.glob("*.py")):
+            if p.stem not in dropped:
+                self.assertIsNone(top_level.search(p.read_text()), p.name)
+
+
+class TheCopyIsRootsOwn(unittest.TestCase):
+    """REVIEW-2198 R1/R2: what is sealed is the importer's own files; refused links are made by root, inside its copy"""
+
+    def test_an_entry_another_account_owns_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            runtime_tree(Path(t) / "RuntimeRoot")
+            me = os.geteuid()
+            with mock.patch.object(S.os, "geteuid", return_value=me + 1):
+                with self.assertRaisesRegex(
+                    S.SetupError, f"owned by uid {me}, not by this account"
+                ):
+                    S.inspect_import(
+                        Path(t) / "RuntimeRoot",
+                        row("a" * 64),
+                        1,
+                        REPO / "runtime/ui-runtime-inputs/base_layer.py",
+                    )
+
+    def test_a_folder_is_copied_without_owner_or_xattrs(self) -> None:
+        self.assertNotIn("-a", S.ROOT_COPY)
+        self.assertIn("--preserve=timestamps,links", S.ROOT_COPY)
+        self.assertNotIn("-snld", " ".join(map(str, S.seven_zip.__code__.co_consts)))
+
+    def refused(self, top: Path, lines: str) -> Path:
+        vol = top / "volume"
+
+        def seven_zip(
+            sevenz: object,
+            dmg: object,
+            out: Path,
+            patterns: object,
+            logpath: Path,
+            apart: object = None,
+        ) -> tuple[int, dict]:
+            root = Path(out) / "X/RuntimeRoot"
+            (root / "System/Library/CoreServices").mkdir(parents=True)
+            (root / "System/Library/CoreServices/SystemVersion.plist").write_bytes(b"x")
+            (root / "usr/lib").mkdir(parents=True)
+            Path(logpath).write_text(lines)
+            return 2, {}
+
+        with mock.patch.object(S, "seven_zip", seven_zip):
+            S.extract_root("7zz", "in.dmg", vol, "X/RuntimeRoot", top / "log")
+        return vol / "X/RuntimeRoot"
+
+    def test_the_links_7zip_refused_are_made_from_its_log(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            root = self.refused(
+                Path(t),
+                "ERROR: Dangerous symbolic link path was ignored : X/RuntimeRoot/usr/lib/libS.dylib : ../../a/b\n",
+            )
+            self.assertEqual(os.readlink(root / "usr/lib/libS.dylib"), "../../a/b")
+
+    def test_a_refused_link_outside_the_runtime_or_through_a_link_is_not_made(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            self.refused(
+                Path(t),
+                "ERROR: Dangerous symbolic link path was ignored : Y/elsewhere : ../x\n",
+            )
+            self.assertFalse(os.path.lexists(Path(t) / "volume/Y/elsewhere"))
+        with tempfile.TemporaryDirectory() as t:
+            top = Path(t)
+            (top / "victim").mkdir()
+            vol = top / "volume"
+
+            def seven_zip(
+                sevenz: object,
+                dmg: object,
+                out: Path,
+                patterns: object,
+                logpath: Path,
+                apart: object = None,
+            ) -> tuple[int, dict]:
+                root = Path(out) / "X/RuntimeRoot"
+                (root / "System/Library/CoreServices").mkdir(parents=True)
+                (root / "System/Library/CoreServices/SystemVersion.plist").write_bytes(
+                    b"x"
+                )
+                os.symlink(top / "victim", root / "usr")
+                Path(logpath).write_text(
+                    "ERROR: Dangerous symbolic link path was ignored : X/RuntimeRoot/usr/evil : x\n"
+                )
+                return 2, {}
+
+            with (
+                mock.patch.object(S, "seven_zip", seven_zip),
+                self.assertRaisesRegex(S.SetupError, "leads through a link"),
+            ):
+                S.extract_root("7zz", "in.dmg", vol, "X/RuntimeRoot", top / "log")
+            self.assertEqual(os.listdir(top / "victim"), [])
+
+
+class TheVariant(unittest.TestCase):
+    """kit_variant.py on a staged kit holding the shapes the real one has"""
+
+    def setUp(self) -> None:
+        self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.stage = self.top / "stage"
+        rt = self.stage / "stack/runtimes"
+        rt.mkdir(parents=True)
+        for p in (STACK / "runtimes").glob("*.json"):
+            if json.loads(p.read_text()).get("kind") == "frostline-runtime-descriptor":
+                shutil.copy(p, rt / p.name)
+        shutil.copy(STACK / "runtimes/runtime_descriptor.py", rt)
+        (self.stage / "stack/setup/manifests").mkdir(parents=True)
+        (self.stage / "stack/setup/manifests/m.jsonl.xz").write_bytes(
+            lzma.compress(b"{}\n")
+        )
+        (self.stage / "stack/setup/vendor/ipsw").mkdir(parents=True)
+        (self.stage / "stack/setup/vendor/ipsw/ipsw").write_bytes(b"elf")
+        shutil.copy(STACK / "setup/tools.json", self.stage / "stack/setup/tools.json")
+        (self.stage / "stack/tools").mkdir()
+        for n in (
+            "frostline_fetch.py",
+            "frostline_stream.py",
+            "frostline_apfs.py",
+            "kit_native_prebuilt.py",
+        ):
+            (self.stage / "stack/tools" / n).write_text("# download route\n")
+        # the runtime: three files; the inventory the sealed layer would hold
+        self.hashes = [hashlib.sha256(b"apple %d" % i).hexdigest() for i in range(3)]
+        rows = [{"p": "a", "t": "d", "m": 0o40555}] + [
+            {"p": f"a/{i}", "t": "f", "m": 0o100444, "s": 7, "h": h}
+            for i, h in enumerate(self.hashes)
+        ]
+        self.inventory = self.top / "inventory.jsonl.xz"
+        self.inventory.write_bytes(
+            lzma.compress(
+                "".join(
+                    json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n"
+                    for r in rows
+                ).encode()
+            )
+        )
+        ours = hashlib.sha256(b"frostline").hexdigest()
+        layout = {
+            "name": "additions",
+            "receipt_sha256": ours,
+            "entries": [
+                {
+                    "p": "resources/a/0",
+                    "k": "f",
+                    "h": self.hashes[0],
+                    "s": 7,
+                    "src": "layer:a/0",
+                },
+                {"p": "resources/x.dylib", "k": "f", "h": ours, "s": 9, "src": "kit"},
+            ],
+        }
+        self.transfer = (f'{{"path": "a/2", "sha256": "{self.hashes[2]}"}}\n').encode()
+        self.originals = {
+            "derive/additions/layout.json": json.dumps(
+                layout, separators=(",", ":")
+            ).encode()
+            + b"\n",
+            "derive/additions/files/receipt.json": json.dumps(
+                {"resources": [{"relative": "a/1", "sha256": self.hashes[1]}]}, indent=1
+            ).encode()
+            + b"\n",
+            "infra/runtime-transfer/receipt.json": json.dumps(
+                {
+                    "manifest": {
+                        "name": "manifest.jsonl",
+                        "sha256": hashlib.sha256(self.transfer).hexdigest(),
+                    }
+                }
+            ).encode(),
+        }
+        for rel, data in self.originals.items():
+            (self.stage / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.stage / rel).write_bytes(data)
+        (self.stage / "infra/runtime-transfer/manifest.jsonl.xz").write_bytes(
+            lzma.compress(self.transfer)
+        )
+        xct = {
+            "name": "additions-xct",
+            "entries": [
+                {
+                    "p": "resources/Developer/X",
+                    "k": "f",
+                    "h": "c" * 64,
+                    "s": 3,
+                    "src": "xcode",
+                }
+            ],
+        }
+        (self.stage / KV.XCT_LAYOUT).parent.mkdir(parents=True)
+        (self.stage / KV.XCT_LAYOUT).write_text(json.dumps(xct))
+        (self.stage / KV.XCT_RECEIPT).parent.mkdir(parents=True)
+        (self.stage / KV.XCT_RECEIPT).write_text(
+            json.dumps({"resources": [{"relative": "Developer/X", "sha256": "c" * 64}]})
+        )
+        self.manifest = self.top / "apple.jsonl.xz"
+        self.manifest.write_bytes(
+            lzma.compress(
+                "".join(
+                    json.dumps(
+                        {
+                            "path": f"Contents/Resources/RuntimeRoot/a/{i}",
+                            "sha256": h,
+                            "size": 7,
+                        }
+                    )
+                    + "\n"
+                    for i, h in enumerate(self.hashes)
+                ).encode()
+            )
+        )
+        self.result = KV.make_import_only(self.stage, self.inventory)
+
+    def problems(self) -> list[str]:
+        with mock.patch.object(KV, "ALLOW", self.top / "no-allow.json"):
+            return KV.check(self.stage, self.manifest)
+
+    def test_the_variant_passes_its_check(self) -> None:
+        self.assertEqual(self.problems(), [])
+        self.assertEqual(
+            self.result["tokenised"], 3
+        )  # the two lists and the transfer manifest
+
+    def test_no_download_route_is_left(self) -> None:
+        for rel in KV.DROP_FILES + KV.DROP_TREES:
+            self.assertFalse((self.stage / rel).exists(), rel)
+        self.assertEqual(
+            {"ipsw", "apple_root_ca"}
+            & set(
+                json.loads((self.stage / "stack/setup/tools.json").read_text())["tools"]
+            ),
+            set(),
+        )
+        rd = KV.descriptor_module(self.stage)
+        for p in (self.stage / "stack/runtimes").glob("*.json"):
+            d = json.loads(p.read_text())
+            self.assertIs(rd.download_route(d), False, p.name)
+            self.assertEqual(rd.validate_descriptor(d), [], p.name)
+
+    def test_every_tokenised_file_comes_back_byte_for_byte(self) -> None:
+        tokens = json.loads((self.stage / KV.TOKENS).read_text())["files"]
+        hashes = KV.inventory_hashes(self.inventory)
+        originals = dict(self.originals, **{KV.TRANSFER_RAW: self.transfer})
+        for rel, data in originals.items():
+            if rel in tokens:
+                shipped = (self.stage / rel).read_bytes()
+                self.assertEqual(
+                    KV.HEX64.findall(shipped)
+                    and [
+                        h
+                        for h in KV.HEX64.findall(shipped)
+                        if h.decode() in self.hashes
+                    ],
+                    [],
+                )
+                self.assertEqual(KV.hydrate(shipped, hashes), data, rel)
+                self.assertEqual(
+                    hashlib.sha256(data).hexdigest(), tokens[rel]["sha256"]
+                )
+
+    def test_derive_puts_the_hashes_back_from_the_sealed_layer_and_refuses_another(
+        self,
+    ) -> None:
+        D = load("frostline_derive_t", TOOLS / "frostline_derive.py")
+        cache = self.top / "cache"
+        (cache / "runtimes" / D.RUNTIME).mkdir(parents=True)
+        shutil.copy(
+            self.inventory, cache / "runtimes" / D.RUNTIME / "inventory.jsonl.xz"
+        )
+        with (
+            mock.patch.object(D, "HOME", self.stage),
+            mock.patch.object(D, "CACHE", cache),
+            mock.patch.object(D, "_HYDRATE", {}),
+        ):
+            rel = "derive/additions/files/receipt.json"
+            self.assertEqual(D.kit_bytes(rel), self.originals[rel])
+            self.assertEqual(
+                D.kit_json("derive/additions/layout.json")["entries"][0]["h"],
+                self.hashes[0],
+            )
+            out = D.runtime_transfer(self.top / "transfer")
+            self.assertEqual(
+                (self.top / "transfer/manifest.jsonl").read_bytes(), self.transfer
+            )
+            self.assertEqual(
+                out["receipt_sha256"],
+                hashlib.sha256(
+                    self.originals["infra/runtime-transfer/receipt.json"]
+                ).hexdigest(),
+            )
+        other = [
+            {
+                "p": f"a/{i}",
+                "t": "f",
+                "h": hashlib.sha256(b"other %d" % i).hexdigest(),
+            }
+            for i in range(4)
+        ]
+        (cache / "runtimes" / D.RUNTIME / "inventory.jsonl.xz").write_bytes(
+            lzma.compress("".join(json.dumps(r) + "\n" for r in other).encode())
+        )
+        with (
+            mock.patch.object(D, "HOME", self.stage),
+            mock.patch.object(D, "CACHE", cache),
+            mock.patch.object(D, "_HYDRATE", {}),
+        ):
+            with self.assertRaisesRegex(SystemExit, "does not hash as the kit records"):
+                D.kit_bytes("derive/additions/files/receipt.json")
+
+    def test_each_guard_fails_its_check(self) -> None:
+        """the reviewer's checklist: undo each part of the variant and the check names it"""
+        cases = {
+            "manifest": lambda: (
+                (self.stage / "stack/setup/manifests").mkdir()
+                or (self.stage / "stack/setup/manifests/m.jsonl.xz").write_bytes(b"")
+            ),
+            "fetch module": lambda: (
+                self.stage / "stack/tools/frostline_fetch.py"
+            ).write_text(""),
+            "address": lambda: (self.stage / "stack/tools/x.py").write_text(
+                "URL = 'https://gdmf.apple.com/v2/assets'\n"
+            ),
+            "decrypt word": lambda: (self.stage / "stack/tools/y.py").write_text(
+                "k = r['ArchiveDecryptionKey']\n"
+            ),
+            "hash in a list": lambda: (
+                self.stage / "derive/additions/files/receipt.json"
+            ).write_text(json.dumps({"resources": [{"sha256": self.hashes[1]}]})),
+            "hash in code": lambda: (self.stage / "stack/tools/z.py").write_text(
+                f"PIN = '{self.hashes[0]}'\n"
+            ),
+            "xcode pin": lambda: (self.stage / KV.XCT_LAYOUT).write_text(
+                json.dumps(
+                    {
+                        "entries": [
+                            {
+                                "p": "resources/Developer/X",
+                                "h": "c" * 64,
+                                "src": "xcode",
+                            }
+                        ]
+                    }
+                )
+            ),
+            "descriptor": lambda: shutil.copy(
+                STACK / "runtimes/ios-26.5-23F77.json",
+                self.stage / "stack/runtimes/ios-26.5-23F77.json",
+            ),
+            "tools row": lambda: shutil.copy(
+                STACK / "setup/tools.json", self.stage / "stack/setup/tools.json"
+            ),
+        }
+        snapshot = self.top / "snapshot"
+        shutil.copytree(self.stage, snapshot, symlinks=True)
+        for name, undo in cases.items():
+            with self.subTest(guard=name):
+                shutil.rmtree(self.stage)
+                shutil.copytree(snapshot, self.stage, symlinks=True)
+                undo()
+                self.assertNotEqual(self.problems(), [], name)
+
+    def test_repin_keeps_the_derived_pins_and_repins_a_changed_runner(self) -> None:
+        kit = self.top / "kit"
+        (kit / "stack/runner").mkdir(parents=True)
+        (kit / "derive/x/files").mkdir(parents=True)
+        (kit / "stack/runner/launch.py").write_text("old")
+        (kit / "derive/x/files/receipt.json").write_text("receipt @L1@")
+        files = {
+            r: hashlib.sha256((kit / r).read_bytes()).hexdigest()
+            for r in ("stack/runner/launch.py", "derive/x/files/receipt.json")
+        }
+        old = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+        receipt_pin = hashlib.sha256(b"receipt with hashes").hexdigest()
+        before = {
+            "files": dict(files, **{"derive/x/files/receipt.json": receipt_pin}),
+            "content_sha256": old,
+        }
+        (kit / "stack/core.json").write_text(
+            json.dumps(
+                {
+                    "runner": files["stack/runner/launch.py"],
+                    "derived": receipt_pin,
+                    "kit": old,
+                }
+            )
+        )
+        (kit / "stack/KIT-VERSION.json").write_text(json.dumps({"content_sha256": old}))
+        (kit / "stack/runner/launch.py").write_text("new")
+        content = KV.repin(kit, before)
+        core = json.loads((kit / "stack/core.json").read_text())
+        self.assertEqual(core["runner"], hashlib.sha256(b"new").hexdigest())
+        self.assertEqual(core["derived"], receipt_pin)
+        self.assertEqual(core["kit"], content)
+        kf = json.loads((kit / "stack/KIT-FILES.json").read_text())
+        self.assertEqual(
+            content,
+            hashlib.sha256(
+                json.dumps(kf["files"], sort_keys=True).encode()
+            ).hexdigest(),
+        )
+
+    def test_the_download_kit_is_checked_for_its_own_shape(self) -> None:
+        kit = self.top / "download"
+        (kit / "stack/runtimes").mkdir(parents=True)
+        shutil.copy(STACK / "runtimes/runtime_descriptor.py", kit / "stack/runtimes")
+        shutil.copy(STACK / "runtimes/ios-26.5-23F77.json", kit / "stack/runtimes")
+        self.assertEqual(KV.check(kit, route="download"), [])
+        self.assertNotEqual(KV.check(self.stage, route="download"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

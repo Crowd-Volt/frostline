@@ -74,12 +74,14 @@ class SetupRows(unittest.TestCase):
         self.S = load('frostline_setup_b8', REPO / 'canon/stack/tools/frostline_setup.py')
 
     def test_23f77_row_is_the_b8_row(self):
-        self.assertEqual(self.S.BUILDS['ios-26.5-23F77-arm64'], B8_ROW_23F77)
+        self.assertEqual(self.S.BUILDS['ios-26.5-23F77-arm64'], dict(   # plus the import-only kit's pins (DESIGN-import-only)
+            B8_ROW_23F77, download=True, inventory_sha256='52e92045ef146200c70ea45ae2088be8a79add12fe9b2cf395623db6914b3371',
+            runtime_tools_sha256='16c931504144076e02696d41664ae8aceabf10d0a41e5e47fefc45739bff97e3'))
         self.assertEqual(self.S.DEFAULT_KEY, 'ios-26.5-23F77-arm64')
         self.assertEqual(next(iter(self.S.BUILDS)), 'ios-26.5-23F77-arm64')   # default first, as B8's single row
 
     def test_24b8117_row_is_the_1232_row(self):
-        self.assertEqual(self.S.BUILDS['ios-27.2-24B8117-arm64'], ROW_24B8117)
+        self.assertEqual(self.S.BUILDS['ios-27.2-24B8117-arm64'], dict(ROW_24B8117, download=True, inventory_sha256=None, runtime_tools_sha256=None))
         self.assertEqual(self.S.build_for('24B8117', 'arm64')[0], 'ios-27.2-24B8117-arm64')
 
     def test_only_complete_runtimes_are_offered(self):

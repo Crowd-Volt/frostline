@@ -304,13 +304,16 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                 with (patch.dict('os.environ', {'FROSTLINE_HOME': t, 'FROSTLINE_STATE': t}),
                       patch.dict(sys.modules, {'frostline_ui': Mock(UI=Mock(return_value=ui))}),
                       patch.object(self.S, 'SETUP_DATA', root),
-                      patch.object(self.S, 'run_setup_stream', return_value={'key': key, 'complete': True}) as publish,
+                      patch.object(self.S, '_fetch', return_value=Mock(   # the download route (frostline_fetch)
+                          run_setup_stream=Mock(return_value={'key': key, 'complete': True}),
+                          Fallback=type('Fallback', (Exception,), {}))) as route,
                       patch.object(self.S, 'start_lab2_check'),
                       patch.object(self.S, 'refresh_base_layer_custody'),
                       patch.object(self.S, 'derive_with_progress') as derive,
                       patch.object(self.S, 'gc_views_after_derive') as gc,
                       patch.object(self.S, 'prewarm') as prewarm):
                     args = ['--key', key, '--cache-dir', t, '--json', '--quiet']
+                    publish = route.return_value.run_setup_stream
                     self.assertEqual(self.S.main(args), 2)
                     publish.assert_not_called()
                     manifest.touch()

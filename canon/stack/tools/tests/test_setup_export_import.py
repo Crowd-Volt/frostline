@@ -68,10 +68,12 @@ class ExportImport(unittest.TestCase):
         (t / 'base_layer.py').write_text(bl)
         # base_layer.py reads its manifest pins from runtime_pins.py beside it (the runtime descriptors); the copy gets
         # a stand-in that pins this test's manifest as the 23F77 row
-        (t / 'runtime_pins.py').write_text(f'MANIFESTS = {{"23F77": ("26.5", {pin!r})}}\nADDITIONS = {{}}\nDEFAULT_BUILD = "23F77"\n'
+        (t / 'runtime_pins.py').write_text(f'MANIFESTS = {{"23F77": ("26.5", {pin!r})}}\nINVENTORIES = {{}}\nADDITIONS = {{}}\nDEFAULT_BUILD = "23F77"\n'
                                            'def digest(table):\n    return "0" * 64\n')
         self.row = dict(S.BUILDS[S.DEFAULT_KEY], manifest='manifests/t.jsonl.xz', manifest_sha256=pin,
                         runtime_bytes=sum(map(len, files.values())), build='23F77')
+        self.row['runtime_tools_sha256'] = S.tools_digest({n: {'bytes': len(b), 'sha256': hashlib.sha256(b).hexdigest()}
+                                                           for n, b in tools.items()})
         self.key = 'test-key'
         self.saved = (dict(S.BUILDS), S.SETUP_DATA)
         S.BUILDS[self.key] = self.row
@@ -171,7 +173,7 @@ class ExportImport(unittest.TestCase):
         raw = bytearray(subprocess.run(['zstd', '-q', '-d', '-c', str(self.export)], capture_output=True, check=True).stdout)
         self.export.write_bytes(subprocess.run(['zstd', '-q', '-c'], input=bytes(flip(raw)), capture_output=True, check=True).stdout)
         prov = self.do_import(Path(self.t.name) / 'c')
-        self.assertIn('differs from the pinned manifest', prov['runtime_tools']['error'])
+        self.assertIn('the runtime tools differ from the ones this kit pins', prov['runtime_tools']['error'])
 
     def test_truncated(self):
         self.assertIn('export', self.refused(lambda raw: raw[:len(raw) // 2]))

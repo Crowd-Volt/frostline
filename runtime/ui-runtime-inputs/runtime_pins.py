@@ -37,6 +37,7 @@ RD = _loader()
 DEFAULT_BUILD = RD.load_descriptor()['runtime']['build']   # the default runtime's build
 # runtime build -> (runtime version, decompressed full-manifest sha256)
 MANIFESTS = RD.base_layer_manifests()
+INVENTORIES = RD.base_layer_inventories()   # fingerprint -> (build, version, manifest digest)
 # runtime build -> additions pins (receipt chain, trampolines relative/sha256/size); None fields: no such record
 ADDITIONS = RD.additions_pins()
 digest = RD.pins_digest

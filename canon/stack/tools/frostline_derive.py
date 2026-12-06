@@ -10,7 +10,7 @@ iPhoneSimulator platform (--xctest-platform; optional, needed only by `frostline
 machine's receipt (its tree path); every other tree reproduces the kit-pinned content receipt byte for byte. It also fetches
 the pinned mDNSResponder source archive (Apple open source; sha256-pinned) into CACHE/upstream. Writes STATE/machine.json.
 """
-import argparse, contextlib, hashlib, json, os, shutil, stat, sys, time, urllib.request
+import argparse, contextlib, hashlib, json, lzma, os, re, shutil, stat, sys, time, urllib.request
 from pathlib import Path
 from types import ModuleType
 
@@ -42,6 +42,44 @@ def sha(p):
         for b in iter(lambda: f.read(1 << 22), b''):
             h.update(b)
     return h.hexdigest()
+
+
+# The import-only kit (canon/stack/kit/kit_variant.py) ships the files that list runtime files with every runtime file's sha256
+# replaced by `@L<n>@`, n its row in the runtime's canonical inventory. They get their hashes back here from this machine's
+# sealed layer, whose inventory setup checked against the runtime's fingerprint, and must then hash as derive/TOKENS.json
+# records. In the download kit nothing is tokenised and TOKENS.json is absent.
+TOKEN = re.compile(rb'@L([0-9]+)@')
+_HYDRATE: dict = {}
+
+
+def kit_bytes(rel: str) -> bytes:
+    """A kit file as derive uses it (hashes put back in a tokenised one)."""
+    data = (HOME / rel).read_bytes()
+    if 'tokens' not in _HYDRATE:
+        p = HOME / 'derive/TOKENS.json'
+        _HYDRATE['tokens'] = json.loads(p.read_text())['files'] if p.is_file() else {}
+    rec = _HYDRATE['tokens'].get(rel)
+    if rec is None:
+        return data
+    if 'hashes' not in _HYDRATE:
+        inv = CACHE / 'runtimes' / RUNTIME / 'inventory.jsonl.xz'
+        _HYDRATE['hashes'] = [json.loads(line).get('h') for line in lzma.decompress(inv.read_bytes()).splitlines()]
+    hashes = _HYDRATE['hashes']
+
+    def one(m):
+        n = int(m.group(1))
+        if n >= len(hashes) or not hashes[n]:
+            raise SystemExit(f'derive: {rel} names row {n} of the runtime inventory, which is no file')
+        return hashes[n].encode()
+
+    data = TOKEN.sub(one, data)
+    if hashlib.sha256(data).hexdigest() != rec['sha256']:
+        raise SystemExit(f"derive: {rel} does not hash as the kit records once this runtime's hashes are in it")
+    return data
+
+
+def kit_json(rel: str):
+    return json.loads(kit_bytes(rel))
 
 
 def say(**kw):
@@ -136,7 +174,15 @@ def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, lin
         if src.startswith('layer:'):
             copy_checked(layer_root / src[6:], p, digest)
         elif src == 'kit':
-            copy_checked(HOME / 'derive' / name / 'files' / rel, p, digest)
+            kit_rel = f'derive/{name}/files/{rel}'
+            if kit_rel in _HYDRATE.get('tokens', {}):   # a receipt that lists runtime files: its hashes put back
+                data = kit_bytes(kit_rel)
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise SystemExit(f'derive: {kit_rel} does not hash as pinned ({digest})')
+                with open(p, 'xb') as o:
+                    o.write(data)
+            else:
+                copy_checked(HOME / kit_rel, p, digest)
         elif src == 'xcode':
             if xcode is None:
                 shutil.rmtree(tmp)
@@ -212,11 +258,11 @@ def xctest_version(root):
 def derived_xct_layout(layout, plat_root, version, build):
     """lab 3 v58: the additions-xct layout for an Xcode this kit does not pin: (layout, {sha: path}, receipt text). The receipt is the
     kit's additions-xct receipt with its Developer/ rows replaced by the user's files (same format; additions.py verifies it)."""
-    kit_receipt = json.loads((HOME / 'derive/additions-xct/files/receipt.json').read_text())
+    kit_receipt = kit_json('derive/additions-xct/files/receipt.json')
     # C144: use the same CoreUI color repositories as an ordinary application launch.
     # XCTest hosts and their target jobs share this runtime resource view.
-    car_receipt = json.loads((HOME / 'derive/additions-car/files/receipt.json').read_text())
-    car_layout = json.loads((HOME / 'derive/additions-car/layout.json').read_text())
+    car_receipt = kit_json('derive/additions-car/files/receipt.json')
+    car_layout = kit_json('derive/additions-car/layout.json')
     rows = [r for r in car_receipt['resources'] if not r['relative'].startswith('Developer/')]
     entries = [dict(e) for e in car_layout['entries'] if (e.get('p') or e['path']) != 'receipt.json'
                and not (e.get('p') or e['path']).startswith('resources/Developer')]
@@ -356,7 +402,7 @@ def runtime_receipt(dest, layout):
         lines.append(json.dumps({k: v for k, v in e.items() if k != 'src'}, sort_keys=True))
     lines.append(json.dumps(layout['trailer'], sort_keys=True))
     (dest / 'manifest.jsonl').write_text('\n'.join(lines) + '\n')
-    r = json.loads((HOME / 'derive/runtime/receipt.template.json').read_text())
+    r = kit_json('derive/runtime/receipt.template.json')
     tree = dest / 'simruntime'
     r.update(tree=str(tree), runtime_root=str(tree / 'Contents/Resources/RuntimeRoot'),
              manifest_sha256=sha(dest / 'manifest.jsonl'), manifest_entries=len(layout['entries']),
@@ -374,6 +420,25 @@ def runtime_receipt(dest, layout):
                  'files_sha256': files}
     (dest / 'receipt.json').write_text(json.dumps(r, indent=2, sort_keys=True) + '\n')
     return sha(dest / 'receipt.json')
+
+
+def runtime_transfer(dest: Path) -> dict:
+    """The runtime closure's receipt and manifest the launch reads (FROSTLINE_RUNTIME_TRANSFER): the manifest uncompressed and
+    checked by the receipt's own sha256 of it (the import-only kit ships it tokenised, not as xz)."""
+    receipt = kit_bytes('infra/runtime-transfer/receipt.json')
+    xz = HOME / 'infra/runtime-transfer/manifest.jsonl.xz'
+    raw = lzma.decompress(xz.read_bytes()) if xz.is_file() else kit_bytes('infra/runtime-transfer/manifest.jsonl')
+    if hashlib.sha256(raw).hexdigest() != json.loads(receipt)['manifest']['sha256']:
+        raise SystemExit('derive: the runtime transfer manifest does not hash as its receipt pins')
+    tmp = dest.with_name(f'.{dest.name}.{os.getpid()}')
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    (tmp / 'receipt.json').write_bytes(receipt)
+    (tmp / 'manifest.jsonl').write_bytes(raw)
+    if dest.exists():
+        shutil.rmtree(dest)
+    os.rename(tmp, dest)
+    return {'path': str(dest), 'receipt_sha256': hashlib.sha256(receipt).hexdigest()}
 
 
 def main():
@@ -404,14 +469,15 @@ def main():
     with contextlib.suppress(OSError, ValueError):
         old_machine = json.loads((STATE / 'machine.json').read_text())
     if a.xctest_platform:
-        xlayout = json.loads((HOME / 'derive/additions-xct/layout.json').read_text())
+        xlayout = kit_json('derive/additions-xct/layout.json')
         xcode = xctest_platform_files(a.xctest_platform, xlayout)
         version, build, release = xctest_version(xcode['_root'])
-        pinned_hashes = {(e.get('h') or e['sha256']) for e in xlayout['entries'] if e.get('src') == 'xcode'}
+        # the import-only kit pins no Xcode bytes (its xcode rows carry no hash): every Xcode is derived here
+        pinned_hashes = {(e.get('h') or e.get('sha256')) for e in xlayout['entries'] if e.get('src') == 'xcode'} - {None}
         # C143: a complete platform includes the UI runner. Its receipt must include
         # that app even when the older kit's pinned XCTest layout predates UI tests.
         has_runner = (Path(xcode['_root']) / 'Library/Xcode/Agents/XCTRunner.app/Info.plist').is_file()
-        if pinned_hashes <= set(xcode):
+        if pinned_hashes and pinned_hashes <= set(xcode):
             xct_form = 'derived' if has_runner else 'pinned'
         elif release >= XCT_MIN and os.environ.get('FROSTLINE_XCT_DERIVED', '1') != '0':
             xct_form = 'derived'
@@ -422,7 +488,7 @@ def main():
     derived = {}
     t0 = time.monotonic()
     for name in ('font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'additions', 'additions-glass', 'additions-car', 'additions-xct'):
-        layout = json.loads((HOME / 'derive' / name / 'layout.json').read_text())
+        layout = kit_json(f'derive/{name}/layout.json')
         dest = out / name
         if name == 'additions-xct' and xct_form is None:   # lab 3 v58: a derived-form tree made by an earlier derive is kept
             od = (old_machine.get('derived') or {}).get(name) or {}
@@ -457,11 +523,12 @@ def main():
                 derived[name]['xctest'] = {'form': 'pinned', 'version': '26.6', 'build': '17F113'}
         else:
             say(stage='derive', tree=name, skipped='needs --xctest-platform (only for frostline test)')
-    layout = json.loads((HOME / 'derive/runtime/layout.json').read_text())
+    layout = kit_json('derive/runtime/layout.json')
     dest = out / 'runtime'
     linked = derive_runtime(layout, dest, root, a.force)
     derived['runtime'] = {'path': str(dest), 'receipt_sha256': runtime_receipt(dest, linked_layout(layout, linked)),
                           'layer_links': len(linked)}
+    derived['runtime-transfer'] = runtime_transfer(out / 'runtime-transfer')
     # the pinned DNS-SD upstream source
     up = recipe['dns_upstream']
     arch = CACHE / 'upstream' / ('mDNSResponder-%s.tar.gz' % up['commit'])

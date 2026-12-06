@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 import urllib.error
 
 import frostline_setup as setup
+import frostline_fetch as F
 
 
 class SetupIpsw(unittest.TestCase):
@@ -31,8 +32,9 @@ class SetupIpsw(unittest.TestCase):
         self.archive = self.archive_for(self.binary)
         self.row['archive_sha256'] = hashlib.sha256(self.archive).hexdigest()
         self.dest = self.cache / 'tools/ipsw' / ('%s-%s' % (self.spec['version'], self.platform)) / 'ipsw'
-        self.enterContext(patch.object(setup, 'SETUP_DATA', self.data))
-        self.enterContext(patch.object(setup, 'load_tools_table', return_value=self.table))
+        for module in (setup, F):   # the download route (frostline_fetch) holds its own names for the shared machinery
+            self.enterContext(patch.object(module, 'SETUP_DATA', self.data))
+            self.enterContext(patch.object(module, 'load_tools_table', return_value=self.table))
         self.enterContext(patch.object(setup, 'machine', return_value=self.platform))
         self.enterContext(patch.dict(os.environ, {'FROSTLINE_CACHE': str(self.cache)}))
         self.urlopen = self.enterContext(patch('urllib.request.urlopen', side_effect=self.response))
@@ -72,7 +74,7 @@ class SetupIpsw(unittest.TestCase):
         sevenz.chmod(0o755)
         tools['7zip'][self.platform]['binary_sha256'] = setup.sha_file(sevenz)
         out = io.StringIO()
-        with patch.object(setup, 'apple_root', return_value=sevenz), patch.object(setup, 'apple_ctx'), \
+        with patch.object(F, 'apple_root', return_value=sevenz), patch.object(F, 'apple_ctx'), \
              contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(setup.main(['--json', '--log', str(self.root / 'setup.log'), *args]), expected_rc)
         return json.loads(out.getvalue())
@@ -89,10 +91,11 @@ class SetupIpsw(unittest.TestCase):
                              Unsupported=type('Unsupported', (Exception,), {}),
                              StreamError=type('StreamError', (Exception,), {}))
         apfs = SimpleNamespace(ApfsSink=Mock(), LayoutError=type('LayoutError', (Exception,), {}))
-        with patch.object(setup, 'stream_available', return_value=(fs, None)), \
-             patch.object(setup, 'apfs_layout', return_value=((apfs, object()), None)), \
-             patch.object(setup, 'load_manifest_mtimes', return_value={}), patch.object(setup, 'need'), \
-             patch.object(setup, 'pinned_tool', wraps=setup.pinned_tool) as tool, patch.object(setup, 'decrypt') as decrypt:
+        with patch.object(F, 'stream_available', return_value=(fs, None)), \
+             patch.object(F, 'apfs_layout', return_value=((apfs, object()), None)), \
+             patch.object(F, 'load_manifest_mtimes', return_value={}), patch.object(F, 'need'), \
+             patch.object(setup, 'pinned_tool', wraps=setup.pinned_tool) as tool, patch.object(F, 'pinned_tool', tool), \
+             patch.object(F, 'decrypt') as decrypt:
             self.assertIn('fixture reached stream', str(self.run_cli()))
         fs.stream_to_dmg.assert_called_once()
         self.assertIs(fs.stream_to_dmg.call_args.kwargs['sink'], apfs.ApfsSink.return_value)
@@ -108,10 +111,10 @@ class SetupIpsw(unittest.TestCase):
             self.assertTrue(os.access(binary, os.X_OK))
             raise setup.SetupError('fixture reached decrypt')
 
-        with patch.object(setup, 'stream_available', return_value=(None, None)) as stream, \
-             patch.object(setup, 'load_manifest', return_value={}), patch.object(setup, 'need'), \
-             patch.object(setup, 'download'), patch.object(setup, 'resolve', return_value=({}, 'apple', 'fixture-key')), \
-             patch.object(setup, 'decrypt', side_effect=decrypt) as called:
+        with patch.object(F, 'stream_available', return_value=(None, None)) as stream, \
+             patch.object(F, 'load_manifest', return_value={}), patch.object(F, 'need'), \
+             patch.object(F, 'download'), patch.object(F, 'resolve', return_value=({}, 'apple', 'fixture-key')), \
+             patch.object(F, 'decrypt', side_effect=decrypt) as called:
             self.assertIn('fixture reached decrypt', str(self.run_cli()))
         stream.assert_called_once()
         called.assert_called_once()

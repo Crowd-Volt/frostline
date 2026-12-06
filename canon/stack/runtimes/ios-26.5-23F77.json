@@ -47,7 +47,11 @@
   },
   "pins": {
     "base_layer": {
-      "full_manifest_sha256": "0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9"
+      "full_manifest_sha256": "0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9",
+      "inventory_sha256": "52e92045ef146200c70ea45ae2088be8a79add12fe9b2cf395623db6914b3371"
+    },
+    "runtime_tools": {
+      "sha256": "16c931504144076e02696d41664ae8aceabf10d0a41e5e47fefc45739bff97e3"
     },
     "additions": {
       "source_full_receipt_sha256": "a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231",

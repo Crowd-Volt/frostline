@@ -427,15 +427,21 @@ def run(cfg, read_session=None):
             out.append(_check('runtime', 'fail', 'machine.json unreadable (%s)' % type(e).__name__, 'frostline setup --derive'))
     else:
         layer = Path(cfg.cache) / 'runtimes' / _runtimes().default_setup_key()
-        out.append(_check('runtime', 'fail', 'not set up yet' if not layer.is_dir() else 'downloaded, launch inputs not prepared',
-                          'frostline setup' if not layer.is_dir() else 'frostline setup --derive'))
-        for host in ('gdmf.apple.com', 'updates.cdn-apple.com'):
-            try:
-                socket.create_connection((host, 443), timeout=4).close()
-                out.append(_check('network', 'ok', '%s:443 reachable' % host))
-            except OSError as e:
-                out.append(_check('network', 'fail', "can't reach %s:443 (%s)" % (host, e.__class__.__name__),
-                                  'allow outbound HTTPS to gdmf.apple.com and updates.cdn-apple.com'))
+        # the download kit fetches the runtime (frostline_fetch.py beside this file); the import-only kit takes the user's copy
+        download = (Path(__file__).resolve().parent / 'frostline_fetch.py').is_file()
+        out.append(_check('runtime', 'fail', 'not set up yet' if not layer.is_dir() else 'set up, launch inputs not prepared',
+                          ('frostline setup' if download else 'frostline setup --import-from PATH') if not layer.is_dir()
+                          else 'frostline setup --derive'))
+        if download:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import frostline_fetch
+            for host in frostline_fetch.HOSTS:
+                try:
+                    socket.create_connection((host, 443), timeout=4).close()
+                    out.append(_check('network', 'ok', '%s:443 reachable' % host))
+                except OSError as e:
+                    out.append(_check('network', 'fail', "can't reach %s:443 (%s)" % (host, e.__class__.__name__),
+                                      'allow outbound HTTPS to ' + ' and '.join(frostline_fetch.HOSTS)))
     kv = Path(cfg.stack) / 'tools/kit_verify.py'
     if kv.is_file() and cfg.installed and ready:
         p = subprocess.run(['python3', '-B', str(kv), 'verify'], capture_output=True, text=True, cwd=str(cfg.stack))

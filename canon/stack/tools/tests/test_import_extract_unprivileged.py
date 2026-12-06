@@ -19,6 +19,7 @@ from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
+import frostline_fetch as F  # noqa: E402
 import frostline_setup as S  # noqa: E402
 
 PREFIX = "Library/Developer/RuntimeRoot"
@@ -357,7 +358,7 @@ for at, _dirs, _files in os.walk(out):
             (top / "tree").mkdir()
             os.symlink(top / "alice", top / "tree/usr")
             with self.assertRaisesRegex(S.SetupError, "leads through a link"):
-                S.restore_links(top / "tree", {"usr/lib/new": ["l", 0, None, "x"]})
+                F.restore_links(top / "tree", {"usr/lib/new": ["l", 0, None, "x"]})
             self.assertEqual(os.listdir(top / "alice/lib"), [])
             with self.assertRaisesRegex(S.SetupError, "leads through a link"):
                 S.inside(top / "tree", "usr/share")
@@ -420,7 +421,6 @@ def importing(top: Path, body: str) -> Generator[Path]:
         as_root(),
         mock.patch.object(S, "select", return_value=("key", ROW)),
         mock.patch.object(S, "cache_root", return_value=cache),
-        mock.patch.object(S, "load_manifest", return_value={}),
         mock.patch.object(S, "load_tools_table", return_value={"tools": {"7zip": {}}}),
         mock.patch.object(S, "pinned_tool", return_value=program),
         mock.patch.object(
@@ -456,7 +456,9 @@ for at, _dirs, _files in os.walk(out):
             look("verify", root.parent)
             return {"ok": True, "seconds": 0}, {}
 
-        def seal(staging: Path, *_: object) -> tuple[str, dict[str, object], str, str]:
+        def seal(
+            staging: Path, *_: object, **__: object
+        ) -> tuple[str, dict[str, object], str, str]:
             look("seal", staging)
             keys = "complete entries files symlinks directories bytes inventory_sha256 stat_digest"
             return "digest", dict.fromkeys(keys.split(), 0), "base_layer", "sha"
@@ -465,7 +467,7 @@ for at, _dirs, _files in os.walk(out):
         try:
             with (
                 importing(top, self.OPEN) as cache,
-                mock.patch.object(S, "verify_tree", verify),
+                mock.patch.object(S, "inspect_import", verify),
                 mock.patch.object(S, "seal", seal),
             ):
                 S.run_setup(import_args(cache, image(top)))
@@ -498,20 +500,13 @@ class TheRuntimeTools(unittest.TestCase):
         with folder() as top:
             tools = top / "extracted"
             tools.mkdir()
-            rows = []
+            sources = {}
             for name in S.RUNTIME_TOOLS:
                 (tools / name).write_bytes(b"pinned " + name.encode())
-                rows.append(
-                    S.json.dumps(
-                        {
-                            "path": "Contents/Resources/" + name,
-                            "size": (tools / name).stat().st_size,
-                            "sha256": S.sha_file(tools / name),
-                        }
-                    )
-                )
-            with S.lzma.open(top / "m.xz", "wt") as f:
-                f.write("\n".join(rows))
+                sources[name] = {
+                    "bytes": (tools / name).stat().st_size,
+                    "sha256": S.sha_file(tools / name),
+                }
             real = S.sha_file
 
             def swap(path: Path) -> str:
@@ -521,9 +516,12 @@ class TheRuntimeTools(unittest.TestCase):
                     (tools / name).write_bytes(b"EVIL!! " + name.encode())
                 return digest
 
-            row = {"manifest": "m.xz", "manifest_sha256": "m", "archive_sha256": "a"}
+            row = {
+                "build": "b",
+                "manifest_sha256": "m",
+                "runtime_tools_sha256": S.tools_digest(sources),
+            }
             with (
-                mock.patch.object(S, "SETUP_DATA", top),
                 mock.patch.object(S, "sha_file", swap),
                 mock.patch.object(S, "retarget_builder", lambda data: (data, [])),
             ):

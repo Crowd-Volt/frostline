@@ -542,7 +542,7 @@ class LaunchExecStopPost(unittest.TestCase):
         args = types.SimpleNamespace(app_directory='/app', app_seconds=60, xct=None, build_record=str(build_record),
                                      build_sha256=hashlib.sha256(build_record.read_bytes()).hexdigest())
         derived = {k: {'path': '/d/' + k, 'receipt_sha256': '2' * 64}
-                   for k in ('runtime', 'font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui')}
+                   for k in ('runtime', 'font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'runtime-transfer')}
         flags = ['--cpu-list', '0']
         if stable:
             runtime = fl_home / 'runtime'

@@ -45,7 +45,9 @@ _PINS = _runtime_pins()
 MANIFESTS = _PINS.MANIFESTS
 FULL_MANIFEST = MANIFESTS[_PINS.DEFAULT_BUILD][1]   # the default runtime's
 # base_layer_cache adds this to the module identity: a verdict cached under this file's hash must not outlive the pins
-PINS_DIGEST = _PINS.digest({'manifests': MANIFESTS})
+# fingerprint -> (build, version, full-manifest digest): what an import with no manifest is sealed as (pins.base_layer)
+INVENTORIES = _PINS.INVENTORIES
+PINS_DIGEST = _PINS.digest({'manifests': MANIFESTS, 'inventories': INVENTORIES})
 MANIFEST_PREFIX = 'Contents/Resources/RuntimeRoot/'
 ROOT = 'RuntimeRoot'
 INVENTORY = 'inventory.jsonl.xz'
@@ -117,11 +119,44 @@ def manifest_entries(manifest, with_pin=False):
     return (rows, (build, version, digest.hexdigest())) if with_pin else rows
 
 
-def make(directory, manifest, label=None, jobs=6):
+def tree_inventory(root, jobs=6, walked=None, hasher=None):
+    """The canonical inventory of a runtime tree read from the tree itself (no manifest): the rows make() writes, the same
+    bytes for every genuine copy (path, kind, canonical mode, size, sha256, link text; no mtime, owner or link count).
+    HASHER (default sha) is called once per file path. Returns (rows, payload sha256)."""
+    root = Path(root)
+    walked = _walk(root) if walked is None else walked
+    inventory, files = [], []
+    for rel in sorted(walked):
+        s = walked[rel]
+        if stat.S_ISDIR(s.st_mode):
+            inventory.append({'p': rel, 't': 'd', 'm': 0o40555})
+        elif stat.S_ISLNK(s.st_mode):
+            inventory.append({'p': rel, 't': 'l', 'm': 0o120755, 'l': os.readlink(root / rel)})
+        else:
+            item = {'p': rel, 't': 'f', 'm': 0o100555 if s.st_mode & 0o111 else 0o100444, 's': s.st_size}
+            inventory.append(item)
+            files.append(item)
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        for item, digest in zip(files, pool.map(lambda i: (hasher or sha)(root / i['p']), files)):
+            item['h'] = digest
+    return inventory, hashlib.sha256(_payload(inventory)).hexdigest()
+
+
+def _payload(inventory):
+    return ''.join(json.dumps(item, sort_keys=True, separators=(',', ':')) + '\n' for item in inventory).encode()
+
+
+def make(directory, manifest, label=None, jobs=6, inventory_pin=None):
+    """Seal DIRECTORY/RuntimeRoot. With MANIFEST every entry is checked against that pinned full manifest. Without one (the
+    import-only kit ships none) the tree's own canonical inventory must have the digest INVENTORY_PIN, the runtime's
+    fingerprint (runtime descriptor pins.base_layer.inventory_sha256): every byte, link text, exec bit and path then equals
+    the runtime that digest was taken from."""
     directory = Path(directory).resolve(strict=True)
     root = directory / ROOT
     assert stat.S_ISDIR(root.lstat().st_mode), 'base layer root is not a real directory'
     assert {p.name for p in directory.iterdir()} == {ROOT}, 'base layer directory holds more than RuntimeRoot'
+    if manifest is None:
+        return _make_pinned(directory, root, inventory_pin, label, jobs)
     rows, (build, version, manifest_sha) = manifest_entries(manifest, with_pin=True)
     walked = _walk(root)
     inventory, files = [], []
@@ -150,6 +185,18 @@ def make(directory, manifest, label=None, jobs=6):
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         for rel, (got, want) in zip([r for r, _ in files], pool.map(lambda rw: (sha(root / rw[0]), rw[1]), files)):
             assert got == want, 'bytes differ from manifest: ' + rel
+    return _write_sealed(directory, root, inventory, build, version, manifest_sha, len(rows), label)
+
+
+def _make_pinned(directory, root, pin, label, jobs):
+    assert pin and pin in INVENTORIES, 'no runtime fingerprint pins this import (pins.base_layer.inventory_sha256)'
+    build, version, manifest_sha = INVENTORIES[pin]
+    inventory, digest = tree_inventory(root, jobs)
+    assert digest == pin, 'the runtime differs from the %s runtime this kit pins (inventory %s, not %s)' % (build, digest[:12], pin[:12])
+    return _write_sealed(directory, root, inventory, build, version, manifest_sha, len(inventory), label)
+
+
+def _write_sealed(directory, root, inventory, build, version, manifest_sha, manifest_entries_n, label):
     # Read-only: files first, then directories bottom-up (symlink modes are not settable on Linux).
     for item in inventory:
         if item['t'] == 'f':
@@ -157,7 +204,7 @@ def make(directory, manifest, label=None, jobs=6):
     for item in sorted((i for i in inventory if i['t'] == 'd'), key=lambda i: -len(i['p'])):
         os.chmod(root / item['p'], 0o555)
     os.chmod(root, 0o555)
-    payload = ''.join(json.dumps(item, sort_keys=True, separators=(',', ':')) + '\n' for item in inventory).encode()
+    payload = _payload(inventory)
     (directory / INVENTORY).write_bytes(lzma.compress(payload))
     walked = _walk(root)
     counts = {t: sum(1 for i in inventory if i['t'] == t) for t in ('f', 'd', 'l')}
@@ -165,10 +212,10 @@ def make(directory, manifest, label=None, jobs=6):
         'kind': KIND, 'version': 1, 'runtime_version': version, 'runtime_build': build,
         'label': label or '', 'root': ROOT,
         'source_full_manifest_sha256': manifest_sha,
-        'manifest_runtime_entries': len(rows),
+        'manifest_runtime_entries': manifest_entries_n,
         'entries': len(inventory), 'files': counts['f'], 'directories': counts['d'], 'symlinks': counts['l'],
         'bytes': sum(i.get('s', 0) for i in inventory),
-        'complete': len(inventory) == len(rows),
+        'complete': len(inventory) == manifest_entries_n,
         'inventory_sha256': hashlib.sha256(payload).hexdigest(),
         'inventory_xz_sha256': sha(directory / INVENTORY),
         'root_mode': root.lstat().st_mode,

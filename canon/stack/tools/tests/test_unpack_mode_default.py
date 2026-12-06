@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import frostline_setup as S
+import frostline_fetch as S
 
 
 class UnpackModeDefault(unittest.TestCase):

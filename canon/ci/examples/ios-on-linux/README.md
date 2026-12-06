@@ -39,6 +39,15 @@ The install downloads Apple's iOS simulator runtime onto the runner, and the XCT
 Never publish them: do not add them to a cache (`actions/cache` entries of a public repository are readable by forks),
 to an artifact others can read, or to a container image.
 
+## With the import-only kit
+
+The import-only kit does not download the runtime: the Linux job needs Apple's runtime from your own copy
+(INSTALL.md "Bring your own runtime"). The macOS runner's preinstalled iOS 26.5 is the universal variant, so it does not
+match. In the macOS job, run `xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64 -exportPath
+"$RUNNER_TEMP/rt"`: about 3 min, MEASURED 12-06. Put the export folder into the bundle (encrypted, as above: it is
+Apple's), and add `--import-from "$RUNNER_TEMP/bundle/rt"` to the install step. That moves 8.5 GB between the jobs on
+every run. A self-hosted runner imports once and keeps it.
+
 ## Agents
 
 The runner now has `frostline` and its MCP server (`frostline mcp`): point your agent's MCP configuration at that

@@ -17,7 +17,8 @@
 #   --state DIR       the account's state root, FROSTLINE_STATE (default ~NAME/.local/state/frostline; never under /run or /tmp)
 #   --no-setup        install without the iOS runtime (no download); run the installer again without it to add the runtime
 #   --import-from PATH  take the runtime from files you got from Apple instead of downloading it: the runtime .dmg, an
-#                     exported .simruntime, or a RuntimeRoot folder. Every file is checked against the pinned manifest
+#                     exported .simruntime, xcodebuild's -exportPath folder, or a RuntimeRoot folder. Every file is checked
+#                     against the runtime's pinned fingerprint. An import-only kit (no download) needs it on a fresh box
 #   --xctest-platform DIR  your Xcode (26.6 or later, copied from a Mac: Xcode.app or its iPhoneSimulator.platform), for
 #                     `frostline test xctest`. To add or change it later: sudo bash /opt/frostline/install/install.sh --yes
 #                     --xctest-platform DIR
@@ -59,7 +60,7 @@ set -euo pipefail
 
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
-TEAM=0; BOX_SLOTS=24; LOWPORTS=1; VERBOSE=0; ASK=0; IMPORT_FROM=""; XCTEST=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""
+KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; LOWPORTS=1; VERBOSE=0; ASK=0; IMPORT_FROM=""; XCTEST=""; PREWARM=1; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -899,6 +900,7 @@ if [ -n "$KIT" ] && [ -d "$KIT" ]; then
     KIT_SHA=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$kd/stack/KIT-FILES.json")
     KIT_VER=$(kit_name < "$kd/stack/KIT-FILES.json")
     KIT="$kd"; KIT_DIR=1
+    [ ! -f "$kd/derive/TOKENS.json" ] || KIT_ROUTE=import-only
     ok "kit" "$(basename "$kd") (unpacked in ${PREFIX}-kits, $KIT_VER, content ${KIT_SHA:0:12})"
   else bad "kit" "$KIT is not an unpacked kit directory in ${PREFIX}-kits owned by root"; fi
 elif [ -n "$KIT" ]; then
@@ -914,7 +916,8 @@ elif [ -n "$KIT" ]; then
              ./stack/KIT-FILES.json ./stack/core.json ./install/systemd/frostline-gc.service ./install/systemd/frostline-gc.timer; do
       grep -qxF -- "$m" <<< "$members" || missing_k+=("$m")
     done
-    grep -q '^\./stack/setup/manifests/' <<< "$members" || missing_k+=("./stack/setup/manifests/*")
+    if grep -qxF ./derive/TOKENS.json <<< "$members"; then KIT_ROUTE=import-only   # kit_variant.py: the user brings the runtime
+    else grep -q '^\./stack/setup/manifests/' <<< "$members" || missing_k+=("./stack/setup/manifests/*"); fi
     grep -q '^\./stack/runtimes/ios-.*\.json$' <<< "$members" || missing_k+=("./stack/runtimes/ios-*.json")   # #1255 review R3
     if [ ${#missing_k[@]} -eq 0 ]; then
       KIT_SHA=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["content_sha256"])')
@@ -1068,6 +1071,9 @@ free_gb=$(df --output=avail -BG "$dfp" 2>/dev/null | tail -1 | tr -dc 0-9); free
 if [ -n "$IMPORT_FROM" ]; then   # setup runs from /, so the path it is given is the resolved one
   if import_real=$(realpath -e -- "$IMPORT_FROM" 2>/dev/null); then IMPORT_FROM=$import_real; ok "import" "$IMPORT_FROM"
   else bad "import" "$IMPORT_FROM does not exist: pass the runtime .dmg, .simruntime or RuntimeRoot you got from Apple"; fi
+fi
+if [ "$KIT_ROUTE" = import-only ] && [ "$RUN_SETUP" = 1 ] && [ -z "$IMPORT_FROM" ] && ! runtime_here "$STATE"; then
+  bad "runtime" "this kit takes the iOS runtime only from your own copy: run it again with --import-from PATH (Apple's iOS runtime .dmg, the folder xcodebuild -exportPath wrote, or a .simruntime copied from a Mac; INSTALL.md \"Bring your own runtime\")"
 fi
 for src in "$IMPORT_FROM" "$XCTEST"; do   # what is imported is what every account of this box then runs
   [ -n "$src" ] && [ -e "$src" ] || continue

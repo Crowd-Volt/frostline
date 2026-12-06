@@ -1,8 +1,17 @@
 # frostline setup: the genuine iOS runtime on Linux
 
-`frostline setup` gets the real iOS 26.5 (23F77) simulator runtime onto a Linux machine. It downloads it from Apple
-anonymously, decrypts and extracts it, verifies every file, and seals it as Frostline's runtime base layer. No Mac, no
-Apple ID and no root are needed. `frostline setup` runs `stack/tools/frostline_setup.py`.
+`frostline setup` gets the real iOS 26.5 (23F77) simulator runtime onto a Linux machine and seals it as Frostline's
+runtime base layer. It has two routes:
+
+- **download** (the download kit): it downloads the runtime from Apple anonymously, decrypts and extracts it, and verifies
+  every file against the pinned manifest. No Mac, no Apple ID and no root are needed. The route lives in
+  `stack/tools/frostline_fetch.py`.
+- **import** (every kit): `--import-from` takes the user's own copy, and it is checked against the runtime's pinned
+  fingerprint ([Using an existing runtime](#using-an-existing-runtime---import-from)). The **import-only kit**
+  (`canon/stack/kit/kit_variant.py`, DESIGN-import-only) has only this route. It carries no Apple-derived file list, no Apple
+  download address and no decrypt path.
+
+`frostline setup` runs `stack/tools/frostline_setup.py`. The table below is the download route.
 
 ```sh
 frostline setup                 # download + verify + seal into the cache (about 10-15 min, 28-39 GB peak)
@@ -23,7 +32,7 @@ Measurements below are from ARM64 Linux test VMs (iOS 26.5 build 23F77, arm64).
 | 3. decrypt | Pinned `ipsw fw aea` (bounded memory: 32 MiB segment budget). The anonymous `ArchiveDecryptionKey` lives only in memory and in a mode-0600 config file inside a mode-0700 dir, deleted in `finally`; never argv, env or logs (the log is scanned, and the key would be redacted). | 46.9 s, ipsw max RSS 377 MB, key file removed, key never in the log |
 | 4. unpack | Built-in streaming AppleArchive/PBZX reader (AA01 → LZMA blocks, ≤ 2×jobs blocks of ≤ 64 MiB in flight); writes only the pinned DMG member `AssetData/Restore/094-56039-099.dmg` (8,494,282,293 bytes). The encrypted archive is deleted after decrypt (`--keep-archive` keeps it); the decrypted AA01 after unpack. | 82.7 s, RSS 435 MB |
 | 5. extract | Vendored 7-Zip 23.01 (`7zzs`, static) extracts only `…/iOS 26.5.simruntime/Contents/Resources/RuntimeRoot/*` from the LZFSE DMG's APFS volume; no FUSE, no mount. Then the DMG is deleted. | 286 s; 7-Zip max RSS 1.1 GB |
-| 6. repair | 7-Zip refuses 4 relative links it deems "dangerous" and rewrites 178 absolute links as `<output dir>/target`. Both are restored to Apple's exact link text from the pinned manifest (structured metadata, not parsed warnings). | 4 restored, 178 un-prefixed |
+| 6. repair | 7-Zip refuses 4 relative links it deems "dangerous" and rewrites 178 absolute links as `<output dir>/target`. Root makes the refused links itself in its own copy from the text 7-Zip logs (no link followed on the way), and restores the absolute ones to Apple's exact link text. No manifest is needed for either; the check after it covers every link's text. | 4 made, 178 un-prefixed |
 | 7. verify | Every entry against the pinned full manifest `0bd90aa9…` (non-Apple metadata: path, type, size, sha256, link text, exec bit): missing/extra/type/size/sha256/link mismatches must all be 0. SystemVersion must say 26.5/23F77, key binaries (Foundation, UIKitCore, libSystem, dyld_sim) must be arm64 Mach-O, and the census must show no non-arm64 thin or fat-without-arm64 binaries. | 727,770 entries (524,052 files, 317 symlinks, 203,401 dirs, 16,907,322,654 bytes), all 524,052 sha256 equal, 0 mismatches; Mach-O 5,311 thin arm64 + 3 fat-with-arm64, 0 other; 112 s |
 | 8. seal | `base_layer.py make`: read-only tree (dirs 0555, files 0444/0555), `inventory.jsonl.xz`, `receipt.json` with a stat digest. The receipt's sha256 is the pin the recipe records. | `complete: true`; 196 s |
 | 9. publish | Atomic `rename` of the staging dir into `runtimes/<key>/` + `runtimes/<key>.setup.json` (provenance, no key) + logs; `work/` removed. | receipt `8c6c2498…` |
@@ -84,19 +93,30 @@ On an installed box the runtime is in the shared store, which the installer writ
 every file matched, the shared-cache builder was kept, 15m 41s on a 4-vCPU VM).
 
 The source can be a `RuntimeRoot`, an `iOS 26.5.simruntime` bundle, a directory containing one, or Apple's runtime
-`.dmg`. Root never parses a `.dmg` you name: 7-Zip unpacks it as `frostline-extract`, a system account with no login
+`.dmg`, or the folder `xcodebuild -exportPath` writes (its large `.dmg` is found). Root never parses a `.dmg` you name: 7-Zip unpacks it as `frostline-extract`, a system account with no login
 that the installer creates, in process and network namespaces of its own, and root copies what it wrote into files of
 its own before using any. The file must be readable by every account (`chmod a+r`). The installer warns when an account
 other than root and you can change the file or a folder above it. On a Mac, `xcodebuild -downloadPlatform iOS
 -buildVersion 23F77 -architectureVariant arm64 -exportPath DIR` downloads it; with Xcode 26.4 and later it writes a
-`*.exportedBundle` folder, and the file to pass is the large `.dmg` in its `Restore/` folder (INFERRED from Apple's
-release notes and public reports, not run). Take the Apple silicon (`arm64`) variant: the universal one holds other
-files, which the verify refuses (INFERRED). A tree is copied (`cp -a --reflink=auto`); both go through the same repair,
-verify and seal steps. Empty manifest directories missing from the source are created; they carry no content.
+`*.exportedBundle` folder; pass the folder or the large `.dmg` in its `Restore/` folder. Take the Apple silicon (`arm64`)
+variant: the universal one has other bytes (MEASURED on a hosted Mac: the same 727,770 paths, 22.8 GB instead of 16.9 GB),
+so its fingerprint differs. A tree is copied (`cp -a --reflink=auto`); a copy made on a Mac must be made as root
+(`sudo tar`, INSTALL.md "Bring your own runtime"): without root, a hosted Mac's tar held 81,173 of the 727,770 entries.
 
-MEASURED: importing the Mac-copied runtime (`<the Mac-copied RuntimeRoot>`) took
-13.7 min under contention. It created 30 empty directories the Mac's delta copy had omitted (including `private/var`,
-unreadable on the Mac), all 524,052 files matched, and the receipt was `b778243f…`.
+Every import is checked with no manifest, in every kit (`inspect_import`):
+- structure: SystemVersion 26.5 (23F77), every Mach-O arm64 (the key binaries thin arm64), only folders, files and links;
+- the fingerprint: the tree's canonical base-layer inventory (path, kind, executable bit, size and sha256 of every entry,
+  every link's text; no mtime, owner or link count) must have the digest the runtime descriptor pins
+  (`pins.base_layer.inventory_sha256`, `52e92045…`). It is the digest `kit_verify` already checks on every `up`, so the
+  sealed import is the runtime every kit is tested with.
+- what it cannot say: which file differs, when one does (no list ships), and anything about Apple's signature.
+The runtime's shared-cache builder and order files, taken from the `.dmg` or from beside a `.simruntime`'s RuntimeRoot,
+are checked by one pinned digest (`pins.runtime_tools.sha256`). `--export`/`--import` and `--import-image` rebuild the
+runtime from the pinned manifest, so they work with the download kit only.
+
+MEASURED (before the fingerprint check): importing a Mac-copied runtime made without root took 13.7 min under contention;
+it lacked 30 empty directories (including `private/var`, unreadable on the Mac), which the manifest used to supply. The
+fingerprint check refuses such a copy, so make it as root.
 
 ## Moving a prepared runtime (`--export` / `--import`)
 

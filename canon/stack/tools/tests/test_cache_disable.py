@@ -270,7 +270,7 @@ class CacheDisable(unittest.TestCase):
                        launch_prefix=launch_prefix,
                        args=NS(app_directory='fake.app', app_seconds=1, build_record=str(build_record),
                                build_sha256=hashlib.sha256(build_record.read_bytes()).hexdigest()),
-                       recipe={'_machine': {'derived': dict.fromkeys(('runtime', 'font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui'), entry)},
+                       recipe={'_machine': {'derived': dict.fromkeys(('runtime', 'font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'runtime-transfer'), entry)},
                                'dns_sd_serve': {'path': 'fake', 'sha256': 'sha'},
                                'kit': {'recipe_content_sha256': 'legacy-kit'}},
                        runner='fake-runner', core_path='fake', core_sha='sha', xct=None,

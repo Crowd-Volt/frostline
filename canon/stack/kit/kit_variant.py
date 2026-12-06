@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""The import-only kit: the same kit with no Apple-derived file list, no Apple download address and no decrypt path.
+
+  kit_variant.py import-only KIT --layer-inventory INVENTORY.jsonl.xz [--apple-manifest MANIFEST.jsonl.xz]
+  kit_variant.py check KIT [--apple-manifest MANIFEST.jsonl.xz] [--route import-only|download]
+
+KIT is an unpacked sealed kit (the release's frostline-kit-*.tar, unpacked). `import-only` turns it into its import-only kit
+in place and pins it again (stack/KIT-FILES.json, the content digest in stack/core.json and stack/KIT-VERSION.json,
+KIT-MANIFEST.sha256), so one sealed kit gives both: the release ships the one the lawyer's answer allows.
+
+The user brings the runtime (frostline setup --import-from). Setup checks the import by the runtime's fingerprint (the runtime
+descriptor's pins.base_layer.inventory_sha256) and seals it; DESIGN-import-only.md has the reasoning.
+
+`import-only` changes the kit:
+  * removes the download route: frostline_fetch.py, frostline_stream.py, frostline_apfs.py, kit_native_prebuilt.py (build time
+    only; it reads frostline_stream), the vendored ipsw, the pinned manifests and APFS layouts, tools.json's ipsw and Apple root
+    CA rows, and each runtime descriptor's download facts (runtime_descriptor.DOWNLOAD_FIELDS);
+  * tokenises the files that list Apple files with their hashes (TOKENISED): every sha256 of a file of the sealed runtime
+    becomes `@L<n>@`, n its row in the runtime's canonical inventory. frostline_derive puts the hashes back from the user's own
+    sealed layer (whose inventory matched the fingerprint, so it holds exactly these hashes) and checks every result against
+    the sha256 recorded here in derive/TOKENS.json; the transfer manifest ships uncompressed for the same reason.
+
+`check` fails on anything of the download route or an Apple download address in KIT. With the runtime's manifest (the build
+lab has it) it also counts every Apple file hash left in every file: no file or count beyond import_only_allow.json (single
+identity pins of Apple files: in our runtime code, and the two simruntime bundle plists outside RuntimeRoot that the tokenised
+receipts name; listed for the lawyer).
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+import lzma
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ALLOW = HERE / 'import_only_allow.json'
+
+DROP_FILES = ('stack/tools/frostline_fetch.py', 'stack/tools/frostline_stream.py', 'stack/tools/frostline_apfs.py',
+              'stack/tools/kit_native_prebuilt.py', 'infra/runtime-transfer/manifest.jsonl.xz')
+DROP_TREES = ('stack/setup/manifests', 'stack/setup/layouts', 'stack/setup/vendor/ipsw')
+DROP_TOOLS = ('ipsw', 'apple_root_ca')
+TOKENS = 'derive/TOKENS.json'
+TRANSFER_RAW = 'infra/runtime-transfer/manifest.jsonl'
+# what lists Apple files with their hashes: tokenised, never shipped with a hash in it
+TOKENISED = re.compile(r'^(derive/[^/]+/layout\.json|derive/[^/]+/files/receipt\.json|derive/runtime/receipt\.template\.json|'
+                       r'infra/runtime-transfer/(receipt\.json|manifest\.jsonl))$')
+# where Apple serves runtimes, keys and its root CA; and the download route's own words
+FORBIDDEN = re.compile(rb'gdmf\.apple\.com|cdn-apple\.com|mesu\.apple\.com|swcdn\.apple\.com|download\.developer\.apple\.com|'
+                       rb'devimages[a-z-]*\.apple\.com|apple\.com/appleca|ArchiveDecryptionKey|AssetAudience|'
+                       rb'02d8e57e-dd1c-4090-aa50-b4ed2aef0062|dvtdownloadableindex')
+HEX64 = re.compile(rb'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
+TOKEN = re.compile(rb'@L([0-9]+)@')
+
+
+def sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def descriptor_module(kit: Path):
+    p = kit / 'stack/runtimes/runtime_descriptor.py'
+    spec = importlib.util.spec_from_file_location('kit_variant_runtime_descriptor', p)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def inventory_hashes(path: Path) -> list:
+    """The runtime's canonical inventory, row by row: a file's sha256, else None."""
+    return [json.loads(line).get('h') for line in lzma.decompress(Path(path).read_bytes()).splitlines()]
+
+
+def tokenise(data: bytes, index: dict) -> bytes:
+    return HEX64.sub(lambda m: b'@L%d@' % index[m.group().decode()] if m.group().decode() in index else m.group(), data)
+
+
+def hydrate(data: bytes, hashes: list) -> bytes:
+    """Put a tokenised file's hashes back (frostline_derive does the same from the user's sealed layer)."""
+    def one(m):
+        n = int(m.group(1))
+        if n >= len(hashes) or not hashes[n]:
+            raise ValueError('token @L%d@ names no file of the runtime' % n)
+        return hashes[n].encode()
+    return TOKEN.sub(one, data)
+
+
+XCT_LAYOUT = 'derive/additions-xct/layout.json'
+XCT_RECEIPT = 'derive/additions-xct/files/receipt.json'
+
+
+def strip_xcode(stage: Path) -> None:
+    """No Xcode bytes are pinned: the XCTest layout's Xcode rows lose their hash and size, the receipt its Developer/ rows.
+    frostline_derive then derives the XCTest tree from any Xcode from 26.6 on ("derived" form), as it does for an unpinned one."""
+    xl = stage / XCT_LAYOUT
+    if xl.is_file():
+        layout = json.loads(xl.read_text())
+        for e in layout['entries']:
+            if e.get('src') == 'xcode':
+                for k in ('h', 's', 'sha256', 'size'):
+                    e.pop(k, None)
+        xl.write_text(json.dumps(layout, separators=(',', ':')) + '\n')
+    xr = stage / XCT_RECEIPT
+    if xr.is_file():
+        receipt = json.loads(xr.read_text())
+        receipt['resources'] = [r for r in receipt['resources'] if not r['relative'].startswith('Developer/')]
+        xr.write_text(json.dumps(receipt, indent=1, sort_keys=True) + '\n')
+
+
+def make_import_only(stage: Path, layer_inventory: Path) -> dict:
+    hashes = inventory_hashes(layer_inventory)
+    index = {}
+    for n, h in enumerate(hashes):
+        if h:
+            index.setdefault(h, n)
+    removed = []
+    # the transfer manifest ships uncompressed: an xz stream cannot be rebuilt byte for byte from hydrated text
+    xz = stage / 'infra/runtime-transfer/manifest.jsonl.xz'
+    if xz.is_file():
+        (stage / TRANSFER_RAW).write_bytes(lzma.decompress(xz.read_bytes()))
+    for rel in DROP_FILES:
+        if (stage / rel).is_file():
+            (stage / rel).unlink()
+            removed.append(rel)
+    for rel in DROP_TREES:
+        top = stage / rel
+        if top.is_dir():
+            for p in sorted(top.rglob('*'), key=lambda q: -len(q.parts)):
+                if p.is_dir() and not p.is_symlink():
+                    p.rmdir()
+                else:
+                    removed.append(str(p.relative_to(stage)))
+                    p.unlink()
+            top.rmdir()
+    tools = stage / 'stack/setup/tools.json'
+    table = json.loads(tools.read_text())
+    for name in DROP_TOOLS:
+        table['tools'].pop(name, None)
+    tools.write_text(json.dumps(table, indent=2) + '\n')
+    rd = descriptor_module(stage)
+    for p in sorted((stage / 'stack/runtimes').glob('*.json')):
+        d = json.loads(p.read_text())
+        if d.get('kind') == 'frostline-runtime-descriptor':
+            p.write_text(json.dumps(rd.strip_download(d), indent=2) + '\n')
+    strip_xcode(stage)
+    tokens = {}
+    for p in sorted(stage.rglob('*')):
+        rel = str(p.relative_to(stage))
+        if p.is_file() and not p.is_symlink() and TOKENISED.match(rel):
+            data = p.read_bytes()
+            out = tokenise(data, index)
+            if out != data:
+                p.write_bytes(out)
+                tokens[rel] = {'sha256': sha(data), 'tokens': len(TOKEN.findall(out))}
+    (stage / TOKENS).write_text(json.dumps({'kind': 'frostline-kit-tokens', 'route': 'import-only',
+                                            'inventory_rows': len(hashes), 'files': tokens}, indent=1, sort_keys=True) + '\n')
+    return {'removed': len(removed), 'tokenised': len(tokens), 'tokens': sum(t['tokens'] for t in tokens.values())}
+
+
+PIN_FILES = ('stack/KIT-FILES.json', 'stack/core.json', 'stack/KIT-VERSION.json', 'KIT-MANIFEST.sha256')
+
+
+def repin(kit: Path, before: dict) -> str:
+    """Pin KIT again after its files changed (labctl's overlay does the same): KIT-FILES.json lists every file but the pin files,
+    its content digest is replaced in core.json and KIT-VERSION.json, and KIT-MANIFEST.sha256 lists the files as they are.
+    BEFORE is KIT-FILES.json as sealed. Returns the new content digest."""
+    files = {}
+    for p in sorted(kit.rglob('*')):
+        rel = str(p.relative_to(kit))
+        if p.is_file() and not p.is_symlink() and rel not in PIN_FILES:
+            files[rel] = sha(p.read_bytes())
+    gone = set(before['files']) - set(files)
+    new = set(files) - set(before['files'])
+    content = sha(json.dumps(files, sort_keys=True).encode())
+    old = before['content_sha256']
+    (kit / 'stack/KIT-FILES.json').write_text(json.dumps(dict(before, files=files, content_sha256=content), indent=0,
+                                                         sort_keys=True) + '\n')
+    for rel in ('stack/core.json', 'stack/KIT-VERSION.json'):
+        text = (kit / rel).read_text()
+        if old not in text:
+            raise SystemExit('kit_variant: %s does not carry the kit\'s content digest' % rel)
+        text = text.replace(old, content).replace('"%s"' % old[:12], '"%s"' % content[:12])
+        if rel == 'stack/core.json':   # a file the recipe pins by digest gets its new digest (as labctl's overlay does), but
+            # not a derive file: the recipe pins a derived tree by the receipt frostline_derive makes, with the hashes put back
+            for f in sorted(set(files) & set(before['files'])):
+                if files[f] != before['files'][f] and not f.startswith(('derive/', 'infra/runtime-transfer/')):
+                    text = text.replace('"%s"' % before['files'][f], '"%s"' % files[f])
+        (kit / rel).write_text(text)
+    m = kit / 'KIT-MANIFEST.sha256'
+    if m.is_file():
+        lines = []
+        for line in m.read_text().splitlines():
+            f = line.split()
+            rel = f[1][2:] if len(f) == 2 and f[1].startswith('./') else None
+            if rel is None:
+                lines.append(line)
+            elif rel not in gone:
+                lines.append('%s  ./%s' % (sha((kit / rel).read_bytes()), rel))
+        lines += ['%s  ./%s' % (files[rel], rel) for rel in sorted(new)]
+        m.write_text('\n'.join(lines) + '\n')
+    return content
+
+
+def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-only') -> list[str]:
+    """Problems with KIT as an import-only kit ([] = none). The download kit is checked only for its own shape."""
+    problems = []
+    rd = descriptor_module(kit)
+    routes = {p.name: rd.download_route(json.loads(p.read_text())) for p in (kit / 'stack/runtimes').glob('*.json')}
+    if route == 'download':
+        return ['%s: not a download descriptor' % n for n, r in routes.items() if r is not True]
+    problems += ['stack/runtimes/%s: carries download facts' % n for n, r in routes.items() if r is not False]
+    problems += ['%s: part of the download route' % rel for rel in DROP_FILES if (kit / rel).exists()]
+    problems += ['%s: part of the download route' % rel for rel in DROP_TREES if (kit / rel).exists()]
+    table = json.loads((kit / 'stack/setup/tools.json').read_text())['tools']
+    problems += ['stack/setup/tools.json: has the %s row' % n for n in DROP_TOOLS if n in table]
+    if not (kit / TOKENS).is_file():
+        problems.append(TOKENS + ': missing (frostline_derive cannot put the hashes back)')
+    apple = set()
+    if apple_manifest is not None:
+        for line in lzma.open(apple_manifest, 'rt'):
+            r = json.loads(line)
+            if r.get('sha256') and r.get('size'):   # an empty file's hash names nothing of Apple's
+                apple.add(r['sha256'].encode())
+    allow = json.loads(ALLOW.read_text())['files'] if ALLOW.is_file() else {}
+    for p in sorted(kit.rglob('*')):
+        if not p.is_file() or p.is_symlink():
+            continue
+        rel = str(p.relative_to(kit))
+        data = p.read_bytes()
+        if data[:6] == b'\xfd7zXZ\x00':
+            try:
+                data = lzma.decompress(data)
+            except lzma.LZMAError:
+                pass
+        for m in sorted(set(FORBIDDEN.findall(data))):
+            problems.append('%s: %s' % (rel, m.decode(errors='replace')))
+        if rel == XCT_LAYOUT and any(e.get('src') == 'xcode' and (e.get('h') or e.get('sha256'))
+                                     for e in json.loads(data)['entries']):
+            problems.append('%s: pins Xcode file hashes' % rel)
+        if rel == XCT_RECEIPT and any(r['relative'].startswith('Developer/') for r in json.loads(data)['resources']):
+            problems.append('%s: lists Xcode files' % rel)
+        if TOKENISED.match(rel) and rel.endswith('layout.json'):
+            for e in json.loads(data).get('entries', []):
+                h = e.get('h') or e.get('sha256')
+                if str(e.get('src', '')).startswith('layer:') and h and not str(h).startswith('@L'):
+                    problems.append('%s: %s keeps the hash of a runtime file' % (rel, e.get('p') or e.get('path')))
+                    break
+        if apple:
+            n = len({h for h in HEX64.findall(data) if h in apple})
+            if n > allow.get(rel, 0):
+                problems.append('%s: %d Apple file hashes, %d allowed (import_only_allow.json)' % (rel, n, allow.get(rel, 0)))
+    return problems
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    m = sub.add_parser('import-only', help='turn an unpacked sealed kit into its import-only kit, pinned again')
+    m.add_argument('kit', type=Path)
+    m.add_argument('--layer-inventory', type=Path, required=True, help="the sealed runtime's inventory.jsonl.xz")
+    m.add_argument('--apple-manifest', type=Path, help="the runtime's full manifest: check the result against it")
+    c = sub.add_parser('check', help='check a kit (a folder) for the route it claims')
+    c.add_argument('kit', type=Path)
+    c.add_argument('--apple-manifest', type=Path, help="the runtime's full manifest: count every Apple file hash left")
+    c.add_argument('--route', choices=('import-only', 'download'), default='import-only')
+    a = ap.parse_args(argv)
+    kit = a.kit.resolve()
+    if a.cmd == 'import-only':
+        before = json.loads((kit / 'stack/KIT-FILES.json').read_text())
+        res = make_import_only(kit, a.layer_inventory)
+        res['content_sha256'] = repin(kit, before)
+        problems = check(kit, a.apple_manifest)
+        res['problems'] = len(problems)
+    else:
+        problems = check(kit, a.apple_manifest, a.route)
+        res = {'kit': str(a.kit), 'route': a.route, 'problems': len(problems)}
+    for p in problems[:200]:
+        print('kit_variant: ' + p, file=sys.stderr)
+    print(json.dumps(res))
+    return 1 if problems else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""frostline setup: fetch, decrypt, extract, verify and seal a genuine iOS simulator RuntimeRoot on Linux.
+"""frostline setup: get, verify and seal a genuine iOS simulator RuntimeRoot on Linux.
 
-No Apple ID, no Mac, no root. Setup streams Apple's anonymous MobileAsset through libcrypto and unpacks APFS
-as it downloads. The legacy file path uses the same source:
+Two routes reach the same sealed base layer:
 
-  public index2.dvtdownloadableindex -> POST gdmf.apple.com/v2/assets (Apple root CA pinned) -> asset record
-  (updates.cdn-apple.com URL, _Measurement-SHA256, ArchiveDecryptionKey)
-  -> resumable ranged download (.part, If-Range, SHA-256 == pinned == _Measurement)
-  -> AEA decrypt (pinned ipsw `fw aea`, key in a 0600 config file that is deleted in finally; never argv, never logs)
-  -> bounded-memory AppleArchive/PBZX stream to the DMG member (archive deleted unless --keep-archive)
-  -> vendored 7-Zip 23.01 extracts the RuntimeRoot subtree of the APFS volume (decrypted archive deleted first)
-  -> symlinks 7-Zip refuses are restored from the pinned manifest (structured metadata, containment recorded)
-  -> verification: every entry against the pinned full manifest (type, size, sha256, symlink text), SystemVersion,
-     Mach-O architecture census, counts
+  import (every kit): `--import-from` the runtime the user got from Apple (the .dmg, Xcode's -exportPath folder, a .simruntime
+     or a RuntimeRoot copied from a Mac). A .dmg is unpacked by the kit's 7-Zip as an unprivileged account with no network; root
+     copies the tree into files of its own. The import is checked with no manifest: structure (SystemVersion, arm64 Mach-O
+     census, key binaries, only folders/files/links), then the runtime's fingerprint, the digest of its canonical base-layer
+     inventory, against the one the runtime descriptor pins (inspect_import).
+  download (the download kit only): frostline_fetch.py fetches Apple's anonymous MobileAsset, decrypts and unpacks it and checks
+     every entry against the pinned full manifest. The import-only kit (canon/stack/kit/kit_variant.py) carries neither that
+     module nor any manifest.
+
   -> sealed as a frostline-runtime-base-layer (lab 2 P77 base_layer.py format: RuntimeRoot + inventory + receipt)
   -> atomic rename into the per-user cache; intermediates removed.
 
@@ -28,7 +27,6 @@ Cache layout ($FROSTLINE_CACHE, else $XDG_CACHE_HOME/frostline, else ~/.cache/fr
   work/<key>/                                                       resumable intermediates (removed on success)
 """
 import argparse
-import base64
 import collections
 import concurrent.futures
 import contextlib
@@ -41,15 +39,13 @@ import importlib.util
 import json
 import lzma
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from types import ModuleType
 import plistlib
 import posixpath
 import pwd
-import random
 import resource
 import shutil
-import ssl
 import stat
 import struct
 import subprocess
@@ -64,7 +60,6 @@ import urllib.request
 VERSION = '1.1.0'   # devx: stream path, in-flight verification, fused seal, prewarm, human output
 HERE = Path(__file__).resolve().parent
 SETUP_DATA = HERE.parent / 'setup'          # stack/setup: tools.json, manifests/ (canon4.19: Apple's root CA is fetched, see apple_root)
-GDMF = 'https://gdmf.apple.com/v2/assets'
 UA = 'frostline-setup/' + VERSION
 
 def _runtime_descriptors() -> ModuleType:
@@ -88,7 +83,6 @@ DEFAULT_KEY = RD.default_setup_key()
 # runtimes a plain `frostline setup --status` reports even when absent; a partial descriptor (anchors not scanned yet,
 # e.g. 27.2 today) is set up only on request (--key/--build) and listed only once installed or in progress
 OFFERED = frozenset(d['runtime']['cache_key'] for d in RD.all_descriptors() if d['status'] == 'complete')
-KEY_FIELDS = ('ArchiveDecryptionKey',)
 
 
 class SetupError(Exception):
@@ -117,16 +111,29 @@ def data_only(key: str) -> bool:
     return key not in OFFERED
 
 
+def needs_manifest(row: dict, what: str) -> None:
+    """The state and image routes rebuild the sealed layer from the download kit's pinned manifest (its mtimes and modes)."""
+    if not row['download']:
+        raise SetupError('%s works only with the download kit (it rebuilds the runtime from the pinned manifest); %s' % (what, IMPORT_ONLY))
+
+
+def available(row: dict) -> bool:
+    """This kit can set the runtime up: the download kit carries its pinned manifest; an import is checked by its pinned
+    fingerprint (the import-only kit has no manifest)."""
+    return (SETUP_DATA / row['manifest']).is_file() if row['download'] else bool(row.get('inventory_sha256'))
+
+
 def require_available(row: dict) -> None:
-    """Refuse, before any download or extraction, a runtime whose pinned manifest this kit does not carry (#1255 R4)."""
-    if not (SETUP_DATA / row['manifest']).is_file():
-        raise SetupError(f"iOS {row['version']} ({row['build']}) is not available in this kit: its manifest {row['manifest']} is not staged")
+    """Refuse, before any download or extraction, a runtime this kit cannot check (#1255 R4)."""
+    if not available(row):
+        raise SetupError(f"iOS {row['version']} ({row['build']}) is not available in this kit: it pins nothing to check it against")
 
 
 def list_rows() -> dict:
     """`setup --list` rows with the descriptor status and whether this kit can set them up."""
-    return {k: dict({x: v[x] for x in ('platform', 'version', 'build', 'arch', 'archive_bytes', 'archive_sha256', 'runtime_bytes')},
-                    status='complete' if k in OFFERED else 'partial', available=(SETUP_DATA / v['manifest']).is_file())
+    return {k: dict({x: v.get(x) for x in ('platform', 'version', 'build', 'arch', 'archive_bytes', 'runtime_bytes')},
+                    status='complete' if k in OFFERED else 'partial', available=available(v),
+                    source='download' if v['download'] else 'import only')
             for k, v in BUILDS.items()}
 
 
@@ -185,7 +192,7 @@ def sha_file(path, bufsize=1 << 22):
 def sanitize(obj):
     """Drop every key-bearing field (recursively) before anything is stored or printed."""
     if isinstance(obj, dict):
-        return {k: sanitize(v) for k, v in obj.items() if k not in KEY_FIELDS and 'Key' not in k}
+        return {k: sanitize(v) for k, v in obj.items() if 'Key' not in k}
     if isinstance(obj, list):
         return [sanitize(v) for v in obj]
     return obj
@@ -300,194 +307,29 @@ def pinned_tool(name, spec, cache, tools_dir=None, fetch_missing=True):
 
 
 def tools(cache, tools_dir=None, fetch_missing=True):
-    """Resolve the tools for streaming setup. Legacy AEA decryption resolves ipsw separately."""
+    """The pinned tools every route uses (7-Zip). The download route adds its own (frostline_fetch.download_tools)."""
     table = load_tools_table()['tools']
-    out = {name: pinned_tool(name, spec, cache, tools_dir, fetch_missing) for name, spec in table.items()
-           if name not in ('apple_root_ca', 'ipsw')}
-    out['apple_root_ca'] = apple_root(table['apple_root_ca'], cache, fetch_missing)
-    return out
+    return {name: pinned_tool(name, spec, cache, tools_dir, fetch_missing) for name, spec in table.items()
+            if name not in ('apple_root_ca', 'ipsw')}
 
 
-def apple_root(root, cache, fetch_missing=True):
-    """canon4.19 r1: Apple's root certificate (the trust anchor for gdmf.apple.com) is fetched from its public URL into the cache
-    and checked against the sha256 pinned in tools.json. No kit, patch or repository carries the file any more (canon4.18 H10
-    shipped it in stack/setup). A copy beside tools.json is still used when it matches the pin."""
-    for c in (SETUP_DATA / root['file'], cache / 'tools' / 'apple-root' / root['file']):
-        if c.is_file() and sha_file(c) == root['sha256']:
-            return c
-    if not fetch_missing:
-        raise SetupError('Apple root CA not in the cache (run frostline setup --fetch-tools)')
-    d = cache / 'tools' / 'apple-root'
-    d.mkdir(parents=True, exist_ok=True)
-    log('fetching Apple root CA (%s)' % root['url'])
-    fetch(root['url'], d / root['file'], root['sha256'])
-    return d / root['file']
+IMPORT_ONLY = ('this kit takes the iOS runtime only from your own copy: frostline setup --import-from PATH '
+               '(the runtime .dmg, Xcode\'s exported folder, a .simruntime or a RuntimeRoot; INSTALL.md "Bring your own runtime")')
 
 
-def apple_ctx(cer_path):
-    der = Path(cer_path).read_bytes()
-    pem = ssl.DER_cert_to_PEM_cert(der)
-    ctx = ssl.create_default_context()  # system roots for the CDN + Apple root for gdmf (self-signed chain on Linux)
-    ctx.load_verify_locations(cadata=pem)
-    return ctx
+def _fetch(row: dict) -> ModuleType:
+    """The download route's module. The import-only kit has neither the module nor a runtime row that names a download."""
+    if not row.get('download'):
+        raise SetupError(IMPORT_ONLY)
+    sys.modules.setdefault('frostline_setup', sys.modules[__name__])   # run as a script: the route shares this module
+    import frostline_fetch
+    return frostline_fetch
 
 
 # ------------------------------------------------------------------------------------------------------- resolve
 
-def resolve(row, ctx):
-    """Anonymous Pallas query. Returns (sanitized asset record, url, key). The key lives only in the return value."""
-    body = json.dumps({'AssetAudience': row['asset_audience'], 'AssetType': row['asset_type'], 'ClientVersion': 2,
-                       'RequestedBuild': row['build']}).encode()
-    req = urllib.request.Request(GDMF, data=body, headers={'Content-Type': 'application/json', 'User-Agent': UA})
-    last = None
-    for attempt in range(5):
-        try:
-            with urllib.request.urlopen(req, context=ctx, timeout=45) as r:
-                raw = r.read()
-            break
-        except (urllib.error.URLError, OSError) as e:
-            last = e
-            time.sleep(2 ** attempt)
-    else:
-        raise SetupError('gdmf.apple.com unreachable: %s' % type(last).__name__)
-    parts = raw.split(b'.')
-    if len(parts) != 3:
-        raise SetupError('unexpected Pallas response shape')
-    data = json.loads(base64.urlsafe_b64decode(parts[1] + b'==='))
-    want_arch = [row['arch']]
-    match = [a for a in data.get('Assets', []) if a.get('Build') == row['build'] and a.get('Architectures') == want_arch]
-    if len(match) != 1:
-        raise SetupError('Pallas returned %d records for %s %s' % (len(match), row['build'], row['arch']))
-    a = match[0]
-    key = a.get('ArchiveDecryptionKey')
-    if not key:
-        raise SetupError('Pallas record carries no archive key')
-    url = a['__BaseURL'] + a['__RelativePath']
-    if not url.startswith('https://updates.cdn-apple.com/'):
-        raise SetupError('unexpected archive host')
-    meas = a.get('_Measurement-SHA256')
-    meas_hex = base64.b64decode(meas).hex() if meas else None
-    if a.get('_DownloadSize') != row['archive_bytes']:
-        raise SetupError('Pallas size %s differs from pinned %d' % (a.get('_DownloadSize'), row['archive_bytes']))
-    if meas_hex != row['archive_sha256']:
-        raise SetupError('Pallas _Measurement-SHA256 differs from the pinned archive sha256')
-    rec = sanitize({k: a.get(k) for k in ('Build', 'SimulatorVersion', 'Architectures', 'AssetFormat', '_DownloadSize',
-                                          '_UnarchivedSize', '_Measurement-SHA256', '__RelativePath', '__BaseURL')})
-    rec['measurement_sha256_hex'] = meas_hex
-    return rec, url, key
-
 
 # ------------------------------------------------------------------------------------------------------ download
-
-def download(url_fn, dest, row, state, save_state, max_attempts=12):
-    """Single-stream ranged download into dest.part with resume. SHA-256 is computed while streaming (the existing
-    prefix is re-hashed on resume). url_fn() re-resolves an expired URL."""
-    dest = Path(dest)
-    part = dest.with_name(dest.name + '.part')
-    total = row['archive_bytes']
-    if dest.exists():
-        if dest.stat().st_size == total and state.get('archive_sha256') == row['archive_sha256']:
-            return {'resumed_from': total, 'seconds': 0.0, 'already_complete': True}
-        dest.rename(part)
-    h = hashlib.sha256()
-    offset = part.stat().st_size if part.exists() else 0
-    if offset > total:
-        part.unlink()
-        offset = 0
-    if offset and state.get('validator') is None:
-        log('partial archive without a stored validator: restarting')
-        part.unlink()
-        offset = 0
-    if offset:
-        log('resuming at %.2f GB: re-hashing the existing prefix' % (offset / 1e9))
-        with open(part, 'rb') as f:
-            left = offset
-            while left:
-                b = f.read(min(1 << 22, left))
-                if not b:
-                    raise SetupError('partial archive shrank while hashing')
-                h.update(b)
-                left -= len(b)
-    resumed_from = offset
-    t0 = time.monotonic()
-    url = url_fn()
-    attempts = 0
-    last_report = time.monotonic()
-    while offset < total:
-        attempts += 1
-        if attempts > max_attempts:
-            raise SetupError('download failed after %d attempts' % max_attempts)
-        headers = {'User-Agent': UA, 'Accept-Encoding': 'identity', 'Range': 'bytes=%d-' % offset}
-        if offset and state.get('validator'):
-            headers['If-Range'] = state['validator']
-        try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as r:
-                cr = r.headers.get('Content-Range', '')
-                validator = r.headers.get('ETag') or r.headers.get('Last-Modified')
-                if r.status == 200:
-                    if offset:
-                        log('server ignored the range or the object changed: restarting from 0')
-                    offset = 0
-                    h = hashlib.sha256()
-                    mode = 'wb'
-                    if r.headers.get('Content-Length') and int(r.headers['Content-Length']) != total:
-                        raise SetupError('content length %s differs from pinned %d' % (r.headers['Content-Length'], total))
-                elif r.status == 206:
-                    if not cr.startswith('bytes %d-' % offset) or not cr.endswith('/%d' % total):
-                        raise SetupError('unsafe Content-Range %r for offset %d' % (cr, offset))
-                    mode = 'ab'
-                else:
-                    raise SetupError('HTTP %d' % r.status)
-                if validator and validator != state.get('validator'):
-                    state['validator'] = validator
-                    save_state()
-                with open(part, mode) as f:
-                    while True:
-                        b = r.read(1 << 23)
-                        if not b:
-                            break
-                        if offset + len(b) > total:
-                            raise SetupError('server sent more than the pinned size')
-                        f.write(b)
-                        h.update(b)
-                        offset += len(b)
-                        if time.monotonic() - last_report > 15:
-                            last_report = time.monotonic()
-                            rate = (offset - resumed_from) / max(1e-6, last_report - t0)
-                            log('download %.2f / %.2f GB (%.0f MB/s)' % (offset / 1e9, total / 1e9, rate / 1e6))
-                    f.flush()
-                    os.fsync(f.fileno())
-        except urllib.error.HTTPError as e:
-            if e.code in (403, 404, 410):
-                log('HTTP %d: re-resolving the asset URL' % e.code)
-                url = url_fn()
-            elif e.code == 416:
-                offset = part.stat().st_size
-            time.sleep(min(30, 2 ** attempts))
-        except (urllib.error.URLError, OSError, TimeoutError) as e:
-            log('transfer interrupted at %.2f GB (%s): retrying' % (offset / 1e9, type(e).__name__))
-            offset = part.stat().st_size if part.exists() else 0
-            # The in-memory hash may be ahead of the file after a partial write: re-hash the prefix.
-            h = hashlib.sha256()
-            with open(part, 'rb') as f:
-                left = offset
-                while left:
-                    b = f.read(min(1 << 22, left))
-                    h.update(b)
-                    left -= len(b)
-            time.sleep(min(30, 2 ** attempts))
-    if part.stat().st_size != total:
-        raise SetupError('archive length mismatch')
-    digest = h.hexdigest()
-    if digest != row['archive_sha256']:
-        part.unlink()
-        raise SetupError('archive sha256 %s differs from pinned/_Measurement %s (partial removed)' % (digest, row['archive_sha256']))
-    os.replace(part, dest)
-    state['archive_sha256'] = digest
-    save_state()
-    secs = time.monotonic() - t0
-    return {'resumed_from': resumed_from, 'seconds': secs, 'bytes_transferred': total - resumed_from,
-            'mb_per_s': (total - resumed_from) / max(1e-6, secs) / 1e6, 'sha256': digest, 'attempts': attempts}
 
 
 # ------------------------------------------------------------------------------------------------------- decrypt
@@ -513,173 +355,7 @@ def run_capped(argv, logpath, env, cap=1 << 20, secret=None, pass_fds: tuple[int
                           'child_maxrss_kb': max(after, before), 'secret_redacted_from_log': redacted}
 
 
-def decrypt(ipsw, archive, outdir, key, work, logpath, jobs):
-    outdir = Path(outdir)
-    if outdir.exists():
-        shutil.rmtree(outdir)
-    outdir.mkdir()
-    priv = Path(tempfile.mkdtemp(prefix='.k-', dir=work))
-    os.chmod(priv, 0o700)
-    fd, cfg = tempfile.mkstemp(prefix='ipsw-', suffix='.json', dir=priv)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, 'w') as f:
-            json.dump({'fw': {'aea': {'key-val': key}}}, f)
-        home = Path(work) / 'home'
-        tmpd = Path(work) / 'tmp'
-        home.mkdir(exist_ok=True)
-        tmpd.mkdir(exist_ok=True)
-        env = {'PATH': '/usr/bin:/bin', 'HOME': str(home), 'TMPDIR': str(tmpd), 'GOMAXPROCS': str(jobs),
-               'GOMEMLIMIT': '1GiB', 'LANG': 'C'}
-        code, meta = run_capped([str(ipsw), '--no-color', '--config', cfg, 'fw', 'aea', str(archive), '--output', str(outdir)],
-                                logpath, env, secret=key)
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(cfg)
-        shutil.rmtree(priv, ignore_errors=True)
-    meta['key_file_removed'] = not os.path.exists(cfg)
-    if code != 0:
-        raise SetupError('AEA decryption failed (exit %d; log %s)' % (code, logpath))
-    outs = [p for p in outdir.iterdir() if p.is_file()]
-    if len(outs) != 1:
-        raise SetupError('AEA decryption produced %d files' % len(outs))
-    with open(outs[0], 'rb') as f:
-        if f.read(4) != b'AA01':
-            raise SetupError('decrypted payload is not AA01')
-    meta['bytes'] = outs[0].stat().st_size
-    return outs[0], meta
-
-
 # -------------------------------------------------------------------------------- AppleArchive / PBZX streaming
-
-AA_SIZES = {'1': 1, '2': 2, '4': 4, '8': 8, 'A': 2, 'B': 4, 'C': 8, 'S': 8, 'T': 12, 'F': 4}
-
-
-def aa_fields(h):
-    out = {}
-    i = 0
-    while i < len(h):
-        key = h[i:i + 3].decode('ascii')
-        typ = chr(h[i + 3])
-        i += 4
-        if typ == 'P':
-            n = int.from_bytes(h[i:i + 2], 'little')
-            i += 2
-        else:
-            n = AA_SIZES.get(typ)
-        if n is None or i + n > len(h):
-            raise SetupError('unsupported or truncated AppleArchive field %r' % key)
-        val = h[i:i + n]
-        i += n
-        out[key] = val.decode() if typ == 'P' else int.from_bytes(val, 'little')
-    return out
-
-
-def read_exact(r, n):
-    b = r.read(n)
-    if len(b) != n:
-        raise SetupError('truncated AppleArchive')
-    return b
-
-
-def aa_header(r):
-    b = r.read(6)
-    if not b:
-        return None
-    if len(b) != 6 or b[:4] != b'AA01':
-        raise SetupError('expected AA01 header')
-    return aa_fields(read_exact(r, int.from_bytes(b[4:], 'little') - 6))
-
-
-def pbzx_blocks(f, n, jobs):
-    """Yield decompressed PBZX blocks in order; at most 2*jobs blocks (<= 64 MiB each) in flight."""
-    start = f.tell()
-    if read_exact(f, 4) != b'pbzx':
-        raise SetupError('expected pbzx stream')
-    read_exact(f, 8)
-
-    def dec(item):
-        size, packed, data = item
-        out = data if size == packed else lzma.decompress(data)
-        if len(out) != size:
-            raise SetupError('invalid pbzx block size')
-        return out
-
-    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        pending = []
-        while f.tell() < start + n or pending:
-            while f.tell() < start + n and len(pending) < 2 * jobs:
-                size, packed = struct.unpack('>QQ', read_exact(f, 16))
-                if max(size, packed) > 64 * 1024 * 1024:
-                    raise SetupError('oversize pbzx block')
-                pending.append(pool.submit(dec, (size, packed, read_exact(f, packed))))
-            yield pending.pop(0).result()
-    if f.tell() != start + n:
-        raise SetupError('invalid pbzx framing')
-
-
-class ChunkReader:
-    def __init__(self, it):
-        self.it = iter(it)
-        self.buf = memoryview(b'')
-
-    def read(self, n):
-        out = bytearray()
-        while len(out) < n:
-            if not len(self.buf):
-                try:
-                    self.buf = memoryview(next(self.it))
-                except StopIteration:
-                    break
-            take = min(n - len(out), len(self.buf))
-            out += self.buf[:take]
-            self.buf = self.buf[take:]
-        return bytes(out)
-
-    def drain(self):
-        for _ in self.it:
-            pass
-
-
-def unpack_dmg(aa_path, member, dest, jobs):
-    """Stream the AA01 archive and write only the pinned DMG member (other members are read and discarded)."""
-    t0 = time.monotonic()
-    rows = []
-    found = False
-    with open(aa_path, 'rb') as f:
-        while (h := aa_header(f)) is not None:
-            if h.get('YOP') != ord('E'):
-                f.seek(h.get('DAT', 0), 1)
-                continue
-            r = ChunkReader(pbzx_blocks(f, h['DAT'], jobs))
-            while (e := aa_header(r)) is not None:
-                if e.get('TYP') != ord('F'):
-                    raise SetupError('unexpected non-file AppleArchive entry')
-                p = PurePosixPath(e['PAT'])
-                if p.is_absolute() or '..' in p.parts:
-                    raise SetupError('unsafe AppleArchive path')
-                remaining = e.get('DAT', 0)
-                rows.append({'path': str(p), 'bytes': remaining})
-                if str(p) == member:
-                    found = True
-                    tmp = Path(str(dest) + '.part')
-                    with open(tmp, 'wb') as out:
-                        while remaining:
-                            b = read_exact(r, min(1 << 22, remaining))
-                            out.write(b)
-                            remaining -= len(b)
-                        out.flush()
-                        os.fsync(out.fileno())
-                    os.replace(tmp, dest)
-                else:
-                    while remaining:
-                        remaining -= len(read_exact(r, min(1 << 22, remaining)))
-                if e.get('YEC'):
-                    read_exact(r, e['YEC'])
-            r.drain()
-    if not found:
-        raise SetupError('DMG member %s not in the archive' % member)
-    return {'seconds': time.monotonic() - t0, 'members': rows, 'self_maxrss_kb': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
 
 
 # ------------------------------------------------------------------------------------------------------ extract
@@ -879,13 +555,26 @@ def extract_root(sevenz, dmg, volume_dir, prefix, logpath, apart: Path | None = 
                 continue
             m = 'ERROR: Dangerous symbolic link path was ignored : '
             if line.startswith(m):
-                refused.append(line[len(m):].split(' : ', 1)[0])
+                path, _, target = line[len(m):].partition(' : ')
+                refused.append((path, target))
             elif line.startswith(('ERROR', 'Error', 'Can not', 'Sub items Errors', 'Archives with Errors', 'Errors:')):
                 if not line.startswith(('Sub items Errors', 'Archives with Errors', 'Errors:')):
                     other.append(line)
         if code not in (0, 2) or other or (code == 2 and not refused):
             raise SetupError('7-Zip extraction failed (exit %d; %d unexpected errors; log %s)' % (code, len(other), logpath))
         meta['refused_symlinks'] = len(refused)
+        # The links 7-Zip refused as "dangerous" (4 in the default runtime, e.g. System.framework/System; a link chain could lead
+        # its own writes out of the box, REVIEW-2198 R2) are made by root in root's own copy, from the text 7-Zip logged, without
+        # following any link on the way (inside). The fingerprint then checks every link's text.
+        made = 0
+        for path, target in refused:
+            if not target or not (path == prefix or path.startswith(prefix + '/')):
+                continue
+            at = inside(volume_dir, posixpath.dirname(path)) / posixpath.basename(path)
+            if not os.path.lexists(at):
+                os.symlink(target, at)
+                made += 1
+        meta['refused_symlinks_made'] = made
         root = inside(volume_dir, prefix)
         if not (root / 'System/Library/CoreServices/SystemVersion.plist').is_file():
             raise SetupError('extracted volume has no RuntimeRoot')
@@ -912,26 +601,6 @@ def force_rmtree(path):
 
 # --------------------------------------------------------------------------------------------------- manifest
 
-def load_manifest(row):
-    path = SETUP_DATA / row['manifest']
-    digest = hashlib.sha256()
-    rows = {}
-    pre = row['manifest_prefix']
-    with lzma.open(path, 'rb') as f:
-        for line in f:
-            digest.update(line)
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            p = r.get('path', '')
-            if p.startswith(pre):
-                kind = {'file': 'f', 'hardlink': 'f', 'dir': 'd', 'symlink': 'l'}.get(r.get('type'), '?')
-                rows[p[len(pre):]] = (kind, r.get('size'), r.get('sha256'), r.get('target'), bool(r.get('mode', 0) & 0o111))
-    if digest.hexdigest() != row['manifest_sha256']:
-        raise SetupError('vendored manifest differs from its pin')
-    return rows
-
 
 def fix_7z_absolute_links(root, volume_dir, to: str = '/'):
     """7-Zip (Linux) extracts an absolute symlink '/X' as '<output dir>/X'. Strip that prefix so the link text is
@@ -953,127 +622,6 @@ def fix_7z_absolute_links(root, volume_dir, to: str = '/'):
     return fixed
 
 
-def restore_links(root, manifest):
-    """Create manifest symlinks that are absent on disk (7-Zip refuses links it deems dangerous)."""
-    out = []
-    for rel, r in sorted(manifest.items()):
-        if r[0] != 'l':
-            continue
-        p = inside(root, posixpath.dirname(rel)) / posixpath.basename(rel)
-        if p.is_symlink() or p.exists():
-            continue
-        if not p.parent.is_dir():
-            raise SetupError('cannot restore link (parent missing): ' + rel)
-        target = r[3]
-        dest = posixpath.normpath(posixpath.join(posixpath.dirname(rel), target))
-        contained = not posixpath.isabs(target) and dest != '..' and not dest.startswith('../')
-        os.symlink(target, p)
-        out.append({'path': rel, 'target': target, 'contained': contained})
-    return out
-
-
-def verify_tree(root, manifest, row, jobs):
-    """Every entry against the pinned manifest; SystemVersion; Mach-O census. Returns (report, sha cache)."""
-    t0 = time.monotonic()
-    walked = {}
-    for parent, dirs, files in os.walk(root, followlinks=False):
-        for name in dirs + files:
-            path = os.path.join(parent, name)
-            walked[os.path.relpath(path, root)] = os.lstat(path)
-    missing = sorted(set(manifest) - set(walked))
-    extra = sorted(set(walked) - set(manifest))
-    type_diff, size_diff, link_diff, exec_diff = [], [], [], []
-    files = []
-    counts = {'f': 0, 'd': 0, 'l': 0, 'other': 0}
-    for rel, s in walked.items():
-        k = 'd' if stat.S_ISDIR(s.st_mode) else 'l' if stat.S_ISLNK(s.st_mode) else 'f' if stat.S_ISREG(s.st_mode) else 'other'
-        counts[k] += 1
-        r = manifest.get(rel)
-        if r is None:
-            continue
-        if r[0] != k:
-            type_diff.append(rel)
-        elif k == 'l':
-            if os.readlink(os.path.join(root, rel)) != r[3]:
-                link_diff.append(rel)
-        elif k == 'f':
-            if s.st_size != r[1]:
-                size_diff.append(rel)
-            else:
-                files.append(rel)
-            if bool(s.st_mode & 0o100) != r[4]:
-                exec_diff.append(rel)
-
-    census = {'thin_arm64': 0, 'thin_other': 0, 'fat_with_arm64': 0, 'fat_without_arm64': 0, 'not_macho': 0}
-    lock = threading.Lock()
-
-    def one(rel):
-        h = hashlib.sha256()
-        with os.fdopen(os.open(os.path.join(root, rel), os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f:
-            head = f.read(1 << 20)
-            h.update(head)
-            while b := f.read(1 << 22):
-                h.update(b)
-        kind = 'not_macho'
-        if len(head) >= 8:
-            magic = struct.unpack('<I', head[:4])[0]
-            if magic == 0xfeedfacf:
-                kind = 'thin_arm64' if struct.unpack('<I', head[4:8])[0] == row['mach_o_cpu'] else 'thin_other'
-            elif head[:4] in (b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'):
-                n = struct.unpack('>I', head[4:8])[0]
-                if 0 < n < 16:
-                    step = 20 if head[3] == 0xbe else 32
-                    cpus = [struct.unpack('>I', head[8 + i * step:12 + i * step])[0] for i in range(n)]
-                    if cpus and all(c == 0x01000017 for c in cpus):
-                        kind = 'not_macho'   # lab 3 v190: a fat Metal library (GPU AIR slices only), as frostline_extract
-                    else:
-                        kind = 'fat_with_arm64' if row['mach_o_cpu'] in cpus else 'fat_without_arm64'
-        with lock:
-            census[kind] += 1
-        return rel, h.hexdigest()
-
-    shas = {}
-    sha_diff = []
-    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        for rel, digest in pool.map(one, files, chunksize=64):
-            shas[rel] = digest
-            if digest != manifest[rel][2]:
-                sha_diff.append(rel)
-    sv = plistlib.loads((Path(root) / 'System/Library/CoreServices/SystemVersion.plist').read_bytes())
-    key_bins = {}
-    for rel in ('System/Library/Frameworks/Foundation.framework/Foundation',
-                'System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore',
-                'usr/lib/libSystem.B.dylib', 'usr/lib/dyld_sim'):
-        p = Path(root) / rel
-        if p.is_file():
-            with open(p, 'rb') as f:
-                head = f.read(8)
-            key_bins[rel] = {'magic': '%08x' % struct.unpack('<I', head[:4])[0], 'cputype': '%08x' % struct.unpack('<I', head[4:8])[0]}
-        else:
-            key_bins[rel] = None
-    report = {
-        'seconds': time.monotonic() - t0,
-        'entries': len(walked), 'files': counts['f'], 'directories': counts['d'], 'symlinks': counts['l'],
-        'other_types': counts['other'], 'bytes': sum(walked[r].st_size for r in files),
-        'manifest_entries': len(manifest),
-        'missing': len(missing), 'missing_sample': missing[:20],
-        'extra': len(extra), 'extra_sample': extra[:20],
-        'type_mismatch': len(type_diff), 'size_mismatch': len(size_diff), 'sha256_mismatch': len(sha_diff),
-        'symlink_target_mismatch': len(link_diff), 'exec_bit_mismatch': len(exec_diff),
-        'mismatch_sample': (type_diff + size_diff + sha_diff + link_diff)[:20],
-        'files_sha256_checked': len(shas),
-        'system_version': {k: sv.get(k) for k in ('ProductName', 'ProductVersion', 'ProductBuildVersion')},
-        'mach_o_census': census, 'key_binaries': key_bins,
-    }
-    ok = (report['missing'] == 0 and report['extra'] == 0 and report['type_mismatch'] == 0 and
-          report['size_mismatch'] == 0 and report['sha256_mismatch'] == 0 and report['symlink_target_mismatch'] == 0 and
-          counts['other'] == 0 and sv.get('ProductBuildVersion') == row['build'] and sv.get('ProductVersion') == row['version']
-          and census['thin_other'] == 0 and census['fat_without_arm64'] == 0
-          and all(v and v['magic'] == 'feedfacf' and int(v['cputype'], 16) == row['mach_o_cpu'] for v in key_bins.values()))
-    report['ok'] = ok
-    return report, shas
-
-
 # ------------------------------------------------------------------------------------------------------- seal
 
 def base_layer_module(path=None):
@@ -1089,6 +637,118 @@ def base_layer_module(path=None):
     raise SetupError('base_layer.py (lab 2 P77 format) not found')
 
 
+MACHO_KINDS = ('thin_arm64', 'thin_other', 'fat_with_arm64', 'fat_without_arm64', 'not_macho')
+KEY_BINARIES = ('System/Library/Frameworks/Foundation.framework/Foundation',
+                'System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore',
+                'usr/lib/libSystem.B.dylib', 'usr/lib/dyld_sim')
+
+
+def macho_kind(head: bytes, row: dict) -> str:
+    """The Mach-O census class of a file from its first bytes."""
+    if len(head) < 8:
+        return 'not_macho'
+    magic = struct.unpack('<I', head[:4])[0]
+    if magic == 0xfeedfacf:
+        return 'thin_arm64' if struct.unpack('<I', head[4:8])[0] == row['mach_o_cpu'] else 'thin_other'
+    if head[:4] in (b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'):
+        n = struct.unpack('>I', head[4:8])[0]
+        if 0 < n < 16:
+            step = 20 if head[3] == 0xbe else 32
+            cpus = [struct.unpack('>I', head[8 + i * step:12 + i * step])[0] for i in range(n)]
+            if cpus and all(c == 0x01000017 for c in cpus):
+                return 'not_macho'   # lab 3 v190: a fat Metal library (GPU AIR slices only), as frostline_extract
+            return 'fat_with_arm64' if row['mach_o_cpu'] in cpus else 'fat_without_arm64'
+    return 'not_macho'
+
+
+def system_version(root) -> tuple[dict, dict]:
+    """(SystemVersion name/version/build, magic and cputype of the key binaries) of a RuntimeRoot."""
+    p = Path(root) / 'System/Library/CoreServices/SystemVersion.plist'
+    sv = plistlib.loads(p.read_bytes()) if p.is_file() and not p.is_symlink() else {}
+    key_bins = {}
+    for rel in KEY_BINARIES:
+        q = Path(root) / rel
+        if q.is_file() and not q.is_symlink():
+            with open(q, 'rb') as f:
+                head = f.read(8)
+            key_bins[rel] = {'magic': '%08x' % struct.unpack('<I', head[:4])[0], 'cputype': '%08x' % struct.unpack('<I', head[4:8])[0]} \
+                if len(head) == 8 else None
+        else:
+            key_bins[rel] = None
+    return {k: sv.get(k) for k in ('ProductName', 'ProductVersion', 'ProductBuildVersion')}, key_bins
+
+
+def structure_ok(report: dict, row: dict) -> bool:
+    """What every route checks without a manifest: only folders, files and links; the descriptor's version and build; arm64
+    Mach-O only; the key binaries are arm64 Mach-O."""
+    sv, census = report['system_version'], report['mach_o_census']
+    return (report['other_types'] == 0 and sv.get('ProductBuildVersion') == row['build'] and sv.get('ProductVersion') == row['version']
+            and census['thin_other'] == 0 and census['fat_without_arm64'] == 0
+            and all(v and v['magic'] == 'feedfacf' and int(v['cputype'], 16) == row['mach_o_cpu'] for v in report['key_binaries'].values()))
+
+
+def inspect_import(root, row, jobs, module_path=None):
+    """An imported runtime, checked with no manifest (the import route of every kit). The structure checks (structure_ok), then
+    the runtime's fingerprint: the tree's canonical base-layer inventory (path, kind, exec bit, size, sha256, link text of every
+    entry) must have the digest the runtime descriptor pins (pins.base_layer.inventory_sha256). A match means every byte, link and
+    path equals the runtime that digest was taken from; a mismatch cannot name the entry that differs, since no list ships.
+    Every file is read once; the hashes are reused by the seal. Returns (report, {relative path: sha256})."""
+    t0 = time.monotonic()
+    m, _ = base_layer_module(module_path)
+    pin = row.get('inventory_sha256')
+    walked, other = {}, 0
+    for parent, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs + files:
+            path = os.path.join(parent, name)
+            s = os.lstat(path)
+            if s.st_uid != os.geteuid():   # every entry is the importer's own copy (REVIEW-2198 R1)
+                raise SetupError('the import copy holds %s, owned by uid %d, not by this account' % (os.path.relpath(path, root), s.st_uid))
+            if stat.S_ISDIR(s.st_mode) or stat.S_ISREG(s.st_mode) or stat.S_ISLNK(s.st_mode):
+                walked[os.path.relpath(path, root)] = s
+            else:
+                other += 1
+    census = dict.fromkeys(MACHO_KINDS, 0)
+    shas, lock = {}, threading.Lock()
+
+    def hasher(path):
+        h = hashlib.sha256()
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f:
+            head = f.read(1 << 20)
+            h.update(head)
+            while b := f.read(1 << 22):
+                h.update(b)
+        with lock:
+            census[macho_kind(head, row)] += 1
+            shas[os.path.relpath(path, root)] = h.hexdigest()
+        return h.hexdigest()
+
+    inventory, digest = m.tree_inventory(root, jobs, walked=walked, hasher=hasher)
+    sv, key_bins = system_version(root)
+    counts = {t: sum(1 for i in inventory if i['t'] == t) for t in ('f', 'd', 'l')}
+    report = {
+        'seconds': time.monotonic() - t0, 'check': 'fingerprint',
+        'entries': len(inventory), 'files': counts['f'], 'directories': counts['d'], 'symlinks': counts['l'],
+        'other_types': other, 'bytes': sum(i.get('s', 0) for i in inventory), 'runtime_bytes': row['runtime_bytes'],
+        'inventory_sha256': digest, 'inventory_pin': pin, 'files_sha256_checked': len(shas),
+        'system_version': sv, 'mach_o_census': census, 'key_binaries': key_bins,
+    }
+    structure = structure_ok(report, row)
+    report['ok'] = bool(pin) and digest == pin and structure
+    if not pin:
+        report['failure'] = 'this kit pins no fingerprint for the %s runtime: it cannot check an import of it' % row['build']
+    elif not structure:
+        report['failure'] = ('the imported runtime is not iOS %s (%s) arm64: it is %s %s (%s), %d special files, Mach-O %s'
+                             % (row['version'], row['build'], sv.get('ProductName'), sv.get('ProductVersion'),
+                                sv.get('ProductBuildVersion'), other, json.dumps(census)))
+    elif not report['ok']:
+        report['failure'] = ('the imported runtime differs from the iOS %s (%s) runtime this kit was tested with (fingerprint %s, '
+                             'expected %s; %s entries, %s bytes, expected %s bytes). Copy it again from Apple\'s .dmg or with tar '
+                             '(INSTALL.md "Bring your own runtime")' % (row['version'], row['build'], digest[:12], pin[:12],
+                                                                        '{:,}'.format(len(inventory)), '{:,}'.format(report['bytes']),
+                                                                        '{:,}'.format(row['runtime_bytes'])))
+    return report, shas
+
+
 def layer_manifest_pin(m, build):
     """The full-manifest pin a base_layer.py module holds for a runtime build (older modules: 23F77 only)."""
     pins = getattr(m, 'MANIFESTS', None)
@@ -1098,9 +758,10 @@ def layer_manifest_pin(m, build):
     return m.FULL_MANIFEST if any(r['build'] == build and r['manifest_sha256'] == m.FULL_MANIFEST for r in BUILDS.values()) else None
 
 
-def seal(staging, row, shas, jobs, module_path=None):
-    """Seal staging/{RuntimeRoot} as a base layer. The file hashes from verify_tree() are reused (same process,
-    same untouched tree) so the runtime is read once; anything not in the cache is hashed normally."""
+def seal(staging, row, shas, jobs, module_path=None, manifest=True):
+    """Seal staging/{RuntimeRoot} as a base layer: against the pinned manifest (the download route), or with manifest=None
+    against the runtime's fingerprint (an import). The file hashes from the check before are reused (same process, same
+    untouched tree) so the runtime is read once; anything not in the cache is hashed normally."""
     m, src = base_layer_module(module_path)
     if layer_manifest_pin(m, row['build']) != row['manifest_sha256']:
         raise SetupError('base_layer.py pins a different manifest')
@@ -1114,8 +775,8 @@ def seal(staging, row, shas, jobs, module_path=None):
 
     m.sha = sha
     try:
-        manifest = SETUP_DATA / row['manifest']
-        digest, record = m.make(staging, manifest, label='frostline setup %s (%s %s %s)' % (VERSION, row['platform'], row['version'], row['build']), jobs=jobs)
+        digest, record = m.make(staging, SETUP_DATA / row['manifest'] if manifest else None, inventory_pin=row.get('inventory_sha256'),
+                                label='frostline setup %s (%s %s %s)' % (VERSION, row['platform'], row['version'], row['build']), jobs=jobs)
     finally:
         m.sha = real_sha
     m.verify(staging, digest)
@@ -1191,6 +852,11 @@ def publish(cache, key, staging, provenance):
 RUNTIME_TOOLS = ('update_dyld_sim_shared_cache', 'dylib-order.txt', 'dirty-data-segments-order.txt')
 
 
+def tools_digest(sources: dict) -> str:
+    """The runtime tools' one pinned digest (runtime descriptor pins.runtime_tools.sha256): name, size and sha256 of each."""
+    return hashlib.sha256(''.join('%s\t%d\t%s\n' % (n, sources[n]['bytes'], sources[n]['sha256']) for n in RUNTIME_TOOLS).encode()).hexdigest()
+
+
 def retarget_builder(data):
     """lab 4 L4-0066: the runtime ships its shared-cache builder as a macOS (platform 1) arm64 tool linked against the
     versioned macOS Foundation/CoreFoundation paths. Under Darling it runs as a simulator process: a derived copy with
@@ -1238,20 +904,11 @@ def extract_runtime_tools(row, sevenz, dmg, work, apart: Path | None = None):
 
 def runtime_tools(row, extracted, meta, layer, receipt_sha):
     """lab 4 L4-0066: keep the runtime's shared-cache builder and order files (outside RuntimeRoot, which setup used
-    to discard), verified against the pinned full manifest, plus the derived simulator builder, next to the layer at
+    to discard), verified against the runtime tools digest the kit pins, plus the derived simulator builder, next to the layer at
     <layer>.tools with a receipt bound to the runtime receipt. frostline prewarm builds the cache from them; nothing
     is shipped."""
-    pins = {}
-    with lzma.open(SETUP_DATA / row['manifest'], 'rt') as f:
-        for line in f:
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            if r.get('path') in ['Contents/Resources/' + n for n in RUNTIME_TOOLS]:
-                pins[r['path'].rsplit('/', 1)[1]] = r
-    if sorted(pins) != sorted(RUNTIME_TOOLS):
-        raise SetupError('the pinned manifest lacks the runtime tools')
+    if not row.get('runtime_tools_sha256'):
+        raise SetupError('this kit pins no runtime tools for the %s runtime' % row['build'])
     final = Path(str(layer) + '.tools')
     staging = Path(str(layer) + '.tools.staging-%d' % os.getpid())
     staging.mkdir(mode=0o700)
@@ -1262,9 +919,11 @@ def runtime_tools(row, extracted, meta, layer, receipt_sha):
             if not stat.S_ISREG(os.lstat(src).st_mode):
                 raise SetupError(f'runtime tool {n} is no plain file')
             shutil.copyfile(src, staging / n, follow_symlinks=False)
-            if (staging / n).stat().st_size != pins[n]['size'] or sha_file(staging / n) != pins[n]['sha256']:
-                raise SetupError('runtime tool %s differs from the pinned manifest' % n)
-            sources[n] = {'sha256': pins[n]['sha256'], 'bytes': pins[n]['size']}
+            if not stat.S_ISREG(os.lstat(staging / n).st_mode):
+                raise SetupError(f'runtime tool {n} is no plain file')
+            sources[n] = {'sha256': sha_file(staging / n), 'bytes': os.lstat(staging / n).st_size}
+        if tools_digest(sources) != row['runtime_tools_sha256']:
+            raise SetupError('the runtime tools differ from the ones this kit pins (pins.runtime_tools)')
         builder, changes = retarget_builder((staging / RUNTIME_TOOLS[0]).read_bytes())
         (staging / RUNTIME_TOOLS[0]).unlink()
         (staging / 'update_dyld_sim_shared_cache.sim').write_bytes(builder)
@@ -1272,7 +931,7 @@ def runtime_tools(row, extracted, meta, layer, receipt_sha):
             (staging / n).chmod(0o555 if n.endswith('.sim') else 0o444)
             files[n] = {'sha256': sha_file(staging / n), 'bytes': (staging / n).stat().st_size}
         receipt = {'kind': 'frostline-runtime-tools', 'key': row.get('build'), 'runtime_receipt_sha256': receipt_sha,
-                   'manifest_sha256': row['manifest_sha256'], 'archive_sha256': row['archive_sha256'], 'sources': sources,
+                   'manifest_sha256': row['manifest_sha256'], 'tools_sha256': row['runtime_tools_sha256'], 'sources': sources,
                    'files': files, 'builder_retarget': changes, 'extract': meta}
         (staging / 'receipt.json').write_text(json.dumps(receipt, indent=1, sort_keys=True) + '\n')
         (staging / 'receipt.json').chmod(0o444)
@@ -1304,6 +963,26 @@ def discard_unpack(log_to: Path, staging: Path, work: 'Work', error: Exception) 
     return SetupError(said)
 
 
+def already_set_up(cache, key, row, ui) -> dict:
+    """The runtime is set up (every route, every kit): check its pins (receipt, inventory, root) in under a second and keep it.
+    The full metadata walk (727k entries, ~60 s cold) is `frostline setup --verify`, and every launch re-checks the layer anyway."""
+    rt = cache / 'runtimes'
+    with cache_lock(cache):
+        prov = json.loads((rt / (key + '.setup.json')).read_text())
+        with ui.stage('Check the installed runtime') as st:
+            d = rt / key
+            if sha_file(d / 'receipt.json') != prov['receipt_sha256']:
+                raise SetupError('the installed runtime\'s receipt changed since setup (frostline setup --force)')
+            rec = json.loads((d / 'receipt.json').read_text())
+            if sha_file(d / 'inventory.jsonl.xz') != rec.get('inventory_xz_sha256') or not (d / 'RuntimeRoot').is_dir():
+                raise SetupError('the installed runtime is incomplete (frostline setup --force)')
+            if layer_root_private(d):   # lab 4 L4-0118: a layer set up before this fix
+                prov['layer_root_mode_fixed'] = True
+            st.ok('iOS %s (%s), receipt %s' % (row['version'], row['build'], prov['receipt_sha256'][:12]))
+    prov['already'] = True
+    return prov
+
+
 def run_setup(a):
     """The file-based path (canon4.8..4.11): archive, decrypted AA and DMG on disk, ipsw + 7-Zip, separate verify."""
     key, row = select(a)
@@ -1314,13 +993,6 @@ def run_setup(a):
     rt.mkdir(parents=True, exist_ok=True)
     with cache_lock(cache):
         layer_root_private(rt)
-        prov_path = rt / (key + '.setup.json')
-        if (rt / key).exists() and prov_path.exists() and not a.force:
-            prov = json.loads(prov_path.read_text())
-            m, _ = base_layer_module(a.base_layer_module)
-            m.verify(rt / key, prov['receipt_sha256'])
-            log('%s already set up (receipt %s); --force to redo' % (key, prov['receipt_sha256'][:12]))
-            return prov
         t_start = time.monotonic()
         sampler = DiskSampler(cache)
         work = Work(cache, key)
@@ -1332,7 +1004,6 @@ def run_setup(a):
                 'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': os.uname().machine}
         staging = rt / ('.staging-' + key)
         try:
-            manifest = load_manifest(row)
             if a.import_from:
                 prov['source'] = 'import'
                 src = locate_import(Path(a.import_from).expanduser().resolve(), row)
@@ -1355,117 +1026,43 @@ def run_setup(a):
                         except (SetupError, OSError) as error:
                             st['tools_error'] = str(error)
                     else:
-                        p = subprocess.run(['cp', '-a', '--reflink=auto', str(src), str(staging / 'RuntimeRoot')],
+                        # root's own files: no owner, xattr or file capability of the source survives (REVIEW-2198 R1)
+                        p = subprocess.run(['cp', *ROOT_COPY, str(src), str(staging / 'RuntimeRoot')],
                                            stderr=subprocess.PIPE, text=True)
                         if p.returncode:
                             raise SetupError('copy failed: ' + p.stderr[-400:])
+                        beside = [src.parent / n for n in RUNTIME_TOOLS if (src.parent / n).is_file()]
+                        if len(beside) == len(RUNTIME_TOOLS):   # a .simruntime keeps its shared-cache builder beside RuntimeRoot
+                            got = work.dir / 'tools-copy'
+                            if got.exists():
+                                force_rmtree(got)
+                            got.mkdir()
+                            p = subprocess.run(['cp', *ROOT_COPY, *map(str, beside), str(got)], stderr=subprocess.PIPE, text=True)
+                            if p.returncode:
+                                st['tools_error'] = 'runtime tools copy failed: ' + p.stderr[-400:]
+                            else:
+                                st['tools_extracted'] = str(got)
                 except (SetupError, OSError) as error:
                     raise discard_unpack(rt / (key + '.extract-failed.log'), staging, work, error) from error
                 timings['import_copy'] = {'seconds': time.monotonic() - t}
             else:
-                prov['source'] = 'apple-mobileasset-anonymous'
-                tl = tools(cache, a.tools_dir)
-                prov['tools'] = {n: {'path': str(p), 'sha256': sha_file(p)} for n, p in tl.items()}
-                ctx = apple_ctx(tl['apple_root_ca'])
-                archive = work.dir / 'archive.aar'
-                aa_dir = work.dir / 'decrypted'
-                dmg = work.dir / 'runtime.dmg'
-                key_box = {}
-
-                def url_fn():
-                    rec, url, k = resolve(row, ctx)
-                    key_box['k'] = k
-                    prov['asset'] = rec
-                    return url
-
-                if st.get('stage') in (None, 'download', 'decrypt'):
-                    ipsw = pinned_tool('ipsw', load_tools_table()['tools']['ipsw'], cache, a.tools_dir)
-                    prov['tools']['ipsw'] = {'path': str(ipsw), 'sha256': sha_file(ipsw)}
-                if st.get('stage') in (None, 'download'):
-                    st['stage'] = 'download'; _progress('download')
-                    work.save()
-                    have = (archive.stat().st_size if archive.exists() else 0) + \
-                        ((work.dir / 'archive.aar.part').stat().st_size if (work.dir / 'archive.aar.part').exists() else 0)
-                    need(cache, row['archive_bytes'] - have, min_free, 'download')
-                    timings['download'] = download(url_fn, archive, row, st, work.save)
-                    st['stage'] = 'decrypt'; _progress('decrypt')
-                    work.save()
-                if st['stage'] == 'decrypt':
-                    if 'k' not in key_box:
-                        url_fn()
-                    need(cache, row['archive_bytes'], min_free, 'decrypt')
-                    aa, meta = decrypt(ipsw, archive, aa_dir, key_box.pop('k'), work.dir, work.dir / 'decrypt.log', min(4, jobs))
-                    timings['decrypt'] = meta
-                    st['aa'] = str(aa)
-                    st['stage'] = 'unpack'; _progress('unpack')
-                    work.save()
-                    if not a.keep_archive:
-                        archive.unlink()
-                key_box.clear()
-                if st['stage'] == 'unpack':
-                    need(cache, row['dmg_bytes'], min_free, 'unpack')
-                    meta = unpack_dmg(st['aa'], row['dmg_member'], dmg, jobs)
-                    if dmg.stat().st_size != row['dmg_bytes']:
-                        raise SetupError('DMG size %d differs from pinned %d' % (dmg.stat().st_size, row['dmg_bytes']))
-                    timings['unpack'] = meta
-                    shutil.rmtree(aa_dir)
-                    st['stage'] = 'extract'; _progress('extract')
-                    work.save()
-                if st['stage'] == 'extract':
-                    need(cache, row['runtime_bytes'] * 1.1, min_free, 'extract')
-                    if staging.exists():
-                        force_rmtree(staging)
-                    staging.mkdir(mode=0o700)
-                    try:
-                        vol, meta = extract_root(tl['7zip'], dmg, work.dir / 'volume', row['volume_runtime_root'], work.dir / 'extract.log')
-                    except (SetupError, OSError) as error:
-                        raise discard_unpack(rt / (key + '.extract-failed.log'), staging, work, error) from error
-                    os.rename(vol, staging / 'RuntimeRoot')
-                    force_rmtree(work.dir / 'volume')
-                    timings['extract'] = meta
-                    try:   # lab 4 L4-0066: the runtime tools, taken from the DMG before it goes (published after the seal)
-                        extracted, tools_meta = extract_runtime_tools(row, tl['7zip'], dmg, work.dir)
-                        st['tools_extracted'], st['tools_meta'] = str(extracted), tools_meta
-                    except (SetupError, OSError) as error:
-                        st['tools_error'] = str(error)
-                    if not a.keep_archive:
-                        dmg.unlink()
-                    st['stage'] = 'verify'; _progress('verify')
-                    work.save()
+                _fetch(row).download_tree(a, row, key, cache, rt, work, st, prov, timings, staging, jobs, min_free)
             root = staging / 'RuntimeRoot'
-            # Normalise ownership-independent permissions so every entry is readable for hashing. Never for an import: its names
-            # and modes came from elsewhere, root reads every one, and a chmod by path can be led through a swapped link.
-            if prov['source'] != 'import':
-                for parent, dirs, files in os.walk(root):
-                    for d in dirs:
-                        p = os.path.join(parent, d)
-                        if not os.path.islink(p):
-                            os.chmod(p, os.lstat(p).st_mode | 0o700)
-                    for fn in files:
-                        p = os.path.join(parent, fn)
-                        s = os.lstat(p)
-                        if stat.S_ISREG(s.st_mode) and not s.st_mode & 0o400:
-                            os.chmod(p, s.st_mode | 0o600)
-            if prov['source'] != 'import' or str(prov.get('import_from', '')).endswith('.dmg'):
-                prov['absolute_symlinks_unprefixed'] = fix_7z_absolute_links(root, work.dir / 'volume')
-            prov['restored_symlinks'] = restore_links(root, manifest)
-            # Empty manifest directories absent from the tree (a Mac delta copy omits them) carry no content: create them.
-            empty = sorted(rel for rel, r in manifest.items() if r[0] == 'd' and not os.path.lexists(root / rel))
-            for rel in empty:
-                inside(root, rel).mkdir(parents=True, exist_ok=True)
-            prov['created_empty_dirs'] = len(empty)
-            report, shas = verify_tree(root, manifest, row, jobs)
+            if prov['source'] == 'import':
+                if src.suffix == '.dmg':
+                    prov['absolute_symlinks_unprefixed'] = fix_7z_absolute_links(root, work.dir / 'volume')
+                report, shas = inspect_import(root, row, jobs, a.base_layer_module)
+            else:
+                report, shas = _fetch(row).verify_download(root, row, work, prov, jobs)
             timings['verify'] = {'seconds': report['seconds']}
-            del manifest
             prov['verification'] = report
             if not report['ok']:
                 atomic_write(work.dir / 'verification-failed.json', json.dumps(report, indent=1))
                 if prov['source'] == 'import':   # every import copies afresh: nothing in this tree is used again
                     force_rmtree(staging)
-                raise SetupError('verification failed: %s' % json.dumps({k: report[k] for k in (
-                    'missing', 'extra', 'type_mismatch', 'size_mismatch', 'sha256_mismatch', 'symlink_target_mismatch')}))
+                raise SetupError(report['failure'])
             t = time.monotonic()
-            digest, record, bl_src, bl_sha = seal(staging, row, shas, jobs, a.base_layer_module)
+            digest, record, bl_src, bl_sha = seal(staging, row, shas, jobs, a.base_layer_module, manifest=prov['source'] != 'import')
             timings['seal'] = {'seconds': time.monotonic() - t}
             prov.update({'receipt_sha256': digest, 'base_layer_module': bl_src, 'base_layer_module_sha256': bl_sha,
                          'complete': record['complete'], 'entries': record['entries'], 'files': record['files'],
@@ -1503,10 +1100,8 @@ def run_setup(a):
                 sampler.stop()
 
 
-# ------------------------------------------------------------------------------------------------- devx stream path
-# DX-0001/0002 (a private note): one streaming pass from Apple to a verified tree, then a fused seal. The legacy path
-# (run_setup) is kept and used when the stream path cannot run here (no libcrypto, no LZFSE decoder, an AEA
-# feature it does not implement).
+# ------------------------------------------------------------------------------------------ manifest-based seal helpers
+# The download route's stream path (frostline_fetch.run_setup_stream) and the state/image routes seal from the pinned manifest.
 
 def load_manifest_mtimes(row):
     """rel -> (kind, size, sha256, target, exec, mtime_ns) plus the raw rows the inventory needs (one decompression)."""
@@ -1634,10 +1229,6 @@ class _NullStage:
     note = ok = warn = failed = progress
 
 
-class Fallback(Exception):
-    """The stream path cannot run here: the caller runs the legacy file path (outside the cache lock)."""
-
-
 LAB2_VERIFY = {}
 
 
@@ -1706,18 +1297,6 @@ def start_lab2_check():
     LAB2_VERIFY['thread'].start()
 
 
-def stream_available(cache, tools_dir, ui):
-    sys.path.insert(0, str(HERE))
-    import frostline_stream as FS
-    if not FS.available():
-        ui.detail('stream path off: no usable libcrypto (AES-CTR, SHA-256) through ctypes')
-        return None, None
-    lz = FS.lzfse_library(cache / 'tools', log=ui.detail)
-    if lz is None:
-        return None, None
-    return FS, lz
-
-
 def lab2_verifier(m, bl_src, final, digest, box2):
     """canon4.24: lab 2's check of a just-published layer (the stream path's closure, shared with --import)."""
     def lab2_verify():
@@ -1756,299 +1335,6 @@ def lab2_verifier(m, bl_src, final, digest, box2):
         except Exception as e:   # noqa: BLE001 - reported below
             box2['error'] = repr(e)
     return lab2_verify
-
-
-def apfs_layout(row):
-    """Read the pinned stream-APFS layout or return the reason to use a DMG."""
-    rel = row.get('apfs_layout')
-    if not rel:
-        return None, 'no layout for this build'
-    path = SETUP_DATA / rel
-    try:
-        blob = path.read_bytes()
-    except OSError:
-        return None, 'layout file missing (%s)' % path.name
-    pinned = row.get('apfs_layout_sha256')
-    if hashlib.sha256(blob).hexdigest() != pinned:
-        return None, 'layout file differs from its pin'
-    sys.path.insert(0, str(HERE))
-    try:
-        import frostline_apfs as FA
-        L = FA.Layout(blob)
-        L.check_row(row)
-        L.blob_bytes = len(blob)
-    except Exception as e:   # noqa: BLE001 - any trouble: the DMG path
-        return None, 'layout unusable (%s)' % e
-    return (FA, L), None
-
-
-def run_setup_stream(a, ui):
-    """frostline setup: download -> verified tree -> sealed layer -> launch inputs, with progress on `ui`."""
-    key, row = select(a)
-    cache = cache_root(a.cache_dir)
-    min_free = int(a.min_free_gb * 1e9)
-    jobs = a.jobs or max(2, min(8, len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 2)))
-    rt = cache / 'runtimes'
-    rt.mkdir(parents=True, exist_ok=True)
-    with cache_lock(cache):
-        layer_root_private(rt)
-        prov_path = rt / (key + '.setup.json')
-        if (rt / key).exists() and prov_path.exists() and not a.force:
-            prov = json.loads(prov_path.read_text())
-            with ui.stage('Check the installed runtime') as st:
-                # devx: a re-run checks the pins (receipt, inventory, root) in under a second; the full metadata walk
-                # (727k entries, ~60 s cold) is `frostline setup --verify`, and every launch re-checks the layer anyway.
-                d = rt / key
-                if sha_file(d / 'receipt.json') != prov['receipt_sha256']:
-                    raise SetupError('the installed runtime\'s receipt changed since setup (frostline setup --force)')
-                rec = json.loads((d / 'receipt.json').read_text())
-                if sha_file(d / 'inventory.jsonl.xz') != rec.get('inventory_xz_sha256') or not (d / 'RuntimeRoot').is_dir():
-                    raise SetupError('the installed runtime is incomplete (frostline setup --force)')
-                if layer_root_private(d):   # lab 4 L4-0118: a layer set up before this fix
-                    prov['layer_root_mode_fixed'] = True
-                st.ok('iOS %s (%s), receipt %s' % (row['version'], row['build'], prov['receipt_sha256'][:12]))
-            prov['already'] = True
-            return prov
-        FS, lz = stream_available(cache, a.tools_dir, ui)
-        if FS is None:
-            raise Fallback('stream path unavailable here')
-        t_start = time.monotonic()
-        sampler = DiskSampler(cache)
-        work = Work(cache, key)
-        st_ = work.state
-        st_.setdefault('key', key)
-        if st_.get('stage') not in (None, 'stream', 'stream-apfs', 'extract', 'seal'):
-            st_.clear()   # a legacy run's state: the stream path starts over (the legacy intermediates are removed)
-            for n in ('archive.aar', 'archive.aar.part', 'decrypted', 'runtime.dmg'):
-                p = work.dir / n
-                if p.is_dir():
-                    force_rmtree(p)
-                elif p.exists():
-                    p.unlink()
-        st_.setdefault('stage', 'stream')
-        timings = {}
-        prov = {'kind': 'frostline-setup', 'setup_version': VERSION, 'pipeline': 'stream', 'key': key, 'build': row['build'],
-                'version': row['version'], 'arch': row['arch'], 'platform': row['platform'], 'source': 'apple-mobileasset-anonymous',
-                'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': os.uname().machine, 'jobs': jobs}
-        staging = rt / ('.staging-' + key)
-        dmg = work.dir / 'runtime.dmg'
-        entry_stats = None
-        tools_apfs = work.dir / 'tools-apfs'
-        if st_.get('stage') == 'stream-apfs':   # an interrupted stream-APFS run has no checkpoint: start over
-            st_['stage'] = 'stream'
-            st_.pop('stream', None)
-        apfs, apfs_why = (None, 'resuming a DMG download') if st_.get('stream') else apfs_layout(row)
-        prov['stream_apfs'] = {'used': False, 'why_not': apfs_why}
-        # canon4.37.8: the record says which unpack mode was asked for, by whom, and which one ran (4.37.7's install
-        # gate could not tell the two kinds of install apart from the record)
-        prov['unpack_mode'] = {'asked': 'stream-apfs', 'asked_by': 'default', 'ran': 'dmg', 'why_dmg': apfs_why}
-        try:
-            tl = tools(cache, a.tools_dir)
-            prov['tools'] = {n: {'path': str(p), 'sha256': sha_file(p)} for n, p in tl.items()}
-            prov['tools']['lzfse_decoder'] = {'source': FS.LZFSE_SRC['url'], 'source_sha256': FS.LZFSE_SRC['sha256']}
-            mbox = {}
-            mthread = threading.Thread(target=lambda: mbox.update(m=load_manifest_mtimes(row)), daemon=True)
-            mthread.start()   # 5 s of xz + JSON, overlapped with the download
-            # ---- 1a. canon4.26 goal 4: Apple -> verified RuntimeRoot in one pass (no DMG on disk); any layout
-            # disagreement discards the tree and falls through to the DMG path below (a second download)
-            if st_['stage'] == 'stream' and apfs is not None:
-                FA, layout = apfs
-                if staging.exists():
-                    with ui.stage('Clean up an interrupted unpack'):
-                        force_rmtree(staging)
-                if tools_apfs.exists():
-                    force_rmtree(tools_apfs)
-                need(cache, row['runtime_bytes'] * 1.05, min_free, 'setup')
-                staging.mkdir()
-                (staging / 'RuntimeRoot').mkdir(0o755)
-                os.chmod(staging / 'RuntimeRoot', 0o755)
-                st_['stage'] = 'stream-apfs'
-                work.save()
-                ctx = apple_ctx(tl['apple_root_ca'])
-                abox = {}
-
-                def a_url_fn():
-                    rec, url, k = resolve(row, ctx)
-                    abox['k'] = k
-                    prov['asset'] = rec
-                    return url
-
-                def a_key_fn():
-                    if 'k' not in abox:
-                        a_url_fn()
-                    return base64.b64decode(abox.pop('k'))
-
-                def manifest_fn():
-                    mthread.join()
-                    if 'm' not in mbox:
-                        raise SetupError('vendored manifest differs from its pin')
-                    return mbox['m']
-
-                fell_back = None
-                with ui.stage('Download and unpack from Apple', row['archive_bytes'], 'bytes') as stg:
-                    sink = FA.ApfsSink(layout, staging / 'RuntimeRoot', tools_apfs, manifest_fn, lzfse=lz, jobs=jobs,
-                                       writers=min(4, jobs), log=stg.note)
-                    try:
-                        r = FS.stream_to_dmg(a_url_fn, a_key_fn, row, str(dmg), st_, work.save, jobs=jobs, conns=a.connections,
-                                             progress=lambda d, t: stg.progress(d, t), log=stg.note, lzfse=lz, sink=sink)
-                    except FA.LayoutError as e:
-                        fell_back = str(e)
-                        stg.warn('the pinned layout does not match this download (%s); taking the DMG path' % fell_back[:160])
-                    except FS.Unsupported as e:
-                        fell_back = str(e)
-                        stg.warn('switching to the DMG path: %s' % e)
-                    except FS.StreamError as e:
-                        raise SetupError(str(e))
-                    finally:
-                        abox.clear()
-                    if fell_back is None:
-                        rep = r.pop('apfs')
-                        entry_stats = rep.pop('stats', None)
-                        timings['stream'] = r
-                        timings['extract'] = {'seconds': r.get('apfs_finish_seconds', 0), 'overlapped_with_download': True}
-                        prov['verification'] = rep
-                        prov['stream_apfs'] = {'used': True, 'layout_sha256': row['apfs_layout_sha256'],
-                                               'layout_bytes': getattr(layout, 'blob_bytes', None), 'finish_seconds': r.get('apfs_finish_seconds')}
-                        prov['unpack_mode'].update(ran='stream-apfs', why_dmg=None)
-                        stg.ok('%s in %s (%s/s) · {:,} files, all match Apple\'s manifest'.format(rep['files_sha256_checked'])
-                               % (_hb(row['archive_bytes']), _ht(r['seconds']), _hb(r['bytes_transferred'] / max(r['seconds'], 1e-6))))
-                if fell_back is not None:
-                    prov['stream_apfs'] = {'used': False, 'fell_back': fell_back[:500]}
-                    prov['unpack_mode'].update(ran='dmg', why_dmg='fell back: ' + fell_back[:300])
-                    with ui.stage('Clean up the stream unpack'):
-                        force_rmtree(staging)
-                        if tools_apfs.exists():
-                            force_rmtree(tools_apfs)
-                    st_.clear()
-                    st_.update(key=key, stage='stream')
-                    work.save()
-                else:
-                    st_['stage'] = 'seal'
-                    st_['tools_apfs'] = str(tools_apfs)
-                    work.save()
-            # ---- 1. Apple -> DMG (one pass: download, AEA decrypt, AppleArchive/PBZX unpack)
-            if st_['stage'] == 'stream':
-                have = dmg.with_name(dmg.name + '.part').stat().st_size if dmg.with_name(dmg.name + '.part').exists() else 0
-                need(cache, row['dmg_bytes'] - have + row['runtime_bytes'] * 1.05, min_free, 'setup')
-                ctx = apple_ctx(tl['apple_root_ca'])
-                box = {}
-
-                def url_fn():
-                    rec, url, k = resolve(row, ctx)
-                    box['k'] = k
-                    prov['asset'] = rec
-                    return url
-
-                def key_fn():
-                    if 'k' not in box:
-                        url_fn()
-                    return base64.b64decode(box.pop('k'))
-
-                resumed = st_.get('stream', {}).get('cipher', 0)
-                with ui.stage('Download from Apple', row['archive_bytes'], 'bytes') as stg:
-                    stg.note('iOS %s, %s from Apple; the next step (unpack) is usually the longest' % (row['version'], _hb(row['archive_bytes'])))
-                    if resumed:
-                        stg.note('resuming at %.2f GB' % (resumed / 1e9))
-                    try:
-                        r = FS.stream_to_dmg(url_fn, key_fn, row, str(dmg), st_, work.save, jobs=jobs, conns=a.connections,
-                                             progress=lambda d, t: stg.progress(d, t), log=stg.note, lzfse=lz)
-                    except FS.Unsupported as e:
-                        stg.warn('switching to the file path: %s' % e)
-                        box.clear()
-                        work.state.clear()
-                        work.save()
-                        raise Fallback(str(e))
-                    except FS.StreamError as e:
-                        raise SetupError(str(e))
-                    box.clear()
-                    timings['stream'] = r
-                    stg.ok('%s in %s (%s/s)%s' % (_hb(row['archive_bytes']), _ht(r['seconds']),
-                                                  _hb(r['bytes_transferred'] / max(r['seconds'], 1e-6)),
-                                                  ', resumed' if r['resumed_from'] else ''))
-                st_['stage'] = 'extract'
-                work.save()
-            mthread.join()
-            if 'm' not in mbox:
-                raise SetupError('vendored manifest differs from its pin')
-            manifest = mbox.pop('m')
-            # ---- 2. DMG -> verified RuntimeRoot (in-flight verification against the manifest)
-            if st_['stage'] == 'extract':
-                sys.path.insert(0, str(HERE))
-                import frostline_extract as FX
-                if staging.exists():
-                    with ui.stage('Clean up an interrupted unpack'):
-                        force_rmtree(staging)
-                staging.mkdir()
-                need(cache, row['runtime_bytes'] * 1.02, min_free, 'unpack')
-                with ui.stage('Unpack and check', row['runtime_bytes'], 'bytes') as stg:
-                    stg.note('writing {:,} files and checking each against Apple\'s manifest: on most disks the slowest step'.format(
-                        sum(1 for v in manifest.values() if v[0] == 'f')))
-                    rep = FX.extract(tl['7zip'], dmg, row['volume_runtime_root'], staging / 'RuntimeRoot', manifest,
-                                     jobs=min(4, jobs), progress=lambda d, t, n: stg.progress(d, t, '{:,} files'.format(n)), log=stg.note)
-                    entry_stats = rep.pop('stats', None)
-                    prov['verification'] = rep
-                    timings['extract'] = {'seconds': rep['seconds']}
-                    if not rep['ok']:
-                        atomic_write(work.dir / 'verification-failed.json', json.dumps(rep, indent=1))
-                        raise SetupError('verification failed: %s' % json.dumps({k: rep[k] for k in (
-                            'missing', 'extra', 'type_mismatch', 'size_mismatch', 'sha256_mismatch', 'symlink_target_mismatch')}))
-                    stg.ok('{:,} files in {} · all match Apple\'s manifest'.format(rep['files_sha256_checked'], _ht(rep['seconds'])))
-                prov['created_empty_dirs'] = rep.get('created_empty_dirs', 0)
-                st_['stage'] = 'seal'
-                work.save()
-            # ---- 3. seal + publish; lab 2's verify runs beside derive
-            with ui.stage('Seal') as stg:
-                t = time.monotonic()
-                digest, record, m, bl_src, bl_sha = seal_fast(staging, row, manifest, a.base_layer_module,
-                                                               stats=entry_stats)
-                del manifest
-                timings['seal'] = {'seconds': time.monotonic() - t}
-                prov.update({'receipt_sha256': digest, 'base_layer_module': bl_src, 'base_layer_module_sha256': bl_sha,
-                             'complete': record['complete'], 'entries': record['entries'], 'files': record['files'],
-                             'symlinks': record['symlinks'], 'directories': record['directories'], 'bytes': record['bytes'],
-                             'inventory_sha256': record['inventory_sha256'], 'stat_digest': record['stat_digest']})
-                stg.ok('receipt %s' % digest[:12])
-            prov['disk'] = sampler.stop()
-            sampler = None
-            prov['timings'] = timings
-            prov['total_seconds'] = time.monotonic() - t_start
-            prov['finished_utc'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-            final = publish(cache, key, staging, prov)
-            box2 = {}
-            lab2_verify = lab2_verifier(m, bl_src, final, digest, box2)
-
-            # lab 2's own check of the sealed layer, beside the runtime tools and the derive (canon4.15: before the prewarm;
-            # MEASURED fresh VM, the two cold metadata walks side by side cost 62.6 s instead of 17.5 s). canon4.23: it now
-            # leaves the launch's records behind, so the prewarm launch does not repeat it.
-            LAB2_VERIFY.update(run=lab2_verify, box=box2, root=str(final / 'RuntimeRoot'))
-            # canon4.23: start it now, not after the runtime tools stage: it reads only the published layer; the tools stage
-            # writes <layer>.tools beside it (not inside it: the custody identities and fast key stay as recorded)
-            start_lab2_check()
-            # canon4.12 (lab 4 L4-0066/0067): the runtime's shared-cache builder and order files, from the DMG before it goes,
-            # verified against the pinned manifest and published next to the sealed layer (<layer>.tools, receipt bound to the
-            # layer receipt). A failure is recorded and setup still succeeds: launches then run without a cache.
-            with ui.stage('Runtime tools') as stg:
-                try:
-                    if st_.get('tools_apfs') and not dmg.exists():   # canon4.26: written by the stream-APFS install
-                        extracted, tools_meta = Path(st_['tools_apfs']), {'pipeline': 'stream-apfs'}
-                    else:
-                        extracted, tools_meta = extract_runtime_tools(row, tl['7zip'], dmg, work.dir)
-                    prov['runtime_tools'] = runtime_tools(row, extracted, tools_meta, final, digest)
-                    stg.ok('shared-cache builder and order files checked')
-                except (SetupError, OSError, KeyError) as error:
-                    prov['runtime_tools'] = {'error': str(error)}
-                    stg.warn('not available (%s); apps launch without the shared cache' % str(error)[:100])
-                atomic_write(cache / 'runtimes' / (key + '.setup.json'), json.dumps(prov, indent=1, sort_keys=True) + '\n')
-            if dmg.exists() and not a.keep_archive:
-                dmg.unlink()
-            if not a.keep_work:
-                force_rmtree(work.dir)
-                with contextlib.suppress(OSError):
-                    (cache / 'work').rmdir()
-            return prov
-        finally:
-            if sampler is not None:
-                sampler.stop()
 
 
 def warm_processes(root, processes=48):
@@ -2395,6 +1681,7 @@ def _kit_version():
 
 def export_state(a, ui):
     key, row = select(a)
+    needs_manifest(row, '--export')
     cache = cache_root(a.cache_dir)
     rt = cache / 'runtimes'
     layer = rt / key
@@ -2554,6 +1841,7 @@ def run_import(a, ui):
     """frostline setup --import FILE: a prepared state from another machine -> this machine's sealed layer + runtime tools
     (then derive, lab 2's verify and the first launch, as after a download)."""
     key, row = select(a)
+    needs_manifest(row, '--import')
     cache = cache_root(a.cache_dir)
     min_free = int(a.min_free_gb * 1e9)
     jobs = a.jobs or max(2, min(8, len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 2)))
@@ -2755,6 +2043,7 @@ def image_layer(cache, key):
 
 def export_image(a, ui):
     key, row = select(a)
+    needs_manifest(row, '--export-image')
     cache = cache_root(a.cache_dir)
     layer = cache / 'runtimes' / key
     pin = image_pin(key)
@@ -2790,6 +2079,7 @@ def export_image(a, ui):
 def run_import_image(a, ui):
     """frostline setup --import-image FILE|-: a kit-pinned runtime image -> this machine's sealed, mounted layer."""
     key, row = select(a)
+    needs_manifest(row, '--import-image')
     cache = cache_root(a.cache_dir)
     min_free = int(a.min_free_gb * 1e9)
     pin = image_pin(key)
@@ -2923,7 +2213,14 @@ def kick_shared_cache(layer):
         return {'error': repr(e)[:200]}
 
 
+# How root copies a runtime folder it is given: links as links, times and hard links kept; owner, group, xattrs, ACLs and file
+# capabilities not (the files are the copier's, modes from its umask plus the source's execute bits; the seal sets the modes).
+ROOT_COPY = ('-R', '-P', '--preserve=timestamps,links', '--reflink=auto')
+
+
 def locate_import(src, row):
+    """The runtime in what the user gave: a .dmg; a .simruntime, RuntimeRoot or a folder holding one; or a folder holding the
+    runtime .dmg, such as the one `xcodebuild -downloadPlatform iOS -exportPath DIR` writes (Xcode 26.4 on: Restore/<n>.dmg)."""
     if src.is_file() and src.suffix == '.dmg':
         return src
     cands = [src, src / 'Contents/Resources/RuntimeRoot', src / 'RuntimeRoot']
@@ -2941,6 +2238,13 @@ def locate_import(src, row):
             if v.get('ProductBuildVersion') != row['build']:
                 raise SetupError('%s is build %s, not %s' % (c, v.get('ProductBuildVersion'), row['build']))
             return c
+    dmgs = []
+    for parent, dirs, files in os.walk(src) if src.is_dir() else ():
+        if parent.count(os.sep) - str(src).count(os.sep) >= 3:
+            dirs[:] = []
+        dmgs += [Path(parent) / f for f in files if f.endswith('.dmg') and not os.path.islink(os.path.join(parent, f))]
+    if dmgs:   # the export folder's other .dmg files are small; the runtime image is the large one
+        return max(dmgs, key=lambda p: p.stat().st_size)
     raise SetupError('no %s RuntimeRoot, .simruntime or .dmg under %s' % (row['build'], src))
 
 
@@ -3024,12 +2328,12 @@ ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voi
     # lab 3 0231: before 'needs ' (disk); a wrong Xcode is not a disk problem
     ('XCTest files this kit pins', "Those aren't the XCTest files of Xcode 26.6 (17F113).",
      None, 'sudo bash /opt/frostline/install/install.sh --yes --xctest-platform PATH/TO/Xcode.app   (Xcode 26.6, copied from a Mac)'),
-    ('gdmf.apple.com unreachable', "Couldn't reach Apple's asset server.",
-     'Setup needs outbound HTTPS to gdmf.apple.com and updates.cdn-apple.com.', 'curl -sI https://gdmf.apple.com && frostline setup'),
+    ('this kit takes the iOS runtime only', 'This kit sets up the iOS runtime only from your own copy.', None,
+     'frostline setup --import-from PATH   (INSTALL.md "Bring your own runtime" has the Mac steps)'),
+    ('differs from the iOS', "Your runtime copy isn't the one this kit was tested with.", None,
+     'frostline setup --force --import-from PATH   (copy it again from Apple\'s .dmg, or with tar)'),
     ('could not prepare pinned setup tool', "A pinned setup tool couldn't be prepared.", None,
      'frostline setup --tools-dir DIR   (for offline setup, see the tool path above)'),
-    ('download failed', "The download from Apple kept failing.",
-     'The connection to updates.cdn-apple.com dropped too often. Progress is kept.', 'frostline setup'),
     ('needs ', 'Not enough free disk space.', None, 'df -h {cache}   (free some space, or: frostline setup --cache-dir /bigger/disk)'),
     ('sha256', "The download didn't match Apple's published checksum.",
      'Nothing was installed. This is usually a damaged transfer.', 'frostline setup --force'),
@@ -3043,7 +2347,11 @@ ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voi
 
 
 def explain(msg, cache):
-    for needle, what, why, nxt in ERRORS:
+    rows = ERRORS
+    if (HERE / 'frostline_fetch.py').is_file():   # the download kit: the download route's own messages first
+        import frostline_fetch
+        rows = frostline_fetch.ERRORS + ERRORS
+    for needle, what, why, nxt in rows:
         if needle in msg:
             return what, why or msg, nxt.format(cache=cache)
     return 'Setup stopped: ' + msg, None, 'frostline setup -v   (then: frostline doctor)'
@@ -3205,7 +2513,8 @@ def main(argv=None):
     try:
         if a.list:
             res = list_rows()
-            ui.result(res, ['%s  iOS %s (%s) %s · %s download%s%s' % (k, v['version'], v['build'], v['arch'], _hb(v['archive_bytes']),
+            ui.result(res, ['%s  iOS %s (%s) %s · %s%s%s' % (k, v['version'], v['build'], v['arch'],
+                                                         '%s download' % _hb(v['archive_bytes']) if v['archive_bytes'] else 'import only',
                                                                      '' if v['status'] == 'complete' else ' · partial: --key %s' % k,
                                                                      '' if v['available'] else ' · not in this kit')
                             for k, v in res.items()])
@@ -3245,7 +2554,8 @@ def main(argv=None):
             ui.result(res, '%s Runtime tools ready: %s' % (ui.mark('ok'), res.get('path')))
             return 0
         if a.fetch_tools:
-            res = {n: str(p) for n, p in tools(cache, a.tools_dir).items()}
+            row = BUILDS[DEFAULT_KEY]
+            res = {n: str(p) for n, p in (_fetch(row).download_tools if row['download'] else tools)(cache, a.tools_dir).items()}
             ui.result(res, ['%s  %s' % (n, p) for n, p in res.items()])
             return 0
         if a.export_state:   # canon4.24
@@ -3277,20 +2587,23 @@ def main(argv=None):
             require_available(row)
         if installed:
             image_layer(cache, key)   # canon4.26: an image-backed layer is mounted again (no frostline-image.service)
-        if not installed and not a.import_from and not a.import_state and not a.import_image:
+        if not installed and not a.import_from and not a.import_state and not a.import_image and row['download']:
             ui.intro('Frostline needs Apple\'s iOS %s simulator runtime (%s). It comes straight from Apple, anonymously:\n'
                      'no Apple ID, nothing uploaded. Every file is checked against a pinned manifest.' % (row['version'], _hb(row['archive_bytes'])))
         if a.import_image:   # canon4.26: a kit-pinned runtime image (SLIM-PROFILE §1)
             prov = run_import_image(a, ui)
         elif a.import_state:   # canon4.24: a --export file from another machine
             prov = run_import(a, ui)
+        elif installed and not a.force:   # set up already, by whichever route: nothing to fetch or import
+            prov = already_set_up(cache, key, row, ui)
         elif a.import_from:
             with ui.stage('Set up the runtime (file path)'):
                 prov = run_setup(a)
         else:
+            F = _fetch(row)
             try:
-                prov = run_setup_stream(a, ui)
-            except Fallback as e:
+                prov = F.run_setup_stream(a, ui)
+            except F.Fallback as e:
                 ui.detail('file path: %s' % e)
                 with ui.stage('Set up the runtime (file path)'):
                     prov = run_setup(a)

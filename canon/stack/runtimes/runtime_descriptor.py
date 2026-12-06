@@ -248,8 +248,15 @@ def validate_descriptor(d: dict) -> list[str]:
         p.append('runtime.platform: unexpected %r' % (rt.get('platform'),))
     if type(rt.get('mach_o_cpu')) is not int:
         p.append('runtime.mach_o_cpu: expected int, got %r' % (rt.get('mach_o_cpu'),))
-    for field in ('dvt_identifier', 'asset_type', 'asset_audience', 'volume_runtime_root', 'cache_key'):
-        _need(p, 'runtime.' + field, rt.get(field), nonempty=field in ('volume_runtime_root', 'cache_key'))
+    for field in ('volume_runtime_root', 'cache_key'):
+        _need(p, 'runtime.' + field, rt.get(field))
+    route = download_route(d)
+    if route is None:
+        p.append('runtime: the download facts (%s) are all present (the download kit) or all absent (the import-only kit)'
+                 % ', '.join(DOWNLOAD_FIELDS))
+    if route:
+        for field in ('dvt_identifier', 'asset_type', 'asset_audience'):
+            _need(p, 'runtime.' + field, rt.get(field), nonempty=False)
     if isinstance(rt.get('volume_runtime_root'), str) and rt['volume_runtime_root'].startswith('/'):
         p.append('runtime.volume_runtime_root: must be relative (no leading /)')
     if type(rt.get('runtime_bytes')) is not int or rt.get('runtime_bytes', 0) < 0:
@@ -259,14 +266,17 @@ def validate_descriptor(d: dict) -> list[str]:
     if not isinstance(manifest, dict):
         p.append('runtime.manifest: expected an object')
     else:
-        _need(p, 'runtime.manifest.path', manifest.get('path'))
+        if route:
+            _need(p, 'runtime.manifest.path', manifest.get('path'))
         if not _is_hex64(manifest.get('sha256', '')):
             p.append('runtime.manifest.sha256: expected 64 lowercase hex chars')
         if not isinstance(manifest.get('prefix'), str) or not manifest.get('prefix', '').endswith('/'):
             p.append('runtime.manifest.prefix: must end with /')
 
     archive = rt.get('archive')
-    if not isinstance(archive, dict):
+    if not route:
+        pass
+    elif not isinstance(archive, dict):
         p.append('runtime.archive: expected an object')
     else:
         if type(archive.get('bytes')) is not int or archive.get('bytes', 0) <= 0:
@@ -276,7 +286,7 @@ def validate_descriptor(d: dict) -> list[str]:
         _need(p, 'runtime.archive.dmg_member', archive.get('dmg_member'), nonempty=False)
 
     apfs = rt.get('apfs_layout')
-    if apfs is None and d.get('schema_version') == 2:
+    if not route or (apfs is None and d.get('schema_version') == 2):
         pass                                  # schema 2: a runtime without a structural map installs by the DMG route
     elif not isinstance(apfs, dict):
         p.append('runtime.apfs_layout: expected an object')
@@ -455,6 +465,40 @@ def validate_descriptor(d: dict) -> list[str]:
     return p
 
 
+# What only the download route needs: where Apple serves the runtime and the Apple-derived file manifest. An import-only kit
+# (canon/stack/kit/kit_variant.py) carries none of them; a descriptor with some but not all is refused.
+DOWNLOAD_FIELDS = ('dvt_identifier', 'asset_type', 'asset_audience', 'archive', 'apfs_layout', 'manifest.path')
+
+
+def _has(rt: dict, field: str) -> bool:
+    head, _, tail = field.partition('.')
+    return head in rt and (not tail or (isinstance(rt[head], dict) and tail in rt[head]))
+
+
+def download_route(d: dict) -> bool | None:
+    """True: the descriptor carries the download facts; False: none (import only); None: some (refused). A schema 2
+    descriptor may lack apfs_layout on the download route (it installs by the DMG route)."""
+    rt = d.get('runtime') or {}
+    have = {f for f in DOWNLOAD_FIELDS if _has(rt, f)}
+    if not have:
+        return False
+    optional = {'apfs_layout'} if d.get('schema_version') == 2 else set()
+    return True if set(DOWNLOAD_FIELDS) - optional <= have else None
+
+
+def strip_download(d: dict) -> dict:
+    """The import-only form of a descriptor: the same document without DOWNLOAD_FIELDS."""
+    out = json.loads(json.dumps(d))
+    rt = out['runtime']
+    for f in DOWNLOAD_FIELDS:
+        head, _, tail = f.partition('.')
+        if tail:
+            rt.get(head, {}).pop(tail, None)
+        else:
+            rt.pop(head, None)
+    return out
+
+
 def _is_hex64(v) -> bool:
     return isinstance(v, str) and bool(_HEX64_RE.fullmatch(v))
 
@@ -483,9 +527,19 @@ def _validate_v2(d: dict, rt: dict) -> list[str]:
             p.append('pins.base_layer.full_manifest_sha256: differs from runtime.manifest.sha256 (one manifest per runtime)')
     archive = rt.get('archive') if isinstance(rt.get('archive'), dict) else {}
     dmg = archive.get('dmg_bytes')
-    if not isinstance(dmg, int) or isinstance(dmg, bool) or dmg <= 0:
+    if download_route(d) and (not isinstance(dmg, int) or isinstance(dmg, bool) or dmg <= 0):
         p.append('runtime.archive.dmg_bytes: expected a positive int')
     complete = d.get('status') == 'complete'
+    if isinstance(bl, dict):
+        # the runtime's fingerprint: base_layer's canonical inventory digest. An import with no manifest is checked by it alone.
+        for f in ('inventory_sha256',):
+            if bl.get(f) is not None and not _is_hex64(bl[f]):
+                p.append('pins.base_layer.%s: expected 64 lowercase hex chars or null' % f)
+            elif complete and bl.get(f) is None:
+                p.append('pins.base_layer.%s: a complete runtime pins it' % f)
+    rtools = pins.get('runtime_tools')
+    if rtools is not None and (not isinstance(rtools, dict) or not _is_hex64(rtools.get('sha256', ''))):
+        p.append('pins.runtime_tools.sha256: expected 64 lowercase hex chars (tools_digest of the three runtime tools)')
     add = pins.get('additions')
     if add is None and complete:
         p.append('pins.additions: a complete runtime carries its additions pins')
@@ -555,11 +609,11 @@ def runtime_values(key: str | None = None, path: str | Path | None = None) -> di
         'cache_key': rt['cache_key'],
         'volume_runtime_root': rt['volume_runtime_root'],
         'runtime_bytes': rt['runtime_bytes'],
-        'manifest_path': rt['manifest']['path'],
+        'manifest_path': rt['manifest'].get('path'),
         'manifest_sha256': rt['manifest']['sha256'],
         'manifest_prefix': rt['manifest']['prefix'],
-        'archive_sha256': rt['archive']['sha256'],
-        'archive_bytes': rt['archive']['bytes'],
+        'archive_sha256': (rt.get('archive') or {}).get('sha256'),
+        'archive_bytes': (rt.get('archive') or {}).get('bytes'),
         'sdk_version': sdk.get('version', ''),
         'sdk_build': sdk.get('build', ''),
         'link_min_version': sdk.get('link_min_version', ''),
@@ -595,8 +649,21 @@ def capabilities(key: str | None = None) -> dict[str, bool]:
 def setup_row(d: dict) -> dict:
     """The legacy ``frostline_setup.BUILDS`` row of one descriptor, field for field (same names, same values)."""
     rt = d['runtime']
+    pins = d.get('pins') or {}
     row = {
         'platform': rt['platform'], 'version': rt['version'], 'build': rt['build'], 'arch': rt['arch'],
+        'download': bool(download_route(d)),
+        'volume_runtime_root': rt['volume_runtime_root'],
+        'manifest_sha256': rt['manifest']['sha256'],
+        'manifest_prefix': rt['manifest']['prefix'],
+        'inventory_sha256': (pins.get('base_layer') or {}).get('inventory_sha256'),
+        'runtime_tools_sha256': (pins.get('runtime_tools') or {}).get('sha256'),
+        'runtime_bytes': rt['runtime_bytes'],
+        'mach_o_cpu': rt['mach_o_cpu'],
+    }
+    if not row['download']:   # the import-only kit: the user brings the runtime; nothing names where Apple serves it
+        return row
+    row.update({
         'dvt_identifier': rt['dvt_identifier'],
         'asset_type': rt['asset_type'],
         'asset_audience': rt['asset_audience'],
@@ -604,13 +671,8 @@ def setup_row(d: dict) -> dict:
         'archive_sha256': rt['archive']['sha256'],
         'dmg_member': rt['archive']['dmg_member'],
         'dmg_bytes': rt['archive']['dmg_bytes'],
-        'volume_runtime_root': rt['volume_runtime_root'],
         'manifest': rt['manifest']['path'],
-        'manifest_sha256': rt['manifest']['sha256'],
-        'manifest_prefix': rt['manifest']['prefix'],
-        'runtime_bytes': rt['runtime_bytes'],
-        'mach_o_cpu': rt['mach_o_cpu'],
-    }
+    })
     apfs = rt.get('apfs_layout')
     if apfs:
         row['apfs_layout'] = apfs['path']
@@ -651,6 +713,17 @@ def base_layer_manifests() -> dict[str, tuple[str, str]]:
     return out
 
 
+def base_layer_inventories() -> dict[str, tuple[str, str, str]]:
+    """runtime fingerprint (pins.base_layer.inventory_sha256) -> (build, version, full-manifest sha256): an import sealed
+    without a manifest is identified by its inventory digest alone."""
+    out = {}
+    for d in all_descriptors():
+        bl = (d.get('pins') or {}).get('base_layer') or {}
+        if bl.get('inventory_sha256'):
+            out[bl['inventory_sha256']] = (d['runtime']['build'], d['runtime']['version'], bl['full_manifest_sha256'])
+    return out
+
+
 def additions_pins() -> dict[str, dict]:
     """runtime build -> additions.py pins (receipt chain + the libobjc trampolines file); null fields: no such record."""
     out = {}
@@ -682,7 +755,7 @@ def check_catalog(setup_dir=None) -> dict:
     cat = catalog()
     unstaged = []
     for k, d in cat['docs'].items():
-        if setup_dir is not None and not (Path(setup_dir) / d['runtime']['manifest']['path']).is_file():
+        if setup_dir is not None and download_route(d) and not (Path(setup_dir) / d['runtime']['manifest']['path']).is_file():
             if d.get('status') == 'complete':
                 raise DescriptorError('%s: complete runtime without its staged manifest %s' % (k, d['runtime']['manifest']['path']))
             unstaged.append(k)
