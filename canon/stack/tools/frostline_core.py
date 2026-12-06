@@ -2541,7 +2541,7 @@ def selftest_checks():
 
     def disk():
         free = shutil.disk_usage(R).free / 1e9
-        need = 1.5 if INSTALLED and FC.image_profile(CFG) else 20   # canon4.26: a runtime image host (SLIM-PROFILE)
+        need = FC.min_free_gb(CFG) if INSTALLED else 20   # the floor a launch is refused at (1 GB on a runtime image host, SLIM-PROFILE)
         return {'ok': free >= need, 'free_gb': round(free, 1), 'path': str(R), 'need_gb': need}
 
     import shutil

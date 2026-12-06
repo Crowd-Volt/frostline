@@ -449,7 +449,7 @@ class TheAccountsDeviceNamespace(unittest.TestCase):
     ) -> None:
         build = INSTALL.index('frostline_store.py" build')
         setup = INSTALL.index('log "RUN frostline setup"')
-        selftest = INSTALL.index('doit "Self-test"')
+        selftest = INSTALL.index('doit_soft "Self-test"')
         publish = INSTALL.index('publish --account "$ACCOUNT"', selftest)
         self.assertLess(build, setup)
         attach = INSTALL.index('frostline_store.py" attach --account "$ACCOUNT"')

@@ -1,11 +1,14 @@
 """The machine floors are stated once: kit/install.sh's block and frostline_hostcheck.py's two memory numbers must agree,
 and the installer must refuse, warn and accept at the sizes the block says (setup 5 of canon4.37.9)."""
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -57,7 +60,8 @@ class Floors(unittest.TestCase):
         # 12-02, webgl-01: on a store-layout box the check saw no runtime in the account's state and asked 45 GB on every update
         function = re.search(r'^runtime_here\(\) \{\n.*?^\}\n', INSTALL, re.S | re.M)
         assert function
-        self.assertIn('if runtime_here "$STATE"; then need_gb=20', INSTALL)
+        self.assertIn('if runtime_here "$STATE"; then\n', INSTALL)
+        self.assertNotIn('need_gb=20', INSTALL)
         with tempfile.TemporaryDirectory() as d:
             state, store, pointer = Path(d, 'state'), Path(d, 'store'), Path(d, 'pointer')
             (state / 'cache/runtimes').mkdir(parents=True)   # the empty mount point the namespace binds over
@@ -101,3 +105,61 @@ class Floors(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class UpdateFloor(unittest.TestCase):
+    """12-06, team box: 15 GB free, a 0.25 GB kit and an unchanged cache key were refused at a flat 20 GB, then `--force` left the
+    upgrade half applied because the Self-test (doctor's own 20 GB) failed before the members' sync and the prunes."""
+
+    @staticmethod
+    def block() -> str:
+        start = INSTALL.index('if runtime_here "$STATE"; then\n  # an update asks for what it adds')
+        return INSTALL[start : INSTALL.index('else need_gb=$FLOOR_DISK_GB', start)] + 'fi\n'
+
+    def need(self, kit_bytes: int) -> int:
+        with tempfile.TemporaryDirectory() as top:
+            kit = Path(top, 'kit.tar')
+            with kit.open('wb') as f:
+                f.truncate(kit_bytes)
+            head = 'runtime_here(){ return 0; }\nLAUNCH_FLOOR_GB=' + str(shell_number('LAUNCH_FLOOR_GB')) + '\nKIT=' + str(kit) + ' STATE=/x\n'
+            done = subprocess.run(['bash', '-c', head + self.block() + 'echo $need_gb'], capture_output=True, text=True, check=True)
+        return int(done.stdout.split()[-1])
+
+    def test_an_update_asks_for_the_launch_floor_plus_what_the_kit_adds(self) -> None:
+        self.assertEqual(self.need(245 * 1000 * 1000), shell_number('LAUNCH_FLOOR_GB') + 2)   # the 4.38.31 kit: 12 GB, not 20
+        self.assertLess(self.need(245 * 1000 * 1000), 15)   # the team box had 15 GB free
+        self.assertEqual(self.need(3 * 1024 ** 3), shell_number('LAUNCH_FLOOR_GB') + 7)   # a kit three times the size asks for more
+
+    def test_the_launch_floor_is_the_one_the_core_refuses_launches_at(self) -> None:
+        import frostline_config as C
+        cfg = SimpleNamespace(installed=True)
+        with mock.patch.dict('os.environ', {}, clear=False), mock.patch.object(C, 'image_profile', return_value=False):
+            os.environ.pop('FROSTLINE_MIN_FREE_GB', None)
+            self.assertEqual(C.min_free_gb(cfg), shell_number('LAUNCH_FLOOR_GB'))
+
+    def test_doctors_disk_check_asks_the_launch_floor_so_the_self_test_agrees_with_the_installer(self) -> None:
+        core = (TOOLS / 'frostline_core.py').read_text()
+        self.assertIn('need = FC.min_free_gb(CFG) if INSTALLED else 20', core)
+        self.assertNotIn('else 20   # canon4.26', core)
+
+    def test_a_failing_self_test_ends_the_install_only_after_every_step_ran(self) -> None:
+        doit = re.search(r'^doit\(\) \{.*?^\}\n', INSTALL, re.S | re.M)
+        soft = re.search(r'^doit_soft\(\) .*$', INSTALL, re.M)
+        assert doit and soft
+        with tempfile.TemporaryDirectory() as top:
+            script = (f'PHASE=apply VERBOSE=0 LOG={top}/log G= R= D= N= OKM=ok BADM=bad\nlog(){{ :; }}\n{doit.group(0)}\n{soft.group(0)}\n'
+                      + 'SELFTEST_FAILED=0\ndoit_soft "Self-test" false\necho "after:$SELFTEST_FAILED"\n')
+            done = subprocess.run(['bash', '-c', script], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('after:1', done.stdout)   # the next step runs, and the failure is remembered
+        # the call site: soft, ahead of the publish, the members' sync and the prunes; the failure ends the install after them
+        at = INSTALL.index('doit_soft "Self-test"')
+        self.assertEqual(INSTALL.count('"Self-test"'), 1)
+        self.assertNotIn('\n  doit "Self-test"', INSTALL)
+        for step in ('doit "The members\' cores and serves"', 'prune_retired_kits "$KEEP_PREV"',
+                     'prune_shared_caches "$(readlink -f -- "$PREFIX")"'):
+            self.assertLess(at, INSTALL.index(step), step)
+        end = INSTALL.index('[ "${SELFTEST_FAILED:-0}" = 0 ] || exit 1')
+        self.assertLess(INSTALL.index('prune_shared_caches "$(readlink -f -- "$PREFIX")"'), end)
+        self.assertLess(end, INSTALL.index('Frostline is installed', end))
+        self.assertIn('the upgrade is applied in full', INSTALL[at - 400 : at + 100])

@@ -294,6 +294,7 @@ doit() { # doit "what" cmd...: in the install phase run it (output to the log) a
   else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"; tail -n 8 "$LOG" | sed 's/^/      /'
        printf '    %sLog:%s %s\n    %sNext:%s %s\n' "$D" "$N" "$LOG" "$D" "$N" "${DOIT_NEXT:-fix the error above, then run this installer again (it resumes)}"; exit 1; fi
 }
+doit_soft() { ( doit "$@" ) || SELFTEST_FAILED=1; }   # doit "what" cmd...: a failure is printed as doit prints it, and the install goes on
 # canon4.35.2 (review): stop the background shared-cache job named in the service user's holder file. The file is read with
 # O_NOFOLLOW (a regular file only); the PID is pinned with a pidfd first, then checked (the service user's frostline.py
 # _cache-build), then signalled through the pidfd: a PID reused after the check is never hit. Exit 0 when there is nothing to stop.
@@ -1002,6 +1003,7 @@ else bad "cpus" "$ncpu (needs 2 or more)"; fi
 FLOOR_MEM_MIB=7400    # an 8 GiB machine: below this the install is refused
 WARN_MEM_MIB=11400    # below a 12 GiB machine: a warning, not a refusal
 FLOOR_DISK_GB=45      # free space for a first install (no runtime on this machine yet)
+LAUNCH_FLOOR_GB=10    # an installed box refuses launches under this (frostline_config.min_free_gb); an update keeps the box above it
 SETUP_KEEP_FREE_GB=15 # what `frostline setup` must leave free on a first install. It was 30: with that, setup refused a machine
                       # this block had just accepted ("setup needs 17.8 GB with 30.0 GB kept free; 42.7 GB free"). The largest ask of
                       # setup is 26.3 GB (the disk image 8.5 GB + the runtime 17.8 GB, when setup needs a DMG); tests/test_floors.py checks
@@ -1090,7 +1092,14 @@ if [ -n "$XCTEST" ]; then
   live=$(as_account "$WRAP" ps --json 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("live",0))' 2>/dev/null) || live=0
   [ "${live:-0}" = 0 ] || bad "devices up" "$live up: end them first (frostline down --all --wait)"
 fi
-if runtime_here "$STATE"; then need_gb=20; why_gb="the runtime is already here; launches need about 5 GB each"
+if runtime_here "$STATE"; then
+  # an update asks for what it adds: the launch floor, this kit unpacked beside the active one (twice its size, rounded up) and 1 GB
+  # slack. A changed shared-cache key adds a build of about 3 GB per account at that account's first launch: the release notes say so
+  # and the launch floor still guards it. (12-06, team box: 15 GB free, a 0.25 GB kit and an unchanged key were refused at the old 20.)
+  kit_bytes=0
+  if [ -d "$KIT" ]; then kit_bytes=$(du -sb -- "$KIT" 2>/dev/null | cut -f1); elif [ -f "$KIT" ]; then kit_bytes=$(stat -c %s -- "$KIT" 2>/dev/null); fi
+  kit_gb=$(( (2 * ${kit_bytes:-0} + 1073741823) / 1073741824 + 1 ))
+  need_gb=$(( LAUNCH_FLOOR_GB + kit_gb )); why_gb="the launch floor $LAUNCH_FLOOR_GB GB, this kit unpacked beside the active one and 1 GB slack: $kit_gb GB"
 else need_gb=$FLOOR_DISK_GB; why_gb="17 GB runtime, about 18 GB more while setting up, plus launches"; fi
 # alpha-4.38.5 team box: 21 GB free against the 20 GB floor. The prune that follows an install comes too late for an upgrade
 # that is short of space, so such an upgrade prunes first: never the active kit, the rollback target or the kit being installed.
@@ -1870,7 +1879,12 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
   if [ -n "${METAL_PID:-}" ]; then wait "$METAL_PID"; cat "$LOG.metal" >> "$LOG" 2>/dev/null; rm -f "$LOG.metal"   # canon4.22 (optional)
     [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
-  doit "Self-test" as_account "$WRAP" doctor --json
+  # A failing check is reported at once (doit's own lines, in a subshell so its exit ends only itself) and fails the install at the
+  # END: everything after it still runs, so the upgrade is never left half applied (12-06, team box: a --force install failed this
+  # check on doctor's disk number before the members' cores were synced and the retired kits pruned).
+  SELFTEST_FAILED=0
+  DOIT_NEXT="the upgrade is applied in full; frostline doctor names the failing check: fix it, then run this installer again (it resumes)" \
+    doit_soft "Self-test" as_account "$WRAP" doctor --json
   # the views and shared caches the account's first launches built move into the store (root's, read-only to it)
   # `publish` moves a key only when nothing uses it (a mount would follow the rename and show root's 0700 files). This install's
   # own users end first, in order: the background pass setup started (by the pid in its holder file; it must go before its
@@ -1971,6 +1985,7 @@ if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then
   prune_retired_kits "$KEEP_PREV"
   prune_shared_caches "$(readlink -f -- "$PREFIX")"
 fi
+[ "${SELFTEST_FAILED:-0}" = 0 ] || exit 1
 ELAPSED=$(( $(date +%s) - T0 ))
 newver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or "")' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
 [ "$UPGRADE" = 1 ] && echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${newver:+ to $newver}${N}  ${D}(your apps and their data are kept)${N}"
