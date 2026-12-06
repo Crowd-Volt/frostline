@@ -9950,9 +9950,6 @@ LABEL_FOLD = str.maketrans({'\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b
                             '\u00a0': ' ', '\u2007': ' ', '\u2009': ' ', '\u202f': ' '})
 
 
-SECURE_LABEL = '<secure field>'   # what `look` prints for a secure field (frostline_look.py)
-
-
 def fold_label(x):
     """lab 4 L4-0135: the form labels are compared in (casefold, plain quotes and spaces, outer whitespace stripped)"""
     return str(x).translate(LABEL_FOLD).casefold().strip()

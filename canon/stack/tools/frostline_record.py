@@ -53,7 +53,6 @@ MAGIC = 0x52504c46   # 'FLPR'
 HDR = struct.Struct('<IIQQQddIIII')   # magic, version, seq, count, present_ns, render_media, present_media, w, h, scale, reserved
 MAX_SECONDS = 1200
 MAX_FRAMES = MAX_SECONDS * 60
-MAX_MOTION_TIMEOUT = 600
 RECENT = 4   # content_new: a frame equal to none of the last RECENT kept frames
 QUEUE_FRAMES = 240   # ~340 MB of 402x874 frames waiting for the PNG writers
 

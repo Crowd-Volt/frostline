@@ -568,13 +568,6 @@ def runtime_values(key: str | None = None, path: str | Path | None = None) -> di
     }
 
 
-def link_flags(key: str | None = None) -> list[str]:
-    """The ``-arch``/``-platform_version`` pair every host link command must use."""
-    v = runtime_values(key)
-    return ['-arch', v['arch'], '-platform_version', 'ios-simulator',
-            v['link_min_version'], v['link_sdk_version']]
-
-
 def patch_anchors(key: str | None = None) -> list[dict]:
     return list(load_descriptor(key).get('patch_anchors', []))
 

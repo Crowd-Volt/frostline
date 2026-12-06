@@ -75,7 +75,6 @@ MAX_AFTER_FAILURE = 50         # frames a guest may still send after its run fai
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 KEY_NAME_RE = re.compile(r'^[A-Za-z0-9_+.-]{1,40}$')
 ONLY_CHOICES = ('buttons', 'fields', 'text', 'all')
-TAKE_ACTIONS = ('start', 'stop')
 # inner-call failures that do not say whether the device-side command started (a lost or cut reply)
 AMBIGUOUS_ERRORS = ('timeout', 'cli', 'budget', 'protocol-error', 'outcome-unknown')
 MAX_KEPT_FAILURES = 64

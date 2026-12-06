@@ -5,6 +5,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -31,12 +32,14 @@ def all_help():
     return out
 
 
-from frostline_parser import _PROV_ANY, public_text  # noqa: E402
+from frostline_parser import PROVENANCE, public_text  # noqa: E402
+
+PROV_ANY = re.compile(r"\b" + PROVENANCE + r"\b")   # any provenance tag left in public help
 
 
 class PublicHelp(unittest.TestCase):
     def test_no_provenance_in_help(self):
-        bad = [(n, line.strip()) for n, text in all_help() for line in text.splitlines() if _PROV_ANY.search(line)]
+        bad = [(n, line.strip()) for n, text in all_help() for line in text.splitlines() if PROV_ANY.search(line)]
         self.assertEqual(bad, [])
 
     def test_strip_shapes(self):

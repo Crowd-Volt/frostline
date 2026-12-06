@@ -478,7 +478,6 @@ _PROV_LEAD = re.compile(
     r"^(?:" + PROVENANCE + r"(?:, ?" + PROVENANCE + r")*)(?: \([^)]*\))?: "
 )
 _PROV_PAREN = re.compile(r" ?\((?:" + PROVENANCE + r")(?:[;,] ?[^)]*)?\)")
-_PROV_ANY = re.compile(r"\b" + PROVENANCE + r"\b")
 
 
 def public_text(text: str | None) -> str | None:

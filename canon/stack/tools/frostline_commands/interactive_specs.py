@@ -14,12 +14,6 @@ from .schema import (
     flag,
 )
 
-# look and screenshot's `errors` table: the classes of theirs that need saying, each with what to run
-RELAUNCH_ABANDONED = (
-    "exit 3: a relaunch ended without finishing and nothing will finish it. "
-    "Run `frostline relaunch` (or `frostline down`)."
-)
-
 
 @dataclass(frozen=True, slots=True)
 class LookArgs:

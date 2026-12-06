@@ -76,10 +76,6 @@ class DescriptorMatchesLegacyPins(unittest.TestCase):
         self.assertTrue(v['volume_runtime_root'].startswith('Library/Developer/CoreSimulator/'))
         self.assertFalse(v['volume_runtime_root'].startswith('/'))
 
-    def test_link_flags(self):
-        self.assertEqual(RD.link_flags(KEY),
-                         ['-arch', 'arm64', '-platform_version', 'ios-simulator', '15.1', '26.5'])
-
     def test_matches_receipt(self):
         self.assertTrue(RD.matches_receipt({'runtime_version': '26.5', 'runtime_build': '23F77'}))
         self.assertFalse(RD.matches_receipt({'runtime_version': '26.5', 'runtime_build': '24A1'}))

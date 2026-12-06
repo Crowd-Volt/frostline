@@ -198,8 +198,6 @@ def plan_done(r: dict[str, Any]) -> bool:
 
 
 FRAME_ALIVE_EVERY_S = 0.5
-# the largest PNG a frame copy reads
-FRAME_PNG_MAX = 80 << 20  # 4096 x 4096 RGB is 48 MB before compression
 
 
 def frame_page_path(
@@ -285,10 +283,6 @@ class _FrameWait:
             self.next = now + FRAME_ALIVE_EVERY_S
             if frame_runner_alive(self.cli, self.s) is False:
                 raise frame_runner_gone(self.cli, self.s, self.what)
-
-
-TAKE_PAUSE_WAIT_S = 120  # warm-up, an idle device (up to 30 s) and the frames up to the pause; the reply gets this plus 2 s a frame
-TAKE_DONE_GRACE_S = 10.0  # lab 3 v185: a take whose status says done gets this long for its reply, then fails (not 300 s)
 
 
 def add_parsers(

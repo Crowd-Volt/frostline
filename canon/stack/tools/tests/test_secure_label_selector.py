@@ -25,7 +25,7 @@ NODES = [{'i': 0, 'label': 'Username', 'c': [100, 500], 'f': [20, 480, 300, 40],
 class SecureLabel(unittest.TestCase):
     def test_what_look_prints_is_a_selector(self):
         printed = [r['label'] for r in LK.screen_nodes(NODES, w=402, h=874)['labels']]
-        self.assertIn(F.SECURE_LABEL, printed)
+        self.assertIn('<secure field>', printed)   # what frostline_look prints for a secure field
         for label in printed:
             self.assertTrue(F.match(NODES, label, False), label)
 
