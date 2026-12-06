@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,8 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"frostline/internal/devicecg"
+	"frostline/internal/sampler"
 
 	"golang.org/x/sys/unix"
 )
@@ -31,7 +34,8 @@ type deviceProcess struct {
 // is walked, as the core's own root shows it, and it must name the core itself: another tree would list no device and pass.
 func deviceProcesses(proc string, uid int) ([]deviceProcess, error) {
 	root := filepath.Join(proc, "self", "root", "sys", "fs", "cgroup")
-	if err := ownCgroup(proc, root); err != nil {
+	lists := newMemberLists()
+	if err := ownCgroup(proc, root, lists); err != nil {
 		return nil, err
 	}
 	var leaders, threads []int
@@ -58,7 +62,7 @@ func deviceProcesses(proc string, uid int) ([]deviceProcess, error) {
 			into *[]int
 			file string
 		}{{&leaders, "cgroup.procs"}, {&threads, "cgroup.threads"}} {
-			ids, err := cgroupIDs(filepath.Join(path, list.file))
+			ids, err := lists.read(filepath.Join(path, list.file))
 			// A threaded cgroup lists no processes: its threads say whose they are.
 			if errors.Is(err, unix.EOPNOTSUPP) {
 				continue
@@ -136,7 +140,7 @@ func statusField(status, name string) string {
 }
 
 // ownCgroup proves that the tree at root is the one this process's own cgroup is in.
-func ownCgroup(proc, root string) error {
+func ownCgroup(proc, root string, lists *memberLists) error {
 	text, err := os.ReadFile(filepath.Join(proc, "self", "cgroup")) //nolint:gosec // fixed procfs entry
 	if err != nil {
 		return fmt.Errorf("identify the dispatcher's cgroup: %w", err)
@@ -145,7 +149,7 @@ func ownCgroup(proc, root string) error {
 	if !filepath.IsAbs(own) {
 		return errors.New("the dispatcher is in no unified cgroup")
 	}
-	ids, err := cgroupIDs(filepath.Join(root, own, "cgroup.procs"))
+	ids, err := lists.read(filepath.Join(root, own, "cgroup.procs"))
 	if err != nil {
 		return fmt.Errorf("read the dispatcher's cgroup: %w", err)
 	}
@@ -155,21 +159,81 @@ func ownCgroup(proc, root string) error {
 	return nil
 }
 
-// cgroupIDs reads a list of process or thread numbers. A number this process cannot name (0) refuses the list.
-func cgroupIDs(path string) ([]int, error) {
+// memberRereads is how many times one check reads again a member list that named a member 0: about 0.3 s of pauses in all.
+const memberRereads = 6
+
+// memberLists reads the member lists of one check. Its pauses are the check's, not each list's: however many units name a 0 (a
+// member of a team box can make many units whose threads come and go), one check pauses at most memberRereads times.
+type memberLists struct {
+	wait func(time.Duration) error
+	next *sampler.Backoff
+	left int
+}
+
+var errRereadsSpent = errors.New("the check has read its member lists again as often as it may")
+
+func newMemberLists() *memberLists {
+	// A pause of a few ms between two reads of one list: the namespace check is called without a context, and must not end early.
+	return &memberLists{
+		next: sampler.Doubling(sampler.Retry, 5*time.Millisecond, 160*time.Millisecond),
+		wait: func(d time.Duration) error { return sampler.Pause(context.Background(), d) },
+		left: memberRereads,
+	}
+}
+
+// read is one list's members (membersOf), paused from the check's budget.
+func (m *memberLists) read(path string) ([]int, error) {
+	return membersOf(path, func() error {
+		if m.left == 0 {
+			return errRereadsSpent
+		}
+		m.left--
+		return m.wait(m.next.Next())
+	})
+}
+
+// membersOf reads a cgroup's member list. The kernel lists a member as 0 when it has no process id in the reader's namespace: a
+// thread that is exiting (its id is let go just before it leaves the cgroup) or one of another pid namespace. Many devices start
+// and end threads all the time, so an exiting one is read now and then (canary-r22, 8 devices: test flow ended at once with exit
+// 22). It is gone a moment later, so the list is read again after wait; a member that stays unnamed is one the check cannot
+// inspect, and refuses.
+func membersOf(path string, wait func() error) ([]int, error) {
+	for read := 0; ; read++ {
+		ids, unnamed, err := readCgroupIDs(path)
+		if err != nil || !unnamed {
+			return ids, err
+		}
+		waitErr := error(nil)
+		if read < memberRereads {
+			waitErr = wait()
+		}
+		if read == memberRereads || errors.Is(waitErr, errRereadsSpent) {
+			return nil, fmt.Errorf("%s lists \"0\" after %d reads: a member with no process id here", path, read+1)
+		}
+		if waitErr != nil {
+			return nil, waitErr
+		}
+	}
+}
+
+// readCgroupIDs reads a member list once, and says whether it named a member 0.
+func readCgroupIDs(path string) (ids []int, unnamed bool, err error) {
 	text, err := os.ReadFile(path) //nolint:gosec // a fixed file of a cgroup directory
 	if err != nil {
-		return nil, fmt.Errorf("read a cgroup's members: %w", err)
+		return nil, false, fmt.Errorf("read a cgroup's members: %w", err)
 	}
-	var ids []int
 	for _, word := range strings.Fields(string(text)) {
 		id, parseErr := strconv.Atoi(word)
-		if parseErr != nil || id < 1 {
-			return nil, fmt.Errorf("%s lists %q", path, word)
+		switch {
+		case parseErr == nil && id == 0:
+			unnamed = true
+		case parseErr != nil || id < 1:
+			return nil, false, fmt.Errorf("%s lists %q", path, word)
+		default:
+			ids = append(ids, id)
 		}
-		ids = append(ids, id)
 	}
-	return ids, nil
+	return ids, unnamed, nil
 }
 
 // cgroupGone is a cgroup removed while it was read.

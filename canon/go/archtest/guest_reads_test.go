@@ -99,7 +99,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/units_linux.go:deviceProcesses",              // host: the cgroup tree of the core's own root: which processes are a device's
 		"adapters/workspace/units_linux.go:processesOf",                  // host: /proc task list and status of those processes
 		"adapters/workspace/units_linux.go:ownCgroup",                    // host: /proc cgroup of the core itself
-		"adapters/workspace/units_linux.go:cgroupIDs",                    // host: a cgroup's member list
+		"adapters/workspace/units_linux.go:readCgroupIDs",                // host: a cgroup's member list
 		"adapters/workspace/units_linux.go:tableKeyOf",                   // host: /proc mount namespace of a device thread
 		"adapters/workspace/units_linux.go:read",                         // host: /proc mount table of a device thread, by pinned directory
 		"adapters/workspace/workspacetest/proc.go:Cgroups",               // host: a test's own procfs fixture

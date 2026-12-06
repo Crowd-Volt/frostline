@@ -3,11 +3,13 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"frostline/internal/sampler"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/adapters/workspace/workspacetest"
 )
@@ -68,6 +70,10 @@ func (b *deviceBox) refuses(thread int) {
 	err := b.check()
 	if err == nil || !errors.Is(err, errUnmaskedCoreIO) || thread != 0 && !strings.Contains(err.Error(), fmt.Sprintf("thread %d:", thread)) {
 		b.t.Fatalf("thread %d was not refused: %v", thread, err)
+	}
+	var refused processRefused
+	if thread != 0 && !errors.As(err, &refused) {
+		b.t.Fatalf("thread %d's refusal is not one checkSettled repeats: %v", thread, err)
 	}
 }
 
@@ -202,5 +208,67 @@ func TestARefusedThreadThatIsNoLiveDeviceThreadIsExcused(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(stray, change.file), []byte(change.body), 0o600))
 			box.admits()
 		})
+	}
+}
+
+// canary-r22 (8 devices) and fix-ci-flow (lab 4, 4 devices): test flow ended in 0.2 s with exit 22, "cgroup.threads lists "0"". The
+// kernel lists an exiting thread as 0 for a moment; the member list is read again, and only a 0 that stays refuses.
+func TestAMemberListedZeroWhileItExitsIsReadAgain(t *testing.T) {
+	t.Parallel()
+	threads := filepath.Join(t.TempDir(), "cgroup.threads")
+	must(t, os.WriteFile(threads, []byte("0\n101\n"), 0o600))
+	pauses := 0
+	ids, err := membersOf(threads, func() error {
+		if pauses++; pauses == 2 { // the thread has left its cgroup
+			return os.WriteFile(threads, []byte("101\n"), 0o600)
+		}
+		return nil
+	})
+	if err != nil || len(ids) != 1 || ids[0] != 101 || pauses != 2 {
+		t.Errorf("ids %v err %v after %d pauses", ids, err, pauses)
+	}
+	must(t, os.WriteFile(threads, []byte("0\n101\n"), 0o600))
+	pauses = 0
+	if _, err = membersOf(threads, func() error { pauses++; return nil }); err == nil || pauses != memberRereads {
+		t.Errorf("a member that stays 0 was taken after %d pauses: %v", pauses, err)
+	}
+}
+
+// One check pauses at most memberRereads times in all, however many lists name a 0: a member's many churning units cannot hold
+// another member's call (security read, fix-exit22).
+func TestTheRereadsAreTheChecksNotEachLists(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pauses := 0
+	lists := &memberLists{next: &sampler.Backoff{}, left: memberRereads, wait: func(time.Duration) error { pauses++; return nil }}
+	for i := range 3 {
+		list := filepath.Join(dir, fmt.Sprintf("u%d.threads", i))
+		must(t, os.WriteFile(list, []byte("0\n101\n"), 0o600))
+		if _, err := lists.read(list); err == nil {
+			t.Fatalf("list %d with a 0 that stays was taken", i)
+		}
+	}
+	if pauses != memberRereads {
+		t.Errorf("three lists paused %d times, want %d in all", pauses, memberRereads)
+	}
+	clean := filepath.Join(dir, "clean.threads")
+	must(t, os.WriteFile(clean, []byte("101\n"), 0o600))
+	if ids, err := lists.read(clean); err != nil || len(ids) != 1 {
+		t.Errorf("a clean list after the budget is spent: %v %v", ids, err)
+	}
+}
+
+// Only a view judged unmasked is repeated by checkSettled: a read of the process that fails is answered at once (security read 2).
+func TestOnlyAnUnmaskedViewIsARefusalThatIsRepeated(t *testing.T) {
+	t.Parallel()
+	box := newDeviceBox(t)
+	dir := box.thread(100, 100, "mnt:[3]", "tree", fixtureHost, true)
+	var refused processRefused
+	if err := box.check(); !errors.As(err, &refused) {
+		t.Fatalf("an unmasked view: %v", err)
+	}
+	must(t, os.WriteFile(filepath.Join(dir, "status"), []byte("State:\tS (sleeping)\nUid:\t1000\n"), 0o600))
+	if err := box.check(); err == nil || errors.As(err, &refused) {
+		t.Fatalf("a status that names no account was repeated: %v", err)
 	}
 }

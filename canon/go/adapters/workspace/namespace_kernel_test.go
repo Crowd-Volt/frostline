@@ -350,3 +350,40 @@ func writeMaskFixtureJSON(t *testing.T, path string, value map[string]any) {
 	must(t, err)
 	must(t, os.WriteFile(path, data, 0o600))
 }
+
+// A thread that exits while its cgroup's thread list is read is printed as 0 (MEASURED on lab 7, kernel 7.0: a quarter of
+// reads under churn). Such a list must not refuse private staging (exit 22 under load): it is read again.
+func TestAThreadListReadUnderChurnIsNotRefused(t *testing.T) {
+	text, err := os.ReadFile("/proc/self/cgroup")
+	own := statusField(string(text), "0::")
+	list := "/sys/fs/cgroup" + filepath.Join(own, "cgroup.threads")
+	if _, readErr := os.ReadFile(list); err != nil || !filepath.IsAbs(own) || readErr != nil { //nolint:gosec // this test process's own cgroup
+		t.Skipf("no readable unified cgroup: %v %v", err, readErr)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer stop()
+	for range 4 {
+		go func() {
+			for ctx.Err() == nil {
+				done := make(chan struct{})
+				go func() { runtime.LockOSThread(); close(done) }() // the thread exits with its goroutine
+				<-done
+			}
+		}()
+	}
+	reads, dirty := 0, 0
+	for ; ctx.Err() == nil; reads++ {
+		raw, err := os.ReadFile(list) //nolint:gosec // this test process's own cgroup
+		if err != nil || !slices.Contains(strings.Fields(string(raw)), "0") {
+			continue
+		}
+		dirty++ // the kernel named an exiting thread 0 in this read: the check's own read of the list must still take it
+		if _, err := newMemberLists().read(list); err != nil {
+			t.Fatalf("after read %d named a 0, the check refused the list: %v", reads, err)
+		}
+	}
+	if dirty == 0 {
+		t.Skipf("no read of %d named a 0 on this kernel and load", reads)
+	}
+	t.Logf("%d reads, %d named a 0", reads, dirty)
+}

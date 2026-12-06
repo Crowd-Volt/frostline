@@ -4,13 +4,16 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
+	"frostline/internal/sampler"
 	"frostline/ports"
 )
 
@@ -69,7 +72,8 @@ func (s *Space) Check() (string, error) {
 	if proc == "" {
 		proc = "/proc"
 	}
-	if checkErr := CheckNamespaces(proc, root, os.Geteuid()); checkErr != nil {
+	pause := func(d time.Duration) error { return sampler.Pause(context.Background(), d) }
+	if checkErr := checkSettled(func() error { return CheckNamespaces(proc, root, os.Geteuid()) }, pause, time.Now); checkErr != nil {
 		return "", checkErr
 	}
 	return root, nil

@@ -10,13 +10,19 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"frostline/internal/devicecg"
+	"frostline/internal/sampler"
 
 	"golang.org/x/sys/unix"
 )
 
 var errUnmaskedCoreIO = errors.New("private caller I/O is unavailable while a device process has an unmasked mount namespace")
+
+// errViewUnmasked is a device thread's mount table judged not to cover the private root (not a read that failed): the one refusal
+// checkSettled repeats.
+var errViewUnmasked = fmt.Errorf("%w", errUnmaskedCoreIO)
 
 // ProtectProcess makes the core process non-dumpable, so no other process of the box can read its memory.
 func ProtectProcess() error {
@@ -68,10 +74,47 @@ func CheckNamespaces(proc, target string, uid int) error {
 			threads[i] = filepath.Join(group, strconv.Itoa(tid))
 		}
 		if checkErr := checkDeviceProcess(filepath.Join(group, strconv.Itoa(process.pid)), threads, target, strconv.Itoa(uid), &core); checkErr != nil {
-			return fmt.Errorf("check process %d for caller I/O: %w", process.pid, checkErr)
+			refusal := fmt.Errorf("check process %d for caller I/O: %w", process.pid, checkErr)
+			if errors.Is(checkErr, errViewUnmasked) {
+				return processRefused{refusal}
+			}
+			return refusal
 		}
 	}
 	return nil
+}
+
+// processRefused is a check that a device process's own view refused (errViewUnmasked): not the walk that lists the processes, and
+// not a read of the process that failed.
+type processRefused struct{ error }
+
+func (r processRefused) Unwrap() error { return r.error }
+
+// settleTime is how long checkSettled repeats a check a device process refused.
+const settleTime = time.Second
+
+// checkSettled is check, repeated while a device process refuses it, for at most settleTime: only a check that passes whole admits.
+// A stand-in systemd has just started in a unit (the `enter` client a unit's ExecStopPost runs when a device stops, the clients
+// `up` starts) is in the host's mount namespace until the namespace service vouches for it, a moment later (MEASURED, lab 7,
+// 8 devices: an unvouched `enter` client, and test flow refused at once with exit 22 as another device went down). A process that
+// stays unmasked still refuses, a second later. A walk that fails is not repeated (its member lists have their own reads).
+func checkSettled(check func() error, wait func(time.Duration) error, now func() time.Time) error {
+	pause := sampler.Doubling(sampler.Retry, 25*time.Millisecond, 400*time.Millisecond)
+	end := now().Add(settleTime)
+	for {
+		err := check()
+		var refused processRefused
+		if !errors.As(err, &refused) {
+			return err
+		}
+		next := pause.Next()
+		if now().Add(next).After(end) {
+			return err
+		}
+		if waitErr := wait(next); waitErr != nil {
+			return err
+		}
+	}
 }
 
 type coreIOMountView struct {
@@ -217,7 +260,7 @@ func (core *coreIOMountView) hold(dir, target string) error {
 	// device number. FUSE, NFS, 9p and virtiofs remain root-only residuals:
 	// nsguard does not create them and mountinfo cannot identify their backing.
 	if overlayUsesState(mounts, state) {
-		return errUnmaskedCoreIO
+		return errViewUnmasked
 	}
 	userNS, userErr := os.Readlink(filepath.Join(dir, "ns", "user"))
 	if errors.Is(userErr, unix.ESRCH) {
@@ -228,7 +271,7 @@ func (core *coreIOMountView) hold(dir, target string) error {
 		// Runtime resources are bind-mounted elsewhere under state. A
 		// sibling bind cannot expose the masked core I/O subtree.
 		if !maskReachesRoot(mounts, target) || core.hasPrivateMountAlias(mounts, target) {
-			return errUnmaskedCoreIO
+			return errViewUnmasked
 		}
 		// A nondumpable resident conceals its namespace symlinks. Without
 		// initial-namespace privileges its descendants cannot install full
@@ -236,7 +279,7 @@ func (core *coreIOMountView) hold(dir, target string) error {
 		if sameUserNS || (errors.Is(userErr, unix.EACCES) && core.initialMaps && fullIdentityMaps(dir)) {
 			return nil
 		}
-		return errUnmaskedCoreIO
+		return errViewUnmasked
 	}
 	// Nondumpable host supervisors deny ns/mnt. Kernel mount IDs distinguish
 	// cloned mounts even when their filesystem and mount point match. Compare
@@ -248,11 +291,11 @@ func (core *coreIOMountView) hold(dir, target string) error {
 		return nil
 	}
 	if !sameUserNS || stateHasMountAlias(mounts, state, core.state) {
-		return errUnmaskedCoreIO
+		return errViewUnmasked
 	}
 	differentRoot, absent := stateAbsentInProcessRoot(dir, state, core.root, os.OpenRoot)
 	if differentRoot || !absent {
-		return errUnmaskedCoreIO
+		return errViewUnmasked
 	}
 	return nil
 }
@@ -618,7 +661,7 @@ func (l *launcherRecord) hold(tables *mountTables, dir, target string) error {
 		table.masked = &masked
 	}
 	if !*table.masked {
-		return errUnmaskedCoreIO
+		return errViewUnmasked
 	}
 	return nil
 }

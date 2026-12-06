@@ -420,6 +420,15 @@ func (f *Failure) Outcome() Reply {
 	return Reply{Code: ExitFor(f.Class), Started: f.Started, Err: f.Wire()}
 }
 
+// NotStarted is the answer of a call whose command could not be started: nothing ran, and the answer says why and what to do, not
+// only stderr (canary-r22: `test flow` answered "test ended with exit 22 and no answer" under 8 devices).
+func NotStarted(err error) Reply {
+	f := Fail(ClassInternal, "could not start the command: "+err.Error())
+	f.Effect = wire.EffectNone
+	f.Next = "nothing ran: try again (frostline status shows what is running); frostline doctor if it repeats"
+	return f.Outcome()
+}
+
 // detail is what the typed error's data says of the failure when the handler printed nothing: the public name, the next step and the
 // few members a read's failure adds (the pipeline's answer prints them).
 func (f *Failure) detail() FailureDetail {

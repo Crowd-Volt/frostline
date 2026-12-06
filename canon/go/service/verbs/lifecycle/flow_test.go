@@ -144,7 +144,9 @@ func TestFlowHandsBackTheOutputFolderAndThePicture(t *testing.T) {
 func TestFlowAnswersWhatItCouldNotDo(t *testing.T) {
 	notStarted := &flowHarness{runs: &fakeFlows{err: errors.New("no room")}}
 	reply, out, err := notStarted.call(t, `{"file":"/f/x.yaml","flow_root":"/f"}`, nil)
-	if err != nil || reply.Code != 22 || reply.Started || !strings.Contains(out, "could not start the command") {
+	// canary-r22: the reason went to stderr only, and the answer said "test ended with exit 22 and no answer".
+	if err != nil || reply.Code != 22 || reply.Started || reply.Err == nil || reply.Err.Effect != wire.EffectNone ||
+		reply.Err.Message != "could not start the command: no room" || !strings.Contains(string(reply.Err.Data), `"next":"nothing ran: try again`) {
 		t.Errorf("not started: %+v %v %q", reply, err, out)
 	}
 	refused := &flowHarness{runs: &fakeFlows{err: ports.ErrFlowNotCommitted}}

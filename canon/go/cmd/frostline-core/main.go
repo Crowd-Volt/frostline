@@ -114,8 +114,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 		if ctx.Err() != nil {
 			return service.Interrupted() // the call ended before the CLI started: settle reports it
 		}
-		_, _ = fmt.Fprintf(c.Stderr, "frostline: could not start the command: %v\n", err)
-		return service.Reply{Code: service.ExitFor(service.ClassInternal)}
+		return service.NotStarted(err)
 	case err != nil && res.Code == 0:
 		// The CLI said success but its output did not all arrive (or did not all leave): not a success.
 		cut := service.Fail(service.ClassInternal, "the command's output was cut off: "+err.Error())
@@ -284,7 +283,7 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	if err != nil {
 		return nil, lv.ErrTakeSession
 	}
-	if _, checkErr := t.b.work().Check(); checkErr != nil {
+	if _, checkErr := t.b.work().Check(); checkErr != nil { //nolint:contextcheck // no context: ms rereads
 		return nil, errRecordDirectory
 	}
 	var d *recordDirectory

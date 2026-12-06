@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"frostline/adapters/workspace/workspacetest"
 	"frostline/ports"
@@ -546,4 +547,37 @@ func TestDeviceProcessesInTheLauncherNamespace(t *testing.T) { //nolint:parallel
 			t.Fatalf("got %v", err)
 		}
 	})
+}
+
+// A device process that refuses for a moment (a stand-in not yet vouched for) is checked again until it passes; one that stays
+// refuses within settleTime; a walk that fails is not repeated (fix-exit22, lab 7: exit 22 as another device went down).
+func TestACheckADeviceProcessRefusedIsRepeatedUntilItSettles(t *testing.T) {
+	t.Parallel()
+	clock := time.Unix(0, 0)
+	now := func() time.Time { return clock }
+	wait := func(d time.Duration) error { clock = clock.Add(d); return nil }
+	refused := processRefused{fmt.Errorf("check process 7 for caller I/O: %w", errUnmaskedCoreIO)}
+	calls := 0
+	settles := func() error {
+		if calls++; calls < 3 {
+			return refused
+		}
+		return nil
+	}
+	if err := checkSettled(settles, wait, now); err != nil || calls != 3 {
+		t.Fatalf("a refusal that settles: %v after %d checks", err, calls)
+	}
+	calls, clock = 0, time.Unix(0, 0)
+	stays := func() error { calls++; return refused }
+	if err := checkSettled(stays, wait, now); !errors.Is(err, errUnmaskedCoreIO) || calls < 3 || clock.Sub(time.Unix(0, 0)) > settleTime {
+		t.Fatalf("a refusal that stays: %v after %d checks and %v", err, calls, clock.Sub(time.Unix(0, 0)))
+	}
+	calls = 0
+	walk := func() error {
+		calls++
+		return fmt.Errorf("%w: list the device processes: walk the cgroups", errUnmaskedCoreIO)
+	}
+	if err := checkSettled(walk, wait, now); err == nil || calls != 1 {
+		t.Fatalf("a failed walk was repeated: %d checks", calls)
+	}
 }

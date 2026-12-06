@@ -99,8 +99,7 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		if ctx.Err() != nil {
 			return service.Interrupted(), nil // the call ended before the engine started: the pipeline reports it
 		}
-		_, _ = fmt.Fprintf(c.Stderr, "frostline: could not start the command: %v\n", err)
-		return service.Reply{Code: service.ExitFor(service.ClassInternal)}, nil
+		return service.NotStarted(err), nil
 	case err != nil && ran.Code == 0:
 		// The engine said success but its output did not all arrive, or what it left could not be taken: not a success.
 		return handedOver("the command's output was cut off: " + err.Error()), nil
