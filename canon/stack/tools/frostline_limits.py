@@ -33,6 +33,12 @@ MEMORY_RAISE = (
     "an administrator gives this account more of the box: sudo frostline team remove NAME (or team set NAME --slots 0) for a"
     " member that runs no devices, or team set YOURS --slots N"
 )
+# The device count of the share is the one `up` refuses past, worked out for light apps (frostline_arbiter.SHARE_DEVICE_GIB).
+MEMORY_NOTE = (
+    "an upper bound for light apps; a large app with live content can need about 4.5 GiB a device",
+    "check: frostline usage --since 24h --by app (mem peak), and with devices up, in /sys/fs/cgroup/user.slice/user-$(id -u).slice,",
+    "memory.current close to memory.high with io.pressure or memory.pressure staying high: run fewer devices or raise the share",
+)
 
 
 class Failed(Exception):
@@ -125,6 +131,7 @@ def limits(executable: str) -> list[dict[str, Any]]:
                 "scope": "account",
                 "value": round(share["memory_high"] / (1 << 30), 1),
                 "fits": share["memory_devices"],
+                "note": " ".join(MEMORY_NOTE),
                 "used": share["held"],
                 "source": f"{share['slots']} of {share['total_slots']} device slots among {members} member{'' if members == 1 else 's'}"
                 f" of the box's {share['box_memory'] / (1 << 30):.1f} GiB",
@@ -150,7 +157,7 @@ def lines(rows: list[dict[str, Any]]) -> list[str]:
     said = {
         "devices": lambda r: f"{r['value']} devices on this box ({r['source']})",
         "memory": lambda r: (
-            f"{r['value']} GiB for your account, {r['fits']} device{'' if r['fits'] == 1 else 's'} fit ({r['source']})"
+            f"{r['value']} GiB for your account, at most {r['fits']} device{'' if r['fits'] == 1 else 's'} ({r['source']})"
         ),
         "calls": lambda r: (
             f"{r['value']} calls at once for your account ({r['source']})"
@@ -166,6 +173,11 @@ def lines(rows: list[dict[str, Any]]) -> list[str]:
         out.append(
             f"{r['name']:<8} {said[r['name']](r):<46} {used[r['name']].format(r['used'])}"
         )
+        if r["name"] == "memory":
+            out.extend(
+                f"{'':<8} {'note: ' if i == 0 else '      '}{line}"
+                for i, line in enumerate(MEMORY_NOTE)
+            )
         out.append(f"{'':<8} raise: {r['raise']}")
     if not rows:
         out.append(

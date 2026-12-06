@@ -63,7 +63,7 @@ NAME`), `slots` (a cap is reached; the text says which and how many), `exists`, 
 | op | who | request | reply |
 |---|---|---|---|
 | `team.show` | any account | `{}` | `{"team":false}` or `{"team":true,"member":{name,uid,port,net,slots,admin},"held":N,"box_held":M,"box_slots":K}` |
-| `slot.status` | member | `{}` | `{"free":true}` or `{"free":false,"code":"slots","why":TEXT}`, plus `held`,`slots`,`box_held`,`box_slots`, and the caller's memory share: `memory_high` (bytes), `memory_devices` (how many fit it without thrashing; past that a slot is refused like the caps), `members`, `total_slots`, `box_memory` (the runtime cannot read `team.json`; no other member is named). What `up` asks before it prepares a launch; the enforcement is `spawn supervise` |
+| `slot.status` | member | `{}` | `{"free":true}` or `{"free":false,"code":"slots","why":TEXT}`, plus `held`,`slots`,`box_held`,`box_slots`, and the caller's memory share: `memory_high` (bytes), `memory_devices` (past that many a slot is refused like the caps; an upper bound for light apps, not a fit: a large app can need about 4.5 GiB a device), `members`, `total_slots`, `box_memory` (the runtime cannot read `team.json`; no other member is named). What `up` asks before it prepares a launch; the enforcement is `spawn supervise` |
 | `devices.list` | member (own) / admin and root (`"all":true`) | `{"all":bool}` | `{"devices":[{member,uid,unit,device,pid,since,kind}]}` (`device` is what the supervisor reported: a label, not a proof) |
 | `team.ls` | root, admin | `{}` | `{"box_slots":N,"members":[{name,uid,port,net,slots,admin,held,serve}]}`, `serve` = `active`, `enabled` or `off` (the member's `frostline-serve.service`) |
 | `team.add` | root | `{"name":NAME}` | `{"member":{name,uid,port,net,slots,admin,pin,serve}}`: idempotent; see below |
@@ -83,7 +83,7 @@ own user manager). `team.remove NAME`: takes the member out of `team.json` FIRST
 **A refused slot answers at once.** `frostline up` asks `slot.status` (and `devices.list` for the caller's own devices) before it installs or stages anything
 (`go/adapters/slots`, `ports.SlotGate`), so a member at its cap or a box at its cap is told in milliseconds, not after the launch waited for a
 supervisor that never started: `busy` (the member's own cap; the answer names the limit, the counts and the devices it runs) or `full` (the box's), both
-exit 4 with `reason: slots`, `held`, `slots`, `box_held`, `box_slots`, `devices`. A member under both caps whose memory share holds no more devices (`memory_devices`) is told `full` with `reason: memory-share`. An account that is not a member gets `permission` and the command that adds it: the front says so for every core call and for `setup` before it wakes the account's core socket, and `team add` clears whatever an earlier try left failed.
+exit 4 with `reason: slots`, `held`, `slots`, `box_held`, `box_slots`, `devices`. A member under both caps who is at its memory share's device bound (`memory_devices`) is told `full` with `reason: memory-share`. An account that is not a member gets `permission` and the command that adds it: the front says so for every core call and for `setup` before it wakes the account's core socket, and `team add` clears whatever an earlier try left failed.
 A device that is up already takes no new slot, so a repeat `up` of it is the launch's own answer. A box that is not a team, or a service that cannot be asked, has
 room by this check: the spawn below is the enforcement.
 

@@ -136,7 +136,8 @@ type SlotStatus struct {
 	Slots    int    `json:"slots"`
 	BoxHeld  int    `json:"box_held"`
 	BoxSlots int    `json:"box_slots"`
-	// MemoryDevices is how many devices the caller's memory share holds without thrashing (0: a service that does not say).
+	// MemoryDevices is the most devices a slot is given for in the caller's memory share, an upper bound for light apps (0: a service
+	// that does not say).
 	MemoryDevices int  `json:"memory_devices,omitempty"`
 	Free          bool `json:"free"`
 }

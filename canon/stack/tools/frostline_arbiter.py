@@ -357,14 +357,17 @@ def holds_any(uid: int, dirpath: str | None = None) -> bool:
 # 12-06, canon 4.38.27, a large dev-client app, relaunch + look + swipe on every device at once under MemoryHigh, bytes read from
 # disk in about 160 s: 4 devices in 5.1 GiB 26 and 10 GB (unlimited: 0 and 1), 3 in 5.1 GiB 8.5 and 0.5, 2 in 5.1 GiB 0, 2 in
 # 3.5 GiB 13, 1 in 2.5 GiB 30. So: about 1 GiB a device plus 2 GiB of files all of them run from (the iOS shared cache among them).
+# That is a floor for light apps, not a fit: that app had no backend. With live content (CI proof, 12-05, 4 devices, 42 flows) it
+# passed 5 in 12.7 GiB and 40 in 22.5 GiB, and the floor admitted both. The floor stays: a large app's figure would refuse light
+# apps that run well.
 SHARE_SHARED_GIB = 2.0
 SHARE_DEVICE_GIB = 1.0
 
 
 def share_of(team: dict[str, Any], entry: dict[str, Any]) -> dict[str, int]:
     """A member's memory share and what it comes from: the MemoryHigh its slice gets (slice_limits), the member count, the slot
-    total, the box's memory and how many devices fit it without thrashing (never less than one: a lone device in a small share
-    is slowed, not refused). Sums only: no other member is named."""
+    total, the box's memory and the most devices a slot is given for, an upper bound for light apps (never less than one: a lone
+    device in a small share is slowed, not refused). Sums only: no other member is named."""
     total = sum(m["slots"] for m in team["members"].values())
     box = memory_total()
     high = slice_limits(entry["slots"], total, box)[1]
@@ -413,7 +416,8 @@ def check_room(
         raise refused(
             f"{name}'s memory share ({share['memory_high'] / GIB:.1f} GiB: {entry['slots']} of {share['total_slots']} device slots"
             f" among {members} member{'s' if members != 1 else ''} of the box's {share['box_memory'] / GIB:.1f} GiB) holds"
-            f" {fits} device{'s' if fits != 1 else ''} and {held} {'is' if held == 1 else 'are'} up: more would thrash. An"
+            f" at most {fits} device{'s' if fits != 1 else ''} and {held} {'is' if held == 1 else 'are'} up: more would thrash. That"
+            " bound is for light apps; a large app with live content can need about 4.5 GiB a device. An"
             " administrator gives it more: sudo frostline team remove NAME for a member that runs no devices, or team set"
             f" {name} --slots N (frostline limits)",
             "slots",

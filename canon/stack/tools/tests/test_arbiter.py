@@ -383,7 +383,9 @@ class Listing(unittest.TestCase):
         self.assertEqual(e.exception.code, "slots")
         for said in (
             "5.1 GiB: 6 of 30 device slots among 5 members of the box's 31.3 GiB",
-            "holds 3 devices and 3 are up",
+            "holds at most 3 devices and 3 are up",
+            "That bound is for light apps",
+            "about 4.5 GiB a device",
             "sudo frostline team remove NAME",
             "frostline limits",
         ):

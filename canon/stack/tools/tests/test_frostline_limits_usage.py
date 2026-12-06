@@ -109,7 +109,16 @@ class MemoryShare(Extension):
         )
         self.assertIn("sudo frostline team remove NAME", row["raise"])
         text = "\n".join(L.lines(rows))
-        self.assertIn("5.1 GiB for your account, 3 devices fit", text)
+        self.assertIn("5.1 GiB for your account, at most 3 devices (", text)
+        for said in (
+            "upper bound for light apps",
+            "about 4.5 GiB a device",
+            "frostline usage --since 24h --by app",
+            "memory.pressure",
+        ):
+            self.assertIn(said, text)
+            self.assertIn(said, row["note"])
+        self.assertNotIn("fit", text)
         self.assertIn("2 up", text)
 
     def test_the_installed_extension_reads_the_share_from_the_kits_own_module(
@@ -142,7 +151,7 @@ class MemoryShare(Extension):
                 timeout=60,
             )
         self.assertEqual((done.returncode, done.stderr), (0, ""))
-        self.assertIn("5.1 GiB for your account, 3 devices fit", done.stdout)
+        self.assertIn("5.1 GiB for your account, at most 3 devices", done.stdout)
 
     def test_a_personal_box_or_no_arbiter_has_no_memory_row(self) -> None:
         self.assertEqual(self.rows({"ok": True, "free": True}), [])
