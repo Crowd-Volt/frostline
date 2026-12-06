@@ -1,41 +1,50 @@
 {
- "_doc": "Why a test may skip in a check. pr_check counts every skip; on a check runner a reason that no line here starts fails the check. Add a line only with why the runner cannot have what the test needs; a tool that can be fetched belongs in canon/ci/test_tools.py instead. Remove a line when its tests run.",
+ "_doc": "Why a test may skip in a check. pr_check counts every skip; on a check runner a reason that no line here starts fails the check. `max` is how many tests may skip for it (measured on check-runner and check-runner2, 2026-12-06): one more fails a runner's check, so a new test cannot hide behind an old reason. Add a line only with why the runner cannot have what the test needs; a tool that can be fetched belongs in canon/ci/test_tools.py instead. Remove a line when its tests run.",
  "skips": [
   {
    "reason": "needs root (the privileges are real)",
-   "why": "the check runs unprivileged; these cases run as root by hand"
+   "why": "the check runs unprivileged; these cases run as root by hand",
+   "max": 3
   },
   {
    "reason": "needs root (publish renames into root's folders)",
-   "why": "the check runs unprivileged; these cases run as root by hand"
+   "why": "the check runs unprivileged; these cases run as root by hand",
+   "max": 7
   },
   {
    "reason": "requires a live LocalSend fixture",
-   "why": "needs a running service and its cgroup, which only a lab has"
+   "why": "needs a running service and its cgroup, which only a lab has",
+   "max": 1
   },
   {
    "reason": "no ffmpeg/ffprobe here",
-   "why": "ffmpeg is not installed on the pool; the case checks a real encode"
+   "why": "ffmpeg is not installed on the pool; the case checks a real encode",
+   "max": 1
   },
   {
    "reason": "RLIMIT_NOFILE too low for fd >= 1024",
-   "why": "the runner's open-file limit is 1024"
+   "why": "the runner's open-file limit is 1024",
+   "max": 1
   },
   {
    "reason": "FROSTLINE_ANCHOR_IMAGES_",
-   "why": "needs Apple runtime images, which never leave a lab"
+   "why": "needs Apple runtime images, which never leave a lab",
+   "max": 1
   },
   {
    "reason": "3 GB sparse files are over pr_check's scratch budget",
-   "why": "run by hand without pr_check"
+   "why": "run by hand without pr_check",
+   "max": 2
   },
   {
    "reason": "needs runtime/arm-workqueue/incremental_admission.py",
-   "why": "the file was never merged into main"
+   "why": "the file was never merged into main",
+   "max": 3
   },
   {
    "reason": "needs root and the installer's account",
-   "why": "runs the extraction as root and the installer account, which only a lab has"
+   "why": "runs the extraction as root and the installer account, which only a lab has",
+   "max": 1
   }
  ]
 }

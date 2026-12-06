@@ -1328,7 +1328,8 @@ def skip_report(skipped, enforce):
     is a tool the box lacks or a new skip nobody agreed to -> 1 on a check runner (`enforce`), a warning elsewhere."""
     if not EXPECTED_SKIPS.is_file():
         return 0
-    listed = [row['reason'] for row in json.loads(EXPECTED_SKIPS.read_text())['skips']]
+    rows = json.loads(EXPECTED_SKIPS.read_text())['skips']
+    listed = [row['reason'] for row in rows]
     counts, unlisted = {}, []
     for (suite, test), why in sorted(skipped.items()):
         known = next((reason for reason in listed if why.startswith(reason)), None)
@@ -1336,6 +1337,9 @@ def skip_report(skipped, enforce):
             unlisted.append(f'  {suite}: {test}: {why[:160]}')
         else:
             counts[known] = counts.get(known, 0) + 1
+            allowed = next(row.get('max') for row in rows if row['reason'] == known)
+            if allowed is not None and counts[known] > allowed:   # a new test behind an old reason: the list says how many
+                unlisted.append(f'  {suite}: {test}: {why[:120]} (more than the {allowed} the list allows for this reason)')
     if counts:
         say(f'PR-CHECK skips: {sum(counts.values())} tests did not run, each for a reason listed in '
             f'{EXPECTED_SKIPS.relative_to(REPO)}: ' + '; '.join(f'{n} x {reason}' for reason, n in sorted(counts.items())))

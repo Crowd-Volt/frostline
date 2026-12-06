@@ -49,6 +49,14 @@ def page_now(path, real=False):
     return a + max(0, t - h) // n
 
 
+def page_held(path):
+    """the runner has held the page's device clock (a hold caps it at the slot's own start): before that it runs live, up to a cap
+    still ahead of the slot, with nothing to step"""
+    b = Path(path).read_bytes()
+    seq, _magic, pm, _pr = struct.unpack_from('<Q3q', b, 0)
+    return 0 < pm <= struct.unpack_from('<5q', b, 40 + 40 * (seq & 1))[1]
+
+
 class FakeDisplayHost(threading.Thread):
     """genuine_ca_output.m's half, as it serves a take: the runner's control page mapped read-only, the ack file written with
     pwrite under its seqlock (never mapped); renders a frame that encodes (held device time - first one)"""
@@ -98,9 +106,11 @@ class FakeDisplayHost(threading.Thread):
         opened, fired = None, False
         while not self.stop:
             take = self.ctl_get(12)
-            if take and opened is None:
+            # the link's due time counts from the first held step, not from the take flag: a runner starved between the two
+            # (a loaded pool) lets the live clock pass the whole due time before its first hold, and the link fired at step 1
+            if take and opened is None and page_held(self.page_path):
                 opened = page_now(self.page_path)
-            if take and not fired and page_now(self.page_path) - opened >= self.link_due_ns:
+            if take and opened is not None and not fired and page_now(self.page_path) - opened >= self.link_due_ns:
                 fired = True   # the live link fires at a held step, renders, parks the next one
                 time.sleep(self.park_delay_s)
                 self.publish(parks=self.a['parks'] + self.park_after)
@@ -941,7 +951,7 @@ class ReviewFixTests(Base):
         live[0] = False
         fs.join(10)
         self.assertFalse(fs.is_alive())
-        self.assertLess(time.monotonic() - t0, 3, 'the quiet wait ignored the dead launch')
+        self.assertLess(time.monotonic() - t0, 20, 'the quiet wait ignored the dead launch')   # far under its 60 s budget; 3 s failed once at load 160
         self.assertIn('launch ended', fs.reply['error'])
         self.assertFalse(self.page.held)
 

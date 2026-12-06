@@ -44,11 +44,22 @@ class Skips(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn('PR-CHECK WARNING 1 tests', out)
 
+    def test_one_more_test_behind_a_listed_reason_fails_on_a_runner(self):
+        reason = 'needs root and the installer\'s account'
+        allowed = next(r['max'] for r in json.loads(PC.EXPECTED_SKIPS.read_text())['skips'] if r['reason'] == reason)
+        skipped = {('s', f't.A.test_{n}'): reason for n in range(allowed)}
+        self.assertEqual(self.report(skipped, True)[0], 0)
+        skipped[('s', 't.A.test_new')] = reason
+        rc, out = self.report(skipped, True)
+        self.assertEqual(rc, 1)
+        self.assertIn('t.A.test_new', out)
+        self.assertIn(f'more than the {allowed} the list allows', out)
+
     def test_every_listed_reason_says_why(self):
         rows = json.loads(PC.EXPECTED_SKIPS.read_text())['skips']
         self.assertTrue(rows)
         for row in rows:
-            self.assertTrue(row['reason'] and row['why'], row)
+            self.assertTrue(row['reason'] and row['why'] and row['max'] > 0, row)
         for tool in ('Go toolchain', 'node', 'goru', 'clang'):   # the check or the runner has these: skipping for them is never expected
             self.assertFalse([r for r in rows if tool in r['reason']], tool)
 
