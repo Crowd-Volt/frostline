@@ -35,6 +35,7 @@ def gc_commands(state: Path) -> list[list[str]]:
             row[len(start) :]
             .replace("@PREFIX@", str(BUILDER.parents[2]))
             .replace("%S", str(state.parent))
+            .replace("/usr/local/bin/frostline", str(state.parent / "front"))
         )
         for row in unit_text().splitlines()
         if row.startswith(start)
@@ -56,7 +57,19 @@ class CleanupUnit(unittest.TestCase):
         os.utime(path, (then, then))
         return path
 
-    def run_unit(self) -> "subprocess.CompletedProcess[str]":
+    def front_calls(self) -> list[str]:
+        log = self.state.parent / "front.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def run_unit(self, front_exit: int = 0) -> "subprocess.CompletedProcess[str]":
+        front = (
+            self.state.parent / "front"
+        )  # stands for the installed `frostline` command
+        front.write_text(
+            '#!/bin/sh\necho "$1 records-left=$(ls "$FROSTLINE_STATE/runs" 2>/dev/null | grep -c old)" >> "$0.log"\n'
+            f"exit {front_exit}\n"
+        )
+        front.chmod(0o700)
         env = dict(os.environ, FROSTLINE_STATE=str(self.state))
         for command in gc_commands(self.state):  # a oneshot unit stops at a failed step
             done = subprocess.run(
@@ -112,11 +125,13 @@ class CleanupUnit(unittest.TestCase):
         self.assertEqual([str(p) for p in kept if not p.exists()], [])
         self.assertFalse(gone.exists())
 
-    def test_sessions_nobody_watches_end_before_the_cleanup(self) -> None:
-        steps = [r for r in unit_text().splitlines() if r.startswith("ExecStartPre=")]
-        self.assertEqual(
-            steps, ["ExecStartPre=-/usr/local/bin/frostline _session-expire"]
-        )
+    def test_sessions_nobody_watches_end_after_the_records_and_cannot_fail_the_unit(
+        self,
+    ) -> None:
+        self.item("runs/old", 9)
+        done = self.run_unit(front_exit=1)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(self.front_calls(), ["_session-expire records-left=0"])
 
     def test_what_is_no_record_goes_by_its_own_age(self) -> None:
         gone: list[Path] = []
@@ -150,6 +165,7 @@ class CleanupUnit(unittest.TestCase):
         done = self.run_unit()
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertFalse(old.exists())
+        self.assertEqual(len(self.front_calls()), 1)  # and the sessions still end
 
     @unittest.skipIf(os.geteuid() == 0, "root can delete from any folder")
     def test_an_item_it_cannot_delete_fails_the_unit_and_the_rest_is_still_cleaned(

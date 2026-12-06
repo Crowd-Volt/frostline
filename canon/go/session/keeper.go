@@ -309,9 +309,31 @@ func (s *Store) startKeeper(ctx context.Context, id ID, client string, first fun
 // StartKeepers starts session id's keeper (StartKeeper) and puts back the keepers of the store's other sessions (ReviveKeepers):
 // what a connection's start runs. The error is id's own keeper's.
 func (s *Store) StartKeepers(ctx context.Context, id ID, client string) error {
-	_, err := s.StartKeeper(ctx, id, client)
+	started, err := s.StartKeeper(ctx, id, client)
+	if err == nil && !started {
+		go s.retryKeeper(ctx, id, client)
+	}
 	s.ReviveKeepers(ctx, client, id)
 	return err
+}
+
+// keeperRetry is how long after a start that found the keeper lock taken it is tried once more.
+const keeperRetry = time.Second
+
+// retryKeeper starts session id's keeper once more while its connection lives. The lock is usually held by the keeper that
+// runs, and then nothing happens; but the daily pass (Expire) holds it while it looks at or ends a session, and a
+// reconnect at that moment would be left with no keeper.
+func (s *Store) retryKeeper(ctx context.Context, id ID, client string) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(keeperRetry):
+	}
+	if record := s.Read(id); record != nil {
+		if live, _ := Connected(record); live {
+			_, _ = s.StartKeeper(ctx, id, client) // as the first try: the next start of the account puts a missing one back
+		}
+	}
 }
 
 // ReviveKeepers starts the keeper of every session in this store's folder that has a connection to watch and no keeper

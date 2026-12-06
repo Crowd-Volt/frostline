@@ -191,3 +191,31 @@ func TestExpireEndsAScopesSessionAsThatScope(t *testing.T) {
 		t.Fatalf("scope %q %v", scopes, err)
 	}
 }
+
+// The daily pass holds a session's keeper lock for a moment: a reconnect that finds it taken still gets its keeper.
+func TestAStartThatFoundTheKeeperLockTakenTriesOnceMore(t *testing.T) {
+	store := testStore(t)
+	front, log := fakeTeardown(t)
+	connected(t, store, "back", StartOptions{})
+	lock, err := store.keeperLock("back")
+	if err != nil || lock == nil {
+		t.Fatalf("lock: %v", err)
+	}
+	if err := store.StartKeepers(t.Context(), "back", front.Client); err != nil {
+		_ = lock.Close()
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// the keeper (the fake front) writes the scope file last: the test waits for it before its folder goes
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		wrote, readErr := os.ReadFile(log + ".scope") // #nosec G304 -- the test's own log
+		if strings.Contains(string(wrote), "\n") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no keeper was started: %v", readErr)
+		}
+	}
+}

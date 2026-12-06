@@ -18,6 +18,10 @@ const ExpireCommand = "_session-expire"
 // keeperLifetime bounds one keeper process; a later `frostline mcp` start or the daily cleanup covers what it leaves.
 const keeperLifetime = 24 * time.Hour
 
+// expireLifetime bounds one daily pass: a core that answers nothing costs each command its whole timeout. What is left
+// waits for the next day; a teardown under way is never cut.
+const expireLifetime = 30 * time.Minute
+
 // Command runs argv when it is one of this package's hidden entries, with client the front's own executable.
 func Command(ctx context.Context, argv []string, getenv func(string) string, stdout io.Writer, client string) (code int, handled bool) {
 	say := func(line string) { _, _ = fmt.Fprintln(stdout, line) }
@@ -63,6 +67,8 @@ func runExpire(ctx context.Context, getenv func(string) string, teardown Teardow
 		teardown.say(fmt.Sprintf("session expiry: %s", err))
 		return 1
 	}
+	ctx, cancel := context.WithTimeout(ctx, expireLifetime)
+	defer cancel()
 	ended, err := store.Expire(ctx, teardown)
 	teardown.say(fmt.Sprintf("session expiry: %d ended", ended))
 	if err != nil {
