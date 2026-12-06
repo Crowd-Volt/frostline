@@ -165,4 +165,6 @@ and the accessibility servers, routes HID touches/keys/Home presses, and handles
   `logs.testmanagerd` mirrors `testmanagerd` stderr to `frames/testmanagerd.stderr`; `logs.axsystemwide` does the same
   for the system-wide accessibility server.
 - Environment switches: `FROSTLINE_IOHID_INJECTOR=0` keeps `testmanagerd` off the HID event system;
-  `FROSTLINE_HOST_HOME=0` keeps the scene in the foreground on a Home press.
+  `FROSTLINE_HOST_HOME=0` keeps the scene in the foreground on a Home press; `FROSTLINE_UITEST_AX_SEED=0` (also for
+  `frostline up`) does not switch accessibility on at launch, so a new device loads the AccessibilityBundles during its first
+  screen read instead (its `up` is about 1.5 s shorter, that read 1.5-8 s longer; a device that has been read keeps the switch).

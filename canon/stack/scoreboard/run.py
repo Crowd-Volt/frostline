@@ -580,8 +580,10 @@ def pick_label(nodes, want, contains=False):
 # ---- usable ---------------------------------------------------------------------------------------------------
 def usable_check(dev, u, adir, deadline):
     """Poll: screenshot + tree until every configured check passes or the wait runs out. Returns (ok, detail)."""
-    end = min(deadline, time.time() + float(u.get('wait_s', 30)))
+    t0 = time.time()
+    end = min(deadline, t0 + float(u.get('wait_s', 30)))
     detail = {}
+    history = []   # fix-ax-usable: each poll's reason, so a re-poll is attributed (only the last poll's detail was kept)
     k = 0
     while True:
         k += 1
@@ -611,23 +613,36 @@ def usable_check(dev, u, adir, deadline):
             why.append('%s colours < %d (splash-like)' % (px.get('colors'), u['min_colors']))
         if why and t.get('ax_skipped'):   # lab 4 L4-0133: the tree read skipped slow AX containers (TRIAGE #25 was this)
             why.append('look --raw skipped %d slow AX container(s): %s' % (t['ax_skipped'], ', '.join((t.get('ax_slow') or [])[:3])[:120]))
-        detail = {'pixels': px, 'tree': ts, 'polls': k, 'why': '; '.join(why) or None}
+        detail = {'pixels': px, 'tree': ts, 'polls': k, 'why': '; '.join(why) or None, 'history': history}
         if not why:
             # L4-0126: the verdict is the tree's, but the kept frame should not be mid-transition (a fade-in or a splash
             # cross-fade caught 1 poll in: Bluesky, Bitwarden). Wait up to 4 s for 1.2 s without a frame change, then
             # re-take usable.png. An animated screen (a game) just times out and keeps the later frame.
             ws = fl(dev, ['wait', '--still', '--ms', 1200, '--timeout', 4], 15)
+            poll = adir / 'usable.poll.png'
+            try:
+                shot.replace(poll)
+            except OSError:
+                poll = None
             s2 = fl(dev, ['look', '--out', shot], 60)
             detail['frame'] = ('settled' if ws.get('ok') else 'unsettled') if s2.get('ok') else 'poll'
             # L4-0138 (TRIAGE #35): the tree is the app's accessibility model, which exists whether or not anything was drawn.
             # Habo and Open Food Facts passed on their onboarding labels while the poll caught the launch image; the settled
             # frame was white (MEASURED, canon4.20 c420-1/2). The settled frame must have content below the status bar, and
             # when the tree has labels on screen, at least one of them must have ink in its frame.
-            dw = drawn_verdict(shot if s2.get('ok') else None, nodes)
+            # fix-ax-usable: the tree's frames are those of the poll's moment; on an animated screen (a game) the settled frame is
+            # up to 4 s later and moving labels are elsewhere, so a label with ink in the poll frame counts as drawn too
+            dw = drawn_verdict(shot if s2.get('ok') else None, nodes, poll if s.get('ok') else None)
+            if poll is not None:
+                try:
+                    poll.unlink()
+                except OSError:
+                    pass
             detail['drawn'] = dw
             if dw.get('why') is None:
                 return True, detail
             detail['why'] = dw['why']
+        history.append({'t': round(time.time() - t0, 2), 'labels': ts['labels'], 'sample': ts['sample'][:3], 'why': detail['why'], 'frame': detail.get('frame')})
         if time.time() + 3 >= end:
             return False, detail
         time.sleep(3)
@@ -643,18 +658,26 @@ def missing_pixel_modules():
     return [n for m, n in (('PIL', 'Pillow (python3-pil)'), ('numpy', 'numpy (python3-numpy)')) if importlib.util.find_spec(m) is None]
 
 
-def drawn_verdict(png, nodes):
-    """L4-0138: {'blank', 'dominant', 'labels', 'drawn', 'why'}: why is None when the frame shows drawn content"""
+def drawn_verdict(png, nodes, poll=None):
+    """L4-0138: {'blank', 'dominant', 'labels', 'drawn', 'why'}: why is None when the frame shows drawn content. Frames are the
+    picture's interface orientation (fix-ax-usable: a landscape app's were mapped on portrait, so its labels never had ink).
+    poll: the frame taken with the tree, whose label ink counts too (the settled frame of an animated screen is seconds later)."""
     if png is None or not Path(png).exists():
         return {'why': 'no settled frame to check for drawn content'}
     try:
-        blank, dom = drawn.frame_blank(png)
-        sm = drawn.summary(png, nodes, CLOCK)
+        blank, dom = drawn.frame_blank(png, upright=True)
+        sm = drawn.summary(png, nodes, CLOCK, upright=True)
+        if sm['labels'] and not sm['drawn'] and poll is not None and Path(poll).exists():
+            sp = drawn.summary(poll, nodes, CLOCK, upright=True)
+            if sp['drawn']:
+                sm = dict(sm, drawn=sp['drawn'], drawn_in='poll frame')
     except ImportError as e:
         return {'why': 'drawn check failed: %s (%s)' % (str(e)[:60], PIXEL_INSTALL)}
     except Exception as e:   # noqa: BLE001
         return {'why': 'drawn check failed: %s' % str(e)[:80]}
     out = {'blank': blank, 'dominant': dom, 'labels': sm['labels'], 'drawn': sm['drawn'], 'why': None}
+    if sm.get('drawn_in'):
+        out['drawn_in'] = sm['drawn_in']
     if blank:
         out['why'] = 'not drawn: the settled frame is %.1f%% one colour' % (100 * dom)
     elif sm['labels'] and not sm['drawn']:
@@ -669,7 +692,7 @@ def shot_drawn(dev, adir, nodes):
         if not fl(dev, ['look', '--out', cur], 60).get('ok'):
             return [None] * len(nodes)
         im = drawn._image(cur)
-        return [drawn.drawn(None, n, im) for n in nodes]
+        return [drawn.drawn(None, n, im, upright=True) for n in nodes]
     except Exception:   # noqa: BLE001
         return [None] * len(nodes)
     finally:
@@ -686,8 +709,8 @@ def shot_ink(dev, adir, node):
         if not fl(dev, ['look', '--out', cur], 60).get('ok'):
             return None
         im = drawn._image(cur)
-        r = drawn.ink(None, node.get('f'), im)
-        b = drawn._box(im, node.get('f'))
+        r = drawn.ink(None, node.get('f'), im, upright=True)
+        b = drawn._box(im, node.get('f'), upright=True)
         dom = None
         if b:
             counts = {}
@@ -1766,7 +1789,7 @@ def flow_body(dev, flow, adir, row, deadline):
     evidence = adir / ('%s.png' % shots[-1]) if shots and (adir / ('%s.png' % shots[-1])).exists() else (adir / 'last.png' if s.get('ok') else None)
     if evidence is not None and not s.get('redacted') and (row.get('core') == 'pass' or row.get('preview') == 'pass'):
         try:
-            blank, dom = drawn.frame_blank(evidence)
+            blank, dom = drawn.frame_blank(evidence, upright=True)
         except Exception:   # noqa: BLE001
             blank, dom = False, None
         row['last_drawn'] = {'frame': evidence.name, 'blank': blank, 'dominant': dom}

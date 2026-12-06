@@ -23,6 +23,13 @@ class RunnerSwitches(unittest.TestCase):
                   'FROSTLINE_HOST_HOME', 'FROSTLINE_UITEST_TARGET_JOB', 'DARLINGSERVER_NOFILE', 'FROSTLINE_PACING_GRID'):
             self.assertIn(k, names)
 
+    def test_the_accessibility_seed_veto_is_forwarded(self):
+        # fix-ax-usable: #2184's FROSTLINE_UITEST_AX_SEED=0 was read from os.environ only, so a caller's veto never reached
+        # run.py through `frostline up` on an installed kit (MEASURED ax-ab-spacequest)
+        if not RUNNER.is_file():
+            self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
+        self.assertIn('FROSTLINE_UITEST_AX_SEED', launch.runner_switches(RUNNER))
+
     def test_every_fl_switch_name_is_visible(self):
         if not RUNNER.is_file():
             self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
