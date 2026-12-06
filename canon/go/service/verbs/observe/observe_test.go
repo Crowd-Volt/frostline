@@ -42,13 +42,15 @@ type fakeObserver struct {
 	forwards   []string
 	// readTakes is how long a read lasts on the clock; a read that a context deadline would cut fails.
 	readTakes time.Duration
-	age       time.Duration // how long ago the display changed
-	recordAt  int
-	reads     int
-	frame     int
-	count     uint64
-	scale     int64
-	exited    bool
+	// stalls is how many reads, before any other, the observer leaves unanswered for 10 s (the app's main thread is busy).
+	stalls   int
+	age      time.Duration // how long ago the display changed
+	recordAt int
+	reads    int
+	frame    int
+	count    uint64
+	scale    int64
+	exited   bool
 }
 
 func (o *fakeObserver) Geometry() model.Geometry       { return model.Geometry{Width: 402, Height: 874} }
@@ -56,6 +58,11 @@ func (o *fakeObserver) TimeScale() int64               { return max(o.scale, 1) 
 func (o *fakeObserver) Check(context.Context) error    { return nil }
 func (o *fakeObserver) AppExited(context.Context) bool { return o.exited }
 func (o *fakeObserver) Read(ctx context.Context, _ bool) (ports.Screen, error) {
+	if o.stalls > 0 {
+		o.stalls--
+		o.clock.now = o.clock.now.Add(10 * time.Second)
+		return ports.Screen{}, &ports.ReadError{Kind: ports.ReadStalled, State: "queued", WaitedMS: 10000}
+	}
 	if deadline, bounded := ctx.Deadline(); bounded && o.readTakes != 0 && o.clock != nil && o.clock.now.Add(o.readTakes).After(deadline) {
 		o.clock.now = deadline                                            // the read is cut when the deadline comes
 		return ports.Screen{}, &ports.ReadError{Kind: ports.ReadTimedOut} // as the adapter classifies a cut read
@@ -218,6 +225,30 @@ func TestWaitForTimesOutNamingCloseLabelsAndTheRetry(t *testing.T) {
 	}
 	if !strings.Contains(got.str("message"), "no visible node labelled 'Genera' after 4.0 s") || !strings.Contains(got.str("message"), "Did you mean 'General'?") {
 		t.Errorf("message %q", got.str("message"))
+	}
+}
+
+// ci-proof-01 F3, MEASURED on 4.38.27: `wait LABEL --timeout 60` answered timeout at ~12 s, at the observer's first 10 s stall,
+// and advised --timeout 20 "to wait longer". A stall is "not seen yet": the wait reads again until its own time is up.
+func TestWaitForKeepsWaitingAcrossObserverStalls(t *testing.T) {
+	t.Parallel()
+	o := &fakeObserver{stalls: 3, screens: []ports.Screen{screenOf(on(1, "Loading", 200, 300)), screenOf(on(2, "Done", 201, 437.5))}}
+	got := serve(t, o, "wait-for", `{"label":"Done","timeout":60}`)
+	if !got.flag("ok") || got.code != 0 {
+		t.Fatalf("a wait with 30 s left after three stalls gave up: %s (exit %d)", got.stdout, got.code)
+	}
+	o = &fakeObserver{stalls: 1000, screens: []ports.Screen{screenOf(on(1, "Loading", 200, 300))}}
+	start := time.Unix(1000, 0)
+	o.clock = &fakeClock{now: start}
+	got = serve(t, o, "wait-for", `{"label":"Done","timeout":60}`)
+	if got.flag("ok") || got.str("error") != "timeout" || got.code != 5 {
+		t.Fatalf("answer %s (exit %d)", got.stdout, got.code)
+	}
+	if waited := o.clock.now.Sub(start); waited < 60*time.Second {
+		t.Errorf("the wait ended after %s, before its 60 s", waited)
+	}
+	if next := got.str("next"); strings.Contains(next, "--timeout 20") || !strings.Contains(next, "--timeout 120") {
+		t.Errorf("the advice names a wait shorter than the one that ran: %q", next)
 	}
 }
 

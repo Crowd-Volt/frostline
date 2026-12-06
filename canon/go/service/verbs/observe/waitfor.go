@@ -118,13 +118,22 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 			read, err := w.tw.read(ctx, false, false)
 			switch {
 			case err == nil:
-				screen, haveScreen = read, true
-			case clock.Now().Before(deadline) || !isTimeout(err):
+				screen, haveScreen, stall = read, true, nil
+			case !isTimeout(err):
 				return nil, readFailure(err)
 			default:
 				var typed *ports.ReadError
 				if errors.As(err, &typed) && typed.Kind == ports.ReadStalled {
 					stall = &stalled{read: typed}
+				}
+				// A read the observer did not answer is "not seen yet", not the end of the wait: a cold launch of a large app keeps
+				// its main thread busy for 10 s and more, and the wait reads again until its own time is up (ci-proof-01 F3).
+				if clock.Now().Before(deadline) {
+					_ = clock.Wait(ctx, min(w.tw.period, deadline.Sub(clock.Now())))
+					if ctx.Err() != nil {
+						return nil, fail("timeout", "the wait was cancelled").With("polls", encode(w.tw.reads)).With("checks", encode(w.tw.checks))
+					}
+					continue
 				}
 			}
 		}

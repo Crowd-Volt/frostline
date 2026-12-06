@@ -539,6 +539,7 @@ func (t *treeWait) read(ctx context.Context, force, all bool) (ports.Screen, err
 		}
 		screen, err := t.obs.Read(readCtx, all)
 		if err != nil {
+			t.fresh = false // nothing new was read: a final answer reads again
 			return ports.Screen{}, err
 		}
 		t.screen = &screen
