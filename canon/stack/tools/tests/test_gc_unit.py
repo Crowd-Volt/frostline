@@ -112,6 +112,12 @@ class CleanupUnit(unittest.TestCase):
         self.assertEqual([str(p) for p in kept if not p.exists()], [])
         self.assertFalse(gone.exists())
 
+    def test_sessions_nobody_watches_end_before_the_cleanup(self) -> None:
+        steps = [r for r in unit_text().splitlines() if r.startswith("ExecStartPre=")]
+        self.assertEqual(
+            steps, ["ExecStartPre=-/usr/local/bin/frostline _session-expire"]
+        )
+
     def test_what_is_no_record_goes_by_its_own_age(self) -> None:
         gone: list[Path] = []
         kept: list[Path] = []

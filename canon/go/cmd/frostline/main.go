@@ -73,8 +73,8 @@ func main() {
 
 func (app *frontend) run(ctx context.Context, argv []string) int {
 	_ = callerio.SettleWorkingDirectory()
-	if len(argv) == 2 && argv[0] == session.KeeperCommand {
-		return runKeeper(ctx, app.getenv, app.stdout, app.self(), argv[1])
+	if code, handled := session.Command(ctx, argv, app.getenv, app.stdout, app.self()); handled {
+		return code
 	}
 	if len(argv) == 2 && argv[0] == forwardDaemonCommand {
 		return app.forwardDaemon(ctx, argv[1])

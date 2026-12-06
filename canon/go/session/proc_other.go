@@ -14,6 +14,8 @@ const canWatchProcesses = false
 
 func processStat(int) (string, int64, bool) { return "", 0, false }
 
+func pidNamespace(int) string { return "" }
+
 // watcher is never asked to wait: an unwatched session ends the keeper before it waits.
 type watcher struct{}
 

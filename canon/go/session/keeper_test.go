@@ -18,6 +18,7 @@ import (
 const fakeFront = `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_LOG"
 printf 'session=%s\n' "$FROSTLINE_SESSION" >> "$FAKE_LOG.env"
+printf 'scope=%s\n' "$FROSTLINE_SESSION_SCOPE" >> "$FAKE_LOG.scope"
 if [ -n "$FAKE_NOT_CURRENT" ] && [ "$2" = "$FAKE_NOT_CURRENT" ] && [ "$3" = "down" ]; then echo '{"ok": true, "cmd": "down", "already": true, "not_current": true, "current": "person-1"}'; exit 0; fi
 if [ -n "$FAKE_ANSWER" ]; then printf '%s\n' "$FAKE_ANSWER"; else echo '{"ok": true, "cmd": "down"}'; fi
 `

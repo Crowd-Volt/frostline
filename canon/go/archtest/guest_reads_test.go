@@ -222,9 +222,10 @@ func hostReadHelper(file, function string) bool {
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
 		"api/mcp/tools.go:readLocal",                                     // host: reads the caller's own file
 		"codemode/capabilities.go:readBounded",                           // host: the installed kit's own files
-		"session/keeper.go:StartKeeper",                                  // host: the caller's own session lock
-		"session/keeper.go:ReviveKeepers",                                // host: lists the caller's own session store (names only; Read opens each)
+		"session/keeper.go:keeperLock",                                   // host: the caller's own session lock
+		"session/keeper.go:watchable",                                    // host: lists the caller's own session store (names only; Read opens each)
 		"session/proc_linux.go:processStat",                              // host: a numeric /proc path of the caller's own process
+		"session/proc_linux.go:pidNamespace",                             // host: a numeric /proc path of the caller's own process
 		"session/store.go:readIn",                                        // host: the account's own session store
 		"session/store.go:lockFile",                                      // host: a lock in the account's own session store
 		"session/store.go:owners",                                        // host: lists the caller's own session store (names only; Read opens each)

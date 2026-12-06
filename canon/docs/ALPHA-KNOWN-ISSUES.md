@@ -97,10 +97,10 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
 - **Code Mode outputs written before 0.1** (a script's `out/...` files) move to `out/.code/_legacy/` in your Frostline state
   folder when an agent session first uses its own `out/`, so no session reads them. Delete what you no longer need.
 - **An open agent session keeps its device's saved app data while it is down.** A session ends, and that data is
-  reclaimed, only when its keeper ends it: after its grace (2 minutes unless it chose another; about 7 days for `--keep`).
-  Snapshots the session saved (`state save`) are kept.
-  A keeper that the box's restart or its own 24 h lifetime ended is started again by the next `frostline mcp` of the
-  account, so until then such a session keeps its data. `frostline state list` shows it, and
+  reclaimed, only after its grace (2 minutes unless it chose another; about 7 days for `--keep`, and for a session nothing
+  was watching as it disconnected, as after a restart of the box or past its keeper's 24 h). Snapshots the session saved
+  (`state save`) are kept. Its keeper ends it, which the next `frostline mcp` of the account starts again if need be; the
+  daily cleanup ends the ones left over their grace with none. `frostline state list` shows the data, and
   `frostline --device a-ID state clear --all` frees it.
 - **Frame stepping** (`frame`, `d.frame`) works on every running device: no relaunch. A device
   started with `--variant noframestep` or `--time-scale`, a `frostline test xctest` run, or a box whose admin wrote `off` in

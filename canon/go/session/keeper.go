@@ -75,6 +75,9 @@ func (a *Answer) LeftAlone() bool { return truthy(a.NotCurrent) || truthy(a.Supe
 type Teardown struct {
 	Say    func(string)
 	Client string
+	// Scope is the session's scope folder when the caller is not that scope's own process (Expire); "" leaves the
+	// environment's.
+	Scope string
 }
 
 // Down stops the session's device. It returns the down's exit code and its JSON answer, and whether the down ran to
@@ -169,6 +172,9 @@ func (t Teardown) run(ctx context.Context, id ID, argv []string) (int, Answer, b
 	command := exec.CommandContext(ctx, t.Client, argv...) // #nosec G204 -- the front runs itself with a fixed verb
 	// The teardown is the session's own: under an MCP marker the core checks custody, and the session's device is its own.
 	command.Env = append(withoutSession(os.Environ()), Env+"="+string(id))
+	if t.Scope != "" {
+		command.Env = append(command.Env, ScopeEnv+"="+t.Scope) // the last value of a name wins
+	}
 	var stdout bytes.Buffer
 	command.Stdout = &stdout
 	err := command.Run()
@@ -244,22 +250,42 @@ func keeperArgv(env []string, client string, id ID) []string {
 // StartKeeper starts one keeper per session: the front's own executable running KeeperCommand in its own session,
 // holding the keeper lock so a second start does nothing. It reports whether it started one.
 func (s *Store) StartKeeper(ctx context.Context, id ID, client string) (bool, error) {
+	return s.startKeeper(ctx, id, client, nil)
+}
+
+// keeperLock takes session id's keeper lock, which a running keeper holds; nil when one does.
+func (s *Store) keeperLock(id ID) (*os.File, error) {
 	if !Valid(string(id)) {
-		return false, refuse("invalid session id")
+		return nil, refuse("invalid session id")
 	}
 	if err := s.ensureRoot(); err != nil {
-		return false, err
+		return nil, err
 	}
 	lock, err := os.OpenFile(filepath.Join(s.root, string(id)+".keeper.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
-		return false, fmt.Errorf("open the keeper lock: %w", err)
+		return nil, fmt.Errorf("open the keeper lock: %w", err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { // #nosec G115 -- a descriptor fits in int
+		_ = lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, nil //nolint:nilnil // a keeper runs
+		}
+		return nil, fmt.Errorf("lock the keeper: %w", err)
+	}
+	return lock, nil
+}
+
+// startKeeper is StartKeeper with what runs under the keeper lock before the keeper starts.
+func (s *Store) startKeeper(ctx context.Context, id ID, client string, first func() error) (bool, error) {
+	lock, err := s.keeperLock(id)
+	if err != nil || lock == nil {
+		return false, err
 	}
 	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { // #nosec G115 -- a descriptor fits in int
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return false, nil
+	if first != nil {
+		if err := first(); err != nil {
+			return false, err
 		}
-		return false, fmt.Errorf("lock the keeper: %w", err)
 	}
 	// The keeper outlives this process: it is released, never waited for or cancelled with the caller.
 	env := keeperEnv(os.Environ())
@@ -294,24 +320,110 @@ func (s *Store) StartKeepers(ctx context.Context, id ID, client string) error {
 // the account puts each session's keeper back and a session that left is still ended when its grace or hold is over. It
 // says how many it started; a keeper that cannot start is left for the next start.
 func (s *Store) ReviveKeepers(ctx context.Context, client string, id ID) int {
-	entries, err := os.ReadDir(s.root)
-	if err != nil {
-		return 0
-	}
 	started := 0
-	for _, entry := range entries {
-		other, isRecord := strings.CutSuffix(entry.Name(), ".json")
-		if !isRecord || !Valid(other) || ID(other) == id {
+	for _, other := range s.watchable() {
+		if other == id {
 			continue
 		}
-		if record := s.Read(ID(other)); record == nil || record.PID <= 0 {
-			continue // nothing to watch (a CLI session ends only by its end), or a record the keeper would only report
-		}
-		if ok, startErr := s.StartKeeper(ctx, ID(other), client); ok && startErr == nil {
+		if ok, startErr := s.startKeeper(ctx, other, client, func() error { return s.markUnseen(other) }); ok && startErr == nil {
 			started++
 		}
 	}
 	return started
+}
+
+// watchable are the sessions of the store's folder with a connection to watch from this PID namespace. A CLI session (no
+// connection) ends only by its end, and a record that cannot be read is kept.
+func (s *Store) watchable() []ID {
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		return nil
+	}
+	own := pidNamespace(os.Getpid())
+	var ids []ID
+	for _, entry := range entries {
+		name, isRecord := strings.CutSuffix(entry.Name(), ".json")
+		if !isRecord || !Valid(name) {
+			continue
+		}
+		if record := s.Read(ID(name)); record != nil && record.PID > 0 && (record.PIDNS == "" || record.PIDNS == own) {
+			ids = append(ids, ID(name))
+		}
+	}
+	return ids
+}
+
+// markUnseen records a departure no keeper saw: the connection is gone and nobody wrote when. The caller holds the keeper
+// lock, so the session's own keeper is not running; when it left is what the connection said, else now, and the session is
+// held as long as a kept one (Record.Unseen): its client may only be late, after a restart of the box.
+func (s *Store) markUnseen(id ID) error {
+	unlock, err := s.Lock(id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	record := s.Read(id)
+	if record == nil || record.GoneAt != nil {
+		return nil
+	}
+	if live, watched := Connected(record); live || !watched {
+		return nil
+	}
+	gone := goneSince(record, roundSeconds(s.now()))
+	record.GoneAt, record.Unseen = &gone, true
+	_, err = s.write(record)
+	return err
+}
+
+// Expire ends, in the account's every folder (the base and each scope), the sessions whose connection is gone, whose
+// grace is over and that no keeper watches: a keeper ends after a day and with the box, and only a `frostline mcp` start of
+// the same scope revives it. It runs the keeper's own end under the keeper lock, starts no process that outlives it, and
+// waits for no session; one not yet due is marked (markUnseen) and left. It says how many it ended.
+func (s *Store) Expire(ctx context.Context, teardown Teardown) (ended int, err error) {
+	var failed []error
+	for _, dir := range s.folders() {
+		folder := s.in(dir)
+		down := teardown
+		if dir != s.base {
+			down.Scope = filepath.Base(dir)
+		}
+		for _, id := range folder.watchable() {
+			if ctx.Err() != nil {
+				return ended, ctx.Err()
+			}
+			done, expireErr := folder.expire(ctx, id, down)
+			if done {
+				ended++
+			}
+			if expireErr != nil {
+				failed = append(failed, fmt.Errorf("session %s: %w", id, expireErr))
+			}
+		}
+	}
+	return ended, errors.Join(failed...)
+}
+
+// expire ends session id if no keeper watches it and its grace is over.
+func (s *Store) expire(ctx context.Context, id ID, teardown Teardown) (bool, error) {
+	if record := s.Read(id); record == nil {
+		return false, nil
+	} else if live, _ := Connected(record); live {
+		return false, nil // its lock is not touched: the connection may be taking it for its keeper right now
+	}
+	lock, err := s.keeperLock(id)
+	if err != nil || lock == nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	if err := s.markUnseen(id); err != nil {
+		return false, err
+	}
+	record := s.Read(id)
+	if record == nil || record.GoneAt == nil || roundSeconds(s.now())-*record.GoneAt < record.Grace() {
+		return false, nil
+	}
+	keeper := Keeper{Store: s, Teardown: teardown, Clock: s.now}
+	return keeper.leave(ctx, id)
 }
 
 // errDownUnfinished keeps a session whose device's down did not finish, so it can be retried.

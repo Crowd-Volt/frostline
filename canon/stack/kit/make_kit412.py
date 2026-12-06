@@ -623,6 +623,9 @@ print('derive runtime', len(rows), 'entries (dropped', len(DROP), ')')
 # 7. install units, docs placeholder dir
 put('install/systemd/frostline-gc.service', text='[Unit]\nDescription=Frostline: remove launch prefixes, and runs older than 7 days that no pin holds\n\n'
     '[Service]\nType=oneshot\nEnvironment=FROSTLINE_STATE=%S/frostline\n'
+    # agent sessions that left, are over their grace and have no keeper end first (a keeper ends after a day and with the
+    # box), so their devices' data stops being kept; `-`: a session that cannot end never stops the cleanup
+    'ExecStartPre=-/usr/local/bin/frostline _session-expire\n'
     # a folder that is not there yet (an account that never launched) is nothing to clean, not a failed unit; every step runs
     'ExecStart=/bin/sh -c \'S="$FROSTLINE_STATE"; [ -d "$S" ] || exit 0; rc=0; find "$S" -mindepth 1 -maxdepth 1 -name "dn-*" -mtime +1 -exec rm -rf {} + || rc=1; '
     # records go by gc's own pin rules (PINNED, KEEP, .pin, gc-pins.json): a find of its own removed pinned ones. 192 h is

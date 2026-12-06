@@ -1,19 +1,11 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"strings"
-	"syscall"
-	"time"
-
-	"frostline/session"
 )
-
-const keeperLifetime = 24 * time.Hour
 
 // helpRequested is frostline_cliux.help_requested: any help flag before "--".
 func helpRequested(args []string) bool {
@@ -60,24 +52,4 @@ func selfExecutable() string {
 		return path
 	}
 	return "/usr/local/bin/frostline"
-}
-
-// runKeeper is the hidden keeper entry the front starts for a connected session.
-func runKeeper(ctx context.Context, getenv func(string) string, stdout io.Writer, self string, id string) int {
-	if !session.Valid(id) {
-		return 2
-	}
-	// fd 3 is the keeper lock StartKeeper handed over; the teardown's children must not inherit it.
-	syscall.CloseOnExec(3)
-	store, err := session.Open(getenv)
-	if err != nil {
-		return 1
-	}
-	ctx, cancel := context.WithTimeout(ctx, keeperLifetime)
-	defer cancel()
-	keeper := session.Keeper{Store: store, Teardown: session.Teardown{Client: self, Say: func(line string) { _, _ = fmt.Fprintln(stdout, line) }}}
-	if _, err := keeper.Run(ctx, session.ID(id)); err != nil {
-		return 1
-	}
-	return 0
 }

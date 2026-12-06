@@ -18,6 +18,15 @@ import (
 // canWatchProcesses: /proc tells whether a connection's process is still the one that started the session.
 const canWatchProcesses = true
 
+// pidNamespace names the PID namespace of process pid, "" when it cannot be read.
+func pidNamespace(pid int) string {
+	name, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/ns/pid")
+	if err != nil {
+		return ""
+	}
+	return name
+}
+
 // processStat reads a process's state letter and start time (clock ticks since boot) from /proc.
 func processStat(pid int) (string, int64, bool) {
 	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat") // #nosec G304 -- a numeric /proc path

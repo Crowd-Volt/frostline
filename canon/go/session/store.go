@@ -123,6 +123,9 @@ type Record struct {
 	// it is the session's for the Code Mode custody check, but the session's end does not stop it.
 	Named string `json:"named,omitempty"`
 	Kind  Kind   `json:"kind,omitempty"`
+	// PIDNS is the PID namespace PID was read in ("" in a record from before this field): a process of another namespace is
+	// not judged gone by one that did not start its keeper (REVIEW-2180 F8).
+	PIDNS string `json:"pid_ns,omitempty"`
 	// Devices are the devices the session's runs started (Claim): the session owns each, and its end stops each.
 	Devices []Started `json:"devices,omitempty"`
 	Created float64   `json:"created"`
@@ -130,6 +133,8 @@ type Record struct {
 	LeftPID int       `json:"left_pid,omitempty"`
 	Anon    bool      `json:"anon,omitempty"`
 	Keep    bool      `json:"keep,omitempty"`
+	// Unseen says the connection went while no keeper watched it (markUnseen): the session is held as long as a kept one.
+	Unseen bool `json:"unseen,omitempty"`
 }
 
 // Started is one device a session's run started (DESIGN-multidev 4a.1). Ends says what ends it: "session", the session's end
@@ -234,9 +239,9 @@ func (r *Record) DeviceName() string {
 	return DeviceOf(r.ID)
 }
 
-// Grace is the record's grace in seconds: KeepHoldSeconds for a `--keep` session.
+// Grace is the record's grace in seconds: KeepHoldSeconds for a `--keep` session, and for one whose connection went unwatched.
 func (r *Record) Grace() float64 {
-	if r.Keep {
+	if r.Keep || r.Unseen {
 		return KeepHoldSeconds
 	}
 	if r.GraceS != nil && *r.GraceS > 0 {
@@ -1086,12 +1091,12 @@ func (s *Store) start(id ID, named bool, options StartOptions) (*Record, error) 
 		record.GraceS = &grace
 	}
 	if options.PID > 0 {
-		record.PID = options.PID
+		record.PID, record.PIDNS = options.PID, pidNamespace(options.PID)
 		record.PIDStart = nil
 		if _, started, ok := processStat(options.PID); ok {
 			record.PIDStart = &started
 		}
-		record.GoneAt, record.LeftAt, record.LeftPID = nil, nil, 0
+		record.GoneAt, record.LeftAt, record.LeftPID, record.Unseen = nil, nil, 0, false
 	}
 	return s.write(record)
 }
