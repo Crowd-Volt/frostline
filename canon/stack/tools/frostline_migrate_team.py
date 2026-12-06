@@ -116,6 +116,8 @@ def plan(
     ports: dict[str, int] | None = None,
     disk: Callable[[str], str] | None = None,
     where: dict[str, str] | None = None,
+    skipped: list[str] | None = None,
+    mem_total: int | None = None,
 ) -> dict[str, Any]:
     """The whole move as data. `members`: [{name, uid, home}] in order; `listing`: what COLLECT_PY printed. No file is touched."""
     names = [m["name"] for m in members]
@@ -251,6 +253,10 @@ def plan(
         row["uid"], row["admin"] = m["uid"], m["name"] in out["admins"]
         row["port"] = (ports or {}).get(m["name"])  # the port their laptops dial: kept
         row["gb"] = round(row["bytes"] / 2**30, 2)
+    # who becomes a member and who does not: printed by the installer before anything moves
+    out["accounts"] = member_notes(names, per, out["admins"], mem_total) + list(
+        skipped or []
+    )
     if (
         free_gb is not None
     ):  # per filesystem: members whose homes share a disk share its room
@@ -286,8 +292,45 @@ def group_members(name: str) -> list[str]:
     return sorted(set(g.gr_mem) | set(primary))
 
 
-def accounts(names: list[str]) -> list[dict[str, Any]]:
-    out = []
+def member_notes(
+    names: list[str],
+    per: dict[str, dict[str, Any]],
+    admins: list[str],
+    mem_total: int | None,
+) -> list[str]:
+    """Who becomes a member and what that costs each: every member takes an equal part of this box's memory, whether it runs devices
+    or not, so an unused account shrinks everybody's."""
+    if not names:
+        return []
+    share = ""
+    if (
+        mem_total
+    ):  # the arbiter's slice_limits with the same slots for every member: MemoryHigh
+        high = int(0.9 * mem_total / len(names)) * 9 // 10
+        share = f", about {high / 2**30:.1f} of {mem_total / 2**30:.1f} GiB each"
+    out = [
+        f"{len(names)} account{'s' if len(names) != 1 else ''} become members of the team: {', '.join(names)}."
+        f" The box's memory is divided between ALL members{share}."
+    ]
+    for n in names:
+        own = [
+            c
+            for c in per[n]["copy"]
+            if c["kind"] != "app" or c["src"].startswith(f"apps/{n}/")
+        ]
+        if not own and n not in admins:
+            out.append(
+                f"{n}: owns nothing in the old state. If it runs no devices, take it off the team after the move, so that the"
+                f" others get its memory: sudo frostline team remove {n}"
+            )
+    return out
+
+
+def accounts(names: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+    """The accounts of the old group that become members, and a line for each system account, which does not (the arbiter takes
+    only people). A person the arbiter would refuse (no home folder, a name it cannot hold) stops the move: their data."""
+    out: list[dict[str, Any]] = []
+    skipped: list[str] = []
     for n in names:
         try:
             pw = pwd.getpwnam(n)
@@ -295,12 +338,21 @@ def accounts(names: list[str]) -> list[dict[str, Any]]:
             raise Refused(
                 f"{n} is in the group {USERS_GROUP} but has no account"
             ) from e
-        if not NAME_RE.match(n) or not 1000 <= pw.pw_uid < 60000:
+        if not 1000 <= pw.pw_uid < 60000:
+            skipped.append(
+                f"{n} (uid {pw.pw_uid}) is NOT made a member: it is a system account, and only people join a team"
+            )
+            continue
+        if not os.path.isabs(pw.pw_dir) or not os.path.isdir(pw.pw_dir):
+            raise Refused(
+                f"{n} has no home folder ({pw.pw_dir}): create or mount it, or take the account out of the group {USERS_GROUP}"
+            )
+        if not NAME_RE.match(n):
             raise Refused(
                 f"{n} cannot be a member of the new team: an account name is lowercase letters, digits, - and _"
             )
         out.append({"name": n, "uid": pw.pw_uid, "gid": pw.pw_gid, "home": pw.pw_dir})
-    return out
+    return out, skipped
 
 
 def read_ports(path: str = "/etc/frostline/serve-ports") -> dict[str, int]:
@@ -613,7 +665,7 @@ def main(argv: list[str]) -> int:
         print("frostline_migrate_team.py: run as root", file=sys.stderr)
         return 2
     try:
-        members = accounts(group_members(USERS_GROUP))
+        members, skipped = accounts(group_members(USERS_GROUP))
         if args.cmd == "plan":
             admins = list(
                 dict.fromkeys(args.admin + group_members(ADMIN_GROUP))
@@ -625,6 +677,8 @@ def main(argv: list[str]) -> int:
                 free_gb,
                 read_ports(),
                 where={"state": args.state, "svc": args.svc},
+                skipped=skipped,
+                mem_total=os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"),
             )
             text = json.dumps(doc, indent=1, sort_keys=True)
             if args.out:

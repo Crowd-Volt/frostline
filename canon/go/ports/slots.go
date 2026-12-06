@@ -6,7 +6,8 @@ import "context"
 // caller already runs. Message is the arbiter's own sentence for people (it names the limit).
 type SlotRefusal struct {
 	Message string
-	// Scope is "member" (the caller's own cap), "box" (the cap of every member together) or "not-member" (the account is not on the team).
+	// Scope is "member" (the caller's own cap), "box" (the cap of every member together), "memory" (the caller's memory share
+	// holds no more devices) or "not-member" (the account is not on the team).
 	Scope string
 	// Devices are the names of the devices the caller runs now (internal chores left out).
 	Devices  []string

@@ -56,6 +56,9 @@ func (g *Gate) Room(ctx context.Context) (*ports.SlotRefusal, error) {
 	}
 	if status.Slots > 0 && status.Held < status.Slots {
 		refusal.Scope = "box"
+		if status.MemoryDevices > 0 && status.Held >= status.MemoryDevices && status.BoxHeld < status.BoxSlots {
+			refusal.Scope = "memory"
+		}
 	}
 	if rows, derr := g.Arbiter.Devices(ctx, false); derr == nil {
 		for _, row := range rows {

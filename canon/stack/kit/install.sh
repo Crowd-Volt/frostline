@@ -1575,7 +1575,12 @@ if [ "$OLD_TEAM" = 1 ] && [ "$PHASE" = apply ]; then
     fi
     chmod 0600 "$TEAM_PLAN.new" && mv -f "$TEAM_PLAN.new" "$TEAM_PLAN" && printf '%s %s\n' "$OLD_STATE" "$OLD_SVC" > "$TEAM_PLAN.where" && chmod 0600 "$TEAM_PLAN.where"
     ok "Team migration plan" "$TEAM_PLAN ($(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(", ".join("%s %s GB" % (k, v["gb"]) for k, v in d["members"].items()))' "$TEAM_PLAN"))"
-    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); [print("  note:", x) for x in d["notes"][:40]]; [print("  left where it is:", x) for x in d["leftover"][:40]]' "$TEAM_PLAN"
+    # (the lines carry account and folder names: printed with anything unprintable escaped)
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); [print(head, "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(x))) for head, rows in (("  team:", d["accounts"]), ("  note:", d["notes"][:40]), ("  left where it is:", d["leftover"][:40])) for x in rows]' "$TEAM_PLAN"
+    if [ "$ASK" = 1 ]; then
+      printf "  Make these accounts members of the team and move their data? [Y/n] "; read -r ans || ans=n
+      case "$ans" in (''|y|Y|yes|YES) ;; (*) rm -f "$TEAM_PLAN" "$TEAM_PLAN.where"; echo "  Nothing was moved. To leave an account out: sudo gpasswd -d NAME frostline-users, then run the installer again."; exit 0;; esac
+    fi
   fi
 fi
 # The kit being replaced runs, and keeps its records, in the state of whoever owns the box now: the old service user on the old layout.

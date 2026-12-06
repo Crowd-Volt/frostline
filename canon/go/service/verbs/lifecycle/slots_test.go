@@ -36,6 +36,8 @@ func TestARefusedSlotAnswersAtOnceAndBootsNothing(t *testing.T) {
 			"busy", "frostline down --device d1"},
 		"the box's cap": {&ports.SlotRefusal{Scope: "box", Message: "this box already runs 24 devices, its limit", Held: 1, Slots: 6, BoxHeld: 24, BoxSlots: 24, Devices: []string{"d1"}},
 			"full", "frostline team ls --devices"},
+		"the memory share": {&ports.SlotRefusal{Scope: "memory", Message: "alice's memory share (5.1 GiB) holds 3 devices and 3 are up", Held: 3, Slots: 6, BoxHeld: 3, BoxSlots: 24, Devices: []string{"d1"}},
+			"full", "frostline down --device d1"},
 		"not a member": {&ports.SlotRefusal{Scope: "not-member", Message: "carol is not on this box's team"}, "permission", "sudo frostline team add"},
 	} {
 		boot := &recLauncher{Runtime: &fake.Runtime{}}
@@ -61,7 +63,11 @@ func TestARefusedSlotAnswersAtOnceAndBootsNothing(t *testing.T) {
 			t.Errorf("%s: message %q is not the arbiter's %q", name, msg, tc.refusal.Message)
 		}
 		if tc.refusal.Scope != "not-member" {
-			if obj["reason"] != "slots" || obj["slots"] != float64(tc.refusal.Slots) || obj["box_slots"] != float64(tc.refusal.BoxSlots) {
+			reason := "slots"
+			if tc.refusal.Scope == "memory" {
+				reason = "memory-share"
+			}
+			if obj["reason"] != reason || obj["slots"] != float64(tc.refusal.Slots) || obj["box_slots"] != float64(tc.refusal.BoxSlots) {
 				t.Errorf("%s: the counts are missing: %q", name, out.String())
 			}
 			if devices, _ := obj["devices"].([]any); len(devices) != len(tc.refusal.Devices) {

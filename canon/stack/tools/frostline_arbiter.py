@@ -353,6 +353,31 @@ def holds_any(uid: int, dirpath: str | None = None) -> bool:
     return any(e.get("uid") == uid for e in _entries(dirpath))
 
 
+# What a member's devices need before the kernel drops the files they run from and reads them again, nonstop. MEASURED lab 5,
+# 12-06, canon 4.38.27, a large dev-client app, relaunch + look + swipe on every device at once under MemoryHigh, bytes read from
+# disk in about 160 s: 4 devices in 5.1 GiB 26 and 10 GB (unlimited: 0 and 1), 3 in 5.1 GiB 8.5 and 0.5, 2 in 5.1 GiB 0, 2 in
+# 3.5 GiB 13, 1 in 2.5 GiB 30. So: about 1 GiB a device plus 2 GiB of files all of them run from (the iOS shared cache among them).
+SHARE_SHARED_GIB = 2.0
+SHARE_DEVICE_GIB = 1.0
+
+
+def share_of(team: dict[str, Any], entry: dict[str, Any]) -> dict[str, int]:
+    """A member's memory share and what it comes from: the MemoryHigh its slice gets (slice_limits), the member count, the slot
+    total, the box's memory and how many devices fit it without thrashing (never less than one: a lone device in a small share
+    is slowed, not refused). Sums only: no other member is named."""
+    total = sum(m["slots"] for m in team["members"].values())
+    box = memory_total()
+    high = slice_limits(entry["slots"], total, box)[1]
+    fits = max(1, int((high / GIB - SHARE_SHARED_GIB) // SHARE_DEVICE_GIB))
+    return {
+        "memory_high": high,
+        "memory_devices": fits,
+        "members": len(team["members"]),
+        "total_slots": total,
+        "box_memory": box,
+    }
+
+
 def check_room(
     peer: PeerLike,
     team: dict[str, Any],
@@ -380,6 +405,17 @@ def check_room(
     if box >= team["box_slots"]:
         raise refused(
             f"this box already runs {box} devices, its limit (`frostline team ls --devices` shows who holds them)",
+            "slots",
+        )
+    share = share_of(team, entry)
+    if held >= share["memory_devices"]:
+        fits, members = share["memory_devices"], share["members"]
+        raise refused(
+            f"{name}'s memory share ({share['memory_high'] / GIB:.1f} GiB: {entry['slots']} of {share['total_slots']} device slots"
+            f" among {members} member{'s' if members != 1 else ''} of the box's {share['box_memory'] / GIB:.1f} GiB) holds"
+            f" {fits} device{'s' if fits != 1 else ''} and {held} {'is' if held == 1 else 'are'} up: more would thrash. An"
+            " administrator gives it more: sudo frostline team remove NAME for a member that runs no devices, or team set"
+            f" {name} --slots N (frostline limits)",
             "slots",
         )
 
@@ -499,6 +535,7 @@ def op_slot_status(
         "box_held": box,
         "box_slots": team["box_slots"],
         "free": True,
+        **share_of(team, entry),
     }
     try:
         check_room(peer, team, name, entry)
@@ -797,6 +834,11 @@ def op_team_add(
 TASKS_PER_SLOT = 4096  # a launch unit's own TasksMax (runner/launch.py)
 
 
+def memory_total() -> int:
+    with open("/proc/meminfo") as f:
+        return int(f.readline().split()[1]) * 1024
+
+
 def slice_limits(
     slots: int, total_slots: int, mem_total: int | None = None
 ) -> tuple[int, int, int]:
@@ -804,8 +846,7 @@ def slice_limits(
     more than 90% of the box, with MemoryHigh a tenth under it so reclaim starts before the kill. Everything the member runs counts, apps and
     ssh included. This is the hard bound; the slots only count the devices a member's launcher asked for."""
     if mem_total is None:
-        with open("/proc/meminfo") as f:
-            mem_total = int(f.readline().split()[1]) * 1024
+        mem_total = memory_total()
     share = max(1, slots) / max(1, total_slots, slots)
     cap = int(
         0.9 * share * mem_total

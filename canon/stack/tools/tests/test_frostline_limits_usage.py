@@ -2,14 +2,19 @@
 
 import datetime
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+import frostline_limits as L  # noqa: E402
+import frostline_nsproto as proto  # noqa: E402
 
 # The fake answers `frostline --json ARGV...` from FAKE_DIR/<argv joined by _>.json, and logs each argv to FAKE_DIR/calls.
 FAKE = r"""
@@ -60,6 +65,89 @@ class Extension(unittest.TestCase):
 
     def calls(self) -> list[str]:
         return (self.root / "calls").read_text().splitlines()
+
+
+class MemoryShare(Extension):
+    """F2 (CI proof, 12-05): `limits` showed no memory limit while the account had 5 GiB of a 31 GiB box"""
+
+    REPLY = {
+        "ok": True,
+        "free": True,
+        "held": 2,
+        "slots": 6,
+        "memory_high": 5437943808,
+        "memory_devices": 3,
+        "members": 5,
+        "total_slots": 30,
+        "box_memory": 33567559680,
+    }
+
+    def rows(
+        self, reply: object = None, error: Exception | None = None
+    ) -> list[dict[str, Any]]:
+        self.answer(["status"], {"ok": True, "config": {"resources": {}}})
+        self.answer(["device", "list"], {"ok": True, "live": 2})
+        env = {"FAKE_DIR": str(self.root)}
+        with (
+            mock.patch.object(proto, "call", return_value=reply, side_effect=error),
+            mock.patch.dict(os.environ, env),
+        ):
+            return L.limits(str(self.fake))
+
+    def test_the_share_is_a_row_with_where_it_comes_from_and_how_to_raise_it(
+        self,
+    ) -> None:
+        rows = self.rows(self.REPLY)
+        row = rows[0]
+        self.assertEqual(
+            (row["name"], row["scope"], row["value"], row["fits"], row["used"]),
+            ("memory", "account", 5.1, 3, 2),
+        )
+        self.assertEqual(
+            row["source"],
+            "6 of 30 device slots among 5 members of the box's 31.3 GiB",
+        )
+        self.assertIn("sudo frostline team remove NAME", row["raise"])
+        text = "\n".join(L.lines(rows))
+        self.assertIn("5.1 GiB for your account, 3 devices fit", text)
+        self.assertIn("2 up", text)
+
+    def test_the_installed_extension_reads_the_share_from_the_kits_own_module(
+        self,
+    ) -> None:
+        # lab 5, 12-06: `No module named 'frostline_nsproto'`. The kit installs the script as libexec/frostline/frostline-limits
+        # and runs it from an open descriptor; the module is in the kit's stack/tools.
+        kit = self.root / "kit"
+        (kit / "libexec/frostline").mkdir(parents=True)
+        (kit / "stack/tools").mkdir(parents=True)
+        installed = kit / "libexec/frostline/frostline-limits"
+        installed.write_bytes((TOOLS / "frostline_limits.py").read_bytes())
+        (kit / "stack/tools/frostline_nsproto.py").write_text(
+            "class ProtocolError(Exception):\n    pass\n"
+            f"def call(op, timeout=0):\n    assert op == 'slot.status'\n    return {self.REPLY!r}\n"
+        )
+        self.answer(["status"], {"ok": True, "config": {"resources": {}}})
+        self.answer(["device", "list"], {"ok": True, "live": 0})
+        with open(installed, "rb") as script:
+            done = subprocess.run(
+                [sys.executable, "-I", "-B", f"/proc/self/fd/{script.fileno()}"],
+                pass_fds=[script.fileno()],
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "FROSTLINE_BIN": str(self.fake),
+                    "FAKE_DIR": str(self.root),
+                },
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertIn("5.1 GiB for your account, 3 devices fit", done.stdout)
+
+    def test_a_personal_box_or_no_arbiter_has_no_memory_row(self) -> None:
+        self.assertEqual(self.rows({"ok": True, "free": True}), [])
+        self.assertEqual(self.rows(error=ConnectionRefusedError()), [])
+        self.assertEqual(self.rows(dict(self.REPLY, memory_high=True)), [])
 
 
 class Limits(Extension):

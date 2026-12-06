@@ -2,7 +2,11 @@
 decides where a member's apps, app data and runs go is a test here; the copy itself is proved on a lab (a real tar between two users).
 Run: python3 -m unittest canon/stack/tools/tests/test_migrate_team.py"""
 
+import contextlib
+import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -365,6 +369,146 @@ class Copy(unittest.TestCase):
         self.assertEqual(writer[:4], ["/usr/sbin/runuser", "-u", "alice", "--"])
         self.assertIn("--no-same-owner", writer)
         self.assertIn("/home/alice/.local/state/frostline/appdata/lap1.moving", writer)
+
+
+class Members(unittest.TestCase):
+    """F2 (CI proof, 12-05): a migration made four unused accounts members without saying what that costs, and a service account
+    (uid under 1000) stopped the whole move"""
+
+    def passwd(
+        self, uids: dict[str, int], home: str = "/"
+    ) -> contextlib.AbstractContextManager[object]:
+        def getpwnam(name: str) -> mock.Mock:
+            return mock.Mock(pw_uid=uids[name], pw_gid=uids[name], pw_dir=home)
+
+        return mock.patch.object(M.pwd, "getpwnam", getpwnam)
+
+    def test_a_system_account_is_skipped_and_named_not_refused(self) -> None:
+        with self.passwd({"rowan": 1000, "frostline-jenkins": 999, "nobody": 65534}):
+            members, skipped = M.accounts(["frostline-jenkins", "nobody", "rowan"])
+        self.assertEqual([m["name"] for m in members], ["rowan"])
+        self.assertEqual(len(skipped), 2)
+        self.assertIn("frostline-jenkins (uid 999) is NOT made a member", skipped[0])
+        self.assertIn("nobody (uid 65534) is NOT made a member", skipped[1])
+
+    def test_a_person_without_a_home_folder_stops_the_move_rather_than_losing_their_data(
+        self,
+    ) -> None:
+        with (
+            self.passwd({"ci": 1004}, home="/nonexistent"),
+            self.assertRaisesRegex(M.Refused, "no home folder"),
+        ):
+            M.accounts(["ci"])
+
+    def test_a_person_with_a_name_the_team_cannot_hold_still_stops_the_move(
+        self,
+    ) -> None:
+        with self.passwd({"John.Doe": 1004}), self.assertRaises(M.Refused):
+            M.accounts(["John.Doe"])
+
+    def test_the_plan_names_every_member_their_memory_and_who_owns_nothing(
+        self,
+    ) -> None:
+        mem = 31 * GB
+        doc = M.plan(
+            MEMBERS,
+            ["rowan"],
+            listing(appdata=["@alice"]),
+            skipped=["svc (uid 999) is NOT made a member: x"],
+            mem_total=mem,
+        )
+        notes = "\n".join(doc["accounts"])
+        self.assertIn(
+            "3 accounts become members of the team: alice, bob, rowan", notes
+        )
+        self.assertIn("about 8.4 of 31.0 GiB each", notes)
+        self.assertIn("bob: owns nothing in the old state", notes)
+        self.assertIn("sudo frostline team remove bob", notes)
+        self.assertNotIn("alice: owns nothing", notes)
+        self.assertNotIn("rowan: owns nothing", notes)
+        self.assertIn("svc (uid 999) is NOT made a member", notes)
+
+    def test_the_installer_prints_every_account_line(self) -> None:
+        text = (TOOLS.parent / "kit" / "install.sh").read_text()
+        line = next(x for x in text.splitlines() if '("  team:", d["accounts"])' in x)
+        code = line.split("python3 -I -c '", 1)[1].split('\' "$TEAM_PLAN"', 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "plan.json"
+            doc = {
+                "accounts": ["a becomes a member"],
+                "notes": ["n"],
+                "leftover": ["x\x1b[2J: data"],
+            }
+            plan.write_text(json.dumps(doc))
+            done = subprocess.run(
+                [sys.executable, "-I", "-c", code, str(plan)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+        self.assertEqual(
+            done.stdout.splitlines(),
+            [
+                "  team: a becomes a member",
+                "  note: n",
+                "  left where it is: x\\x1b[2J: data",
+            ],
+        )
+
+    def test_the_share_named_is_the_one_the_arbiter_applies(self) -> None:
+        import frostline_arbiter as A
+
+        for members, mem in ((1, 16 * GB), (5, 33_000_000_000), (13, 64 * GB)):
+            names = [f"m{i}" for i in range(members)]
+            per = {n: {"copy": []} for n in names}
+            high = A.slice_limits(
+                A.DEFAULT_MEMBER_SLOTS, A.DEFAULT_MEMBER_SLOTS * members, mem
+            )[1]
+            self.assertIn(
+                f"about {high / GB:.1f} of", M.member_notes(names, per, names, mem)[0]
+            )
+
+
+class Ask(unittest.TestCase):
+    """the installer asks before it makes the accounts members, when somebody is there to answer"""
+
+    def run_prompt(self, ask: str, answer: str) -> tuple[int, str, bool]:
+        text = (TOOLS.parent / "kit" / "install.sh").read_text()
+        start = text.index(
+            '    if [ "$ASK" = 1 ]; then\n      printf "  Make these accounts'
+        )
+        block = text[start : text.index("\n    fi\n", start) + len("\n    fi\n")]
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "plan.json"
+            plan.write_text("{}")
+            done = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'ASK={ask}; TEAM_PLAN="$1"\n{block}echo WENT-ON',
+                    "bash",
+                    str(plan),
+                ],
+                input=answer,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return done.returncode, done.stdout, plan.exists()
+
+    def test_no_stops_with_nothing_moved_and_no_plan_left(self) -> None:
+        rc, out, kept = self.run_prompt("1", "n\n")
+        self.assertEqual((rc, kept), (0, False))
+        self.assertIn("Nothing was moved", out)
+        self.assertNotIn("WENT-ON", out)
+
+    def test_yes_and_a_run_without_a_terminal_go_on(self) -> None:
+        for ask, answer in (("1", "y\n"), ("0", "")):
+            rc, out, kept = self.run_prompt(ask, answer)
+            self.assertEqual((rc, kept), (0, True))
+            self.assertIn("WENT-ON", out)
 
 
 if __name__ == "__main__":

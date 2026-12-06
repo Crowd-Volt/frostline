@@ -2,7 +2,8 @@
 """frostline limits: the limits that apply to you now, read from the core through the public CLI.
 
 Every value comes from where it is enforced: the box's device cap from `status` (`config.resources.max_devices`, the formula
-`up` checks) and the account's call share from `device list` (`limits`, as the core holds calls to it). Nothing is recomputed
+`up` checks), the account's memory share from the arbiter (`slot.status`, which `up` asks too) and the
+account's call share from `device list` (`limits`, as the core holds calls to it). Nothing is recomputed
 here, so this view cannot drift from what the core does. Every other limit is a constant documented in the Limits table of
 ALPHA-KNOWN-ISSUES.md.
 """
@@ -25,6 +26,12 @@ DEVICE_SOURCES = {
 DEVICES_RAISE = "an administrator sets FROSTLINE_MAX_DEVICES on the core's unit (systemctl --user edit frostline-core)"
 CALLS_RAISE = (
     "each device you have up adds calls, up to a fixed ceiling; or send fewer at once"
+)
+
+
+MEMORY_RAISE = (
+    "an administrator gives this account more of the box: sudo frostline team remove NAME (or team set NAME --slots 0) for a"
+    " member that runs no devices, or team set YOURS --slots N"
 )
 
 
@@ -60,6 +67,38 @@ def cli(executable: str, *argv: str) -> dict[str, Any]:
     return doc
 
 
+def team_share() -> dict[str, Any] | None:
+    """the arbiter's `slot.status` for this account, which `up` asks too (it enforces the same numbers at the slot it gives): the
+    memory share of a member of a team box; None on a personal box, for no member, and where there is no arbiter to ask"""
+    # The kit installs this as libexec/frostline/frostline-limits and runs it from an open descriptor (/proc/self/fd/N): the
+    # wire module is in the kit's stack/tools, two folders up from the resolved file (beside it in the source tree).
+    here = Path(os.path.realpath(__file__))
+    sys.path += [str(here.parent), str(here.parents[2] / "stack" / "tools")]
+    try:
+        import frostline_nsproto as proto
+    except ImportError:
+        return None
+
+    try:
+        reply = proto.call("slot.status", timeout=3)
+    except (OSError, EOFError, ValueError, proto.ProtocolError):
+        return None
+    wanted = (
+        "memory_high",
+        "memory_devices",
+        "members",
+        "total_slots",
+        "box_memory",
+        "slots",
+        "held",
+    )
+    return (
+        reply
+        if reply.get("ok") and all(type(reply.get(k)) is int for k in wanted)
+        else None
+    )
+
+
 def limits(executable: str) -> list[dict[str, Any]]:
     """the limits rows: [{name, scope, value, used, source, raise}]"""
     status, devices = cli(executable, "status"), cli(executable, "device", "list")
@@ -75,6 +114,21 @@ def limits(executable: str) -> list[dict[str, Any]]:
                 "used": devices.get("live"),
                 "source": DEVICE_SOURCES.get(source, source),
                 "raise": DEVICES_RAISE,
+            }
+        )
+    share = team_share()
+    if share is not None:
+        members = share["members"]
+        rows.append(
+            {
+                "name": "memory",
+                "scope": "account",
+                "value": round(share["memory_high"] / (1 << 30), 1),
+                "fits": share["memory_devices"],
+                "used": share["held"],
+                "source": f"{share['slots']} of {share['total_slots']} device slots among {members} member{'' if members == 1 else 's'}"
+                f" of the box's {share['box_memory'] / (1 << 30):.1f} GiB",
+                "raise": MEMORY_RAISE,
             }
         )
     for limit in devices.get("limits") or []:
@@ -95,11 +149,18 @@ def limits(executable: str) -> list[dict[str, Any]]:
 def lines(rows: list[dict[str, Any]]) -> list[str]:
     said = {
         "devices": lambda r: f"{r['value']} devices on this box ({r['source']})",
+        "memory": lambda r: (
+            f"{r['value']} GiB for your account, {r['fits']} device{'' if r['fits'] == 1 else 's'} fit ({r['source']})"
+        ),
         "calls": lambda r: (
             f"{r['value']} calls at once for your account ({r['source']})"
         ),
     }
-    used = {"devices": "{} up", "calls": "{} open, this one among them"}
+    used = {
+        "devices": "{} up",
+        "memory": "{} up",
+        "calls": "{} open, this one among them",
+    }
     out = []
     for r in rows:
         out.append(

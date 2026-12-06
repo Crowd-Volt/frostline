@@ -18,6 +18,16 @@ func slotRefusal(r *ports.SlotRefusal) *service.Failure {
 		f := service.Fail(service.ClassPermission, r.Message)
 		f.Next = "ask an administrator to run: sudo frostline team add NAME"
 		return f
+	case "memory":
+		f := service.Fail(service.ClassFull, r.Message)
+		f.Next = "frostline limits   (your memory share, and what raises it)"
+		if len(r.Devices) > 0 {
+			f.Next = fmt.Sprintf("frostline down --device %s   (your devices: %s; frostline limits shows your memory share)",
+				r.Devices[0], strings.Join(r.Devices, ", "))
+		}
+		slotFields(f, r)
+		f.SetText("reason", "memory-share")
+		return f
 	case "box":
 		f := service.Fail(service.ClassFull, r.Message)
 		f.Next = "frostline team ls --devices   (who holds the box's slots), then retry when a device is down"

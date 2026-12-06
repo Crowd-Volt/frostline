@@ -352,6 +352,58 @@ class Listing(unittest.TestCase):
                 ARB.op_devices_list(None, peer(), {"all": True}, [])["devices"], []
             )
 
+    def test_a_device_that_does_not_fit_the_members_memory_share_gets_no_slot(
+        self,
+    ) -> None:
+        # F2 (CI proof, 12-05): five members of a 31 GiB box, 5.06 GiB each; four devices ran in it by re-reading the shared
+        # cache without end. The member's slot cap (6) did not stop them.
+        five = {MYNAME: member(slots=6)} | {
+            f"other{i}": member(uid=ME + i, port=7401 + i, net=i, slots=6)
+            for i in range(1, 5)
+        }
+        with (
+            box(doc(five, box=24)),
+            mock.patch.object(ARB, "memory_total", return_value=33_567_559_680),
+        ):
+            status = ARB.op_slot_status(None, peer(), {}, [])
+            self.assertEqual(
+                (status["memory_devices"], status["members"], status["total_slots"]),
+                (3, 5, 30),
+            )
+            self.assertNotIn("other", str(status))  # sums, no other member's name
+            team = ARB.load_team()
+            assert team is not None
+            entry = team["members"][MYNAME]
+            with mock.patch.object(ARB, "counts", return_value=(2, 2)):
+                ARB.check_room(peer(), team, MYNAME, entry)
+            with mock.patch.object(ARB, "counts", return_value=(3, 3)):
+                with self.assertRaises(N.Refused) as e:
+                    ARB.check_room(peer(), team, MYNAME, entry)
+                refused = ARB.op_slot_status(None, peer(), {}, [])
+        self.assertEqual(e.exception.code, "slots")
+        for said in (
+            "5.1 GiB: 6 of 30 device slots among 5 members of the box's 31.3 GiB",
+            "holds 3 devices and 3 are up",
+            "sudo frostline team remove NAME",
+            "frostline limits",
+        ):
+            self.assertIn(said, str(e.exception))
+        self.assertEqual((refused["free"], refused["code"]), (False, "slots"))
+
+    def test_a_share_too_small_for_two_devices_still_gives_one(self) -> None:
+        many = {MYNAME: member(slots=6)} | {
+            f"other{i}": member(uid=ME + i, port=7401 + i, net=i, slots=6)
+            for i in range(1, 12)
+        }
+        with (
+            box(doc(many, box=24)),
+            mock.patch.object(ARB, "memory_total", return_value=8 * (1 << 30)),
+        ):
+            self.assertEqual(
+                ARB.op_slot_status(None, peer(), {}, [])["memory_devices"], 1
+            )
+            self.assertTrue(ARB.op_slot_status(None, peer(), {}, [])["free"])
+
     def test_team_show_and_slot_status(self) -> None:
         with box(None):
             self.assertEqual(

@@ -34,6 +34,16 @@ func TestRoomAnswersWhoseLimitItIsAndWhatTheCallerRuns(t *testing.T) {
 	}
 }
 
+// Under both slot caps, a device past what the caller's memory share holds is the share's refusal, not the box's.
+func TestRoomNamesTheMemoryShare(t *testing.T) {
+	t.Parallel()
+	status := arbiter.SlotStatus{Why: "alice's memory share", Held: 3, Slots: 6, BoxHeld: 3, BoxSlots: 24, MemoryDevices: 3}
+	got, err := (&Gate{Arbiter: &asker{status: status}}).Room(t.Context())
+	if err != nil || got == nil || got.Scope != "memory" {
+		t.Fatalf("memory share: %+v, %v", got, err)
+	}
+}
+
 func TestRoomIsNilWhenThereIsRoomOrNoTeamToAsk(t *testing.T) {
 	t.Parallel()
 	for name, a := range map[string]*asker{

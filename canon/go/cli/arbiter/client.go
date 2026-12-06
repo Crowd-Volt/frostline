@@ -136,7 +136,9 @@ type SlotStatus struct {
 	Slots    int    `json:"slots"`
 	BoxHeld  int    `json:"box_held"`
 	BoxSlots int    `json:"box_slots"`
-	Free     bool   `json:"free"`
+	// MemoryDevices is how many devices the caller's memory share holds without thrashing (0: a service that does not say).
+	MemoryDevices int  `json:"memory_devices,omitempty"`
+	Free          bool `json:"free"`
 }
 
 // SlotStatus asks whether the caller could start a device now.
