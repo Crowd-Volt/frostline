@@ -161,6 +161,17 @@ def oom_text(kill: dict[str, Any]) -> str:
     )
 
 
+def explain(reason: str) -> str:
+    """The builder's exit in words. -9 is how the builder ends when its own 900 s limit passes (dyld_cache.BUILD_SECONDS): the CI
+    proof's 12-05 build ran 912 s on a box short of memory and said only `builder exited -9`."""
+    if "builder exited -9" not in reason:
+        return reason
+    return (
+        f"{reason}: the builder was killed, as it is when it does not finish in 900 s; a box or an account short of memory builds"
+        " that slowly (frostline limits). The next `frostline up` builds again, or: frostline setup"
+    )
+
+
 def run(
     argv: list[str],
     env: dict[str, str],

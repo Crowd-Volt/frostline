@@ -13486,7 +13486,7 @@ def _bg_cache_diagnostics(up, dc, exit_status, error, stdout, stderr, app_run):
               or ('build launch exited %s without admitting the shared cache' % exit_status if exit_status else
                   'the launch reached first UI but did not record a shared cache admission' if up.get('ok') else
                   'the build launch returned no shared cache result'))
-    return ' '.join(str(reason).split())[:400], output
+    return _bb().explain(' '.join(str(reason).split())[:400]), output
 
 
 def _same_cache_build(session: dict[str, Any], cli: str, app: str, variant: str) -> str | None:

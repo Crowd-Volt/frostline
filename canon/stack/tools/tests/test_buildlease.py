@@ -392,5 +392,20 @@ class Client(unittest.TestCase):
             self.assertIsNone(BB.Lease().acquire(5))
 
 
+class Explain(unittest.TestCase):
+    def test_a_killed_builder_names_its_limit_and_how_the_cache_comes_back(
+        self,
+    ) -> None:
+        said = BB.explain(
+            "ValueError('builder exited -9 (log /x/dyld-cache-builder.log)')"
+        )
+        self.assertIn("900 s", said)
+        self.assertIn("frostline limits", said)
+        self.assertIn("frostline setup", said)
+
+    def test_other_reasons_are_left_alone(self) -> None:
+        self.assertEqual(BB.explain("builder exited 1"), "builder exited 1")
+
+
 if __name__ == "__main__":
     unittest.main()

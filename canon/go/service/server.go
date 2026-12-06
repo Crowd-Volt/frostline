@@ -992,6 +992,9 @@ func awaitedDeadline(start time.Time, requestedMS int64, verb *Verb, args Args, 
 		if own, ok := conditionWaitTimeout(args); ok {
 			deadline = later(deadline, start.Add(own+conditionWaitGrace))
 		}
+		if own, ok := askedDownTimeout(args); ok {
+			deadline = later(deadline, start.Add(own+downGrace))
+		}
 	}
 	if verb.Impl != ImplGo || requestedMS > 0 || deadline.IsZero() ||
 		!slices.ContainsFunc(args.Flags(), func(flag string) bool { return strings.HasPrefix(flag, "--expect-") }) {
@@ -1013,6 +1016,23 @@ func conditionWaitTimeout(args Args) (time.Duration, bool) {
 		return 0, false
 	}
 	s := *w.Timeout.Number
+	if math.IsNaN(s) || s <= 0 {
+		return 0, false
+	}
+	return time.Duration(min(s, float64(wire.MaxDeadline)/1000) * float64(time.Second)), true
+}
+
+// downGrace is the room a `down --timeout S` call gets past S for the steps around the waits (the last check of `--all`).
+const downGrace = time.Minute
+
+// askedDownTimeout is the `down --timeout S` a caller gave. The verb bounds its own waits by it, so the call must not end
+// first at the verb's shorter default.
+func askedDownTimeout(args Args) (time.Duration, bool) {
+	d, ok := TypedArguments(args).(*schema.DownArgs)
+	if !ok || d == nil || d.Timeout == nil {
+		return 0, false
+	}
+	s := *d.Timeout
 	if math.IsNaN(s) || s <= 0 {
 		return 0, false
 	}

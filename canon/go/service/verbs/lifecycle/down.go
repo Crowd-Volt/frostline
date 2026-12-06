@@ -58,6 +58,14 @@ const supervisorAppears = 10 * time.Second
 // downTimeout is `down --timeout`'s default.
 const downTimeout = 240.0
 
+// downAllReserve is the most of a `down --all` call's time that the device stops may not use (a third of a shorter call): the
+// last check needs it. Without it, one stop on a box short of memory used the whole call and the check "did not start" (CI
+// proof, 12-05: 326 s, `internal`).
+const downAllReserve = 45 * time.Second
+
+// downEndLimit bounds the step after a stop that must run even when the call has ended.
+const downEndLimit = 15 * time.Second
+
 // downOpts are the words of one call that are not about which session is meant.
 type downOpts struct {
 	why      string
@@ -313,7 +321,11 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		return nil, err
 	}
 	if !begun.Overlay {
-		defer func() { _ = h.Stopper.End(context.WithoutCancel(ctx), tgt) }() // the hold counts from the user's last down
+		defer func() { // the hold counts from the user's last down
+			end, done := context.WithTimeout(context.WithoutCancel(ctx), downEndLimit)
+			defer done()
+			_ = h.Stopper.End(end, tgt)
+		}()
 	}
 	cur, err := h.read(ctx, key)
 	if err != nil {
@@ -488,9 +500,30 @@ func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o
 				"session": nil, "app": nil, "leftover": []any{}, "reaped": []any{}, "down_s": nil})
 		}
 	}
+	// the stops share what the call has, less the last check's part: a stop that is cut there is asked again by the next down
+	stops, done := ctx, context.CancelFunc(func() {})
+	var reserve time.Duration
+	if end, bounded := ctx.Deadline(); bounded {
+		reserve = min(downAllReserve, time.Until(end)/3)
+		stops, done = context.WithDeadline(ctx, end.Add(-reserve))
+	}
+	defer done()
+	late := []string{}
 	for i := range mine {
 		r := &mine[i]
-		res, err := h.one(ctx, c, r.Device, r.StopsOne(), child, h.now())
+		var res map[string]any
+		var err error
+		if stops.Err() == nil {
+			res, err = h.one(stops, c, r.Device, r.StopsOne(), child, h.now())
+		}
+		if stops.Err() != nil && (res == nil || err != nil) {
+			name := r.Device
+			if name == "" {
+				name = "the solo session"
+			}
+			late = append(late, name)
+			res, err = map[string]any{"ok": false, "error": "timeout", "message": "down --all ran out of time before this device was stopped"}, nil
+		}
 		if err != nil {
 			f := failureOf(err)
 			res = map[string]any{"ok": false, "error": f.Class, "message": f.Message}
@@ -517,7 +550,7 @@ func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o
 		}
 		stopped = append(stopped, row)
 	}
-	return h.allEnd(ctx, c, started, o, tgt, mine, stopped, withdrawn)
+	return h.allEnd(ctx, c, started, o, tgt, mine, stopped, withdrawn, late, reserve)
 }
 
 func listOr(v any) any {
@@ -567,7 +600,7 @@ func (h *Down) rows(ctx context.Context) ([]lifecycle.DownRow, error) {
 }
 
 func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time, o downOpts, tgt ports.RunAs,
-	mine []lifecycle.DownRow, stopped []map[string]any, withdrawn json.RawMessage) (service.Reply, error) {
+	mine []lifecycle.DownRow, stopped []map[string]any, withdrawn json.RawMessage, late []string, reserve time.Duration) (service.Reply, error) {
 	prefixes := map[string]bool{}
 	for _, r := range mine {
 		if r.Launch != "" {
@@ -587,6 +620,9 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 		}
 	}
 	end := ports.AllEnd{Meant: meant, Timeout: o.timeout, Wait: o.wait}
+	if deadline, bounded := ctx.Deadline(); bounded { // the wait for what is left ends before the call does
+		end.Timeout = max(1, min(end.Timeout, (time.Until(deadline)-reserve/3).Seconds()))
+	}
 	for p := range prefixes {
 		end.Prefixes = append(end.Prefixes, p)
 	}
@@ -664,12 +700,26 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 		if len(remaining) > 0 {
 			out["teardown"] = "partial"
 		}
+		if len(late) > 0 {
+			return h.refuse(c, started, lateFailure(out, late)), nil
+		}
 		return h.refuse(c, started, allFailure(out, stopped, left, live, ended.Waited)), nil
 	}
 	if !o.wait && len(stopped) > 0 {
 		out["note"] = "add --wait to have the leftover check repeated until nothing is left"
 	}
 	return h.answer(c, started, out)
+}
+
+// lateFailure is the timeout of a `down --all` whose stops did not fit the call: which devices, and what to do.
+func lateFailure(out map[string]any, late []string) *service.Failure {
+	fields := map[string]any{"next": "frostline down --all --wait --timeout 600   (again, with more time; frostline limits shows your memory share: a box short of it stops slowly)"}
+	for k, v := range out {
+		if k != "ok" {
+			fields[k] = v
+		}
+	}
+	return cliFail("timeout", fmt.Sprintf("down --all ran out of time: %s not stopped yet", strings.Join(late, ", ")), fields)
 }
 
 // allFailure is the cleanup-failed refusal of a `down --all` that left something: it carries the whole answer.

@@ -92,3 +92,30 @@ func TestAConditionWaitGetsItsOwnTimeout(t *testing.T) {
 		}
 	}
 }
+
+// `down --timeout S` bounds its own waits by S, so the call must not end first at the verb's default.
+func TestADownGetsItsOwnTimeout(t *testing.T) {
+	cat := catalog(t)
+	short := 300.0
+	verb := Verb{Name: "down", Impl: ImplGo, Guard: Guard{DefaultDeadlineS: &short}}
+	for _, c := range []struct {
+		raw  string
+		ms   int64
+		want time.Duration
+	}{
+		{`{"all":true,"timeout":600}`, 0, 660 * time.Second},
+		{`{"timeout":600}`, 0, 660 * time.Second},
+		{`{"all":true}`, 0, 300 * time.Second},
+		{`{"timeout":10}`, 0, 300 * time.Second},
+		{`{"timeout":600}`, 5000, 5 * time.Second},
+	} {
+		args, err := SchemaDecoder(cat, "down")([]byte(c.raw))
+		if err != nil || args == nil {
+			t.Fatalf("%s: %v", c.raw, err)
+		}
+		start := time.Unix(123, 0)
+		if got := awaitedDeadline(start, c.ms, &verb, args, func() model.TimeScale { return 1 }).Sub(start); got != c.want {
+			t.Fatalf("%s, %d ms: %s, want %s", c.raw, c.ms, got, c.want)
+		}
+	}
+}

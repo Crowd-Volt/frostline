@@ -143,15 +143,18 @@ func (h *downHarness) down() *Down {
 type fakeStopper struct {
 	h          *downHarness
 	err        map[string]error
-	reap       ports.Teardown
-	finish     ports.Teardown
 	begin      ports.StopBegin
+	allEndErr  []error // the state of the context of each all-end when it started
+	allEnd     []ports.AllEnd
 	withdraw   json.RawMessage
 	finished   []ports.StopFinish
 	finishSIDs []string
 	targets    []ports.RunAs
 	ask        ports.StopAsk
+	finish     ports.Teardown
+	reap       ports.Teardown
 	allEnded   ports.AllEnded
+	slow       bool
 }
 
 func (f *fakeStopper) step(name string, t ports.RunAs, w *ports.StopSpec) error {
@@ -181,7 +184,11 @@ func (f *fakeStopper) Ask(_ context.Context, t ports.RunAs, w ports.StopSpec, si
 func (f *fakeStopper) Reap(_ context.Context, t ports.RunAs, w ports.StopSpec, _ string) (ports.Teardown, error) {
 	return f.reap, f.step("reap", t, &w)
 }
-func (f *fakeStopper) Finish(_ context.Context, t ports.RunAs, w ports.StopSpec, sid string, in *ports.StopFinish) (ports.Teardown, error) {
+func (f *fakeStopper) Finish(ctx context.Context, t ports.RunAs, w ports.StopSpec, sid string, in *ports.StopFinish) (ports.Teardown, error) {
+	if f.slow {
+		<-ctx.Done()
+		return ports.Teardown{}, fmt.Errorf("the finish step: %w", ctx.Err())
+	}
 	f.finished = append(f.finished, *in)
 	f.finishSIDs = append(f.finishSIDs, sid)
 	return copyAnswer(f.finish), f.step("finish", t, &w)
@@ -190,7 +197,8 @@ func (f *fakeStopper) End(_ context.Context, t ports.RunAs) error { return f.ste
 func (f *fakeStopper) AllBegin(_ context.Context, t ports.RunAs) (json.RawMessage, error) {
 	return f.withdraw, f.step("all-begin", t, nil)
 }
-func (f *fakeStopper) AllEnd(_ context.Context, t ports.RunAs, _ ports.AllEnd) (ports.AllEnded, error) {
+func (f *fakeStopper) AllEnd(ctx context.Context, t ports.RunAs, in ports.AllEnd) (ports.AllEnded, error) {
+	f.allEnd, f.allEndErr = append(f.allEnd, in), append(f.allEndErr, ctx.Err())
 	return f.allEnded, f.step("all-end", t, nil)
 }
 
@@ -227,9 +235,14 @@ func downArgs(t *testing.T, raw string) service.Args {
 
 func (h *downHarness) call(p principal.Principal, device, raw string) (service.Reply, map[string]any) {
 	h.t.Helper()
+	return h.callCtx(h.t.Context(), p, device, raw)
+}
+
+func (h *downHarness) callCtx(ctx context.Context, p principal.Principal, device, raw string) (service.Reply, map[string]any) {
+	h.t.Helper()
 	var out bytes.Buffer
 	c := &service.Request{Caller: service.Caller{Principal: p}, Stdout: &out, Output: wire.OutputJSON, Args: downArgs(h.t, raw), Device: wire.DeviceID(device)}
-	reply, err := h.down().Handle(h.t.Context(), c)
+	reply, err := h.down().Handle(ctx, c)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -680,6 +693,44 @@ func TestADownFilesAWebGLRequest(t *testing.T) {
 		lines := strings.Join(downLines(status.Marks{OK: "ok"}, obj), "\n")
 		if strings.Contains(lines, webgl.DownNote) != c.note {
 			t.Fatalf("%s: lines %q", name, lines)
+		}
+	}
+}
+
+// CI proof, 12-05: one stop on a box short of memory outlived the call's 300 s, and the last check "did not start: context
+// deadline exceeded", answered as an internal error. The stops now leave the check its part of the call's time.
+func TestADownAllThatRunsOutOfTimeStillChecksAndNamesWhatIsLeft(t *testing.T) {
+	doc := func(device, id, pid string) string {
+		return `{"id":"` + id + `","device":"` + device + `","state":"ready","prefix":"/s/dn-` + id + `/p","t_up":1000,"supervisor_pid":` + pid + `,"supervisor_t":1099.5}`
+	}
+	h := newDown(t, map[string]string{"alice": doc("alice", "s1", "4242"), "bob": doc("bob", "s2", "4343")})
+	h.stopper.slow = true
+	h.stopper.allEnded = ports.AllEnded{Live: []string{"alice", "bob"}}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	reply, obj := h.callCtx(ctx, member, "", `{"all":true,"wait":true}`)
+	if ctx.Err() != nil {
+		t.Fatal("the answer came after the call had ended")
+	}
+	if reply.Err == nil || obj["error"] != "timeout" || !strings.Contains(text(obj, "message"), "alice, bob") {
+		t.Fatalf("down --all out of time: %+v %v", reply.Err, obj)
+	}
+	if !strings.Contains(text(obj, "next"), "frostline down --all") {
+		t.Fatalf("next %q", text(obj, "next"))
+	}
+	if len(h.stopper.allEnd) != 1 || h.stopper.allEndErr[0] != nil {
+		t.Fatalf("the last check: %d runs, context %v", len(h.stopper.allEnd), h.stopper.allEndErr)
+	}
+	if got := h.stopper.allEnd[0].Timeout; got > 1 {
+		t.Fatalf("the check may wait %.1f s of a call that has about 1 s left", got)
+	}
+	rows, _ := obj["stopped"].([]any)
+	if len(rows) != 2 {
+		t.Fatalf("rows %v", rows)
+	}
+	for _, r := range rows {
+		if row, _ := r.(map[string]any); row["ok"] != false || !strings.Contains(fmt.Sprint(row["message"]), "out of time") {
+			t.Fatalf("row %v", row)
 		}
 	}
 }
