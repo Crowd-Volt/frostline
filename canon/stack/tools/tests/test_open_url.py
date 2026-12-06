@@ -80,3 +80,28 @@ class OpenURL(unittest.TestCase):
         settings, problems = project.read_project_file(self.root)
         self.assertEqual(settings["fixture_routes"], [])
         self.assertTrue(problems)
+
+
+class OpenLinkSettles(unittest.TestCase):
+    """ci-proof-01: a flow's openLink through typed delivery settles before the next step, as the system URL path
+    does; without it the next tap landed on the screen the link was leaving."""
+
+    def test_typed_delivery_settles_after_delivering(self) -> None:
+        calls = []
+        session = {"variant": None}
+        with (
+            patch.object(F, "registered_url_schemes", return_value={"toy"}),
+            patch.object(
+                F,
+                "deliver_url",
+                side_effect=lambda s, url: calls.append("deliver") or "toy",
+            ),
+            patch.object(
+                F,
+                "flow_settle",
+                side_effect=lambda s, *a, **k: calls.append(("settle",) + a),
+            ),
+        ):
+            out = F.flow_open_link(session, {"link": "toy:///lab?state=error"}, {})
+        self.assertEqual(out, {"opened": "toy:", "via": "UIKit"})
+        self.assertEqual(calls, ["deliver", ("settle", 800, 5.0)])

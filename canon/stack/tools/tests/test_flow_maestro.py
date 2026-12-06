@@ -137,6 +137,56 @@ class AppearanceDeadline(unittest.TestCase):
             self.parse({'notVisible': 'Loading', 'appearWithin': 0})
 
 
+class ObserverStall(unittest.TestCase):
+    """ci-proof-01: a tree read still queued behind a busy main thread is "not visible yet" until the step's timeout."""
+
+    def run_wait(self, arg: dict, reads: list) -> tuple:
+        now = 0
+        script = iter(reads)
+        current = None
+
+        def read() -> dict:
+            nonlocal now, current
+            r = next(script, current)
+            if isinstance(r, Exception):
+                now += 10   # the observer's own wait
+                raise r
+            current = r
+            return {'nodes': current}
+
+        def pause() -> None:
+            nonlocal now
+            now += 0.5
+
+        tree_wait = mock.Mock(read=read, last=lambda: read() if current is None else {'nodes': current}, pause=pause)
+        parsed = F.flow_parse([{'extendedWaitUntil': arg}], Path('flow.yaml'), [Path('flow.yaml')], {},
+                              {'commands': collections.Counter()}, {'appId': APP})[0]
+        with mock.patch.object(F, 'TreeWait', return_value=tree_wait), mock.patch.object(F.time, 'time', side_effect=lambda: now), \
+                mock.patch.object(F, 'session_time_scale', return_value=1), mock.patch.dict(F.DUR_ECHO):
+            return F._flow_step({}, parsed, None, {'session': {'id': 'fixture'}}), now
+
+    @staticmethod
+    def stall() -> 'F.Fail':
+        return F.Fail('timeout', 'no observer result for text command 3 (tree): the app\'s main thread has not started '
+                      'the read after 10.0 s (busy or blocked)', text_cmd=3)
+
+    def test_a_stalled_read_inside_the_timeout_keeps_waiting(self) -> None:
+        node = {'i': 1, 'label': 'visual-route:/', 'vis': True, 'c': [1, 1]}
+        result, elapsed = self.run_wait({'visible': {'text': 'visual-route:/'}, 'timeout': 45000},
+                                        [self.stall(), self.stall(), [node]])
+        self.assertEqual(len(result['matched']), 1)
+        self.assertEqual(elapsed, 20)
+
+    def test_stalls_until_the_deadline_fail_the_step_with_the_observer_reason(self) -> None:
+        with self.assertRaisesRegex(F.StepFailed, r'still not visible after 25.0 s: no observer result .*busy or blocked'):
+            self.run_wait({'visible': {'text': 'visual-route:/'}, 'timeout': 25000}, [self.stall()] * 5)
+
+    def test_an_app_that_is_gone_still_fails_at_once(self) -> None:
+        with self.assertRaises(F.Fail) as e:
+            self.run_wait({'visible': {'text': 'visual-route:/'}, 'timeout': 45000}, [F.Fail('gone', 'the app exited', text_cmd=3)])
+        self.assertEqual(e.exception.kind, 'gone')
+
+
 class Parse(unittest.TestCase):
     tearDown = staticmethod(restore)
 

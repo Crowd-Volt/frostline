@@ -12199,8 +12199,21 @@ def _flow_step(s, st, out_dir, state):
             appear_by = min(deadline, started + appearance_ms * scale / 1000)
         seen = False
         tw = TreeWait(s, 0.3)
+        # ci-proof-01: a read still queued behind the app's main thread (a cold launch of a large script bundle
+        # keeps it busy for 10+ s) is "not visible yet": Maestro keeps polling until the timeout. Before, the observer's
+        # first 10 s stall failed a 45 s extendedWaitUntil at 10 s. A stalled read can end up to its 10 s past the step.
         while True:
-            nodes = (tw.last() if time.time() >= deadline else tw.read()).get('nodes', [])
+            try:
+                nodes = (tw.last() if time.time() >= deadline else tw.read()).get('nodes', [])
+            except Fail as e:
+                if e.kind != 'timeout' or 'text_cmd' not in e.extra:
+                    raise
+                tw.fresh = False   # nothing new was read: the final check must read again
+                if time.time() < deadline:
+                    continue
+                raise StepFailed('%s %s still %s after %.1f s: %s' % (
+                    cmd, flow_diagnostic(state, {k: v for k, v in sel.items() if k in ('text', 'id', 'index')}),
+                    'not visible' if want else 'visible', timeout, e.message)) from e
             hits, nodes = flow_visible_hits(s, nodes, sel)   # lab 4 t127: opt-in view of a presented sheet, one snapshot
             hits = _enabled_hits(s, hits, sel, nodes)
             if 'index' in sel:
@@ -12382,7 +12395,11 @@ def flow_open_link(s, a, state):
         state['stopped'] = False
         s = state['session'] = live_session()
     if _link_scheme(url) in registered_url_schemes(s) and 'diagverbs' not in (s.get('variant') or '').split('+'):
-        return {'opened': deliver_url(s, url) + ':', 'via': 'UIKit'}
+        opened = deliver_url(s, url)
+        # ci-proof-01: settle as the system URL path below does. Without it the next step ran on the screen the link
+        # was leaving: a profile flow tapped an id both screens show and lost the tap (3 of 3 runs).
+        flow_settle(s, 800, 5.0)
+        return {'opened': opened + ':', 'via': 'UIKit'}
     if any(c.isspace() for c in url) or '%20' in url:
         raise StepFailed('openLink: a link with spaces or %20 is not supported by the legacy diagnostic path')
     if 'diagverbs' not in (s.get('variant') or '').split('+'):
