@@ -734,3 +734,21 @@ func TestADownAllThatRunsOutOfTimeStillChecksAndNamesWhatIsLeft(t *testing.T) {
 		}
 	}
 }
+
+// A down meant for an earlier session (the keeper's --started-before) stops the launch a restart made, which says on its record
+// that it continues the one it replaced; a newer launch is left alone.
+func TestADownMeantForAnEarlierSessionStopsARestartedLaunch(t *testing.T) {
+	for name, c := range map[string]struct {
+		doc  string
+		want string
+	}{
+		"restarted": {strings.Replace(liveDoc, `"t_up":1000`, `"t_up":1090,"continues_t_up":1000`, 1), "ended"},
+		"newer":     {strings.Replace(liveDoc, `"t_up":1000`, `"t_up":1090`, 1), ""},
+	} {
+		h := newDown(t, map[string]string{"d1": c.doc})
+		_, obj := h.call(member, "d1", `{"started_before":1050}`)
+		if text(obj, "state") != c.want {
+			t.Fatalf("%s: %v", name, obj)
+		}
+	}
+}

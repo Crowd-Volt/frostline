@@ -346,6 +346,7 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 	asked := &webgl.Watch{Logs: verbs.Logs, Apps: hostfacts.WebGLApps{State: state, UID: uid}} // an app that asked for WebGL: `look` and `down`
 	if lifecycle.Down != nil {
 		lifecycle.Down.WebGL, lifecycle.Down.InUse = asked, verbs.InUse
+		lifecycle.Down.FinalSave = hostfacts.FinalSave(state, uid)
 	}
 	family.Verbs = append(family.Verbs, lookNative(verbs, bridge, state, uid, asked))
 	observeverbs.GiveUsage(family.Verbs)

@@ -27,18 +27,24 @@ type launches struct {
 // own down and its new launch there is nothing for a down to cancel, so each down says here that it came: the restart then
 // starts nothing, or stops what it started.
 type restart struct {
-	began  time.Time
-	device string
-	pins   []string // the sessions the downs that came named
-	any    bool     // a down that named none came
+	device  string
+	pins    []string  // the sessions the downs that came named
+	befores []float64 // the --started-before times of those that named a time
+	since   float64   // when the launch being restarted began (set once it is read)
+	any     bool      // a down that named neither came
+}
+
+// covers says whether a down that came means the restart of session.
+func (r *restart) covers(session string) bool {
+	return r.any || slices.Contains(r.pins, session) || slices.ContainsFunc(r.befores, func(t float64) bool { return r.since <= t })
 }
 
 // restartsOwn marks the context of a restart's own down, which calls nothing off.
 type restartsOwn struct{}
 
 // restarting notes that a relaunch of device runs from now.
-func (l *launches) restarting(device string, now time.Time) *restart {
-	r := &restart{device: device, began: now}
+func (l *launches) restarting(device string) *restart {
+	r := &restart{device: device}
 	if l != nil {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -47,8 +53,18 @@ func (l *launches) restarting(device string, now time.Time) *restart {
 	return r
 }
 
-// callOff tells the running relaunches that covers picks that a down came, naming session ("" for none).
-func (l *launches) callOff(session string, covers func(device string, began time.Time) bool) {
+// continuing notes when the launch r is about to restart began.
+func (l *launches) continuing(r *restart, since float64) {
+	if l == nil || r == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r.since = since
+}
+
+// callOff tells the running relaunches of the devices covers picks that a down came, with ask's words.
+func (l *launches) callOff(ask lifecycle.DownAsk, covers func(device string) bool) {
 	if l == nil {
 		return
 	}
@@ -56,23 +72,25 @@ func (l *launches) callOff(session string, covers func(device string, began time
 	defer l.mu.Unlock()
 	for _, r := range l.restarts {
 		switch {
-		case !covers(r.device, r.began):
-		case session == "":
-			r.any = true
+		case !covers(r.device):
+		case ask.Session != "":
+			r.pins = append(r.pins, ask.Session)
+		case ask.StartedBefore != nil:
+			r.befores = append(r.befores, *ask.StartedBefore)
 		default:
-			r.pins = append(r.pins, session)
+			r.any = true
 		}
 	}
 }
 
-// calledOff says whether a down of session, or of the device whatever it runs, came since r began.
+// calledOff says whether a down that means the restart of session came since r began.
 func (l *launches) calledOff(r *restart, session string) bool {
 	if l == nil || r == nil {
 		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return r.any || slices.Contains(r.pins, session)
+	return r.covers(session)
 }
 
 // restarted is calledOff as the relaunch's last word: in the same step it stops listening, so a down that comes after is an
@@ -84,7 +102,7 @@ func (l *launches) restarted(r *restart, session string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.restarts = slices.DeleteFunc(l.restarts, func(o *restart) bool { return o == r })
-	return r.any || slices.Contains(r.pins, session)
+	return r.covers(session)
 }
 
 type launch struct {

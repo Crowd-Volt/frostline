@@ -286,7 +286,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		}
 	}
 	tgt := launchTarget(c)
-	pending := h.ups.begin(string(c.Device), started)
+	began := started
+	if since := continued(ctx); since > 0 { // a restart's up: a stop meant for the launch it continues means this one too
+		began = time.Unix(0, int64(since*float64(time.Second)))
+	}
+	pending := h.ups.begin(string(c.Device), began)
 	defer h.ups.finish(pending, false)
 	if f := h.slotRoom(ctx, tgt); f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
@@ -322,6 +326,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		}()
 	}
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
+	if err == nil { // before a down that waits for this launch step reads the record
+		h.keepContinued(ctx, cmp.Or(begun.Device, soloKey), begun.Session)
+	}
 	h.ups.finish(pending, err == nil && begun.Done == nil)
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
@@ -565,7 +572,7 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	if h.Down != nil {
 		ups = h.Down.ups
 	}
-	mark := ups.restarting(tgt.Device, started) // from here a `down` of the device calls a restart off
+	mark := ups.restarting(tgt.Device) // from here a `down` of the device calls a restart off
 	defer ups.restarted(mark, "")
 	if c.InputFile != nil {
 		upload := ports.BootSpec{App: args.App}

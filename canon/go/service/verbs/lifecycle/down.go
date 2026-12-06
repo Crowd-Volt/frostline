@@ -44,6 +44,9 @@ type Down struct {
 	// InUse says why the call's device is in the middle of something that ends with its launch (a recording, a forward), ""
 	// when nothing is; `relaunch` asks before it starts a device again (nil: nothing to ask).
 	InUse func(ctx context.Context, c *service.Request) string
+	// FinalSave says whether the stop of the run saved the app's data, and why not; `relaunch` asks before it starts a device
+	// again on the saved copy (nil: nothing to ask).
+	FinalSave func(ctx context.Context, run string) (saved bool, why string)
 	// ups are the launches in flight (Family shares them with up).
 	ups *launches
 	Reads
@@ -178,6 +181,7 @@ func (r *downRec) session() *lifecycle.DownSession {
 	}
 	s := &lifecycle.DownSession{ID: r.id}
 	s.TUp, _ = r.doc["t_up"].(float64)
+	s.Continues, _ = r.doc[continuesField].(float64)
 	if sb, ok := r.doc["standby"].(map[string]any); ok {
 		s.ClaimedAt, _ = sb["claimed_at"].(float64)
 		s.ClaimBundleID = str(sb, "claim_bundle_id")
@@ -311,9 +315,7 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		key = soloKey
 	}
 	if ctx.Value(restartsOwn{}) == nil && !ask.Unclaimed {
-		h.ups.callOff(ask.Session, func(d string, began time.Time) bool {
-			return d == device && (ask.StartedBefore == nil || unixSeconds(began) <= *ask.StartedBefore)
-		})
+		h.ups.callOff(ask, func(d string) bool { return d == device })
 	}
 	cancelled := h.ups.cancel(coveredBy(device, ask))
 	launched, over := settled(ctx, cancelled, time.Duration(o.timeout*float64(time.Second)))
@@ -483,7 +485,7 @@ func (h *Down) ask(ctx context.Context, tgt ports.RunAs, key, device string, ask
 func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o downOpts) (service.Reply, error) {
 	tgt := target(c, "")
 	tgt.Solo = true
-	h.ups.callOff("", func(d string, _ time.Time) bool { return d != bgDevice })
+	h.ups.callOff(lifecycle.DownAsk{}, func(d string) bool { return d != bgDevice })
 	cancelled := h.ups.cancel(func(p *launch) bool { return p.device != bgDevice })
 	if _, over := settled(ctx, cancelled, time.Duration(o.timeout*float64(time.Second))); !over {
 		return h.refuse(c, started, cliFail("timeout", fmt.Sprintf("an up was still starting after %d s; it is asked to stop", int(o.timeout)),

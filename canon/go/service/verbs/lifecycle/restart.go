@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"frostline/api/wire"
@@ -21,6 +22,31 @@ import (
 
 // keptField is where a session record keeps what a relaunch that starts the device again needs of its `up`.
 const keptField = "up_words"
+
+// continuesField is where the record of a launch a restart made says when the launch it replaced began.
+const continuesField = "continues_t_up"
+
+// continuing marks the context of a restart's own `up` with that time.
+type continuing struct{}
+
+func continued(ctx context.Context) float64 {
+	since, _ := ctx.Value(continuing{}).(float64)
+	return since
+}
+
+// keepContinued writes on the new launch's record that it continues one that began earlier.
+func (h *Up) keepContinued(ctx context.Context, key, session string) {
+	since := continued(ctx)
+	if since <= 0 || h.Sessions == nil || session == "" {
+		return
+	}
+	id, _ := json.Marshal(session) //nolint:errchkjson // a string
+	doc, err := json.Marshal(map[string]any{"id": session, continuesField: since})
+	if err != nil {
+		return
+	}
+	_, _ = h.Sessions.Merge(context.WithoutCancel(ctx), key, doc, []string{continuesField}, map[string]json.RawMessage{"id": id})
+}
 
 // keptUp is that: the words of the call (nil when it was given launch secrets, which are never kept), the WebGL setting it
 // started the app with ("on", "off", "" for none), and the app it started.
@@ -47,9 +73,13 @@ type sessionFacts struct {
 		Store string `json:"store"`
 	} `json:"app_data"`
 	ID         string          `json:"id"`
+	Run        string          `json:"run"`
 	StopBy     json.RawMessage `json:"stop_by"`
 	ExecHost   json.RawMessage `json:"exec_host"`
 	DevOverlay json.RawMessage `json:"dev_overlay"`
+	Standby    json.RawMessage `json:"standby"` // false, null or the claim: read by claimedAt
+	TUp        float64         `json:"t_up"`
+	Continues  float64         `json:"continues_t_up"`
 }
 
 func webglWord(setting lifecycle.WebGLSetting, found bool) string {
@@ -103,13 +133,16 @@ func (h *Up) keepUp(ctx context.Context, key, session string, args *schema.UpArg
 	}
 	id, _ := json.Marshal(session) //nolint:errchkjson // a string
 	_, _ = h.Sessions.Merge(ctx, key, doc, []string{keptField}, map[string]json.RawMessage{"id": id})
+	h.keepContinued(ctx, key, session) // again: the launch's own writes came between
 }
 
 // restartPlan is a relaunch that has to make a new launch: the words of the next `up` and why.
 type restartPlan struct {
 	words   map[string]any
 	by      string
-	session string // the launch that was judged: nothing else is stopped
+	session string  // the launch that was judged: nothing else is stopped
+	run     string  // its run folder
+	since   float64 // when it, or the launch it continues, began
 	on      bool
 	guest   bool // an agent's call on a device its session does not hold: the new launch claims nothing
 }
@@ -176,7 +209,21 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 		words["clear_state"] = true
 	}
 	role, _, _ := c.Holds(key)
-	return &restartPlan{words: words, session: facts.ID, on: setting.On, by: setting.By, guest: c.RunOwnerOnly && role == ""}, ""
+	since := (&lifecycle.DownSession{TUp: facts.TUp, ClaimedAt: claimedAt(facts.Standby), Continues: facts.Continues}).Started()
+	return &restartPlan{words: words, session: facts.ID, run: facts.Run, since: since, on: setting.On, by: setting.By,
+		guest: c.RunOwnerOnly && role == ""}, ""
+}
+
+// claimedAt is when a warm standby was claimed for the app, 0 for a record that is none or whose standby is not claimed: the start
+// of such a launch (lifecycle.DownSession.Started), not the boot of the standby it took.
+func claimedAt(standby json.RawMessage) float64 {
+	var claim struct {
+		At float64 `json:"claimed_at"`
+	}
+	if json.Unmarshal(standby, &claim) != nil {
+		return 0
+	}
+	return claim.At
 }
 
 // given says whether a record's field holds something.
@@ -237,6 +284,7 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 		return step(context.WithValue(ctx, restartsOwn{}, true), "down",
 			map[string]any{"why": why, "wait": true, "session": session, "no_refill": true}, h.Stop, h.DecodeDown)
 	}
+	h.Down.ups.continuing(mark, plan.since)
 	if h.Down.ups.calledOff(mark, plan.session) {
 		return calledOff("relaunch stopped and started nothing itself"), nil
 	}
@@ -259,7 +307,14 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 		return h.refuseLaunch(c, "relaunch", started, cliFail("busy", "another call stopped or replaced the device's launch during "+
 			"this relaunch: nothing was started", map[string]any{"next": "frostline " + deviceWords(device) + "status"})), nil
 	}
-	answer, f := step(ctx, "up", plan.words, h.Up, h.DecodeUp)
+	if h.Down.FinalSave != nil && plan.words["clear_state"] != true {
+		if saved, why := h.Down.FinalSave(ctx, plan.run); !saved {
+			return refuse(cliFail("cleanup-failed", "relaunch stopped the device to turn WebGL "+state+", and the stop could not save the "+
+				"app's data ("+why+"): nothing was started. "+unsaved(why), nil),
+				again+"   (starts from the app's last saved data)"), nil
+		}
+	}
+	answer, f := step(context.WithValue(ctx, continuing{}, plan.since), "up", plan.words, h.Up, h.DecodeUp)
 	if h.Down.ups.restarted(mark, plan.session) {
 		if f == nil {
 			if _, left := stop(ctx, "relaunch: a down arrived during its restart", str(answer, "session")); left != nil {
@@ -281,4 +336,13 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 		"takes only at its `up`: it took longer than a relaunch. Same device and app data; appearance, location and rotation " +
 		"set since the earlier `up` are back to its own."
 	return h.reply(c, "relaunch", started, answer, func(m status.Marks) []string { return relaunchLines(m, answer) })
+}
+
+// unsaved is what the answer says follows a stop that did not save the app's data. A launch whose restore was skipped (its saved data
+// did not fit the prefix) has its own words: the next `up` skips the restore again.
+func unsaved(why string) string {
+	if strings.Contains(why, "restore was skipped") {
+		return "This launch never had the app's saved data, so there was nothing of it to keep; `up` starts the same way (see `frostline state list`)."
+	}
+	return "What the app wrote since its last save is lost; `up` starts from that save."
 }

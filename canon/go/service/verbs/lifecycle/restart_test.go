@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/api/wire"
+	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service"
@@ -26,6 +28,7 @@ type restarted struct {
 	downSays string
 	steps    []string
 	upFails  bool
+	upSince  float64 // when the launch the up continues began, as its context says
 }
 
 // restartBox is a box whose app has WebGL saved on and whose running launch lacks it.
@@ -45,8 +48,9 @@ func restartBox(t *testing.T, record string) *restarted {
 			box.stopped, _ = typedArgs[schema.DownArgs](c.Args)
 			return answer(box.downSays), nil
 		},
-		Up: func(_ context.Context, c *service.Request) (service.Reply, error) {
+		Up: func(ctx context.Context, c *service.Request) (service.Reply, error) {
 			box.steps = append(box.steps, "up")
+			box.upSince = continued(ctx)
 			box.up, _ = typedArgs[schema.UpArgs](c.Args)
 			if box.upFails {
 				return answer(`{"ok":false,"error":"launch-failed","message":"no frame"}`), nil
@@ -256,16 +260,17 @@ func TestADownThatArrivesDuringARestartLeavesTheDeviceDown(t *testing.T) {
 		during, device, words string
 		steps                 string
 	}{
-		"while it stops":                  {"down", "d1", `{}`, "down their-down"},
-		"while it starts":                 {"up", "d1", `{}`, "down up their-down down"},
-		"of the old session, as a keeper": {"up", "d1", `{"session":"s1"}`, "down up their-down down"},
-		"of all devices":                  {"down", "", `{"all":true}`, "down their-down"},
-		"of all devices, none listed":     {"ended", "", `{"all":true}`, "down their-down"},
-		"started before a time after it":  {"down", "d1", `{"started_before":99999999999}`, "down their-down"},
-		"of another device":               {"down", "d2", `{}`, "down their-down up"},
-		"of another session":              {"down", "d1", `{"session":"s0"}`, "down their-down up"},
-		"of an unclaimed standby":         {"down", "d1", `{"unclaimed":true}`, "down their-down up"},
-		"started before a time before it": {"down", "d1", `{"started_before":1000}`, "down their-down up"},
+		"while it stops":                                      {"down", "d1", `{}`, "down their-down"},
+		"while it starts":                                     {"up", "d1", `{}`, "down up their-down down"},
+		"of the old session, as a keeper":                     {"up", "d1", `{"session":"s1"}`, "down up their-down down"},
+		"of all devices":                                      {"down", "", `{"all":true}`, "down their-down"},
+		"of all devices, none listed":                         {"ended", "", `{"all":true}`, "down their-down"},
+		"started before a time after it":                      {"down", "d1", `{"started_before":99999999999}`, "down their-down"},
+		"of another device":                                   {"down", "d2", `{}`, "down their-down up"},
+		"of another session":                                  {"down", "d1", `{"session":"s0"}`, "down their-down up"},
+		"of an unclaimed standby":                             {"down", "d1", `{"unclaimed":true}`, "down their-down up"},
+		"started before a time before it":                     {"down", "d1", `{"started_before":999}`, "down their-down up"},
+		"started after the launch began, before the relaunch": {"down", "d1", `{"started_before":1500}`, "down their-down"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -308,6 +313,31 @@ func TestADownThatArrivesDuringARestartLeavesTheDeviceDown(t *testing.T) {
 				t.Fatalf("the launch the restart made was not the one stopped: %q", stops)
 			}
 		})
+	}
+}
+
+// A launch that took a warm standby began when it claimed it, not when the standby booted: a stop meant for an earlier session
+// leaves it alone, and it must not call the restart of it off either.
+func TestAStopMeantForAnEarlierSessionDoesNotCallOffTheRestartOfAClaimedStandby(t *testing.T) {
+	t.Parallel()
+	claimed := strings.Replace(downable, `"t_up":1000`, `"t_up":1000,"standby":{"claimed_at":1800,"claim_bundle_id":"com.example.a"}`, 1)
+	box := restartBox(t, claimed)
+	d := newDown(t, map[string]string{"d1": claimed}).down()
+	d.ups = &launches{}
+	box.relaunch.Down = d
+	stop := box.relaunch.Stop
+	box.relaunch.Stop = func(ctx context.Context, r *service.Request) (service.Reply, error) {
+		reply, err := stop(ctx, r)
+		var out strings.Builder
+		c := &service.Request{Caller: service.Caller{Principal: member}, Stdout: &out, Output: wire.OutputJSON, Args: downArgs(t, `{"started_before":1500}`), Device: "d1"}
+		if _, derr := d.Handle(ctx, c); derr != nil {
+			t.Fatal(derr)
+		}
+		return reply, err
+	}
+	out, answer := relaunchedOn(t, box.relaunch, "d1")
+	if strings.Join(box.steps, " ") != "down up" || answer["restarted"] != true {
+		t.Fatalf("steps %v: %s", box.steps, out)
 	}
 }
 
@@ -410,5 +440,134 @@ func TestARestartWhoseDownDoesNotFinishSaysHowToRecover(t *testing.T) {
 	if strings.Join(box.steps, " ") != "down" || !strings.Contains(out, "goes on by itself") ||
 		!strings.Contains(next, "frostline --device phone2 status") || !strings.Contains(next, "frostline --device phone2 up Demo") {
 		t.Fatalf("steps %v: %s", box.steps, out)
+	}
+}
+
+// A restart that finds the stop did not save the app's data starts nothing: the new launch would run on an older copy, and the
+// answer would still say the app's data is the same.
+func TestARestartDoesNotStartOnDataTheStopCouldNotSave(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		want, why, says     string
+		saved, clear, unset bool
+	}{
+		"saved":           {saved: true, want: "down up"},
+		"not saved":       {want: "down", why: "no space left on device", says: "last save is lost"},
+		"restore skipped": {want: "down", why: "the restore was skipped (it did not fit)", says: "never had the app's saved data"},
+		"not asked":       {unset: true, want: "down up"},
+		"a clear anyway":  {clear: true, want: "down up"},
+	} {
+		box := restartBox(t, restartable)
+		var asked []string
+		if !c.unset {
+			box.relaunch.Down.FinalSave = func(_ context.Context, run string) (bool, string) {
+				asked = append(asked, run)
+				return c.saved, c.why
+			}
+		}
+		request := relaunchCall(t, "d1")
+		if c.clear {
+			cat, err := schema.Commands()
+			if err != nil {
+				t.Fatal(err)
+			}
+			args, err := service.NativeDecoders(&cat)["relaunch"]([]byte(`{"clear_state":true}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Args = args
+		}
+		var out strings.Builder
+		request.Stdout = &out
+		if _, err := box.relaunch.Handle(t.Context(), request); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(box.steps, " "); got != c.want {
+			t.Fatalf("%s: steps %q, want %q: %s", name, got, c.want, out.String())
+		}
+		if c.want == "down" && (!strings.Contains(out.String(), c.why) || !strings.Contains(out.String(), c.says) || !strings.Contains(out.String(), "nothing was started") ||
+			!strings.Contains(out.String(), "frostline --device d1 up Demo") || len(asked) != 1 || asked[0] != "/s/runs/r1") {
+			t.Fatalf("%s: asked %v: %s", name, asked, out.String())
+		}
+		if c.clear && len(asked) != 0 {
+			t.Fatalf("%s: the save of data about to be erased was asked", name)
+		}
+	}
+}
+
+// mergeLog is a session store that keeps every merge and how many launch steps were still pending when it came.
+type mergeLog struct {
+	appRecord
+	up      *Up
+	merges  []string
+	pending []int
+}
+
+func (m *mergeLog) Merge(_ context.Context, _ string, doc []byte, fields []string, _ map[string]json.RawMessage) (bool, error) {
+	m.merges = append(m.merges, strings.Join(fields, ",")+" "+string(doc))
+	m.pending = append(m.pending, len(m.up.ups.pending))
+	return true, nil
+}
+
+type bootProbe struct {
+	*fake.Runtime
+	during func()
+}
+
+func (b *bootProbe) Boot(context.Context, ports.RunAs, *ports.BootSpec) (ports.Launch, error) {
+	b.during()
+	return ports.Launch{Session: "s2", Done: ports.Report{"ok": json.RawMessage(`true`), "session": json.RawMessage(`"s2"`)}}, nil
+}
+
+// The up of a restart is the launch it replaced, continued: a stop meant for that one (a session's keeper, --started-before) must
+// cancel it while it starts and find the new record saying so, or the session's end leaves the device running.
+func TestTheUpOfARestartContinuesTheLaunchItReplaced(t *testing.T) {
+	t.Parallel()
+	log := &mergeLog{appRecord: appRecord{doc: `{"id":"s2","app":{"bundle_id":"com.example.a","source":"/apps/A.app"}}`}}
+	var began time.Time
+	h := &Up{Sessions: log, Reads: Reads{WebGL: &savedWebGL{rows: map[string]bool{"com.example.a": true}}}, ups: &launches{}}
+	log.up = h
+	h.Runtime = &bootProbe{Runtime: &fake.Runtime{}, during: func() { began = h.ups.pending[0].began }}
+	c := &service.Request{Output: wire.OutputJSON, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Args: upArgs(t), Device: "d1"}
+	if _, err := h.Handle(context.WithValue(t.Context(), continuing{}, 1000.0), c); err != nil {
+		t.Fatal(err)
+	}
+	if !began.Equal(time.Unix(1000, 0)) {
+		t.Fatalf("the launch was pending since %v", began)
+	}
+	if len(log.merges) == 0 || !strings.Contains(log.merges[0], `"continues_t_up":1000`) || !strings.Contains(log.merges[0], `"id":"s2"`) || log.pending[0] != 1 {
+		t.Fatalf("merges %q, pending then %v", log.merges, log.pending)
+	}
+	if last := log.merges[len(log.merges)-1]; len(log.merges) < 3 || !strings.Contains(last, "continues_t_up") { // again after what the launch itself wrote
+		t.Fatalf("the record was not written again after the launch's own writes: %q", log.merges)
+	}
+	log.merges = nil
+	if _, err := h.Handle(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range log.merges {
+		if strings.Contains(m, "continues_t_up") {
+			t.Fatalf("an ordinary up said it continues a launch: %q", m)
+		}
+	}
+}
+
+// The up of a restart is told when the launch it continues began: the record's up, or what that one itself continued.
+func TestARestartTellsItsUpWhenTheLaunchItContinuesBegan(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		record string
+		want   float64
+	}{
+		"a launch":           {downable, 1000},
+		"a claimed standby":  {strings.Replace(downable, `"t_up":1000`, `"t_up":1000,"standby":{"claimed_at":1800}`, 1), 1800},
+		"an unclaimed one":   {strings.Replace(downable, `"t_up":1000`, `"t_up":1000,"standby":false`, 1), 1000},
+		"a restarted launch": {strings.Replace(downable, `"t_up":1000`, `"t_up":1800,"continues_t_up":500`, 1), 500},
+	} {
+		box := restartBox(t, c.record)
+		out, _ := relaunchedOn(t, box.relaunch, "d1")
+		if box.upSince != c.want {
+			t.Fatalf("%s: the up was told %v, want %v: %s", name, box.upSince, c.want, out)
+		}
 	}
 }

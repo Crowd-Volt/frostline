@@ -111,3 +111,19 @@ func TestDownWhyIsOneCappedLine(t *testing.T) {
 		t.Fatalf("%d runes", len([]rune(got)))
 	}
 }
+
+// A launch made by starting the device again is the old launch continued: a stop meant for the older one (the keeper's
+// --started-before) means it too, and one meant for a session that began later still leaves it alone.
+func TestARestartedLaunchBeganWhenTheOneItContinuesDid(t *testing.T) {
+	restarted := &DownSession{ID: "s2", TUp: 2000, Continues: 1000}
+	if got := restarted.Started(); got != 1000 {
+		t.Fatalf("began at %v", got)
+	}
+	before := 1500.0
+	if miss := DownMismatch(DownAsk{StartedBefore: &before}, "d1", restarted); miss != "" {
+		t.Fatalf("the continued launch was left alone: %s", miss)
+	}
+	if miss := DownMismatch(DownAsk{StartedBefore: &before}, "d1", &DownSession{ID: "s2", TUp: 2000}); miss == "" {
+		t.Fatal("a newer launch was stopped by a stop meant for an earlier one")
+	}
+}

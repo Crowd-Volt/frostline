@@ -22,6 +22,14 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
   for you: it restarts the device (`down`, then `up`, same device and app data, about as long as an `up`) and says so. It leaves the device running, and says why, when that would end something: a launch with
   secrets or no app data (`--ephemeral`), a live `net forward`, a recording, frozen frames, a motion capture, an exec
   host, `relaunch --app` or `--until`; then run `down` and `up` yourself, and `status` reads "on at next up" until then.
+  The restart gives the launch its `--minutes` again in full and loses what was set since the `up` (appearance, location,
+  rotation). A `down` that arrives meanwhile wins and the device stays down. A `net forward` started in its few seconds
+  ends with the old launch: start it again. If the service itself stops in the middle, the device is left down: run `up`.
+  It does not start a launch when the stop could not save the app's data (a full disk, or saved data that did not fit
+  and was not restored at the `up`); `up` then starts from the last save. A plain `down` does not say that: check the
+  disk if an app lost what it wrote in its last minutes.
+  A person and an agent who both use a device no agent session holds cannot see each other: a restart ends the other's
+  session too.
   A page that only probes for WebGL counts too, and from then on any page in the app's web views can use WebGL:
   its shaders are compiled on the host. `frostline up APP --variant webgl` turns it on from the first launch and
   `--variant nowebgl` turns it off: either is saved for the app (by bundle id), and every later `up` follows it, also

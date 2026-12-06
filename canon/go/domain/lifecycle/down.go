@@ -25,11 +25,20 @@ type DownSession struct {
 	ClaimBundleID string // the app a standby was claimed for ("" when none is named)
 	TUp           float64
 	ClaimedAt     float64 // standby.claimed_at, 0 while the standby is unclaimed
+	Continues     float64 // continues_t_up: when the launch a restart replaced began (0: this launch continues none)
 }
 
 // Started is when the session's present occupant began: its `up`, or the warm claim that turned a standby into this
-// app's session (frostline_core.session_started).
-func (s *DownSession) Started() float64 { return math.Max(s.TUp, s.ClaimedAt) }
+// app's session (frostline_core.session_started). A launch `relaunch` made by starting the device again is the old one
+// continued, so a stop meant for that one (a session's end, --started-before) means it too. Only this `down` knows that: the Python half's
+// frostline_core.session_started does not, and it only judges the warm pool's refill.
+func (s *DownSession) Started() float64 {
+	began := math.Max(s.TUp, s.ClaimedAt)
+	if s.Continues > 0 {
+		return math.Min(s.Continues, began)
+	}
+	return began
+}
 
 // epochText is frostline_core._epoch_text: the time of day in UTC.
 func epochText(t float64) string {
