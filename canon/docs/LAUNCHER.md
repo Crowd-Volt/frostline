@@ -77,8 +77,10 @@ Every environment variable the caller sends is passed on except `LD_*`, `PYTHON*
 Descriptors 0, 1, 2 and the `nfds` more are the caller's own, passed over the socket; nothing else is inherited. The client
 (`frostline_launch.py`) stays as the unit's main process: it relays signals and exit status, and for the core it relays the unit's
 notifications (the core is given a socket of the client as `NOTIFY_SOCKET`; a `Type=notify` unit listens for its main process). It is
-non-dumpable, so the core reads no mount table of it (the core's check of device processes treats an unreadable one as the launcher's
-stand-in or the resident worker).
+non-dumpable, which closes its memory, descriptors, namespace links and root to the account's other processes but not its mount
+table: while `/proc` has no `hidepid`, the kernel shows `/proc/PID/mountinfo` whatever the dumpability (measured, Linux 6.17 and 7.0). The core's check of device
+processes passes the client only because the service vouches for it (`/run/frostline-nsd/standin`), and refuses a device thread whose
+mount table it cannot read.
 
 **Capabilities in the service's workers.** A child that must still make mounts (a supervisor's or a tree's namespace, the namespace
 builder) first becomes the account's user and group with `CAP_SYS_ADMIN` and `CAP_SETPCAP` kept, so every path it opens is opened with the

@@ -642,12 +642,13 @@ func standInVouched(status string) bool {
 // user namespace), so the core can read every mount table of its own account's processes. What the service guarantees: every
 // process of a launch tree has, in its own mount table, exactly one tmpfs mask (frostline-nsguard) at core-io under both paths of
 // the state, and holds no capability. The exceptions are the stand-ins systemd starts in the unit's cgroup (the clients of
-// `supervise`, `tree` and `enter`): the service vouches for them by name and start time (standInVouched). A thread the core may
-// not read is passed (the resident worker makes itself non-dumpable, and any process can): its Landlock domain, which the canary
-// checks (device_domains.py), keeps it from changing its mounts.
+// `supervise`, `tree` and `enter`): the service vouches for them by name and start time (standInVouched). A thread whose mount
+// table the core cannot read refuses. Making itself non-dumpable does not hide a thread while /proc has no hidepid: mountinfo is
+// world-readable whatever the dumpability (the ns links, root, cwd, fd and memory are what close), so every live thread of the
+// account is read (MEASURED, lab 7, kernel 7.0: 293 of 293 device threads, 15 of them non-dumpable; SEC-caller-01).
 func (l *launcherRecord) hold(tables *mountTables, dir, target string) error {
 	table, err := tables.read(dir)
-	if processGone(err) || errors.Is(err, unix.EINVAL) || errors.Is(err, os.ErrPermission) {
+	if processGone(err) || errors.Is(err, unix.EINVAL) {
 		return nil
 	}
 	if err != nil {

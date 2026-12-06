@@ -162,6 +162,11 @@ func TestCoreIODumpabilityBlocksUnguardedSameUIDPeer(t *testing.T) {
 			if mode == "protected" && !errors.Is(linkErr, os.ErrPermission) {
 				t.Fatalf("unguarded peer accessed protected process root: %v", linkErr)
 			}
+			// The mask check reads every device thread's mount table and refuses one it cannot read (launcherRecord.hold): a
+			// process that makes itself non-dumpable must not be able to hide its table from the same account.
+			if _, err := os.ReadFile(filepath.Join(string(os.PathSeparator), "proc", fmt.Sprint(cmd.Process.Pid), "mountinfo")); err != nil {
+				t.Fatalf("%s peer's mount table is unreadable to its own account: %v", mode, err)
+			}
 		})
 	}
 }
@@ -477,8 +482,8 @@ func TestOnlyADevicesProcessesAreHeldToTheMask(t *testing.T) {
 	}
 }
 
-// Inside the launcher's namespace a device process is held to the launcher's two masks, and a process the core cannot read is
-// the launcher's or the kit's own (it cannot have made a mount or a user namespace of its own).
+// Inside the launcher's namespace a device process is held to the launcher's two masks; a stand-in the service vouches for is
+// passed, and a process whose mount table the core cannot read refuses at once (a read failure, not a view to wait out).
 func TestDeviceProcessesInTheLauncherNamespace(t *testing.T) { //nolint:paralleltest // points a package variable at a fixture
 	if os.Geteuid() == 0 {
 		t.Skip("root can read mode-000 fixture directories")
@@ -507,7 +512,8 @@ func TestDeviceProcessesInTheLauncherNamespace(t *testing.T) { //nolint:parallel
 		{"no mask at all", host, "0000000000000000", false, false},
 		{"a stand-in the service vouches for", host, "0000000000000000", false, true},
 		{"a process that only has the supervisor's capability bit", host, "0000000000200000", false, false},
-		{"a process the core may not read", "", "0000000000000000", true, true},
+		{"a process the core may not read", "", "0000000000000000", true, false},
+		{"a masked process the core may not read", both, "0000000000000000", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			proc := t.TempDir()
@@ -538,6 +544,10 @@ func TestDeviceProcessesInTheLauncherNamespace(t *testing.T) { //nolint:parallel
 			err := CheckNamespaces(proc, target, 1000)
 			if (tc.allow && err != nil) || (!tc.allow && !errors.Is(err, errUnmaskedCoreIO)) {
 				t.Fatalf("allow=%t, got %v", tc.allow, err)
+			}
+			var refused processRefused
+			if tc.unreadable && errors.As(err, &refused) {
+				t.Fatalf("an unreadable mount table is a read failure, answered at once, not a refusal to repeat: %v", err)
 			}
 		})
 	}
