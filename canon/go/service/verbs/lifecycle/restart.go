@@ -47,6 +47,7 @@ type sessionFacts struct {
 		Store string `json:"store"`
 	} `json:"app_data"`
 	ID         string          `json:"id"`
+	StopBy     json.RawMessage `json:"stop_by"`
 	ExecHost   json.RawMessage `json:"exec_host"`
 	DevOverlay json.RawMessage `json:"dev_overlay"`
 }
@@ -110,6 +111,7 @@ type restartPlan struct {
 	by      string
 	session string // the launch that was judged: nothing else is stopped
 	on      bool
+	guest   bool // an agent's call on a device its session does not hold: the new launch claims nothing
 }
 
 // restartFor says whether this relaunch must start the device again to apply the WebGL setting of its app: plan is nil when
@@ -141,6 +143,8 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 		return nil, "the app was switched since the device's `up`"
 	case kept.Words == nil:
 		return nil, "the launch was given secrets, which are not kept"
+	case given(facts.StopBy):
+		return nil, "a stop of this device was already asked"
 	case facts.AppData.Store == "":
 		return nil, "the launch keeps no app data, which a new launch would lose"
 	case given(facts.DevOverlay):
@@ -171,7 +175,8 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 	if args.ClearState != nil && *args.ClearState {
 		words["clear_state"] = true
 	}
-	return &restartPlan{words: words, session: facts.ID, on: setting.On, by: setting.By}, ""
+	role, _, _ := c.Holds(key)
+	return &restartPlan{words: words, session: facts.ID, on: setting.On, by: setting.By, guest: c.RunOwnerOnly && role == ""}, ""
 }
 
 // given says whether a record's field holds something.
@@ -180,8 +185,9 @@ func given(field json.RawMessage) bool {
 	return text != "" && text != "null" && text != "false" && text != "{}"
 }
 
-// restart stops the device and starts it again with plan's words, as the caller, and answers as `relaunch`.
-func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time.Time, device string, plan *restartPlan) (service.Reply, error) {
+// restart stops the device and starts it again with plan's words, as the caller, and answers as `relaunch`. A `down` that
+// arrives meanwhile (mark) wins: nothing more is started, and a launch already made is stopped.
+func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time.Time, device string, plan *restartPlan, mark *restart) (service.Reply, error) {
 	step := func(ctx context.Context, verb string, words map[string]any, handle service.Handler, decode service.ArgsDecoder) (map[string]any, *service.Failure) {
 		raw, err := json.Marshal(words)
 		if err != nil {
@@ -193,6 +199,9 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 		}
 		sub := lentCall(c, device, verb, args)
 		sub.Reply, sub.Env = wire.ReplyTyped, c.Env
+		if plan.guest {
+			sub.LeaveCustody()
+		}
 		reply, err := handle(ctx, sub)
 		if err != nil {
 			return nil, failureOf(err)
@@ -211,24 +220,58 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 	if !plan.on {
 		state = "off"
 	}
-	if h.Up == nil || h.Stop == nil || h.DecodeUp == nil || h.DecodeDown == nil {
+	if h.Down == nil || h.Up == nil || h.Stop == nil || h.DecodeUp == nil || h.DecodeDown == nil {
 		return h.refuseLaunch(c, "relaunch", started, cliFail("internal", "relaunch cannot start the device here", nil)), nil
 	}
-	stopped, f := step(ctx, "down", map[string]any{"why": "relaunch: WebGL " + state, "wait": true, "session": plan.session}, h.Stop, h.DecodeDown)
+	again := "frostline " + deviceWords(device) + "up " + cmp.Or(str(plan.words, "target"), str(plan.words, "app"), "NAME")
+	refuse := func(f *service.Failure, next string) service.Reply {
+		f.Set("next", mustRaw(next))
+		f.Next = next
+		return h.refuseLaunch(c, "relaunch", started, f)
+	}
+	calledOff := func(what string) service.Reply {
+		return refuse(cliFail("busy", "a `down` of this device arrived while relaunch was restarting it to turn WebGL "+state+": "+what, nil),
+			again+"   (the same device keeps its app data)")
+	}
+	stop := func(ctx context.Context, why, session string) (map[string]any, *service.Failure) {
+		return step(context.WithValue(ctx, restartsOwn{}, true), "down",
+			map[string]any{"why": why, "wait": true, "session": session, "no_refill": true}, h.Stop, h.DecodeDown)
+	}
+	if h.Down.ups.calledOff(mark, plan.session) {
+		return calledOff("relaunch stopped and started nothing itself"), nil
+	}
+	select {
+	case <-ctx.Done(): // the caller went before anything was asked of the device
+		return h.refuseLaunch(c, "relaunch", started, cliFail("cancelled", "relaunch was cancelled: nothing was stopped", nil)), nil
+	default:
+	}
+	// once asked, the stop and the new launch run to their ends even when the caller has gone: half of them leaves it down
+	ctx = context.WithoutCancel(ctx)
+	stopped, f := stop(ctx, "relaunch: WebGL "+state, plan.session)
 	if f != nil {
-		f.Message = "relaunch had to stop the device to turn WebGL " + state + " and could not: " + f.Message
-		return h.refuseLaunch(c, "relaunch", started, f), nil
+		f.Message = "relaunch had to stop the device to turn WebGL " + state + " and could not (a stop it asked for goes on by itself): " + f.Message
+		return refuse(f, "frostline "+deviceWords(device)+"status   (once the device is down: "+again+")"), nil
+	}
+	if h.Down.ups.calledOff(mark, plan.session) {
+		return calledOff("it is left down"), nil
 	}
 	if stopped["already"] == true || stopped["not_current"] == true { // another call ended or replaced the launch first
 		return h.refuseLaunch(c, "relaunch", started, cliFail("busy", "another call stopped or replaced the device's launch during "+
-			"this relaunch: nothing was started", map[string]any{"next": "frostline status"})), nil
+			"this relaunch: nothing was started", map[string]any{"next": "frostline " + deviceWords(device) + "status"})), nil
 	}
-	// the device is down now: the up runs to its end even when the caller has gone
-	answer, f := step(context.WithoutCancel(ctx), "up", plan.words, h.Up, h.DecodeUp)
+	answer, f := step(ctx, "up", plan.words, h.Up, h.DecodeUp)
+	if h.Down.ups.restarted(mark, plan.session) {
+		if f == nil {
+			if _, left := stop(ctx, "relaunch: a down arrived during its restart", str(answer, "session")); left != nil {
+				left.Message = "a `down` of this device arrived while relaunch was restarting it, and the new launch could not be stopped: " + left.Message
+				return refuse(left, "frostline "+deviceWords(device)+"down --wait"), nil
+			}
+		}
+		return calledOff("it is left down"), nil
+	}
 	if f != nil {
 		f.Message = "relaunch stopped the device to turn WebGL " + state + " and the new launch failed; the device is down: " + f.Message
-		f.Next = "frostline up " + cmp.Or(str(plan.words, "target"), str(plan.words, "app"), "NAME") + "   (the same device keeps its app data)"
-		return h.refuseLaunch(c, "relaunch", started, f), nil
+		return refuse(f, again+"   (the same device keeps its app data)"), nil
 	}
 	took := h.now().Sub(started).Seconds()
 	answer["restarted"] = true

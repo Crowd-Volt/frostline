@@ -18,7 +18,73 @@ import (
 // a nil one (a handler built alone) tracks nothing.
 type launches struct {
 	pending []*launch
-	mu      sync.Mutex
+	// restarts are the relaunches running now: a down that arrives while one does calls it off (restart).
+	restarts []*restart
+	mu       sync.Mutex
+}
+
+// restart is a relaunch that may stop its device and start it again. `down` waits for no relaunch, and between that restart's
+// own down and its new launch there is nothing for a down to cancel, so each down says here that it came: the restart then
+// starts nothing, or stops what it started.
+type restart struct {
+	began  time.Time
+	device string
+	pins   []string // the sessions the downs that came named
+	any    bool     // a down that named none came
+}
+
+// restartsOwn marks the context of a restart's own down, which calls nothing off.
+type restartsOwn struct{}
+
+// restarting notes that a relaunch of device runs from now.
+func (l *launches) restarting(device string, now time.Time) *restart {
+	r := &restart{device: device, began: now}
+	if l != nil {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.restarts = append(l.restarts, r)
+	}
+	return r
+}
+
+// callOff tells the running relaunches that covers picks that a down came, naming session ("" for none).
+func (l *launches) callOff(session string, covers func(device string, began time.Time) bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, r := range l.restarts {
+		switch {
+		case !covers(r.device, r.began):
+		case session == "":
+			r.any = true
+		default:
+			r.pins = append(r.pins, session)
+		}
+	}
+}
+
+// calledOff says whether a down of session, or of the device whatever it runs, came since r began.
+func (l *launches) calledOff(r *restart, session string) bool {
+	if l == nil || r == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return r.any || slices.Contains(r.pins, session)
+}
+
+// restarted is calledOff as the relaunch's last word: in the same step it stops listening, so a down that comes after is an
+// ordinary down of the device's new record.
+func (l *launches) restarted(r *restart, session string) bool {
+	if l == nil || r == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.restarts = slices.DeleteFunc(l.restarts, func(o *restart) bool { return o == r })
+	return r.any || slices.Contains(r.pins, session)
 }
 
 type launch struct {

@@ -26,3 +26,25 @@ func TestADeviceWithAForwardOrAFrameReaderIsInUse(t *testing.T) {
 		}
 	}
 }
+
+func TestADeviceWithFrozenFramesOrAMotionCaptureIsInUse(t *testing.T) {
+	t.Parallel()
+	frozen := newFakeFrame()
+	frozen.put("frostline-frame-step-t1.status", `{"state":"frozen"}`)
+	capturing := &fakeMedia{reply: `{"status":"ok","verb":"motion","on":1,"frames":3}`}
+	idle := &fakeMedia{reply: `{"status":"ok","verb":"motion","on":0}`}
+	for name, c := range map[string]struct {
+		frame *fakeFrame
+		media *fakeMedia
+		want  string
+	}{"frozen": {frozen, idle, "frozen or being stepped"}, "capture": {newFakeFrame(), capturing, "motion capture"}, "neither": {newFakeFrame(), idle, ""}} {
+		v := mediaVerbs(reviewWorld(nil), c.media.opener())
+		v.Frame = c.frame.opener()
+		r := &service.Request{Commit: func() error { return nil }}
+		r.Device = "d1"
+		got := v.InUse(t.Context(), r)
+		if c.want == "" && got != "" || !strings.Contains(got, c.want) {
+			t.Fatalf("%s: %q", name, got)
+		}
+	}
+}

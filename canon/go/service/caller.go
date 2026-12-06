@@ -98,6 +98,10 @@ func (c *Caller) PersonWrote(device string) error {
 	return c.release(device)
 }
 
+// LeaveCustody makes a launch this call asks for claim nothing: `relaunch` starting again a device its session does not
+// hold, which must leave it as unowned as it found it.
+func (c *Caller) LeaveCustody() { c.claim, c.launched = nil, nil }
+
 // Launched settles the claim ClaimStarted made once the launch has answered: run is the device session it made, "" a launch that
 // failed, whose claim is dropped so the name is not held (REVIEW-2017 K1, K2). A failure to record is said, never fatal to the
 // launch: the claim then lapses after its launch window.

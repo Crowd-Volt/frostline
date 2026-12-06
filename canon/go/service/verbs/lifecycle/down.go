@@ -310,6 +310,11 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 	if key == "" {
 		key = soloKey
 	}
+	if ctx.Value(restartsOwn{}) == nil && !ask.Unclaimed {
+		h.ups.callOff(ask.Session, func(d string, began time.Time) bool {
+			return d == device && (ask.StartedBefore == nil || unixSeconds(began) <= *ask.StartedBefore)
+		})
+	}
 	cancelled := h.ups.cancel(coveredBy(device, ask))
 	launched, over := settled(ctx, cancelled, time.Duration(o.timeout*float64(time.Second)))
 	if !over {
@@ -478,6 +483,7 @@ func (h *Down) ask(ctx context.Context, tgt ports.RunAs, key, device string, ask
 func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o downOpts) (service.Reply, error) {
 	tgt := target(c, "")
 	tgt.Solo = true
+	h.ups.callOff("", func(d string, _ time.Time) bool { return d != bgDevice })
 	cancelled := h.ups.cancel(func(p *launch) bool { return p.device != bgDevice })
 	if _, over := settled(ctx, cancelled, time.Duration(o.timeout*float64(time.Second))); !over {
 		return h.refuse(c, started, cliFail("timeout", fmt.Sprintf("an up was still starting after %d s; it is asked to stop", int(o.timeout)),

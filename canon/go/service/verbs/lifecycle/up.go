@@ -561,6 +561,12 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	}
 	tgt := launchTarget(c)
 	spec := relaunchSpec(args)
+	var ups *launches
+	if h.Down != nil {
+		ups = h.Down.ups
+	}
+	mark := ups.restarting(tgt.Device, started) // from here a `down` of the device calls a restart off
+	defer ups.restarted(mark, "")
 	if c.InputFile != nil {
 		upload := ports.BootSpec{App: args.App}
 		path, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "")
@@ -579,7 +585,7 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	defer unlock() // a relaunch that waited here reads the launch the other one made
 	plan, held := h.restartFor(ctx, c, args, cmp.Or(tgt.Device, soloKey))
 	if plan != nil {
-		return h.restart(ctx, c, started, tgt.Device, plan)
+		return h.restart(ctx, c, started, tgt.Device, plan, mark)
 	}
 	res, err := h.Runtime.Relaunch(ctx, tgt, &spec)
 	if err != nil {
