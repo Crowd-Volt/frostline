@@ -31,14 +31,27 @@ const (
 // runs are the bytes read here, however the originals change meanwhile. The folder it brings is the enclosing .maestro folder, or
 // the flow's own folder when the flow runs other flows; never the filesystem root, the home folder or a parent of it, or a shared
 // temporary folder. A link is not followed or kept, .git and .app entries are left out, and so is a file nobody but its owner can
-// read (a secret stays out: they go in --env-file). It returns the staged folder, the caller's folder it stands for, and the file's
-// place in both.
-func StageFlowTree(ctx context.Context, target, home string) (stage, root, rel string, err error) {
+// read (a secret stays out: they go in --env-file). A named root (--flow-root, which `test flow DIR` passes for each of its flows)
+// is the folder brought instead, so a flow runs flows anywhere in its suite as Maestro does (`runFlow: ../common/login.yaml`); it
+// must hold the flow, and it obeys the same never-list. It returns the staged folder, the caller's folder it stands for, and the
+// file's place in both.
+func StageFlowTree(ctx context.Context, target, named, home string) (stage, root, rel string, err error) {
+	var tree string
+	if named != "" { // checked before the flow is read: a root that does not hold it reads nothing
+		if tree, err = namedFlowRoot(target, named, home); err != nil {
+			return "", "", "", err
+		}
+		if target, err = filepath.Abs(target); err != nil {
+			return "", "", "", fmt.Errorf("the flow %q: %w", target, err)
+		}
+	}
 	data, err := readFlowFile(ctx, target)
 	if err != nil {
 		return "", "", "", err
 	}
-	tree := flowTreeRoot(target, data, home)
+	if named == "" {
+		tree = flowTreeRoot(target, data, home)
+	}
 	if tree != "" {
 		if resolved, resolveErr := filepath.EvalSymlinks(tree); resolveErr == nil && isHomeOrParent(resolved, home) {
 			return "", "", "", fmt.Errorf("the flow's folder %s is a link to your home folder or to one that holds it", tree)
@@ -91,6 +104,64 @@ func readFlowFile(ctx context.Context, target string) ([]byte, error) {
 	return data, nil
 }
 
+// sharedTemp are the folders every account writes: a flow never brings one along.
+var sharedTemp = []string{"/tmp", "/dev/shm", "/var/tmp"}
+
+// systemFolders are the top-level folders of the system and of every account: a named root is never one of them or the folder
+// that holds them, only a project's own folder below them.
+var systemFolders = []string{"/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/media", "/mnt", "/opt", "/proc", "/root",
+	"/run", "/sbin", "/srv", "/sys", "/usr", "/var", "/Users", "/private", "/Volumes"}
+
+// namedFlowRoot is the folder the caller named for a flow to run other flows from, as an absolute path: an existing folder that
+// holds the flow, also once links are resolved (no link leads the flow out of it), and never the filesystem root, the home folder
+// or a parent of it, or a shared temporary folder, by its own name or by where it leads.
+func namedFlowRoot(target, named, home string) (string, error) {
+	root, err := filepath.Abs(named)
+	if err != nil {
+		return "", fmt.Errorf("--flow-root %s: %w", named, err)
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("--flow-root %s cannot be read: %v", named, err) //nolint:errorlint // not "no such flow": the root is what is missing
+	}
+	if info, statErr := os.Stat(resolved); statErr != nil || !info.IsDir() {
+		return "", fmt.Errorf("--flow-root %s is not a folder", named)
+	}
+	if home == "" {
+		return "", fmt.Errorf("--flow-root needs your home folder to be known (HOME is empty): a flow never brings it along")
+	}
+	homes := []string{filepath.Clean(home)}
+	if resolvedHome, realErr := canonical(home); realErr == nil {
+		homes = append(homes, resolvedHome)
+	}
+	for _, dir := range []string{root, resolved} {
+		wide := dir == "/" || slices.Contains(sharedTemp, dir) || slices.Contains(systemFolders, dir)
+		for _, h := range homes {
+			wide = wide || isHomeOrParent(dir, h)
+		}
+		if wide {
+			return "", fmt.Errorf("--flow-root %s is the filesystem root, your home folder or a folder that holds it, or a shared temporary folder: name the suite's own folder", named)
+		}
+	}
+	file, err := filepath.Abs(target)
+	if err != nil {
+		return "", fmt.Errorf("the flow %q: %w", target, err)
+	}
+	if !within(root, file) {
+		return "", fmt.Errorf("the flow %s is not inside --flow-root %s", target, named)
+	}
+	if resolvedFile, realErr := filepath.EvalSymlinks(file); realErr != nil || !within(resolved, resolvedFile) {
+		return "", fmt.Errorf("the flow %s leads out of --flow-root %s through a link", target, named)
+	}
+	return root, nil
+}
+
+// within is whether path is dir or inside it (both absolute and clean).
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../") && !filepath.IsAbs(rel)
+}
+
 // isHomeOrParent is the home folder or one that holds it: a flow never brings that along.
 func isHomeOrParent(dir, home string) bool {
 	return home != "" && (dir == home || strings.HasPrefix(home, strings.TrimRight(dir, "/")+"/"))
@@ -105,7 +176,7 @@ func flowTreeRoot(target string, data []byte, home string) string {
 	}
 	if bytes.Contains(data, []byte("runFlow")) {
 		parent := filepath.Dir(target)
-		if !slices.Contains([]string{"/", "/tmp", "/dev/shm", "/var/tmp"}, parent) && !isHomeOrParent(parent, home) {
+		if parent != "/" && !slices.Contains(sharedTemp, parent) && !isHomeOrParent(parent, home) {
 			return parent
 		}
 	}
@@ -144,10 +215,13 @@ func copyFlowTree(ctx context.Context, tree, dest string) error {
 			return fmt.Errorf("the flow's folder has more than %d files", flowTreeFiles)
 		}
 		out := filepath.Join(dest, rel)
+		info, infoErr := entry.Info()
 		if entry.IsDir() {
+			if infoErr == nil && info.Mode()&(os.ModeSticky|0o002) != 0 {
+				return fs.SkipDir // a folder every account writes (a shared temporary folder) is never brought along
+			}
 			return os.MkdirAll(out, 0o755) //nolint:gosec // readable by design
 		}
-		info, infoErr := entry.Info()
 		if infoErr != nil || !info.Mode().IsRegular() || info.Mode()&0o044 == 0 {
 			return nil //nolint:nilerr // a file that cannot be read, or that nobody else can, is left out
 		}
@@ -218,7 +292,7 @@ func (t *Transfer) prepareFlowTree(ctx context.Context, name, target, suffix, ho
 	if len(t.Specs) >= wire.MaxFDs {
 		return "", errInputLimit
 	}
-	stage, root, _, err := StageFlowTree(ctx, target, home)
+	stage, root, _, err := StageFlowTree(ctx, target, t.flowRootNamed, home)
 	if errors.Is(err, os.ErrNotExist) {
 		// frostline_errors.flow_read_error's words: check 5 (#942) holds "no such file" and where a flow path lives
 		return "", &InputRefusal{Message: "cannot read flow " + filepath.Base(target) + ": no such file (a flow path is a file on the Frostline machine, in your own " +

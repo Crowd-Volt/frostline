@@ -35,12 +35,6 @@ from pathlib import Path
 CLIENT_INSTALL = 'run the install line that `frostline serve invite` prints on the box (a team box: `sudo frostline team add NAME`; it runs `frostline login INVITE`)'   # dj-field B1
 
 
-def client_hint(what: str, device: str | None) -> str:
-    """dj-field B1: the client runs on any Mac or Linux machine that holds the target, not only a laptop"""
-    return (f'{what} (run it from a laptop or any Linux machine that holds the target; log in there once: {CLIENT_INSTALL}): '
-            f'frostline --device {device or "NAME"} forward 8081')
-
-
 PROTO = 1
 HELLO, OPEN, OPENED, FAIL, DATA, EOF, CLOSE, PING, PONG, EVENT, BYE = range(1, 12)
 HDR = struct.Struct('>BII')

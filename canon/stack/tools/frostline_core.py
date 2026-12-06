@@ -12746,7 +12746,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                 raise Fail('unsupported', 'YAML dynamic flow filenames cannot be checked for app identity before launch; use a literal filename')
             if 'sub_app_id' in st and st['sub_app_id'] != header.get('appId'):
                 raise Fail('unsupported', 'nested flow appId conflicts with the selected flow')
-            if st['cmd'] == 'launchApp' and selected is None:
+            if st['cmd'] == 'launchApp' and selected is None and not a.dry_run:   # a dry run checks the file only (ci-proof-01 F7)
                 cur = read_session() or {}
                 if not cur or cur.get('state') in ('ended', 'failed') or not supervisor_alive(cur):
                     raise Fail('usage', 'YAML cold launch requires --app NAME or PATH; appId alone does not select an installed app',

@@ -7998,7 +7998,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": "a scoreboard flow (.json steps; run by the scoreboard next to it, see docs/agent/SKILL.md) or a Maestro subset flow (.yaml)",
+     "help": "a scoreboard flow (.json steps; run by the scoreboard next to it, see docs/agent/SKILL.md), a Maestro subset flow (.yaml), or a folder of Maestro flows: a suite, chosen as Maestro chooses them (its config.yaml flows: globs and tags; see --devices)",
      "metavar": null,
      "const": null,
      "io_kind": "flow-tree",
@@ -8220,6 +8220,62 @@
      "reach": "none"
     },
     {
+     "name": "devices",
+     "flags": ["--devices"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "a suite (FILE is a folder): run its flows on N of your devices (1-4, default 1), brought up one at a time, flows in parallel, longest first; writes junit.xml, summary.json and summary.txt to --output. Exit 0 all passed, 11 a flow failed",
+     "metavar": "N",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "config",
+     "flags": ["--config"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "a suite: the Maestro workspace config whose flows: globs and includeTags/excludeTags choose the flows (default FOLDER/config.yaml; without one, the folder's top-level flows)",
+     "metavar": "FILE",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "pin",
+     "flags": ["--pin"],
+     "action": "append",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "a suite: flows matching GLOB (a path in the folder) run on the first device, one after another, after its other flows (flows that share fixture state)",
+     "metavar": "GLOB",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "timings",
+     "flags": ["--timings"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "a suite: a previous run's summary.json; its flow times put the longest flows first",
+     "metavar": "FILE",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -8247,7 +8303,7 @@
      {
       "title": "options",
       "description": null,
-      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
      }
     ],
     "mutex": []

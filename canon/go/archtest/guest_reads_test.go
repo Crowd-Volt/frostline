@@ -198,6 +198,10 @@ func hostReadHelper(file, function string) bool {
 		"adapters/pyruntime/flow.go:openFlowPicture",                     // host: the run folder's failure picture, O_NOFOLLOW, regular, owned by the service
 		"adapters/pyruntime/flow.go:packFlowOutput",                      // host: the run folder's output folder, below an os.Root, plain files only
 		"adapters/pyruntime/flow.go:unpackFlowTree",                      // host: the call's own archive in its private run folder, O_EXCL|O_NOFOLLOW
+		"cli/suite/select.go:Select",                                     // host: walks the caller's own suite folder, regular files only, no link followed
+		"cli/suite/select.go:timings",                                    // host: the previous run's summary.json the caller named
+		"cli/suite/select.go:readHead",                                   // host: a flow or config of that suite, O_NOFOLLOW, 1 MiB
+		"cli/suite/run.go:readReport",                                    // host: the report.json a flow call of this suite wrote in the folder it named
 		"cli/callerio/flow_tree.go:copyFlowTree",                         // host: the caller's own flow folder, below an os.Root, no link followed
 		"cli/callerio/flow_tree.go:publishFlowModes",                     // host: the staged copy of the flow folder, made by this call
 		"cli/callerio/input.go:OpenFile",                                 // host: opens the caller's own input file

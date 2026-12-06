@@ -423,6 +423,7 @@ func flagLines(t *testing.T, verb string, base ...string) map[string][]string {
 		"--xctestrun": "/p/Demo.xctestrun", "--target": "Demo", "--max-iterations": "2", "--max-tests-per-session": "auto",
 		"--no-progress-retries": "1", "--keep-products": "/caller/products", "--test-hang": "60", "--stall": "60",
 		"--evidence-dir": "/caller/evidence", "--junit": "/caller/junit.xml", "--same-path": "/tmp/seam", "--path-alias": "/tmp/a=/tmp/b",
+		"--devices": "2", "--config": "/caller/config.yaml", "--pin": "e2e/*", "--timings": "/caller/summary.json",
 	}
 	lines := map[string][]string{"": base}
 	grammar := catalog().Parser(verb)
@@ -547,6 +548,10 @@ func TestTheXCTestCommandLinesReachTheRealPythonStep(t *testing.T) { //nolint:pa
 // coreAlone are the flag lines the core answers itself, before any step, each with why.
 var coreAlone = map[string]string{
 	"test flow --secrets": "--secrets is for .json flows, which run on the caller's machine: a YAML flow is refused it",
+	"test flow --devices": "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --config":  "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --pin":     "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --timings": "a suite runs in the front (cli/suite): the core refuses its flags",
 }
 
 // Every flag of `test flow`, typed with the flow's folder: the words reach the real parser as the core writes them.
@@ -555,6 +560,9 @@ func TestEveryFlowFlagReachesTheRealPythonGrammar(t *testing.T) { //nolint:paral
 	file := filepath.Join(t.TempDir(), "flow.yaml")
 	must(t, os.WriteFile(file, []byte("appId: com.example.demo\n---\n- launchApp\n"), 0o600))
 	for flag, line := range flagLines(t, "test flow", "test", "flow", file) {
+		if flag == "--flow-root" { // the front stages from the root it names: it must exist and hold the flow
+			line[len(line)-1] = "--flow-root=" + filepath.Dir(file)
+		}
 		t.Run("flag "+flag, func(t *testing.T) {
 			code, said, stderr := s.call(t, line, nil)
 			rows := s.parses(t)

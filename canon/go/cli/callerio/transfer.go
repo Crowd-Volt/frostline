@@ -61,8 +61,9 @@ type destination struct {
 // Transfer binds path arguments and owns all files opened for a single call.
 type Transfer struct {
 	destinations map[wire.SlotName]*destination
-	// flowRoot is the caller's folder a flow was sent from.
-	flowRoot string
+	// flowRoot is the caller's folder a flow was sent from; flowRootNamed the one the caller named (--flow-root), if any.
+	flowRoot      string
+	flowRootNamed string
 	// plist is the Info.plist of an app given by path (push-file), sent in the slot after the source.
 	plist *os.File
 	Specs []wire.FDSpec
@@ -117,6 +118,11 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 	}
 	if grammar.Prog == "frostline test flow" {
 		flowDefaults(args, home)
+		if raw := args["flow_root"]; len(raw) != 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &result.flowRootNamed); err != nil {
+				return nil, &InputRefusal{Message: "--flow-root takes a folder"}
+			}
+		}
 	}
 	for _, argument := range grammar.Arguments {
 		raw := args[argument.Name]

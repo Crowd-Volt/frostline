@@ -63,6 +63,16 @@ class FlowRedaction(unittest.TestCase):
                     self.assertIn('at character', caught.exception.message)
                     self.assertNotIn('SUPER', caught.exception.message)
 
+    def test_dry_run_of_a_cold_launch_needs_no_app(self) -> None:
+        """ci-proof-01 F7: `test flow --dry-run` checks the file only; it refused a flow that launches its app without --app"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'login.yaml'
+            path.write_text('appId: com.example\n---\n- launchApp\n- tapOn: Login\n')
+            args = argparse.Namespace(file=str(path), app_id=None, app=None, dry_run=True, env=[], env_file=[])
+            with tree(path), mock.patch.object(F, 'read_session', return_value=None):
+                report = F.cmd_flow(args)
+            self.assertTrue(report['ok'] and report['dry_run'] and report['steps'] == 2, report)
+
     def test_redacts_bytes_in_diagnostics(self) -> None:
         self.assertEqual(M.redact_values(b'known-secret', ['known-secret']), '<redacted>')
 

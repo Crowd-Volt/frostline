@@ -558,7 +558,7 @@ class FlowArgs:
     file: str | None = flag(
         None,
         "file",
-        help="a scoreboard flow (.json steps; run by the scoreboard next to it, see docs/agent/SKILL.md) or a Maestro subset flow (.yaml)",
+        help="a scoreboard flow (.json steps; run by the scoreboard next to it, see docs/agent/SKILL.md), a Maestro subset flow (.yaml), or a folder of Maestro flows: a suite, chosen as Maestro chooses them (its config.yaml flows: globs and tags; see --devices)",
     )
     output: str | None = flag(
         None,
@@ -637,9 +637,33 @@ class FlowArgs:
         "--app-id",
         help=".yaml: the flow's appId names this session's app (a dev build with another bundle id)",
     )
-    owner_force: bool = False
+    devices: int | None = flag(
+        None,
+        "--devices",
+        convert=int,
+        metavar="N",
+        help="a suite (FILE is a folder): run its flows on N of your devices (1-4, default 1), brought up one at a time, flows in parallel, longest first; writes junit.xml, summary.json and summary.txt to --output. Exit 0 all passed, 11 a flow failed",
+    )
+    config: str | None = flag(
+        None,
+        "--config",
+        metavar="FILE",
+        help="a suite: the Maestro workspace config whose flows: globs and includeTags/excludeTags choose the flows (default FOLDER/config.yaml; without one, the folder's top-level flows)",
+    )
+    pin: tuple[str, ...] | None = flag(
+        None,
+        "--pin",
+        action="append",
+        metavar="GLOB",
+        help="a suite: flows matching GLOB (a path in the folder) run on the first device, one after another, after its other flows (flows that share fixture state)",
+    )
+    timings: str | None = flag(
+        None,
+        "--timings",
+        metavar="FILE",
+        help="a suite: a previous run's summary.json; its flow times put the longest flows first",
+    )
     _member_app_snapshot: str | None = None
-    _installed_apps: tuple[str, ...] = ()
 
 
 FLOW = Command[FlowArgs, Host, Result](
@@ -1134,7 +1158,6 @@ class AddArgs:
     )
     source_sig: str | None = flag(None, "--source-sig", visibility=Visibility.HIDDEN)
     from_name: str | None = flag(None, "--from-name", visibility=Visibility.HIDDEN)
-    owner_force: bool = False
 
 
 ADD = Command[AddArgs, Host, Result](
@@ -1413,7 +1436,6 @@ class RelaunchArgs:
         help="return at the first UI frame, or when ready (default)",
     )
     _member_app_snapshot: str | None = None
-    _installed_apps: tuple[str, ...] = ()
     _core_registry_app: str | None = None
     # the global --deadline (no flag of its own): relaunch plans its waits inside the caller's limit (REVIEW-1586 B3)
     deadline: float | None = None
@@ -2171,9 +2193,7 @@ class UpArgs:
         convert=int,
     )
     dev_overlay: str | None = None
-    owner_force: bool = False
     _member_app_snapshot: str | None = None
-    _installed_apps: tuple[str, ...] = ()
     _core_registry_app: str | None = None
 
 

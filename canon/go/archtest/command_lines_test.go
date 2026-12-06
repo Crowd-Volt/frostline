@@ -19,7 +19,7 @@ import (
 // nothing else sees it: `rn push` ran `frostline push`, which is no verb, and its tests stubbed the front.
 var frontFiles = []string{
 	"adapters/pyruntime/runner.go", "adapters/pyruntime/steps.go", "adapters/pyruntime/warm.go", "api/mcp/tools.go",
-	"cli/compare/run.go", "cli/each/each.go", "cli/machine/machine.go", "cli/remote/update.go", "cli/rn/cli.go", "cli/rn/command.go", "cli/rn/forward.go",
+	"cli/compare/run.go", "cli/each/each.go", "cli/selfcall/selfcall.go", "cli/suite/run.go", "cli/machine/machine.go", "cli/remote/update.go", "cli/rn/cli.go", "cli/rn/command.go", "cli/rn/forward.go",
 	"cli/rn/push.go", "cli/rn/session.go", "cli/serve/forwardbroker.go", "cli/serve/forwardpipe.go", "cli/serve/mcpbroker.go", "cli/serve/mcppipe.go",
 	"cmd/frostline/compare.go", "cmd/frostline/forward_context.go", "cmd/frostline/mcp.go", "cmd/frostline/rn.go", "session/keeper.go",
 }

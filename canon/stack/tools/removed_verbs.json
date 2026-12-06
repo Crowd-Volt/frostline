@@ -997,6 +997,31 @@
     ]
    }
   },
+  "flow suite": {
+   "pr": 2195,
+   "ruling": "the multi-device suite runner left with #1835; it is back as test flow DIR --devices N, one name per operation",
+   "use": "test flow",
+   "rewrite": {
+    "valued": [
+     "--app",
+     "--config",
+     "--deadline",
+     "--devices",
+     "--env",
+     "--env-file",
+     "--out",
+     "--pin",
+     "--shard-index",
+     "--shards",
+     "--timings"
+    ],
+    "flags": {
+     "--out": "--output",
+     "--shards": null,
+     "--shard-index": null
+    }
+   }
+  },
   "snapshot save": {
    "pr": 1952,
    "ruling": "one path per operation: renamed or merged; nothing runs under the old name",

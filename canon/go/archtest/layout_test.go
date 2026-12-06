@@ -105,7 +105,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/tap_other.go":           407,
 	"cmd/frostline-core/tap_ready_linux.go":     11525,
 	"cmd/frostline-core/tap_records_linux.go":   699,
-	"cmd/frostline/compare.go":                  4415,
+	"cmd/frostline/compare.go":                  4378,
 	"cmd/frostline/context_info.go":             6888,
 	"cmd/frostline/device.go":                   1332,
 	"cmd/frostline/extension_darwin.go":         83,

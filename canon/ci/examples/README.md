@@ -15,7 +15,6 @@ example for a neutral app: nothing here runs in this repository's own CI, and ev
 | --- | --- |
 | `maestro-suite.yml` | the workflow |
 | `reset-fixtures.sh` | a template of the helper that goes into the runner **image** and brings the job's disposable fixtures to a known state |
-| `stage-maestro-suite.py` | for kits before 4.37.17 only: flattens a nested Maestro folder tree into one level (newer kits read the tree and its `config.yaml` themselves) |
 
 ## Trust model
 
@@ -43,8 +42,7 @@ secrets for anything.
 5. **A clean workspace.** `actions/checkout` with `persist-credentials: false` and `clean: true`: no token stays in
    the workspace's git config for the pull request's own code to read.
 6. **Privilege lives in the image, not in the checkout.** The only privileged helper (`reset-fixtures.sh`) is a file
-   of the image, owned by root. The runner user may run that one file with `sudo -n` (and `sudo -n -u fl-shard-N`
-   for the shard accounts below) and nothing else. The workflow never runs a script from the workspace with
+   of the image, owned by root. The runner user may run that one file with `sudo -n` and nothing else. The workflow never runs a script from the workspace with
    elevated rights.
 7. **The app build comes from a trusted producer.** The simulator `.app` is downloaded from the latest successful
    `push` run of the producer workflow on the default branch (`gh run list --workflow ... --branch ... --event push
@@ -64,23 +62,26 @@ guard in its own `if`.
 2. Get the app's simulator build from the producer run, restore the execute bits on its Mach-O files (zip drops
    them) and `frostline app add` it. If the pull request only changes JavaScript, bundle that into the build here with
    the app's own tooling.
-3. Run `frostline test flow .maestro --config FILE --devices N --env-file ...`. Flows are chosen as Maestro chooses them
-   (`flows:` globs, `includeTags`/`excludeTags`); nested flows keep their relative `runFlow` paths; `--pin GLOB=I` keeps
-   flows that share fixture state on one shard. The split uses `--timings` (a previous run's `summary.json`, failed
-   flows included), else the runner's own history, else counts.
-4. Upload `junit.xml`, `summary.json`, `summary.txt` and the shard folders as artifacts.
+3. Run `frostline test flow .maestro --app NAME --config FILE --devices N --env-file ... --output OUT`. The devices
+   (`suite-1` .. `suite-N`, all of the runner's own account) come up one at a time; flows then run in parallel, the
+   longest first, each on the device that frees first. Flows are chosen as Maestro chooses them (`flows:` globs,
+   `includeTags`/`excludeTags`); a flow may `runFlow` any file inside the suite folder (`../common/login.yaml`), never
+   outside it. `--pin GLOB` runs flows that share fixture state one after another on the first device. The order uses
+   `--timings` (a previous run's `summary.json`), else 60 s per flow. A flow that ends for a reason other than a step
+   (the device, a timeout) runs once more on its device and counts as infra. The exit code is one flow's: 0 all passed,
+   11 a flow failed at a step, 2 a flow the engine refused, else the infra failure's code.
+4. Upload `OUT/junit.xml`, `OUT/summary.json`, `OUT/summary.txt` and `OUT/flows/` (each flow's report and pictures).
 
 Measure your own suite on your own runner: how long the reset, the app setup and the flows take, how the time splits
 over 1 to 4 devices, and what a job costs at your runner's price. Frostline supports four local devices per machine
-and each device takes about two vCPUs; for more parallelism use a matrix of runners with `--shards K --shard-index I
---devices N` (the suite splits over K x N slots, runner I runs its N on its own devices) and the same timings file.
+and each device takes about two vCPUs and a few GiB of memory; `frostline test flow DIR --dry-run` checks every flow
+of the suite against the supported subset without a device. One runner runs one suite; there is no split over runners.
 
 ## Runner image
 
 Prepare once, capture, start ephemeral runners from it:
 - the Frostline kit installed with its installer, and `frostline wait --for cache-ready` done;
-- `fl-shard-1` .. `fl-shard-4` added as team members (`sudo useradd -m -s /bin/bash fl-shard-N` and
-  `sudo frostline team add fl-shard-N`), and the runner account allowed `sudo -n -u fl-shard-N`;
+- the runner account as the box's only user (its devices share the box's memory; extra team members each take a share);
 - the fixtures' stack (for example a docker compose project bound to localhost, with mock third-party services),
   seeded once into a template, plus the flow environment template with synthetic personas;
 - `reset-fixtures.sh` at its fixed path, root-owned;
@@ -89,5 +90,4 @@ Prepare once, capture, start ephemeral runners from it:
 ## Gaps to know about
 
 - At most four local devices per machine.
-- `FROSTLINE_CHILD_ENV_*` switches set for the job reach the shard accounts (short switch values only; a path is refused).
 - A flow over its `--deadline` (default 240 s) is a failed flow (`timeout`); long flows on a loaded runner may need more.

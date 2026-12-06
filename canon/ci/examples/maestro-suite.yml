@@ -5,7 +5,7 @@
 # Shape of a job (one ARM runner, up to 4 Frostline devices):
 #   1. fixtures reset by a script that lives in the runner image, in the background
 #   2. the app's simulator build, from a trusted producer run, then `frostline app add`
-#   3. `frostline test flow --devices N` over the app's .maestro tree (its config.yaml flow globs), or a matrix of runners
+#   3. `frostline test flow DIR --devices N` over the app's .maestro tree (its config.yaml flow globs)
 #   4. JUnit and screenshots as artifacts
 #
 # Trust model (read README.md "Trust model" before changing any of this):
@@ -39,10 +39,6 @@ permissions:
 
 jobs:
   e2e:
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1]           # more runners: [1, 2] and SHARDS: 2 below (each runner splits its part over its own devices)
     # Same-repository branches only: a fork's pull request must never reach a self-hosted runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # Labels of runners started from the prepared image (README: "Runner image"), one job per VM.
@@ -51,7 +47,6 @@ jobs:
     env:
       OS_ACTIVITY_MODE: disable
       DEVICES: ${{ inputs.devices || '4' }}
-      SHARDS: 1                             # the matrix size above
       PRODUCER: build-simulator-app.yml     # the workflow of THIS repository that builds the simulator .app on main
       APP_NAME: MyApp                       # the .app bundle name the producer uploads
       RESET_FIXTURES: /opt/e2e/reset-fixtures.sh   # image-owned; never a file of the checkout
@@ -107,26 +102,25 @@ jobs:
           cat "$RUNNER_TEMP/fixtures.log"; tail -1 "$RUNNER_TEMP/fixtures.log" | grep -q '^fixtures ready'
 
       - name: Run the suite on ${{ env.DEVICES }} devices
-        # Flows are chosen as Maestro chooses them: the folder's config.yaml (or --config) `flows:` globs and tags; nested
-        # flows keep their relative runFlow paths. --pin keeps flows that share fixture state on one shard. The split uses
-        # flow times from --timings (a previous run's summary.json, for example from the default branch's last run), else
-        # the runner's own history, else counts; every runner of a matrix must get the same timings file.
+        # Flows are chosen as Maestro chooses them: the folder's config.yaml (or --config) `flows:` globs and tags; a flow
+        # may runFlow any file inside the folder. --pin runs flows that share fixture state one after another on the first
+        # device. The order uses flow times from --timings (a previous run's summary.json, for example from the default
+        # branch's last run), else 60 s each. Exit 0: all passed; 11: a flow failed at a step.
         run: |
-          matrix=(); [ "$SHARDS" -gt 1 ] && matrix=(--shards "$SHARDS" --shard-index "${{ matrix.shard }}")
           timings=(); [ -f .github/frostline/timings.json ] && timings=(--timings .github/frostline/timings.json)
-          frostline test flow app/.maestro --config .github/frostline/maestro-config.yaml --pin 'payments/*=1' \
-            --devices "$DEVICES" "${matrix[@]}" "${timings[@]}" --deadline 360 \
-            --env-file "$RUNNER_TEMP/flow.env" --out "$OUT" --json > "$RUNNER_TEMP/flow.json"
+          frostline test flow app/.maestro --app "$APP_NAME" --config .github/frostline/maestro-config.yaml \
+            --pin 'payments/*' --devices "$DEVICES" "${timings[@]}" --deadline 360 \
+            --env-file "$RUNNER_TEMP/flow.env" --output "$OUT" --json > "$RUNNER_TEMP/flow.json"
 
       - uses: actions/upload-artifact@v4   # pin to a commit SHA in your repository
         if: always()
         with:
-          name: frostline-maestro-${{ github.run_id }}-${{ matrix.shard }}
+          name: frostline-maestro-${{ github.run_id }}
           path: |
             ${{ env.OUT }}/junit.xml
             ${{ env.OUT }}/summary.json
             ${{ env.OUT }}/summary.txt
-            ${{ env.OUT }}/shard-*/flows/**
+            ${{ env.OUT }}/flows/**
           retention-days: 14
 
       - name: Clean up

@@ -71,6 +71,10 @@ REMOVED = (
     (["recipe", "save"], "frostline test flow FILE"),
     (["tap-label", "Sign in"], "tap-label is now tap"),
     (["snapshot", "save", "w"], "snapshot save is now state save"),
+    (
+        ["flow", "suite", ".maestro", "--devices", "4", "--out", "o"],
+        "flow suite is now test flow",
+    ),
 )
 REPLACEMENTS = (["tap", "201", "437", "--count", "2"],)
 

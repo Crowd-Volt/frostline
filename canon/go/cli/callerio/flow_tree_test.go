@@ -54,7 +54,7 @@ func TestAFlowAloneBringsOnlyItself(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "login.yaml"), "appId: x\n---\n- back\n", 0o600)
 	write(t, filepath.Join(dir, "secret.env"), "TOKEN=1", 0o600)
-	stage, root, rel, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "login.yaml"), "/home/nobody")
+	stage, root, rel, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "login.yaml"), "", "/home/nobody")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestAMaestroFolderTravelsWithoutSecretsLinksOrBuilds(t *testing.T) {
 	if err := os.Symlink("/etc/passwd", filepath.Join(tree, "common", "link.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	stage, root, rel, err := callerio.StageFlowTree(t.Context(), filepath.Join(tree, "flows", "login.yaml"), "/home/nobody")
+	stage, root, rel, err := callerio.StageFlowTree(t.Context(), filepath.Join(tree, "flows", "login.yaml"), "", "/home/nobody")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestAFlowThatRunsOthersBringsItsFolderUnlessThatIsHome(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "main.yaml"), "- runFlow: part.yaml\n", 0o644)
 	write(t, filepath.Join(dir, "part.yaml"), "- back\n", 0o644)
-	stage, root, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "main.yaml"), "/home/nobody")
+	stage, root, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "main.yaml"), "", "/home/nobody")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestAFlowThatRunsOthersBringsItsFolderUnlessThatIsHome(t *testing.T) {
 	}
 	_ = os.RemoveAll(stage)
 	// A flow directly in the home folder, or in a folder that holds it, never takes the folder: it would send the whole home.
-	stage, root, _, err = callerio.StageFlowTree(t.Context(), filepath.Join(dir, "main.yaml"), dir)
+	stage, root, _, err = callerio.StageFlowTree(t.Context(), filepath.Join(dir, "main.yaml"), "", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,17 +126,17 @@ func TestAFlowThatRunsOthersBringsItsFolderUnlessThatIsHome(t *testing.T) {
 func TestAFlowFileMustBeSmallAndPlain(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "big.yaml"), strings.Repeat("a", 1<<20+1), 0o644)
-	if _, _, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "big.yaml"), ""); err == nil {
+	if _, _, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "big.yaml"), "", ""); err == nil {
 		t.Error("a flow over 1 MiB was staged")
 	}
 	write(t, filepath.Join(dir, "real.yaml"), "- back\n", 0o644)
 	if err := os.Symlink(filepath.Join(dir, "real.yaml"), filepath.Join(dir, "link.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "link.yaml"), ""); err == nil {
+	if _, _, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "link.yaml"), "", ""); err == nil {
 		t.Error("a link was taken as the flow")
 	}
-	if _, _, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "missing.yaml"), ""); err == nil {
+	if _, _, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "missing.yaml"), "", ""); err == nil {
 		t.Error("a missing flow was staged")
 	}
 }
@@ -227,7 +227,7 @@ func TestPrepareRefusesAFlowThatIsNotYAML(t *testing.T) {
 func TestTheStagedFolderIsPrivateToTheCaller(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "login.yaml"), "appId: x\n---\n- back\n", 0o600)
-	stage, _, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "login.yaml"), "/home/nobody")
+	stage, _, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(dir, "login.yaml"), "", "/home/nobody")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,8 +249,120 @@ func TestAMaestroFolderLinkedToHomeBringsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(home, "login.yaml"), "- back\n", 0o644)
-	if stage, _, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(work, ".maestro", "login.yaml"), home); err == nil {
+	if stage, _, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(work, ".maestro", "login.yaml"), "", home); err == nil {
 		_ = os.RemoveAll(stage)
 		t.Error("a .maestro that is the home folder was staged")
+	}
+}
+
+// ci-proof-01 F6: DemoApp's e2e/deep-link-routing.yaml runs `runFlow: ../visual/_common/sign-in.yaml`, as Maestro allows. A flow
+// brings only its own folder, so the engine refused the include as outside it; the suite root (`test flow DIR` passes it as
+// --flow-root) brings the whole suite.
+func TestANamedRootBringsTheWholeSuite(t *testing.T) {
+	suite := filepath.Join(t.TempDir(), "flows")
+	write(t, filepath.Join(suite, "e2e", "deep.yaml"), "appId: x\n---\n- runFlow: ../visual/_common/sign-in.yaml\n", 0o644)
+	write(t, filepath.Join(suite, "visual", "_common", "sign-in.yaml"), "appId: x\n---\n- back\n", 0o644)
+	write(t, filepath.Join(suite, "visual", "_common", "token.env"), "TOKEN=1", 0o600)
+	target := filepath.Join(suite, "e2e", "deep.yaml")
+	stage, root, _, err := callerio.StageFlowTree(t.Context(), target, "", "/home/nobody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := staged(t, stage)[filepath.Join("visual", "_common", "sign-in.yaml")]; ok || root != filepath.Join(suite, "e2e") {
+		t.Fatalf("without a named root the flow brought %v from %s", staged(t, stage), root)
+	}
+	_ = os.RemoveAll(stage)
+	stage, root, rel, err := callerio.StageFlowTree(t.Context(), target, suite, "/home/nobody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	files := staged(t, stage)
+	if _, ok := files[filepath.Join("visual", "_common", "sign-in.yaml")]; !ok || root != suite || rel != filepath.Join("e2e", "deep.yaml") {
+		t.Fatalf("staged %v root %s rel %s", files, root, rel)
+	}
+	if _, ok := files[filepath.Join("visual", "_common", "token.env")]; ok {
+		t.Error("a file only its owner can read was staged")
+	}
+}
+
+// The named root is checked as the flow's own folder is: it must hold the flow (also through links), and it is never the
+// filesystem root, the home folder or a folder that holds it, or a shared temporary folder.
+func TestANamedRootThatIsTooWideOrMissesTheFlowIsRefused(t *testing.T) {
+	work := t.TempDir()
+	home := filepath.Join(work, "home")
+	write(t, filepath.Join(home, "notes.txt"), "private", 0o644)
+	suite := filepath.Join(work, "suite")
+	write(t, filepath.Join(suite, "login.yaml"), "appId: x\n---\n- back\n", 0o644)
+	other := filepath.Join(work, "other")
+	write(t, filepath.Join(other, "elsewhere.yaml"), "appId: x\n---\n- back\n", 0o644)
+	if err := os.Symlink(other, filepath.Join(suite, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home, filepath.Join(work, "to-home")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(home, "app", "flow.yaml"), "appId: x\n---\n- back\n", 0o644)
+	for name, c := range map[string]struct{ target, root string }{
+		"flow outside the root":     {filepath.Join(other, "elsewhere.yaml"), suite},
+		"flow through a link out":   {filepath.Join(suite, "linked", "elsewhere.yaml"), suite},
+		"root is home":              {filepath.Join(home, "app", "flow.yaml"), home},
+		"root holds home":           {filepath.Join(home, "app", "flow.yaml"), work},
+		"root is a link to home":    {filepath.Join(work, "to-home", "app", "flow.yaml"), filepath.Join(work, "to-home")},
+		"root is the shared /tmp":   {filepath.Join(suite, "login.yaml"), "/tmp"},
+		"root is the filesystem":    {filepath.Join(suite, "login.yaml"), "/"},
+		"root is not a folder":      {filepath.Join(suite, "login.yaml"), filepath.Join(suite, "login.yaml")},
+		"root does not exist":       {filepath.Join(suite, "login.yaml"), filepath.Join(work, "missing")},
+		"relative escape of a root": {filepath.Join(suite, "..", "other", "elsewhere.yaml"), suite},
+	} {
+		if stage, _, _, err := callerio.StageFlowTree(t.Context(), c.target, c.root, home); err == nil {
+			_ = os.RemoveAll(stage)
+			t.Errorf("%s: staged %s from %s", name, c.target, c.root)
+		}
+	}
+}
+
+// REVIEW (independent security read of F6): home reached through a link, an empty HOME, a system folder, and a shared folder
+// inside the root.
+func TestANamedRootChecksHomeByItsRealPathAndLeavesSharedFoldersOut(t *testing.T) {
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realHome := filepath.Join(work, "data", "me")
+	write(t, filepath.Join(realHome, ".bashrc"), "private", 0o644)
+	write(t, filepath.Join(realHome, "app", "f.yaml"), "appId: x\n---\n- back\n", 0o644)
+	if err = os.Symlink(filepath.Join(work, "data"), filepath.Join(work, "home")); err != nil {
+		t.Fatal(err)
+	}
+	linkedHome := filepath.Join(work, "home", "me")
+	for name, c := range map[string]struct{ root, home string }{
+		"home by its real path":     {realHome, linkedHome},
+		"a parent by its real path": {filepath.Join(work, "data"), linkedHome},
+		"an untidy HOME":            {realHome, filepath.Join(work, "data") + "//me/"},
+		"an empty HOME":             {filepath.Join(realHome, "app"), ""},
+	} {
+		if stage, _, _, stageErr := callerio.StageFlowTree(t.Context(), filepath.Join(realHome, "app", "f.yaml"), c.root, c.home); stageErr == nil {
+			_ = os.RemoveAll(stage)
+			t.Errorf("%s: staged %s", name, c.root)
+		}
+	}
+	if _, _, _, err = callerio.StageFlowTree(t.Context(), filepath.Join(realHome, "app", "f.yaml"), "/usr", "/home/nobody"); err == nil ||
+		!strings.Contains(err.Error(), "shared temporary folder") {
+		t.Errorf("a system folder as the root: %v", err)
+	}
+	suite := filepath.Join(work, "suite")
+	write(t, filepath.Join(suite, "f.yaml"), "appId: x\n---\n- back\n", 0o644)
+	write(t, filepath.Join(suite, "drop", "planted.yaml"), "- back\n", 0o644)
+	if err = os.Chmod(filepath.Join(suite, "drop"), 0o1777); err != nil { //nolint:gosec // the shared folder under test
+		t.Fatal(err)
+	}
+	stage, _, _, err := callerio.StageFlowTree(t.Context(), filepath.Join(suite, "f.yaml"), suite, "/home/nobody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	if _, ok := staged(t, stage)[filepath.Join("drop", "planted.yaml")]; ok {
+		t.Error("a folder every account writes was brought along")
 	}
 }
