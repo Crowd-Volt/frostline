@@ -180,9 +180,15 @@ type harness struct {
 
 func startDaemon(t *testing.T, target string, timing Timing, script func(n int) (*fakeChan, error)) *harness { //nolint:gocritic // a test helper that takes the timing by value
 	t.Helper()
+	return startDaemonOnClock(t, target, timing, nil, script)
+}
+
+// startDaemonOnClock is startDaemon with the outage timed on clock (nil: time.Now).
+func startDaemonOnClock(t *testing.T, target string, timing Timing, clock func() time.Time, script func(n int) (*fakeChan, error)) *harness { //nolint:gocritic // a test helper that takes the timing by value
+	t.Helper()
 	store := Store{Root: privateRoot(t)}
 	h := &harness{store: store, serve: newFakeServe(script), done: make(chan int, 1), spec: Spec{ID: "8081", Port: 8081, To: target}}
-	h.daemon = NewDaemon(&Config{Dial: h.serve.Dial, Store: store, Context: "c", Device: "d", Spec: h.spec, Timing: timing})
+	h.daemon = NewDaemon(&Config{Dial: h.serve.Dial, Store: store, Context: "c", Device: "d", Spec: h.spec, Timing: timing, Clock: clock})
 	var ctx context.Context
 	ctx, h.cancel = context.WithCancel(t.Context())
 	go func() { h.done <- h.daemon.Run(ctx) }()

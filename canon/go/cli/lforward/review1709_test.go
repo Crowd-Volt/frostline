@@ -116,11 +116,15 @@ func TestNamesCannotLeaveTheForwardFolder(t *testing.T) {
 }
 
 // A box that accepts HELLO and drops at once is one long outage, not a new one each time: it backs off and gives up (nit 8).
+// The outage is timed on a clock that moves 100 ms with each dial and not otherwise, so the daemon gives up on the fifth dial
+// (400 ms after the first drop, over the 300 ms budget) however slowly a loaded box runs it. On the wall clock a stalled first
+// drop used the whole budget ("1 dials", 12-07) and a starved run did not end within the harness wait.
 func TestABoxThatDropsRightAfterHelloIsGivenUpOn(t *testing.T) {
 	timing := fastTiming()
 	timing.ReconnectMax, timing.Stable = 300*time.Millisecond, time.Hour
 	var dials atomic.Int32
-	h := startDaemon(t, echoTarget(t), timing, func(int) (*fakeChan, error) {
+	clock := func() time.Time { return time.Unix(0, 0).Add(time.Duration(dials.Load()) * 100 * time.Millisecond) }
+	h := startDaemonOnClock(t, echoTarget(t), timing, clock, func(int) (*fakeChan, error) {
 		dials.Add(1)
 		f := newFakeChan("")
 		go func() { f.hello(t, "s1"); f.hangup() }()
@@ -129,8 +133,8 @@ func TestABoxThatDropsRightAfterHelloIsGivenUpOn(t *testing.T) {
 	if code := h.exit(t); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	// at least one reconnect (a loaded check pool fits only two dials in 300 ms), and a bounded number: it gave up
-	if n := dials.Load(); n < 2 || n > 100 {
+	// dial 1 drops at 100 ms and starts the outage; dials 2-4 are within 300 ms of it; dial 5 is 400 ms on: it gives up
+	if n := dials.Load(); n != 5 {
 		t.Fatalf("%d dials", n)
 	}
 	recent := h.store.Recent("c", "d")

@@ -47,15 +47,26 @@ func TestAnAccountRunsTwoCheckersAtOnce(t *testing.T) {
 	folder, surface := t.TempDir(), surfaceOfKit(t)
 	t.Setenv("XDG_RUNTIME_DIR", folder)
 	compiler := &counting{let: make(chan struct{})}
+	defer func(was time.Duration) { placeWait = was }(placeWait)
+	placeWait = time.Minute // the last two wait for both pairs before them; at 5 s a loaded box timed them out
 	const burst = 6
 	reports := make(chan typecheck.Report, burst)
-	for range burst {
-		go func() {
-			reports <- checkInPlace(t.Context(), &typecheck.Request{Script: "d.look()", Lang: "js"}, surface, compiler, folder)
-		}()
+	check := func() {
+		reports <- checkInPlace(t.Context(), &typecheck.Request{Script: "d.look()", Lang: "js"}, surface, compiler, folder)
 	}
-	for deadline := time.Now().Add(5 * time.Second); compiler.running.Load() < checkers && time.Now().Before(deadline); {
+	// The first two take both places before the other four ask, so the four contend only for places that are held (12-07: with
+	// all six asking at once and a 5 s wait, all four timed out behind a slow start, "two checks are already running").
+	for range checkers {
+		go check()
+	}
+	for deadline := time.Now().Add(time.Minute); compiler.running.Load() < checkers; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d checkers started", compiler.running.Load())
+		}
 		time.Sleep(time.Millisecond)
+	}
+	for range burst - checkers {
+		go check()
 	}
 	time.Sleep(100 * time.Millisecond) // the other four have every chance to take a place they may not
 	close(compiler.let)

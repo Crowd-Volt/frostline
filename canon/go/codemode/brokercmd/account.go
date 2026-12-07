@@ -22,9 +22,11 @@ import (
 const (
 	// checkers is how many type checks of one account run at once: each may take 512 MiB and two CPUs.
 	checkers = 2
-	// placeWait bounds the wait for a place. The broker gives the whole command 15 s, and a check itself under 3.
-	placeWait = 5 * time.Second
 )
+
+// placeWait bounds the wait for a place. The broker gives the whole command 15 s, and a check itself under 3. A test that
+// counts checkers at once raises it: it measures the places, not how fast a loaded box runs the checks.
+var placeWait = 5 * time.Second
 
 var (
 	errPlaces = errors.New("two checks are already running for this account")

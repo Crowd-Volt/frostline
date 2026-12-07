@@ -1,6 +1,7 @@
 package typecheck
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -26,8 +28,19 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// unhurried is the pinned compiler with Check's Wall (2 s) lifted to a minute. These tests check what the compiler says, not
+// how fast a loaded box runs it: on the check pool the largest script ran past 2 s and the check was "unavailable" (12-07).
+// A minute still ends a compiler that hangs.
+type unhurried struct{ Pinned }
+
+func (u unhurried) Run(ctx context.Context, folder string, args []string) (output []byte, status int, err error) {
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	return u.Pinned.Run(bounded, folder, args)
+}
+
 // compiler is the pinned TypeScript the gate unpacks (tools/check.py sets FROSTLINE_TEST_TSC).
-func compiler(t *testing.T) Pinned {
+func compiler(t *testing.T) unhurried {
 	t.Helper()
 	folder := os.Getenv("FROSTLINE_TEST_TSC")
 	if folder == "" {
@@ -37,7 +50,7 @@ func compiler(t *testing.T) Pinned {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Pinned{Folder: folder, Self: self, Jail: jailArgument, Unscoped: true}
+	return unhurried{Pinned{Folder: folder, Self: self, Jail: jailArgument, Unscoped: true}}
 }
 
 func kitSurface(t *testing.T) *Surface {

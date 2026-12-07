@@ -52,6 +52,7 @@ func DefaultTiming() Timing {
 type Config struct {
 	Target  func(ctx context.Context, hostPort string) (net.Conn, error) // nil: dialForward, which gives up after 10 s
 	Dial    Dialer
+	Clock   func() time.Time // the clock of an outage (Timing.ReconnectMax, Timing.Stable); nil: time.Now
 	Store   Store
 	Context string
 	Device  string
@@ -76,6 +77,9 @@ func NewDaemon(cfg *Config) *Daemon {
 		d.cfg.Target = func(ctx context.Context, hostPort string) (net.Conn, error) {
 			return dialForward(ctx, hostPort, 10*time.Second)
 		}
+	}
+	if d.cfg.Clock == nil {
+		d.cfg.Clock = time.Now
 	}
 	d.save = d.cfg.Store.Save
 	d.st = State{ID: cfg.Spec.ID, Context: cfg.Context, Device: cfg.Device, Port: cfg.Spec.Port, Name: cfg.Spec.Name, To: cfg.Spec.To, PID: os.Getpid(), Since: Now()}
@@ -166,7 +170,7 @@ func (d *Daemon) Run(ctx context.Context) int {
 		}
 		first = false
 		if end.wasUp && end.upFor >= d.cfg.Timing.Stable || downSince.IsZero() { // a channel that had been up for a while has dropped: a new outage starts now
-			downSince = time.Now()
+			downSince = d.cfg.Clock()
 			reconnect.Reset()
 		}
 		since := float64(downSince.UnixMilli()/100) / 10
@@ -174,7 +178,7 @@ func (d *Daemon) Run(ctx context.Context) int {
 			s.LastError, s.ReconnectingFrom = "the channel to the box dropped ("+end.detail+"); reconnecting", since
 		})
 		d.flush()
-		if time.Since(downSince) > d.cfg.Timing.ReconnectMax {
+		if d.cfg.Clock().Sub(downSince) > d.cfg.Timing.ReconnectMax {
 			d.update(func(s *State) {
 				s.LastError = fmt.Sprintf("gave up reconnecting after %d s", int(d.cfg.Timing.ReconnectMax.Seconds()))
 			})
@@ -311,9 +315,9 @@ func (d *Daemon) session(ctx context.Context, first bool) ending {
 		}
 	})
 	d.flush()
-	up := time.Now()
+	up := d.cfg.Clock()
 	end := d.carry(ctx, mux, cut, over)
-	end.upFor = time.Since(up)
+	end.upFor = d.cfg.Clock().Sub(up)
 	return end
 }
 

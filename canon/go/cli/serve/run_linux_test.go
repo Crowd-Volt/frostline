@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -103,6 +104,33 @@ func (r *running) enrollAnswer(call *wire.Call) wire.Exit {
 	return wire.Exit{Code: 0}
 }
 
+// lockedBuffer is a log buffer serve's goroutines write while the test reads it.
+type lockedBuffer struct {
+	buf strings.Builder
+	mu  sync.Mutex
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// logOnFailure is serve's log, shown when the test fails: "the box could not redeem the invite" (TestInviteStaleClient, 12-07,
+// 1 in ~300 checks, not reproduced in five loaded runs) says only that the Enroller failed; serve logs why.
+func logOnFailure(t *testing.T) *slog.Logger {
+	t.Helper()
+	logs := &lockedBuffer{}
+	t.Cleanup(func() {
+		if t.Failed() {
+			logs.mu.Lock()
+			defer logs.mu.Unlock()
+			t.Logf("serve's log:\n%s", logs.buf.String())
+		}
+	})
+	return slog.New(slog.NewTextHandler(logs, nil))
+}
+
 func startRun(t *testing.T) *running {
 	t.Helper()
 	kit, digest := kitWithPin(t)
@@ -151,7 +179,7 @@ func startRunKit(t *testing.T, kit string, digest https.Digest, change ...func(*
 		_ = conn.Send(wire.Exit{Code: 0})
 	})
 	ready := make(chan struct{})
-	opts := Options{Log: Discard(), Tokens: sqliteBackend, Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
+	opts := Options{Log: logOnFailure(t), Tokens: sqliteBackend, Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
 		Ready: func(addr net.Addr, pin https.Pin) { r.addr, r.pin = addr, pin; close(ready) }}
 	for _, c := range change {
 		c(&opts)
