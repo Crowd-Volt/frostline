@@ -163,7 +163,8 @@ func TestNativeNoncesAre53BitAndUnique(t *testing.T) {
 		t.Fatal("no even nonce in 5000: a bit is forced")
 	}
 	// a source that repeats is never allowed to repeat a nonce
-	defer func(old func([]byte) (int, error)) { nonceRead = old }(nonceRead)
+	oldNonceRead := nonceRead
+	t.Cleanup(func() { nonceRead = oldNonceRead })
 	calls := 0
 	nonceRead = func(b []byte) (int, error) {
 		calls++

@@ -220,7 +220,8 @@ func TestSelfNNPHelper(t *testing.T) {
 
 // F4: a frame file of another owner is refused (the guest files are the service user's).
 func TestAFrameOfAnotherOwnerIsRefused(t *testing.T) {
-	defer func(old func() int) { guestUID = old }(guestUID)
+	oldGuestUID := guestUID
+	t.Cleanup(func() { guestUID = oldGuestUID })
 	guestUID = func() int { return os.Geteuid() + 1 } // every guest file now reads as another owner's
 	f := newFixture(t)
 	f.start(t)

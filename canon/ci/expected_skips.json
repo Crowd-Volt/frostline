@@ -45,6 +45,11 @@
    "reason": "needs root and the installer's account",
    "why": "runs the extraction as root and the installer account, which only a lab has",
    "max": 1
+  },
+  {
+   "reason": "acquire.py export runs on the Mac",
+   "why": "runtime/arm-inputs: the export side records its source volume with macOS /sbin/mount; the extraction cases run here",
+   "max": 5
   }
  ]
 }

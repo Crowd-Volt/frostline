@@ -434,7 +434,8 @@ func ping(t *testing.T, f *fixture) {
 }
 
 func TestAPeerOfAnotherUIDIsRefused(t *testing.T) {
-	defer func(old func() int) { ctrlPeerUID = old }(ctrlPeerUID)
+	oldPeerUID := ctrlPeerUID
+	t.Cleanup(func() { ctrlPeerUID = oldPeerUID })
 	ctrlPeerUID = func() int { return os.Geteuid() + 1 }
 	f := newFixture(t)
 	serveWith(t, f, echo, nil)
@@ -509,7 +510,10 @@ func TestConcurrentWaitersSeeOneNewCount(t *testing.T) {
 }
 
 func TestPartialFramesAndIdlePeersDoNotPoisonOthers(t *testing.T) {
-	defer func(old time.Duration) { ctrlIdleTimeout = old }(ctrlIdleTimeout)
+	// restored by a cleanup, not a defer: cleanups run last-registered first, so this runs after serveWith's srv.close, once
+	// no connection goroutine reads it any more (a defer raced them under -race)
+	oldIdle := ctrlIdleTimeout
+	t.Cleanup(func() { ctrlIdleTimeout = oldIdle })
 	ctrlIdleTimeout = 120 * time.Millisecond
 	f := newFixture(t)
 	serveWith(t, f, echo, nil)

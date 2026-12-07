@@ -203,7 +203,8 @@ func TestPeerChecksFailClosed(t *testing.T) {
 		os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t0\n"), 0o644)
 	}
 	os.WriteFile(filepath.Join(root, "42", "cgroup"), []byte("0::/user.slice/user@1000.service/app.slice\n"), 0o644)
-	defer func(old string) { procRoot = old }(procRoot)
+	oldProcRoot := procRoot
+	t.Cleanup(func() { procRoot = oldProcRoot })
 	procRoot = root
 	if !nativeProcess(42) || inAppCgroup(42) {
 		t.Fatal("a native host process was refused")
@@ -364,7 +365,8 @@ func TestThreadInspectionFailsClosed(t *testing.T) {
 	}
 	mk("42", "Name:\tx\nNoNewPrivs:\t0\n")
 	mk("43", "Name:\tx\nNoNewPrivs:\t0\n")
-	defer func(old string, m int) { procRoot, ctrlMaxThreads, taskHook = old, m, nil }(procRoot, ctrlMaxThreads)
+	oldProcRoot, oldMaxThreads := procRoot, ctrlMaxThreads
+	t.Cleanup(func() { procRoot, ctrlMaxThreads, taskHook = oldProcRoot, oldMaxThreads, nil })
 	procRoot = root
 	if !nativeProcess(42) {
 		t.Fatal("a whole, stable, native task list was refused")
@@ -466,7 +468,8 @@ func TestAThreadStartingDuringTheInspectionIsInspectedAgain(t *testing.T) {
 		os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t0\n"), 0o644)
 	}
 	mk("42")
-	defer func(old string) { procRoot, taskHook = old, nil }(procRoot)
+	oldProcRoot := procRoot
+	t.Cleanup(func() { procRoot, taskHook = oldProcRoot, nil })
 	procRoot = root
 	once := true
 	taskHook = func() {

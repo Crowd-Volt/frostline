@@ -2,21 +2,21 @@
 
 Bodies use the serialization bootstrap_decode_request parses, with the exact keys
 libxpc bootstrap_look_up3 (0x18250) and __bootstrap_create_request (0x181a8) send
-for IOKit's bootstrap_look_up2(bp, name, &port, 0, 8). Also re-runs main's existing
-test_bootstrap_wire.py against the given header so unrelated policy is unchanged.
-Usage: test_iohid_admission.py <directory containing bootstrap_wire.h>
+for IOKit's bootstrap_look_up2(bp, name, &port, 0, 8). The rest of the header's policy is
+runtime/arm-display/tests/test_bootstrap_wire.py's, in the same check.
+Usage: test_iohid_admission.py [directory containing bootstrap_wire.h]   (default: runtime/arm-display)
 """
 import ctypes
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 
-HEADER_DIR = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2] / 'arm-display'
-MAIN = 'a22fb9af91f2a92022f033a37fe9ce64549fa516'
+HEADER_DIR = Path(__file__).resolve().parents[2] / 'arm-display'
+if __name__ == '__main__' and len(sys.argv) > 1:   # only as a script: under a test runner argv holds the runner's own arguments
+    HEADER_DIR = Path(sys.argv.pop(1)).resolve()
 
 
 def key(name):
@@ -45,7 +45,15 @@ class Admission(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(prefix='iohid-admission-')
         source = Path(cls.tmp.name) / 'check.c'
-        source.write_text('#include "bootstrap_wire.h"\n'
+        # bootstrap_wire.h takes the Mach port calls from its includer (launcher.c includes the SDK's mach headers first); on the
+        # host they are stubs, as in arm-display's test_bootstrap_wire.py, and this admission control never calls them
+        source.write_text('#include <stdint.h>\n'
+                          '#define MACH_PORT_RIGHT_RECEIVE 1\n#define MACH_MSG_TYPE_MAKE_SEND 20\n'
+                          'static inline uint32_t mach_task_self(void){return 0;}\n'
+                          'static inline int mach_port_allocate(uint32_t t,int r,uint32_t *p){(void)t;(void)r;*p=0;return 1;}\n'
+                          'static inline int mach_port_insert_right(uint32_t t,uint32_t n,uint32_t p,int k)'
+                          '{(void)t;(void)n;(void)p;(void)k;return 1;}\n'
+                          '#include "bootstrap_wire.h"\n'
                           'void admit(unsigned port){bootstrap_admit_iohid_event_system(port);}\n'
                           'int policy(unsigned routine,const void *b,size_t n){struct bootstrap_lookup r;'
                           'int decoded=bootstrap_decode_request(b,n,routine,&r)==0;'
@@ -103,21 +111,6 @@ class Admission(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.policy(body(name=name)), 124)
                 self.assertEqual(self.lib.port(207, body(name=name), len(body(name=name))), 0)
-
-    def test_existing_main_wire_tests_pass_with_this_header(self):
-        repo = Path(__file__).resolve()
-        while not (repo / '.git').exists():
-            repo = repo.parent
-        work = Path(self.tmp.name) / 'existing'
-        (work / 'tests').mkdir(parents=True)
-        shutil.copyfile(HEADER_DIR / 'bootstrap_wire.h', work / 'bootstrap_wire.h')
-        for name in ['test_bootstrap_wire.py', 'bootstrap-lookup.hex', 'diagnostic-lookup.hex']:
-            data = subprocess.run(['git', '-C', str(repo), 'show', f'{MAIN}:runtime/arm-display/tests/{name}'],
-                                  check=True, capture_output=True).stdout
-            (work / 'tests' / name).write_bytes(data)
-        result = subprocess.run([sys.executable, '-B', str(work / 'tests' / 'test_bootstrap_wire.py')],
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
 
 
 if __name__ == '__main__':
