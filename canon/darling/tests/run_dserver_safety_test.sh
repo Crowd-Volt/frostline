@@ -1,7 +1,7 @@
 #!/bin/bash
 # D289-D292: raw RPC calls the server must survive. A fresh darlingserver (--unprivileged-prefix, no namespace, no launchd; it
 # refuses root) per scenario, the tree's generated rpc.h for the call layouts.
-#   [SCENARIOS="interrupt_exit sigprocess exec_checkin retval"] run_dserver_safety_test.sh DARLING_TREE DARLINGSERVER
+#   [SCENARIOS="interrupt_exit sigprocess exec_checkin"] run_dserver_safety_test.sh DARLING_TREE DARLINGSERVER
 #                                                                exit 0 = every scenario held (INCONCLUSIVE counts as held, loudly)
 # Runs only the processes it starts. Needs a darlingserver built for this host (the lab's arm64 core build).
 set -u

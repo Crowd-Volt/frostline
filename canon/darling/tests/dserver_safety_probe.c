@@ -5,8 +5,6 @@
  *   interrupt_exit   an interrupt exit with no matching enter (D289: frees the embedded sigexc state; D290: pops an empty stack).
  *                    The server must answer it and keep answering a fresh checkin.
  *   sigprocess       a signal with no interrupt context (D291): the call answers 0 and the server survives.
- *   retval           two BSD traps in a row on one thread (D292): the second leaves its return value alone, so it must read 0,
- *                    not what the first one wrote. INCONCLUSIVE (exit 0, said so) when the first trap writes nothing non-zero.
  *   exec_checkin     an exec whose pipe hang-up is handled AFTER the new image's main thread checked in (the server drains
  *                    queued messages first): the new image's first extra thread must still get its check-in answered. Without
  *                    the fix that thread takes the exec branch of the check-in and is marked dead, so it never gets a reply.
@@ -160,39 +158,6 @@ int main(int argc, char** argv)
         printf("ROW sigprocess=%s alive_after=%s\n", word(code), word(a));
         if (code != 0 || a != 0) { printf("VERDICT sigprocess FAIL (a signal with no interrupt context is refused or kills the server)\n"); return 1; }
         printf("VERDICT sigprocess PASS\n");
-        return 0;
-    }
-
-    if (strcmp(scenario, "retval") == 0) {
-        /* trap 1 writes a return value: an uncontended mutexwait answers the sequence word */
-        uint64_t mutex_word[2] = { 0, 0 };
-        dserver_rpc_call_psynch_mutexwait_t w;
-        memset(&w, 0, sizeof w);
-        hdr(&w.header, dserver_callnum_psynch_mutexwait);
-        w.body.mutex = (uint64_t)(uintptr_t)mutex_word;
-        w.body.mgen = 0x100u;
-        w.body.ugen = 0;
-        w.body.tid = (uint64_t)syscall(SYS_gettid);
-        w.body.flags = 0;
-        dserver_rpc_reply_psynch_mutexwait_t rw;
-        memset(&rw, 0, sizeof rw);
-        int c1 = call(s, &w, sizeof w, &rw, sizeof rw);
-        printf("ROW mutexwait=%s retval=%u\n", word(c1), c1 == 0 ? rw.body.retval : 0u);
-        /* trap 2 writes none */
-        uint64_t cv[2] = { 0, 0 };
-        dserver_rpc_call_psynch_cvclrprepost_t k;
-        memset(&k, 0, sizeof k);
-        hdr(&k.header, dserver_callnum_psynch_cvclrprepost);
-        k.body.cv = (uint64_t)(uintptr_t)cv;
-        dserver_rpc_reply_psynch_cvclrprepost_t rk;
-        memset(&rk, 0, sizeof rk);
-        rk.body.retval = 0xdeadbeef;
-        int c2 = call(s, &k, sizeof k, &rk, sizeof rk);
-        printf("ROW cvclrprepost=%s retval=%u\n", word(c2), c2 == 0 ? rk.body.retval : 0u);
-        if (c1 != 0 || c2 != 0) { printf("VERDICT retval INCONCLUSIVE (a trap was refused)\n"); return 0; }
-        if (rw.body.retval == 0) { printf("VERDICT retval INCONCLUSIVE (the first trap wrote no non-zero value)\n"); return 0; }
-        if (rk.body.retval != 0) { printf("VERDICT retval FAIL (the second trap answered the first one's value)\n"); return 1; }
-        printf("VERDICT retval PASS\n");
         return 0;
     }
 

@@ -473,8 +473,8 @@ if system_link_root:
         probe_receipt.unlink()
 else:
     print('  guest probes skipped: FROSTLINE_ALLOW_UNLINKED_CORE core without a runtime')
-# Darling D289-D292: raw RPC calls this core's darlingserver must survive (an unmatched interrupt exit, a signal with no interrupt
-# context, back-to-back BSD traps), a fresh server per scenario; a server that dies or answers wrongly stops the build.
+# Darling D289-D291, D295: raw RPC calls this core's darlingserver must survive (an unmatched interrupt exit, a signal with no
+# interrupt context, an exec checked in before its hang-up), a fresh server per scenario; a server that dies or answers wrongly stops the build.
 subprocess.run(['bash', str(Path(__file__).resolve().parent / 'tests/run_dserver_safety_test.sh'), str(T), str(art / 'darlingserver')], check=True)
 (owner / 'core.json').write_text(json.dumps(core, indent=2))
 print('BUILT', owner / 'core.json', sha(owner / 'core.json'))
