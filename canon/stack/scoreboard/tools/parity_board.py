@@ -20,6 +20,10 @@ set a board used. An app whose SHA256SUMS does not verify is refused.
   parity_board.py score-xct --mac DIR --lin DIR --out OUT --kit LABEL [--masks M] [--store S] [--apps A..]
                                                   board v2: the ParityHarness XCUITest on both sides, per step and per element
 
+score-xct results per step: agree (every check present agrees), diverge (a check failed), blank (Frostline's capture is one
+colour, nothing drawn: never an agreement, counted as compared), false_pass / false_fail / both_fail (the step's own result
+differs), no_valid_mac_reference (audited in parity-masks.json, or the Mac capture is itself one colour; not compared).
+
 Modes per step (recorded in each step row):
   strict   both screenshots available: SSIM at 1x points (grey, unblurred, masks applied) >= IMG_T and the share of unmasked
            pixels that differ by more than PIX_D <= PIX_FRAC; tree: recall of Apple's labels in Frostline's >= TREE_T
@@ -880,11 +884,36 @@ def image_pair(mac_png, lin_png, masks=()):
     return round(float(s[keep].mean()), 4), round(diff, 4)
 
 
-def _black(png):
-    """an all-black screenshot (Frostline XCTest screenshots on 4.37.x: testmanagerd's IOSurface is never drawn)"""
+BLANK_D, BLANK_FRAC = 8, 0.0005   # blank: fewer than BLANK_FRAC of the pixels (status bar and home indicator left out) differ by
+                                  # more than BLANK_D grey levels from the median. Measured on the 4.38.31 board and the pinned
+                                  # Mac set (1,716 captures): every one-colour capture is 0.0, the emptiest real screen 0.0029
+                                  # (K3-Confetti); BLANK_D below PIX_D keeps low-contrast cards and skeleton loaders non-blank.
+
+
+def blank_capture(png):
+    """a capture with nothing drawn: one colour (black, white or any) outside the status bar and home indicator. Nothing on it
+    can be compared, so it never agrees: a Frostline blank is its own result (`blank`), a Mac blank is no valid reference.
+    (4.37.x XCTest screenshots were all black; G4-Swifty360's video and G11-LOVE draw black; F5-AppFlowy once drew white.)"""
+    import numpy as np
     from PIL import Image
     with Image.open(png) as im:
-        return im.convert('L').getextrema()[1] == 0
+        if im.mode.startswith('I'):   # 16- or 32-bit grey: to 8-bit levels without clipping
+            a = np.asarray(im, dtype=np.float64)[..., None] * (255.0 / 65535)   # PNG grey holds at most 16 bits
+        else:   # every colour channel: red beside green at equal brightness is a picture
+            a = np.asarray(im.convert('RGB'), dtype=np.float64)
+    h, w = a.shape[:2]
+    if w > h:   # landscape: no status bar, the home indicator along the bottom (image_pair's landscape mask)
+        a = a[:h - int(round(h * 21 / W1))]
+    else:
+        a = a[int(round(h * device_size.status_bar_pt((W1, H1)) / H1)):h - int(round(h * BOTTOM_PT / H1))]
+    if a.size == 0:
+        return True
+    a = a.reshape(-1, a.shape[-1])
+    return float((np.abs(a - np.median(a, axis=0)) > BLANK_D).any(axis=1).mean()) < BLANK_FRAC
+
+
+MAC_BLANK = 'the Mac capture is blank (one colour): nothing to compare against'
+COMPARED = ('agree', 'diverge', 'blank')   # results where both pictures and trees were compared
 
 
 def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rules=(), invalid_steps=None):
@@ -892,13 +921,17 @@ def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rule
     used instead of the harness PNG on Frostline (whose XCTest screenshot can be black)"""
     mac_dir, lin_dir = Path(mac_dir), Path(lin_dir)
     ms, ls = _steps_jsonl(mac_dir), _steps_jsonl(lin_dir)
-    counts = {'compared': 0, 'agree': 0, 'false_pass': 0, 'false_fail': 0, 'diverge': 0, 'both_fail': 0, 'lin_missing': 0, NO_VALID_MAC_REFERENCE: 0}
-    fails = {'image': 0, 'image_black': 0, 'tree_missing': 0, 'frame': 0, 'hittable': 0, 'enabled': 0, 'behaviour': 0, 'motion': 0, 'lines': 0}
+    counts = {'compared': 0, 'agree': 0, 'false_pass': 0, 'false_fail': 0, 'diverge': 0, 'blank': 0, 'both_fail': 0, 'lin_missing': 0,
+              NO_VALID_MAC_REFERENCE: 0}
+    fails = {'image': 0, 'image_blank': 0, 'tree_missing': 0, 'frame': 0, 'hittable': 0, 'enabled': 0, 'behaviour': 0, 'motion': 0, 'lines': 0}
     rows = []
     for step, a in ms.items():
         b = ls.get(step)
         row = {'step': step, 'do': a.get('do'), 'mac_ok': a.get('ok'), 'lin_ok': None if b is None else b.get('ok')}
         invalid_reason = (invalid_steps or {}).get((app, step))
+        if not invalid_reason and b is not None and a.get('ok') and b.get('ok') and a.get('png') and \
+                (mac_dir / a['png']).is_file() and blank_capture(mac_dir / a['png']):
+            invalid_reason = MAC_BLANK   # both ran the step: nothing to compare. A step Frostline fails still counts below.
         if invalid_reason:
             row.update(result=NO_VALID_MAC_REFERENCE, reason=invalid_reason)
         elif b is None:
@@ -930,10 +963,12 @@ def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rule
                 row['masked'] = {'rules': [ru['id'] for ru in sr], 'mac': cm, 'lin': cl}
             lp = (Path(lin_shots) / b['png']) if lin_shots and b.get('png') and (Path(lin_shots) / b['png']).is_file() else \
                 (lin_dir / b['png'] if b.get('png') else None)
+            lin_blank = False
             if a.get('png') and lp is not None and (mac_dir / a['png']).is_file() and lp.is_file():
-                if _black(lp):
-                    checks['image'] = {'ok': None, 'why': 'Frostline screenshot is all black (not scored)'}
-                    fails['image_black'] = fails.get('image_black', 0) + 1
+                if blank_capture(lp):
+                    lin_blank = True
+                    fails['image_blank'] += 1
+                    checks['image'] = {'ok': False, 'blank': True, 'why': 'the Frostline capture is blank (one colour): nothing drawn'}
                 else:
                     ss, px = image_pair(mac_dir / a['png'], lp, list(masks) + step_masks)
                     checks['image'] = {'ssim': ss, 'pixel_diff': px, 'ok': ss >= IMG_T and px <= PIX_FRAC,
@@ -962,7 +997,7 @@ def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rule
                 fails['motion'] += checks['motion'].get('ok') is False
             row['checks'] = checks
             bad = [k for k, c in checks.items() if c.get('ok') is False]
-            row['result'] = 'diverge' if bad else 'agree'
+            row['result'] = 'blank' if lin_blank else 'diverge' if bad else 'agree'
             if bad:
                 row['failed'] = bad
         counts[row['result']] += 1
@@ -1019,7 +1054,8 @@ def score_xct(mac_root, lin_root, out, kit, masks_path=None, apps=None, store=No
         r['compare_scale'] = SCALE
         (out / (d.name + '.xct-parity.json')).write_text(json.dumps(r, indent=1))
         rows.append(r)
-    tot = {k: sum(r[k] for r in rows) for k in ('compared', 'agree', 'false_pass', 'false_fail', 'diverge', 'both_fail', 'lin_missing', NO_VALID_MAC_REFERENCE)}
+    tot = {k: sum(r[k] for r in rows) for k in ('compared', 'agree', 'false_pass', 'false_fail', 'diverge', 'blank', 'both_fail', 'lin_missing',
+                                                 NO_VALID_MAC_REFERENCE)}
     fails = {k: sum(r['failed_checks'][k] for r in rows) for k in (rows[0]['failed_checks'] if rows else {})}
     scored = [r['score'] for r in rows if r['score'] is not None]
     summary = {'version': VERSION, 'board': 'v2-xct', 'kit': kit, 'capture_set': capture_set or '(unlabelled wave 6 en-GB)',
@@ -1028,7 +1064,8 @@ def score_xct(mac_root, lin_root, out, kit, masks_path=None, apps=None, store=No
                'overall': round(sum(scored) / len(scored), 4) if scored else None, 'apps': len(rows), **tot,
                'failed_checks': fails, 'store_index_sha256': index_sha,
                **({'device_points': [W1, H1]} if (W1, H1) != device_size.DEFAULT else {}),
-               'per_app': [{k: r[k] for k in ('app', 'score', 'false_pass', 'false_fail', 'diverge', 'agree', 'compared', NO_VALID_MAC_REFERENCE)} for r in rows],
+               'per_app': [{k: r[k] for k in ('app', 'score', 'false_pass', 'false_fail', 'diverge', 'blank', 'agree', 'compared',
+                                              NO_VALID_MAC_REFERENCE)} for r in rows],
                'thresholds': {'IMG_T': IMG_T, 'PIX_D': PIX_D, 'PIX_FRAC': PIX_FRAC, 'FRAME_PT': FRAME_PT, 'MOTION_DT': MOTION_DT},
                'compare_scale': scale_mode, 'app_compare_scale': {r['app']: r['compare_scale'] for r in rows},
                'rules_sha256': rules_sha,
@@ -1041,14 +1078,14 @@ def score_xct(mac_root, lin_root, out, kit, masks_path=None, apps=None, store=No
     md = ['**False passes (step passes on Frostline, fails on Apple): %d**; steps where Frostline calls an element hittable '
           'and Apple does not: %d' % (tot['false_pass'], summary['hittable_false_pass_steps']), '',
           '# Parity board v2 (XCUITest on both sides): %s' % kit, '',
-          '- overall %s; agree %d of %d compared; false fails %d; diverge %d; Frostline never reached %d' % (
-              summary['overall'], tot['agree'], tot['compared'], tot['false_fail'], tot['diverge'], tot['lin_missing']),
+          '- overall %s; agree %d of %d compared; false fails %d; diverge %d; blank %d; Frostline never reached %d' % (
+              summary['overall'], tot['agree'], tot['compared'], tot['false_fail'], tot['diverge'], tot['blank'], tot['lin_missing']),
           '- failed checks (steps): %s' % ', '.join('%s %d' % kv for kv in fails.items()),
           '- capture set %s; store %s sha256 %s' % (summary['capture_set'], summary['store_index'], index_sha or '(not given)'), '',
-          '| app | score | false pass | false fail | diverge | agree/compared |', '|---|---:|---:|---:|---:|---:|']
+          '| app | score | false pass | false fail | diverge | blank | agree/compared |', '|---|---:|---:|---:|---:|---:|---:|']
     for r in sorted(rows, key=lambda r: (-r['false_pass'], r['score'] if r['score'] is not None else 2, r['app'])):
-        md.append('| %s | %s | %d | %d | %d | %d/%d |' % (r['app'], r['score'] if r['score'] is not None else '-', r['false_pass'],
-                  r['false_fail'], r['diverge'], r['agree'], r['compared']))
+        md.append('| %s | %s | %d | %d | %d | %d | %d/%d |' % (r['app'], r['score'] if r['score'] is not None else '-', r['false_pass'],
+                  r['false_fail'], r['diverge'], r['blank'], r['agree'], r['compared']))
     if summary['no_valid_mac_reference_steps']:
         md += ['', '## No valid Mac reference', '']
         md += ['- {app} {step}: {reason}'.format(**row) for row in summary['no_valid_mac_reference_steps']]
@@ -1102,7 +1139,7 @@ def majority(run_dirs, out, kit, store=None, capture_set=None):
     """board v2 over N runs of the same harness on Frostline (each a score-xct output dir): per step the majority result
     (ties: the worse one); a step whose result differs between runs is listed as flaky with every run's result."""
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
-    order = ['false_pass', 'diverge', 'false_fail', 'both_fail', 'agree']   # tie-break: worse first
+    order = ['false_pass', 'blank', 'diverge', 'false_fail', 'both_fail', 'agree']   # tie-break: worse first (a blank is never explained away as content; parity_honest calls it flaky only when a run agreed)
     outcomes = [*order, NO_VALID_MAC_REFERENCE]
     apps = sorted({p.name[:-len('.xct-parity.json')] for d in run_dirs for p in Path(d).glob('*.xct-parity.json')})
     rows, tot_el, tot_mo = [], {}, {'moves': 0, 'class': 0, 'duration': 0, 'end': 0, 'found': 0}
@@ -1117,28 +1154,35 @@ def majority(run_dirs, out, kit, store=None, capture_set=None):
         counts = {x: 0 for x in outcomes}
         checks = {}
         for name, per in steps.items():
-            res = [p['result'] if p else 'false_fail' for p in per]
+            res = all_res = [p['result'] if p else 'false_fail' for p in per]
+            if MAC_BLANK in {p.get('reason') for p in per if p} and res.count(NO_VALID_MAC_REFERENCE) * 2 <= len(res):
+                # the Mac picture is blank, so a run where both passed has nothing to compare; the runs where Frostline failed
+                # the step are the majority or a tie, and they count
+                per = [p for p in per if not (p and p['result'] == NO_VALID_MAC_REFERENCE)]
+                res = [p['result'] if p else 'false_fail' for p in per]
             if NO_VALID_MAC_REFERENCE in res:
                 reasons = {p['reason'] for p in per if p and p['result'] == NO_VALID_MAC_REFERENCE}
-                if len(reasons) != 1 or set(res) != {NO_VALID_MAC_REFERENCE}:
+                if len(reasons) != 1 or (set(res) != {NO_VALID_MAC_REFERENCE} and reasons != {MAC_BLANK}):
                     raise SystemExit(f'{app} {name}: mixed Mac reference validity across runs')
                 counts[NO_VALID_MAC_REFERENCE] += 1
-                app_rows.append({'step': name, 'majority': NO_VALID_MAC_REFERENCE, 'runs': res, 'reason': reasons.pop()})
+                if len(set(all_res)) > 1:   # Mac blank: Frostline failed the step in a minority of runs
+                    flaky.append({'step': name, 'runs': all_res, 'majority': NO_VALID_MAC_REFERENCE})
+                app_rows.append({'step': name, 'majority': NO_VALID_MAC_REFERENCE, 'runs': all_res, 'reason': reasons.pop()})
                 continue
             cnt = {x: res.count(x) for x in order}
             best = max(order, key=lambda x: (cnt[x], -order.index(x)))
             counts[best] += 1
-            if len(set(res)) > 1:
-                flaky.append({'step': name, 'runs': res, 'majority': best})
+            if len(set(all_res)) > 1:
+                flaky.append({'step': name, 'runs': all_res, 'majority': best})
             # per-check majority over the runs where the step was compared
-            per_c = [_step_checks(p) for p in per if p and p['result'] in ('agree', 'diverge')]
+            per_c = [_step_checks(p) for p in per if p and p['result'] in COMPARED]
             for ck in {k for pc in per_c for k in pc}:
                 vals = [pc.get(ck) for pc in per_c if pc.get(ck) is not None]
                 if vals:
                     ok = sum(vals) * 2 > len(vals)   # a tie counts as not ok
                     c = checks.setdefault(ck, {'steps': 0, 'ok': 0}); c['steps'] += 1; c['ok'] += bool(ok)
             # elements and motion parts from the first compared run (the median run would need a full re-match)
-            rep = next((p for p in per if p and p['result'] in ('agree', 'diverge')), None)
+            rep = next((p for p in per if p and p['result'] in COMPARED), None)
             if rep:
                 el = _elements(rep)
                 if el:
@@ -1151,11 +1195,11 @@ def majority(run_dirs, out, kit, store=None, capture_set=None):
             # lab 4 t92 (gate): an element Frostline calls hittable where Apple does not, in most of the runs that compared the step
             efp = {}
             for p in per:
-                if p and p['result'] in ('agree', 'diverge'):
+                if p and p['result'] in COMPARED:
                     for e in ((p.get('checks') or {}).get('tree') or {}).get('hit_false_pass') or []:
                         efp[e] = efp.get(e, 0) + 1
-            n_cmp = sum(1 for p in per if p and p['result'] in ('agree', 'diverge'))
-            row = {'step': name, 'majority': best, 'runs': res}
+            n_cmp = sum(1 for p in per if p and p['result'] in COMPARED)
+            row = {'step': name, 'majority': best, 'runs': all_res}
             if any(v * 2 > n_cmp for v in efp.values()):
                 row['hit_false_pass'] = sorted(e for e, v in efp.items() if v * 2 > n_cmp)
             app_rows.append(row)
@@ -1173,7 +1217,7 @@ def majority(run_dirs, out, kit, store=None, capture_set=None):
     index_sha = sha(ip) if ip and ip.exists() else None
     run_summaries = [json.loads((Path(d) / 'summary.json').read_text()) if (Path(d) / 'summary.json').is_file() else {}
                      for d in run_dirs]
-    if tot[NO_VALID_MAC_REFERENCE]:
+    if any(st.get('reason') != MAC_BLANK for r in rows for st in r['steps'] if st['majority'] == NO_VALID_MAC_REFERENCE):
         source_indices = {run.get('store_index_sha256') for run in run_summaries}
         if len(source_indices) != 1 or None in source_indices or (store and index_sha not in source_indices):
             raise SystemExit('no valid Mac reference rows require the same scored Mac index; rescore each run')

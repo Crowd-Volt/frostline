@@ -257,8 +257,9 @@ class BoardV2(unittest.TestCase):
             nodes = [_node(1, 9, 'go', 'Go', [151, 36, 100, 44], hit=True)]
             st = [{'step': 'a', 'ok': True, 'png': 'a.png', 'tree': 'a.tree.json'},
                   {'step': 'b', 'ok': True, 'png': 'b.png', 'tree': 'b.tree.json'}]
-            _side(t + '/mac', 'x', st, {'a': nodes, 'b': nodes}, {'a': (240, None), 'b': (240, None)})
-            _side(t + '/lin', 'x', st, {'a': nodes, 'b': nodes}, {'a': (240, None), 'b': (240, (40, 300, 360, 600))})
+            card = (40, 100, 120, 140)
+            _side(t + '/mac', 'x', st, {'a': nodes, 'b': nodes}, {'a': (240, card), 'b': (240, card)})
+            _side(t + '/lin', 'x', st, {'a': nodes, 'b': nodes}, {'a': (240, card), 'b': (240, (40, 300, 360, 600))})
             s = P.score_xct(t + '/mac', t + '/lin', t + '/out', 'test kit')
             self.assertEqual((s['agree'], s['diverge'], s['false_pass']), (1, 1, 0))
             self.assertEqual(s['failed_checks']['image'], 1)
@@ -348,10 +349,11 @@ class StoreSet(unittest.TestCase):
 
 
 class XctMajority(unittest.TestCase):
-    def _run(self, d, results):
+    def _run(self, d, results, hit=()):
         d = Path(d); d.mkdir(parents=True)
         steps = [{'step': s, 'result': r, 'checks': {'tree': {'mac_elements': 2, 'present': 2, 'missing_count': 0, 'frame_off': [],
-                  'hit_false_pass': [], 'hit_false_fail': [], 'enabled_diff': [], 'behaviour_diff': []}} if r in ('agree', 'diverge') else {}}
+                  'hit_false_pass': list(hit), 'hit_false_fail': [], 'enabled_diff': [], 'behaviour_diff': []}}
+                  if r in ('agree', 'diverge', 'blank') else {}, **({'reason': P.MAC_BLANK} if r == P.NO_VALID_MAC_REFERENCE else {})}
                  for s, r in results.items()]
         (d / 'app.xct-parity.json').write_text(json.dumps({'steps': steps}))
         return d
@@ -366,12 +368,113 @@ class XctMajority(unittest.TestCase):
             self.assertEqual(sm['flaky_steps'], 2)
             self.assertEqual(sm['elements']['mac'], 6)
 
-    def test_black_lin_png_is_not_scored(self):
+    def test_blank_is_worse_than_agree_and_compared(self):
         with tempfile.TemporaryDirectory() as t:
+            r1 = self._run(Path(t) / 'r1', {'a': 'blank', 'b': 'blank'})
+            r2 = self._run(Path(t) / 'r2', {'a': 'agree', 'b': 'blank'})
+            sm, rows = P.majority([r1, r2], Path(t) / 'out', 'k')
+            self.assertEqual((sm['agree'], sm['blank'], sm['compared']), (0, 2, 2))   # a tie between blank and agree is blank
+            self.assertEqual(sm['per_app'][0]['blank'], 2)
+
+    def test_blank_runs_still_feed_the_element_gate(self):
+        """REV-2268 #1: a blank run's tree was compared; its hittable false pass must reach the gate"""
+        with tempfile.TemporaryDirectory() as t:
+            runs = [self._run(Path(t) / r, {'a': 'blank'}, hit=["button 'Pay'"]) for r in ('r1', 'r2', 'r3')]
+            sm, rows = P.majority(runs, Path(t) / 'out', 'k')
+            self.assertEqual(rows[0]['steps'][0].get('hit_false_pass'), ["button 'Pay'"])
+
+    def test_mac_blank_step_still_counts_where_frostline_failed_it(self):
+        """REV-2268 #3/#4: the Mac-blank exclusion holds only where both ran the step; no store index is needed for it"""
+        nv = P.NO_VALID_MAC_REFERENCE
+        for res, want in ((['false_fail', nv], 'false_fail'), ([nv, nv, 'false_fail'], nv), ([nv, nv], nv)):
+            with tempfile.TemporaryDirectory() as t:
+                runs = [self._run(Path(t) / ('r%d' % i), {'a': r}) for i, r in enumerate(res)]
+                sm, rows = P.majority(runs, Path(t) / 'out', 'k')   # no --store
+                self.assertEqual(rows[0]['steps'][0]['majority'], want, res)
+                self.assertEqual(sm['compared'], 0 if want == nv else 1)
+                self.assertEqual(rows[0]['steps'][0]['runs'], res)   # every run listed, and a mixed step is flaky
+                self.assertEqual(sm['flaky_steps'], int(len(set(res)) > 1))
+
+
+class Blank(unittest.TestCase):
+    """12-07: an all-black Frostline capture was 'not scored' and the step counted AGREE (G4-Swifty360's black video on every
+    golden board). A one-colour capture on either side can never agree."""
+
+    def _pic(self, d, name, fill, boxes=(), size=None, noise=0):
+        import numpy as np
+        from PIL import Image, ImageDraw
+        w, h = size or (P.W1 * 3, P.H1 * 3)
+        im = Image.new('L', (w, h), fill)
+        for box, ink in boxes:
+            ImageDraw.Draw(im).rectangle(box, fill=ink)
+        if noise:
+            a = np.asarray(im, dtype=np.int16) + np.random.default_rng(1).integers(-noise, noise + 1, (h, w))
+            im = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+        p = Path(d) / name
+        im.save(p)
+        return p
+
+    def test_blank_capture(self):
+        with tempfile.TemporaryDirectory() as t:
+            status_bar = ((60, 40, 200, 90), 255)           # a clock in the status bar is not content
+            for name, fill, boxes, noise in (('black', 0, [], 0), ('white', 255, [], 0), ('grey', 128, [], 0),
+                                             ('video-noise', 6, [], 3), ('clock-only', 0, [status_bar], 0)):
+                self.assertTrue(P.blank_capture(self._pic(t, name + '.png', fill, boxes, noise=noise)), name)
+            for name, fill, boxes in (('glyph', 0, [((600, 1300, 660, 1360), 200)]),             # a 20 pt glyph on black
+                                      ('card', 235, [((60, 300, 1140, 900), 221)]),               # a low-contrast card
+                                      ('spinner', 255, [((580, 1290, 620, 1330), 150)])):         # a small spinner on white
+                self.assertFalse(P.blank_capture(self._pic(t, name + '.png', fill, boxes)), name)
             from PIL import Image
-            Image.new('L', (P.W1, P.H1), 0).save(Path(t) / 'b.png')
-            Image.new('L', (P.W1, P.H1), 200).save(Path(t) / 'w.png')
-            self.assertTrue(P._black(Path(t) / 'b.png')); self.assertFalse(P._black(Path(t) / 'w.png'))
+            colour = Image.new('RGB', (P.W1, P.H1), (200, 0, 0))
+            colour.paste((0, 100, 0), (40, 300, 360, 600))   # green on red, nearly equal grey
+            colour.save(Path(t) / 'colour.png')
+            self.assertFalse(P.blank_capture(Path(t) / 'colour.png'))
+            Image.new('RGB', (P.W1, P.H1), (200, 0, 0)).save(Path(t) / 'red.png')
+            self.assertTrue(P.blank_capture(Path(t) / 'red.png'))
+            import numpy as np
+            deep = np.full((P.H1, P.W1), 30000, dtype=np.uint16); deep[300:600, 40:360] = 20000
+            Image.fromarray(deep).save(Path(t) / 'deep.png')   # 16-bit grey with content
+            self.assertFalse(P.blank_capture(Path(t) / 'deep.png'))
+            landscape = self._pic(t, 'land.png', 0, [((1000, 400, 1100, 500), 255)], size=(P.H1 * 3, P.W1 * 3))
+            self.assertFalse(P.blank_capture(landscape))
+            self.assertTrue(P.blank_capture(self._pic(t, 'land-black.png', 0, size=(P.H1 * 3, P.W1 * 3))))
+
+    def _board(self, t, mac_fill, mac_boxes, lin_fill, lin_boxes):
+        nodes = [_node(1, 9, 'go', 'Go', [151, 36, 100, 44], hit=True)]
+        st = [{'step': 'a', 'ok': True, 'png': 'a.png', 'tree': 'a.tree.json'}]
+        for side, fill, boxes in (('mac', mac_fill, mac_boxes), ('lin', lin_fill, lin_boxes)):
+            d = _side(t + '/' + side, 'x', st, {'a': nodes})
+            self._pic(d, 'a.png', fill, boxes, size=(P.W1, P.H1))
+        return P.score_xct(t + '/mac', t + '/lin', t + '/out', 'test kit')
+
+    def test_frostline_blank_is_its_own_result_and_never_agrees(self):
+        video = [((40, 200, 360, 500), 90), ((100, 250, 300, 400), 200)]
+        with tempfile.TemporaryDirectory() as t:
+            s = self._board(t, 0, video, 0, [])           # Apple played the video, Frostline drew black (same tree)
+            row = json.loads((Path(t) / 'out' / 'x.xct-parity.json').read_text())['steps'][0]
+            self.assertEqual(row['result'], 'blank')
+            self.assertEqual((s['agree'], s['blank'], s['compared'], s['per_app'][0]['score']), (0, 1, 1, 0.0))
+            self.assertIs(row['checks']['image']['ok'], False)
+            self.assertEqual(s['failed_checks']['image_blank'], 1)
+            self.assertIn('blank 1', (Path(t) / 'out' / 'SUMMARY.md').read_text())
+        with tempfile.TemporaryDirectory() as t:   # white is as blank as black
+            self.assertEqual(self._board(t, 255, [((40, 200, 360, 260), 0)], 255, [])['blank'], 1)
+
+    def test_mac_blank_with_frostline_never_reaching_the_step_is_a_false_fail(self):
+        nodes = [_node(1, 9, 'go', 'Go', [151, 36, 100, 44], hit=True)]
+        with tempfile.TemporaryDirectory() as t:
+            d = _side(t + '/mac', 'x', [{'step': 'a', 'ok': True, 'png': 'a.png', 'tree': 'a.tree.json'}], {'a': nodes})
+            self._pic(d, 'a.png', 0, size=(P.W1, P.H1))
+            _side(t + '/lin', 'x', [], {})
+            s = P.score_xct(t + '/mac', t + '/lin', t + '/out', 'test kit')
+            self.assertEqual((s['false_fail'], s['compared'], s[P.NO_VALID_MAC_REFERENCE]), (1, 1, 0))
+
+    def test_mac_blank_is_no_valid_reference_even_when_frostline_is_blank_too(self):
+        for lin_boxes in ([], [((40, 200, 360, 500), 200)]):
+            with tempfile.TemporaryDirectory() as t:
+                s = self._board(t, 0, [], 0, lin_boxes)
+                self.assertEqual((s['agree'], s['compared'], s[P.NO_VALID_MAC_REFERENCE]), (0, 0, 1))
+                self.assertEqual(s['no_valid_mac_reference_steps'][0]['reason'], P.MAC_BLANK)
 
 
 # ---- lab 4 t92: the release gate --------------------------------------------------------------------------------------
