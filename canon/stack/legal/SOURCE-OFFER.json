@@ -261,6 +261,12 @@
    "repository": "x86sim/darlingserver",
    "commit": "1c3ff3bbe106c0f311ef55308e63d967b5268391",
    "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D312",
+   "repository": "darlinghq/darling",
+   "commit": "a03e0c314c1da879c85dad833245a90c0992c974",
+   "licence": "GPL-3.0"
   }
  ]
 }

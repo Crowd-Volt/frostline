@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 7 Dec 2026 01:30:14 +0000
+Subject: [PATCH] fix(mldr): the commpage reports the cache line size (D312)
+
+mldr set none of the commpage's cache line size bits (kCache32/64/128). vImage (vImageBuffer_Init, also its copy in
+libCGInterfaces) aligns rowBytes to twice the line size it reads from there, so with none every rowBytes came out 0
+and vImageCreateCGImageFromBuffer failed (upstream's report: a wallpaper app crashed making its snapshot).
+
+On arm64 the bit now names the host's smallest data cache line, read from CTR_EL0.DminLine (log2 in 4-byte words; EL0
+may read the register, and Linux emulates the read where the CPU traps it). x86-64 reports kCache64, as upstream does.
+
+Evidence: guest probe commpage_cache_line reads both capability words of the commpage and CTR_EL0 in a Darling guest.
+MEASURED on lab 9 (Azure arm64, DminLine 64 bytes): sealed alpha-4.38.32 core caps64=0x187003708, no line bit (FAIL);
+with D312 caps64=0x187003728, kCache64 in both words (PASS). vImage itself was not run: Accelerate's Foundation
+initializers do not load in the bare probe harness.
+
+Origin: darlinghq/darling a03e0c31 (x86 kCache64); the arm64 CTR_EL0 reading is ours.
+---
+ src/startup/mldr/commpage.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/src/startup/mldr/commpage.c b/src/startup/mldr/commpage.c
+index 1d5f8ee..518d0f6 100644
+--- a/src/startup/mldr/commpage.c
++++ b/src/startup/mldr/commpage.c
+@@ -143,6 +143,17 @@ uint64_t get_cpu_caps(void)
+ 	if (hwcap & HWCAP_EVTSTRM)
+ 		caps |= kHasEvent;
+ 
++	// D312: the cache line size bit (kCache32/64/128) was never set. vImage (vImageBuffer_Init) aligns rowBytes to
++	// twice the line size it reads from here, so with none every rowBytes came out 0 (upstream a03e0c31, for x86).
++	// Report the host's smallest data cache line: CTR_EL0.DminLine is its log2 in 4-byte words. EL0 may read CTR_EL0;
++	// Linux emulates the read where the CPU traps it.
++	{
++		uint64_t ctr;
++		__asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
++		unsigned int line = 4u << ((ctr >> 16) & 0xf);
++		caps |= line >= 128 ? kCache128 : line <= 32 ? kCache32 : kCache64;
++	}
++
+ #else /* x86 */
+ 	{
+ 		union cpu_flags1 eax;
+@@ -208,6 +219,7 @@ uint64_t get_cpu_caps(void)
+ 		if (ebx.sgx)
+ 			caps |= kHasSGX;
+ 	}
++	caps |= kCache64;   // D312: x86-64 lines are 64 bytes (upstream a03e0c31)
+ #endif /* __aarch64__ */
+ 
+ 	return caps;
+-- 
+2.43.0
+
