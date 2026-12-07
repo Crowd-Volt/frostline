@@ -69,5 +69,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for local verification (`umask 002 && pyt
 
 ## Licensing & Notices
 
-- Frostline's project licence is currently **pending legal review** — see [LICENSE](LICENSE) (which also covers the GPL-3.0 / APSL-2.0 / ISC Darling core).
+- Frostline's own code is licensed under the **GNU General Public License, version 3 only** (`GPL-3.0-only`); the text is in [COPYING](COPYING).
+- [LICENSE](LICENSE) says what that covers and what it does not: changes to third-party code stay under that code's licence, and the Darling core is GPL-3.0 with APSL-2.0 and ISC parts.
 - Third-party components and attributions are listed in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).

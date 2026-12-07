@@ -65,4 +65,4 @@ See [canon/ci/FAST-LANE.md](canon/ci/FAST-LANE.md) for details.
 
 ## Licence
 
-Frostline's final project licence is pending legal review (see [LICENSE](LICENSE)). By submitting a pull request, you confirm that you have the right to contribute your changes and that they may be distributed under the licence the project adopts.
+Frostline's own code is licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`, text in [COPYING](COPYING)). By submitting a pull request, you confirm that you have the right to contribute your changes and that they may be distributed under GPL-3.0-only. A change to third-party code (a Darling, Indium or mDNSResponder patch, or a modified upstream file) is contributed under the licence of the file it changes; [LICENSE](LICENSE) lists them.

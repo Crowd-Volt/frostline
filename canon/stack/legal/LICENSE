@@ -1,11 +1,31 @@
 Frostline: licences
 ===================
 
-DRAFT FOR LEGAL REVIEW. Frostline is in a private, invite-only alpha. Nothing in this repository or kit is published.
+Frostline is in a private, invite-only alpha. Nothing in this repository or kit is published. Sections 2 and 3 are a
+draft for legal review.
 
 1. Frostline's own code
-   Everything that is not listed in 2 or in THIRD-PARTY-NOTICES.
-   Licence: TODO(founder/lawyer). Not chosen yet.
+   Everything that is not listed in 2, in 3 or in THIRD-PARTY-NOTICES.
+   Licence: GNU General Public License, version 3 only (SPDX: GPL-3.0-only). Its text is below (and, alone, in the
+   source repository's COPYING).
+   Copyright (C) the Frostline authors.
+
+   Not covered by this section:
+   - changes Frostline makes to third-party code (the Darling series in canon/darling/series, the Indium patches in
+     runtime/indium-metal, the mDNSResponder patches in runtime/arm-dnssd, and every other patch or modified copy of
+     an upstream file) are under the licence of the file they change, so they can go back upstream;
+   - a file whose own header or a NOTICE file in its folder names another licence keeps that licence. Today:
+     third-party code: runtime/indium-metal/third_party/astcenc (Apache-2.0, its LICENSE.txt), canon/go/vendor (each
+     module's LICENSE), canon/darling/tests/identity/fixtures (unmodified darlingserver files, GPL-3.0-or-later per
+     their headers), runtime/*/baseline/source files listed in NOTICE-darling.md (darlingserver, GPL-3.0);
+     runtime/arm-tpidrro-kernel (a Linux kernel patch prototype: the patch, as Linux, and the files whose header says
+     GPL-2.0);
+     upstream Indium's own test in runtime/indium-metal/lab/tests/viewport-origin (0BSD) and its unchanged
+     runtime/indium-metal/msl/make-metallib.py (0BSD; "the LICENSE file at the root" in its header is Indium's);
+     test fixtures that WebKit's ANGLE (BSD-3-Clause) generated: runtime/indium-metal/msl/tests/angle-*.metal;
+     Frostline files that their header marks with a permissive licence: 0BSD in runtime/indium-metal/msl,
+     runtime/indium-metal/census, runtime/indium-metal/lab, canon/darling/tests and canon/valtools/indium-metal-lab;
+     MIT in canon/valtools/lab3-v58/fixture; CC0 for the content in canon/stack/scoreboard/fixtures.
 
 2. The Darling fork (the "core")
    A Frostline kit runs a modified Darling (https://www.darlinghq.org, upstream kkHAIKE/darling commit b91f0948, the base
