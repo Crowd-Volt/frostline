@@ -67,12 +67,50 @@ int main(void) {
 '''
 
 
+OS_LOG_PROGRAM = r'''
+#include <stdio.h>
+#include <string.h>
+#include "spawn_env.h"
+
+/* one job's os_log environment from a base that carries the given entries (NULL-terminated) */
+static void show(const char *name, const char *tag, char **base) {
+    int n = 0; while (base[n]) n++;
+    struct denv e;
+    if (denv_init(&e, base, n, 8)) { printf("%s init-failed\n", name); return; }
+    int rc = denv_set_os_log_mode(&e, tag);
+    const char *m = denv_get(&e, "OS_ACTIVITY_MODE"), *dt = denv_get(&e, "OS_ACTIVITY_DT_MODE");
+    printf("%s rc=%d mode=%s dt=%s\n", name, rc, m ? m : "-", dt ? dt : "-");
+    denv_release(&e);
+}
+
+int main(void) {
+    char *plain[] = {"PATH=/usr/bin", NULL};
+    char *inherited[] = {"PATH=/usr/bin", "OS_ACTIVITY_MODE=disable", NULL};
+    char *logs[] = {"OS_ACTIVITY_MODE=disable", "LINUX_DISPLAY_DAEMON_LOGS=trustd,geod", NULL};
+    char *debug[] = {"OS_ACTIVITY_MODE=disable", "LINUX_DISPLAY_DAEMON_LOGS=trustd,geod", "LINUX_DISPLAY_DAEMON_DEBUG_LOGS=geod", NULL};
+    char *prefix[] = {"LINUX_DISPLAY_DAEMON_LOGS=geodx,geo", "LINUX_DISPLAY_DAEMON_DEBUG_LOGS=geodx", NULL};
+    show("daemon-no-base-mode", "geod", plain);
+    show("daemon-inherited", "geod", inherited);
+    show("view-service", "vs_safari", inherited);
+    show("securityd", "securityd", inherited);
+    show("listed", "geod", logs);
+    show("listed-debug", "geod", debug);
+    show("listed-other-debug", "trustd", debug);
+    show("not-listed", "locationd", debug);
+    show("prefix-is-not-a-match", "geod", prefix);
+    char *full[] = {"A=1", NULL};
+    struct denv e; denv_init(&e, full, 1, 0);   /* no room: the job is refused, never started with a stream */
+    printf("vector-full rc=%d\n", denv_set_os_log_mode(&e, "geod")); denv_release(&e);
+    return 0;
+}
+'''
+
+
 class SpawnEnvTest(unittest.TestCase):
-    @unittest.skipUnless(shutil.which('cc'), 'no host cc')
-    def test_ownership_and_indium_table(self):
+    def build_and_run(self, program):
         with tempfile.TemporaryDirectory() as d:
             src = Path(d) / 't.c'; exe = Path(d) / 't'
-            src.write_text(PROGRAM)
+            src.write_text(program)
             build = subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-g',
                                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', str(HERE.parent),
                                     str(src), '-o', str(exe)], capture_output=True, text=True)
@@ -80,9 +118,30 @@ class SpawnEnvTest(unittest.TestCase):
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60,
                                  env={'ASAN_OPTIONS': 'detect_leaks=1', 'PATH': '/usr/bin:/bin'})
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            lines = dict(l.split(' ', 1) for l in run.stdout.splitlines())
-            self.assertEqual(set(lines), {'not-this-job', 'empty-value', 'layer', 'refused-path', 'vector-full', 'malloc-fails-2nd'})
-            self.assertTrue(all(v.endswith(' ok') for v in lines.values()), run.stdout)
+            return dict(l.split(' ', 1) for l in run.stdout.splitlines())
+
+    @unittest.skipUnless(shutil.which('cc'), 'no host cc')
+    def test_ownership_and_indium_table(self):
+        lines = self.build_and_run(PROGRAM)
+        self.assertEqual(set(lines), {'not-this-job', 'empty-value', 'layer', 'refused-path', 'vector-full', 'malloc-fails-2nd'})
+        self.assertTrue(all(v.endswith(' ok') for v in lines.values()), lines)
+
+    @unittest.skipUnless(shutil.which('cc'), 'no host cc')
+    def test_every_job_runs_os_log_without_a_stream(self):
+        """parity-mapkit: a hosted daemon streamed every os_log line (debug included) to the diagnosticd stub, one synchronous send
+        each; geod's networking worker stalled behind them and MapKit drew no tiles. Only a DAEMON_LOGS job keeps os_log, on stderr."""
+        self.assertEqual(self.build_and_run(OS_LOG_PROGRAM), {
+            'daemon-no-base-mode': 'rc=0 mode=disable dt=-',
+            'daemon-inherited': 'rc=0 mode=disable dt=-',
+            'view-service': 'rc=0 mode=disable dt=-',
+            'securityd': 'rc=0 mode=disable dt=-',
+            'listed': 'rc=0 mode=- dt=YES',
+            'listed-debug': 'rc=0 mode=debug dt=YES',
+            'listed-other-debug': 'rc=0 mode=- dt=YES',
+            'not-listed': 'rc=0 mode=disable dt=-',
+            'prefix-is-not-a-match': 'rc=0 mode=disable dt=-',
+            'vector-full': 'rc=-1',
+        })
 
 
 if __name__ == '__main__':

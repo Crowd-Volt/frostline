@@ -14,7 +14,8 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
 - **Only arm64 iOS simulator builds run.** Device, TestFlight and App Store builds do not.
 - **Drawing is on the CPU.** Heavy 3D scenes run at the CPU renderer's speed, and a moving screen can drop frames. For
   every frame of an animation, start the device with `frostline up APP --time-scale 8`.
-- **Maps (MapKit)** can show the loading grid in place of map tiles. Overlays that the app draws itself do draw.
+- **Maps (MapKit)** on a device's first look at a region shows the loading grid for a few seconds while it downloads that
+  region's map resources; the tiles then draw. Overlays that the app draws itself draw at once.
 - **WebGL in web views starts off:** until an app has asked for it, `canvas.getContext('webgl')` and `'webgl2'` return
   `null`, so three.js and model viewers in a `WKWebView` (also React Native WebViews) stay blank in its first launch.
   Frostline remembers the first refused request: the next `look` says so (`look --out` does not; `down` does when no

@@ -81,4 +81,37 @@ static int denv_add_uitarget_indium(struct denv *e, const char *uind, int *added
     }
     return 0;
 }
+
+/* 1 when tag is one entry of the comma list (NULL or empty: no) */
+static int denv_tag_listed(const char *list, const char *tag) {
+    size_t tl = strlen(tag);
+    for (const char *q = list; q && *q;) {
+        const char *qe = strchr(q, ',');
+        size_t n = qe ? (size_t)(qe - q) : strlen(q);
+        if (n == tl && !strncmp(q, tag, n)) return 1;
+        q = qe ? qe + 1 : NULL;
+    }
+    return 0;
+}
+
+/* The os_log mode of a hosted job (launcher.c daemon_spawn). Every job runs with OS_ACTIVITY_MODE=disable, as the app child
+ * does (run.py): no diagnosticd runs under Frostline, and the simulator's libsystem_trace otherwise streams every message,
+ * debug ones included, as a synchronous xpc_pipe_simpleroutine send per line to DisplayHost's diagnosticd stub, which drops
+ * it unread. MEASURED (parity-mapkit, lab 7, 4.38.31): geod's one networking-workloop worker sat in
+ * _os_activity_stream_reflect -> _xpc_pipe_simpleroutine under boringssl's and Network's debug lines in 4 of 4 stack
+ * snapshots over 15 s, while ~100 of its sockets held up to 2.4 MB unread; its tile requests timed out (-1001) and MapKit drew
+ * the empty grid. lab 2 C69 measured the same for SafariViewService (20-60 s per keyboard bring-up) and turned it off for
+ * view services only; this replaces that and the UI-test target's own setting.
+ * A diagnostic job named in LINUX_DISPLAY_DAEMON_LOGS (run.py --daemon-logs) mirrors its os_log to stderr instead
+ * (OS_ACTIVITY_DT_MODE=YES, mode unset), with info and debug messages too when also named in
+ * LINUX_DISPLAY_DAEMON_DEBUG_LOGS (OS_ACTIVITY_MODE=debug). 0, or -1 when the vector is full or there is no memory. */
+static int denv_set_os_log_mode(struct denv *e, const char *tag) {
+    if (!denv_tag_listed(denv_get(e, "LINUX_DISPLAY_DAEMON_LOGS"), tag))
+        return denv_set(e, "OS_ACTIVITY_MODE", "disable");
+    denv_unset(e, "OS_ACTIVITY_MODE");
+    if (denv_set(e, "OS_ACTIVITY_DT_MODE", "YES")) return -1;
+    if (denv_tag_listed(denv_get(e, "LINUX_DISPLAY_DAEMON_DEBUG_LOGS"), tag))
+        return denv_set(e, "OS_ACTIVITY_MODE", "debug");
+    return 0;
+}
 #endif

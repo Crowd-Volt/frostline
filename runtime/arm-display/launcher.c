@@ -284,7 +284,6 @@ static long daemon_spawn(int idx) {
     /* lab 2 C153: + launch environment; C180: + Indium. lab 2 t70: every failure below leaves through env_fail (denv_release). */
     if(denv_init(&e,daemon_env_snapshot,daemon_env_n,47+DAEMON_OPT_ENV_MAX)){pthread_mutex_unlock(&daemon_env_lock);return -15;}
     {
-      denv_unset(&e,"OS_ACTIVITY_MODE");
       /* lab 4 L4-0005 (canon P164): cfprefsd is the preferences daemon itself; it never runs CF's in-process direct mode. */
       if(!strcmp(tag,"cfprefsd"))denv_unset(&e,"__CFPREFERENCES_AVOID_DAEMON");
       /* w3-fixes r6: an application job (a UI test's app under test) uses the genuine cfprefsd, as the app child of `up` does
@@ -398,7 +397,6 @@ static long daemon_spawn(int idx) {
       /* lab 2 C96 (W4-16): the hosted tree channel (text_input.m, per pid) in every view-service job */
       const char *uirole=denv_get(&e,"XPC_SERVICE_NAME"),*uiopt=denv_get(&e,"LINUX_DISPLAY_UITEST_APP_UI");
       int top_ui=uiopt&&!strcmp(uiopt,"1")&&uirole&&!strncmp(uirole,"UIKitApplication:",17);
-      if(top_ui&&denv_set(&e,"OS_ACTIVITY_MODE","disable")){goto env_fail;}
       /* lab 2 t152 point 3: this job (the UI test's app under test) is the only process the scene-client shim may act
        * in; it carries the marker and nothing else does. FROSTLINE_SCENE_CLIENT=0 (device env, from the caller's child
        * env form) keeps the switch off. */
@@ -446,27 +444,13 @@ static long daemon_spawn(int idx) {
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
           if(w<0||(size_t)w>=sizeof(ins)-used){goto env_fail;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){goto env_fail;} }
-      /* lab 2 L2-SS-0012 (diagnostic): LINUX_DISPLAY_DAEMON_LOGS=<tag,...> mirrors those daemons' os_log to their stderr
-       * (libsystem_trace OS_ACTIVITY_DT_MODE, as under Xcode); every other daemon is unchanged. */
-      int dt_mode=0; { const char *dl=denv_get(&e,"LINUX_DISPLAY_DAEMON_LOGS"); size_t tl=strlen(tag);
-        for(const char *q=dl;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q);
-          if(n==tl&&!strncmp(q,tag,n))dt_mode=1; q=qe?qe+1:NULL; } }
-      if(dt_mode)denv_set(&e,"OS_ACTIVITY_DT_MODE","YES");
-      /* lab 2 t50 (diagnostic): LINUX_DISPLAY_DAEMON_DEBUG_LOGS=<tag,...> (a subset of the above) also turns on that daemon's info and
-       * debug messages (libsystem_trace OS_ACTIVITY_MODE=debug), that daemon only */
-      if(dt_mode){ const char *dd=denv_get(&e,"LINUX_DISPLAY_DAEMON_DEBUG_LOGS"); size_t tl=strlen(tag);
-        for(const char *q=dd;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q);
-          if(n==tl&&!strncmp(q,tag,n)){ denv_set(&e,"OS_ACTIVITY_MODE","debug"); break; } q=qe?qe+1:NULL; } }
+      /* os_log of every job: no stream unless the job is a diagnostic DAEMON_LOGS one (spawn_env.h denv_set_os_log_mode). */
+      if(denv_set_os_log_mode(&e,tag)){goto env_fail;}
       /* lab 2 C95: an extension job gets its launch request's environment (RBSLaunchContext environment, e.g. ExtensionKit's
        * EXTENSION_KIT_EXTENSION_TYPE and BoardServices' BSServiceDomains), as runningboardd puts it in the launchd job */
       if(sp->ext) for(char *q=sp->extenv;q&&*q;){ char *nl=strchr(q,'\n'); size_t n=nl?(size_t)(nl-q):strlen(q); char kv[1024];
         if(n&&n<sizeof(kv)){ memcpy(kv,q,n); kv[n]=0; char *eq=strchr(kv,'='); if(eq&&eq!=kv){ *eq=0; denv_set(&e,kv,eq+1); } }
         q=nl?nl+1:NULL; }
-      /* lab 2 C69: a view-service job is an app process (UIKit, its own scene), so it runs like the app child: no os_log stream
-       * (run.py sets OS_ACTIVITY_MODE=disable for the app). MEASURED t25 ic9: with streaming on, SafariViewService's main thread
-       * spent 20-60 s per keyboard bring-up in _os_activity_stream_reflect -> _xpc_pipe_simpleroutine (AssistantServices'
-       * AFPreferences debug lines, one synchronous send each). The larger cost was the dictation loop that run.py's managed seed ends. */
-      else if(!strncmp(tag,"vs_",3))denv_set(&e,"OS_ACTIVITY_MODE","disable");
       /* lab 2 C71 (EXPERIMENT, viewsvc): dyld_sim resolves cryptex frameworks (SafariServices, SafariCore, AuthenticationServices,
        * WebKit ...) under its fixed cryptex prefix in the derived binary tree, whose framework directories hold only Info.plist and
        * the binary. Their CFBundles then have no localizations and every lookup returns SafariCore's "localized string not found"

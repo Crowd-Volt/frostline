@@ -645,8 +645,8 @@ void linux_display_reserve_service(const char *name) {
  else fprintf(stderr,"linux-display reserved-service name=%s\n",name);
 }
 /* canon4.2 (lab 3 verdict15 0124) diagnosticd stub (LINUX_DISPLAY_DIAGNOSTICD_STUB=1, launcher.c). No diagnosticd
- * runs under Frostline. The simulator's libsystem_trace streams every os_log of a daemon that has OS_ACTIVITY_MODE unset
- * (securityd, trustd) through _os_trace_diagnosticd_pipe: xpc_pipe_create("com.apple.diagnosticd") and one-way
+ * runs under Frostline. The simulator's libsystem_trace streams every os_log of a process that has OS_ACTIVITY_MODE unset
+ * (since parity-mapkit only a diagnostic DAEMON_LOGS job: spawn_env.h denv_set_os_log_mode) through _os_trace_diagnosticd_pipe: xpc_pipe_create("com.apple.diagnosticd") and one-way
  * xpc_pipe_simpleroutine sends. A failed lookup is not cached, so every log line repeated the bootstrap lookup
  * (about 2,000/s from securityd, lab 3 run 64). The provider reserves the name (it owns the receive right, exactly
  * like a reserved job name before check-in) and this thread receives and destroys each message: libtrace keeps its
@@ -1778,8 +1778,8 @@ static void *registry_main(void *unused) {
    * and logged below, only without a per-request evidence file. The harness
    * limits runtime and the request count stays finite.
    * This changes storage/work accounting, not service admission or replies. */
-  /* P33: securityd (which needs OS_ACTIVITY_MODE unset; with it disabled it aborts in its workloop) looks up the
-   * absent com.apple.diagnosticd about 900 times a second, about 1.05M requests in a 20-minute session. The bound only
+  /* P33: securityd, then run with OS_ACTIVITY_MODE unset, looked up the absent com.apple.diagnosticd about 900 times a
+   * second, about 1.05M requests in a 20-minute session (every job now runs it disabled: spawn_env.h). The bound only
    * keeps the count finite (evidence files stop at 16384 above), so it is raised past any harness session. */
   if(request_index>8388608)die("bootstrap-request-bound",1);
   size_t length=raw.h.msgh_size+52;
