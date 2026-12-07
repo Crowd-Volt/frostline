@@ -1530,9 +1530,10 @@ def _cmd_test(
             host, cfg, iname
         )  # active-density r7: UI tests read the device's pixels
 
+        same_ctx = None
+        app_run = None
+        stop = "no-runner"
         try:
-            same_ctx = None
-            app_run = None
             while (
                 host.time.time() < t0 + 240 * max(1, getattr(a, "time_scale", 1) or 1)
                 and alive(iname)
@@ -1586,7 +1587,6 @@ def _cmd_test(
             tsn = max(
                 1, getattr(a, "time_scale", 1) or 1
             )  # lab 3 v61 L3-0331: the bounds are app seconds
-            stop = "no-runner"
             if app_run and not blocked:
                 stop = ft.watch(
                     app_run,
@@ -1600,37 +1600,37 @@ def _cmd_test(
                 )
         finally:
             pixels.close()
-        note(f"iteration {iname} stop={stop} app_run={app_run}")
-        try:  # the Go core's `down`, through the front (the device's own stop, whatever session runs there)
-            downed = host.subprocess.run(
-                host.via_front(
-                    [sys.executable, "-B", str(Path(host.entry_file).resolve())]
-                    + (["--device", host.DEVICE] if host.DEVICE else []),
-                    [
-                        "down",
-                        "--json",
-                        "--timeout",
-                        "300",
-                        "--why",
-                        "test: the iteration is over",
-                    ],
-                ),
-                capture_output=True,
-                text=True,
-                stdin=host.subprocess.DEVNULL,
-                timeout=420,
-            )
-            if downed.returncode:
-                note(
-                    f"down: exit {downed.returncode} {(downed.stdout or downed.stderr)[-200:]}"
+            note(f"iteration {iname} stop={stop} app_run={app_run}")
+            try:  # the Go core's `down`, through the front (the device's own stop, whatever session runs there)
+                downed = host.subprocess.run(
+                    host.via_front(
+                        [sys.executable, "-B", str(Path(host.entry_file).resolve())]
+                        + (["--device", host.DEVICE] if host.DEVICE else []),
+                        [
+                            "down",
+                            "--json",
+                            "--timeout",
+                            "300",
+                            "--why",
+                            "test: the iteration is over",
+                        ],
+                    ),
+                    capture_output=True,
+                    text=True,
+                    stdin=host.subprocess.DEVNULL,
+                    timeout=420,
                 )
-        except (OSError, host.subprocess.TimeoutExpired) as error:
-            note(f"down: {type(error).__name__}")
-        if same_ctx is not None:
-            try:
-                same_ctx.__exit__(None, None, None)
-            except OSError:
-                pass  # the prefix went with the device
+                if downed.returncode:
+                    note(
+                        f"down: exit {downed.returncode} {(downed.stdout or downed.stderr)[-200:]}"
+                    )
+            except (OSError, host.subprocess.TimeoutExpired) as error:
+                note(f"down: {type(error).__name__}")
+            if same_ctx is not None:
+                try:
+                    same_ctx.__exit__(None, None, None)
+                except OSError:
+                    pass  # the prefix went with the device
         if blocked:
             note(
                 f"iteration {iname}: the launch stopped before the test runner started: {blocked}"
