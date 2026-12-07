@@ -1,7 +1,6 @@
 package hostfacts
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,53 +43,20 @@ func readBounded(path string, limit int64) ([]byte, error) {
 	return b, nil
 }
 
-// SupervisorLiveness reads what frostline_core.supervisor_alive reads: the boot id, the supervisor's command line and
-// whether its process is running (not a zombie). Unreadable answers are false: never a live supervisor by default.
+// SupervisorLiveness reads what frostline_core.supervisor_alive reads: the boot id, the supervisor's command line and stat
+// (status.ProcLiveness judges them). Unreadable answers are false: never a live supervisor by default.
 func SupervisorLiveness(pid int, sessionID string) status.Liveness {
-	var l status.Liveness
+	var boot string
 	if b, err := readBounded("/proc/sys/kernel/random/boot_id", 4096); err == nil {
-		l.BootID = strings.TrimSpace(string(b))
+		boot = strings.TrimSpace(string(b))
 	}
 	if pid <= 0 || sessionID == "" {
-		return l
+		return status.Liveness{BootID: boot}
 	}
 	proc := "/proc/" + strconv.Itoa(pid)
-	if b, err := readBounded(proc+"/cmdline", procLimit); err == nil {
-		l.Matches = SupervisorCmdline(b, sessionID)
-	}
-	if b, err := readBounded(proc+"/stat", procLimit); err == nil {
-		l.Running = procRunning(b)
-	}
-	return l
-}
-
-// SupervisorCmdline is supervisor_alive's command-line rule: an argument ending in frostline.py, the _supervise verb and
-// the session id as whole arguments.
-func SupervisorCmdline(cmdline []byte, sessionID string) bool {
-	args := bytes.Split(cmdline, []byte{0})
-	if len(args) > 0 && len(args[len(args)-1]) == 0 {
-		args = args[:len(args)-1]
-	}
-	var script, verb, id bool
-	for _, a := range args {
-		script = script || bytes.HasSuffix(a, []byte("frostline.py"))
-		verb = verb || string(a) == "_supervise"
-		id = id || string(a) == sessionID
-	}
-	return script && verb && id
-}
-
-// procRunning is frostline_core._pid_running: the state after the command name is not Z, X or missing.
-func procRunning(stat []byte) bool {
-	i := bytes.LastIndexByte(stat, ')')
-	if i < 0 || i+2 >= len(stat) {
-		return false
-	}
-	switch stat[i+2] {
-	case 'Z', 'X':
-		return false
-	}
-	return true
+	cmdline, _ := readBounded(proc+"/cmdline", procLimit) // nil when unreadable; read and empty during an execve
+	stat, _ := readBounded(proc+"/stat", procLimit)
+	return status.ProcLiveness(boot, cmdline, stat, sessionID)
 }
 
 // ErrProfiles means the kit's device profiles could not be listed.

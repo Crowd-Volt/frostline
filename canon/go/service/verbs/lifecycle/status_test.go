@@ -394,8 +394,13 @@ func TestHumanLinesOfBuiltBodiesMatchThePythonGolden(t *testing.T) {
 		if text := strings.TrimSuffix(out.String(), "\n"); text != "" {
 			lines = strings.Split(text, "\n")
 		}
-		if !reflect.DeepEqual(lines, g.Built[i].Lines) {
-			t.Errorf("case %d:\n go %q\n py %q", i, lines, g.Built[i].Lines)
+		want := g.Built[i].Lines
+		if b.session != nil && b.session["state"] != "failed" && !b.alive && len(want) == 1 && strings.HasSuffix(want[0], " failed.") {
+			// the one deliberate change from Python: a failed answer says why (BUG-up-failed-no-reason)
+			want = []string{strings.TrimSuffix(want[0], ".") + ": supervisor exited before cleanup."}
+		}
+		if !reflect.DeepEqual(lines, want) {
+			t.Errorf("case %d:\n go %q\n py %q", i, lines, want)
 		}
 	}
 }

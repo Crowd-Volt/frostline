@@ -478,7 +478,7 @@ func (r *waitRun) session(ctx context.Context) (*waitSession, error) {
 	if parsed.PID > 0 && alive { // a supervisor that is already gone has nothing to wake the wait with
 		r.pids = append(r.pids, parsed.PID)
 	}
-	recorded, _ := status.EffectiveState(parsed, l, alive, now)
+	recorded := status.EffectiveState(parsed, l, alive, now).Recorded
 	var doc map[string]any
 	_ = json.Unmarshal(sess.Raw, &doc)
 	r.scale = status.TimeScaleN(parsed, recorded)

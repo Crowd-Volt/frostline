@@ -3,42 +3,19 @@ package hostfacts
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"frostline/domain/status"
 )
 
-func TestSupervisorCmdlineNeedsTheScriptTheVerbAndTheExactSession(t *testing.T) {
-	for _, tc := range []struct {
-		cmdline string
-		want    bool
-	}{
-		{"python3\x00/kit/stack/tools/frostline.py\x00_supervise\x00s1\x00", true},
-		{"python3\x00/kit/stack/tools/frostline.py\x00--device\x00d1\x00_supervise\x00s1", true},
-		{"python3\x00/kit/stack/tools/frostline.py\x00_supervise\x00s10\x00", false},
-		{"python3\x00/kit/stack/tools/frostline.py\x00tap\x00s1\x00", false},
-		{"python3\x00/kit/frostline.pyc\x00_supervise\x00s1\x00", false},
-		{"sleep\x00_supervise s1 frostline.py\x00", false},
-		{"", false},
-	} {
-		if got := SupervisorCmdline([]byte(tc.cmdline), "s1"); got != tc.want {
-			t.Errorf("%q: %v", tc.cmdline, got)
-		}
-	}
-}
-
-func TestProcRunningRefusesZombiesAndTruncatedStat(t *testing.T) {
-	for stat, want := range map[string]bool{
-		"7 (python3) S 1 7": true, "7 (a) b) R 1": true, "7 (python3) Z 1": false, "7 (python3) X 1": false,
-		"7 (python3)": false, "garbage": false,
-	} {
-		if got := procRunning([]byte(stat)); got != want {
-			t.Errorf("%q: %v", stat, got)
-		}
-	}
-	if l := SupervisorLiveness(os.Getpid(), "no-such-session"); !l.Running || l.Matches || l.BootID == "" {
+func TestSupervisorLivenessReadsProc(t *testing.T) {
+	if l := SupervisorLiveness(os.Getpid(), "no-such-session"); !l.Running || l.Matches || l.InExec || l.BootID == "" {
 		t.Fatalf("this process: %+v", l)
 	}
-	if l := SupervisorLiveness(0, "s1"); l.Running || l.Matches {
+	if l := SupervisorLiveness(0, "s1"); l.Running || l.Matches || l.InExec {
 		t.Fatalf("pid 0: %+v", l)
 	}
 }
@@ -108,5 +85,38 @@ func TestReadProfilesPastTheBoundStillAnswers(t *testing.T) {
 	got, err := ReadProfiles(home)
 	if err != nil || len(got) != maxProfiles {
 		t.Fatalf("%d %v", len(got), err)
+	}
+}
+
+// BUG-up-failed-no-reason, on the host: a supervisor that goes through execve (as it does when it parks as the Go worker, just
+// after ready) is alive in every read of /proc, including the reads that land inside an execve, where its command line is
+// empty. The fake supervisor is a script named frostline.py that execs itself in a loop with `_supervise SID`.
+func TestASupervisorInExecveIsAliveInEveryRead(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "frostline.py")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec \"$0\" \"$@\"\n"), 0o700); err != nil { //nolint:gosec // the test's own script
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), script, "_supervise", "s1") //nolint:gosec // the test's own script
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	sess := &status.Session{ID: "s1", State: "ready", PID: cmd.Process.Pid, Run: "/r"} // no supervisor_t: past the grace window
+	inExec, reads := 0, 0
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline) && inExec < 20; reads++ {
+		l := SupervisorLiveness(cmd.Process.Pid, "s1")
+		sess.BootID = l.BootID
+		now := float64(time.Now().UnixNano()) / 1e9
+		if l.InExec {
+			inExec++
+		}
+		if got := status.Build(&status.Inputs{Session: sess, Liveness: l, Now: now}); got.State != "ready" {
+			t.Fatalf("read %d (%+v): state %s reason %s", reads, l, got.State, got.Reason)
+		}
+	}
+	t.Logf("%d reads, %d inside an execve", reads, inExec)
+	if inExec == 0 {
+		t.Skipf("no read landed inside an execve in %d reads; the race was not exercised", reads)
 	}
 }

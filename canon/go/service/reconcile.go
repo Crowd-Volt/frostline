@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
+	"frostline/domain/status"
 )
 
 // SessionRecords is the part of the state store Reconcile uses: the session documents and the compare-and-set merge.
@@ -32,27 +32,20 @@ type SessionRecord struct {
 	SupervisorPID int             `json:"supervisor_pid"`
 }
 
-// Verdict is Reconcile's judgement of one non-terminal session record.
-type Verdict int
+// Verdict is Reconcile's judgement of one non-terminal session record: the one orphan rule status also uses.
+type Verdict = status.Orphan
 
 // The verdicts: a record that is alive, or the reason a record is not.
 const (
-	Alive Verdict = iota
-	PreviousBoot
-	SupervisorGone
+	Alive          = status.NotOrphaned
+	PreviousBoot   = status.PreviousBoot
+	SupervisorGone = status.SupervisorGone
 )
 
-// why is the text frostline_core.read_session gave an orphaned record.
-func (v Verdict) why() string {
-	if v == PreviousBoot {
-		return "previous boot"
-	}
-	return "supervisor exited before cleanup"
-}
-
-// Judge is the liveness rule of a session record that is not ended or failed (frostline_core.read_session and
-// supervisor_alive, L4-0160/L4-0250): another boot, a supervisor that is gone (pid, command line, a 3 s grace for one just
-// started), or a record with no supervisor older than 600 s. Procfs is the /proc root.
+// Judge is the liveness rule of a session record that is not ended or failed (status.Supervisor's Alive and Orphan, the
+// rule of frostline_core.read_session and supervisor_alive, L4-0160/L4-0250/#1778): another boot, a supervisor that is gone
+// (pid, command line or an execve in flight, a 3 s grace for one just started), or a record with no supervisor older than
+// 600 s. Procfs is the /proc root.
 type Judge struct {
 	Now    time.Time
 	Procfs string
@@ -60,10 +53,7 @@ type Judge struct {
 }
 
 // SupervisorGraceS is how long a just-started supervisor counts as alive whatever its command line says.
-const SupervisorGraceS = 3.0
-
-// abandonedS is how long a record with no supervisor stays "launching".
-const abandonedS = 600.0
+const SupervisorGraceS = status.SupervisorGraceS
 
 func number(raw json.RawMessage) (float64, bool) {
 	var f float64
@@ -73,73 +63,35 @@ func number(raw json.RawMessage) (float64, bool) {
 	return f, true
 }
 
+func numberPtr(raw json.RawMessage) *float64 {
+	if f, ok := number(raw); ok {
+		return &f
+	}
+	return nil
+}
+
 // Judge reports Alive or why the record is not.
 func (j Judge) Judge(r *SessionRecord) Verdict {
-	if r.BootID != "" && j.BootID != "" && r.BootID != j.BootID {
-		return PreviousBoot
+	sup := status.Supervisor{StartedAt: numberPtr(r.SupervisorT), TUp: numberPtr(r.TUp), BootID: r.BootID, PID: r.SupervisorPID}
+	l := status.Liveness{BootID: j.BootID}
+	if r.SupervisorPID > 0 {
+		cmdline, stat := j.procFiles(r.SupervisorPID)
+		l = status.ProcLiveness(j.BootID, cmdline, stat, r.ID)
 	}
 	now := float64(j.Now.UnixNano()) / 1e9
-	if r.SupervisorPID <= 0 {
-		if t, ok := number(r.TUp); !ok || now-t >= abandonedS {
-			return SupervisorGone
-		}
-		return Alive
-	}
-	if j.supervisorCmdline(r) || j.inExec(r.SupervisorPID) {
-		return Alive
-	}
-	if t, ok := number(r.SupervisorT); ok && now-t >= 0 && now-t < SupervisorGraceS && j.running(r.SupervisorPID) {
-		return Alive
-	}
-	return SupervisorGone
+	return sup.Orphan(l, sup.Alive(l, now), now)
 }
 
-// supervisorCmdline is frostline_core.supervisor_alive's command-line rule: frostline.py, _supervise and the session id.
-func (j Judge) supervisorCmdline(r *SessionRecord) bool {
-	b, err := os.ReadFile(j.Procfs + "/" + strconv.Itoa(r.SupervisorPID) + "/cmdline")
-	if err != nil || len(b) == 0 {
-		return false
-	}
-	var script, supervise, id bool
-	for _, arg := range bytes.Split(bytes.TrimSuffix(b, []byte{0}), []byte{0}) {
-		script = script || strings.HasSuffix(string(arg), "frostline.py")
-		supervise = supervise || string(arg) == "_supervise"
-		id = id || string(arg) == r.ID
-	}
-	return script && supervise && id
-}
-
-// pfKthread is the kernel-thread bit of a process's stat flags.
-const pfKthread = 0x00200000
-
-// stat is the fields of /proc/PID/stat after the command: the state letter first, the flags seventh.
-func (j Judge) stat(pid int) []string {
-	b, err := os.ReadFile(j.Procfs + "/" + strconv.Itoa(pid) + "/stat")
+// procFiles reads a host process's /proc/<pid>/cmdline and stat, each nil when unreadable (a command line reads empty
+// during an execve).
+func (j Judge) procFiles(pid int) (cmdline, stat []byte) {
+	proc := j.Procfs + "/" + strconv.Itoa(pid)
+	cmdline, err := os.ReadFile(proc + "/cmdline") //nolint:gosec // a /proc path
 	if err != nil {
-		return nil
+		cmdline = nil
 	}
-	return strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
-}
-
-// running is true when the process exists and is not a zombie.
-func (j Judge) running(pid int) bool {
-	f := j.stat(pid)
-	return len(f) > 0 && f[0] != "Z" && f[0] != "X"
-}
-
-// inExec is true when the process is alive and its command line reads empty: an execve in flight, which the supervisor goes
-// through each time it parks as the Go worker or comes back (the Python rule's _pid_in_exec). A zombie and a kernel thread
-// read empty too, and neither is a supervisor.
-func (j Judge) inExec(pid int) bool {
-	if b, err := os.ReadFile(j.Procfs + "/" + strconv.Itoa(pid) + "/cmdline"); err != nil || len(b) != 0 {
-		return false
-	}
-	f := j.stat(pid)
-	if len(f) < 7 || !j.running(pid) {
-		return false
-	}
-	flags, err := strconv.ParseUint(f[6], 10, 64)
-	return err == nil && flags&pfKthread == 0
+	stat, _ = os.ReadFile(proc + "/stat") //nolint:gosec // a /proc path
+	return cmdline, stat
 }
 
 // Reconcile rebuilds the device picture from the store once at start (design 2.3): every session record that is not ended or
@@ -202,7 +154,7 @@ func Reconcile(ctx context.Context, book SessionRecords, owners OwnerLookup, jud
 			continue // the table refuses the Fault: not a phase that can be orphaned
 		}
 		doc := map[string]any{"id": r.ID, "state": lifecycle.LegacyState(next.Phase), "previous_state": r.State, "orphaned": true,
-			"why": v.why(), "fence": lifecycle.Fence{Generation: next.Session.Generation, AppEpoch: next.AppEpoch}}
+			"why": v.Why(), "fence": lifecycle.Fence{Generation: next.Session.Generation, AppEpoch: next.AppEpoch}}
 		body, _ := json.Marshal(doc)
 		expect := map[string]json.RawMessage{"state": mustJSON(r.State)}
 		for _, k := range []string{"supervisor_pid", "boot_id"} { // what was judged; a record without it must still lack it

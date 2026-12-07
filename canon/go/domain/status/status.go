@@ -82,6 +82,7 @@ type Session struct {
 	AppRun      model.GuestPath            `json:"app_run"`
 	Frames      model.GuestPath            `json:"frames"`
 	Reason      json.RawMessage            `json:"reason"`
+	Why         json.RawMessage            `json:"why"`
 	ReadyBy     json.RawMessage            `json:"ready_by"`
 	ReadyHold   json.RawMessage            `json:"ready_hold"`
 	ReadyReason json.RawMessage            `json:"ready_reason"`
@@ -312,50 +313,199 @@ func Round(x float64, digits int) float64 {
 
 func ended(state string) bool { return state == "ended" || state == "failed" }
 
-// Liveness is what the host knows about the session's supervisor.
+// Liveness is what the host knows about the session's supervisor (ProcLiveness builds it from /proc).
 type Liveness struct {
 	BootID string // the running kernel's boot id ("" when unreadable)
 	// Matches: /proc/<pid>/cmdline is `... frostline.py _supervise ... <id> ...` (frostline_core.supervisor_alive).
 	Matches bool
 	// Running: /proc/<pid> exists and is not a zombie (the L4-0250 grace window only).
 	Running bool
+	// InExec: the process is running, is not a kernel thread, and its command line reads empty: an execve in flight. The
+	// supervisor goes through one each time it parks as the Go worker (just after ready) or comes back
+	// (frostline_core._pid_in_exec, #1778).
+	InExec bool
 }
 
-// SupervisorAlive is frostline_core.supervisor_alive.
-func SupervisorAlive(s *Session, l Liveness, now float64) bool {
+// pfKthread is the kernel-thread bit of a process's stat flags.
+const pfKthread = 0x00200000
+
+// ProcLiveness is the one reading of a supervisor's /proc answers, for status and for the core's reconcile: cmdline and stat
+// are /proc/<pid>/cmdline and /proc/<pid>/stat as read, nil when unreadable. Unreadable answers are false: never a live
+// supervisor by default.
+func ProcLiveness(bootID string, cmdline, stat []byte, sessionID string) Liveness {
+	l := Liveness{BootID: bootID}
+	fields := statFields(stat)
+	l.Running = len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
+	if cmdline == nil || sessionID == "" {
+		return l
+	}
+	l.Matches = SupervisorCmdline(cmdline, sessionID)
+	if len(cmdline) == 0 && l.Running && len(fields) >= 7 {
+		flags, err := strconv.ParseUint(fields[6], 10, 64)
+		l.InExec = err == nil && flags&pfKthread == 0
+	}
+	return l
+}
+
+// statFields are the fields of /proc/PID/stat after the command: the state letter first, the flags seventh.
+func statFields(stat []byte) []string {
+	if len(stat) == 0 {
+		return nil
+	}
+	i := bytes.LastIndexByte(stat, ')')
+	if i < 0 {
+		return nil
+	}
+	return strings.Fields(string(stat[i+1:]))
+}
+
+// SupervisorCmdline is supervisor_alive's command-line rule: an argument ending in frostline.py, the _supervise verb and
+// the session id as whole arguments.
+func SupervisorCmdline(cmdline []byte, sessionID string) bool {
+	args := bytes.Split(cmdline, []byte{0})
+	if len(args) > 0 && len(args[len(args)-1]) == 0 {
+		args = args[:len(args)-1]
+	}
+	var script, verb, id bool
+	for _, a := range args {
+		script = script || bytes.HasSuffix(a, []byte("frostline.py"))
+		verb = verb || string(a) == "_supervise"
+		id = id || string(a) == sessionID
+	}
+	return script && verb && id
+}
+
+// Supervisor is what a session record says of its supervisor: the fields the liveness rule reads.
+type Supervisor struct {
+	StartedAt *float64 // supervisor_t
+	TUp       *float64 // t_up
+	BootID    string
+	PID       int
+}
+
+// Supervisor is the record's supervisor fields.
+func (s *Session) Supervisor() Supervisor {
+	return Supervisor{StartedAt: s.SupervisorT, TUp: s.TUp, BootID: s.BootID, PID: s.PID}
+}
+
+// Alive is frostline_core.supervisor_alive: the same boot, and the supervise command line at the pid, or an execve in flight
+// there, or a running process at the pid of a supervisor started less than SupervisorGraceS ago.
+func (s Supervisor) Alive(l Liveness, now float64) bool {
 	if s.BootID != "" && l.BootID != "" && s.BootID != l.BootID {
 		return false
 	}
-	if s.PID != 0 && l.Matches {
+	if s.PID > 0 && (l.Matches || l.InExec) {
 		return true
 	}
-	if s.SupervisorT == nil {
+	if s.StartedAt == nil {
 		return false
 	}
-	age := now - *s.SupervisorT
-	return age >= 0 && age < SupervisorGraceS && s.PID != 0 && l.Running
+	age := now - *s.StartedAt
+	return age >= 0 && age < SupervisorGraceS && s.PID > 0 && l.Running
+}
+
+// Orphan is why a record that is not ended or failed has no live session behind it (read_session's orphan rule, the core's
+// start reconcile): NotOrphaned, or the cause.
+type Orphan int
+
+// The orphan causes.
+const (
+	NotOrphaned Orphan = iota
+	PreviousBoot
+	SupervisorGone // a supervisor pid whose supervisor is not alive, or no supervisor pid 600 s after up
+)
+
+// Why is the text read_session and the core's reconcile give an orphaned record (its `why`).
+func (o Orphan) Why() string {
+	switch o {
+	case NotOrphaned:
+		return ""
+	case PreviousBoot:
+		return "previous boot"
+	case SupervisorGone: // the text below
+	}
+	return "supervisor exited before cleanup"
+}
+
+// Orphan judges a record that is not ended or failed: another boot, a supervisor pid whose supervisor is not alive, or no
+// supervisor pid 600 s after up.
+func (s Supervisor) Orphan(l Liveness, alive bool, now float64) Orphan {
+	switch {
+	case s.BootID != "" && l.BootID != "" && s.BootID != l.BootID:
+		return PreviousBoot
+	case s.PID > 0 && !alive, s.PID <= 0 && (s.TUp == nil || now-*s.TUp >= abandonAfterS):
+		return SupervisorGone
+	}
+	return NotOrphaned
+}
+
+// SupervisorAlive is frostline_core.supervisor_alive for a status session.
+func SupervisorAlive(s *Session, l Liveness, now float64) bool { return s.Supervisor().Alive(l, now) }
+
+// Failure is why a session is failed. Only this package makes one, and never an empty one, so a failed state always carries
+// its reason (BUG-up-failed-no-reason: status said failed, reason null, while the app ran).
+type Failure struct{ reason json.RawMessage }
+
+// Reason is the failure's reason as status reports it: the record's own value, or a text.
+func (f Failure) Reason() json.RawMessage { return f.reason }
+
+// unrecordedFailure is the reason of a record stored as failed that names none.
+const unrecordedFailure = "the session record says failed and names no reason"
+
+// Meaningful is true for a reason a person can read: a text that is not blank, or a non-empty value of another kind.
+func Meaningful(raw json.RawMessage) bool {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return strings.TrimSpace(text) != ""
+	}
+	return truthy(raw)
+}
+
+func textFailure(text string) Failure {
+	b, _ := json.Marshal(text)
+	return Failure{reason: b}
+}
+
+// failureOf is the reason a failed record carries: the record's own reason, else its `why` (the orphan verdict the core's
+// reconcile wrote), else the orphan verdict just judged, else that the record names none.
+func failureOf(s *Session, o Orphan) Failure {
+	switch {
+	case Meaningful(s.Reason):
+		return Failure{reason: s.Reason}
+	case Meaningful(s.Why):
+		return Failure{reason: s.Why}
+	case o != NotOrphaned:
+		return textFailure(o.Why())
+	}
+	return textFailure(unrecordedFailure)
+}
+
+// Effective is a record's state as the host sees it: Recorded is read_session's view (an orphaned record reads failed),
+// Shown is what status prints (a record whose supervisor is not alive is orphaned). Failure is set whenever either is failed.
+type Effective struct {
+	Failure  *Failure
+	Recorded string
+	Shown    string
 }
 
 // EffectiveState is read_session's orphan rewrite followed by status's own rule.
-func EffectiveState(s *Session, l Liveness, alive bool, now float64) (recorded, shown string) {
-	recorded = s.State
-	if !ended(recorded) {
-		rebooted := s.BootID != "" && l.BootID != "" && s.BootID != l.BootID
-		stale := s.PID != 0 && !alive
-		tUp := 0.0
-		if s.TUp != nil {
-			tUp = *s.TUp
-		}
-		abandoned := s.PID == 0 && now-tUp >= abandonAfterS
-		if rebooted || stale || abandoned {
-			recorded = "failed"
+func EffectiveState(s *Session, l Liveness, alive bool, now float64) Effective {
+	e := Effective{Recorded: s.State}
+	orphan := NotOrphaned
+	if !ended(e.Recorded) {
+		if orphan = s.Supervisor().Orphan(l, alive, now); orphan != NotOrphaned {
+			e.Recorded = "failed"
 		}
 	}
-	shown = recorded
-	if !alive && !ended(recorded) {
-		shown = "orphaned"
+	e.Shown = e.Recorded
+	if !alive && !ended(e.Recorded) {
+		e.Shown = "orphaned"
 	}
-	return recorded, shown
+	if e.Recorded == "failed" {
+		f := failureOf(s, orphan)
+		e.Failure = &f
+	}
+	return e
 }
 
 // truthy is Python truthiness for a JSON value.
@@ -561,7 +711,8 @@ func f64(v float64) *float64 { return &v }
 func Build(in *Inputs) Result {
 	s := in.Session
 	alive := SupervisorAlive(s, in.Liveness, in.Now)
-	recorded, shown := EffectiveState(s, in.Liveness, alive, in.Now)
+	eff := EffectiveState(s, in.Liveness, alive, in.Now)
+	recorded, shown := eff.Recorded, eff.Shown
 	run := s.Run
 	id, _ := json.Marshal(s.ID)
 	variant := json.RawMessage("null")
@@ -574,6 +725,9 @@ func Build(in *Inputs) Result {
 	}
 	out := Result{OK: true, Session: id, State: shown, Run: &run, Variant: variant, Profile: profile, Alive: &alive,
 		Reason: orNull(s.Reason), ReadyBy: orNull(s.ReadyBy), Device: in.Device, Label: json.RawMessage("null")}
+	if eff.Failure != nil { // a failed answer always says why
+		out.Reason = eff.Failure.Reason()
+	}
 	if alive && !ended(recorded) && recorded != "orphaned" {
 		var label string
 		if json.Unmarshal(s.Label, &label) == nil && present(s.Label) {

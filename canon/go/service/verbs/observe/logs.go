@@ -200,7 +200,7 @@ func (l *logsCall) currentSession(ctx context.Context) (rec *record, alive bool,
 	now := float64(l.Clock.Now().UnixNano()) / 1e9
 	liveness := l.Logs.Liveness(parsed.PID, parsed.ID)
 	alive = status.SupervisorAlive(parsed, liveness, now)
-	rec.State, _ = status.EffectiveState(parsed, liveness, alive, now)
+	rec.State = status.EffectiveState(parsed, liveness, alive, now).Recorded
 	return rec, alive, nil
 }
 

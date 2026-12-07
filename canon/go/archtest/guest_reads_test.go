@@ -330,10 +330,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadDeviceTypes",    // host: the kit own device profiles
 		"adapters/appstore/install.go:teamBox",                           // host: root's namespace record of this account, a fixed path
 		"adapters/hostfacts/settle_hold_linux.go:SettleHolder",           // host: the lock file a settle watch holds in its device's folder (the Python CLI waits on it)
-		"service/reconcile.go:supervisorCmdline",                         // host: /proc of the host supervisor
-		"service/reconcile.go:running",                                   // host: /proc of the host supervisor
-		"service/reconcile.go:stat",                                      // host: /proc of the host supervisor
-		"service/reconcile.go:inExec",                                    // host: /proc of the host supervisor
+		"service/reconcile.go:procFiles",                                 // host: /proc of the host supervisor
 		"service/reconcile.go:HostBootID",                                // host: the kernel's boot id
 		"service/verbs.go:LoadManifest",                                  // host: the kit's verb manifests
 		"cli/serve/builds.go:LoadBuilds",                                 // host: the kit's own client-build pin files

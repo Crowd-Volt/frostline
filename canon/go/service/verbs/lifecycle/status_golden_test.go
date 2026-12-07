@@ -77,7 +77,8 @@ func normalized(t *testing.T, raw json.RawMessage) any {
 	return v
 }
 
-func compareGolden(t *testing.T, i int, got *status.Result, want map[string]json.RawMessage) {
+// compareGolden compares one answer with Python's. failedWhy is the reason a failed answer gives where Python's said null.
+func compareGolden(t *testing.T, i int, got *status.Result, want map[string]json.RawMessage, failedWhy string) {
 	t.Helper()
 	b, err := json.Marshal(got)
 	if err != nil {
@@ -94,6 +95,12 @@ func compareGolden(t *testing.T, i int, got *status.Result, want map[string]json
 		pv, ok := want[k]
 		if !ok {
 			t.Errorf("case %d: Go reports %s=%s; Python does not", i, k, v)
+			continue
+		}
+		if k == "reason" && got.State == "failed" && string(pv) == "null" { // the one deliberate change: a failed answer says why
+			if why := normalized(t, v); why != failedWhy {
+				t.Errorf("case %d: a failed answer's reason %s, want %q", i, v, failedWhy)
+			}
 			continue
 		}
 		if a, b := normalized(t, v), normalized(t, pv); !reflect.DeepEqual(a, b) {
@@ -136,10 +143,14 @@ func TestStatusMatchesThePythonGolden(t *testing.T) {
 		// the fixture runs have no logs: status.py reads limits_hit 0 and no limits_note
 		got := status.Build(&status.Inputs{Session: s, Kit: kitOf(t, g.HostFacts.Out[i]), Device: c.Device, Profiles: profiles, Now: c.Now, Limits: &status.RunLimits{},
 			Liveness: status.Liveness{BootID: c.Boot, Matches: c.Matches, Running: c.Running}})
-		compareGolden(t, i, &got, g.HostFacts.Out[i])
+		why := "supervisor exited before cleanup"
+		if s.BootID != "" && c.Boot != "" && s.BootID != c.Boot {
+			why = "previous boot"
+		}
+		compareGolden(t, i, &got, g.HostFacts.Out[i], why)
 	}
 	noSession := status.NoSession(kitOf(t, g.NoSession.Out[0]), g.NoSession.In[0].Now)
-	compareGolden(t, 0, &noSession, g.NoSession.Out[0])
+	compareGolden(t, 0, &noSession, g.NoSession.Out[0], "")
 }
 
 type humanGolden struct {
