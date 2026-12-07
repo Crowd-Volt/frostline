@@ -66,11 +66,14 @@ guard in its own `if`.
    (`suite-1` .. `suite-N`, all of the runner's own account) come up one at a time; flows then run in parallel, the
    longest first, each on the device that frees first. Flows are chosen as Maestro chooses them (`flows:` globs,
    `includeTags`/`excludeTags`); a flow may `runFlow` any file inside the suite folder (`../common/login.yaml`), never
-   outside it. `--pin GLOB` runs flows that share fixture state one after another on the first device (it orders flows the config
+   outside it. `--pin GLOB` runs flows that share fixture state one after another on the first healthy device (a pin's retry runs on another; it orders flows the config
    chooses; a pin that matches none of them is refused). The order uses
    `--timings` (a previous run's `summary.json`), else 60 s per flow. A flow that ends for a reason other than a step
-   (the device, a timeout) runs once more on its device and counts as infra. The exit code is one flow's: 0 all passed,
-   11 a flow failed at a step, 2 a flow the engine refused, else the infra failure's code.
+   (the device, a timeout) runs once more, on another device when one is healthy, and counts as infra if that try fails too.
+   A device whose flows end that way within a minute on their first try, twice in a row, takes no more flows while
+   another device is healthy. The exit code is one flow's: 0 all passed, 11 a flow failed at a step, 2 a flow the engine
+   refused, else the infra failure's code. Every device whose up was tried goes down at the end, also after a failed up,
+   Ctrl-C, SIGTERM (a cancelled job, `docker stop`) or SIGHUP.
 4. Upload `OUT/junit.xml`, `OUT/summary.json`, `OUT/summary.txt` and `OUT/flows/` (each flow's report and pictures).
 
 Measure your own suite on your own runner: how long the reset, the app setup and the flows take, how the time splits
@@ -91,4 +94,5 @@ Prepare once, capture, start ephemeral runners from it:
 ## Gaps to know about
 
 - At most four local devices per machine.
-- A flow over its `--deadline` (default 240 s) is a failed flow (`timeout`); long flows on a loaded runner may need more.
+- A flow over its `--deadline` (default 240 s) ends with `timeout` and runs once more, then counts as infra; long flows on
+  a loaded runner may need more.

@@ -3,10 +3,13 @@ package suite
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +31,8 @@ type Env struct {
 }
 
 // Exit codes of a suite, as one flow's: 0 every flow passed, 11 a flow failed at a step, 2 a flow the engine refused (usage). A flow
-// that ended another way (the device, a timeout) is infra: it is run once more on its device, and the suite exits with its code.
+// that ended another way (the device, a timeout) is infra: it is run once more, on another device when one is healthy, and the suite
+// exits with its code.
 const (
 	exitPassed      = 0
 	exitStepFailed  = 11
@@ -52,6 +56,7 @@ type Up struct {
 
 // Attempt is one call of a flow.
 type Attempt struct {
+	Device  string  `json:"device,omitempty"`
 	Message string  `json:"message,omitempty"`
 	Code    int     `json:"exit"`
 	Seconds float64 `json:"seconds"`
@@ -96,6 +101,9 @@ type Summary struct {
 
 // Run runs the suite and writes its files. Its code is the suite's exit code.
 func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary, error) {
+	if len(flows) == 0 {
+		return 0, nil, errors.New("the suite has no flows")
+	}
 	if err := os.MkdirAll(filepath.Join(o.Output, "flows"), 0o755); err != nil { //nolint:gosec // the caller's own results folder
 		return 0, nil, fmt.Errorf("make the output folder: %w", err)
 	}
@@ -106,28 +114,31 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 	for i, f := range flows {
 		rows[i] = Row{File: f.Rel, Name: f.Name, Status: "not-run"}
 	}
-	var devices []string
+	var devices, started []string
 	if o.DryRun {
 		devices = []string{""}
 	} else {
+		defer func() {
+			// Every device whose up was tried goes down, even when the call was interrupted or the up failed half way: a CI job
+			// leaves nothing running. A down of a device that never came up is harmless, and only a live device's failed down is told.
+			downCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer cancel()
+			for _, d := range started {
+				if code, last := env.Call(downCtx, d, []string{"down"}, nil); code != 0 && slices.Contains(devices, d) {
+					env.Say(fmt.Sprintf("down %s: exit %d %s", d, code, message(last)))
+				}
+			}
+		}()
 		for i := 1; i <= o.Devices && ctx.Err() == nil; i++ { // one at a time: the core starts one device at a time
-			up := bringUp(ctx, env, DevicePrefix+fmt.Sprint(i), o.App)
+			name := DevicePrefix + fmt.Sprint(i)
+			started = append(started, name)
+			up := bringUp(ctx, env, name, o.App)
 			s.Ups = append(s.Ups, up)
 			if up.Code == 0 {
 				devices = append(devices, up.Device)
 			}
 		}
 		s.Live = append(s.Live, devices...)
-		defer func() {
-			// The devices go down even when the call was interrupted: a CI job leaves nothing running.
-			downCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-			defer cancel()
-			for _, d := range devices {
-				if code, last := env.Call(downCtx, d, []string{"down"}, nil); code != 0 {
-					env.Say(fmt.Sprintf("down %s: exit %d %s", d, code, message(last)))
-				}
-			}
-		}()
 	}
 	s.UpS = seconds(env.Now().Sub(start))
 	flowsStart := env.Now()
@@ -141,36 +152,43 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 		count(s)
 		return code, s, write(s)
 	}
-	queue := make(chan int, len(flows))
-	var pinned []int
+	p := newPool(devices)
 	for i, f := range flows {
 		if f.Pin && !o.DryRun {
-			pinned = append(pinned, i)
+			p.pins = append(p.pins, &work{i: i})
 		} else {
-			queue <- i
+			p.queue = append(p.queue, &work{i: i})
 		}
 	}
-	close(queue)
+	defer context.AfterFunc(ctx, p.wake)()
 	var wg sync.WaitGroup
-	for n, d := range devices {
+	for _, d := range devices {
 		wg.Add(1)
-		go func(device string, tail []int) {
+		go func(device string) {
 			defer wg.Done()
-			for i := range queue {
-				if ctx.Err() != nil {
+			for {
+				w, pin := p.next(ctx, device)
+				if w == nil {
 					return
 				}
-				rows[i] = runFlow(ctx, env, o, flows[i], device)
-			}
-			for _, i := range tail { // flows that share fixture state, one after another on the first device
-				if ctx.Err() != nil {
-					return
+				w.tries = append(w.tries, runTry(ctx, env, o, flows[w.i], device, len(w.tries)+1))
+				a := w.tries[len(w.tries)-1]
+				infra := !o.DryRun && ctx.Err() == nil && isInfra(a.Code)
+				retry := infra && len(w.tries) < 2
+				if !retry {
+					rows[w.i] = finishRow(env, o, flows[w.i], w.tries)
+				} else {
+					env.Say(fmt.Sprintf("RETRY   %s  %s exit %d %s; it runs once more, on another device if one is healthy", flows[w.i].Rel, device, a.Code,
+						clip(a.Message, 300)))
 				}
-				rows[i] = runFlow(ctx, env, o, flows[i], device)
+				p.settle(env, device, w, pin, retry)
 			}
-		}(d, map[bool][]int{true: pinned}[n == 0])
+		}(d)
 	}
 	wg.Wait()
+	for _, w := range p.left() { // interrupted before a retry: the flow's row is its last try
+		rows[w.i] = finishRow(env, o, flows[w.i], w.tries)
+	}
 	s.FlowsS = seconds(env.Now().Sub(flowsStart))
 	s.WallS = seconds(env.Now().Sub(start))
 	s.Flows = rows
@@ -209,32 +227,43 @@ func bringUp(ctx context.Context, env Env, device, app string) Up {
 	return up
 }
 
-// runFlow runs one flow on device, once more when it ended for a reason other than a step or a usage error.
-func runFlow(ctx context.Context, env Env, o *Options, f Flow, device string) Row {
-	row := Row{File: f.Rel, Name: f.Name, Device: device}
-	slug := strings.TrimSuffix(strings.ReplaceAll(f.Rel, "/", "__"), filepath.Ext(f.Rel))
-	out := filepath.Join(o.Output, "flows", slug)
-	t0 := env.Now()
-	for attempt := 1; attempt <= 2; attempt++ {
-		args := []string{"test", "flow", filepath.Join(o.Dir, filepath.FromSlash(f.Rel)), "--flow-root", o.Dir}
-		if o.DryRun {
-			args = append(args, "--dry-run")
-		} else {
-			if _, err := os.Lstat(out); err == nil {
-				_ = os.Rename(out, fmt.Sprintf("%s.try%d", out, attempt-1))
-			}
-			args = append(args, "--app", o.App, "--output", out)
+// flowOut is the folder of a flow's results.
+func flowOut(o *Options, f Flow) string {
+	return filepath.Join(o.Output, "flows", strings.TrimSuffix(strings.ReplaceAll(f.Rel, "/", "__"), filepath.Ext(f.Rel)))
+}
+
+// isInfra is whether a try ended for a reason other than a step, a usage error or a pass: the device, a timeout. Such a flow runs
+// once more, on another device when one is healthy.
+func isInfra(code int) bool {
+	return code != exitPassed && code != exitStepFailed && code != exitUsage
+}
+
+// runTry runs try n of one flow on device.
+func runTry(ctx context.Context, env Env, o *Options, f Flow, device string, n int) Attempt {
+	out := flowOut(o, f)
+	args := []string{"test", "flow", filepath.Join(o.Dir, filepath.FromSlash(f.Rel)), "--flow-root", o.Dir}
+	if o.DryRun {
+		args = append(args, "--dry-run")
+	} else {
+		if _, err := os.Lstat(out); err == nil {
+			_ = os.Rename(out, fmt.Sprintf("%s.try%d", out, n-1))
 		}
-		args = append(args, o.Pass...)
-		a0 := env.Now()
-		code, last := callLogged(ctx, env, device, args, fmt.Sprintf("%s.try%d.log", out, attempt))
-		row.Attempts = append(row.Attempts, Attempt{Code: code, Seconds: seconds(env.Now().Sub(a0)), Message: message(last)})
-		if code == exitPassed || code == exitStepFailed || code == exitUsage || ctx.Err() != nil || o.DryRun {
-			break
-		}
+		args = append(args, "--app", o.App, "--output", out)
 	}
-	row.Seconds = seconds(env.Now().Sub(t0))
-	final := row.Attempts[len(row.Attempts)-1]
+	args = append(args, o.Pass...)
+	a0 := env.Now()
+	code, last := callLogged(ctx, env, device, args, fmt.Sprintf("%s.try%d.log", out, n))
+	return Attempt{Device: device, Code: code, Seconds: seconds(env.Now().Sub(a0)), Message: message(last)}
+}
+
+// finishRow is one flow's row from its tries, and tells it.
+func finishRow(env Env, o *Options, f Flow, tries []Attempt) Row {
+	final := tries[len(tries)-1]
+	row := Row{File: f.Rel, Name: f.Name, Device: final.Device, Attempts: tries}
+	for _, a := range tries {
+		row.Seconds += a.Seconds
+	}
+	row.Seconds = math.Round(row.Seconds*10) / 10
 	switch final.Code {
 	case exitPassed:
 		row.Status = "passed"
@@ -246,15 +275,15 @@ func runFlow(ctx context.Context, env Env, o *Options, f Flow, device string) Ro
 		row.Status = "infra"
 	}
 	if !o.DryRun {
-		row.Output = out
-		readReport(&row, filepath.Join(out, "report.json"))
+		row.Output = flowOut(o, f)
+		readReport(&row, filepath.Join(row.Output, "report.json"))
 	}
 	if row.Status != "passed" && row.Error == "" {
 		row.Error = final.Message
 	}
 	line := fmt.Sprintf("%-7s %s  %.1f s", strings.ToUpper(row.Status), f.Rel, row.Seconds)
-	if device != "" {
-		line += "  " + device
+	if row.Device != "" {
+		line += "  " + row.Device
 	}
 	if row.Status != "passed" {
 		line += "  " + clip(strings.TrimSpace(row.Step+" "+row.Cmd+": "+row.Error), 300)
@@ -312,6 +341,9 @@ func exitCode(ctx context.Context, rows []Row) int {
 	code := exitPassed
 	for i := range rows {
 		r := &rows[i]
+		if ctx.Err() != nil && r.Status != "passed" && r.Status != "failed" && r.Status != "invalid" {
+			return exitInterrupted // a flow the interrupt stopped, or one whose retry it kept from running
+		}
 		switch r.Status {
 		case "infra":
 			return r.Attempts[len(r.Attempts)-1].Code
@@ -320,10 +352,6 @@ func exitCode(ctx context.Context, rows []Row) int {
 		case "invalid":
 			if code == exitPassed {
 				code = exitUsage
-			}
-		case "not-run":
-			if ctx.Err() != nil {
-				return exitInterrupted
 			}
 		}
 	}

@@ -23,7 +23,7 @@ type Options struct {
 	Config  string   // the Maestro workspace config (FOLDER/config.yaml when it exists)
 	Output  string   // where junit.xml, summary.json, summary.txt and each flow's folder go
 	Timings string   // a previous run's summary.json
-	Pins    []string // flows that run one after another on the first device
+	Pins    []string // flows that run one after another, on the first healthy device
 	Pass    []string // flags every flow call gets as given (--strict, -e, --env-file, ...)
 	Devices int
 	DryRun  bool

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -114,6 +116,9 @@ func TestSelectChoosesFlowsAsMaestroDoes(t *testing.T) {
 // fakeBox answers the calls of a suite: each device runs one call at a time, flows take their scripted time.
 type fakeBox struct {
 	codes   map[string][]int // flow file base -> exit codes of its tries
+	broken  map[string]int   // device -> the exit code of every flow call on it, at once
+	upCodes map[string]int   // device -> the exit code of its up
+	onUp    func(device string)
 	running map[string]bool
 	calls   [][]string
 	mu      sync.Mutex
@@ -138,11 +143,20 @@ func (b *fakeBox) call(_ context.Context, device string, args []string, _ io.Wri
 			b.busyUps--
 			return 3, []byte(`{"ok":false,"error":"busy","message":"another device is starting"}`)
 		}
+		if b.onUp != nil {
+			b.onUp(device)
+		}
+		if code := b.upCodes[device]; code != 0 {
+			return code, []byte(`{"ok":false,"message":"up failed"}`)
+		}
 		return 0, []byte(`{"ok":true}`)
 	case "down":
 		return 0, []byte(`{"ok":true}`)
 	}
 	file := filepath.Base(args[2])
+	if code, ok := b.broken[device]; ok {
+		return code, []byte(`{"ok":false,"message":"the device's supervisor is gone"}`)
+	}
 	time.Sleep(5 * time.Millisecond)
 	b.mu.Lock()
 	codes := b.codes[file]
@@ -274,5 +288,232 @@ func TestDryRunChecksEveryFlowWithoutDevices(t *testing.T) {
 		if c[0] != "" || c[1] != "test" || !slices.Contains(c, "--dry-run") || slices.Contains(c, "--app") {
 			t.Errorf("dry-run call %v", c)
 		}
+	}
+}
+
+// A suite of n top-level flows, f01.yaml .. fNN.yaml, without a config.
+func flatTree(t *testing.T, n int) string {
+	dir := filepath.Join(t.TempDir(), ".maestro")
+	for i := 1; i <= n; i++ {
+		put(t, filepath.Join(dir, fmt.Sprintf("f%02d.yaml", i)), "appId: x\n---\n- back\n")
+	}
+	return dir
+}
+
+// flowCalls is the flow calls of each device.
+func (b *fakeBox) flowCalls() map[string]int {
+	calls := map[string]int{}
+	for _, c := range b.calls {
+		if c[1] == "test" {
+			calls[c[0]]++
+		}
+	}
+	return calls
+}
+
+func (b *fakeBox) downs() []string {
+	var downs []string
+	for _, c := range b.calls {
+		if c[1] == "down" {
+			downs = append(downs, c[0])
+		}
+	}
+	slices.Sort(downs)
+	return downs
+}
+
+// REVIEW #2195 finding 1: a device whose calls fail at once took a flow every few ms and marked 18 of 20 flows infra while the
+// healthy device sat idle. Its infra tries now go to the healthy device, and it stops taking flows after two in a row.
+func TestABrokenDeviceStopsTakingFlowsAndTheyRunOnTheHealthyOne(t *testing.T) {
+	dir := flatTree(t, 20)
+	b := &fakeBox{broken: map[string]int{"suite-2": 1}}
+	code, s := runSuite(t, b, &suite.Options{Dir: dir, App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2})
+	if code != 0 || s.Totals["passed"] != 20 || b.flowCalls()["suite-2"] > 2 {
+		t.Fatalf("exit %d totals %v flow calls %v", code, s.Totals, b.flowCalls())
+	}
+	for _, r := range s.Flows {
+		if r.Device != "suite-1" || r.Attempts[len(r.Attempts)-1].Device != "suite-1" {
+			t.Errorf("row %+v", r)
+		}
+		if len(r.Attempts) == 2 && r.Attempts[0].Device != "suite-2" {
+			t.Errorf("a retry stayed on its device: %+v", r)
+		}
+	}
+	if !slices.Equal(b.downs(), []string{"suite-1", "suite-2"}) {
+		t.Errorf("downs %v", b.downs())
+	}
+}
+
+// Pinned flows leave a broken first device too, still one after another.
+func TestPinnedFlowsMoveOffABrokenFirstDevice(t *testing.T) {
+	dir := flatTree(t, 6)
+	b := &fakeBox{broken: map[string]int{"suite-1": 21}}
+	code, s := runSuite(t, b, &suite.Options{Dir: dir, App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3, Pins: []string{"f0[1-3].yaml"}})
+	if code != 0 || s.Totals["passed"] != 6 || b.flowCalls()["suite-1"] > 2 || b.overlap {
+		t.Fatalf("exit %d totals %v flow calls %v overlap %v", code, s.Totals, b.flowCalls(), b.overlap)
+	}
+	var pinned []string
+	for _, c := range b.calls {
+		if c[1] == "test" && c[0] != "suite-1" && slices.Contains([]string{"f01.yaml", "f02.yaml", "f03.yaml"}, filepath.Base(c[3])) {
+			pinned = append(pinned, c[0]+" "+filepath.Base(c[3]))
+		}
+	}
+	if len(pinned) != 3 || pinned[0][:7] != pinned[2][:7] {
+		t.Errorf("pinned flows ran %v", pinned)
+	}
+}
+
+// The last healthy device keeps running: with one device, every flow still gets its two tries, so a wrong guess never leaves a
+// flow unrun.
+func TestTheLastDeviceIsNeverQuarantined(t *testing.T) {
+	dir := flatTree(t, 3)
+	b := &fakeBox{broken: map[string]int{"suite-1": 1}}
+	code, s := runSuite(t, b, &suite.Options{Dir: dir, App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 1})
+	if code != 1 || s.Totals["infra"] != 3 || b.flowCalls()["suite-1"] != 6 {
+		t.Fatalf("exit %d totals %v flow calls %v", code, s.Totals, b.flowCalls())
+	}
+}
+
+// REVIEW #2195 finding 2: a device whose up failed or was interrupted half way was never downed.
+func TestEveryDeviceWhoseUpWasTriedGoesDown(t *testing.T) {
+	dir := flatTree(t, 3)
+	b := &fakeBox{upCodes: map[string]int{"suite-2": 5}}
+	code, s := runSuite(t, b, &suite.Options{Dir: dir, App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3})
+	if code != 0 || s.Totals["passed"] != 3 || !slices.Equal(b.downs(), []string{"suite-1", "suite-2", "suite-3"}) {
+		t.Errorf("failed up: exit %d downs %v", code, b.downs())
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	b = &fakeBox{running: map[string]bool{}, onUp: func(device string) {
+		if device == "suite-2" {
+			cancel() // Ctrl-C during the second up
+		}
+	}}
+	o := &suite.Options{Dir: dir, App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
+	flows, err := suite.Select(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.upCodes = map[string]int{"suite-2": 130}
+	code, _, err = suite.Run(ctx, o, flows, suite.Env{Call: b.call, Say: func(string) {}, Now: time.Now, UpPause: time.Millisecond})
+	if err != nil || code != 130 || !slices.Equal(b.downs(), []string{"suite-1", "suite-2"}) {
+		t.Errorf("interrupted up: exit %d %v downs %v", code, err, b.downs())
+	}
+}
+
+// REVIEW #2195 finding 2: SIGTERM (docker stop, a CI cancel, timeout(1)) killed the front with no downs at all.
+func TestSIGTERMStopsTheFlowsAndTakesTheDevicesDown(t *testing.T) {
+	dir := flatTree(t, 4)
+	var mu sync.Mutex
+	var downs []string
+	var once sync.Once
+	call := func(ctx context.Context, device string, args []string, _ io.Writer) (int, []byte) {
+		switch args[0] {
+		case "up":
+			return 0, []byte(`{"ok":true}`)
+		case "down":
+			mu.Lock()
+			downs = append(downs, device)
+			mu.Unlock()
+			return 0, []byte(`{"ok":true}`)
+		}
+		once.Do(func() { _ = syscall.Kill(syscall.Getpid(), syscall.SIGTERM) })
+		select {
+		case <-ctx.Done():
+			return 130, []byte(`{"ok":false,"message":"interrupted"}`)
+		case <-time.After(10 * time.Second):
+			return 0, []byte(`{"ok":true}`)
+		}
+	}
+	var stdout, stderr strings.Builder
+	code, handled := suite.Route(t.Context(), []string{"test", "flow", dir, "--app", "X", "--devices", "2", "--output", filepath.Join(t.TempDir(), "o")},
+		suite.Front{Stdout: &stdout, Stderr: &stderr, Call: call, Refuse: func(_, m, _ string, c int) int { t.Error(m); return c },
+			Failure: func(err error) int { t.Error(err); return 1 }})
+	slices.Sort(downs)
+	if !handled || code != 130 || !slices.Equal(downs, []string{"suite-1", "suite-2"}) {
+		t.Errorf("exit %d handled %v downs %v\n%s", code, handled, downs, stderr.String())
+	}
+}
+
+// runCall runs the suite with a scripted call, and fails when it does not end within 10 s.
+func runCall(ctx context.Context, t *testing.T, o *suite.Options, call suite.Caller) (int, *suite.Summary) {
+	t.Helper()
+	flows, err := suite.Select(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		s    *suite.Summary
+		err  error
+		code int
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, s, err := suite.Run(ctx, o, flows, suite.Env{Call: call, Say: func(string) {}, Now: time.Now, UpPause: time.Millisecond})
+		done <- result{s, err, code}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		return r.code, r.s
+	case <-time.After(10 * time.Second):
+		t.Fatal("the suite did not end")
+	}
+	return 0, nil
+}
+
+// A retry that arrives after the other device emptied the queue still runs there: a device stops only when nothing is left
+// running either.
+func TestARetryAfterTheQueueEmptiedStillRuns(t *testing.T) {
+	dir := flatTree(t, 2)
+	var mu sync.Mutex
+	tries := map[string]int{}
+	call := func(_ context.Context, _ string, args []string, _ io.Writer) (int, []byte) {
+		if args[0] != "test" {
+			return 0, []byte(`{"ok":true}`)
+		}
+		f := filepath.Base(args[2])
+		mu.Lock()
+		tries[f]++
+		n := tries[f]
+		mu.Unlock()
+		if f == "f01.yaml" && n == 1 {
+			time.Sleep(200 * time.Millisecond) // the other device has run f02 and found the queue empty by now
+			return 1, []byte(`{"ok":false,"message":"gone"}`)
+		}
+		time.Sleep(5 * time.Millisecond)
+		return 0, []byte(`{"ok":true}`)
+	}
+	code, s := runCall(t.Context(), t, &suite.Options{Dir: dir, App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2}, call)
+	r := s.Flows[0]
+	if code != 0 || len(r.Attempts) != 2 || r.Attempts[0].Device == r.Attempts[1].Device {
+		t.Fatalf("exit %d row %+v", code, r)
+	}
+}
+
+// Interrupted while a retry waits for another device: the flow keeps its try in its row, and the suite exits 130.
+func TestAnInterruptWithARetryWaitingKeepsTheTryAndExits130(t *testing.T) {
+	dir := flatTree(t, 2)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f02 := make(chan struct{})
+	var once sync.Once
+	call := func(c context.Context, _ string, args []string, _ io.Writer) (int, []byte) {
+		if args[0] != "test" {
+			return 0, []byte(`{"ok":true}`)
+		}
+		if filepath.Base(args[2]) == "f01.yaml" {
+			<-f02 // the other device holds f02 before f01 ends, so f01's retry can only wait
+			time.AfterFunc(100*time.Millisecond, cancel)
+			return 1, []byte(`{"ok":false,"message":"gone"}`)
+		}
+		once.Do(func() { close(f02) })
+		<-c.Done() // f02 holds its device until the interrupt
+		return 130, []byte(`{"ok":false,"message":"interrupted"}`)
+	}
+	code, s := runCall(ctx, t, &suite.Options{Dir: dir, App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 2}, call)
+	if code != 130 || s.Flows[0].Status != "infra" || len(s.Flows[0].Attempts) != 1 {
+		t.Fatalf("exit %d row %+v", code, s.Flows[0])
 	}
 }

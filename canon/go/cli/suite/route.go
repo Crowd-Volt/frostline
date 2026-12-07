@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -52,9 +54,16 @@ func Route(ctx context.Context, tokens []string, f Front) (int, bool) {
 	if err != nil {
 		return f.Refuse("usage", err.Error(), "frostline help test flow", 2), true
 	}
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	// Ctrl-C, a CI job's cancel (SIGTERM: docker stop, timeout(1)) and a closed terminal all stop the flows and take the devices down;
+	// a suite started under nohup keeps running when its terminal closes.
+	stopOn := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		stopOn = append(stopOn, syscall.SIGHUP)
+	}
+	ctx, stop := signal.NotifyContext(ctx, stopOn...)
 	defer stop()
-	say := func(line string) { _, _ = fmt.Fprintln(f.Stderr, line) }
+	var sayMu sync.Mutex // devices tell their flows at once
+	say := func(line string) { sayMu.Lock(); defer sayMu.Unlock(); _, _ = fmt.Fprintln(f.Stderr, line) }
 	say(fmt.Sprintf("suite %s: %d flows on %d device(s), output %s", options.Dir, len(flows), options.Devices, options.Output))
 	code, summary, err := Run(ctx, &options, flows, Env{Call: f.Call, Say: say, Now: time.Now})
 	if err != nil {
