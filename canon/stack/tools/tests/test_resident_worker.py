@@ -65,6 +65,18 @@ def comm(pid):
         return ''
 
 
+def saves_running(ppid: int) -> bool:
+    """a periodic save PPID started (FAKE_SUPERVISOR's psave argv, which names saves.log) has not exited yet; a zombie has"""
+    for p in Path('/proc').iterdir():
+        try:
+            fields = (p / 'stat').read_text().rpartition(') ')[2].split()
+            if p.name.isdigit() and int(fields[1]) == ppid and fields[0] not in 'ZX' and b'saves.log' in (p / 'cmdline').read_bytes():
+                return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
 def wait_for(pred, timeout=15.0, step=0.05):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -431,10 +443,15 @@ class ParkedSupervisor(unittest.TestCase):
         n = self.events().count('step app-exit')
         time.sleep(6)
         self.assertEqual(self.events().count('step app-exit'), n, 'a reported exit is not asked again without new evidence')
+        # r4 sends the monitor's SIGTERM only when no periodic save is in flight at the stop (Python waits for a save first): no
+        # save starts without its marker, and the stop goes once the last one has exited (12-07 flake: a save was in flight)
+        (self.t / 'appdata-marker').unlink()
+        period = time.monotonic() + 0.5   # psave's period: a tick that saw the marker just before the unlink has started its save
+        self.assertTrue(wait_for(lambda: time.monotonic() >= period and not saves_running(p.pid), 10))
         (self.t / 'state' / 'stop-sid1').write_text('1')
         self.assertEqual(p.wait(15), 0)
         ev = self.events()
-        self.assertIn('resume stop pid=%d lock=True' % p.pid, ev)
+        self.assertIn('resume stop pid=%d lock=True psave_pid=0 ' % p.pid, ev)
         self.assertIn("fl_files=['notifyd.stderr']", ev)
         self.assertIn('runsh_exit=-15', ev)
         self.assertNotIn('not parked', ev)
@@ -574,12 +591,14 @@ if '--resume-fd' in sys.argv:
         rec = dict(original, event='stay')
     child = FR.AdoptedChild(rec.get('real_child') or rec['child_pid'])
     if child.poll() is None:
-        os.kill(child.pid, 15)
+        os.killpg(child.pid, 15)   # the daemon stand-in's whole group: sh -c forks its command here (dash), not exec
     open(os.path.join(T, 'resume.json'), 'w').write(json.dumps({'event': rec['event'], 'pid': os.getpid(), 'exit': child.wait(5),
                                                              'argv_kept': 'BUILD_OUT_TOKEN' in a, 'original': original is not None,
         'blocked': int([l for l in open('/proc/self/status') if l.startswith('SigBlk:')][0].split()[1], 16) & 0x4002}))
     sys.exit(0)
-child = subprocess.Popen(['sh', '-c', os.environ['T_CHILD']])
+# its own process group, and not the test's stdout: killing only the sh left its `sleep 30` holding the pipe the test reads to
+# EOF, so each case waited out the sleep and passed only by its head start on the test's 30 s timeout (12-07 flake)
+child = subprocess.Popen(['sh', '-c', os.environ['T_CHILD']], stdout=subprocess.DEVNULL, process_group=0)
 rec = {'record': {'errors': []}, 'child_pid': child.pid, 'deadline_monotonic': time.monotonic() + float(os.environ['T_BOUND']),
        'before': {}, 'binary': '/x', 'socket_path': '/x', 'pid_path': '/x'}
 resume = [sys.executable, '-B', os.path.abspath(__file__), 'BUILD_OUT_TOKEN']

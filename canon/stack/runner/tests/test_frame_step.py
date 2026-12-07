@@ -37,11 +37,25 @@ TimePage, FrameStep = NS['TimePage'], NS['FrameStep']
 W, H = 8, 4
 
 
+def settled_page(path):
+    """(pend mono, pend real, slot) as fl_time_page.h's reader takes them: never mid-write. The writer marks pend -1 ("readers
+    wait") before it writes a slot and the seq, and sets the cap last, so a read that sees -1 or a seq that moved is taken again.
+    The fake once read straight through that window (12-07 flake, 1 warm-up step not 30): the old slot without its cap reads
+    held time plus every host second since that hold (the 1 s arm wait before the first advance), and the link fired at once"""
+    end = time.monotonic() + 5
+    while True:
+        b = Path(path).read_bytes()
+        seq, _magic, pm, pr = struct.unpack_from('<Q3q', b, 0)
+        if pm != -1 and struct.unpack_from('<Q', Path(path).read_bytes(), 0)[0] == seq:
+            return pm, pr, struct.unpack_from('<5q', b, 40 + 40 * (seq & 1))
+        if time.monotonic() > end:
+            raise RuntimeError('the time page stayed mid-write for 5 s')
+        time.sleep(0.0001)
+
+
 def page_now(path, real=False):
     """the device value now, as fl_time_page.h maps it: a + (min(t, pend) - h) / n, never before a"""
-    b = Path(path).read_bytes()
-    seq, _magic, pm, pr = struct.unpack_from('<Q3q', b, 0)
-    n, hm, am, hr, ar = struct.unpack_from('<5q', b, 40 + 40 * (seq & 1))
+    pm, pr, (n, hm, am, hr, ar) = settled_page(path)
     t = time.clock_gettime_ns(time.CLOCK_REALTIME if real else time.CLOCK_MONOTONIC)
     h, a, p = (hr, ar, pr) if real else (hm, am, pm)
     if p > 0 and t > p:
@@ -52,9 +66,8 @@ def page_now(path, real=False):
 def page_held(path):
     """the runner has held the page's device clock (a hold caps it at the slot's own start): before that it runs live, up to a cap
     still ahead of the slot, with nothing to step"""
-    b = Path(path).read_bytes()
-    seq, _magic, pm, _pr = struct.unpack_from('<Q3q', b, 0)
-    return 0 < pm <= struct.unpack_from('<5q', b, 40 + 40 * (seq & 1))[1]
+    pm, _pr, slot = settled_page(path)
+    return 0 < pm <= slot[1]
 
 
 class FakeDisplayHost(threading.Thread):
@@ -311,6 +324,21 @@ class TakeTests(Base):
         reply, _ = self.take({'frames': 1, 'start_quiet_s': 0.1}, dh=dh)
         self.assertTrue(reply['ok'], reply)
         self.assertEqual(reply['warmup_busy_steps'], 0, reply)
+        self.assertGreaterEqual(reply['warmup_steps'], 30, reply)
+
+    def test_a_quiet_device_warms_up_one_frame_a_step_when_each_hold_stalls_mid_write(self):
+        """the 12-07 flake made certain: every hold stalls 20 ms after it marks the page "readers wait" (a loaded box between
+        two pwrites), and the fake DisplayHost reads the page as the device does, so the link still fires 30 steps in"""
+        page, pw = self.page, self.page._pw
+
+        def stalling(data, off):
+            pw(data, off)
+            if off == page.OFF_PEND and data == struct.pack('<2q', -1, -1):
+                time.sleep(0.02)
+        page._pw = stalling
+        dh = FakeDisplayHost(self.frames, self.path, link_due_ns=5 * 10**8)
+        reply, _ = self.take({'frames': 1, 'start_quiet_s': 0.1}, dh=dh)
+        self.assertTrue(reply['ok'], reply)
         self.assertGreaterEqual(reply['warmup_steps'], 30, reply)
 
     def test_a_link_whose_sample_returns_after_the_last_warm_up_frame_is_waited_for(self):

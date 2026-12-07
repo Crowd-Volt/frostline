@@ -96,17 +96,22 @@ class ExecLaunchRecord(unittest.TestCase):
         if younger:   # a process with no mldr parent started after the root (an app's orphan)
             script += ' sleep 0.3; ' + start_tree.format(younger[0], json.dumps(younger))
         script += ' wait'
-        runner = subprocess.Popen(['bash', '-c', script], stdout=subprocess.PIPE, text=True, start_new_session=True,
+        runner = subprocess.Popen(['bash', '-c', script], stdout=subprocess.PIPE, start_new_session=True,
                                   env=dict(os.environ, T=self.TREE, PY=sys.executable))
         self.addCleanup(lambda: (os.killpg(runner.pid, signal.SIGKILL), runner.wait()))
-        out = runner.stdout
-        assert out is not None
+        assert runner.stdout is not None
+        fd = runner.stdout.fileno()   # read raw: a buffered readline after select() kept a second line that had come in the same
+        # read in its buffer, where select() cannot see it, and waited 30 s for it (12-07 flake: two nodes reported together)
         names, want, deadline = {}, count(spec) + sum(count(x) for x in (older, younger, between) if x) + 1, time.monotonic() + 30
+        pending = b''
         while len(names) < want:
-            ready, _, _ = select.select([out], [], [], max(0.0, deadline - time.monotonic()))
-            line = out.readline() if ready else ''
-            self.assertTrue(line, f'the stand-in tree did not report: {names}')
-            name, pid = line.split()
+            while b'\n' not in pending:
+                ready, _, _ = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))
+                chunk = os.read(fd, 4096) if ready else b''
+                self.assertTrue(chunk, f'the stand-in tree did not report: {names}')
+                pending += chunk
+            line, pending = pending.split(b'\n', 1)
+            name, pid = line.decode().split()
             names[name] = int(pid)
         server = names.pop('server')
         start = Path(f'/proc/{server}/stat').read_text().rsplit(')', 1)[1].split()[19]
