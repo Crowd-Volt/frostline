@@ -97,7 +97,8 @@ class SceneRotateTest(unittest.TestCase):
 
     def test_the_host_and_the_observer_agree_on_the_hosted_band(self):
         host = (RUNTIME / 'arm-genuine-ca/genuine_ca_output.m').read_text()
-        self.assertIn('return level>=1e6 && level<1e8;', host)
+        self.assertIn('fl_host_on_unrotated_panel(container!=root,pass==1,levels[order[k]])', host)
+        self.assertIn('return level >= 1e6 && level < 1e8;', (RUNTIME / 'arm-display/screen_geometry.h').read_text())
         self.assertIn('return level >= 1e6 && level < 1e8;', (GLASS / 'scene_rotate.h').read_text())
 
     def test_landscape_navigation_bar_lands_on_the_measured_capture_box(self):

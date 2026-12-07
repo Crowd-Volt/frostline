@@ -92,5 +92,75 @@ class SynthPoint(unittest.TestCase):
         self.assertEqual((rc, round(dx, 6), round(dy, 6)), (0, 100, 200))
 
 
+
+class SynthSpace(unittest.TestCase):
+    """#1752 follow-up: which space a synthesized touch is delivered in (fl_synth_in_scene, fl_panel_hosted_level). MEASURED
+    4.38.32, Moonlight in landscape right: XCTest's tap at scene (163,233) hit the app's own keyboard window, which DisplayHost
+    hosts on the unrotated panel; it got the scene point, read it as a display point and typed "e"."""
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix='synth-space-')
+        src = Path(cls.tmp.name) / 'check.c'
+        src.write_text('#include "screen_geometry.h"\n'
+                       'int in_scene(long o, long hit, long scene, int panel) { return fl_synth_in_scene(o, hit, scene, panel); }\n'
+                       'int panel_level(double level) { return fl_panel_hosted_level(level); }\n'
+                       'int on_panel(int rotated, int upper, double level) { return fl_host_on_unrotated_panel(rotated, upper, level); }\n'
+                       'int synth(long o, double nx, double ny, double *out) {\n'
+                       '  return fl_synth_point(o, nx, ny, &out[0], &out[1], &out[2], &out[3]); }\n'
+                       'void d2s(long o, double *p) { fl_display_to_scene(o, &p[0], &p[1]); }\n')
+        lib = Path(cls.tmp.name) / 'check.so'
+        subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Werror', '-shared', '-fPIC', '-I', str(HERE),
+                        str(src), '-o', str(lib)], check=True)
+        cls.lib = ctypes.CDLL(str(lib))
+        cls.lib.in_scene.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_long, ctypes.c_int]
+        cls.lib.panel_level.argtypes = [ctypes.c_double]
+        cls.lib.on_panel.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_double]
+        cls.lib.synth.argtypes = [ctypes.c_long, ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
+        cls.lib.d2s.argtypes = [ctypes.c_long, ctypes.POINTER(ctypes.c_double)]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_the_scene_pids_contexts_take_scene_points_unless_on_the_unrotated_panel(self):
+        for o in (2, 3, 4):
+            self.assertEqual(self.lib.in_scene(o, 42, 42, 0), 1, o)     # the app's own windows in the rotated scene layer
+            self.assertEqual(self.lib.in_scene(o, 42, 42, 1), 0, o)     # its keyboard window, hosted unrotated: display points
+            self.assertEqual(self.lib.in_scene(o, 77, 42, 0), 0, o)     # another process (a hosted view service)
+            self.assertEqual(self.lib.in_scene(o, 42, 0, 0), 0, o)      # no known scene owner
+        self.assertEqual(self.lib.in_scene(1, 42, 42, 0), 0)            # portrait: one space
+
+    def test_keyboard_level_band(self):
+        for level in (1e7, 10000001.0, 1e6, 99999999.0):
+            self.assertEqual(self.lib.panel_level(level), 1, level)
+        for level in (0.0, 1.0, 1000.0, 2000.0, 999999.0, 1e8, float('nan')):
+            self.assertEqual(self.lib.panel_level(level), 0, level)
+
+    def test_only_the_keyboard_band_below_the_overlay_of_a_rotated_composition_is_hosted_unrotated(self):
+        for level in (1e7, 10000001.0):
+            self.assertEqual(self.lib.on_panel(1, 0, level), 1, level)
+            self.assertEqual(self.lib.on_panel(0, 0, level), 0, level)   # portrait: there is one root
+            self.assertEqual(self.lib.on_panel(1, 1, level), 0, level)   # the above-overlay pass (status bar) stays turned
+        for level in (0.0, 1.0, 1000.0, 2000.0, 1e8):
+            self.assertEqual(self.lib.on_panel(1, 0, level), 0, level)
+
+    def test_moonlight_key_taps_land_where_the_mac_tapped(self):
+        """each context reads the delivered point in its own host's space: it must name the scene point XCTest asked for"""
+        o, pid = 3, 42
+        for sx, sy in ((163.0, 233.0), (163.0, 209.0), (603.0, 291.0)):   # board steps 08, 09, 10 (the Mac: -, -, "j")
+            for level in (0.0, 1e7):                                    # the app's window, its keyboard window
+                out = (ctypes.c_double * 4)()
+                self.assertEqual(self.lib.synth(o, sx / W, sy / H, out), 0)
+                panel = self.lib.on_panel(o != 1, 0, level)               # where the compositor hosts that context
+                scene = self.lib.in_scene(o, pid, pid, panel)
+                p = (ctypes.c_double * 2)(*((out[2], out[3]) if scene else (out[0], out[1])))
+                if not panel:
+                    self.assertEqual(scene, 1, level)                    # a turned host: delivered in scene space as is
+                else:
+                    self.lib.d2s(o, p)                                    # the unrotated host reads display points
+                self.assertAlmostEqual(p[0], sx, places=6, msg=level)
+                self.assertAlmostEqual(p[1], sy, places=6, msg=level)
+
+
 if __name__ == '__main__':
     unittest.main()

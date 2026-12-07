@@ -173,6 +173,13 @@ static void display_to_scene(double *x, double *y) {
 /* Wave 3 P0 (#1204 review): the pid whose scene the live orientation rotates (DisplayHost's selected foreground scene, display.c);
  * 0 when unknown. Only that pid's contexts hit-test in the rotated scene's space. */
 __attribute__((weak)) long cv_display_scene_foreground_pid(void);
+/* #1752 follow-up: 1 when DisplayHost hosts the context on its unrotated panel (the keyboard window); genuine_ca_output.m, found
+ * at run time as display.c finds cv_gca_hit_test (0 when it is not loaded). Injector thread, under decoded_input_lock. */
+static int context_on_unrotated_panel(uint32_t context) {
+    static int (*on)(uint32_t);static int looked;
+    if(!looked){looked=1;*(void **)&on=dlsym(RTLD_DEFAULT,"cv_gca_context_on_unrotated_panel");}
+    return on?on(context):0;
+}
 
 /* lab 2 C107: the window server's hit-test security analysis on every touch path, as backboardd attaches it
  * (BKSHIDEventDigitizerPathAttributes.securityAnalysis, built from CA's kCAWindowServerHitTestSecurityAnalysis* result). iOS 26's
@@ -737,12 +744,15 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             /* #1204 review: a context of the rotated scene's own process takes the touch in scene space (as the CLI's unrouted C90
              * plans deliver it); any other hit context (a hosted view service, a remote keyboard: their own processes) takes the
              * display point plus the router's offset into that context, as the CLI's routed plans do. The router reports the hit
-             * context's pid; with no known scene owner (0) nothing is delivered in scene space. */
+             * context's pid; with no known scene owner (0) nothing is delivered in scene space. #1752 follow-up: the scene's own
+             * keyboard window is hosted on the unrotated panel, so it takes the display point too (screen_geometry.h
+             * fl_synth_in_scene). */
             long rotated_pid=cv_display_scene_foreground_pid?cv_display_scene_foreground_pid():0;
-            int in_scene=orientation!=1&&rotated_pid>0&&route.pid==rotated_pid;
+            int panel=orientation!=1&&context_on_unrotated_panel(route.context_id);
+            int in_scene=fl_synth_in_scene(orientation,route.pid,rotated_pid,panel);
             if(orientation!=1 && phase==0 && rows<256)
-                fprintf(stderr,"frostline-synth-input rotated orientation=%ld scene=%.1f,%.1f display=%.1f,%.1f pid=%ld scene_pid=%ld space=%s\n",
-                        orientation,scene_x,scene_y,x,y,route.pid,rotated_pid,in_scene?"scene":"display");
+                fprintf(stderr,"frostline-synth-input rotated orientation=%ld scene=%.1f,%.1f display=%.1f,%.1f pid=%ld scene_pid=%ld panel=%d space=%s\n",
+                        orientation,scene_x,scene_y,x,y,route.pid,rotated_pid,panel,in_scene?"scene":"display");
             event=make_touch(route.context_id,(in_scene?scene_x:x)+route.dx,(in_scene?scene_y:y)+route.dy,phase,ticks,initial,
                              cv_iohid_transport_registry_id(route.transport),stage,sizeof(stage),
                              IOHIDEventGetFloatValue(source,CV_FIELD_DIGITIZER_MAJOR_RADIUS),   /* C157: XCTest's own radius */

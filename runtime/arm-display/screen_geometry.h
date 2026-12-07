@@ -141,4 +141,24 @@ static inline int fl_synth_point(long orientation, double nx, double ny, double 
     *scene_x = x; *scene_y = y;
     return 0;
 }
+/* #1752: the keyboard window's context (UIWindowLevel 1e7; band, as %g prints it) is hosted on DisplayHost's UNROTATED panel in
+ * a rotated composition (UIKit turns the keyboard inside its own window, as SpringBoard's panel does), not inside the rotated
+ * scene layer. genuine_ca_output.m hosts by this band; the touch injector delivers by where the context is hosted. */
+static inline int fl_panel_hosted_level(double level) {
+    return level >= 1e6 && level < 1e8;
+}
+/* Whether genuine_ca_output.m hosts a context on the unrotated panel: only in a rotated composition, only in the first (below
+ * the system overlay) pass, and only in the keyboard band. The compositor hosts by it and records the same contexts for the
+ * touch injector, so drawing and touch delivery cannot disagree. */
+static inline int fl_host_on_unrotated_panel(int rotated, int above_overlay_pass, double level) {
+    return rotated && !above_overlay_pass && fl_panel_hosted_level(level);
+}
+/* Which space a synthesized (XCTest) touch is delivered in: 1 = the rotated scene's interface space, 0 = display points.
+ * A context of the rotated scene's own process takes scene points only when it is drawn inside the rotated scene layer; a
+ * context hosted on the unrotated panel (the keyboard window, see above) is in display space, like a hosted view service's
+ * (another pid). MEASURED 4.38.32 (Moonlight, landscape): the keyboard context got the scene point (163,233), read it as a
+ * display point and typed "e" (landscape 233,239); the Mac taps no key there. Unknown scene owner (0): display. */
+static inline int fl_synth_in_scene(long orientation, long hit_pid, long scene_pid, int on_unrotated_panel) {
+    return orientation != 1 && scene_pid > 0 && hit_pid == scene_pid && !on_unrotated_panel;
+}
 #endif

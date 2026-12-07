@@ -1690,8 +1690,25 @@ static BOOL cvAboveOverlay(double level) {
  * draws it upright at the bottom of the landscape screen, as Apple's simulator does; the accessibility frames were right all
  * along). The glass hints of such a window are written unturned too (LinuxUIObserver scene_rotate.h gh_window_panel_hosted:
  * keep the band equal). */
-static BOOL cvKeyboardPanelHosted(double level) {
-    return level>=1e6 && level<1e8;   /* the exact level prints as 1e+07 with %g; band, not ==: see the log line below */
+/* The rule is screen_geometry.h fl_host_on_unrotated_panel (band, not ==: the exact level prints as 1e+07 with %g, see the log
+ * line below). The contexts the bound composition hosts on the unrotated panel, for the touch injector (iohid_touch_injector.m): a
+ * touch in such a context is delivered in display points, not in the rotated scene's space (screen_geometry.h
+ * fl_synth_in_scene). Built with the tree (cvPanelBuilt, the current lane only), published when the tree is bound. */
+static uint32_t cvPanelBuilt[CVGCAOwnedPortraitMaxLayers];static NSUInteger cvPanelBuiltN;
+static uint32_t cvPanelBound[CVGCAOwnedPortraitMaxLayers];static NSUInteger cvPanelBoundN;
+static pthread_mutex_t cvPanelLock=PTHREAD_MUTEX_INITIALIZER;
+static void cvPanelPublishBuilt(void) {
+    pthread_mutex_lock(&cvPanelLock);
+    memcpy(cvPanelBound,cvPanelBuilt,sizeof(cvPanelBound));cvPanelBoundN=cvPanelBuiltN;
+    pthread_mutex_unlock(&cvPanelLock);
+}
+__attribute__((visibility("default"))) int cv_gca_context_on_unrotated_panel(uint32_t context);
+int cv_gca_context_on_unrotated_panel(uint32_t context) {
+    int on=0;
+    pthread_mutex_lock(&cvPanelLock);
+    for(NSUInteger k=0;k<cvPanelBoundN&&!on;k++)on=context&&cvPanelBound[k]==context;
+    pthread_mutex_unlock(&cvPanelLock);
+    return on;
 }
 - (CALayer *)newHostedRootForRecords:(const CVSceneLayerRecord *)records count:(NSUInteger)count bounds:(CGRect)bounds
     scale:(CGFloat)scale error:(NSError **)error {
@@ -2003,11 +2020,13 @@ static BOOL cvKeyboardPanelHosted(double level) {
                 fprintf(stderr,"frostline-scene-rotate orientation=%lld angle=%g bounds=%gx%g\n",(long long)logged,angle,bounds.size.width,bounds.size.height);}
         }
         CALayer *upper=nil;   /* t126: the status-bar contexts, above the overlay (a twin of a rotated scene layer) */
+        cvPanelBuiltN=0;
         for(int pass=0;pass<2;pass++)
         for(NSUInteger k=0;k<count;k++) {
             if(cvAboveOverlay(levels[order[k]])!=(pass==1)) continue;
             CALayer *dest=container;
-            if(pass==0 && container!=root && cvKeyboardPanelHosted(levels[order[k]])) dest=root;
+            if(fl_host_on_unrotated_panel(container!=root,pass==1,levels[order[k]])) {
+                dest=root;cvPanelBuilt[cvPanelBuiltN++]=ids[order[k]];}
             if(dest==root && container!=root){static double seen;if(seen!=levels[order[k]]){seen=levels[order[k]];fprintf(stderr,"frostline-keyboard-panel level=%.17g hosted on the unrotated root\n",seen);}}
             if(pass==1) {
                 if(!upper) {
@@ -2092,6 +2111,7 @@ static BOOL cvKeyboardPanelHosted(double level) {
             _context.layer=root;
             if(_context.layer!=root){fail(error,EIO,@"Own context root binding uncertain; retire.");return nil;}
             _root=root;_currentRoot=root;_currentPendingRoot=nil;
+            cvPanelPublishBuilt();
             for(NSUInteger i=0;i<count;i++)_portraitRecords[i]=records[i];
             _portraitCount=count;_portraitBound=YES;
             if(_portraitOrientation && _portraitOrientation!=g.interface_orientation)
@@ -2830,6 +2850,7 @@ static void *cvCommitProbe(void *unused){
         _portraitPreviousRoot=nil;_portraitMode=NO;_portraitBound=NO;_portraitEpoch=0;_portraitCount=0;
         memset(_portraitRecords,0,sizeof(_portraitRecords));
         _root=nil;_previous=nil;_generation=0;memset(&_child,0,sizeof(_child));
+        cvPanelBuiltN=0;cvPanelPublishBuilt();   /* the next child's contexts are not this one's */
         _pcSeedHash=0;_pcPendingHash=0;_pcSettle=0;_pcNoop=0;_pcRestEqual=NO;
         memset(_pcLastCommit,0,sizeof(_pcLastCommit));memset(_pcLastId,0,sizeof(_pcLastId));
         cvclk.next=HUGE_VAL;cvclk.due=0;cvclk.miss=0;

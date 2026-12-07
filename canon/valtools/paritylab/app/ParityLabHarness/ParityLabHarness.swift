@@ -16,16 +16,18 @@ final class ParityLabHarness: XCTestCase {
     var tz = "UTC"
     var app: XCUIApplication!
     var observeDisplayHost = false
+    var failedSteps: [String] = []
 
     func testRunParityLab() throws {
         continueAfterFailure = true
         let env = ProcessInfo.processInfo.environment
         observeDisplayHost = env["PARITY_DISPLAYHOST"] == "1"
-        guard let stepsPath = env["PARITY_STEPS"],
-              let data = FileManager.default.contents(atPath: stepsPath),
+        // PARITY_STEPS_JSON carries the flow itself (a canary proof's .xctestrun), PARITY_STEPS a path the test can read.
+        guard let data = env["PARITY_STEPS_JSON"]?.data(using: .utf8)
+                ?? env["PARITY_STEPS"].flatMap({ FileManager.default.contents(atPath: $0) }),
               let doc = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let steps = doc["steps"] as? [[String: Any]] else {
-            print("PARITY-FATAL cannot read PARITY_STEPS=\(env["PARITY_STEPS"] ?? "(unset)")")
+            print("PARITY-FATAL cannot read PARITY_STEPS_JSON or PARITY_STEPS=\(env["PARITY_STEPS"] ?? "(unset)")")
             XCTFail("no steps")
             return
         }
@@ -51,6 +53,10 @@ final class ParityLabHarness: XCTestCase {
             runStep(s, env: env)
         }
         print("PARITY-END \(appName)")
+        // PARITY_STRICT=1: every step that is not ok fails the test, so a plain XCTest pass/fail count is the verdict.
+        if env["PARITY_STRICT"] == "1" {
+            for failure in failedSteps { XCTFail(failure) }
+        }
     }
 
     // MARK: Diagnostics (Mac oracle questions; run with -only-testing:ParityLabHarness/ParityLabHarness/testDiag...)
@@ -231,6 +237,15 @@ final class ParityLabHarness: XCTestCase {
             } else {
                 ok = false
                 why = "parity.nav.reset not hittable"
+            }
+        case "tap" where s["point"] != nil:
+            // A point in the app's interface coordinates (the Mac board's form): no element lookup, so the tap is pure
+            // input routing, as a rotated app's keyboard keys need (#2269).
+            if let p = s["point"] as? [Double], p.count == 2 {
+                r["point"] = p
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: p[0], dy: p[1])).tap()
+            } else {
+                ok = false; why = "point is [x, y]"
             }
         case "tap":
             let scope = s["in"] as? String
@@ -483,10 +498,14 @@ final class ParityLabHarness: XCTestCase {
             if !found { ok = false; why += (why.isEmpty ? "" : "; ") + "expect missing: " + x }
         }
         if let values = s["expect_values"] as? [String: String] {
+            var seen: [String: String] = [:]
+            defer { r["values"] = seen }
             for (id, value) in values {
                 let key = "value:" + id
                 let field = find(["id": id], in: surface)
-                let matches = field?.exists == true && field?.value as? String == value
+                let actual = field?.exists == true ? field?.value as? String : nil
+                seen[id] = actual ?? "(missing)"
+                let matches = actual == value
                 exp[key] = matches
                 if !matches { ok = false; why += (why.isEmpty ? "" : "; ") + "value receipt missing: " + id }
             }
@@ -514,6 +533,7 @@ final class ParityLabHarness: XCTestCase {
 
         r["ok"] = ok
         if !why.isEmpty { r["why"] = why }
+        if !ok { failedSteps.append("\(name): \(why) \(json(r["values"] as? [String: Any] ?? [:]))") }
         if s["capture_motion"] as? Bool == true, let path = out?.appendingPathComponent(name + ".motion.json").path {
             let motionDeadline = ProcessInfo.processInfo.systemUptime + 1.2
             while !FileManager.default.fileExists(atPath: path),
