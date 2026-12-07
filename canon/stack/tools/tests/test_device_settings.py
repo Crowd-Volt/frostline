@@ -11,7 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from _scratch import scratch_dir
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # _scratch, also when run from the repo root
+from _scratch import scratch_dir  # noqa: E402
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -29,7 +30,7 @@ def _run_py_defs():
     """DEVICE_SETTINGS and seed_device_preferences from run.py's source (run.py itself needs the lab runtime to import)."""
     tree = ast.parse(RUN_PY.read_text())
     keep = [n for n in tree.body if (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'DEVICE_SETTINGS' for t in n.targets))
-            or (isinstance(n, ast.FunctionDef) and n.name in ('seed_device_preferences', 'accessibility_on'))]
+            or (isinstance(n, ast.FunctionDef) and n.name in ('seed_device_preferences', 'accessibility_seed'))]
     ns = {'Path': Path, 'plistlib': plistlib}
     exec(compile(ast.Module(body=keep, type_ignores=[]), str(RUN_PY), 'exec'), ns)
     return ns
@@ -85,6 +86,18 @@ class DeviceSettings(unittest.TestCase):
             self.assertEqual(plistlib.loads(fresh.read_bytes())['KeyboardAutocorrection'], False)
             self.assertFalse(paths[1].exists())   # no flag: no managed file
 
+    def test_no_flag_no_device_file_still_carries_the_saved_copy(self) -> None:
+        # REV-2231 re-read: a `relaunch --clear-state` has no device file; the saved "autocorrect off" must still be written
+        ns = _run_py_defs()
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
+            prefix, store = Path(t) / 'p', Path(t) / 'store'
+            saved = store / 'home/Library/Preferences/com.apple.keyboard.preferences.plist'
+            saved.parent.mkdir(parents=True)
+            saved.write_bytes(plistlib.dumps({'KeyboardAutocorrection': False}))
+            paths, now = ns['seed_device_preferences'](prefix, 'com.apple.keyboard.preferences', {}, store)
+            self.assertEqual(plistlib.loads(paths[0].read_bytes()), {'KeyboardAutocorrection': False})
+            self.assertFalse(paths[1].exists())
+
     def test_no_flag_nothing_saved_leaves_domain_alone(self):
         ns = _run_py_defs()
         with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
@@ -94,39 +107,68 @@ class DeviceSettings(unittest.TestCase):
 
 
 class AccessibilitySeed(unittest.TestCase):
-    """fix-keep-read8: a device's first launch seeds accessibility on as its later launches already had it (the first tree read
-    saved it in the device's preferences), so the AccessibilityBundles load at launch, never inside the first screen read."""
+    """ax-launch-cost: the default mode writes the device's accessibility switch OFF at launch (a saved switch would load the
+    AccessibilityBundles inside the launch, +1.5 s first_ui; the observer starts the AX runtime after the first frame); a UI
+    test run and axrt write it on; axswitch/noaxlazy write nothing; FROSTLINE_UITEST_AX_SEED=0 writes nothing in every mode."""
+    ON = {'ApplicationAccessibilityEnabled': True, 'AutomationEnabled': True}
+    OFF = {'ApplicationAccessibilityEnabled': False, 'AutomationEnabled': False}
 
     @staticmethod
     def args(**on: bool) -> object:
         flags = ('ax_systemwide_server', 'no_lazy_accessibility_runtime', 'lazy_accessibility_switch_only', 'accessibility_runtime')
         return type('Args', (), {f: on.get(f, False) for f in flags})()
 
-    def test_the_default_and_axrt_seed_it_on(self) -> None:
-        on = _run_py_defs()['accessibility_on']
-        self.assertTrue(on(self.args(), {}))
-        self.assertTrue(on(self.args(accessibility_runtime=True), {}))
+    def test_the_default_writes_it_off_and_axrt_on(self) -> None:
+        seed = _run_py_defs()['accessibility_seed']
+        self.assertEqual(seed(self.args(), {}), self.OFF)
+        self.assertEqual(seed(self.args(accessibility_runtime=True), {}), self.ON)
 
     def test_axswitch_and_noaxlazy_leave_it(self) -> None:
-        on = _run_py_defs()['accessibility_on']
-        self.assertFalse(on(self.args(lazy_accessibility_switch_only=True), {}))
-        self.assertFalse(on(self.args(no_lazy_accessibility_runtime=True), {}))
+        seed = _run_py_defs()['accessibility_seed']
+        self.assertEqual(seed(self.args(lazy_accessibility_switch_only=True), {}), {})
+        self.assertEqual(seed(self.args(no_lazy_accessibility_runtime=True), {}), {})
 
     def test_axrt_wins_over_axswitch_and_noaxlazy_as_in_the_env_chain(self) -> None:
-        on = _run_py_defs()['accessibility_on']
-        self.assertTrue(on(self.args(accessibility_runtime=True, no_lazy_accessibility_runtime=True), {}))
-        self.assertTrue(on(self.args(accessibility_runtime=True, lazy_accessibility_switch_only=True), {}))
+        seed = _run_py_defs()['accessibility_seed']
+        self.assertEqual(seed(self.args(accessibility_runtime=True, no_lazy_accessibility_runtime=True), {}), self.ON)
+        self.assertEqual(seed(self.args(accessibility_runtime=True, lazy_accessibility_switch_only=True), {}), self.ON)
 
     def test_the_veto_holds_in_every_mode(self) -> None:
-        on = _run_py_defs()['accessibility_on']
+        seed = _run_py_defs()['accessibility_seed']
         for args in (self.args(), self.args(accessibility_runtime=True), self.args(ax_systemwide_server=True)):
-            self.assertFalse(on(args, {'FROSTLINE_UITEST_AX_SEED': '0'}))
+            self.assertEqual(seed(args, {'FROSTLINE_UITEST_AX_SEED': '0'}), {})
 
     def test_a_ui_test_run_seeds_it_unless_told_not_to(self) -> None:
-        on = _run_py_defs()['accessibility_on']
-        self.assertTrue(on(self.args(ax_systemwide_server=True, no_lazy_accessibility_runtime=True), {}))
-        self.assertFalse(on(self.args(ax_systemwide_server=True, no_lazy_accessibility_runtime=True), {'FROSTLINE_UITEST_AX_SEED': '0'}))
+        seed = _run_py_defs()['accessibility_seed']
+        self.assertEqual(seed(self.args(ax_systemwide_server=True, no_lazy_accessibility_runtime=True), {}), self.ON)
+        self.assertEqual(seed(self.args(ax_systemwide_server=True, no_lazy_accessibility_runtime=True), {'FROSTLINE_UITEST_AX_SEED': '0'}), {})
 
+
+    def test_the_off_goes_to_the_user_file_only_and_leaves_the_managed_file(self) -> None:
+        # REV-2231, MEASURED lab 5: a managed OFF outranks the app's own set, so the AX start's ON read back 0 at the first tree
+        # read. The default OFF is written to the device user's file and the two keys leave the managed file (a saved ON too).
+        ns = _run_py_defs()
+        seed = dict({'KeyRepeatEnabled': False}, **ns['accessibility_seed'](self.args(), {}))
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
+            prefix = Path(t) / 'p'
+            managed = prefix / 'Library/Managed Preferences/mobile/com.apple.Accessibility.plist'
+            managed.parent.mkdir(parents=True)
+            managed.write_bytes(plistlib.dumps(dict(self.ON, KeyRepeatEnabled=False, ReduceMotionEnabled=True)))   # #2184's file + a setting
+            paths, now = ns['seed_device_preferences'](prefix, 'com.apple.Accessibility', seed, None,
+                                                        user_only=[k for k, v in seed.items() if v is False and k in self.OFF])
+            self.assertEqual(paths[1], managed)
+            self.assertEqual(plistlib.loads(managed.read_bytes()), {'KeyRepeatEnabled': False, 'ReduceMotionEnabled': True})
+            self.assertEqual({k: now[k] for k in self.OFF}, self.OFF)
+
+    def test_an_on_seed_still_goes_to_both_files(self) -> None:
+        ns = _run_py_defs()
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
+            paths, now = ns['seed_device_preferences'](Path(t) / 'p', 'com.apple.Accessibility', self.ON, None, user_only=[])
+            self.assertEqual(plistlib.loads(paths[1].read_bytes()), self.ON)
+            self.assertEqual(now, self.ON)
+
+    def test_run_py_passes_the_off_keys_as_user_only(self) -> None:
+        self.assertIn("user_only=[k for k, v in ax_ui.items() if v is False])", RUN_PY.read_text())
 
 if __name__ == '__main__':
     unittest.main()

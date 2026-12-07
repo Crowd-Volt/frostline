@@ -166,5 +166,8 @@ and the accessibility servers, routes HID touches/keys/Home presses, and handles
   for the system-wide accessibility server.
 - Environment switches: `FROSTLINE_IOHID_INJECTOR=0` keeps `testmanagerd` off the HID event system;
   `FROSTLINE_HOST_HOME=0` keeps the scene in the foreground on a Home press; `FROSTLINE_UITEST_AX_SEED=0` (also for
-  `frostline up`) does not switch accessibility on at launch, so a new device loads the AccessibilityBundles during its first
-  screen read instead (its `up` is about 1.5 s shorter, that read 1.5-8 s longer; a device that has been read keeps the switch).
+  `frostline up`) writes no accessibility switch at launch: a UI test run then starts with accessibility off, and a plain
+  `up` keeps whatever the device saved. By default `up` writes the switch off in the device user's preferences only (a
+  managed value would outrank the app's own switch-on) and the app starts its accessibility runtime
+  right after the first frame (the image loads on a background thread), so neither the launch nor the first screen read
+  carries the AccessibilityBundles load.
