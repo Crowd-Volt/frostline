@@ -1767,6 +1767,16 @@ def launch_controller_done(run):
     return '%s%s (%s)' % (ended, ': ' + line if line else '', stderr if line else ctl / 'completion.json')
 
 
+def end_refused_launch(s, proc, run, update):   # lab 7 12-07: a unit that ended before its worker ran (a refused spawn) fails now
+    import frostline_launch as FLA
+    if (refused := FLA.launch_refused(run)) is None:
+        return False
+    update(state='failing', **refused)
+    stop_run(s, proc)
+    update(state='failed', ended=time.time())
+    return True
+
+
 TEXT_CMD_TIMEOUT_DEFAULT_S = 10.0   # how long a text command waits for the app's answer
 TEXT_CMD_TIMEOUT_MAX_S = 3600.0
 _text_cmd_timeout_warned = set()
@@ -4908,6 +4918,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         if 'first-ui-frame' in ev:
             first_ui = ev['first-ui-frame']
             break
+        if not stop_file.exists() and end_refused_launch(s, proc, run, update):   # lab 7 12-07: the spawn was refused
+            return 8
         ctl_done = launch_controller_done(run)   # canon4.10 H13: the launch unit's worker ended before any UI: stop waiting
         if ctl_done is not None:
             update(app_exited_before_ui=time.time(), runner_error=ctl_done)

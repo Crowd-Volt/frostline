@@ -30,6 +30,7 @@ and this program stays as its stand-in: it relays signals, relays the unit's not
 process's status. frostline_nsd.py's header and canon/docs/LAUNCHER.md say what each kind gets.
 """
 
+import contextlib
 import ctypes
 import json
 import os
@@ -39,6 +40,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 from typing import NoReturn
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -60,6 +62,20 @@ FORWARD = (
 
 class Refused(Exception):
     pass
+
+
+class ServiceRefused(Refused):
+    """The service answered the spawn with a refusal (its `code`: `slots` for a team box's cap, ARBITER.md): nothing was started."""
+
+    def __init__(self, message: str, code: object = None) -> None:
+        super().__init__(message)
+        self.code = code if isinstance(code, str) else None
+
+
+# The controller file a device unit's refused `supervise` leaves for the core's supervisor, which fails the launch with its words
+# at once (lab 7, 12-07: the arbiter refused 4 of 8 concurrent launches and each `up` waited its whole 300 s for a worker).
+REFUSAL_FILE = "spawn-refused.json"
+REFUSAL_MAX = 2000
 
 
 def inside_namespace(record: str = RECORD) -> bool:
@@ -220,7 +236,7 @@ def run_through_service(kind: str, argv: list[str], **fields: object) -> int:
         )
         reply, _ = proto.recv_frame(sock)
         if not reply.get("ok"):
-            raise Refused(str(reply.get("err", "refused")))
+            raise ServiceRefused(str(reply.get("err", "refused")), reply.get("code"))
         sock.settimeout(None)
         wake_r, wake_w = os.pipe()
         os.set_blocking(wake_w, False)
@@ -361,16 +377,172 @@ def op_core(args: list[str]) -> int:
 
 def op_supervise(args: list[str]) -> int:
     opts, rest = parse_opts(args, ("cwd", "stdout", "stderr", "device"))
-    return run_through_service(
-        "supervise",
-        rest,
-        cwd=abs_opt(opts, "cwd"),
-        stdout=abs_opt(opts, "stdout"),
-        stderr=abs_opt(opts, "stderr"),
-        device=opts.get(
-            "device"
-        ),  # a label for the team box's slot listing (the service checks it is a plain name)
+    cwd = abs_opt(opts, "cwd")
+    try:
+        return run_through_service(
+            "supervise",
+            rest,
+            cwd=cwd,
+            stdout=abs_opt(opts, "stdout"),
+            stderr=abs_opt(opts, "stderr"),
+            device=opts.get(
+                "device"
+            ),  # a label for the team box's slot listing (the service checks it is a plain name)
+        )
+    except ServiceRefused as e:
+        if cwd:
+            record_refusal(cwd, e)
+        raise
+
+
+def record_refusal(controller: str, refusal: ServiceRefused) -> None:
+    """The refusal into the launch's controller, where the core's supervisor reads it. This process is outside the account's
+    namespace, where the controller is not at that path, so the write is a kit tool the service runs in it (`enter`, which a unit's
+    first process may ask for while it is the unit's only process, as its ExecStopPost does). Best effort: the unit's journal has
+    the refusal anyway, and the core sees the unit end without a worker."""
+    try:
+        code = run_through_service(
+            "enter",
+            [
+                "/usr/bin/python3",
+                "-B",
+                "-I",
+                os.path.realpath(__file__),
+                "_refusal",
+                controller,
+                refusal.code or "",
+                str(refusal)[:REFUSAL_MAX],
+            ],
+        )
+    except (Refused, OSError) as e:
+        print(f"frostline-launch: the refusal was not recorded: {e}", file=sys.stderr)
+        return
+    if code:
+        print(
+            f"frostline-launch: the refusal was not recorded (exit {code})",
+            file=sys.stderr,
+        )
+
+
+def launch_refused(run: object) -> dict[str, object] | None:
+    """(the core's supervisor, in its wait for the first UI) the session record's fields for a launch whose unit's supervise never
+    ran, else None. RUN is the launch's run folder; RUN/run/launch.stdout names its controller and unit. Either the refusal this
+    launcher left (record_refusal), or the unit's ExecStopPost record (unit-cgroup.json) with no sign the supervise child ever
+    existed (the service opens worker.stdout and worker.stderr in that child only): no worker runs and none will (lab 7, 12-07:
+    four refused `up`s each waited 300 s for one). A worker that ran and ended is the core's own wait's to judge. A slot refusal
+    gets the class and next step `up`'s own slot check gives (go/service/verbs/lifecycle/slots.go)."""
+    if not isinstance(run, (str, os.PathLike)):
+        return None
+    launched: dict[str, object] = {}
+    try:
+        with open(os.path.join(os.fspath(run), "run", "launch.stdout"), "rb") as f:
+            for line in f.read(1 << 20).decode(errors="replace").splitlines():
+                if line.startswith('{"controller"'):
+                    with contextlib.suppress(ValueError):
+                        launched = json.loads(line)
+    except OSError:
+        return None
+    ctl, unit = launched.get("controller"), launched.get("unit")
+    if not isinstance(ctl, str) or not ctl.startswith("/"):
+        return None
+
+    def read(name: str) -> object:
+        try:
+            with open(os.path.join(ctl, name), "rb") as f:
+                return json.loads(f.read(1 << 16))
+        except (OSError, ValueError):
+            return None
+
+    if any(  # the supervise child existed: a worker ran, and nothing it wrote is the service's refusal
+        os.path.lexists(os.path.join(ctl, n))
+        for n in ("worker.stdout", "worker.stderr", "completion.json")
+    ):
+        return None
+    doc = read(REFUSAL_FILE)
+    if isinstance(doc, dict) and isinstance(doc.get("message"), str) and doc["message"]:
+        message = doc["message"][:REFUSAL_MAX]
+        code = (
+            doc.get("code")
+            if isinstance(doc.get("code"), str) and doc.get("code")
+            else None
+        )
+        return {
+            "reason": message,
+            "refusal_code": code,
+            **refusal_answer(message, code),
+        }
+    ended = read("unit-cgroup.json")
+    if not isinstance(ended, dict):
+        return None
+    how = ", ".join(
+        f"{k.replace('_', ' ')} {ended[k]}"
+        for k in ("service_result", "exit_status")
+        if ended.get(k)
     )
+    journal = (
+        f"journalctl --user -u {unit}"
+        if isinstance(unit, str) and unit
+        else "the launch unit's journal"
+    )
+    message = f"the launch unit ended{f' ({how})' if how else ''} before its worker started ({journal} says why)"
+    return {"reason": message, "refusal_code": None, **refusal_answer(message, None)}
+
+
+def refusal_answer(message: str, code: str | None) -> dict[str, str]:
+    """-> failure_kind, failure_next and, for a slot refusal, failure_class and failure_reason (the arbiter's words name its cap)"""
+    if code != "slots":
+        return {"failure_kind": "launch-refused", "failure_next": "frostline autopsy"}
+    if "memory share" in message:
+        return {
+            "failure_kind": "slots",
+            "failure_class": "full",
+            "failure_reason": "memory-share",
+            "failure_next": "frostline limits   (your memory share, and what raises it)",
+        }
+    if message.startswith("this box"):
+        return {
+            "failure_kind": "slots",
+            "failure_class": "full",
+            "failure_reason": "slots",
+            "failure_next": "frostline team ls --devices   (who holds the box's slots), then retry when a device is down;"
+            " an administrator raises the box's limit: sudo frostline team box --slots N",
+        }
+    return {
+        "failure_kind": "slots",
+        "failure_class": "busy",
+        "failure_reason": "slots",
+        "failure_next": "frostline down --device NAME   (or ask an administrator to raise the limit: sudo frostline team set"
+        " NAME --slots N)",
+    }
+
+
+def op_refusal(args: list[str]) -> int:
+    """(in the account's namespace) CONTROLLER CODE MESSAGE -> CONTROLLER/spawn-refused.json, written whole (a temporary file
+    renamed in the folder), never through a link."""
+    if len(args) != 3 or not args[0].startswith("/") or "\0" in args[0]:
+        raise Refused("usage: _refusal CONTROLLER CODE MESSAGE")
+    folder = os.open(
+        args[0], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    )
+    try:
+        doc = {
+            "code": args[1] or None,
+            "message": args[2][:REFUSAL_MAX],
+            "t": time.time(),
+        }
+        tmp = f".{REFUSAL_FILE}.{os.getpid()}"
+        fd = os.open(
+            tmp,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+            dir_fd=folder,
+        )
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(doc) + "\n")
+        os.replace(tmp, REFUSAL_FILE, src_dir_fd=folder, dst_dir_fd=folder)
+    finally:
+        os.close(folder)
+    return 0
 
 
 def op_enter(args: list[str]) -> int:
@@ -467,6 +639,8 @@ def main(argv: list[str]) -> int:
             return op_enter(args)
         if op == "tree":
             return op_tree(args)
+        if op == "_refusal":
+            return op_refusal(args)
         raise Refused(f"unknown operation {op}")
     except Refused as e:
         print(f"frostline-launch: refused: {e}", file=sys.stderr)

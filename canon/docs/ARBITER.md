@@ -87,6 +87,14 @@ exit 4 with `reason: slots`, `held`, `slots`, `box_held`, `box_slots`, `devices`
 A device that is up already takes no new slot, so a repeat `up` of it is the launch's own answer. A box that is not a team, or a service that cannot be asked, has
 room by this check: the spawn below is the enforcement.
 
+**A refusal at the spawn answers within seconds too.** Several `up`s at once all pass the check while slots remain; the spawn gives the last ones and refuses the rest.
+The refused unit's launcher (`frostline_launch.py supervise`) writes the refusal into the launch's controller (`spawn-refused.json`, through an `enter` of
+`frostline_launch.py _refusal`: the controller is a path of the account's namespace), and the core's supervisor, which looks for it at every turn of its
+wait for the first UI, fails the session with the refusal's words (`failure_kind: slots`). `up` then answers in the class its own check gives: `full` or `busy`, exit 4,
+`reason: slots` (or `memory-share`) and a `next` that raises the limit (without the check's counts and device list). A unit that ended before its worker ran with no record (its ExecStopPost's
+`unit-cgroup.json`, and none of `worker.stdout`, `worker.stderr`, `completion.json`: the service opens the first two in the supervise child) fails the same way, as `launch-failed` naming the unit's journal. (lab 7, 12-07: four of eight
+concurrent `up`s had waited 300 s each for a worker that was never started.)
+
 `spawn` of kind `supervise` (the first process of a device unit) is a slot: in team mode the service takes the member's and the box's
 count under one lock, **before** it forks, and refuses with `slots`. The slot is held by the worker for as long as the supervisor runs
 and is gone when the connection ends (the worker kills its child when the connection closes, so a slot never outlives its supervisor).

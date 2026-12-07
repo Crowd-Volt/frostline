@@ -1,9 +1,10 @@
 #!/usr/bin/python3 -IB
 """frostline limits: the limits that apply to you now, read from the core through the public CLI.
 
-Every value comes from where it is enforced: the box's device cap from `status` (`config.resources.max_devices`, the formula
-`up` checks), the account's memory share from the arbiter (`slot.status`, which `up` asks too) and the
-account's call share from `device list` (`limits`, as the core holds calls to it). Nothing is recomputed
+Every value comes from where it is enforced: on a team box the box's and the account's device slots and the account's memory
+share from the arbiter (`slot.status`: the numbers of /etc/frostline/team.json its `spawn supervise` refuses past), the core's own
+device cap from `status` (`config.resources.max_devices`, the formula `up` checks) and the account's call share from `device list`
+(`limits`, as the core holds calls to it). Nothing is recomputed
 here, so this view cannot drift from what the core does. Every other limit is a constant documented in the Limits table of
 ALPHA-KNOWN-ISSUES.md.
 """
@@ -24,6 +25,9 @@ DEVICE_SOURCES = {
     "FROSTLINE_MAX_DEVICES": "FROSTLINE_MAX_DEVICES",
 }
 DEVICES_RAISE = "an administrator sets FROSTLINE_MAX_DEVICES on the core's unit (systemctl --user edit frostline-core)"
+TEAM_FILE = "/etc/frostline/team.json"
+BOX_SLOTS_RAISE = "an administrator: sudo frostline team box --slots N"
+MEMBER_SLOTS_RAISE = "an administrator: sudo frostline team set NAME --slots N"
 CALLS_RAISE = (
     "each device you have up adds calls, up to a fixed ceiling; or send fewer at once"
 )
@@ -73,9 +77,9 @@ def cli(executable: str, *argv: str) -> dict[str, Any]:
     return doc
 
 
-def team_share() -> dict[str, Any] | None:
-    """the arbiter's `slot.status` for this account, which `up` asks too (it enforces the same numbers at the slot it gives): the
-    memory share of a member of a team box; None on a personal box, for no member, and where there is no arbiter to ask"""
+def slot_status() -> dict[str, Any] | None:
+    """the arbiter's `slot.status` for this account, which `up` asks too (it enforces the same numbers at the slot it gives); None
+    where there is no arbiter to ask"""
     # The kit installs this as libexec/frostline/frostline-limits and runs it from an open descriptor (/proc/self/fd/N): the
     # wire module is in the kit's stack/tools, two folders up from the resolved file (beside it in the source tree).
     here = Path(os.path.realpath(__file__))
@@ -89,6 +93,23 @@ def team_share() -> dict[str, Any] | None:
         reply = proto.call("slot.status", timeout=3)
     except (OSError, EOFError, ValueError, proto.ProtocolError):
         return None
+    return reply if isinstance(reply, dict) and reply.get("ok") else None
+
+
+def team_slots(reply: dict[str, Any] | None) -> dict[str, int] | None:
+    """the device slots of a member of a team box from `slot.status`: the box's (`box_slots`, `box_held`) and the account's
+    (`slots`, `held`), as team.json sets them and the arbiter counts them; None on a personal box and for no member"""
+    wanted = ("slots", "held", "box_slots", "box_held")
+    if reply is None or not all(type(reply.get(k)) is int for k in wanted):
+        return None
+    return {k: reply[k] for k in wanted}
+
+
+def team_share(reply: dict[str, Any] | None) -> dict[str, Any] | None:
+    """the memory share of a member of a team box from `slot.status`; None on a personal box, for no member, and where there is no
+    arbiter to ask"""
+    if reply is None:
+        return None
     wanted = (
         "memory_high",
         "memory_devices",
@@ -98,31 +119,53 @@ def team_share() -> dict[str, Any] | None:
         "slots",
         "held",
     )
-    return (
-        reply
-        if reply.get("ok") and all(type(reply.get(k)) is int for k in wanted)
-        else None
-    )
+    return reply if all(type(reply.get(k)) is int for k in wanted) else None
 
 
 def limits(executable: str) -> list[dict[str, Any]]:
     """the limits rows: [{name, scope, value, used, source, raise}]"""
     status, devices = cli(executable, "status"), cli(executable, "device", "list")
     rows = []
+    reply = slot_status()
+    slots = team_slots(reply)
+    if (
+        slots is not None
+    ):  # a team box: the caps the arbiter refuses a launch past (ARBITER.md, Slots)
+        rows.append(
+            {
+                "name": "devices",
+                "scope": "box",
+                "value": slots["box_slots"],
+                "used": slots["box_held"],
+                "source": f"box_slots in {TEAM_FILE}",
+                "raise": BOX_SLOTS_RAISE,
+            }
+        )
+        rows.append(
+            {
+                "name": "devices",
+                "scope": "account",
+                "value": slots["slots"],
+                "used": slots["held"],
+                "source": f"your slots in {TEAM_FILE}",
+                "raise": MEMBER_SLOTS_RAISE,
+            }
+        )
     resources = (status.get("config") or {}).get("resources") or {}
     if isinstance(resources.get("max_devices"), int):
         source = resources.get("max_from")
         rows.append(
             {
                 "name": "devices",
-                "scope": "box",
+                # a personal box's one core is the box's cap; on a team box each member's core has its own, under the slots above
+                "scope": "box" if slots is None else "core",
                 "value": resources["max_devices"],
                 "used": devices.get("live"),
                 "source": DEVICE_SOURCES.get(source, source),
                 "raise": DEVICES_RAISE,
             }
         )
-    share = team_share()
+    share = team_share(reply)
     if share is not None:
         members = share["members"]
         rows.append(
@@ -153,9 +196,18 @@ def limits(executable: str) -> list[dict[str, Any]]:
     return rows
 
 
+DEVICE_WHERE = {
+    "box": "on this box",
+    "account": "for your account",
+    "core": "for your core",
+}
+
+
 def lines(rows: list[dict[str, Any]]) -> list[str]:
     said = {
-        "devices": lambda r: f"{r['value']} devices on this box ({r['source']})",
+        "devices": lambda r: (
+            f"{r['value']} devices {DEVICE_WHERE.get(r['scope'], 'on this box')} ({r['source']})"
+        ),
         "memory": lambda r: (
             f"{r['value']} GiB for your account, at most {r['fits']} device{'' if r['fits'] == 1 else 's'} ({r['source']})"
         ),

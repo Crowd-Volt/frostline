@@ -159,6 +159,89 @@ class MemoryShare(Extension):
         self.assertEqual(self.rows(dict(self.REPLY, memory_high=True)), [])
 
 
+class TeamSlots(Extension):
+    """lab 7, 12-07: `limits` said 8 devices (the box's CPUs) while team.json capped the box at 4 and the account at 6, the caps the
+    arbiter's spawn refused four launches past"""
+
+    REPLY = dict(
+        MemoryShare.REPLY,
+        held=6,
+        slots=6,
+        box_held=4,
+        box_slots=4,
+        free=False,
+        code="slots",
+    )
+
+    def rows(self, reply: object) -> list[dict[str, Any]]:
+        self.answer(
+            ["status"],
+            {
+                "ok": True,
+                "config": {"resources": {"max_devices": 8, "max_from": "cpus"}},
+            },
+        )
+        self.answer(["device", "list"], {"ok": True, "live": 6})
+        with (
+            mock.patch.object(proto, "call", return_value=reply),
+            mock.patch.dict(os.environ, {"FAKE_DIR": str(self.root)}),
+        ):
+            return L.limits(str(self.fake))
+
+    def test_the_enforced_slots_come_first_with_where_they_are_set(self) -> None:
+        rows = self.rows(self.REPLY)
+        devices = [
+            (r["scope"], r["value"], r["used"], r["source"])
+            for r in rows
+            if r["name"] == "devices"
+        ]
+        self.assertEqual(
+            devices,
+            [
+                ("box", 4, 4, "box_slots in /etc/frostline/team.json"),
+                ("account", 6, 6, "your slots in /etc/frostline/team.json"),
+                ("core", 8, 6, "the box's CPUs"),
+            ],
+        )
+        self.assertEqual(
+            rows[0]["raise"], "an administrator: sudo frostline team box --slots N"
+        )
+        self.assertEqual(
+            rows[1]["raise"], "an administrator: sudo frostline team set NAME --slots N"
+        )
+        text = "\n".join(L.lines(rows))
+        self.assertIn(
+            "4 devices on this box (box_slots in /etc/frostline/team.json)", text
+        )
+        self.assertIn(
+            "6 devices for your account (your slots in /etc/frostline/team.json)", text
+        )
+        self.assertIn("8 devices for your core (the box's CPUs)", text)
+        self.assertNotIn("8 devices on this box", text)
+
+    def test_a_personal_box_keeps_the_cores_cap_as_the_boxs(self) -> None:
+        rows = self.rows({"ok": True, "free": True})
+        self.assertEqual(
+            [(r["name"], r["scope"], r["value"]) for r in rows], [("devices", "box", 8)]
+        )
+
+    def test_no_arbiter_keeps_the_cores_cap_as_the_boxs(self) -> None:
+        self.answer(
+            ["status"],
+            {
+                "ok": True,
+                "config": {"resources": {"max_devices": 8, "max_from": "cpus"}},
+            },
+        )
+        self.answer(["device", "list"], {"ok": True, "live": 0})
+        with (
+            mock.patch.object(proto, "call", side_effect=ConnectionRefusedError()),
+            mock.patch.dict(os.environ, {"FAKE_DIR": str(self.root)}),
+        ):
+            rows = L.limits(str(self.fake))
+        self.assertEqual([(r["scope"], r["value"]) for r in rows], [("box", 8)])
+
+
 class Limits(Extension):
     def test_reads_each_limit_where_it_is_enforced(self) -> None:
         self.answer(

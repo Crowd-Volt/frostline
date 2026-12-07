@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import pwd
+import signal
 import sys
 import tempfile
 import unittest
@@ -241,6 +242,124 @@ class Slots(unittest.TestCase):
             ARB.release_slot(first)
             self.assertIsNotNone(ARB.take_slot(peer(), "b"))
             self.assertTrue(os.path.isdir(os.path.join(d, "slots")))
+
+    def race(self, n: int) -> tuple[list[str], list[tuple[int, int]]]:
+        """n workers (forked processes, one per launch, as the service has one per `spawn`) ask for a slot at the same moment and
+        keep what they got: -> (each worker's answer, 'ok' or the refusal, in the order of [(pid, release pipe)] of the workers)"""
+        go_r, go_w = os.pipe()
+        out_r, out_w = os.pipe()
+        workers = []
+        for _ in range(n):
+            rel_r, rel_w = os.pipe()
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - the child
+                code = 0
+                try:
+                    os.close(go_w)
+                    os.read(go_r, 1)  # all start together
+                    try:
+                        path = ARB.take_slot(peer(), f"d{os.getpid()}")
+                        said = "ok"
+                    except N.Refused as e:
+                        path, said = None, str(e)
+                    os.write(
+                        out_w,
+                        f"{os.getpid()} {said}".replace("\n", " ").encode() + b"\n",
+                    )
+                    os.read(rel_r, 1)  # hold the slot until told
+                    if path:
+                        ARB.release_slot(path)
+                except BaseException as e:  # noqa: BLE001 - said, so the parent fails instead of waiting for an answer
+                    code = 1
+                    with contextlib.suppress(OSError):
+                        os.write(
+                            out_w,
+                            f"{os.getpid()} ERROR {e!r}".replace("\n", " ").encode()
+                            + b"\n",
+                        )
+                finally:
+                    os._exit(code)
+            os.close(rel_r)
+            workers.append((pid, rel_w))
+        os.close(go_r)
+        os.close(out_w)
+        os.close(go_w)  # EOF: every worker reads it at once
+        said = {}
+        with os.fdopen(out_r) as f:
+            for _ in range(n):
+                pid, _, text = f.readline().rstrip("\n").partition(" ")
+                said[int(pid)] = text
+        self.addCleanup(self.end, workers)
+        return [said[pid] for pid, _ in workers], workers
+
+    @staticmethod
+    def end(workers: list[tuple[int, int]]) -> None:
+        for pid, rel in workers:
+            with contextlib.suppress(OSError):
+                os.write(rel, b"x")
+            with contextlib.suppress(OSError):
+                os.close(rel)
+            with contextlib.suppress(ChildProcessError):
+                os.waitpid(pid, 0)
+
+    def test_concurrent_launches_over_the_box_cap_get_exactly_the_free_slots(
+        self,
+    ) -> None:
+        # lab 7, 12-07: 8 concurrent ups on box_slots 4: four up, four refused at the spawn with the box's words
+        share = {
+            "memory_devices": 99,
+            "memory_high": 1 << 40,
+            "members": 1,
+            "total_slots": 6,
+            "box_memory": 1 << 41,
+        }
+        with (
+            box(doc({MYNAME: member(slots=6)}, box=4)),
+            mock.patch.object(ARB, "share_of", return_value=share),
+        ):
+            answers, workers = self.race(8)
+            self.assertEqual(answers.count("ok"), 4, answers)
+            refused = [a for a in answers if a != "ok"]
+            self.assertEqual(len(refused), 4)
+            for said in refused:
+                self.assertIn("this box already runs 4 devices, its limit", said)
+            self.assertEqual(ARB.counts(ME), (4, 4))
+            # a slot is released when its holder ends: the next launch gets it
+            winners = [w for w, a in zip(workers, answers, strict=True) if a == "ok"]
+            self.end([winners[0]])
+            self.assertEqual(ARB.counts(ME), (3, 3))
+            # and when its holder dies without a word (SIGKILL): its entry is stale and the next count sweeps it
+            os.kill(winners[1][0], signal.SIGKILL)
+            os.waitpid(winners[1][0], 0)
+            self.assertEqual(ARB.counts(ME), (2, 2))
+            self.assertIsNotNone(ARB.take_slot(peer(), "next"))
+
+    def test_concurrent_launches_over_the_account_cap_get_exactly_its_slots(
+        self,
+    ) -> None:
+        # lab 7, 12-07: box_slots 24, member 6, 8 concurrent ups: six up, two refused with the account's words
+        share = {
+            "memory_devices": 99,
+            "memory_high": 1 << 40,
+            "members": 1,
+            "total_slots": 6,
+            "box_memory": 1 << 41,
+        }
+        with (
+            box(doc({MYNAME: member(slots=6)}, box=24)),
+            mock.patch.object(ARB, "share_of", return_value=share),
+        ):
+            answers, workers = self.race(8)
+            self.assertEqual(answers.count("ok"), 6, answers)
+            for said in (a for a in answers if a != "ok"):
+                self.assertIn(
+                    "already runs 6 devices, the limit for this account", said
+                )
+            loser = next(w for w, a in zip(workers, answers, strict=True) if a != "ok")
+            self.end([loser])  # a refused launch held nothing
+            self.assertEqual(ARB.counts(ME), (6, 6))
+            self.end(workers)  # every holder ended: no slot outlives its worker
+            self.assertEqual(ARB.counts(ME), (0, 0))
 
     def test_the_box_cap(self) -> None:
         with box(doc({MYNAME: member(slots=5)}, box=1)) as d:

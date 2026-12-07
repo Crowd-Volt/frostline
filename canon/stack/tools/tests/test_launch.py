@@ -2,6 +2,7 @@
 a fake service (a thread speaking frostline_nsproto) and check what it sends, what it exits with and what it relays.
 Run: python3 -m unittest canon/stack/tools/tests/test_launch.py"""
 
+import json
 import os
 import shutil
 import signal
@@ -174,6 +175,74 @@ class Proxy(unittest.TestCase):
             ["supervise", "--", "x"],
         )
         self.assertEqual(code, 2)
+
+    def test_a_refused_supervise_leaves_the_refusal_in_the_controller(self) -> None:
+        # lab 7, 12-07: the arbiter refused 4 of 8 concurrent launches here and the words reached only the unit's journal, so each
+        # `up` waited 300 s. The launcher writes them into the controller (through `enter`: the controller is a path of the
+        # account's namespace), where the core's supervisor fails the launch at once.
+        ctl = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        said = "this box already runs 4 devices, its limit (`frostline team ls --devices` shows who holds them)"
+
+        def script(s: FakeService, c: socket.socket, r: dict[str, Any]) -> None:
+            if r["kind"] == "supervise":
+                proto.send_frame(c, {"ok": False, "err": said, "code": "slots"})
+                return
+            proto.send_frame(c, {"ok": True, "pid": 4243})
+            proto.send_frame(
+                c, {"exit": L.main(r["argv"][4:])}
+            )  # the kit tool, as the service would run it in the namespace
+
+        code, svc = self.run_proxy(
+            script, ["supervise", "--cwd", str(ctl), "--stdout", "/o", "--", "x"]
+        )
+        self.assertEqual(code, 2)
+        (sup, _), (enter, _) = svc.requests
+        self.assertEqual(sup["kind"], "supervise")
+        self.assertEqual(
+            (enter["kind"], enter["argv"]),
+            (
+                "enter",
+                [
+                    "/usr/bin/python3",
+                    "-B",
+                    "-I",
+                    os.path.realpath(L.__file__),
+                    "_refusal",
+                    str(ctl),
+                    "slots",
+                    said,
+                ],
+            ),
+        )
+        doc = json.loads((ctl / L.REFUSAL_FILE).read_text())
+        self.assertEqual((doc["code"], doc["message"]), ("slots", said))
+        self.assertEqual(sorted(os.listdir(ctl)), [L.REFUSAL_FILE])  # no temporary left
+
+    def test_a_refusal_that_cannot_be_recorded_is_still_exit_2(self) -> None:
+        def script(s: FakeService, c: socket.socket, r: dict[str, Any]) -> None:
+            proto.send_frame(
+                c,
+                {
+                    "ok": False,
+                    "err": "no",
+                    "code": "slots" if r["kind"] == "supervise" else "permission",
+                },
+            )
+
+        code, svc = self.run_proxy(script, ["supervise", "--cwd", "/ctl", "--", "x"])
+        self.assertEqual(code, 2)
+        self.assertEqual([r["kind"] for r, _ in svc.requests], ["supervise", "enter"])
+
+    def test_the_refusal_record_is_never_written_through_a_link(self) -> None:
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (d / "real").mkdir()
+        (d / "link").symlink_to(d / "real")
+        self.assertEqual(L.main(["_refusal", str(d / "link"), "slots", "x"]), 2)
+        self.assertEqual(L.main(["_refusal", "rel", "slots", "x"]), 2)
+        self.assertEqual(list((d / "real").iterdir()), [])
+        self.assertEqual(L.main(["_refusal", str(d / "real"), "", "y" * 5000]), 0)
+        doc = json.loads((d / "real" / L.REFUSAL_FILE).read_text())
+        self.assertEqual((doc["code"], len(doc["message"])), (None, L.REFUSAL_MAX))
 
     def test_core_passes_the_socket_activation_descriptors_and_relays_notifications(
         self,

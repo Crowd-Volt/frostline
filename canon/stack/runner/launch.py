@@ -1996,7 +1996,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     # no_new_privs for the whole unit: the core's admission tells a device process from the account's own by it
     unit_paths = ['--property=NoNewPrivileges=yes']
     # a team box counts a device against its member's and the box's slots: ask now so `up` says no before it prepares anything;
-    # the supervise below is where the service enforces it (two ups can pass this together, only one gets the last slot)
+    # the supervise below is where the service enforces it (two ups pass this together: the refused one fails at once, ARBITER.md)
     room = subprocess.run([LAUNCHER, 'slots'], capture_output=True, text=True, timeout=30)
     if room.returncode == 3:
         raise SystemExit('frostline: ' + (room.stderr.strip() or 'no free device slot'))

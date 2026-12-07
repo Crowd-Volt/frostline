@@ -1377,6 +1377,10 @@ def finish_launch(
             "stop_by"
         ):  # down-by-session: a launch ended by a stop says who asked for it
             out["stopped_by"] = host.stop_by_brief(s["stop_by"])
+        # lab 7 12-07: a team box's cap refused the unit's spawn: `up`'s own slot answer
+        if s.get("failure_class") in ("busy", "full"):
+            out.update(reason=s.get("failure_reason"), next=s.get("failure_next"))
+            raise host.Fail(s["failure_class"], s.get("reason") or "no slot", **out)
         if s.get("failure_kind"):
             out.update(
                 why=s["failure_kind"],
