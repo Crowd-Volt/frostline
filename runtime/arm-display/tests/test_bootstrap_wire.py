@@ -16,7 +16,15 @@ class BootstrapWire(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(prefix='display-wire-')
         source = Path(cls.tmp.name) / 'check.c'
-        source.write_text('#include "bootstrap_wire.h"\n'
+        # bootstrap_wire.h takes the Mach port calls from its includer (launcher.c includes the SDK's mach headers first);
+        # on the host they are stubs, and this parsing control never calls them
+        source.write_text('#include <stdint.h>\n'
+                          '#define MACH_PORT_RIGHT_RECEIVE 1\n#define MACH_MSG_TYPE_MAKE_SEND 20\n'
+                          'static inline uint32_t mach_task_self(void){return 0;}\n'
+                          'static inline int mach_port_allocate(uint32_t t,int r,uint32_t *p){(void)t;(void)r;*p=0;return 1;}\n'
+                          'static inline int mach_port_insert_right(uint32_t t,uint32_t n,uint32_t p,int k)'
+                          '{(void)t;(void)n;(void)p;(void)k;return 1;}\n'
+                          '#include "bootstrap_wire.h"\n'
                           'int check(const void *b,size_t n){struct bootstrap_lookup r;'
                           'if(bootstrap_decode_lookup(b,n,&r))return -1;'
                           'if(!bootstrap_lookup_supported(&r))return -2;'
