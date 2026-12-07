@@ -62,6 +62,8 @@ type AppAdded struct {
 	Owner string
 	Path  string
 	Bytes int64
+	// Shared is how many of Bytes are files another app of the account already held, the same bytes, now shared with it (hard links).
+	Shared int64
 }
 
 // StagedApp is one app unpacked in a private folder; it is installed once or closed.

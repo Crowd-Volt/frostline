@@ -332,6 +332,10 @@ func TestHumanLines(t *testing.T) {
 	if got := addLines(status.UnicodeMarks, map[string]any{"name": "Probe", "display": "SheetProbe", "unchanged": true}); got[0] != "✓ SheetProbe is already added from this build; kept as it is  (frostline app add --force copies it again)" {
 		t.Fatalf("unchanged: %q", got)
 	}
+	shared := map[string]any{"name": "cv-r2", "version": &ver, "bundle_id": &bid, "bytes": int64(210e6), "shared_bytes": int64(179e6)}
+	if got := addLines(status.UnicodeMarks, shared); got[0] != "✓ Added cv-r2 1.0  (dev.test.probe, 210 MB, 179 MB of it shared with apps already here)" {
+		t.Fatalf("shared: %q", got)
+	}
 }
 
 func TestAddIsRegisteredAsAVerbThatConverges(t *testing.T) {

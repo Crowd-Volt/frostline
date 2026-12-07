@@ -73,6 +73,11 @@ func sameBytes(a, b string) bool {
 		return false
 	}
 	defer func() { _ = right.Close() }()
+	return sameReaders(left, right)
+}
+
+// sameReaders says whether two readers give the same bytes to their ends.
+func sameReaders(left, right io.Reader) bool {
 	x, y := make([]byte, 128<<10), make([]byte, 128<<10)
 	for {
 		n, errA := io.ReadFull(left, x)

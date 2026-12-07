@@ -151,6 +151,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/install.go:Sig",                               // host: the staged app's own files
 		"adapters/appstore/samebuild.go:sameTree",                        // host: the registered app and the staged one, compared entry by entry
 		"adapters/appstore/samebuild.go:sameBytes",                       // host: one file of each, O_NOFOLLOW|O_NONBLOCK
+		"adapters/appstore/dedupe.go:stagedFiles",                        // host: the staged app's files under the private staging folder
+		"adapters/appstore/dedupe.go:shareSources",                       // host: lists the account's registry folder and pins each app folder, O_NOFOLLOW|O_DIRECTORY, openat2 beneath it
+		"adapters/appstore/dedupe.go:shareOne",                           // host: the staged file (O_NOFOLLOW|O_NONBLOCK) and the registry file at its path, openat2 beneath a pinned app folder, no link, no mount
 		"adapters/appstore/push.go:fill",                                 // host: the private staging folder's input copy (O_EXCL) and its unpacked list
 		"adapters/appstore/push_publish.go:openResolving",                // host: the one open of a push: openat2 beneath a pinned folder, no link, no magic link, and for a tree no mount
 		"adapters/appstore/push_publish.go:openHome",                     // host: pins the state folder or the live session's parent before openat2 goes beneath it

@@ -190,6 +190,9 @@ func (h *Add) row(added *ports.AppAdded) map[string]any {
 	if added.Owner != "" {
 		row["owner"] = added.Owner
 	}
+	if added.Shared > 0 {
+		row["shared_bytes"] = added.Shared
+	}
 	if launch := h.launch(added.Path); launch != nil {
 		row["launch"] = launch
 	}
@@ -272,7 +275,11 @@ func addLines(m status.Marks, o map[string]any) []string {
 	version, _ := o["version"].(*string)
 	bundle, _ := o["bundle_id"].(*string)
 	bytes, _ := o["bytes"].(int64)
-	lines := []string{fmt.Sprintf("%s Added %s %s  (%s, %s)", m.OK, display, deref0(version), deref0(bundle), humanBytes(float64(bytes)))}
+	size := humanBytes(float64(bytes))
+	if shared, _ := o["shared_bytes"].(int64); shared > 0 {
+		size += ", " + humanBytes(float64(shared)) + " of it shared with apps already here"
+	}
+	lines := []string{fmt.Sprintf("%s Added %s %s  (%s, %s)", m.OK, display, deref0(version), deref0(bundle), size)}
 	var warm struct {
 		FirstFrame *float64 `json:"first_frame_s"`
 		Message    string   `json:"message"`

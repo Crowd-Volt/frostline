@@ -24,7 +24,9 @@ import (
 )
 
 // Store is STATE/apps, the registry of added apps: their trees are folders of State/apps, what is known about each besides its files
-// (who added it, the build it came from, its launch recipe) is Book's.
+// (who added it, the build it came from, its launch recipe) is Book's. A file of an app tree is never written in place: an add files
+// a whole new tree by rename, a remove renames the tree out and unlinks it. Copies of one build share files (hard links, shareFiles),
+// so a write in place would change every copy.
 type Store struct {
 	Book  ports.AppBook
 	State string
@@ -229,7 +231,8 @@ func (c ctxWriter) Write(p []byte) (int, error) {
 
 // Install files the staged app in the registry (frostline_human.add_app with a private staging folder): the name is
 // checked, the bundle is checked, and under the install lock the old copy is exchanged out and the new one in with one
-// rename, so a reader sees the old app or the new one. The source record and the added-by record follow.
+// rename, so a reader sees the old app or the new one. Before the lock, every staged file that another app of the folder already
+// holds byte for byte becomes a link to it (shareFiles). The source record and the added-by record follow.
 func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdded, error) {
 	st, ok := staged.(*Staged)
 	if !ok {
@@ -251,6 +254,9 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 	}
 	rel := lifecycle.NamespacedApp(alias, p.Owner, p.Shared)
 	dest := filepath.Join(s.apps(), rel+".app")
+	// Before the lock, so that the reads it compares with hold up no launch: what it links is checked by inode, and the registry
+	// changes only by renames and unlinks, which leave a compared file what it was or take it away (the link then fails).
+	shared := shareFiles(st.app, dest)
 	// The lock makes the registry folder, with its final mode (0700), before anything else makes it. A member's folder follows.
 	unlock, err := s.lock()
 	if err != nil {
@@ -285,7 +291,7 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 		added.Owner = filepath.Base(filepath.Dir(dest))
 		added.Name = added.Owner + "/" + added.Name
 	}
-	added.Bytes = treeBytes(dest)
+	added.Bytes, added.Shared = treeBytes(dest), shared
 	return added, nil
 }
 

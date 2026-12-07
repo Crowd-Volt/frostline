@@ -19,9 +19,11 @@ func (a TreeUsage) plus(b TreeUsage) TreeUsage {
 
 // WalkUsage adds up what every entry the walk visits takes (a block and an inode, and a regular file's bytes) and what part of
 // it is account's: root-level apps are shared, so they count for every account until installed-app ownership has a single
-// durable ledger. An empty account owns everything. It stops with over once the total passes limit.
+// durable ledger. An empty account owns everything. A file with more than one name (the app store shares a file that copies of
+// one build hold byte for byte) counts once, at the first name the walk visits. It stops with over once the total passes limit.
 func WalkUsage(ctx context.Context, root, account string, block uint64, limit TreeUsage, over error,
 	walk func(string, fs.WalkDirFunc) error) (owner, total TreeUsage, err error) {
+	seen := map[[2]uint64]bool{}
 	err = walk(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			// Periodic saves replace their trees while admission walks them.
@@ -39,6 +41,12 @@ func WalkUsage(ctx context.Context, root, account string, block uint64, limit Tr
 		}
 		if statErr != nil {
 			return fmt.Errorf("stat an entry: %w", statErr)
+		}
+		if id, linked := fileID(info); linked && info.Mode().IsRegular() {
+			if seen[id] {
+				return nil
+			}
+			seen[id] = true
 		}
 		usage := TreeUsage{Bytes: block, Inodes: 1}
 		if info.Mode().IsRegular() {
