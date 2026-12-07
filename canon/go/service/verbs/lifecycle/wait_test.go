@@ -296,6 +296,21 @@ func setBackground(steps map[string]map[string]json.RawMessage, key string, valu
 	steps["background"][key] = value
 }
 
+func TestWaitForCacheReadyNamesAnUncachedXCUITestView(t *testing.T) {
+	t.Parallel()
+	steps := map[string]map[string]json.RawMessage{"background": {
+		"background": json.RawMessage(`{"job":null,"running":false,"queued":false}`),
+		"shared_cache": json.RawMessage(`{"background":"done","admitted_key":"a","uncached_views":{"xct":{"reason":"x"}},` +
+			`"note":"XCUITest and hosted-test launches run without the shared cache (x)","next":"frostline test xctest PRODUCTS"}`),
+		"ready": json.RawMessage(`false`), "devices_up": json.RawMessage(`0`)}}
+	r := newWaitRig(t, nil, os.ErrNotExist, steps)
+	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
+	if o.Code != 1 || obj["why"] != "view-uncached" || obj["message"] != "XCUITest and hosted-test launches run without the shared cache (x)" ||
+		obj["next"] != "frostline test xctest PRODUCTS" { //nolint:forcetypeassert // a test reads the JSON it asked for
+		t.Fatalf("%+v %q", o, text)
+	}
+}
+
 func TestWaitForCacheReadyWithNoBuildSaysSo(t *testing.T) {
 	t.Parallel()
 	steps := map[string]map[string]json.RawMessage{"background": {

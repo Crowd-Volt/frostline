@@ -6299,6 +6299,8 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
         return None
     elif missing := _cache_tools_problem():
         reason, fix = missing, CACHE_TOOLS_REPAIR
+    elif xct and (miss := _uncached_views().get('xct')) and _admitted_shared_cache():
+        reason, fix = 'the last XCUITest launch was refused it: %s' % str(miss.get('reason'))[:200], 'frostline doctor'
     else:
         rec, other = _bg_record_for_this_kit()
         if other is not None and _admitted_shared_cache():
@@ -6365,6 +6367,15 @@ def _admitted_shared_cache():
     return key
 
 
+def _uncached_views():
+    """xct-dyld-cache: {view: miss}: views whose last launch was refused the cache (note_miss) on this plain key and derive"""
+    try:
+        e = json.loads((CFG.protected / 'dyld' / 'kit-generations.json').read_text())['manifest:' + hashlib.sha256((CFG.home / 'KIT-MANIFEST.sha256').read_bytes()).hexdigest()]
+        return {str(k): v for k, v in e['misses'].items() if v.get('plain') == e.get('key') and v['at'] >= (R / 'machine.json').stat().st_mtime}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
 def _shared_cache_state(s=None):
     """Current admission and historical launch state, alongside background job status."""
     if not INSTALLED:
@@ -6392,6 +6403,9 @@ def _shared_cache_state(s=None):
         out.update(admitted_key=admitted, note='the shared cache is admitted for new launches')
         if _legacy_duplicate_cache_failure(rec):
             out['background'] = 'superseded'
+        if (miss := _uncached_views().get('xct')) is not None:   # the plain view's admission says nothing of XCUITest launches
+            out.update(uncached=True, uncached_views={'xct': miss}, reason=str(miss.get('reason'))[:300], next='frostline test xctest PRODUCTS   (the next XCUITest launch tries again; its record keeps the reason)',
+                       note='XCUITest and hosted-test launches run without the shared cache (%s)' % str(miss.get('reason'))[:200])
     elif rec.get('state') in ('failed', 'unavailable'):
         result = rec.get('result') or {}
         missing = _cache_tools_problem() if result.get('up_ok') and not result.get('dyld_cache') and not result.get('message') else None
@@ -6460,7 +6474,7 @@ def _background_state():
 def _cache_ready(sc):
     if sc.get('state') == 'lab route':
         return None
-    return bool(sc.get('admitted_key'))
+    return bool(sc.get('admitted_key')) and not sc.get('uncached_views')
 
 WAIT_GRACE_S = 8.0   # how long `wait --for first-ui|ready` lets an `up` started beside it publish its session
 
@@ -13368,6 +13382,8 @@ def _cache_lazy(s, a):
     dc = (_launch_caches(own_app_run(s)) or {}).get('dyld_cache') or {}
     if dc.get('state') != 'not-admitted' or not dc.get('key'):
         return None
+    if s.get('xct') and _admitted_shared_cache():   # xct-dyld-cache: a plain build would admit at once and hold the cache lock
+        return {'state': 'uncached', 'view': 'xct', 'uncached': True, 'note': 'this XCUITest launch ran uncached: %s' % dc.get('reason')}
     rec = _bg_record()
     if _bg_building():   # canon4.25: a live build holds the lock (an order pass holding it gets the build queued below)
         return {'state': 'building', 'uncached': True, 'note': 'this launch ran without the shared cache (slower) while it builds'}

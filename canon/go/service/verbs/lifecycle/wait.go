@@ -670,7 +670,9 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 			failed := sc["background"] == "failed"
 			message, _ := sc["note"].(string)
 			why := "cache-failed"
-			if !failed {
+			if _, view := sc["uncached_views"]; view && !failed { // xct-dyld-cache: a launch view no build makes was refused its cache
+				why = "view-uncached"
+			} else if !failed {
 				message, why = "no shared-cache build is running or queued", "no-build"
 			}
 			if message == "" {

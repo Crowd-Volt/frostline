@@ -36,6 +36,9 @@ import importlib.util as _ilu
 _ts = _ilu.spec_from_file_location('store_trust', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'store_trust.py'))
 store_trust = _ilu.module_from_spec(_ts)   # the shared-store trust rule (tenancy P2): one file, loaded beside this one
 _ts.loader.exec_module(store_trust)
+_sc = _ilu.spec_from_file_location('dyld_store_carry', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dyld_store_carry.py'))
+store_carry = _ilu.module_from_spec(_sc)   # xct-dyld-cache: a carry across the store's binds; the per-view kit record
+_sc.loader.exec_module(store_carry)
 
 VERSION = 4
 # what a generation's bytes depend on in this module (input tree, identity rebinding, alias trie): change it whenever
@@ -94,28 +97,23 @@ def rollback_kit_paths(root):
     return paths
 
 
-def note_kit(root, gen_key, home=None):
+def note_kit(root, gen_key, home=None, view=None):
     """Record which generation this kit admitted, so prune() keeps it while the kit is the rollback target. Never fails a
-    launch: returns the kit id written, or None."""
+    launch: returns the kit id written, or None. view: the launch view's kind (store_carry.admitted, note_miss)."""
+    return _kit_change(root, home, lambda e: store_carry.admitted(e, gen_key, view, KEEP_GENERATIONS))
+
+
+def note_miss(root, view, gen_key, reason, home=None):
+    """xct-dyld-cache: a launch of `view` was refused the cache for a reason its next launch meets again (no build makes it)."""
+    return _kit_change(root, home, lambda e: store_carry.missed(e, view, gen_key, reason), lock=True)
+
+
+def _kit_change(root, home, change, lock=False):   # lock: the exclusive namespace lock (busy: nothing is written)
     try:
         home = home or _this_kit()
         kid = kit_id(home) if home else None
-        if not kid:
-            return None
-        path = Path(root) / KITS_FILE
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError):
-            data = {}
-        old = data.get(kid) or {}
-        if old.get('key') == gen_key:
-            return kid
-        keys = [gen_key] + [k for k in old.get('keys') or [old.get('key')] if k and k != gen_key]   # frostline_store prune keeps them
-        data[kid] = {'key': gen_key, 'keys': keys[:KEEP_GENERATIONS], 'at': time.time(), 'home': str(home)}
-        tmp = path.with_name(path.name + '.%d.tmp' % os.getpid())
-        tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
-        os.replace(tmp, path)
-        return kid
+        with _cache_lock(root, timeout=LAUNCH_LOCK_WAIT_S) if lock else store_carry.unlocked():
+            return kid and store_carry.update_kit(Path(root) / KITS_FILE, kid, home, change)
     except Exception:
         return None
 
@@ -143,6 +141,10 @@ class CacheBusy(ValueError):
 
 class CacheAbsent(ValueError):
     """The generation key was absent while holding the namespace lock."""
+
+
+class NoDonor(ValueError):
+    """carry: no generation of the same inputs to carry from (the background build makes one)."""
 
 
 @contextmanager
@@ -565,7 +567,7 @@ def _verdict_path(verdict_dir, gen_key):
 
 
 def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None, *, read_only=False,
-          lease_fds=None):
+          lease_fds=None, view=None):
     """Admit a generation. When requested, transfer a lease fd to the launch under the namespace lock."""
     root = Path(root).resolve(strict=True)
     def attempt(relocate=False):
@@ -578,7 +580,7 @@ def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=No
                 refusal.instance = instance
             raise
         if not read_only:
-            out['kit'] = note_kit(root, out['key'])
+            out['kit'] = note_kit(root, out['key'], view=view)
         if lease_fds is not None:
             lease_fds.append(_generation_lock(out['directory'], fcntl.LOCK_SH))
         return out
@@ -1116,9 +1118,14 @@ def _relocate(directory, receipt, view_root, sha, protection, writable_roots, ge
     try:
         staged = work / final.name
         staged.mkdir(mode=0o700)
+        copy = store_carry.links_across(directory, staged)   # a published generation: copied, never relocated in place
+        if copy and final == directory:
+            raise ValueError('a published generation cannot be relocated in place')
+        timing['copied_mb'] = store_carry.copy_room(directory, staged, HOST) >> 20 if copy else 0
         (staged / 'host').mkdir(mode=0o700)
         for name in HOST:
-            os.link(directory / 'host' / name, staged / 'host' / name)
+            store_carry.place(directory / 'host' / name, staged / 'host' / name, copy)
+        rebind.update(store_carry.host_rebind(image_table(directory / BASE), staged / 'host', HOST_REL, _identity) if copy else {})
         files = []
         for row in receipt['files']:
             name = row['name']
@@ -1130,10 +1137,10 @@ def _relocate(directory, receipt, view_root, sha, protection, writable_roots, ge
                 dest.chmod(0o444)
                 row = dict(row, sha256=sha(dest))
             else:
-                os.link(directory / name, dest)
+                store_carry.place(directory / name, dest, copy)
             files.append(row)
         if (directory / 'cache.map').is_file():
-            os.link(directory / 'cache.map', staged / 'cache.map')
+            store_carry.place(directory / 'cache.map', staged / 'cache.map', copy)
         problems, matched, absent = identity_problems(image_table(staged / BASE), view_root, staged / 'host')
         if problems:
             raise ValueError('rebound image identity differs: %s: %s' % problems[0])
@@ -1146,7 +1153,7 @@ def _relocate(directory, receipt, view_root, sha, protection, writable_roots, ge
             raise OSError('cache donor changed before publication')
         published = _publish(staged, final, replace=instance if final == directory else None)
         result = {'state': 'relocated' if published else 'already-published', 'from': directory.name,
-                  'rebound': len(rebind), 'timing': timing, 'images': receipt['images'],
+                  'rebound': len(rebind), 'copied': copy, 'timing': timing, 'images': receipt['images'],
                   'aliases': len(receipt.get('aliases', []))}
     except BaseException:
         try:
@@ -1206,7 +1213,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
         if r.get('kind') == 'frostline-derived-dyld-cache' and 'identities' in r and {k: v for k, v in g.items() if k not in local_keys} == same:
             cands.append((p.stat().st_mtime, p, r))
     if not cands:
-        raise ValueError('no generation of the same runtime, host libraries, tools and generator')
+        raise NoDonor('no generation of the same runtime, host libraries, tools and generator')
     reasons = []
     for _, p, r in sorted(cands, key=lambda c: c[0], reverse=True)[:KEEP_GENERATIONS]:
         instance = _instance(p)
@@ -1235,7 +1242,14 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
         staging = root / ('%s.carry-%d' % (key(gen), os.getpid()))
         staging.mkdir(mode=0o700)
         try:
+            copy = store_carry.links_across(p, staging)   # a published donor is another mount: copies, host rows rebound
+            timing['copied_mb'] = store_carry.copy_room(p, staging, HOST) >> 20 if copy else 0
             (staging / 'host').mkdir(mode=0o700)
+            for n in HOST:   # hard links keep the identities the cache recorded (dyld_sim checks them)
+                store_carry.place(p / 'host' / n, staging / 'host' / n, copy)
+                if sha(staging / 'host' / n) != gen['host'][n]:
+                    raise RebuildRequired('host-support copy differs: ' + n)
+            rebind = dict(rebind, **store_carry.host_rebind(image_table(p / BASE), staging / 'host', HOST_REL, _identity)) if copy else rebind
             names = sorted(f.name for f in p.iterdir() if NAME.fullmatch(f.name))
             if sorted(x['name'] for x in r['files']) != names:
                 raise RebuildRequired('cache directory holds other cache files')
@@ -1251,16 +1265,15 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
                     (staging / n).chmod(0o444)
                     files[n] = {'name': n, 'bytes': (staging / n).stat().st_size, 'sha256': sha(staging / n)}
                 else:
-                    os.link(p / n, staging / n)
-            for n in HOST:   # hard links: the cache recorded these copies' identities (dyld_sim checks them)
-                os.link(p / 'host' / n, staging / 'host' / n)
-                if sha(staging / 'host' / n) != gen['host'][n]:
-                    raise RebuildRequired('host-support copy differs: ' + n)
+                    store_carry.place(p / n, staging / n, copy)
             if (p / 'cache.map').is_file():
-                os.link(p / 'cache.map', staging / 'cache.map')
+                store_carry.place(p / 'cache.map', staging / 'cache.map', copy)
+            problems = copy and identity_problems(image_table(staging / BASE), view_root, staging / 'host')[0]
+            if problems:
+                raise ValueError('copied cache identity differs: %s: %s' % problems[0])
             receipt = dict(r, generation=gen, identities={n: _persist(v) for n, v in full.items()}, created=time.time(), files=[files[n] for n in sorted(files)],
                            carried={'from': p.name, 'from_view': (r.get('generation') or {}).get('view'), 'check_s': round(t_check, 2),
-                                    'rebound': sorted(rebind),
+                                    'rebound': sorted(rebind), 'copied': copy,
                                     'rule': 'same runtime, host libraries, tools, generator; cached images (same file, or a copy '
                                             'of the same bytes, rebound) and aliases unchanged'})
             (staging / 'receipt.json').write_text(json.dumps(receipt, indent=1, sort_keys=True))
@@ -1271,7 +1284,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
                 _remove_tree(staging)
                 return {'state': 'already-published'}
             out = {'state': 'carried', 'from': p.name, 'from_view': receipt['carried']['from_view'], 'check_s': round(t_check, 2),
-                   'rebound': len(rebind), 'timing': timing,
+                   'rebound': len(rebind), 'copied': copy, 'timing': timing,
                    'seconds': round(time.monotonic() - started, 2), 'images': r.get('images'), 'aliases': len(r.get('aliases', [])),
                    'refused': reasons}
             try:
