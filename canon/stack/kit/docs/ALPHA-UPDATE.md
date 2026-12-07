@@ -20,22 +20,14 @@ if your sudo does.
    the background cache worker and runtime prefetch for the switch. Running devices keep their kit after the one-time
    migration to versioned installs. Setup reuses the sealed iOS runtime from the shared store and keeps each account's apps and app data in `~/.local/state/frostline`.
 3. Setup prepares the shared launch inputs for the active kit. The cache worker launches Settings with those inputs to
-   build the shared cache. Team updates wait until the cache is admitted. If warming fails or times out, the installer
-   restores the old active kit and its rollback target, keeps the staged kit for retry, and exits with
-   `update not applied: cache warm failed`. If automatic restoration fails, the installer reports it and prints the log path.
-   On a single-user box, `--warm` waits for the cache and `--no-warm` skips setup's initial launch. Team updates require
-   an installer that supports cache warm-up and refuse `--no-warm` before making changes.
-   The team update runs as a systemd service and keeps going after the admin disconnects. If the service itself is
-   interrupted, the next installer or update restores the previous kit before making further changes. The warm-up
-   prints progress every 15 seconds and waits up to 2,700 seconds (45 minutes) by default. A box admin
-   can set a host-wide override by putting one integer from 1 to 7200 in
-   `/etc/frostline/update-warm-seconds`. Use a root-owned regular file that only root can write.
-   This applies to the installer, `frostline update`, and the team rollout. An explicit
-   `--warm-timeout SECONDS` takes precedence for that update.
+   build the shared cache in the background. `update` does not wait for it: until it is done, launches run without the
+   shared cache (`frostline wait --for cache-ready` waits for it). `--warm` makes `update` wait for the warm-up, up to
+   900 seconds (`FROSTLINE_UPDATE_WARM_S` changes that); `--no-warm` skips setup's first launch. There is no separate
+   team path: on a team box the installer moves every member's core to the new kit the same way.
 4. Prints the old and new kit (release and kit hash) and the time taken.
 
-`--rollback` swaps the active and previous kit, then re-runs setup. On a team box it completes without waiting for a
-shared-cache build. A second `--rollback` goes forward again.
+`--rollback` swaps the active and previous kit, then re-runs setup. Like an update, it waits for the shared cache only
+with `--warm`. A second `--rollback` goes forward again.
 On versioned installs, the rollback target is `/opt/frostline-kits/prev`.
 
 `frostline update` itself lives outside the kit (`/usr/local/lib/frostline/frostline_update.py`, put there by the
@@ -44,8 +36,9 @@ something else: it replaces the laptop's program with the build that the box ser
 
 ## Disk
 
-Each kit has its own runtime views (about 1.7 GB of own files each, per account). Setup and `update` keep the active kit's views, the last two
-kits' and the one the next view build reuses, and remove the rest.
+Each kit has its own runtime views (about 1.7 GB of own files each, per account). Setup and `update` keep the active kit's views, the two
+other kits' used most recently (`FROSTLINE_VIEW_KEEP`), the one the next view build reuses and any view in use or used in
+the last hour, and remove the rest.
 
 ## Rules
 

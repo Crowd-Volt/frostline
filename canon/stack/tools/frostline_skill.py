@@ -57,7 +57,7 @@ frostline test xctest --headless path/to/MyAppTests.xctest --only MyTests/testLo
 
 - Running tests needs Xcode's XCTest files **once per machine**, copied from a Mac with Xcode 26.6 or later: `sudo bash /opt/frostline/install/install.sh --yes --xctest-platform DIR`, where DIR is a copy of `Xcode.app`. Without them, only `--list`.
 - Test products come from a Mac (`xcodebuild build-for-testing`) or a Linux build; you need the `.xctestrun`.
-- UI tests: first test ~2 min, later runs ~35 s. A UI session stops at 60 min, so split long suites: `--max-tests-per-session N|auto`. XCUITest sees and answers system alerts.
+- UI tests: first test ~2 min, later runs ~35 s. Each session ends at `--minutes` (default 10, up to 1440), so split long suites: `--max-tests-per-session N|auto`. XCUITest sees and answers system alerts.
 - `--clear-state` works on `up`, `relaunch` and `test`; it also removes the app's keychain items (`--keep-keychain` keeps them).
 - Maestro: `frostline test flow app.yaml --env-file secrets.env --app-id BUNDLE_ID` supports runFlow, retry, `${VAR}`, stopApp, copyTextFrom and assertTrue. Waits inside a flow are conditions (`extendedWaitUntil`, `assertVisible`), not sleeps. Env files are mode 600; values are redacted.
   Frostline flows can require a label to appear before it disappears with `extendedWaitUntil: {notVisible: Loading, appearWithin: 2000, timeout: 10000}`. Durations are in app milliseconds.

@@ -158,8 +158,8 @@ No extra flag is needed. A target is a UI test target when its `.xctestrun` entr
 `UITargetAppPath` (Xcode writes both). Frostline copies the app under test alongside the runner, hosts `testmanagerd`
 and the accessibility servers, routes HID touches/keys/Home presses, and handles system alerts.
 
-- A UI-test session stops after 60 minutes. Split long suites with `--max-tests-per-session N` or
-  `--max-tests-per-session auto`.
+- Each session of a run ends at its `--minutes` (default 10, up to 1440). Split long suites with
+  `--max-tests-per-session N` or `--max-tests-per-session auto`.
 - `--clear-state` erases app data and keychain items before the run (`--keep-keychain` keeps the keychain).
 - Variant tokens: `notestmanagerd` leaves the test daemons out; `noaxserver` leaves the accessibility servers out.
   `logs.testmanagerd` mirrors `testmanagerd` stderr to `frames/testmanagerd.stderr`; `logs.axsystemwide` does the same

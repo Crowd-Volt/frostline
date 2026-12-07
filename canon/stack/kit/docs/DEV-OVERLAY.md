@@ -51,7 +51,8 @@ exactly the manifest and the listed files.
 
 Run `frostline --dev-overlay DIR up APP` directly on the host as the configured developer.
 Use `--variant indiummetal` on `up` when supplying Indium for an app that does not already
-enable it. The kit supplies the Vulkan dependencies. Each overlay launch requires an
+enable it. Indium needs the host's `mesa-vulkan-drivers` and `libllvm19`, which the installer adds from apt in the
+background. Each overlay launch requires an
 existing resource view and can reuse an admitted dyld cache. After changing an artifact,
 update its digest, run `frostline down`, and start another overlay launch.
 Overlays use ephemeral app and device state. Shared shader caches and the host MSL compiler are disabled. Each generation requires a new local
@@ -81,7 +82,8 @@ python3 canon/stack/kit/dev_build.py display_host /path/to/result.json ~/overlay
 The command uses the kit's recorded compiler and linker arguments. It builds
 only the objects needed by the selected link step in a temporary directory in
 the overlay directory. It replaces the named artifact after the link succeeds.
-Run `sha256sum` again and update the manifest before launching. For Indium, use the existing
+Run `sha256sum` again and update the manifest, then copy the overlay directory to the box, below
+`/opt/frostline-dev-overlays` (the CLI refuses an overlay anywhere else), before launching. For Indium, use the existing
 `runtime/indium-metal/build.sh` with the kit's pinned inputs.
 
 The app launcher, device host and in-process provider are built into

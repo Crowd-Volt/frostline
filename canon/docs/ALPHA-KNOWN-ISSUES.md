@@ -162,7 +162,8 @@ What applies to you now: `frostline status --json` gives the box's device cap as
 
 - XCTest and XCUITest need Xcode's XCTest files, copied once from a Mac (Xcode 26.6 or later). `frostline test xctest DIR --list`
   works without them.
-- A UI-test session stops after 60 minutes. Run a long suite in parts: `--max-tests-per-session auto`.
+- A `test xctest` session ends at its `--minutes` (default 10, up to 1440). Run a long suite in parts:
+  `--max-tests-per-session auto` sizes each part to end before that bound.
 
 ## Team boxes and isolation
 
