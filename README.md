@@ -15,7 +15,7 @@ During setup, your machine downloads Apple's iOS 26.5 simulator runtime (~8.5 GB
 | **Compute & Disk** | **2 vCPUs** min (4+ recommended, 8 comfortable); **8 GiB RAM** min (warns below 12 GiB, 16 GiB tested); **45 GB free disk** min for first install (80 GB+ comfortable). |
 | **Network & GPU** | Outbound HTTPS. No GPU needed. |
 
-**Tested on:** Azure Arm VMs (`Standard_D4ps_v6` and `Standard_D8ps_v6`, Cobalt 100 / Neoverse N2, Ubuntu 24.04 arm64). AWS Graviton3/4, Google Axion, NVIDIA Grace, and Apple-Silicon ARM64 Linux VMs match the CPU spec but are untested. Not tested in Docker or WSL.
+**Tested on:** Azure Arm VMs (`Standard_D4ps_v6` and `Standard_D8ps_v6`, Cobalt 100 / Neoverse N2, Ubuntu 24.04 arm64). AWS Graviton3/4, Google Axion, NVIDIA Grace, and Apple-Silicon ARM64 Linux VMs match the CPU spec but are untested. Tested in a privileged Docker container; not tested in WSL.
 
 See [INSTALL.md](INSTALL.md) for the full requirements table, tested-on matrix, timings, and troubleshooting.
 
