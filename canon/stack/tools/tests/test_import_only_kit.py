@@ -707,6 +707,94 @@ class TheVariant(unittest.TestCase):
         self.assertIsNone(KV.unwrapped(lzma.compress(data)[:-5]))
         self.assertIsNone(KV.unwrapped(b"\x1f\x8b\x08\x00" + b"\0" * 6 + b"\xff" * 20))
 
+    def test_a_rebuilt_record_may_repeat_only_the_pins_our_code_holds(self) -> None:
+        """canary-r23 on 4.38.33: #2250 changed DisplayHost's sources, so its five display-link records moved to new
+        content-addressed keys with the same 9 identity pins, and a per-path allowlist failed them"""
+        h0, h1, h2 = self.hashes
+        source = "frostline/runtime/arm-x/host_scene.m"
+        allow = self.top / "allow.json"
+        allowed = {
+            "files": {
+                source: 2,
+                "prebuilt/"
+                + "1" * 64
+                + "/out0": 2,  # the 4.38.32 shape: by its old key
+            },
+            "steps": {"prebuilt:display-link/out0": 2, "prebuilt-dnssd:build.json": 1},
+        }
+        allow.write_text(json.dumps(allowed))
+        pinned = f'pinnedImage("A",@"{h0}") || pinnedImage("B",@"{h1}")\n'
+        (self.stage / source).parent.mkdir(parents=True)
+        (self.stage / source).write_text(pinned)
+
+        def record(key: str, data: bytes, name: str = "display-link") -> Path:
+            out = self.stage / "prebuilt" / key / "out0"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            (out.parent / "meta.json").write_text(json.dumps({"name": name}))
+            out.write_bytes(data)
+            return out
+
+        linked = b"\xcf\xfa\xed\xfe\0" + h0.encode() + b"\0" + h1.encode() + b"\0"
+        out = record("2" * 64, linked)
+        dnssd = self.stage / "prebuilt-dnssd" / ("3" * 64) / "build.json"
+        dnssd.parent.mkdir(parents=True)
+        dnssd.write_text(json.dumps({"sdk": h1}))
+
+        def problems() -> list[str]:
+            with mock.patch.object(KV, "ALLOW", allow):
+                return KV.check(self.stage, self.manifest)
+
+        self.assertEqual(problems(), [])
+        cases = {
+            "a pin no file of ours holds": lambda: out.write_bytes(
+                h0.encode() + b" " + h2.encode()
+            ),
+            "one more record of the step": lambda: record("4" * 64, linked),
+            "a record of another step": lambda: record("4" * 64, linked, "other-link"),
+            "a record without its step name": lambda: (
+                out.parent / "meta.json"
+            ).unlink(),
+            "a pin in a record's other file": lambda: (
+                out.parent / "build.log"
+            ).write_text(h0),
+            "a pin in another dnssd file": lambda: (
+                dnssd.parent / "mdnsd.log"
+            ).write_text(h1),
+            "our code drops a pin": lambda: (self.stage / source).write_text(
+                pinned.split("||")[1]
+            ),
+            "our code over its allowance": lambda: allow.write_text(
+                json.dumps({**allowed, "files": {source: 1}})
+            ),
+            "a file named like a step": lambda: (
+                self.stage / "prebuilt:display-link" / "out0"
+            ).write_text(h2),
+        }
+        (self.stage / "prebuilt:display-link").mkdir()
+        snapshot = self.top / "snapshot"
+        shutil.copytree(self.stage, snapshot, symlinks=True)
+        for name, change in cases.items():
+            with self.subTest(case=name):
+                shutil.rmtree(self.stage)
+                shutil.copytree(snapshot, self.stage, symlinks=True)
+                allow.write_text(json.dumps(allowed))
+                change()
+                self.assertNotEqual(problems(), [], name)
+        shipped = json.loads(KV.ALLOW.read_text())
+        self.assertEqual([k for k in shipped["files"] if KV.RECORDED.match(k)], [])
+        self.assertEqual(
+            [
+                k
+                for k in shipped["steps"]
+                if not k.startswith(("prebuilt:", "prebuilt-dnssd:"))
+            ],
+            [],
+        )
+        self.assertEqual(
+            shipped["total"],
+            sum(shipped["files"].values()) + sum(shipped["steps"].values()),
+        )
+
     def test_repin_keeps_the_derived_pins_and_repins_a_changed_runner(self) -> None:
         kit = self.top / "kit"
         (kit / "stack/runner").mkdir(parents=True)

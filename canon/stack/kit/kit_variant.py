@@ -24,7 +24,9 @@ descriptor's pins.base_layer.inventory_sha256) and seals it; DESIGN-import-only.
 `check` fails on anything of the download route or an Apple download address in KIT. With the runtime's manifest (the build
 lab has it; an import-only check without it fails) it also counts every Apple file hash left in every file: no file or count
 beyond import_only_allow.json (single identity pins of Apple files: in our runtime code, and the two simruntime bundle plists
-outside RuntimeRoot that the tokenised receipts name; listed for the lawyer). It reads every member as it would be
+outside RuntimeRoot that the tokenised receipts name; listed for the lawyer). A recorded build output (RECORDED) is counted
+under its step's name (its `steps` entry prebuilt:<name>/out0, every record of the step together), since its path changes with every rebuild,
+and may hold only hashes an allowed file of ours holds: it is that code compiled. It reads every member as it would be
 read: through any layers of xz, gzip and bzip2, and a member it cannot open (zstd, damaged) is a problem.
 """
 import argparse
@@ -47,6 +49,9 @@ DROP_FILES = ('stack/tools/frostline_fetch.py', 'stack/tools/frostline_stream.py
 DROP_TREES = ('stack/setup/manifests', 'stack/setup/layouts', 'stack/setup/vendor/ipsw')
 DROP_TOOLS = ('ipsw', 'apple_root_ca')
 TOKENS = 'derive/TOKENS.json'
+# the recorded build outputs (toolchain steps, the dnssd build): stored under a key of their inputs, so any source change moves
+# them. Allowed by the step's stable name instead (summed over its records), and only for hashes an allowed file of ours holds
+RECORDED = re.compile(r'^(prebuilt)/[0-9a-f]{64}/(out[0-9]+)$|^(prebuilt-dnssd)/[0-9a-f]{64}/(build\.json)$')
 TRANSFER_RAW = 'infra/runtime-transfer/manifest.jsonl'
 # what lists Apple files with their hashes: tokenised, never shipped with a hash in it
 TOKENISED = re.compile(r'^(derive/[^/]+/layout\.json|derive/[^/]+/files/receipt\.json|derive/runtime/receipt\.template\.json|'
@@ -224,6 +229,20 @@ def repin(kit: Path, before: dict) -> str:
     return content
 
 
+def recorded_key(kit: Path, rel: str) -> str | None:
+    """A recorded build output's allowance key: prebuilt:<step name>/out<i>, prebuilt-dnssd:build.json; None for any other file."""
+    m = RECORDED.match(rel)
+    if not m:
+        return None
+    if m.group(3):
+        return 'prebuilt-dnssd:' + m.group(4)
+    try:
+        name = json.loads((kit / rel).with_name('meta.json').read_text())['name']
+    except (OSError, ValueError, KeyError, TypeError):
+        name = '?'   # no step name: its own allowance is none
+    return 'prebuilt:%s/%s' % (name, m.group(2))
+
+
 def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-only') -> list[str]:
     """Problems with KIT as an import-only kit ([] = none). The download kit is checked only for its own shape."""
     problems = []
@@ -246,7 +265,9 @@ def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-on
             r = json.loads(line)
             if r.get('sha256') and r.get('size'):   # an empty file's hash names nothing of Apple's
                 apple.add(r['sha256'].encode())
-    allow = json.loads(ALLOW.read_text())['files'] if ALLOW.is_file() else {}
+    listed = json.loads(ALLOW.read_text()) if ALLOW.is_file() else {}
+    allow, steps = listed.get('files', {}), listed.get('steps', {})   # apart: a file named like a step gets no step's share
+    source_pins, recorded, counts = set(), {}, {}
     for p in sorted(kit.rglob('*')):
         if not p.is_file() or p.is_symlink():
             continue
@@ -269,9 +290,22 @@ def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-on
                     problems.append('%s: %s keeps the hash of a runtime file' % (rel, e.get('p') or e.get('path')))
                     break
         if apple:
-            n = len({h for h in HEX64.findall(data) if h in apple})
-            if n > allow.get(rel, 0):
-                problems.append('%s: %d Apple file hashes, %d allowed (import_only_allow.json)' % (rel, n, allow.get(rel, 0)))
+            pins = {h for h in HEX64.findall(data) if h in apple}
+            key = recorded_key(kit, rel)
+            if key:
+                recorded[rel] = pins
+                counts[key] = counts.get(key, 0) + len(pins)
+            elif len(pins) > allow.get(rel, 0):
+                problems.append('%s: %d Apple file hashes, %d allowed (import_only_allow.json)' % (rel, len(pins), allow.get(rel, 0)))
+            else:
+                source_pins |= pins
+    for key, n in sorted(counts.items()):
+        if n > steps.get(key, 0):
+            problems.append('%s: %d Apple file hashes, %d allowed (import_only_allow.json steps)' % (key, n, steps.get(key, 0)))
+    for rel, pins in sorted(recorded.items()):
+        if pins - source_pins:
+            problems.append('%s: %d Apple file hashes that no allowed file of the kit holds (a recorded build may only repeat '
+                            'the identity pins of our code)' % (rel, len(pins - source_pins)))
     return problems
 
 
