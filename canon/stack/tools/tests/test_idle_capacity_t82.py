@@ -258,6 +258,93 @@ class CapacityRefusal(_Fl):
         self.assertEqual((e.exception.extra['limit']['name'], e.exception.extra['limit']['used']), ('memory', 1.2))
         self.assertNotIn('raise', e.exception.extra)   # free memory is raised by stopping something, which next says
 
+    def booting(self, n: int, ready: int = 0) -> list:
+        ss = self.sessions(n + ready)
+        for _, x in ss[:n]:
+            x['state'] = 'launching'
+        return ss
+
+    def test_devices_still_starting_reserve_their_memory(self) -> None:
+        # BUG-cache-build-under-load: a burst of `up`s all saw 30 GB free at admission, before any of them had used memory
+        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.booting(5)), \
+                mock.patch.object(self.FL, '_mem_available_gb', lambda: 6.0):
+            with self.assertRaises(self.FL.Fail) as e:
+                self.FL.capacity_check()   # 6.0 - 5 x 0.75 = 2.25 < 1.5 + 1.0 (a cached device still starting reserves 0.75)
+        self.assertIn('after what 5 starting devices will take', e.exception.message)
+        self.assertEqual(e.exception.extra['limit']['name'], 'memory')
+        with mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(5)), \
+                mock.patch.object(self.FL, '_mem_available_gb', lambda: 6.0):
+            self.assertEqual(self.FL.capacity_check()['ram_coming_gb'], 0)   # ready devices already show in MemAvailable
+
+    def test_a_launch_without_the_shared_cache_is_counted_as_uncached(self) -> None:
+        # MEASURED lab 10: 2.27-2.31 GB a device uncached, 0.59-0.63 GB cached; 16 uncached launches thrashed a 31 GB box
+        with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_bg_building', lambda: False), \
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.booting(7)):
+            with mock.patch.object(self.FL, '_admitted_shared_cache', lambda: 'k' * 64):
+                self.assertEqual(self.FL.capacity_check()['device_ram_gb'], self.FL.DEVICE_RAM_GB)   # 20 - 7 x 0.75 = 14.75
+            with mock.patch.object(self.FL, '_admitted_shared_cache', lambda: None):
+                with self.assertRaises(self.FL.Fail) as e:
+                    self.FL.capacity_check()   # 20 - 7 x 2.5 = 2.5 < 2.5 + 1.0
+                self.assertFalse(e.exception.extra['next'].startswith('frostline wait'))   # no build runs: nothing to wait for
+                with mock.patch.object(self.FL, '_bg_building', lambda: True), mock.patch.object(self.FL, '_mem_available_gb', lambda: 26.0), \
+                        mock.patch.object(self.FL.SS, 'read', lambda d: {'unit': 'bg', 'state': 'ready'}), mock.patch.object(self.FL, 'supervisor_alive', lambda s: True), \
+                        mock.patch.object(self.FL, '_unit_gb', lambda s: 0.0):
+                    with self.assertRaises(self.FL.Fail) as e:
+                        self.FL.capacity_check()   # 26 - 7 x 2.5 - 6 (a build that has taken nothing yet) = 2.5
+        f = e.exception
+        self.assertIn('a device without the shared cache needs about 3.5 GB', f.message)
+        self.assertTrue(f.extra['next'].startswith('frostline wait --for cache-ready'), f.extra['next'])
+        self.assertEqual(f.extra['budget']['device_ram_gb'], self.FL.UNCACHED_DEVICE_RAM_GB)
+
+    def test_a_running_shared_cache_build_reserves_only_what_its_unit_has_not_taken(self) -> None:
+        # REV-2322-opus 1: what the build holds already shows in MemAvailable; at its peak it reserves almost nothing more
+        build = {'unit': 'bgcache-unit', 'state': 'ready'}
+        with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_admitted_shared_cache', lambda: 'k' * 64), \
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(2)), \
+                mock.patch.object(self.FL, '_mem_available_gb', lambda: 8.0), mock.patch.object(self.FL.SS, 'read', lambda d: build), \
+                mock.patch.object(self.FL, 'supervisor_alive', lambda s: True):
+            with mock.patch.object(self.FL, '_bg_building', lambda: False):
+                self.FL.capacity_check()
+            with mock.patch.object(self.FL, '_bg_building', lambda: True):
+                with mock.patch.object(self.FL, '_unit_gb', lambda s: 1.0), mock.patch.object(self.FL, '_mem_available_gb', lambda: 7.0):
+                    with self.assertRaises(self.FL.Fail) as e:
+                        self.FL.capacity_check()   # 7 - (6 - 1) = 2 < 1.5 + 1.0
+                self.assertIn('after what the shared-cache build will take', e.exception.message)
+                with mock.patch.object(self.FL, '_unit_gb', lambda s: 5.4):
+                    self.assertAlmostEqual(self.FL.capacity_check()['ram_coming_gb'], 0.6)   # at its peak
+                with mock.patch.object(self.FL.SS, 'read', lambda d: {'state': 'booting'}):   # waiting its turn: no unit yet
+                    self.assertEqual(self.FL.capacity_check()['ram_coming_gb'], 0.0)
+
+    def test_unit_memory_is_anon_and_shmem_and_a_dead_build_reserves_nothing(self) -> None:
+        # REV-2322-opus r2 2 and 3: page cache still counts as MemAvailable; a build whose supervisor is gone holds nothing
+        d = Path(self.td.name) / 'bg.service'
+        d.mkdir()
+        (d / 'memory.stat').write_text('anon 1073741824\nfile 4294967296\nshmem 536870912\n')
+        with mock.patch.object(self.FL.FC, '_unit_cgroup_dir', lambda: Path(self.td.name)):
+            self.assertAlmostEqual(self.FL._unit_gb({'unit': 'bg'}), 1.5)
+            self.assertEqual(self.FL._unit_gb({'unit': 'gone'}), 0.0)
+        with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_admitted_shared_cache', lambda: 'k' * 64), \
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(2)), mock.patch.object(self.FL, '_bg_building', lambda: True), \
+                mock.patch.object(self.FL.SS, 'read', lambda d: {'unit': 'bg', 'state': 'ready'}), mock.patch.object(self.FL, 'supervisor_alive', lambda s: False):
+            self.assertEqual(self.FL.capacity_check()['ram_coming_gb'], 0.0)
+
+    def test_a_starting_device_reserves_only_what_it_has_not_taken(self) -> None:
+        # REV-2322-opus 3: an uncached device near its first screen already holds most of its 2.5 GB
+        ss = self.booting(7)
+        with mock.patch.object(self.FL, 'INSTALLED', True), mock.patch.object(self.FL, '_bg_building', lambda: False), \
+                mock.patch.object(self.FL, '_admitted_shared_cache', lambda: None), mock.patch.object(self.FL, '_sessions_reserving', lambda: ss):
+            with mock.patch.object(self.FL, '_unit_gb', lambda s: 2.0):
+                b = self.FL.capacity_check()   # 20 - 7 x 0.5 = 16.5
+            self.assertAlmostEqual(b['ram_coming_gb'], 3.5)
+            self.assertEqual(self.FL._holders()[0]['mem_gb'], 0.0)   # outside a launch unit: nothing held yet
+
+    def test_the_lab_route_counts_no_cache_and_no_build(self) -> None:
+        with mock.patch.object(self.FL, 'INSTALLED', False), \
+                mock.patch.object(self.FL, '_admitted_shared_cache', side_effect=AssertionError('read')), \
+                mock.patch.object(self.FL, '_bg_building', side_effect=AssertionError('read')), \
+                mock.patch.object(self.FL, '_sessions_reserving', lambda: self.sessions(3)):
+            self.assertEqual(self.FL.capacity_check()['device_ram_gb'], self.FL.DEVICE_RAM_GB)
+
     def test_env_override_and_internal_devices_ignored(self):
         os.environ['FROSTLINE_MAX_DEVICES'] = '7'
         ss = self.sessions(6)

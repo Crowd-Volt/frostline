@@ -65,7 +65,8 @@ class StopOnUp(unittest.TestCase):
 class TryCount(unittest.TestCase):
     def test_a_stopped_build_is_no_try(self):
         src = (HERE / 'frostline_core.py').read_text()
-        self.assertIn("if dc.get('key') and (up.get('message') or up.get('error')) != 'stop requested':", src)
+        self.assertIn("stopped = (up.get('message') or up.get('error')) == 'stop requested'", src)
+        self.assertIn("if dc.get('key') and not stopped and not 0 < n <= CORE_LOST_RETRIES:", src)
 
 
 if __name__ == '__main__':

@@ -44,6 +44,11 @@ class CacheFailure(unittest.TestCase):
         )
         patches.start()
         self.addCleanup(patches.stop)
+        # a worker that queues a retry starts it as it ends: record it here, never a real detached `_cache-build`
+        self.retries: list[dict] = []
+        retry = mock.patch.object(F, '_bg_yield_to_build', side_effect=lambda: self.retries.append(F._bg_want_take() or {}) or None)
+        retry.start()
+        self.addCleanup(retry.stop)
 
     def build(self, up, final_cache=None, check_app: Callable[[Mapping[str, str], str], None] | None = None):
         runtime_run = self.root / 'native-run'
@@ -287,6 +292,122 @@ class CacheFailure(unittest.TestCase):
     def test_a_down_that_failed_while_the_core_was_silent_runs_again_once_it_is_back(self) -> None:
         result, ran, state = self.outage(down_exits=[1, 0], calls_unanswered=1)
         self.assertEqual((result['ok'], ran, state), (True, ['up', 'down', 'down'], 'done'))
+
+    def test_a_build_failed_only_by_an_unreachable_core_is_no_try_and_queues_a_retry(self) -> None:
+        # BUG-cache-build-under-load (lab 10): the core was killed by its watchdog while 16 uncached launches thrashed the box; the
+        # failure took one of the key's two tries, so the box stayed uncached until `frostline setup`
+        result, ran, state = self.outage(down_exits=[1], calls_unanswered=1000)
+        self.assertEqual((result['ok'], state), (False, 'failed'))
+        record = F._bg_record()
+        self.assertNotIn('k1', record.get('tries') or {})
+        self.assertEqual(record['core_lost'], {str(F.CFG.home): 1})
+        self.assertIn('a build is queued', record['result']['message'])
+        self.assertEqual([r.get('why') for r in self.retries], ['retry: frostline-core was unreachable during the last build'])
+
+    def test_automatic_retries_after_core_losses_are_bounded(self) -> None:
+        F._bg_write({'core_lost': {str(F.CFG.home): F.CORE_LOST_RETRIES}})
+        result, ran, state = self.outage(down_exits=[1], calls_unanswered=1000)
+        record = F._bg_record()
+        self.assertEqual(record['core_lost'], {str(F.CFG.home): F.CORE_LOST_RETRIES + 1})
+        self.assertIn('no retry left', record['result']['message'])
+        self.assertIn('frostline setup', record['result']['message'])
+        self.assertEqual(self.retries, [{}])   # nothing was queued
+
+    def lost_core(self, up_reply: str, live: bool, cache: dict | None, during: Callable[[], None] | None = None) -> tuple[dict, list[str]]:
+        """A build whose `_runtime up` answers UP_REPLY (the core was lost under it) while its warm-up session is LIVE or not."""
+        runtime_run = self.root / 'native-run'
+        runtime_run.mkdir()
+        ran: list[str] = []
+        session = self.root / 'devices' / F.BG_DEVICE / 'session.json'
+        looks = [0]
+
+        def caches(_run: object) -> dict:   # the warm-up admits only after a few looks: only a worker that watches it sees that
+            looks[0] += 1
+            return {'dyld_cache': cache if looks[0] > 3 else {'state': 'not-admitted', 'key': 'k1'}} if cache else {}
+
+        def launch(argv: list[str], _env: dict[str, str], _timeout: float, stdin: str | None = None, cancel: object = None) -> tuple:
+            if 'down' in argv:
+                ran.append('down')
+                return '', '', 0, None
+            ran.append('up')
+            if during:
+                during()
+            session.parent.mkdir(parents=True, exist_ok=True)
+            SSF.put(session, {'id': words(argv, stdin)[words(argv, stdin).index('--name') + 1], 'state': 'ready', 'supervisor_pid': 42,
+                              'bound_end': F.time.time() - 115})   # a watch ends 120 s past the bound: 5 s here
+            return up_reply, '', 1, None
+
+        with mock.patch.object(F, '_bg_launch', side_effect=launch), mock.patch.object(F, 'own_app_run', return_value=runtime_run), \
+                mock.patch.object(F, 'supervisor_alive', return_value=live), mock.patch.object(F, 'ADOPT_POLL_S', 0.01), \
+                mock.patch.object(F, '_launch_caches', side_effect=caches), \
+                mock.patch.object(F, '_ls_pending', return_value=False), mock.patch.object(F, '_bg_restale_drain', return_value=None), \
+                mock.patch.dict(F.os.environ, {'FROSTLINE_BG_REORDER': 'off'}):
+            result = F.cmd_cache_build(argparse.Namespace(app=str(self.root / 'Settings.app'), variant='', why='test'))
+        return result, ran
+
+    STORE_LOST = json.dumps({'ok': False, 'cmd': '_runtime', 'error': 'internal', 'message': 'frostline _runtime hit an internal error '
+                             '(SessionStoreError: [Errno 5] the session store (frostline-core) did not answer: timed out)'})
+
+    def test_a_launch_that_lost_the_core_fails_without_a_try_and_queues_a_retry(self) -> None:
+        for reply in (self.STORE_LOST, json.dumps({'ok': False, 'error': 'service_restarting', 'message': 'restarting'})):
+            with self.subTest(reply=reply[:40]):
+                self.tearDown_record()
+                with contextlib.suppress(FileNotFoundError):
+                    (self.root / 'native-run' / 'result.json').unlink()
+                with contextlib.suppress(OSError):
+                    (self.root / 'native-run').rmdir()
+                self.retries.clear()
+                result, ran = self.lost_core(reply, live=False, cache={'state': 'not-admitted', 'key': 'k1'})
+                record = F._bg_record()
+                self.assertFalse(result['ok'])
+                self.assertNotIn('k1', record.get('tries') or {})
+                self.assertIn('a build is queued', record['result']['message'])
+                self.assertEqual(len(self.retries), 1)
+
+    def test_after_its_retries_a_build_the_core_failed_counts_as_a_try_and_a_success_resets_the_count(self) -> None:
+        # REV-2322 1: past its retries the failure counts, so _cache_lazy's two tries still bound the rebuilds
+        F._bg_write({'core_lost': {str(F.CFG.home): F.CORE_LOST_RETRIES}})
+        result, ran = self.lost_core(self.STORE_LOST, live=False, cache={'state': 'not-admitted', 'key': 'k1'})
+        self.assertEqual(F._bg_record()['tries'], {'k1': 1})
+        self.assertEqual(self.retries, [{}])
+        self.tearDown_record()
+        F._bg_write({'core_lost': {str(F.CFG.home): 1}})
+        with contextlib.suppress(OSError):
+            for f in (self.root / 'native-run').iterdir():
+                f.unlink()
+            (self.root / 'native-run').rmdir()
+        result = self.build(('{"ok":true}\n', '', 0, None), final_cache={'state': 'admitted', 'key': 'k1'})
+        self.assertTrue(result['ok'], F._bg_record().get('result'))
+        self.assertNotIn('core_lost', F._bg_record())
+
+    def test_a_retry_never_replaces_a_build_already_queued(self) -> None:
+        self.lost_core(self.STORE_LOST, live=False, cache={'state': 'not-admitted', 'key': 'k1'},
+                       during=lambda: F._bg_want_write('/other/App.app', 'v2', 'queued by an add'))   # queued while this build ran
+        self.assertEqual([(r.get('app'), r.get('why')) for r in self.retries], [('/other/App.app', 'queued by an add')])
+
+    def test_a_stopped_build_is_never_a_lost_core(self) -> None:
+        # REV-2322 r2 3 / REV-2322-opus 5: a build someone stopped is no try and no retry, even if the core restarted meanwhile
+        reply = json.dumps({'ok': False, 'error': 'service_restarting', 'message': 'stop requested'})
+        self.lost_core(reply, live=False, cache={'state': 'not-admitted', 'key': 'k1'})
+        record = F._bg_record()
+        self.assertNotIn('core_lost', record)
+        self.assertNotIn('k1', record.get('tries') or {})
+        self.assertEqual(self.retries, [{}])
+
+    def test_a_store_word_in_a_real_failure_is_not_a_lost_core(self) -> None:
+        reply = json.dumps({'ok': False, 'error': 'timeout', 'message': 'no first screen (last log: SessionStoreError retried)'})
+        self.lost_core(reply, live=False, cache={'state': 'not-admitted', 'key': 'k1'})
+        self.assertEqual(F._bg_record()['tries'], {'k1': 1})
+
+    def test_a_launch_that_failed_by_itself_is_still_a_try_and_no_retry(self) -> None:
+        reply = json.dumps({'ok': False, 'cmd': '_runtime', 'error': 'timeout', 'message': 'no first screen in 1500 s'})
+        result, ran = self.lost_core(reply, live=True, cache={'state': 'not-admitted', 'key': 'k1'})
+        record = F._bg_record()
+        self.assertFalse(result['ok'])
+        self.assertEqual(record['tries'], {'k1': 1})
+        self.assertNotIn('core_lost', record)
+        self.assertEqual(ran, ['up', 'down'])   # taken down at once, never watched
+        self.assertEqual(self.retries, [{}])
 
     def test_a_silent_core_is_never_a_quiet_host(self) -> None:
         with mock.patch.object(F, 'stored_sessions', side_effect=F.SS.SessionStoreError(5, 'test')), \

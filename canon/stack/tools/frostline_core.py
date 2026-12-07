@@ -3168,6 +3168,10 @@ def cpu_blocks(host, n):
 
 DEVICE_RAM_GB = 1.5   # lab 4 L4-0245: MEASURED t81 ~1.0-1.1 GB per idle Settings device; 1.5 leaves room for a heavier app (INFERRED)
 RAM_RESERVE_GB = 1.0
+UNCACHED_DEVICE_RAM_GB = 2.5   # BUG-cache-build-under-load, MEASURED lab 10 (Wikipedia): 2.27-2.31 GB a device uncached, 0.59-0.63 cached
+CACHED_BOOT_RAM_GB = 0.75      # what a cached device still starting reserves (0.59-0.63 GB measured; DEVICE_RAM_GB keeps room for heavy apps)
+BUILD_RAM_GB = 6.0             # ... and a shared-cache build: MemAvailable 11.5 -> 6.1 GB at the builder's peak beside 8 devices
+BOOTING_STATES = ('booting', 'launching', 'launch-pending', 'relaunching')   # domain/lifecycle/document.go, before the first UI
 
 
 def _mem_available_gb():
@@ -3194,8 +3198,9 @@ def device_budget():
     limit, source = min(ncpu, fits), 'cpus' if ncpu <= fits else 'memory'
     if env.isdigit() and int(env) > 0:
         limit, source = int(env), 'FROSTLINE_MAX_DEVICES'
-    return {'cpus': ncpu, 'max_devices': limit, 'max_from': source,
-            'ram_needed_gb': DEVICE_RAM_GB + RAM_RESERVE_GB, 'mem_available_gb': _mem_available_gb()}
+    per = UNCACHED_DEVICE_RAM_GB if INSTALLED and not _admitted_shared_cache() else DEVICE_RAM_GB   # this kit's cache not admitted: uncached
+    return {'cpus': ncpu, 'max_devices': limit, 'max_from': source, 'device_ram_gb': per,
+            'ram_needed_gb': per + RAM_RESERVE_GB, 'mem_available_gb': _mem_available_gb()}
 
 
 def _holders():
@@ -3212,17 +3217,35 @@ def _holders():
             row['exec_host'] = True
         if x.get('standby') and not (x['standby'] or {}).get('claimed_at'):
             row['pool'] = True   # lab 3 v197: a free standby: the host's memory, evicted before a real up is refused
+        row.update({'mem_gb': round(_unit_gb(x), 2)} if x.get('state') in BOOTING_STATES else {})   # what it holds so far
         out.append(row)
     return sorted(out, key=lambda r: r['device'])
+
+
+def _unit_gb(s):   # the GB session S's launch unit holds now (anon + shmem: page cache still counts as MemAvailable); 0 without a unit
+    with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+        return sum(int(v) for k, v in (x.split() for x in (FC._unit_cgroup_dir() / ('%s.service' % s['unit']) / 'memory.stat').read_text().splitlines()) if k in ('anon', 'shmem')) / 2 ** 30
+    return 0.0
 
 
 def _capacity_why(b, held):
     if len(held) >= b['max_devices']:
         source = {'cpus': '%d CPUs' % b['cpus'], 'memory': 'its memory'}.get(b['max_from'], b['max_from'])
         return 'this box takes %d devices (%s) and %d are up' % (b['max_devices'], source, len(held))
-    if b['mem_available_gb'] is not None and b['mem_available_gb'] < b['ram_needed_gb']:
-        return 'only %.1f GB of memory is free; a device needs about %.1f GB' % (b['mem_available_gb'], b['ram_needed_gb'])
-    return None
+    if b['mem_available_gb'] is None:
+        return None
+    # BUG-cache-build-under-load: starting devices (one by one under devices/CPUS.lock) and a build reserve what their units have not taken
+    booting = [h for h in held if h.get('state') in BOOTING_STATES]
+    bs = (SS.read(BG_DEVICE) or {}) if INSTALLED and _bg_building() else {}
+    per = b['device_ram_gb'] if b['device_ram_gb'] == UNCACHED_DEVICE_RAM_GB else CACHED_BOOT_RAM_GB
+    build = max(0.0, BUILD_RAM_GB - _unit_gb(bs)) if bs.get('unit') and bs.get('state') not in ('ended', 'failed') and supervisor_alive(bs) else 0.0
+    b['ram_coming_gb'] = coming = sum(max(0.0, per - h.get('mem_gb', 0.0)) for h in booting) + build
+    if b['mem_available_gb'] - coming >= b['ram_needed_gb']:
+        return None
+    what = ' and '.join(x for x in ('%d starting devices' % len(booting) if booting else '', 'the shared-cache build' if build else '') if x)
+    why = 'only %.1f GB of memory is free' % max(0.0, b['mem_available_gb'] - coming) + (' after what %s will take' % what if coming else '')
+    return why + ('; a device without the shared cache needs about %.1f GB' if b['device_ram_gb'] == UNCACHED_DEVICE_RAM_GB else
+                  '; a device needs about %.1f GB') % b['ram_needed_gb']
 
 
 def capacity_check(evict=True):
@@ -3245,6 +3268,8 @@ def capacity_check(evict=True):
     lim = {'name': 'devices', 'scope': 'box', 'value': b['max_devices'], 'used': len(held)} if len(held) >= b['max_devices'] else {'name': 'memory', 'scope': 'box', 'value': b['ram_needed_gb'], 'used': b['mem_available_gb']}
     held = [h for h in held if not h.get('pool')]   # a standby is the host's: never named as a device to stop
     nxt = [_next_down(h) for h in held][:1]
+    if lim['name'] == 'memory' and b['device_ram_gb'] == UNCACHED_DEVICE_RAM_GB and _bg_building():   # the cache makes a device ~4x smaller
+        nxt.insert(0, 'frostline wait --for cache-ready   (then the same up: with the shared cache a device needs a quarter of the memory)')
     nxt += ['frostline device list   (who holds what)'] + ([] if lim['name'] == 'memory' else ['an administrator sets FROSTLINE_MAX_DEVICES=N for the Frostline service (systemctl --user edit frostline-core, then systemctl --user restart frostline-core)'])
     # lab 4 L4-0254 (4.36 review): `next` is one actionable command, as in every other refusal; the alternatives go in next_options
     raise Fail('full', 'the box is full: ' + why, budget=b, holders=held, next=nxt[0], next_options=nxt, limit=lim, **({} if lim['name'] == 'memory' else {'raise': nxt[-1]}))
@@ -13483,6 +13508,9 @@ def _bg_launch(argv, env, timeout, stdin=None, cancel=None):
     return _bb().run(argv, env, timeout, stdin, cancel)   # cancel: a threading.Event that ends the command (a killed build)
 
 
+CORE_LOST_RETRIES = 2   # BUG-cache-build-under-load: automatic retries of a build that failed only because the core was unreachable
+
+
 def _bg_cache_diagnostics(up, dc, exit_status, error, stdout, stderr, app_run):
     def tail(text):
         return [line[-400:] for line in text.strip().splitlines()[-8:] if line.strip()]
@@ -13698,12 +13726,23 @@ def cmd_cache_build(a):
             reason = _bb().oom_text(oom)   # an explicit end: the kernel's memory limit, said with the numbers
         missing = _cache_tools_problem() if up.get('ok') and not dc and 'nodyldcache' not in (a.variant or '').split('+') else None
         rec = _bg_record()
-        if dc.get('key') and (up.get('message') or up.get('error')) != 'stop requested':   # lab 4 t95: a stopped build is no try
+        ok = dc.get('state') == 'admitted'
+        lost, kit = rec.pop('core_lost', None) or {}, str(CFG.home)
+        n = lost.pop(kit, 0) + 1   # builds in a row the core failed, not the build (a build that did not lose it resets the count)
+        stopped = (up.get('message') or up.get('error')) == 'stop requested'
+        if ok or oom or stopped or not (silent or up.get('error') == 'service_restarting' or (up.get('error') == 'internal' and 'SessionStoreError' in str(up.get('message')))):
+            n = 0
+        if n or lost:
+            rec['core_lost'] = dict(lost, **({kit: n} if n else {}))
+        if dc.get('key') and not stopped and not 0 < n <= CORE_LOST_RETRIES:   # lab 4 t95: a stopped build is no try
             tries = rec.setdefault('tries', {})
             tries[dc['key']] = tries.get(dc['key'], 0) + 1
-        ok = dc.get('state') == 'admitted'
         if silent and not ok:
             reason = 'frostline-core did not answer for %d s during this build; warm-up %s was %s. %s' % (SS.RESUME_WAIT_S, name, 'taken down' if down_exit == 0 else 'not taken down (its `down` failed): it ends by itself within its 23 minutes', reason or '')
+        if n:   # BUG-cache-build-under-load: no try and a retry, twice per kit (then it counts); _bg_yield_to_build starts it below
+            if n <= CORE_LOST_RETRIES and not BG_WANT.exists() and not _admitted_shared_cache():   # never over a queued build
+                _bg_want_write(a.app, a.variant, 'retry: frostline-core was unreachable during the last build')
+            reason = '%s; %s' % ((reason or '').rstrip('. '), 'a build is queued' if n <= CORE_LOST_RETRIES else 'no retry left: frostline setup starts one')
         rec.update(state='done' if ok else 'failed', finished=time.time(), seconds=round(time.time() - t, 1),
                    exit_status=0 if ok else EXIT['error'],
                    result={'up_ok': bool(up.get('ok')), 'dyld_cache': dc, 'build_s': caches.get('dyld_cache_build_s'),
