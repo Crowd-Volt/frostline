@@ -382,9 +382,17 @@ class CustodyCheckTests(unittest.TestCase):
         blc._store(self.path, rec)
         entry = {'directory': self.layer, 'record': rec, 'custody_path': str(self.path), 'revoke': self.revoked.append,
                  'recheck_s': 1.5, 'status': {'state': 'deferred'}, 'wake_monotonic': time.monotonic() - 5}
-        with mock.patch.object(blc, 'fingerprint', lambda *a, **k: walked.append(1) or (rec['fingerprint'], 10)):
+        real = blc.fingerprint
+
+        def walk(*a, **k):   # only this test's layer counts: a check an earlier test left in this process walks its own
+            if str(a[0] if a else k.get('directory')) != str(self.layer):
+                return real(*a, **k)
+            walked.append(1)
+            return rec['fingerprint'], 10
+        with mock.patch.object(blc, 'fingerprint', walk):
             blc.rearm([entry])
-            later = lambda: any(e['wake_monotonic'] > time.monotonic() + 0.3 for e in list(blc.SLEEPING.values()))
+            later = lambda: any(e['status'] is entry['status'] and e['wake_monotonic'] > time.monotonic() + 0.3   # this check's
+                                for e in list(blc.SLEEPING.values()))
             self.assertTrue(self.wait_for(later))   # slept 1 ms, read the record, sleeps out the cooldown
             self.assertEqual(walked, [])
             self.assertTrue(self.wait_for(lambda: entry['status'].get('done')))
@@ -648,7 +656,9 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
         main = threading.current_thread()
 
         def counting(*a, **k):
-            walks.append(threading.current_thread() is main)
+            # only this test's layer: a check an earlier test left in this process walks its own (12-07 flake: [False, False])
+            if str(a[0] if a else k.get('directory')) == str(self.layer):
+                walks.append(threading.current_thread() is main)
             return real(*a, **k)
         with mock.patch.object(blc, 'fingerprint', counting):
             rec, info = self.stale_launch()
