@@ -452,9 +452,9 @@ func (h *Fork) awaitPrefs(ctx context.Context, device model.DeviceID, wait *floa
 		d := time.Duration(min(max(*wait, 0), forkMaxWait.Seconds()) * float64(time.Second))
 		return d, d < prefsTick, h.Sleep(ctx, d)
 	}
-	asked := time.Now()
+	asked := h.now() // the handler's clock, as every other time it reports (a test's is fake: a real one here flaked, 12-07)
 	flushErr := h.Source.FlushPrefs(ctx, device)
-	flushed := time.Since(asked)
+	flushed := h.now().Sub(asked)
 	if flushErr == nil || errors.Is(flushErr, ports.ErrPrefsNotWritten) {
 		return flushed, true, nil
 	}

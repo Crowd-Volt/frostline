@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ type forkWorld struct {
 	stores   []appdata.Store
 	releases int
 	ups      int
+	elapsed  atomic.Int64 // how far the handler's clock (Reads.Now) has moved past nowFn, in ns; only the test moves it (onFlush)
 	mu       sync.Mutex
 	held     bool // the parent's clock is held (a freeze or a frame-step take)
 	torn     bool // the hold ended by itself before Release
@@ -314,7 +316,14 @@ func (w *forkWorld) handler(t *testing.T) *Fork {
 			w.say("wait")
 			return nil
 		},
-		Reads: savedReads()}
+		Reads: w.reads()}
+}
+
+// reads is the handler's Reads with its clock on w.elapsed: host time passes only when the test says so, never with the box's load.
+func (w *forkWorld) reads() Reads {
+	r := savedReads()
+	r.Now = func() time.Time { return nowFn().Add(time.Duration(w.elapsed.Load())) }
+	return r
 }
 
 func (w *forkWorld) call(t *testing.T, args string) (service.Reply, map[string]any) {
@@ -382,6 +391,7 @@ func TestForkOfAHeldClockCopiesAtOnceAndSaysSo(t *testing.T) {
 	t.Parallel()
 	w := newForkWorld()
 	w.held = true
+	w.onFlush = func() { time.Sleep(2 * time.Millisecond) } // real time passing (a loaded box) is not the handler's clock (12-07 flake)
 	_, obj := w.call(t, `{}`)
 	if obj["recent_writes_may_be_missing"] != true || obj["waited_ms"] != 0.0 || len(w.slept) != 0 {
 		t.Fatalf("%v slept %v", obj, w.slept)
@@ -768,9 +778,9 @@ func TestForkFlushesTheParentsPreferencesFirst(t *testing.T) {
 		}
 	}
 	w := newForkWorld() // a flusher that took 30 ms and could not say: the tick wait, after it
-	w.onFlush = func() { time.Sleep(30 * time.Millisecond) }
+	w.onFlush = func() { w.elapsed.Add(int64(30 * time.Millisecond)) }
 	_, obj := w.call(t, `{}`)
-	if waited, _ := obj["waited_ms"].(float64); waited < 7150+30 || obj["recent_writes_may_be_missing"] != nil {
+	if obj["waited_ms"] != 7150.0+30 || obj["recent_writes_may_be_missing"] != nil {
 		t.Fatalf("a flush that fell back: %v", obj)
 	}
 	w = newForkWorld()
