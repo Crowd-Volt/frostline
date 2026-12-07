@@ -144,7 +144,7 @@ func TestForwardPipeLimitAndCut(t *testing.T) {
 	b, pipe := fwdBox(t, `echo $$ > `+pidFile+`
 trap '' TERM
 while :; do sleep 0.1; done
-`, func(p *ForwardPipe, _ *Broker) { p.PerToken = 1 })
+`, func(p *ForwardPipe, _ *Broker) { p.Limit = 1 })
 	member := b.token(t, "member", nil, ScopeForward)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -164,7 +164,7 @@ while :; do sleep 0.1; done
 	_, err := run(member, fwdCall(`{"id":"b","port":2}`, ""))
 	var refused *https.RemoteError
 	if !errors.As(err, &refused) || refused.Kind != https.KindLimit {
-		t.Fatalf("a second forward of one token: %v, want a limit refusal", err)
+		t.Fatalf("a forward past the account's limit: %v, want a limit refusal", err)
 	}
 	cancel() // a dropped client: the agent ignores SIGTERM, so it takes SIGKILL after Grace
 	<-done

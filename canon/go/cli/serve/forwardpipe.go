@@ -21,8 +21,13 @@ import (
 )
 
 const (
-	fwdPerToken = 4
-	fwdMember   = 8
+	// fwdMember is the account's open forwards, whatever token holds them: the arbiter's per-member lease limit, which one laptop
+	// `rn up` (Metro's forward and up to rn.MaxBackends more, all on the laptop's one token) must fit. There is no per-token limit.
+	fwdMember = 8
+	// fwdNext is how a refused forward is freed: `down` ends a device's `rn up` session and every forward it holds; a `net forward`
+	// outlives `down` and is ended by its own command.
+	fwdNext = "frostline device list, then frostline --device NAME down (ends that device's rn up and its forwards); " +
+		"frostline net status, then frostline net forward PORT --end (ends a net forward)"
 	// fwdStdinCap bounds the laptop's frames waiting for the broker: a push past it waits (serve stops reading the call, so the
 	// transport holds the laptop back); it never grows.
 	fwdStdinCap = 1 << 20
@@ -50,15 +55,13 @@ var (
 // client, a revoke, serve stopping or dying) the broker closes the agent's input, then sends SIGTERM and SIGKILL to its group
 // (the agent itself ends when its input does). Serve only closes the socket.
 type ForwardPipe struct {
-	Log      *slog.Logger  // nil discards
-	Audit    https.Auditor // required: Open refuses without it, so that no forward holds a lease unrecorded
-	open     map[https.TokenName]int
-	quiet    chan struct{} // closed when the last open forward ends; nil while none is open
-	Socket   string        // the member's forward broker socket (ForwardSocket(RuntimeDir()) when empty)
-	Limit    int           // open forwards of all tokens (default 8)
-	PerToken int           // open forwards of one token (default 4)
-	total    int
-	mu       sync.Mutex
+	Log    *slog.Logger  // nil discards
+	Audit  https.Auditor // required: Open refuses without it, so that no forward holds a lease unrecorded
+	quiet  chan struct{} // closed when the last open forward ends; nil while none is open
+	Socket string        // the member's forward broker socket (ForwardSocket(RuntimeDir()) when empty)
+	Limit  int           // open forwards of all tokens (default 8)
+	total  int
+	mu     sync.Mutex
 }
 
 var errNoForwardAuditor = errors.New("serve: the forward pipe has no auditor, so it opens no forward")
@@ -78,48 +81,37 @@ func (p *ForwardPipe) Open(ctx context.Context, grant https.Grant) (*wire.Conn, 
 	if p.Audit == nil {
 		return nil, errNoForwardAuditor
 	}
-	if err := p.acquire(grant.Name); err != nil {
+	if err := p.acquire(); err != nil {
 		return nil, err
 	}
 	near, inner, err := pipeConns()
 	if err != nil {
-		p.release(grant.Name)
+		p.release()
 		return nil, err
 	}
 	keep := context.WithoutCancel(ctx) // a cancelled context ends the forward through the broker, in steps
 	go func() {
-		defer p.release(grant.Name)
+		defer p.release()
 		p.serve(keep, inner, grant)
 	}()
 	return near, nil
 }
 
-func (p *ForwardPipe) acquire(name https.TokenName) error {
+func (p *ForwardPipe) acquire() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	perToken, member := orDefault(p.PerToken, fwdPerToken), orDefault(p.Limit, fwdMember)
-	switch {
-	case p.open[name] >= perToken:
-		return fmt.Errorf("%w: this token has %d forwards open, its limit; end one first", https.ErrPipeBusy, perToken)
-	case p.total >= member:
-		return fmt.Errorf("%w: this account has %d forwards open, its limit; end one first", https.ErrPipeBusy, member)
+	if member := orDefault(p.Limit, fwdMember); p.total >= member {
+		return fmt.Errorf("%w: this account has %d forwards open, its limit; end one first: %s", https.ErrPipeBusy, member, fwdNext)
 	}
-	if p.open == nil {
-		p.open = map[https.TokenName]int{}
-	}
-	p.open[name]++
 	if p.total++; p.total == 1 {
 		p.quiet = make(chan struct{})
 	}
 	return nil
 }
 
-func (p *ForwardPipe) release(name https.TokenName) {
+func (p *ForwardPipe) release() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.open[name]--; p.open[name] == 0 {
-		delete(p.open, name)
-	}
 	if p.total--; p.total == 0 {
 		close(p.quiet)
 		p.quiet = nil

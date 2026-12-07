@@ -148,6 +148,7 @@ temporary: retry when a call or run ends.
 | One Code Mode run | 2000 calls; 300 s (`--timeout`, or `timeout` in `execute`, up to 600 s); one call 300 s; 64 KiB of script | a run | `call-limit` or `timeout`, naming the limit | the timeout only |
 | Code Mode script sandbox | 1 GiB, 64 tasks, one CPU, 30 CPU-seconds | a run | the run stops with `run-stopped` | none |
 | MCP sessions | 4 per token, 8 per account | a token, your account | "this token has 4 MCP sessions open, its limit; end one first" | end a session |
+| Port forwards (`rn up`: Metro plus each `--forward`; `net forward`) | 8 per account, whatever login holds them (one `rn up` takes Metro + up to 7 `--forward` ports) | your account | "this account has 8 forwards open, its limit; end one first", naming the commands below | `frostline --device NAME down` ends that device's `rn up` and its forwards; `frostline net status`, then `frostline net forward 8081 --end` (its port) ends a net forward |
 | Device lifetime | 23 minutes (`up --minutes` 1 to 1440) | a device | the session ends | `up --minutes` |
 | Recording | 1200 s; the size the free disk allows, with 2 GB kept | a take | `record` refuses, naming the limit | none |
 
