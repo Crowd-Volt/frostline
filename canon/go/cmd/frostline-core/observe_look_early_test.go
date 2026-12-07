@@ -49,3 +49,27 @@ func TestTheFrameIsTakenWhileTheTreeIsRead(t *testing.T) {
 		t.Error("the orientation before the capture is not compared with the tree's")
 	}
 }
+
+type optionsCapture struct{ asked ctrl.CaptureOptions }
+
+func (o *optionsCapture) Capture(_ context.Context, opts ctrl.CaptureOptions) (ctrl.Capture, error) {
+	o.asked = opts
+	return ctrl.Capture{}, nil
+}
+
+func (*optionsCapture) Orientation(context.Context) (model.Orientation, error) {
+	return model.Portrait, nil
+}
+
+func (*optionsCapture) LookHistoryKey() string { return "k" }
+
+// A look waits for its frame as long as a screenshot does. With 500 ms, about 1 in 600 looks at 16 active devices on 8 shared
+// CPUs reported a timeout while DisplayHost was still drawing the frame (density-2x-d, 12-07).
+func TestALookWaitsForItsFrameAsLongAsAScreenshot(t *testing.T) {
+	t.Parallel()
+	session := &optionsCapture{}
+	captureEarly(t.Context(), session).wait()
+	if session.asked.TimeoutMS != 5000 { // screenshot's frame wait (observe_screenshot.go)
+		t.Fatalf("look frame wait %d ms, want a screenshot's 5000", session.asked.TimeoutMS)
+	}
+}

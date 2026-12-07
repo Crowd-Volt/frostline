@@ -18,9 +18,9 @@ func lookWantsPixels(args *schema.LookArgs) bool {
 	return args.Zoom != nil || lookFlag(args.Image) || lookFlag(args.InlinePng) || lookFlag(args.BrokerFrame)
 }
 
-func lookCaptureOptions() ctrl.CaptureOptions { return ctrl.CaptureOptions{TimeoutMS: 500} }
+func lookCaptureOptions() ctrl.CaptureOptions { return ctrl.CaptureOptions{TimeoutMS: 5000} }
 
-// earlyCapture is a lookCaptureSession whose frame is already being taken. wait must be called before the look ends.
+// earlyCapture is a lookCaptureSession whose frame is already being taken. Call wait before the look ends.
 type earlyCapture struct {
 	lookCaptureSession
 	err         error
