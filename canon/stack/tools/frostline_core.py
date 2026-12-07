@@ -10860,13 +10860,15 @@ def flow_point(spec, state=None, size=None):
     return x, y
 
 
-# An inline image inside text (any NSTextAttachment) is an
-# OBJECT REPLACEMENT CHARACTER in the attributed string, and our tree label keeps it:
-# A script-driven app's "Connect your account" heading reads "Connect your account\u00a0\ufffc".
-# Flows written on iOS match it as "Connect your account[\u00a0 ]?", so XCUITest's
-# label has no U+FFFC (INFERRED from the flows passing on the iOS simulator).  Names are
-# also tried with it removed; a pattern that names U+FFFC itself still sees it.
+# An inline image in text (NSTextAttachment) is U+FFFC in the attributed string and our tree label keeps it ("Connect your
+# account\u00a0\ufffc"). iOS flows match it as "Connect your account[\u00a0 ]?", so XCUITest's label has no U+FFFC (INFERRED
+# from flows passing on the simulator). Names are also tried without it; a pattern that names U+FFFC itself still sees it.
 ATTACHMENT_CHAR = '\ufffc'
+FLOW_FOLD = {k: v for k, v in LABEL_FOLD.items() if v != ' '}   # app-repo Mac run 47902678799: Maestro keeps U+00A0
+
+
+def _flow_key(x):   # L4-0135 for a flow: quotes and case fold; no-break spaces (outer ones too) stay, as in Maestro
+    return str(x).translate(FLOW_FOLD).casefold().strip(' \t\r\n')
 
 
 def _name_matches(pattern, name):
@@ -10874,9 +10876,9 @@ def _name_matches(pattern, name):
         return False
     names = [name]
     if ATTACHMENT_CHAR in name and ATTACHMENT_CHAR not in pattern:
-        names.append(name.replace(ATTACHMENT_CHAR, '').rstrip(' '))
+        names.append(name.replace(ATTACHMENT_CHAR, '').rstrip(' \u00a0'))   # the attachment and the space before it
     for n in names:
-        if fold_label(n) == fold_label(pattern):   # lab 4 L4-0135
+        if _flow_key(n) == _flow_key(pattern):
             return True
         try:
             if re.fullmatch(pattern, n, re.I | re.S) is not None:
@@ -10908,8 +10910,7 @@ def flow_matches(nodes, sel):
                 found = found[index:index+1] if index >= 0 else []
             if not found:
                 return []
-            # Directional membership accepts any matching anchor, independently
-            # for each relation. Keep childOf's existing first-parent behavior.
+            # Directional membership accepts any matching anchor, per relation; childOf keeps its first-parent behavior.
             anchors[rel] = found[:1] if rel == 'childOf' else found
     for nd in nodes:
         if not nd.get('vis') or not nd.get('c'):
@@ -10923,9 +10924,8 @@ def flow_matches(nodes, sel):
                 continue
         if 'id' in sel and not _name_matches(str(sel['id']), nd.get('id')):
             continue
-        # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled" (the AX walk's
-        # UIAccessibilityTraitNotEnabled). View-walk nodes carry no state, so `enabled: false`
-        # cannot be proven and stays unchecked (an app's settings screen asserts a disabled Continue).
+        # lab 4 t85: `enabled: true` skips nodes the tree marks "disabled" (the AX walk's UIAccessibilityTraitNotEnabled). View-walk
+        # nodes carry no state, so `enabled: false` cannot be proven and stays unchecked (a settings screen asserts a disabled Continue).
         if sel.get('enabled') is True and nd.get('disabled'):
             continue
         if any(not nd.get('f') or not any(a.get('f') and MAE.related(nd, a, rel) for a in candidates)
@@ -10934,9 +10934,9 @@ def flow_matches(nodes, sel):
         hits.append(nd)
     if 'index' in sel:
         return hits
-    want = fold_label(sel.get('text', ''))
+    want = _flow_key(sel.get('text', ''))
     # lab 2 t115: a hittable match before one another view covers (XCUITest's isHittable; the tree's "hit": false)
-    return sorted(hits, key=lambda nd: (nd.get('hit') is False, want not in [fold_label(nd.get(k, '')) for k in ('label', 'text')],
+    return sorted(hits, key=lambda nd: (nd.get('hit') is False, want not in [_flow_key(nd.get(k, '')) for k in ('label', 'text')],
                                         not nd.get('button'), -nd['i']))
 
 

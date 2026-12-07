@@ -88,7 +88,9 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
   full, inputs are refused with nothing sent; run `frostline relaunch`.
 - **Typing under heavy load** (several busy devices) can need a retry. Check the field.
 - **React Native cells often have no label.** Tap them by point.
-- **Text in apps often holds no-break spaces.** Match with `--contains`, or a regular expression in a script.
+- **Text in apps often holds no-break spaces.** Match with `--contains`, or a regular expression in a script. A
+  Maestro flow's `text:` compares a no-break space as itself, as Maestro does on the Mac: write `[\u00a0 ]`
+  where the label may hold one.
 - **`outcome-unknown`** means an input may or may not have arrived. It is not sent again: look before you repeat it.
 
 ## Devices and sessions
