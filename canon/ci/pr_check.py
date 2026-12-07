@@ -2055,6 +2055,30 @@ def scope_processes(cgroup):
     return found
 
 
+CGROUP_ROOT = '/sys/fs/cgroup'
+SCOPE_EMPTY_WAIT_S = 30     # how long the end waits for the check's last processes to finish exiting
+
+
+def scope_empty(cgroup, wait):
+    """Wait up to WAIT seconds until the cgroup folder CGROUP holds no process, an exiting one included, or is gone. cgroup.procs
+    can list nothing while a killed process is still exiting and holding its memory; the kernel says `populated 0` in
+    cgroup.events only once its tasks have left, and systemd removes the folder after that. -> whether it emptied (False also
+    when cgroup.events cannot be read)"""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            events = dict(line.split(None, 1) for line in Path(cgroup, 'cgroup.events').read_text().splitlines() if ' ' in line)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if events.get('populated', '').strip() == '0':
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def kill_cgroup(cgroup):
     """SIGKILL everything in the cgroup folder CGROUP, forks in flight included. -> whether the kernel took it"""
     try:
@@ -2074,7 +2098,7 @@ def end_with_supervisor(pid):
         except OSError:
             lines = []
         own = next((line[3:] for line in lines if line.startswith('0::')), '')
-        if own.endswith('/%s.scope' % scope_unit(pid)) and kill_cgroup('/sys/fs/cgroup' + own):
+        if own.endswith('/%s.scope' % scope_unit(pid)) and kill_cgroup(CGROUP_ROOT + own):
             return
         os.kill(os.getpid(), signal.SIGTERM)
 
@@ -2187,7 +2211,7 @@ def budgeted(argv, *, fast_checked=False):
                 r = subprocess.run(['systemctl', '--user', 'show', '-p', 'ControlGroup', '--value', unit + '.scope'], env=senv,
                                    capture_output=True, text=True, timeout=timeout)
                 if r.stdout.strip():
-                    seen['cg'] = '/sys/fs/cgroup' + r.stdout.strip()
+                    seen['cg'] = CGROUP_ROOT + r.stdout.strip()
             except (OSError, subprocess.TimeoutExpired):
                 return
         if seen['cg']:
@@ -2265,6 +2289,17 @@ def budgeted(argv, *, fast_checked=False):
                     break
                 sample_cg(timeout=rem())
                 time.sleep(min(0.05, rem()))
+            # This process ends only once the check's processes have finished exiting and given back their memory: a runner
+            # gives its worktree to the next check, and --wait answers, when it ends. (The machine-wide slot is the inner check's
+            # and is free once that process is gone.) systemd may already call the scope inactive, or the 3 s above may have run
+            # out, while a killed 400 MB test is still exiting. One that the kill above missed (cgroup.procs listed
+            # nothing: a child cgroup, or a process whose main thread already exited) is killed again here.
+            if own and not scope_empty(seen['cg'], 0):
+                kill_cgroup(seen['cg'])
+                if not scope_empty(seen['cg'], SCOPE_EMPTY_WAIT_S):
+                    say('PR-CHECK cleanup: the scope still held processes after the check ended (waited up to %d s): %s' % (
+                        SCOPE_EMPTY_WAIT_S, '; '.join('%d %s' % (pid, words[-120:]) for pid, words in scope_processes(seen['cg'])[:5])
+                        or 'none listed: exiting, or its cgroup.events could not be read'))
         finally:
             force_rmtree(run_dir)
             force_rmtree(short_dir)

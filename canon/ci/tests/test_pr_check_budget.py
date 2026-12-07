@@ -237,6 +237,70 @@ class Budget(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(os.listdir(self.tmp), [])
 
+    def end_on_a_scope(self, events, flip_after=None, wait=2):
+        """budgeted() with systemd faked: a scope folder whose cgroup.events says EVENTS, and says `populated 0` FLIP_AFTER seconds
+        after systemd first calls the scope inactive (never when None) -> (rc, seconds budgeted took, when it flipped)"""
+        import threading
+        from unittest import mock
+        real_run = subprocess.run
+        cgroups = self.root / 'cg'
+        scope = cgroups / ('frostline-pr-check-%d.scope' % os.getpid())
+        scope.mkdir(parents=True)
+        (scope / 'cgroup.events').write_text(events)
+        (scope / 'cgroup.procs').write_text('')   # what a scope shows while its last process is exiting
+        flipped = []
+
+        def flip():
+            flipped.append(time.monotonic())   # before the write: the check may see it and return at once
+            (scope / 'cgroup.events').write_text('populated 0\nfrozen 0\n')
+
+        timer = threading.Timer(flip_after, flip) if flip_after is not None else None
+
+        class FakeProc:
+            def wait(self, timeout=None):
+                return -9   # the check was killed (its budget, or a kill from outside)
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[:3] == ['systemctl', '--user', 'show'] and 'ControlGroup' in cmd:
+                return subprocess.CompletedProcess(cmd, 0, '/' + scope.name + '\n', '')
+            if cmd[:3] == ['systemctl', '--user', 'show']:
+                if timer and not timer.is_alive() and not flipped:
+                    timer.start()   # the scope empties FLIP_AFTER s after systemd says inactive, however long the end took to get here
+                return subprocess.CompletedProcess(cmd, 0, 'Result=oom-kill\nActiveState=inactive\n', '')
+            if cmd[:3] == ['systemctl', '--user', 'reset-failed']:
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(PC, 'user_manager_env', return_value=(dict(os.environ), None)), \
+                mock.patch.object(PC, 'CGROUP_ROOT', str(cgroups)), mock.patch.object(PC, 'SCOPE_EMPTY_WAIT_S', wait), \
+                mock.patch.object(PC.subprocess, 'Popen', return_value=FakeProc()), \
+                mock.patch.object(PC.subprocess, 'run', side_effect=fake_run), \
+                mock.patch.dict(os.environ, {'TMPDIR': str(self.tmp)}):
+            t0 = time.monotonic()
+            rc = PC.budgeted(['--suite', 's'])
+            took = time.monotonic() - t0
+        if timer:
+            timer.cancel()
+        return rc, took, (flipped[0] - t0) if flipped else None
+
+    def test_the_end_waits_until_the_scope_holds_no_process(self):
+        # A killed check's last process can still be exiting, holding its memory, when systemd already calls the scope inactive
+        # (and the old end waited 3 s at most): the next check on that runner worktree starts when this process ends
+        rc, took, flipped = self.end_on_a_scope('populated 1\nfrozen 0\n', flip_after=1.5, wait=30)   # slack for a loaded box
+        self.assertEqual(rc, 1)
+        self.assertIsNotNone(flipped)
+        self.assertGreaterEqual(took, flipped, 'it ended while the scope still held a process')
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_a_scope_that_never_empties_is_waited_for_a_bounded_time_and_said(self):
+        out = []
+        with patch.object(PC, 'say', side_effect=out.append):
+            rc, took, _ = self.end_on_a_scope('populated 1\nfrozen 0\n')
+        self.assertEqual(rc, 1)
+        self.assertLess(took, 2 + 3 + 10, 'the wait is bounded (SCOPE_EMPTY_WAIT_S is 2 here)')
+        self.assertTrue(any('the scope still held processes after the check ended (waited up to 2 s)' in line for line in out), out)
+        self.assertEqual(os.listdir(self.tmp), [])
+
     def test_short_lived_scope_uses_its_own_journal_event(self):
         with patch.object(PC.subprocess, 'run') as run:
             run.return_value = subprocess.CompletedProcess([], 0, stdout='OOM event\n')
