@@ -215,7 +215,7 @@ def add_all(registry, how):
         src = app.get('app') or (inst or {}).get('app')
         if not src or app.get('app_missing') or app['name'] in ADDED:
             continue
-        r = fl(dev, ['app', 'add', src, '--name', app['name'], '--no-warm'], 900)   # #1334: launch options go to up (or rn up), never add
+        r = fl(dev, ['app', 'add', src, '--name', app['name'], '--no-warm', *keep_copies()], 900)   # #1334: launch options go to up (or rn up), never add
         ADDED[app['name']] = r
         rows[app['name']] = ('kept' if r.get('unchanged') else 'copied') if r.get('ok') else 'failed: %s' % (r.get('message') or r.get('error') or '')[:120]
     return {'mode': 'name', 'add_s': round(time.time() - t0, 1), 'added': rows,
@@ -226,14 +226,19 @@ GATE = diskaware.ColdGate()   # L4-0128: off unless --cold-max
 _CLI_HELP = {}
 
 
-def cli_has(option):
-    """canon4.25: whether this CLI's `up` takes OPTION (an older installed kit has no --clear-state)."""
-    if 'up' not in _CLI_HELP:
+def cli_has(option, verb='up'):
+    """canon4.25: whether this CLI's VERB takes OPTION (an older installed kit has no --clear-state, no `app add --keep`)."""
+    if verb not in _CLI_HELP:
         try:
-            _CLI_HELP['up'] = subprocess.run([CLI['path'], 'up', '--help-all'], capture_output=True, text=True, timeout=60, env=ENV).stdout
+            _CLI_HELP[verb] = subprocess.run([CLI['path'], *verb.split(), '--help-all'], capture_output=True, text=True, timeout=60, env=ENV).stdout
         except (OSError, subprocess.TimeoutExpired):
-            _CLI_HELP['up'] = ''
-    return option in _CLI_HELP['up']
+            _CLI_HELP[verb] = ''
+    return option in _CLI_HELP[verb]
+
+
+def keep_copies():
+    """#2320: an add removes older copies of the same bundle id beyond two; the board's named apps (dime and dime-adhoc) all stay."""
+    return ['--keep', 'all'] if cli_has('--keep', 'app add') else []
 
 
 def fl(dev, args, timeout, stdin=None):
@@ -1651,7 +1656,7 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     elif inst:   # an installed kit has no lab product fixture: the product's own .app and launch flags (L4-0103)
         # Register the caller's build once, then pass the fixture's launch options to each launch.
         if app['name'] not in ADDED:
-            ADDED[app['name']] = fl(dev, ['app', 'add', inst['app'], '--name', app['name'], '--no-warm'], 900)
+            ADDED[app['name']] = fl(dev, ['app', 'add', inst['app'], '--name', app['name'], '--no-warm', *keep_copies()], 900)
         if not ADDED[app['name']].get('ok'):
             row.update(launch='launch-failed', launch_error='add failed: %s' % (ADDED[app['name']].get('message') or '')[:200],
                        usable=False, core='not-run', usable_detail={'why': 'add failed'})

@@ -62,7 +62,7 @@ func stageRoomRefusal(err error) *ports.AppError {
 // has no session and no device. A second add of the same name replaces the first by one atomic exchange, so the registry
 // shows the old app or the new one; the same build added twice is kept as it is.
 type Add struct {
-	Store  ports.AppInstaller
+	Store  ports.AppStore
 	Warm   Warmer
 	Budget Budget
 	Reads
@@ -104,6 +104,10 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		return h.refuse(c, started, &ports.AppError{Class: "permission", What: "app registry namespace account names cannot contain dots",
 			Next: "ask a box administrator for an account without dots"})
 	}
+	keepCopies, keepProblem := keepArg(args.Keep)
+	if keepProblem != "" {
+		return h.refuse(c, started, &ports.AppError{Class: "usage", What: keepProblem, Next: "frostline app add PATH --keep 2   (or --keep all)"})
+	}
 	sig := ""
 	if !force && args.SourceSig != nil {
 		sig = *args.SourceSig
@@ -131,6 +135,8 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		return h.cliFail(c, started, err)
 	}
 	res := h.row(added)
+	older := h.retireCopies(ctx, added, keepCopies)
+	older.into(res)
 	extra := h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), Warm: !isSet(args.NoWarm)})
 	for k, v := range extra {
 		res[k] = v
@@ -309,6 +315,7 @@ func addLines(m status.Marks, o map[string]any) []string {
 		lines = append(lines, m.Warn+" The warm-up launch did not reach a first screen: "+msg,
 			"  Next:  frostline up "+string(nameJSON)+" --doctor   (then frostline doctor)")
 	}
+	lines = append(lines, copiesLines(o)...)
 	return append(lines, "  Launch it:  frostline up "+quoted)
 }
 

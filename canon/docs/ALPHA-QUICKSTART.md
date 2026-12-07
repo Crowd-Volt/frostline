@@ -48,7 +48,9 @@ It adds the `frostline` MCP server to Claude Code (with the agent skill), Codex 
 It prints what it changed. `--dry-run` only shows it, and `--client claude|codex|cursor` picks one. Restart the agent.
 
 **4. First look and tap.** Build your app for the arm64 iOS simulator (`-sdk iphonesimulator -arch arm64`). Device,
-TestFlight and App Store builds do not run.
+TestFlight and App Store builds do not run. Adding a build of an app you already added (the same bundle id) under another
+`--name` replaces the older copies and keeps the 2 newest for rollback (`--keep N` or `--keep all` keeps more). For JS-only
+changes of a React Native or Expo app, use one dev build and `frostline rn up` instead of a new add per change.
 
 ```sh
 frostline app add MyApp.app                  # .app, .zip or .tar.gz; uploaded from the laptop

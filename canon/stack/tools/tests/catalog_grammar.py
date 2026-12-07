@@ -101,6 +101,7 @@ REACHES = {
     "_warm-app": {"app": "none", "bundle_id": "none", "name": "none"},
     "app add": {
         "from_name": "none",
+        "keep": "none",
         "name": "none",
         "source": "none",
         "source_sig": "none",

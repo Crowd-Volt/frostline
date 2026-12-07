@@ -1,0 +1,208 @@
+package lifecycleverbs
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/domain/lifecycle"
+	"frostline/ports"
+)
+
+// copiesStore is a registry folder on disk (one folder per app, its time the order the copies were filed in) whose removals
+// go through the plan as the real store's do.
+type copiesStore struct {
+	*fakeStore
+	beforePick func(rel string) // what another caller does between the listing and the lock
+	dir        string
+	apps       []lifecycle.App
+	removed    []string
+}
+
+func (s *copiesStore) Remove(plan *ports.AppRemoval) (*ports.AppRemoved, error) {
+	if s.beforePick != nil {
+		s.beforePick("")
+	}
+	rel, ok := plan.Pick()
+	if !ok {
+		return nil, ports.ErrNoApp
+	}
+	path := filepath.Join(s.dir, rel+".app")
+	if busy := plan.Busy(func(source string) bool { return source == path }); busy != nil {
+		return nil, busy
+	}
+	s.apps = slices.DeleteFunc(s.apps, func(a lifecycle.App) bool { return a.Path == path })
+	s.removed = append(s.removed, rel)
+	return &ports.AppRemoved{Path: path}, nil
+}
+
+// newCopies files the apps named (NAME or OWNER/NAME, bundle id) in that order, a minute apart.
+func newCopies(t *testing.T, apps ...[2]string) *copiesStore {
+	t.Helper()
+	s := &copiesStore{fakeStore: &fakeStore{}, dir: t.TempDir()}
+	start := time.Now().Add(-time.Hour)
+	for i, a := range apps {
+		path := filepath.Join(s.dir, a[0]+".app")
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		when := start.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(path, when, when); err != nil {
+			t.Fatal(err)
+		}
+		bid := a[1]
+		s.apps = append(s.apps, lifecycle.App{Name: a[0], Path: path, BundleID: &bid})
+	}
+	return s
+}
+
+func (s *copiesStore) handler(t *testing.T, docs map[string]string) *Add {
+	t.Helper()
+	reads := psReads(t, docs)
+	reads.AppsDir = s.dir
+	reads.Apps = func() ([]lifecycle.App, error) { return s.apps, nil }
+	return &Add{Reads: reads, Store: s}
+}
+
+func (s *copiesStore) added(name string) *ports.AppAdded {
+	bid := "com.example.cv"
+	return &ports.AppAdded{Name: name, Path: filepath.Join(s.dir, name+".app"), Info: &lifecycle.AppInfo{BundleID: &bid}}
+}
+
+const cv = "com.example.cv"
+
+// An add of a build whose bundle id other apps of the folder hold keeps the two newest of them for rollback and removes the rest;
+// another app, and the same bundle id in another owner's folder, are left alone.
+func TestAnAddReplacesOlderCopiesOfTheSameAppAndKeepsTwo(t *testing.T) {
+	s := newCopies(t, [2]string{"cv-r1", cv}, [2]string{"Other", "com.example.other"}, [2]string{"cv-r2", cv}, [2]string{"cv-r3", cv},
+		[2]string{"bob/cv-x", cv}, [2]string{"cv-r4", cv}, [2]string{"cv-r5", cv})
+	got := s.handler(t, nil).retireCopies(t.Context(), s.added("cv-r5"), keepCopiesDefault)
+	if !slices.Equal(got.Kept, []string{"cv-r4", "cv-r3"}) || !slices.Equal(got.Removed, []string{"cv-r2", "cv-r1"}) {
+		t.Fatalf("kept %v, removed %v", got.Kept, got.Removed)
+	}
+	if !slices.Equal(s.removed, []string{"cv-r2", "cv-r1"}) {
+		t.Fatalf("the store removed %v", s.removed)
+	}
+	res := map[string]any{"name": "cv-r5"}
+	got.into(res)
+	lines := strings.Join(copiesLines(res), "\n")
+	for _, want := range []string{"Replaced 2 older copies of com.example.cv: removed cv-r2, cv-r1", "Kept for rollback: cv-r4, cv-r3",
+		"frostline app add PATH --name NAME --keep 5   (or --keep all)"} {
+		if !strings.Contains(lines, want) {
+			t.Fatalf("lines lack %q:\n%s", want, lines)
+		}
+	}
+}
+
+func TestKeepAllAndKeepZero(t *testing.T) {
+	s := newCopies(t, [2]string{"cv-r1", cv}, [2]string{"cv-r2", cv}, [2]string{"cv-r3", cv})
+	if got := s.handler(t, nil).retireCopies(t.Context(), s.added("cv-r3"), keepAll); len(got.Removed) != 0 || len(got.Kept) != 2 {
+		t.Fatalf("--keep all: %+v", got)
+	}
+	if got := s.handler(t, nil).retireCopies(t.Context(), s.added("cv-r3"), 0); !slices.Equal(got.Removed, []string{"cv-r2", "cv-r1"}) {
+		t.Fatalf("--keep 0: %+v", got)
+	}
+}
+
+// A copy a live session runs is never removed: it is kept and named, with the command that removes it later.
+func TestARunningCopyIsKept(t *testing.T) {
+	s := newCopies(t, [2]string{"cv-r1", cv}, [2]string{"cv-r2", cv}, [2]string{"cv-r3", cv}, [2]string{"cv-r4", cv})
+	docs := map[string]string{"d1": session("ready", "d1", filepath.Join(s.dir, "cv-r1.app"))}
+	got := s.handler(t, docs).retireCopies(t.Context(), s.added("cv-r4"), 1)
+	if !slices.Equal(got.Removed, []string{"cv-r2"}) || !slices.Equal(got.Running, []string{"cv-r1"}) {
+		t.Fatalf("%+v", got)
+	}
+	res := map[string]any{}
+	got.into(res)
+	if lines := strings.Join(copiesLines(res), "\n"); !strings.Contains(lines, "Kept while running: cv-r1   (frostline app remove NAME once it is down)") {
+		t.Fatalf("lines:\n%s", lines)
+	}
+}
+
+// A copy filed again under its name since the listing (a new folder there, the same bundle id) is the newest build now: it is not
+// removed, and not reported as a failure to remove.
+func TestACopyFiledAgainSinceTheListingIsNotRemoved(t *testing.T) {
+	s := newCopies(t, [2]string{"cv-r1", cv}, [2]string{"cv-r2", cv})
+	s.beforePick = func(string) {
+		path := filepath.Join(s.dir, "cv-r1.app")
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := s.handler(t, nil).retireCopies(t.Context(), s.added("cv-r2"), 0); len(got.Removed)+len(got.Failed) != 0 || len(s.removed) != 0 {
+		t.Fatalf("%+v, store removed %v", got, s.removed)
+	}
+}
+
+// A copy filed again under its name while the registry was being listed (after its folder's identity was taken, before its
+// bundle id was read) is not the folder the lock finds: it is left alone.
+func TestACopyFiledAgainWhileListedIsNotRemoved(t *testing.T) {
+	s := newCopies(t, [2]string{"cv-r1", cv}, [2]string{"cv-r2", cv})
+	h := s.handler(t, nil)
+	listed, calls := h.Apps, 0
+	h.Apps = func() ([]lifecycle.App, error) {
+		if calls++; calls == 2 { // the bundle ids are read: cv-r1 was filed again a moment before
+			path := filepath.Join(s.dir, "cv-r1.app")
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-2 * time.Hour)
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return listed()
+	}
+	if got := h.retireCopies(t.Context(), s.added("cv-r2"), 0); len(got.Removed)+len(got.Failed) != 0 || len(s.removed) != 0 {
+		t.Fatalf("%+v, store removed %v", got, s.removed)
+	}
+}
+
+// A copy filed after the new app (a concurrent add) is not older: neither of two adds removes the other's build.
+func TestACopyFiledAfterTheNewOneIsNotOlder(t *testing.T) {
+	s := newCopies(t, [2]string{"cv-r1", cv}, [2]string{"cv-r2", cv}, [2]string{"cv-r3", cv})
+	if got := s.handler(t, nil).retireCopies(t.Context(), s.added("cv-r2"), 0); !slices.Equal(got.Removed, []string{"cv-r1"}) {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// An add under an owner's folder leaves the shared apps at the top alone, and a registry that cannot be listed removes nothing.
+func TestOnlyTheNewAppsOwnFolderAndAListedRegistry(t *testing.T) {
+	s := newCopies(t, [2]string{"cv-top", cv}, [2]string{"alice/cv-r1", cv}, [2]string{"alice/cv-r2", cv})
+	if got := s.handler(t, nil).retireCopies(t.Context(), s.added("alice/cv-r2"), 0); !slices.Equal(got.Removed, []string{"alice/cv-r1"}) {
+		t.Fatalf("%+v", got)
+	}
+	h := s.handler(t, nil)
+	h.Apps = func() ([]lifecycle.App, error) { return nil, os.ErrPermission }
+	if got := h.retireCopies(t.Context(), s.added("alice/cv-r2"), 0); len(got.Removed)+len(got.Kept) != 0 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestKeepTakesANumberOrAll(t *testing.T) {
+	for given, want := range map[string]int{"all": keepAll, "0": 0, "5": 5} {
+		if n, problem := keepArg(&given); n != want || problem != "" {
+			t.Fatalf("%s: %d %q", given, n, problem)
+		}
+	}
+	if n, problem := keepArg(nil); n != keepCopiesDefault || problem != "" {
+		t.Fatalf("default: %d %q", n, problem)
+	}
+	h := &addHarness{store: &fakeStore{}}
+	reply, out, _ := h.call(t, member, `{"source":"/b/Probe.app","keep":"some"}`, wire.OutputJSON)
+	o := decode(t, out)
+	message, _ := o["message"].(string)
+	if reply.Code == 0 || !strings.Contains(message, "--keep takes a number") || o["next"] != "frostline app add PATH --keep 2   (or --keep all)" {
+		t.Fatalf("exit %d: %v", reply.Code, o)
+	}
+}

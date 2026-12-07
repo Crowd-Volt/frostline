@@ -1144,6 +1144,12 @@ class AddArgs:
     resources_only: bool = flag(
         False, "--resources-only", visibility=Visibility.HIDDEN, action="store_true"
     )
+    keep: str | None = flag(
+        None,
+        "--keep",
+        metavar="N",
+        help="older copies of this app (same bundle id, other names) to keep for rollback, newest first: a number, or all (default 2; the rest are removed)",
+    )
     force: bool = flag(
         False,
         "--force",
@@ -1171,6 +1177,7 @@ ADD = Command[AddArgs, Host, Result](
         "frostline app add ~/Downloads/MyApp.zip",
         "frostline app add build.tar.gz --name MyApp",
         "frostline app add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)",
+        "frostline app add MyApp.app --name my-r3 --keep all      keep every older copy of this bundle id (default: the 2 newest)",
     ),
 )
 

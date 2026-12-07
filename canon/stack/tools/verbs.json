@@ -8673,7 +8673,8 @@
     "frostline app add MyApp.app",
     "frostline app add ~/Downloads/MyApp.zip",
     "frostline app add build.tar.gz --name MyApp",
-    "frostline app add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)"
+    "frostline app add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)",
+    "frostline app add MyApp.app --name my-r3 --keep all      keep every older copy of this bundle id (default: the 2 newest)"
    ],
    "args": [
     {
@@ -8762,6 +8763,20 @@
      "reach": "none"
     },
     {
+     "name": "keep",
+     "flags": ["--keep"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "older copies of this app (same bundle id, other names) to keep for rollback, newest first: a number, or all (default 2; the rest are removed)",
+     "metavar": "N",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "force",
      "flags": ["--force"],
      "action": "storetrue",
@@ -8835,14 +8850,14 @@
    "cli": {
     "prog": "frostline app add",
     "description": null,
-    "epilog": "examples:\n  frostline app add MyApp.app\n  frostline app add ~/Downloads/MyApp.zip\n  frostline app add build.tar.gz --name MyApp\n  frostline app add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)",
+    "epilog": "examples:\n  frostline app add MyApp.app\n  frostline app add ~/Downloads/MyApp.zip\n  frostline app add build.tar.gz --name MyApp\n  frostline app add MyApp.app --no-warm      skip the first launch (it does the app's one-time work)\n  frostline app add MyApp.app --name my-r3 --keep all      keep every older copy of this bundle id (default: the 2 newest)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1]},
-     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}
     ],
     "mutex": []
    },
@@ -8851,7 +8866,7 @@
      "cli": ["app", "add"],
      "scope": "install",
      "pos": ["PI"],
-     "flags": {"--name": "W", "--no-warm": "F", "--replace": "F"},
+     "flags": {"--name": "W", "--no-warm": "F", "--replace": "F", "--keep": "W"},
      "writes": true,
      "required_flags": ["--name"],
      "min_pos": 1,
