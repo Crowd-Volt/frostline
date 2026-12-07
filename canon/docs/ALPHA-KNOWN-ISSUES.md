@@ -43,6 +43,9 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
   environment maps draw black (three.js's HDR examples), `test xctest` refuses the variant, web sign-in sheets open but
   have no WebGL, and a page that runs an animation loop without drawing costs CPU while idle. Native Metal, SceneKit and
   SpriteKit drawing are separate and need no variant.
+- **Video inside a Metal scene can stall at the default 3x screen** (SceneKit or RealityKit video, video run through
+  Metal filters): the picture stops or plays a few frames a second while the sound goes on. Start the app at 1x:
+  `frostline up APP --scale 1`.
 - **React Native Skia on the Graphite renderer** draws blank canvases. The Ganesh Metal renderer draws.
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
 - **No camera.**
