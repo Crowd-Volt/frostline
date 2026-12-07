@@ -447,15 +447,15 @@ def drop_spill(record_dir: str | os.PathLike, roots: list | None = None, force: 
         size = os.lstat(path).st_size
         before = os.lstat(rec)
         os.unlink(path)
-        try:   # taking a file out must not make the record look changed: its age is the runner's last write
-            os.utime(rec, ns=(before.st_atime_ns, before.st_mtime_ns))
-        except OSError:
-            pass
         if force:
             try:
                 os.unlink(rec / SPILL_KEPT)
             except OSError:
                 pass
+        try:   # taking files out must not make the record look changed: its age is the runner's last write (REV-2271 #2)
+            os.utime(rec, ns=(before.st_atime_ns, before.st_mtime_ns))
+        except OSError:
+            pass
         return size
     except OSError:
         return 0

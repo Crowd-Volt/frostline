@@ -541,6 +541,22 @@ class Diagnosis(Box):
         self.assertFalse((d / GC.SPILL_KEPT).exists(), "the marker goes with the spill")
         self.assertEqual([r["why"] for r in out["spills"]], ["stale"])
 
+    def test_dropping_a_kept_spill_keeps_the_records_age(self) -> None:
+        # REV-2271 finding 2: the marker's unlink after the age was restored made every stale kept spill's record look new
+        d = self.record(self.lr, "failed", 1, spill=MIB, finished=True)
+        (d / GC.SPILL_KEPT).write_text("after() failed\n")
+        t = self.now - 3600 * (GC.SPILL_STALE_H + 2)
+        for x in [*d.iterdir(), d]:
+            os.utime(x, (t, t))
+        self.assertEqual(GC.drop_spill(d, [self.lr], force=True), MIB)
+        self.assertFalse((d / GC.SPILL_KEPT).exists(), "the marker goes with the spill")
+        self.assertAlmostEqual(
+            os.stat(d).st_mtime,
+            t,
+            delta=1,
+            msg="the record keeps the age of the runner's last write",
+        )
+
     def test_the_runners_marker_name_is_the_one_gc_reads(self) -> None:
         runner = REPO / RUNNER_PY
         if not runner.is_file():
