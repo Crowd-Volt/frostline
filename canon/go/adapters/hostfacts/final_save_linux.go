@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
+	"unicode"
 
 	"frostline/adapters/guest"
 )
@@ -53,14 +55,38 @@ func savedBy(body []byte) (bool, string) {
 		Saved bool   `json:"saved"`
 	}
 	if json.Unmarshal(lines[len(lines)-1], &answer) != nil {
-		last := lines[len(lines)-1]
-		return false, "the save did not answer: " + string(last[:min(len(last), 200)])
+		return false, "the save did not answer: " + saveWords(string(lines[len(lines)-1]))
 	}
-	if !answer.Saved && answer.Why == "" {
-		answer.Why = "the save failed"
-		if answer.Error != "" { // appdata.py's own words for it (a full disk)
-			answer.Why += ": " + answer.Error[:min(len(answer.Error), 200)]
+	if answer.Saved {
+		return true, ""
+	}
+	if why := saveWords(answer.Why); why != "" {
+		return false, why
+	}
+	if words := saveWords(answer.Error); words != "" { // appdata.py's own words for it (a full disk)
+		return false, "the save failed: " + words
+	}
+	return false, "the save failed"
+}
+
+// saveWordsLimit caps the record's words in the relaunch message.
+const saveWordsLimit = 200
+
+// saveWords is text from the record as the relaunch message quotes it to the operator's terminal: one line of printable
+// characters, at most saveWordsLimit of them. The record is in the app's run folder, so its teardown could write anything there,
+// up to finalSaveLimit, terminal escape codes included.
+func saveWords(text string) string {
+	text = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case !unicode.IsPrint(r):
+			return -1
 		}
+		return r
+	}, text)
+	if runes := []rune(text); len(runes) > saveWordsLimit {
+		return string(runes[:saveWordsLimit]) + "..."
 	}
-	return answer.Saved, answer.Why
+	return text
 }
