@@ -707,7 +707,7 @@ HELP = [
                    ('down · down --all --wait', 'stop it; stop every device of yours and check nothing is left'),
                    ('device list', 'what is up: devices, apps, time left')]),
     ('Look and touch', [('look', 'the screen in one call: labels, roles, frames, verdict (--image adds the picture)'),
-                        ('screenshot [PATH]', 'save the screen as PNG'),
+                        ('look --out PATH', 'save the screen as PNG'),
                         ('tap X Y · tap LABEL', 'tap a point or a labelled element'),
                         ('type TEXT · key return', 'type into the focused field, press a key'),
                         ('swipe X1 Y1 X2 Y2 · key back', 'swipe, go back'),
@@ -716,7 +716,7 @@ HELP = [
                         ('wait LABEL [--gone]', 'wait until a label is on screen, or has left (no sleeps)'),
                         ('expect --visible LABEL', 'check a step did what you assumed; also --expect-* on tap, type, swipe'),
                         ('record DIR --seconds N', 'every frame, with --video a clip'),
-                        ('stats', "one measured window: the app's frame rate, memory, CPU"),
+                        ('frame stats', "one measured window: the app's frame rate, memory, CPU"),
                         ('help time', 'durations and units (app time, wall time)')]),
     ('When things go wrong', [('doctor', 'check this machine: kit, namespace service, systemd --user, CPUs, disk'),
                               ('autopsy', 'explain the last launch'),
@@ -727,9 +727,9 @@ HELP = [
                               ('gc --dry-run', 'disk: what can be removed (gc --yes removes it)')]),
     ('Workflows', [('test flow FILE.yaml', 'run a Maestro flow'),
                    ('test flow DIR --devices N', 'run a folder of Maestro flows on N devices, write JUnit XML')]),
-    ('Agents and CI', [('skill [--install]', 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code'),
+    ('Agents and CI', [('mcp skill [--install]', 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code'),
                        ('mcp', 'MCP server on stdio (your agents: frostline mcp --connect)'),
-                       ('test DIR', 'run XCTest bundles, write JUnit XML')]),
+                       ('test xctest DIR', 'run XCTest bundles, write JUnit XML')]),
 ]
 
 
