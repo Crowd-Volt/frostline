@@ -222,5 +222,64 @@ class RollbackSwitches(unittest.TestCase):
         self.assertIn('linux_call(221,(long)mldr,(long)args,(long)environ,0,0)', child)   # the app child: the whole environment
 
 
+class DyldCacheSwitches(unittest.TestCase):
+    """FROM-xct-dyld-cache (12-07): dyld_cache.py, which run.py loads, reads its switches from os.environ. The installed route
+    gives run.py a fixed environment and the caller's switch as --child-env FROSTLINE_CHILD_ENV_<NAME>, so run.py copies each one
+    the caller set into its own environment when it loads the module; a switch left out of that copy cannot be set on a box."""
+    PATHS = {'FROSTLINE_HOME', 'FROSTLINE_STATE'}   # where the kit and the state are: the launcher's, not a caller's switch
+
+    def setUp(self):
+        import ast
+        dyld = HERE.parents[3] / 'runtime/ui-runtime-inputs/dyld_cache.py'
+        if not RUNNER.is_file() or not dyld.is_file():
+            self.skipTest('the runtime is outside this buildkit-only copy')
+        tree = ast.parse(dyld.read_text())
+        consts = {st.targets[0].id: st.value.value for st in tree.body
+                  if isinstance(st, ast.Assign) and isinstance(st.targets[0], ast.Name)
+                  and isinstance(st.value, ast.Constant) and isinstance(st.value.value, str)}
+
+        def is_environ(n):
+            return isinstance(n, ast.Attribute) and n.attr == 'environ'
+
+        read = set()
+        for n in ast.walk(tree):
+            key = None
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'get' and is_environ(n.func.value):
+                key = n.args[0]
+            elif isinstance(n, ast.Subscript) and is_environ(n.value):
+                key = n.slice
+            if isinstance(key, ast.Constant):
+                read.add(key.value)
+            elif isinstance(key, ast.Name):
+                read.add(consts[key.id])
+        self.switches = read - self.PATHS
+        self.src = RUNNER.read_text(errors='replace')
+        runner = ast.parse(self.src)
+        loops = [n for n in ast.walk(runner) if isinstance(n, ast.For) and 'FROSTLINE_DYLD_HEAL' in ast.unparse(n.iter)]
+        self.assertEqual(len(loops), 1, 'one copy of the dyld_cache switches in run.py')
+        self.loop = loops[0]
+
+    def copy(self, argv):
+        """run.py's copy, run with the real fl_switch: what the runner's environment holds after it"""
+        import ast
+        import sys
+        environ = {}
+        ns = runner_defs(self.src, 'fl_switch')
+        ns['os'], ns['sys'] = type('os', (), {'environ': environ}), type('sys', (), {'argv': ['run.py', *argv]})
+        exec(compile(ast.Module(body=[self.loop], type_ignores=[]), 'run.py', 'exec'), ns)
+        return environ
+
+    def test_every_switch_dyld_cache_reads_is_forwarded_and_copied(self):
+        self.assertGreaterEqual(self.switches, {'FROSTLINE_DYLD_CARRY', 'FROSTLINE_DYLD_CARRY_LINEAGE', 'FROSTLINE_ROLLBACK_KIT_PATHS',
+                                                'FROSTLINE_DYLD_PRUNE_KEEP_ROLLBACK', 'FROSTLINE_DYLD_HEAL'})
+        forwarded = launch.runner_switches(RUNNER)
+        for name in sorted(self.switches):
+            self.assertIn(name, forwarded, name + ': launch.py would not forward the plain name')
+            self.assertEqual(self.copy(['--child-env', 'FROSTLINE_CHILD_ENV_%s=0' % name]), {name: '0'}, name)
+
+    def test_a_switch_the_caller_did_not_set_stays_unset(self):
+        # FROSTLINE_ROLLBACK_KIT_PATHS set at all replaces the rollback kits dyld_cache protects
+        self.assertEqual(self.copy([]), {})
+
 if __name__ == '__main__':
     unittest.main()
