@@ -1880,10 +1880,19 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   if [ -n "${METAL_PID:-}" ]; then wait "$METAL_PID"; cat "$LOG.metal" >> "$LOG" 2>/dev/null; rm -f "$LOG.metal"   # canon4.22 (optional)
     [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
   # A failing check is reported at once (doit's own lines, in a subshell so its exit ends only itself) and fails the install at the
-  # END: everything after it still runs, so the upgrade is never left half applied (12-06, team box: a --force install failed this
-  # check on doctor's disk number before the members' cores were synced and the retired kits pruned).
+  # END. It is still a gate: the members' running cores and serves are not moved onto the failing kit, no new team box is made, and
+  # the previous kit is kept for a rollback. The installing account's own steps (its views below, the page-merging and Code
+  # Mode files) run, and so does a 4.38 team move's last step: the old layout is gone by now, and without it no member has a core.
+  # The rollback is offered only to a kit with per-user cores (its namespace service, #1889): a 4.38 kit's units need the service
+  # user this install removed, so a box moved from that layout here, or on an earlier run, goes forward only.
   SELFTEST_FAILED=0
-  DOIT_NEXT="the upgrade is applied in full; frostline doctor names the failing check: fix it, then run this installer again (it resumes)" \
+  selftest_next="frostline doctor names the failing check: fix it, then run this installer again (it resumes)"
+  if [ "$OLD_LAYOUT" != 1 ] && [ -f "$KITS/prev/stack/tools/frostline_nsd.py" ]; then
+    selftest_next="the previous kit is kept; $selftest_next, or go back with: frostline update --rollback"
+  else
+    selftest_next="$selftest_next; do not roll back: the previous kit predates per-user cores"
+  fi
+  DOIT_NEXT="$selftest_next" \
     doit_soft "Self-test" as_account "$WRAP" doctor --json
   # the views and shared caches the account's first launches built move into the store (root's, read-only to it)
   # `publish` moves a key only when nothing uses it (a mount would follow the rename and show root's 0700 files). This install's
@@ -1924,21 +1933,32 @@ else
   fi
 fi
 
+# A failed Self-test moves no running member onto the new kit and makes no new team box; both wait for an install that passes it.
+# The shared user units and the wrapper already name the new kit, so a member's next login or a reboot starts it there.
+MEMBERS_MOVE=1
+if [ "${SELFTEST_FAILED:-0}" != 0 ] && [ "$PHASE" = apply ]; then
+  MEMBERS_MOVE=0
+  if [ -f /etc/frostline/team.json ] && [ ! -f "$TEAM_PLAN" ]; then
+    warn "team members" "their running cores and serves are not restarted on this kit (the self-test failed); a reboot or a core restart moves them"
+  elif [ "$TEAM" = 1 ] && [ ! -f /etc/frostline/team.json ] && [ ! -f "$TEAM_PLAN" ]; then
+    warn "team box" "not made: the self-test failed; run this installer again with --team once it passes"
+  fi
+fi
 # A team box that is one already: every member's own core, serve and brokers pick up the new kit, and each member's account builds the
 # new kit's views and shared cache in the background. After setup: the installing account's own `frostline setup` holds the cache lock.
-if [ "$PHASE" = apply ] && [ -f /etc/frostline/team.json ]; then
+if [ "$MEMBERS_MOVE" = 1 ] && [ "$PHASE" = apply ] && [ -f /etc/frostline/team.json ]; then
   doit "The members' cores and serves" python3 -B "$(readlink -f -- "$PREFIX")/stack/tools/frostline_launch.py" sync
 fi
 # A team box: the installing account is its first member and administrator (the arbiter writes /etc/frostline/team.json); the others
 # are added with `sudo frostline team add NAME`. A box that already is a team box is left as it is.
-if [ "$OLD_TEAM" = 1 ] && [ "$PHASE" = apply ] && [ -f "$TEAM_PLAN" ]; then
+if [ "$OLD_TEAM" = 1 ] && [ "$PHASE" = apply ] && [ -f "$TEAM_PLAN" ]; then   # even after a failed Self-test (above)
   # the old team becomes the new one: $ACCOUNT first (its store view and units exist), then every other member with the port their
   # laptops dial; then the old group names go (the engine reads them no more) and the plan is spent
   doit "The team's members ($BOX_SLOTS device slots)" python3 -I -B "$(readlink -f -- "$PREFIX")/stack/tools/frostline_migrate_team.py" register --plan "$TEAM_PLAN" --first "$ACCOUNT" --box-slots "$BOX_SLOTS"
   doit "The old team groups" sh -c 'groupdel frostline-users 2>/dev/null; groupdel frostline-admin 2>/dev/null; true'
   mv -f "$TEAM_PLAN" /etc/frostline/team-migration.done.json && chmod 0600 /etc/frostline/team-migration.done.json   # what moved where, and what stayed
   rm -f "$TEAM_PLAN.where" "$TEAM_STARTED"
-elif [ "$TEAM" = 1 ] && [ "$PHASE" = apply ] && [ ! -f /etc/frostline/team.json ]; then
+elif [ "$MEMBERS_MOVE" = 1 ] && [ "$TEAM" = 1 ] && [ "$PHASE" = apply ] && [ ! -f /etc/frostline/team.json ]; then
   doit "Team box: $ACCOUNT is the first administrator ($BOX_SLOTS device slots)" "$WRAP" team box --slots "$BOX_SLOTS" --admin "$ACCOUNT"
 fi
 # #2133: the host's /var/lib/frostline is a mount point (each account's namespace binds its own state over it) or, on a box moved from
@@ -1982,7 +2002,7 @@ if [ -L "$PREFIX" ] && [ -d "$KITS" ]; then
   doit "Remove the unversioned rollback directory" rm -rf -- "$PREFIX.prev"
 fi
 if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then
-  prune_retired_kits "$KEEP_PREV"
+  prune_retired_kits "$(( KEEP_PREV || ${SELFTEST_FAILED:-0} ))"   # a failed Self-test keeps the previous kit for a rollback
   prune_shared_caches "$(readlink -f -- "$PREFIX")"
 fi
 [ "${SELFTEST_FAILED:-0}" = 0 ] || exit 1

@@ -103,9 +103,6 @@ class Floors(unittest.TestCase):
         self.assertNotIn('--min-free-gb 30', INSTALL)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 class UpdateFloor(unittest.TestCase):
     """12-06, team box: 15 GB free, a 0.25 GB kit and an unchanged cache key were refused at a flat 20 GB, then `--force` left the
@@ -152,14 +149,92 @@ class UpdateFloor(unittest.TestCase):
             done = subprocess.run(['bash', '-c', script], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('after:1', done.stdout)   # the next step runs, and the failure is remembered
-        # the call site: soft, ahead of the publish, the members' sync and the prunes; the failure ends the install after them
+        # the call site: soft, ahead of the members' steps and the prunes that it gates; the failure ends the install after them
         at = INSTALL.index('doit_soft "Self-test"')
         self.assertEqual(INSTALL.count('"Self-test"'), 1)
         self.assertNotIn('\n  doit "Self-test"', INSTALL)
-        for step in ('doit "The members\' cores and serves"', 'prune_retired_kits "$KEEP_PREV"',
-                     'prune_shared_caches "$(readlink -f -- "$PREFIX")"'):
+        for step in ('MEMBERS_MOVE=1', 'prune_retired_kits "$(( KEEP_PREV', 'prune_shared_caches "$(readlink -f -- "$PREFIX")"'):
             self.assertLess(at, INSTALL.index(step), step)
         end = INSTALL.index('[ "${SELFTEST_FAILED:-0}" = 0 ] || exit 1')
         self.assertLess(INSTALL.index('prune_shared_caches "$(readlink -f -- "$PREFIX")"'), end)
         self.assertLess(end, INSTALL.index('Frostline is installed', end))
-        self.assertIn('the upgrade is applied in full', INSTALL[at - 400 : at + 100])
+        self.assertIn('DOIT_NEXT="$selftest_next" \\\n    doit_soft "Self-test"', INSTALL)
+        self.assertNotIn('sudo frostline update --rollback', INSTALL)   # update refuses sudo
+        self.assertNotIn('the upgrade is applied in full', INSTALL)
+
+
+class SelfTestGate(unittest.TestCase):
+    """REV-2217: with the Self-test soft, a direct install (no --keep-prev) of a failing kit moved every member onto it and pruned
+    the previous kit. A failed Self-test still ends the install with exit 1, and before that moves no running member, makes no new
+    team box and keeps the previous kit. A 4.38 team move still registers its members: its old layout is gone by then."""
+
+    @staticmethod
+    def run_block(block: str, env: str) -> subprocess.CompletedProcess:
+        stubs = ('set -euo pipefail\nwarn(){ echo "WARN $1: ${2:-}"; }\ndoit(){ echo "DOIT $1"; }\n'
+                 'prune_retired_kits(){ echo "PRUNE keep_prev=$1"; }\nprune_shared_caches(){ echo "PRUNE caches"; }\n')
+        return subprocess.run(['bash', '-c', stubs + env + block], capture_output=True, text=True)
+
+    def members_block(self, top: str) -> str:
+        start = INSTALL.index('# A failed Self-test moves no running member onto the new kit')
+        block = INSTALL[start : INSTALL.index('# #2133: the host\'s /var/lib/frostline is a mount point', start)]
+        team = Path(top, 'team.json')
+        # the team box's file, at a path the test owns; the team move's file steps are stubbed (mv, chmod, rm below)
+        return block.replace('/etc/frostline/team.json', str(team))
+
+    def test_a_failed_self_test_moves_no_member_onto_the_new_kit(self) -> None:
+        with tempfile.TemporaryDirectory() as top:
+            block = self.members_block(top)
+            Path(top, 'team.json').write_text('{}')
+            env = ('mv(){ echo "MV $*"; }\nchmod(){ :; }\nrm(){ :; }\n'
+                   f'PHASE=apply TEAM=0 OLD_TEAM=0 TEAM_PLAN={top}/plan TEAM_STARTED={top}/started PREFIX={top}/kit BOX_SLOTS=24 ACCOUNT=a WRAP=w\n')
+            passed = self.run_block(block, env + 'SELFTEST_FAILED=0\n')
+            failed = self.run_block(block, env + 'SELFTEST_FAILED=1\n')
+            Path(top, 'team.json').unlink()
+            Path(top, 'plan').write_text('{}')
+            moving = self.run_block(block, env.replace(' TEAM=0 OLD_TEAM=0', ' TEAM=1 OLD_TEAM=1') + 'SELFTEST_FAILED=1\n')
+            Path(top, 'plan').unlink()
+            fresh = self.run_block(block, env.replace(' TEAM=0', ' TEAM=1') + 'SELFTEST_FAILED=1\n')
+            fresh_ok = self.run_block(block, env.replace(' TEAM=0', ' TEAM=1') + 'SELFTEST_FAILED=0\n')
+        self.assertIn("DOIT The members' cores and serves", passed.stdout, passed.stderr)
+        self.assertEqual(failed.returncode, 0, failed.stderr)
+        self.assertNotIn('DOIT', failed.stdout)
+        self.assertIn('WARN team members: their running cores and serves are not restarted on this kit', failed.stdout)
+        # a 4.38 team move finishes: the old units and sudo rules went before the Self-test, so without it no member has a core
+        self.assertIn("DOIT The team's members (24 device slots)", moving.stdout, moving.stderr)
+        self.assertIn('MV', moving.stdout)
+        self.assertNotIn('WARN', moving.stdout)
+        self.assertNotIn('DOIT', fresh.stdout)   # a new team box is not made on it
+        self.assertIn('WARN team box: not made: the self-test failed', fresh.stdout)
+        self.assertIn('DOIT Team box: a is the first administrator', fresh_ok.stdout, fresh_ok.stderr)
+
+    def test_the_rollback_is_offered_only_to_a_kit_with_per_user_cores(self) -> None:
+        # REV-2315 N1: a box moved from the 4.38 service-user layout (now, or on an earlier run) must not roll back to that kit
+        start = INSTALL.index('  selftest_next="frostline doctor names')
+        block = INSTALL[start : INSTALL.index('  DOIT_NEXT="$selftest_next"', start)] + 'echo "$selftest_next"\n'
+        with tempfile.TemporaryDirectory() as top:
+            tools = Path(top, 'prev/stack/tools')
+            tools.mkdir(parents=True)
+            old = self.run_block(block, f'KITS={top} OLD_LAYOUT=0\n')   # the 4.38 kit as prev: the re-run after a move
+            tools.joinpath('frostline_nsd.py').write_text('')
+            new = self.run_block(block, f'KITS={top} OLD_LAYOUT=0\n')
+            moving = self.run_block(block, f'KITS={top} OLD_LAYOUT=1\n')
+        self.assertIn('the previous kit is kept;', new.stdout, new.stderr)
+        self.assertIn('or go back with: frostline update --rollback', new.stdout)
+        for done in (old, moving):
+            self.assertNotIn('rollback', done.stdout, done.stderr)
+            self.assertIn('do not roll back: the previous kit predates per-user cores', done.stdout)
+
+    def test_a_failed_self_test_keeps_the_previous_kit_and_fails_the_install(self) -> None:
+        start = INSTALL.index('if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then\n  prune_retired_kits')
+        block = INSTALL[start : INSTALL.index('[ "${SELFTEST_FAILED:-0}" = 0 ] || exit 1', start)] + '[ "${SELFTEST_FAILED:-0}" = 0 ] || exit 1\n'
+        with tempfile.TemporaryDirectory() as top:
+            env = f'RUN_SETUP=1 KITS={top} PREFIX={top}\n'
+            cases = {(keep, failed): self.run_block(block, env + f'KEEP_PREV={keep} SELFTEST_FAILED={failed}\n')
+                     for keep in (0, 1) for failed in (0, 1)}
+        for (keep, failed), done in cases.items():
+            self.assertIn(f'PRUNE keep_prev={int(keep or failed)}\n', done.stdout, (keep, failed, done.stderr))
+            self.assertEqual(done.returncode, 1 if failed else 0, (keep, failed, done.stderr))
+
+
+if __name__ == '__main__':
+    unittest.main()
