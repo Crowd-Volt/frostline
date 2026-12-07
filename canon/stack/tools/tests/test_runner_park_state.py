@@ -59,6 +59,14 @@ os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume
 
 
 class ParkState(unittest.TestCase):
+    def test_the_lab_chain_admission_flags_still_parse(self) -> None:
+        """The main lab's frozen launcher chain passes --incremental-admission(-sha256) to the runner: they parse, unread."""
+        parser = self.m.launch_parser(self.m.DEFAULT_CONFIG)
+        args = parser.parse_args(['--core-record', 'core.json', '--core-sha256', 'a' * 64, '--app-directory', 'test.app',
+                                  '--runtime-composition', 'runtime', '--runtime-receipt', 'b' * 64,
+                                  '--incremental-admission', 'admission-B.json', '--incremental-admission-sha256', 'c' * 64])
+        self.assertEqual(args.incremental_admission_sha256, 'c' * 64)
+
     def test_down_verifies_a_full_record_run_by_its_compact_form(self) -> None:
         """--full-record keeps every per-entry list in result.json (17.4 and 19.5 MB, MEASURED lab 2), over `down`'s 4 MiB
         read cap: a 20 MB record verifies by its compact form, and without that form it is refused, not read."""
@@ -66,8 +74,7 @@ class ParkState(unittest.TestCase):
 
         import frostline_shutdown
 
-        incremental = SimpleNamespace(cli_opt_in=lambda parser: None)
-        parser = self.m.launch_parser(self.m.DEFAULT_CONFIG, incremental)
+        parser = self.m.launch_parser(self.m.DEFAULT_CONFIG)
         required = ['--core-record', 'core.json', '--core-sha256', 'a' * 64, '--app-directory', 'test.app',
                     '--runtime-composition', 'runtime', '--runtime-receipt', 'b' * 64]
         secret = 'secret-value-0123456789'

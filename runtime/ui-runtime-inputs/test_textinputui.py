@@ -16,9 +16,6 @@ from test_resource_view import digest, receipt, snapshot, write, resource_view
 T = resource_view.textinputui
 
 
-NEEDS = Path(__file__).resolve().parents[1] / 'arm-workqueue/incremental_admission.py'
-MISSING = ('needs runtime/arm-workqueue/incremental_admission.py (the launcher loads it): added in 868f9ba49 on '
-           'tooling/r32-ship-incremental-admission, never merged into main')
 
 
 class TextInputUITests(unittest.TestCase):
@@ -224,7 +221,6 @@ class TextInputUITests(unittest.TestCase):
                 resource_view.install(self.fixture.font, self.fixture.font_digest, prefix, self.base, **kwargs)
             self.assertFalse((prefix / 'runtime-resources').exists())
 
-    @unittest.skipUnless(NEEDS.is_file(), MISSING)
     def test_app_cli_validates_pairs_font_dependency_and_copy_only(self):
         spec = importlib.util.spec_from_file_location('tui_app_cli', Path(__file__).parent.parent / 'demoapp-launch/run.py')
         cli = importlib.util.module_from_spec(spec); spec.loader.exec_module(cli)

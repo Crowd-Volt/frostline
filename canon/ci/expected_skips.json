@@ -37,11 +37,6 @@
    "max": 2
   },
   {
-   "reason": "needs runtime/arm-workqueue/incremental_admission.py",
-   "why": "the file was never merged into main",
-   "max": 3
-  },
-  {
    "reason": "needs root and the installer's account",
    "why": "runs the extraction as root and the installer account, which only a lab has",
    "max": 1

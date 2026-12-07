@@ -17,11 +17,9 @@ LAB=Path('/home/user/work/ios-linux-lab')
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def load(name,path):
  s=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
-# Explicit admission for the distinct, default-OFF incremental record kind.
-_incremental=load('incremental_admission',HERE.parent/'arm-workqueue/incremental_admission.py')
 
 def main():
- a=argparse.ArgumentParser();a.add_argument('--core',type=Path,required=True);a.add_argument('--core-sha256',required=True);a.add_argument('--client-case',choices=['display','ca-enumeration','ca-mode','preferences','xpc-sync','xpc-async','xpc-async-lifecycle','xpc-sync-mutant','workloop-sync','workloop-cross'],default='display');a.add_argument('--trace-machports',action='store_true');_incremental.cli_opt_in(a);args=a.parse_args()
+ a=argparse.ArgumentParser();a.add_argument('--core',type=Path,required=True);a.add_argument('--core-sha256',required=True);a.add_argument('--client-case',choices=['display','ca-enumeration','ca-mode','preferences','xpc-sync','xpc-async','xpc-async-lifecycle','xpc-sync-mutant','workloop-sync','workloop-cross'],default='display');a.add_argument('--trace-machports',action='store_true');args=a.parse_args()
  resource.setrlimit(resource.RLIMIT_CORE,(0,0));os.umask(0o077)
  w=Path('/run/user/1000/ios-linux-lab-1000');workspace=load('display_workspace',HERE.parent/'arm-cpu-query/workspace.py');output=workspace.output_root() if os.environ.get('ARM_RUNTIME_OUTPUT_ROOT') else workspace._checked_private_root(w);r=output/'arm-display/r'/(time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+secrets.token_hex(2));r.mkdir(parents=True);print(r,flush=True)
  rec={'kind':'experimental-process-local-software-display-probe','passed':False,'ui_passed':False,'steps':[], 'source_files':{p.name:sha(p) for p in [HERE/'display.c',HERE/'bootstrap_wire.h',HERE/'ca_display_wire.h',HERE/'ca_display_info.h',HERE/'linux_child.c',HERE/'xpc_sync.c',HERE/'workloop_sync.c',HERE/'probe.m',HERE/'run.py']}}
@@ -35,13 +33,7 @@ def main():
   step['exit']=p.returncode;save();assert p.returncode==0,name
  try:
   assert sha(args.core)==args.core_sha256;core=json.loads(args.core.read_text())
-  if core.get('kind')=='arm-workqueue-incremental-core-build':
-   # Refuses unless the exact SHA-pinned admission names this core; never a passed flag alone.
-   _incremental.admit({'path':str(args.core),'sha256':args.core_sha256},_incremental.from_cli(args))
-   rec['incremental_admission']={'path':str(args.incremental_admission),'sha256':args.incremental_admission_sha256}
-  else:
-   assert core.get('kind')=='arm-workqueue-core-build','unknown core record kind refused'
-   assert args.incremental_admission is None and args.incremental_admission_sha256 is None,'admission is only for the incremental kind'
+  assert core.get('kind')=='arm-workqueue-core-build','unknown core record kind refused'
   assert core['passed']
   assert core['inputs']==json.loads((HERE.parent/'arm-workqueue/inputs.json').read_text());build=core['build']
   for entry in build['artifacts'].values():assert sha(entry['path'])==entry['sha256']

@@ -55,18 +55,18 @@ def copy_launch_infrastructure(destination):
     workspace = destination / workspace_rel
     workspace.parent.mkdir(parents=True)
     shutil.copyfile(SOURCE.parent.parent / workspace_rel, workspace)
-    # The public export omits the frozen lab helpers. Supply the entry point
-    # only the incremental CLI hook needed to exercise argument parsing.
+    # No incremental_admission.py here: the runner must start without it (it never landed on main).
+
+
+def copy_frozen_admission(destination):
+    # The frozen verdict10 readers still load incremental_admission.py, and it needs
+    # a proof module that is present on the lab only.
     admission = destination / 'arm-workqueue/incremental_admission.py'
-    admission.parent.mkdir()
-    admission.write_text("def cli_opt_in(parser): pass\n")
-    frozen_admission = FROZEN / 'arm-workqueue/incremental_admission.py'
-    if frozen_admission.is_file():
-        # The lab snapshot needs a proof module that is present on the lab only.
-        proof = admission.parent / 'incremental/proof.py'
-        proof.parent.mkdir()
-        proof.write_text("def cli_opt_in(parser): pass\ndef admit(*args): pass\ndef from_cli(*args): pass\n")
-        shutil.copyfile(frozen_admission, admission)
+    admission.parent.mkdir(exist_ok=True)
+    shutil.copyfile(FROZEN / 'arm-workqueue/incremental_admission.py', admission)
+    proof = admission.parent / 'incremental/proof.py'
+    proof.parent.mkdir()
+    proof.write_text("def cli_opt_in(parser): pass\ndef admit(*args): pass\ndef from_cli(*args): pass\n")
 
 
 class RunnerEntryPoints(unittest.TestCase):
@@ -220,7 +220,7 @@ class RunnerEntryPoints(unittest.TestCase):
             flags = prefix / 'runtime-resources/System/Library/FeatureFlags/GlobalDisclosures.plist'
             flags.parent.mkdir(parents=True)
             flags.touch()
-            parser = runner.launch_parser(config, SimpleNamespace(cli_opt_in=lambda parser: None))
+            parser = runner.launch_parser(config)
             launch_args = ['--core-record', 'core.json', '--core-sha256', 'core-sha', '--app-directory', 'Fixture.app',
                            '--runtime-composition', 'runtime.json', '--runtime-receipt', 'runtime-sha',
                            '--software-display', '--ui-observer', '--lab-census']
@@ -269,6 +269,7 @@ class RunnerEntryPoints(unittest.TestCase):
                 if root == FROZEN:
                     root = transfer / 'infra/runtime-verdict10'
                     copy_launch_infrastructure(root)
+                    copy_frozen_admission(root)
                     frozen_reader = root / 'ui-frame-probe/run.py'
                     frozen_reader.parent.mkdir()
                     shutil.copyfile(FROZEN / 'ui-frame-probe/run.py', frozen_reader)

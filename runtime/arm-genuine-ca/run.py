@@ -72,10 +72,6 @@ import time
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 
-# Explicit admission for the distinct, default-OFF incremental record kind.
-_incremental_spec = importlib.util.spec_from_file_location('incremental_admission', HERE.parent / 'arm-workqueue/incremental_admission.py')
-_incremental = importlib.util.module_from_spec(_incremental_spec)
-_incremental_spec.loader.exec_module(_incremental)
 SOURCES = {'genuine_ca_output.m': '8f4acdc3dc97b1970338830c5bd53dfdea4c527648e2dddef5daadc1b6ee023e',
            'genuine_ca_output.h': 'cb05147ad2e7f5b1acd13b62d4444062ab53217f8cfaa9b152e15581b51198be',
            'genuine_ca_startup.h': '85ee3906ea8916518a000c64b6cfa3c6b51269e4d5bcc224acf9e2a5abe2b57d'}
@@ -210,16 +206,10 @@ def main():
         require(subprocess.check_output(['/usr/bin/git', 'rev-parse', 'HEAD'], cwd=tool, text=True, timeout=15).strip() == c['control_export'], 'tool export differs')
         core, gates = read(remember(c['core'])), read(remember(c['gates']))
         inputs = read(tool / 'arm-workqueue/inputs.json')
-        incremental_gates_proven = False
-        if core.get('kind') == 'arm-workqueue-incremental-core-build':
-            _incremental.admit(c['core'], c.get('incremental_core_admission'), gates=c['gates'])
-            incremental_gates_proven = True
-            require(core['inputs'] == inputs and len(inputs['patches']) == c['expected_patch_count'], 'incremental catalog mismatch')
-        else:
-            require(core.get('kind') == 'arm-workqueue-core-build' and core.get('passed') is True and core['inputs'] == inputs
-                    and len(inputs['patches']) == c['expected_patch_count'], 'current core qualification refused')
+        require(core.get('kind') == 'arm-workqueue-core-build' and core.get('passed') is True and core['inputs'] == inputs
+                and len(inputs['patches']) == c['expected_patch_count'], 'current core qualification refused')
         require(gates.get('kind') == c['gate_kind'] and gates.get('passed') is True and gates.get('core_record') == c['core']['path']
-                and gates.get('core_sha256') == c['core']['sha256'] and (incremental_gates_proven or all(gates.get(k) is True for k in A.GATES)), 'current gate receipt refused')
+                and gates.get('core_sha256') == c['core']['sha256'] and all(gates.get(k) is True for k in A.GATES), 'current gate receipt refused')
         require(gates['source_export'] == c['source_export'] and gates['source_commit'] == c['source_commit']
                 and gates['inputs_sha256'] == sha(tool / 'arm-workqueue/inputs.json'), 'gate source binding differs')
         require(len(gates['steps']) == len({x['name'] for x in gates['steps']}) == 36

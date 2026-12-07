@@ -811,9 +811,8 @@ class RunnerWebGLSetup(unittest.TestCase):
 
     def test_the_launch_parser_takes_webgl_with_msl_cache(self):
         # one --msl-cache (#1514's) for indiummetal and webgl: a second registration fails every launch at argparse
-        from types import SimpleNamespace
         config = runner.stack_config(self.root, self.root / 'stack/runner/run.py', installed=False, xctest=False)
-        parser = runner.launch_parser(config, SimpleNamespace(cli_opt_in=lambda parser: None))
+        parser = runner.launch_parser(config)
         args, _ = parser.parse_known_args(['--core-record', 'c.json', '--core-sha256', 'c', '--app-directory', 'A.app',
                                            '--runtime-composition', 'r.json', '--runtime-receipt', 'r',
                                            '--webgl', '--webkit-bridge', '--msl-cache', '/s/flmsl/0123456789ab'])

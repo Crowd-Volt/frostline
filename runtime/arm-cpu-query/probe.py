@@ -14,10 +14,6 @@ import time
 
 HERE = Path(__file__).resolve().parent
 
-# Explicit admission for the distinct, default-OFF incremental record kind.
-_incremental_spec = importlib.util.spec_from_file_location('incremental_admission', HERE.parent / 'arm-workqueue/incremental_admission.py')
-_incremental = importlib.util.module_from_spec(_incremental_spec)
-_incremental_spec.loader.exec_module(_incremental)
 _workspace_spec = importlib.util.spec_from_file_location('runtime_workspace', HERE / 'workspace.py')
 workspace = importlib.util.module_from_spec(_workspace_spec)
 _workspace_spec.loader.exec_module(workspace)
@@ -43,7 +39,6 @@ def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-
     parser.add_argument('--cpu', type=int, choices=(4, 5), required=True)
     parser.add_argument('--core-record', type=Path)
     parser.add_argument('--core-sha256')
-    _incremental.cli_opt_in(parser)
     args = parser.parse_args()
     if (args.core_record is None) != (args.core_sha256 is None):
         parser.error('--core-record and --core-sha256 are required together')
@@ -59,8 +54,7 @@ def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-
     if args.core_record:
         assert sha(args.core_record) == args.core_sha256
         candidate = json.loads(args.core_record.read_text())
-        if candidate.get('kind') == 'arm-workqueue-incremental-core-build':
-            _incremental.admit({'path':str(args.core_record),'sha256':args.core_sha256}, _incremental.from_cli(args))
+        assert candidate.get('kind') != 'arm-workqueue-incremental-core-build', 'the incremental core record kind is not admitted'
         build = json.loads(args.core_record.read_text())['build']
     for key in formal['build']['artifacts']:
         assert sha(build['artifacts'][key]['path']) == build['artifacts'][key]['sha256']
