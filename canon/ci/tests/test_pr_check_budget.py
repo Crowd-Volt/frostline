@@ -85,6 +85,22 @@ def process_state(pid):
         return None
 
 
+def process_ended(pid):
+    """PID can never run its own code again: gone, a zombie, or killed. A killed process reads R while the kernel tears it down
+    (PF_EXITING, 0x4 in stat's flags: MEASURED 12-07, a SIGKILLed 1 GB process read R for 35,000 polls) and before it is next
+    scheduled to act on its SIGKILL. kill(2), the OOM killer and cgroup.kill queue SIGKILL in ShdPnd, which keeps the bit until
+    the process is reaped (SigPnd only until the signal is taken), so the flag check is a second witness, not the only one. The
+    test once asked for Z or gone at the moment pr_check returned, which a loaded box does not promise (12-07 flake: R after the
+    OOM kill)."""
+    try:
+        fields = Path('/proc', str(pid), 'stat').read_text().rpartition(') ')[2].split()
+        pending = [l.split()[1] for l in Path('/proc', str(pid), 'status').read_text().splitlines() if l.startswith(('SigPnd:', 'ShdPnd:'))]
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    sigkill = 1 << (signal.SIGKILL - 1)
+    return fields[0] in ('Z', 'X') or bool(int(fields[6]) & 0x4) or any(int(mask, 16) & sigkill for mask in pending)
+
+
 class Budget(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.TemporaryDirectory()
@@ -119,8 +135,22 @@ class Budget(unittest.TestCase):
                            capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout + r.stderr
 
+    def test_a_killed_process_is_ended_before_it_is_a_zombie(self):
+        """the predicate assert_stopped uses: a just-killed process (still tearing down 64 MB) is ended, a sleeping one is not"""
+        p = subprocess.Popen([sys.executable, '-c', 'import sys, time; b = bytearray(64 << 20); print(flush=True); time.sleep(60)'],
+                             stdout=subprocess.PIPE)
+        try:
+            p.stdout.readline()
+            self.assertFalse(process_ended(p.pid))
+            os.kill(p.pid, signal.SIGKILL)
+            self.assertTrue(process_ended(p.pid))
+        finally:
+            p.kill()
+            p.wait()
+            p.stdout.close()
+
     def assert_stopped(self, pid):
-        self.assertIn(process_state(pid), (None, 'Z', 'X'), 'the process has stopped and is waiting for its parent to reap it')
+        self.assertTrue(process_ended(pid), 'the process has stopped or can never run again (state %s)' % process_state(pid))
 
     def end_if_left(self, pid):
         """a process the check under test should have ended: when it did not, this test ends it"""
