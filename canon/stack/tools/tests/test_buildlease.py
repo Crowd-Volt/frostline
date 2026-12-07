@@ -170,9 +170,15 @@ class Lease(unittest.TestCase):
             self.assertEqual(state["applied"], 1)  # the second raised nothing
             first.close()
             t1.join(5)
-            self.assertEqual(
-                proto.recv_frame(second)[0]["state"], "granted"
-            )  # its turn
+            # its turn. A waiter says "queued" again whenever its words change: in the moment the first build has dropped its
+            # record but not yet its lock, the holder reads as "another member" (12-05: "'queued' != 'granted'")
+            frame = proto.recv_frame(second)[0]
+            # at most three more: a waiter whose words changed on every tick would never be granted here, and fails
+            for _ in range(3):
+                if frame["state"] != "queued":
+                    break
+                frame = proto.recv_frame(second)[0]
+            self.assertEqual(frame["state"], "granted")
             self.assertEqual(state["applied"], 2)
             second.close()
             t2.join(5)

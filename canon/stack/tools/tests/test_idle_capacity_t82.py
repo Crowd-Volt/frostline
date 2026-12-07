@@ -103,6 +103,14 @@ class MonitorWakeFloor(unittest.TestCase):
                         pass
                 return False
 
+            def passes_after_ui() -> int:
+                try:
+                    rows = [json.loads(line) for line in (out / 'timeline.jsonl').read_text().splitlines()[:-1]]   # the last may be half written
+                except (OSError, ValueError):
+                    return 0
+                ui = next((r['wall'] for r in rows if r.get('event') == 'first-ui-frame'), None)
+                return 0 if ui is None else sum(1 for r in rows if r.get('event') == 'bootstrap-count' and r['wall'] > ui)
+
             def until(event: str) -> None:
                 end = time.monotonic() + 90
                 while not stop.is_set() and time.monotonic() < end and not seen(event):
@@ -116,11 +124,17 @@ class MonitorWakeFloor(unittest.TestCase):
                 until('marker')   # the UI marker in the log was read
                 (prefix / 'frames' / 'display.rgba').write_bytes(os.urandom(402 * 874 * 4))   # an unknown frame after it: the first UI
                 until('first-ui-frame')
-                end = time.monotonic() + 1.5
+                # 1.5 s of writes, and on until the monitor has made 6 passes after the first UI: the median gap needs passes, and
+                # with this thread starved the writes woke only 4 in 1.5 s (12-04, 12-06: "3 not greater than 3")
+                end, bound, checked = time.monotonic() + 1.5, time.monotonic() + 90, 0.0
                 with log.open('ab', buffering=0) as f:
-                    while not stop.is_set() and time.monotonic() < end:
+                    while not stop.is_set() and time.monotonic() < bound:
                         f.write(b'linux-display line\n')
                         time.sleep(0.0025)
+                        if time.monotonic() >= max(end, checked + 0.1):
+                            checked = time.monotonic()
+                            if passes_after_ui() >= 6:
+                                break
                 (out / 'release').write_text('1')   # the monitor reads what is written and ends
             t = threading.Thread(target=writer)
             t.start()

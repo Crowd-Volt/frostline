@@ -49,8 +49,11 @@ def main():
     r, s, _ = run([(0, XC), (2, ST_OK)])
     if r != 'suite':
         fails.append('2: finished run stopped as %s' % r)
-    r, s, d = run([(0, XC), (1, ST_HANG)])
-    if r != 'test-hang' or s > 15:
+    # The stop comes ~12 s in (8 s suite grace + 3 s hang + a 2 s poll); a loaded box took 18 s (12-07), past the old 15 s limit
+    # and 2 s short of the old 20 s bound. The bound is 60 s and the limit 40 s: a stop that waited for the bound (v45) still
+    # answers 'bound', and a slow but prompt-enough stop passes.
+    r, s, d = run([(0, XC), (1, ST_HANG)], bound=60)
+    if r != 'test-hang' or s > 40:
         fails.append('3: hung Swift test stop=%s after %.0f s' % (r, s))
     summ = ft.aggregate([{'name': 'it0', 'app_run': str(d), 'stop': r}])
     if (summ['passed'], summ['crashed'], summ['swift_testing_incomplete']) != (2, 1, ['it0']):
