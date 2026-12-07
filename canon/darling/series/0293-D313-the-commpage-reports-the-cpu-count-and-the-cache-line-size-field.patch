@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 7 Dec 2026 04:09:48 +0000
+Subject: [PATCH] fix(mldr): the commpage reports the CPU count and the cache
+ line size field (D313)
+
+_COMM_PAGE_NCPUS (0x022) is the kNumCPUs byte (bits 16-23) of the 32-bit capabilities word at 0x020. mldr wrote the
+byte and then stored the capabilities word over it with those bits clear, so the byte and _NumCPUs() from either
+capabilities word read 0 CPUs. The count now goes into the capabilities (kNumCPUs), as XNU's
+commpage_init_cpu_capabilities does; a static assert records the overlap.
+
+_COMM_PAGE_CACHE_LINESIZE (0x026) was never written. It now carries the line size of the kCache bit, as XNU's
+commpage_populate derives it.
+
+Evidence: guest probe commpage_cpu_fields reads the byte, both capability words and the line size field, and compares
+them with hw.ncpu and the kCache bit. MEASURED on lab 9 (Azure arm64, 8 CPUs, DminLine 64), two runs per arm:
+- with D312 only: caps64=0x187003728, ncpus 0, kNumCPUs 0 in both words, line size field 0 (FAIL);
+- with D313: caps64=0x187083728, ncpus 8, kNumCPUs 8 in both words, line size field 64 (PASS).
+
+Origin: darlinghq/darling 431481d5 carries the count in the capabilities on x86_64 only; this does it on every
+arch (arm64 upstream still reads 0). The line size field is ours, after XNU.
+---
+ src/startup/mldr/commpage.c | 27 ++++++++++++++++++++-------
+ 1 file changed, 20 insertions(+), 7 deletions(-)
+
+diff --git a/src/startup/mldr/commpage.c b/src/startup/mldr/commpage.c
+index 518d0f6..d27dac3 100644
+--- a/src/startup/mldr/commpage.c
++++ b/src/startup/mldr/commpage.c
+@@ -50,9 +50,11 @@ void commpage_setup(bool _64bit)
+ 	uint16_t* version;
+ 	char* signature;
+ 	uint64_t my_caps;
+-	uint8_t *ncpus, *nactivecpus;
++	unsigned int ncpus;
++	uint8_t *nactivecpus;
+ 	uint8_t *physcpus, *logcpus;
+ 	uint8_t *user_page_shift, *kernel_page_shift;
++	uint16_t *cache_linesize;
+ 	struct sysinfo si;
+ 
+ 	commpage = (uint8_t*) mmap((void*)(_64bit ? _COMM_PAGE64_BASE_ADDRESS : _COMM_PAGE32_BASE_ADDRESS),
+@@ -71,18 +73,20 @@ void commpage_setup(bool _64bit)
+ 	strcpy(signature, _64bit ? SIGNATURE64 : SIGNATURE32);
+ 	*version = _COMM_PAGE_THIS_VERSION;
+ 
+-	ncpus = (uint8_t*)CGET(_COMM_PAGE_NCPUS);
+-	*ncpus = sysconf(_SC_NPROCESSORS_CONF);
++	// The commpage's CPU counts are single bytes (XNU's commpage_cpus() caps them the same way).
++	ncpus = sysconf(_SC_NPROCESSORS_CONF);
++	if (ncpus > 0xFF)
++		ncpus = 0xFF;
+ 
+ 	nactivecpus = (uint8_t*)CGET(_COMM_PAGE_ACTIVE_CPUS);
+ 	*nactivecpus = allowed_cpus();   // canon4.15 D110: libdispatch's active-CPU width = this device's CPUs
+-	if (*nactivecpus > *ncpus)
+-		*nactivecpus = *ncpus;
++	if (*nactivecpus > ncpus)
++		*nactivecpus = ncpus;
+ 
+ 	// Better imprecise information than no information
+ 	physcpus = (uint8_t*)CGET(_COMM_PAGE_PHYSICAL_CPUS);
+ 	logcpus = (uint8_t*)CGET(_COMM_PAGE_LOGICAL_CPUS);
+-	*physcpus = *logcpus = *ncpus;
++	*physcpus = *logcpus = ncpus;
+ 
+ 	// I'm not sure if Linux has separate page sizes for kernel and user space.
+ 	// Apple's code uses left shift logical (1 << user_page_shift) to get the page size value.
+@@ -92,13 +96,22 @@ void commpage_setup(bool _64bit)
+ 	kernel_page_shift = (uint8_t*)CGET(_COMM_PAGE_KERNEL_PAGE_SHIFT);
+ 	*kernel_page_shift = *user_page_shift = (uint8_t)__builtin_ctzl(sysconf(_SC_PAGESIZE));
+ 
++	// D313: _COMM_PAGE_NCPUS (0x022) is the kNumCPUs byte of the 32-bit capabilities word at 0x020, so the count goes
++	// in through the capabilities, as XNU does. Writing the byte alone left the field 0 once the word was stored.
++	_Static_assert(_COMM_PAGE_NCPUS == _COMM_PAGE_CPU_CAPABILITIES + 2 && kNumCPUsShift == 16,
++		"_COMM_PAGE_NCPUS is the kNumCPUs byte of the capabilities word");
+ 	my_caps = get_cpu_caps();
+-	if (*ncpus == 1)
++	my_caps |= ((uint64_t) ncpus << kNumCPUsShift) & kNumCPUs;
++	if (ncpus == 1)
+ 		my_caps |= kUP;
+ 
+ 	*cpu_caps = (uint32_t) my_caps;
+ 	*cpu_caps64 = my_caps;
+ 
++	// D313: the cache line size field, from the same kCache bit (XNU commpage_populate).
++	cache_linesize = (uint16_t*)CGET(_COMM_PAGE_CACHE_LINESIZE);
++	*cache_linesize = (my_caps & kCache32) ? 32 : (my_caps & kCache64) ? 64 : (my_caps & kCache128) ? 128 : 0;
++
+ 	if (sysinfo(&si) == 0)
+ 	{
+ 		uint64_t* memsize = (uint64_t*)CGET(_COMM_PAGE_MEMORY_SIZE);
+-- 
+2.43.0
+

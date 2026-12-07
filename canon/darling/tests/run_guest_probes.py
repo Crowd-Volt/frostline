@@ -28,6 +28,7 @@ PROBES = (
     "workloop_pump_wait",
     "workloop_fd_reuse",
     "commpage_cache_line",
+    "commpage_cpu_fields",
 )
 # probes that rest past the pumps' and dispatchers' own retirement times need longer than the 45 s default
 SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120}
