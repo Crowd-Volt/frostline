@@ -9,6 +9,7 @@ import itertools
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -364,6 +365,96 @@ class Running(Box):
         with mock.patch.object(GC, "AUTO_KEEP_NEWEST", 0):
             self.auto(env={"FROSTLINE_RUNS_MAX_GB": "0"})
         self.assertFalse(old.exists())
+
+
+class RunnerLock(Box):
+    """the runner holds RUNNER_LOCK for its life: a free lock is a runner gone, however it ended (12-07, lab 6: `down` kills the
+    runner before it writes finished_utc, and 1582 of 1583 records were held as live past the size bound)"""
+
+    def runner(self, d: Path) -> subprocess.Popen:
+        """a stand-in runner: a child holding D's lock until it is killed"""
+        child = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import fcntl, os, sys, time\n"
+                "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o600)\n"
+                "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(600)\n",
+                str(d / GC.RUNNER_LOCK),
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        stdout = child.stdout
+        assert stdout is not None
+        self.addCleanup(lambda: (child.kill(), child.wait(), stdout.close()))
+        self.assertEqual(stdout.readline().strip(), "held")
+        t = self.now - 5 * 3600
+        for x in [*d.iterdir(), d]:
+            os.utime(x, (t, t), follow_symlinks=False)
+        return child
+
+    def bounded(self) -> dict:
+        with mock.patch.object(GC, "AUTO_KEEP_NEWEST", 0):
+            return self.auto(
+                env={
+                    "FROSTLINE_RUNS_MAX_GB": "0.000001",
+                    "FROSTLINE_RUNS_MAX_AGE_H": "2",
+                }
+            )
+
+    def test_a_live_runners_record_is_held_whatever_its_result_says(self) -> None:
+        d = self.record(self.lr, "live", 5, size=MIB, finished=True)
+        self.runner(d)
+        self.assertTrue(GC._running(d, self.now))
+        self.assertFalse(GC._finished(d))
+        out = self.bounded()
+        self.assertTrue(d.exists())
+        self.assertEqual(out["running_records"], 1)
+
+    def test_a_killed_runners_record_is_finished_and_goes(self) -> None:
+        d = self.record(
+            self.lr, "killed", 5, size=MIB, finished=False
+        )  # no finished_utc: killed before its end
+        child = self.runner(d)
+        child.kill()
+        child.wait()
+        self.assertIs(GC._runner_holds(d), False)
+        self.assertFalse(GC._running(d, self.now))
+        self.assertTrue(GC._finished(d))
+        self.bounded()
+        self.assertFalse(d.exists())
+
+    def test_a_record_from_before_the_lock_keeps_the_finished_rule(self) -> None:
+        old_live = self.record(self.lr, "old-live", 5, size=MIB, finished=False)
+        old_done = self.record(self.lr, "old-done", 6, size=MIB, finished=True)
+        self.assertIsNone(GC._runner_holds(old_live))
+        self.assertTrue(GC._running(old_live, self.now))
+        self.assertFalse(GC._running(old_done, self.now))
+        self.bounded()
+        self.assertTrue(old_live.exists())
+        self.assertFalse(old_done.exists())
+
+    def test_a_lock_it_cannot_read_is_held(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root reads a mode 000 file")
+        d = self.record(self.lr, "unreadable", 5, size=MIB, finished=True)
+        lock = d / GC.RUNNER_LOCK
+        lock.touch(mode=0o000)
+        self.addCleanup(lock.chmod, 0o600)
+        t = self.now - 5 * 3600
+        for x in (lock, d):
+            os.utime(x, (t, t), follow_symlinks=False)
+        self.assertIs(GC._runner_holds(d), True)
+        self.assertTrue(GC._running(d, self.now))
+        self.bounded()
+        self.assertTrue(d.exists())
+
+    def test_the_runners_lock_name_is_the_one_gc_reads(self) -> None:
+        runner = REPO / RUNNER_PY
+        if not runner.is_file():
+            self.skipTest(RUNNER_PY + " is outside this buildkit-only copy")
+        self.assertIn(f"RUNNER_LOCK = '{GC.RUNNER_LOCK}'", runner.read_text())
 
 
 class Backlog(Box):

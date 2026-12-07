@@ -405,6 +405,7 @@ def remove(items, runs_dir, launch_r, pin_names, protected):
 
 # ---------------------------------------------------------------------------------------------------- automatic retention
 
+RUNNER_LOCK = 'runner.lock'   # run.py holds an flock on it for its whole life (RUNNER_LOCK): free = its runner is gone
 SPILL_KEPT = 'view-record-lists.kept'   # run.py writes it beside a spill it keeps because resource_view.after() failed (VIEW_SPILL_KEPT)
 RESULT_TAIL = 64 << 10
 STDERR_KEEP = 8 << 20   # a finished launch record's stderr.log keeps this many bytes at each end
@@ -460,9 +461,30 @@ def drop_spill(record_dir: str | os.PathLike, roots: list | None = None, force: 
         return 0
 
 
+def _runner_holds(record_dir: str | os.PathLike) -> bool | None:
+    """whether the record's runner is alive, from its lock: True while run.py holds it (or it cannot be read), False once the runner
+    ended, however (`down` kills the runner before it writes finished_utc: 1 of 1583 records on lab 6 had it, 12-07), None for a
+    record from before the lock"""
+    try:
+        fd = os.open(Path(record_dir) / RUNNER_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
 def _finished(record_dir: str | os.PathLike) -> bool:
-    """True when the record's result.json ends with finished_utc: its runner finished (the last key run.py adds)"""
-    return b'"finished_utc"' in _result_tail(record_dir)
+    """True when the record's runner ended: its lock is free, or (a record from before the lock) its result.json ends with
+    finished_utc (the last key run.py adds)"""
+    held = _runner_holds(record_dir)
+    return not held if held is not None else b'"finished_utc"' in _result_tail(record_dir)
 
 
 def _entry_change(p: Path) -> float:
@@ -483,9 +505,9 @@ def _entry_change(p: Path) -> float:
 
 
 def _running(p: Path, now: float) -> bool:
-    """a launch record whose runner may still be alive: no finished_utc at the end of its result.json and a change within
-    SPILL_STALE_H (a runner is bounded to 24 h). A session that lost track of its app run (a quiet device with no stderr) is
-    protected by this, not by age."""
+    """a launch record whose runner may still be alive: not _finished (its lock is held, or a record from before the lock has no
+    finished_utc) and a change within SPILL_STALE_H (a runner is bounded to 24 h). A session that lost track of its app run (a quiet
+    device with no stderr) is protected by this, not by age."""
     try:
         if (now - _entry_change(p)) / 3600.0 >= SPILL_STALE_H:
             return False
@@ -499,8 +521,8 @@ def trim_stderr(launch_r: str | os.PathLike | list, pin_names: set, protected: l
                 status: dict | None = None) -> list[dict]:
     """the stderr.log of a finished launch record, when it is longer than twice KEEP (8 MiB), becomes its first KEEP bytes (to the
     last whole line), a marker line, and its last KEEP bytes (from the first whole line): one noisy app must not push every other
-    record past the size bound. Only a record whose result.json ends with finished_utc (the runner that read the log by offset is
-    gone), that finished, and whose log has not changed, for MIN_AGE_H. Never a pinned record, one in PROTECTED (live sessions, the last session of
+    record past the size bound. Only a record whose runner ended (`_finished`: the runner that read the log by offset is
+    gone), and whose result.json and log have not changed, for MIN_AGE_H. Never a pinned record, one in PROTECTED (live sessions, the last session of
     every device, records whose runner may be alive) or a link; never when the disk has less than the copy and a margin to spare. The
     file's mode and times and the record's folder time stay. The budget is checked before every cut, after the first one of the pass;
     what is left sets STATUS['deferred']. -> [{path, bytes (freed), kept}]"""
@@ -588,7 +610,7 @@ def _trim_one(path: Path, keep: int) -> tuple[int, int]:
 
 def trim_spills(launch_r: str | os.PathLike | list, pin_names: set, live: list, now: float | None = None,
                 t_end: float | None = None, clock: Callable[[], float] = time.time) -> list[dict]:
-    """the spill file of every launch record whose runner has ended: its result.json ends with finished_utc, or nothing changed in
+    """the spill file of every launch record whose runner has ended: `_finished` (its lock is free), or nothing changed in
     the record for SPILL_STALE_H (a runner killed before its end of life). A spill the runner kept because its verification failed
     waits for the stale bound. Never a live session's record, never a pinned one. Stops at T_END (the next pass goes on).
     -> [{path, bytes, why}] (what was removed)"""

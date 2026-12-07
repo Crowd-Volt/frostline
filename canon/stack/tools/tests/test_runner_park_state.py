@@ -2,11 +2,13 @@
 _park_unpickle, IntegrityRevoke, the sleeping base-layer check). Loads run.py as the installed entrypoint does."""
 from _names import STATE_RUN_DIR
 from _scratch import scratch_dir
+import argparse
 import importlib.util
 import io
 import json
 import os
 import pickle
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -224,6 +226,77 @@ class ParkState(unittest.TestCase):
                 mock.patch.dict(m.RUNNER_PARK, {'latched': None}):
             m.runner_resume_main({'S': S, 'verdicts': None}, {'event': 'stay', 'why': 'panic: test'})
         self.assertEqual(seen['ready'], 'go worker failed: panic: test')
+
+    def test_the_runner_lock_crosses_a_park_and_is_private_again_on_resume(self) -> None:
+        # 12-07: retention reads a free runner.lock as a runner gone; the Go worker the runner execs in place, and the runner it
+        # execs back, must hold it too, and no child of theirs may
+        from unittest import mock
+        m = self.m
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        lock = os.open(os.path.join(tmp, 'runner.lock'), os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        r, w = os.pipe()
+        for fd in (lock, r, w):
+            self.addCleanup(os.close, fd)
+        seen = {}
+
+        class Worker:
+            def inherited_fds(self) -> list[int]:
+                return []
+
+            def park(self, *args: object, **kwargs: object) -> str:
+                seen['lock'] = os.get_inheritable(lock)
+                return 'stayed'
+
+        S = {'record': {}, 'run': Path(tmp), 'control': tmp, 'prefix': tmp, 'args': argparse.Namespace(seconds=60), 'save': lambda: None,
+             'runner_lock': lock}
+        L = {'device': SimpleNamespace(pid=1, channel=SimpleNamespace(fileno=lambda: r)), 'start': 0.0,
+             'kept_server': SimpleNamespace(proc=SimpleNamespace(pid=2), argv=['x'], exec_dir='/x', prefix='/p'),
+             'proc': SimpleNamespace(pid=3, ticks=0, gen=1)}
+        self.assertEqual(m._runner_park(S, L, Worker(), [], grace=5.0), 'stayed')
+        self.assertTrue(seen['lock'], 'inheritable across the exec')
+        self.assertFalse(os.get_inheritable(lock), 'private again once the park did not happen')
+        os.set_inheritable(lock, True)   # as the runner execed back finds it
+        S = {'record': {}, 'args': mock.Mock(), 'run': Path(tmp), 'prefix': '/p', 'launch_secrets': None, 'LIMITS': [], 'runner_lock': lock}
+        with mock.patch.object(m, 'record_writer', return_value=(None, None, None, lambda: None)), \
+                mock.patch.object(m, '_generations', lambda S: None), mock.patch.object(m, '_runner_end', lambda S: None):
+            m.runner_resume_main({'S': S, 'verdicts': None}, {'event': 'generation'})
+        self.assertFalse(os.get_inheritable(lock))
+
+    def test_the_runner_lock_is_held_before_it_has_its_name(self) -> None:
+        # REV-2277: retention reads a free runner.lock as a runner gone, so the name must never point at an unlocked file
+        import fcntl
+        from unittest import mock
+        m = self.m
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+
+        def free(path: Path) -> bool:
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return True
+            except OSError:
+                return False
+            finally:
+                os.close(fd)
+
+        seen = []
+        rename = os.rename
+
+        def checked_rename(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+            seen.append(free(Path(src)))
+            rename(src, dst)
+
+        with mock.patch.object(m.os, 'rename', checked_rename):
+            fd = m.take_runner_lock(tmp)
+        self.assertEqual(seen, [False], 'locked when it takes its name')
+        self.assertEqual(sorted(p.name for p in tmp.iterdir()), [m.RUNNER_LOCK])
+        self.assertFalse(os.get_inheritable(fd), 'no child of the runner may hold it')
+        self.assertFalse(free(tmp / m.RUNNER_LOCK))
+        os.close(fd)
+        self.assertTrue(free(tmp / m.RUNNER_LOCK), 'the runner gone, the lock is free')
+        self.assertIn('runner_lock', m._PARK_S_KEYS, 'the runner execed back must make it private again')
 
     def test_adopt_keeps_a_reaped_generations_pid(self):
         # #1212 review 4: the DeviceHost reaped the generation while the runner was parked; its exit packet is on the
