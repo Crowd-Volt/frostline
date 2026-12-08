@@ -50,6 +50,7 @@ def warm_app(a: argparse.Namespace, host: Host) -> Result:
     One warm-up launch does the app's one-time work (skipped with --no-warm, or while another app runs), then the
     LaunchServices prep. Prints {"warm": ..., "ls_prep": ...}: the keys the add reply takes over."""
     out: Result = {}
+    host._order_launches(a.app)  # w2-prewarm-order: an add counts as a launch
     if not a.no_warm:
         out["warm"] = _warm_launch(a, host)
     out.update(_ls_prep(host, a.app, a.bundle_id))
