@@ -121,6 +121,39 @@ class Runner(unittest.TestCase):
         refs = subprocess.run(['git', '--git-dir', str(self.runner_home / 'fl.git'), 'for-each-ref', 'refs/check'], capture_output=True, text=True).stdout
         self.assertEqual(refs, '', 'the runner removes the pushed ref once it is checked out')
 
+    def builder_origin(self):
+        """an origin whose build/main is one commit past what this clone last fetched -> (the stale commit, origin's commit)"""
+        origin = self.root / 'origin.git'
+        self.git('init', '-q', '--bare', str(origin), cwd=self.root)
+        self.git('remote', 'add', 'origin', str(origin))
+        stale = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
+        self.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'builder moved on')
+        fresh = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
+        self.git('push', '-q', str(origin), f'{fresh}:refs/heads/build/main')
+        self.git('update-ref', 'refs/remotes/origin/build/main', stale)   # what this clone fetched long ago
+        return stale, fresh
+
+    def runner_builder(self):
+        return subprocess.run(['git', '--git-dir', str(self.runner_home / 'fl.git'), 'rev-parse', '-q', '--verify',
+                               'refs/remotes/origin/build/main'], capture_output=True, text=True).stdout.strip()
+
+    def test_the_runner_gets_origins_build_main_not_this_clones_stale_copy(self):
+        # 12-07: a clone that had not fetched build/main since 11-23 sent its old copy, and the rename gate on the runner failed
+        # every branch with "41 uses of removed names"
+        stale, fresh = self.builder_origin()
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.runner_builder(), fresh, 'the runner got the stale build/main')
+        self.assertNotEqual(stale, fresh)
+
+    def test_an_origin_that_cannot_be_fetched_sends_this_clones_copy_and_says_so(self):
+        stale, _ = self.builder_origin()
+        self.git('remote', 'set-url', 'origin', str(self.root / 'gone.git'))
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's')
+        self.assertEqual(rc, 0, out)
+        self.assertIn("could not fetch origin build/main", out)
+        self.assertEqual(self.runner_builder(), stale)
+
     def test_the_runner_cleans_before_each_check(self) -> None:
         (self.repo / 'canon/ci/pool_janitor.py').write_text('print("PR-CHECK janitor: stand-in", flush=True)\n')
         rc, out = self.check('--runner', 'fake-host', '--suite', 's')
@@ -181,8 +214,11 @@ class Runner(unittest.TestCase):
             remote.assert_not_called()
             local.assert_called_once()
 
-        with patch.object(mod, 'snapshot_commit', return_value=None), patch.object(mod, 'say') as say:
+        # this module's REPO is the real clone: its origin is not fetched from a test
+        with patch.object(mod, 'snapshot_commit', return_value=None), patch.object(mod, 'say') as say, \
+                patch.object(mod, 'refresh_builder_ref') as refresh:
             self.assertEqual(mod.run_on_runner('check-runner', [], allow_local=False), 2)
+            refresh.assert_called_once_with()
             say.assert_called_once()
             self.assertIn('use --local', say.call_args.args[0])
 

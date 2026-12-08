@@ -2681,8 +2681,49 @@ def wake_runners(hosts):
         say(f'{RUNNER_MARK}wake hook {hook}: {rc}; the check goes on')
 
 
+BUILDER_REF = 'refs/remotes/origin/build/main'   # canon/ci/rename_allow.json `builder`: the rename gate reads buildkit/ there
+BUILDER_FETCH_S = 60
+
+
+def refresh_builder_ref():
+    """Fetch origin's build/main into BUILDER_REF, which the runner is sent with the check. The runner's rename gate reads the
+    builder there, so a clone that had not fetched build/main since 11-23 failed every branch ("RENAME gate FAIL: 41 uses of
+    removed names", 12-07). A clone with no origin keeps its ref; a fetch that fails keeps it too and says so."""
+    if subprocess.run(['git', '-C', str(REPO), 'remote', 'get-url', 'origin'], capture_output=True).returncode:
+        return
+    # never a prompt: git asks for credentials (and ssh for a passphrase) on the terminal, not on stdin
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
+    own_ssh = subprocess.run(['git', '-C', str(REPO), 'config', '--get', 'core.sshCommand'], capture_output=True, text=True).stdout.strip()
+    if not (env.get('GIT_SSH_COMMAND') or env.get('GIT_SSH') or own_ssh):   # a clone's own ssh (a key, a proxy) is kept
+        env['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes'
+    try:
+        p = subprocess.Popen(['git', '-C', str(REPO), 'fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance',
+                              'origin', f'+refs/heads/build/main:{BUILDER_REF}'], env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    except OSError as e:
+        p, why = None, type(e).__name__
+    if p:
+        try:
+            _, err = p.communicate(timeout=BUILDER_FETCH_S)
+            why = (err.strip().splitlines() or [f'exit {p.returncode}'])[-1][:160] if p.returncode else None
+        except subprocess.TimeoutExpired:
+            p.terminate()   # SIGTERM first: git removes a ref lock it holds; a SIGKILL would leave it for every later fetch
+            try:
+                p.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                try:
+                    p.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass   # a child of git that still holds the pipe: not this check's to wait for
+            why = f'no answer in {BUILDER_FETCH_S} s'
+    if why:
+        say(f'{RUNNER_MARK}could not fetch origin build/main ({why}); the rename gate reads this clone\'s copy of it')
+
+
 def run_on_runner(host, args, fetch=None, *, allow_local=True):
     """Return the runner's exit status, or None when the caller may fall back locally."""
+    refresh_builder_ref()
     hosts = runner_hosts(host)
     wake_runners(hosts)
     if len(hosts) == 1:
@@ -2720,7 +2761,7 @@ def run_on_selected_runner(host, args, fetch, *, allow_local, preferred=0, dispa
     url = f'ssh://{host}/{RUNNER_REPO}'
     refspecs = [f'{sha}:{ref}']
     # main: --changed / --affected need the merge base there. build/main: the rename gate reads the builder from it
-    for tracked in ('refs/remotes/origin/main', 'refs/remotes/origin/build/main'):
+    for tracked in ('refs/remotes/origin/main', BUILDER_REF):
         if subprocess.run(['git', '-C', str(REPO), 'rev-parse', '-q', '--verify', tracked], capture_output=True).returncode == 0:
             refspecs.append(f'+{tracked}:{tracked}')
     t0 = time.time()
