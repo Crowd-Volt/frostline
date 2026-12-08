@@ -9,6 +9,8 @@
 #define thread __private
 #define METAL_FUNC inline __attribute__((always_inline))
 #define FLMSL_INLINE inline __attribute__((always_inline))
+// flmslc wraps a conditional's operands in this when clang refuses `c ? rvalue : lvalue` on one class type
+template<class T> FLMSL_INLINE T __flmsl_rvalue(T x) { return x; }
 typedef unsigned int uint; typedef unsigned char uchar; typedef unsigned long ulong;
 typedef __SIZE_TYPE__ size_t;
 typedef __PTRDIFF_TYPE__ ptrdiff_t;

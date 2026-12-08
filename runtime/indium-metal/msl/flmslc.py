@@ -2305,6 +2305,51 @@ def drop_redefinitions(path, command):
     return len(sites)
 
 
+_ADDRESS_SPACE = re.compile(r'\b__(?:private|global|local|constant|generic)\b')
+_SCOPE = re.compile(r'\b(?:\w+::)+')   # 'metal::float4x4' names the same type as 'float4x4'
+_LINE_MARKER = re.compile(rb'^[ \t]*#[ \t]*(?:line[ \t]+)?\d+(?:[ \t]+"[^"\n]*")?[^\n]*$', re.M)
+
+
+def unify_conditional_operands(path, command):
+    """Metal accepts `c ? rvalue : lvalue` on one class type (SPIRV-Cross's spvInverse3x3 ends with
+    `return (det != 0.0f) ? (adj * (1.0f / det)) : m;`); clang's C++ for OpenCL refuses it, because the lvalue carries an
+    address space and the prvalue does not ('float3x3' and '__private float3x3'). Only on that error, with both types the
+    same apart from address spaces and exactly one of them carrying one (two lvalues in different address spaces stay an
+    error: wrapping them would turn an assignable result into a temporary), each operand clang names is wrapped in
+    __flmsl_rvalue((...)) (the prelude's copy to an unqualified prvalue); the line count is kept. Returns the number of
+    conditionals rewritten (0: nothing to do)."""
+    data = open(path, 'rb').read()
+    # clang reports presumed locations after a line marker (the build path keeps them): check a copy without the markers,
+    # whose physical lines are the same
+    plain = path + '.check.metal'
+    open(plain, 'wb').write(_LINE_MARKER.sub(b'', data))
+    check = [plain if a == path else a for a in command if a not in ('-S', '-emit-llvm')]
+    at = check.index('-o'); del check[at:at + 2]
+    if '--serialize-diagnostics' in check:
+        at = check.index('--serialize-diagnostics'); del check[at:at + 2]
+    check[1:1] = ['-fsyntax-only', '-ferror-limit=0', '-fdiagnostics-print-source-range-info']
+    r = run(check, check=False)
+    os.unlink(plain)
+    span = r'\{(\d+):(\d+)-(\d+):(\d+)\}'
+    sites = set(re.findall(re.escape(plain) + r':\d+:\d+:' + span + span +
+                           r": error: incompatible operand types \('([^']*)' and '([^']*)'\)", r.stderr))
+    starts = [0] + [i + 1 for i, ch in enumerate(data) if ch == 0x0A]   # clang columns count bytes
+    offset = lambda line, col: starts[int(line) - 1] + int(col) - 1
+    inserts, count = [], 0
+    for site in sites:
+        a, b = (' '.join(_SCOPE.sub(' ', _ADDRESS_SPACE.sub(' ', t)).split()) for t in site[8:])
+        if a != b or bool(_ADDRESS_SPACE.search(site[8])) == bool(_ADDRESS_SPACE.search(site[9])) or '*' in a or '&' in a:
+            continue   # a real type mismatch, two lvalues, or a pointer's address space: left for clang to report
+        for k in (0, 4):   # each operand's range: first token start to one past the last token's end
+            inserts += [(offset(site[k], site[k + 1]), 1, b'__flmsl_rvalue(('), (offset(site[k + 2], site[k + 3]), 0, b'))')]
+        count += 1
+    # from the end, so earlier offsets stay valid; at one offset a closing `))` goes before an opening `__flmsl_rvalue((`
+    for at, _, piece in sorted(inserts, key=lambda x: (x[0], x[1]), reverse=True):
+        data = data[:at] + piece + data[at:]
+    if count:
+        open(path, 'wb').write(data)
+    return count
+
 _FLOAT_LITERAL = re.compile(r'(?<![\w.])((?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)(?![\w.])')
 _QUOTED = re.compile(r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')')
 
@@ -2446,10 +2491,16 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
                 break
             except CompileError as error:
                 first_error = first_error or error
-                # a source that still fails after its twins are dropped reports the compiler's original error
-                if 'redefinition of' not in str(error) or _round == 3 or not drop_redefinitions(f'{w}/rewritten.metal', command):
-                    raise first_error
-                t['redefinitions_dropped'] = t.get('redefinitions_dropped', 0) + 1
+                # a source that still fails after these repairs reports the compiler's original error
+                if _round < 3 and 'redefinition of' in str(error) and drop_redefinitions(f'{w}/rewritten.metal', command):
+                    t['redefinitions_dropped'] = t.get('redefinitions_dropped', 0) + 1
+                    continue
+                if _round < 3 and 'incompatible operand types' in str(error):
+                    unified = unify_conditional_operands(f'{w}/rewritten.metal', command)
+                    if unified:
+                        t['conditionals_unified'] = t.get('conditionals_unified', 0) + unified
+                        continue
+                raise first_error
         if options is not None and result.stderr: sys.stderr.write(result.stderr)
         t['half_storage'] = 'none' if metal_body == body else 'metal'
         t['clang'] = time.time() - t1
