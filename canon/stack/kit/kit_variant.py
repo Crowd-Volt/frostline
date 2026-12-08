@@ -3,7 +3,7 @@
 address and no decrypt path.
 
   kit_variant.py import-only KIT --layer-inventory INVENTORY.jsonl.xz --apple-manifest MANIFEST.jsonl.xz
-  kit_variant.py check KIT --apple-manifest MANIFEST.jsonl.xz [--route import-only|download]
+  kit_variant.py check KIT --apple-manifest MANIFEST.jsonl.xz [--apple-manifest ...] [--route import-only|download]
 
 KIT is an unpacked sealed kit (the release's frostline-kit-*.tar, unpacked). `import-only` turns it into its import-only kit
 in place and pins it again (stack/KIT-FILES.json, the content digest in stack/core.json and stack/KIT-VERSION.json,
@@ -25,8 +25,9 @@ descriptor's pins.base_layer.inventory_sha256) and seals it; DESIGN-import-only.
     the sha256 recorded here in derive/TOKENS.json; the transfer manifest ships uncompressed for the same reason.
 
 `check` fails on anything of the download route or an Apple download address in KIT. With the runtime's manifest (the build
-lab has it; an import-only check without it fails) it also finds every Apple file hash left in every file, in either case,
-and each file must hold exactly the set import_only_allow.json lists for it (single identity pins of Apple files: in our
+lab has it; an import-only check without it fails; --apple-manifest repeats, one per runtime) it also finds every Apple file
+hash left in every file (AppleHashes: the manifests' hashes and those Frostline's own pin tables record for any build), written
+in hex of either case, as 32 raw bytes or as a run of C byte literals; and each file must hold exactly the set import_only_allow.json lists for it (single identity pins of Apple files: in our
 runtime code, and the two simruntime bundle plists outside RuntimeRoot that the tokenised receipts name; listed for the
 lawyer): a pin cannot stand in for another, and one that goes away must leave the list. A recorded build output (RECORDED) is
 listed under its step's name (its `steps` entry prebuilt:<name>/out0: how many records, and the pins each holds), since its
@@ -69,6 +70,12 @@ FORBIDDEN = re.compile(rb'gdmf\.apple\.com|cdn-apple\.com|mesu\.apple\.com|swcdn
                        rb'02d8e57e-dd1c-4090-aa50-b4ed2aef0062|dvtdownloadableindex')
 # a sha256 in hex, either case: the check counts both and tokenise replaces both (a hash used as a file name is upper case)
 HEX64 = re.compile(rb'(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])')
+# a run of C byte literals (0x13, 0xe6, ...): Darling's tpidrro table writes each pinned file's sha256 so
+CBYTES = re.compile(rb'(?:0[xX][0-9a-fA-F]{2}[\s,\\]*){32,}')
+CBYTE = re.compile(rb'0[xX]([0-9a-fA-F]{2})')
+# the pin tables of Frostline's own that record Apple file hashes of every runtime build, not only the manifest's
+CANON = HERE.parents[1]
+PIN_TABLES = ('darling/tpidrro-pins/*.json', 'stack/runtimes/*.json')
 TOKEN = re.compile(rb'@([LU])([0-9]+)@')
 # a compressed member's first bytes, and how to open it
 LAYERS = ((re.compile(rb'\xfd7zXZ\x00'), lzma.decompress), (re.compile(rb'\x1f\x8b\x08'), gzip.decompress),
@@ -284,7 +291,69 @@ def recorded_key(kit: Path, rel: str) -> str | None:
     return 'prebuilt:%s/%s' % (name, m.group(2))
 
 
-def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-only') -> list[str]:
+class AppleHashes:
+    """The Apple file hashes the check counts: every non-empty file of each runtime manifest given, and every file hash
+    Frostline's own pin tables record (PIN_TABLES: the Darling core's per-build tpidrro rows, the runtime descriptors' file
+    pins), so a hash of a runtime the manifests do not cover (iOS 27.2) is counted too."""
+
+    def __init__(self, manifests):
+        self.hex = set()
+        for manifest in manifests:
+            for line in lzma.open(manifest, 'rt'):
+                r = json.loads(line)
+                if r.get('sha256') and r.get('size'):   # an empty file's hash names nothing of Apple's
+                    self.hex.add(r['sha256'].encode())
+        if self.hex:
+            self.hex |= recorded_pins()
+        self.raw = {bytes.fromhex(h.decode()) for h in self.hex}
+        self.prefixes = {int.from_bytes(r[:8], sys.byteorder) for r in self.raw}
+
+    def __bool__(self):
+        return bool(self.hex)
+
+    def in_text(self, data: bytes) -> set:
+        return {h.lower() for h in HEX64.findall(data) if h.lower() in self.hex}
+
+    def in_data(self, data: bytes) -> set:
+        """Every Apple file hash DATA holds, as lower-case hex: written in hex (either case), as its 32 raw bytes (a table
+        compiled into a binary), or as a run of C byte literals (that table's source)."""
+        found = self.in_text(data) | self.in_raw(data)
+        for run in CBYTES.findall(data):
+            found |= self.in_raw(bytes(int(b, 16) for b in CBYTE.findall(run)))
+        return found
+
+    def in_raw(self, data: bytes) -> set:
+        """Hashes held as raw bytes at any offset: each alignment's 8-byte words are looked up as hash prefixes (a set
+        intersection, in C), and a prefix found is confirmed on all 32 bytes wherever it occurs."""
+        found, view = set(), memoryview(data)
+        for o in range(8):
+            n = (len(data) - o) // 8
+            if n < 4:
+                break
+            for word in self.prefixes.intersection(view[o:o + 8 * n].cast('Q')):
+                head = word.to_bytes(8, sys.byteorder)
+                i = data.find(head)
+                while i >= 0:
+                    if data[i:i + 32] in self.raw:
+                        found.add(data[i:i + 32].hex().encode())
+                    i = data.find(head, i + 1)
+        return found
+
+
+def recorded_pins() -> set:
+    """The file hashes PIN_TABLES record (tpidrro rows' images, descriptors' trampolines and anchor images), lower-case hex."""
+    out = set()
+    for pattern in PIN_TABLES:
+        for p in sorted(CANON.glob(pattern)):
+            d = json.loads(p.read_text())
+            hashes = [i.get('sha256') for i in d.get('images', [])]
+            tr = ((d.get('pins') or {}).get('additions') or {}).get('trampolines') or {}
+            hashes += [tr.get('sha256')] + [a.get('image_sha256') for a in d.get('patch_anchors', [])]
+            out |= {h.encode() for h in hashes if isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h) and h.strip('0')}
+    return out
+
+
+def check(kit: Path, apple_manifests=(), route: str = 'import-only') -> list[str]:
     """Problems with KIT as an import-only kit ([] = none). The download kit is checked only for its own shape."""
     problems = []
     rd = descriptor_module(kit)
@@ -305,20 +374,15 @@ def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-on
                  for line in download_notice_lines() if line in notice]
     problems += ['%s: names %s, part of the download route' % (NOTICES, rel) for rel in DROP_FILES + DROP_TREES
                  if './' + rel in notice]
-    apple = set()
-    if apple_manifest is None:
+    apple = AppleHashes(apple_manifests)
+    if not apple_manifests:
         problems.append('no --apple-manifest: the Apple file hashes left in the kit cannot be counted')
-    else:
-        for line in lzma.open(apple_manifest, 'rt'):
-            r = json.loads(line)
-            if r.get('sha256') and r.get('size'):   # an empty file's hash names nothing of Apple's
-                apple.add(r['sha256'].encode())
     allow, steps = allowances(ALLOW)   # apart: a file named like a step gets no step's share
     held, records = {}, {}
     for p in sorted(kit.rglob('*')):
         rel = str(p.relative_to(kit))
         named = rel + ('\0' + os.readlink(p) if p.is_symlink() else '')   # a name or link target is never an allowed pin
-        if apple and any(h.lower() in apple for h in HEX64.findall(named.encode())):
+        if apple and apple.in_text(named.encode()):
             problems.append('%s: names an Apple file by its hash (in its path or link target)' % rel)
         if not p.is_file() or p.is_symlink():
             continue
@@ -343,7 +407,7 @@ def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-on
                     problems.append('%s: %s keeps the hash of a runtime file' % (rel, e.get('p') or e.get('path')))
                     break
         if apple:
-            pins = {h.lower() for h in HEX64.findall(data) if h.lower() in apple}
+            pins = apple.in_data(data)
             key = recorded_key(kit, rel)
             if key and pins:
                 records.setdefault(key, []).append((rel, pins))
@@ -398,10 +462,12 @@ def main(argv=None) -> int:
     m = sub.add_parser('import-only', help='turn an unpacked sealed kit into its import-only kit, pinned again')
     m.add_argument('kit', type=Path)
     m.add_argument('--layer-inventory', type=Path, required=True, help="the sealed runtime's inventory.jsonl.xz")
-    m.add_argument('--apple-manifest', type=Path, required=True, help="the runtime's full manifest: check the result against it")
+    m.add_argument('--apple-manifest', type=Path, action='append', required=True,
+                   help="a runtime's full manifest (repeatable): check the result against it")
     c = sub.add_parser('check', help='check a kit (a folder) for the route it claims')
     c.add_argument('kit', type=Path)
-    c.add_argument('--apple-manifest', type=Path, help="the runtime's full manifest: count every Apple file hash left (import-only: required)")
+    c.add_argument('--apple-manifest', type=Path, action='append', default=[],
+                   help="a runtime's full manifest (repeatable): count every Apple file hash left (import-only: required)")
     c.add_argument('--route', choices=('import-only', 'download'), default='import-only')
     a = ap.parse_args(argv)
     kit = a.kit.resolve()

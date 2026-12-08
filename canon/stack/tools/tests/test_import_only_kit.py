@@ -523,8 +523,12 @@ class TheVariant(unittest.TestCase):
         self.result = KV.make_import_only(self.stage, self.inventory)
 
     def problems(self) -> list[str]:
-        with mock.patch.object(KV, "ALLOW", self.top / "no-allow.json"):
-            return KV.check(self.stage, self.manifest)
+        # the synthetic runtime: the repo's own pin tables (real Apple hashes) are not counted against it
+        with (
+            mock.patch.object(KV, "ALLOW", self.top / "no-allow.json"),
+            mock.patch.object(KV, "PIN_TABLES", ()),
+        ):
+            return KV.check(self.stage, [self.manifest])
 
     def test_the_variant_passes_its_check(self) -> None:
         self.assertEqual(self.problems(), [])
@@ -593,6 +597,82 @@ class TheVariant(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             KV.make_import_only(stage, self.top / "no-inventory.jsonl.xz")
         KV.import_only_notices(stage, write=False)
+
+    def test_a_hash_as_raw_bytes_or_c_byte_literals_is_counted(self) -> None:
+        """io4 M2a: Darling's libsystem_kernel holds two pinned hashes as raw bytes (D227's tpidrro table), uncounted"""
+        h0, h1 = (bytes.fromhex(h) for h in self.hashes[:2])
+        lib = self.stage / "core/artifacts/libsystem_kernel.dylib"
+        lib.parent.mkdir(parents=True)
+        lib.write_bytes(macho() + b"\0" * 3 + h0 + os.urandom(41) + h1 + b"\0" * 5)
+        src = self.stage / "stack/tools/table.c"
+        src.write_bytes(
+            b"{ " + b", ".join(b"0x%02x" % c for c in os.urandom(4) + h0) + b" },\n"
+        )
+        self.assertEqual(
+            sorted(self.problems()),
+            [
+                "core/artifacts/libsystem_kernel.dylib: 2 Apple file hashes beyond its allowance (import_only_allow.json)",
+                "stack/tools/table.c: 1 Apple file hashes beyond its allowance (import_only_allow.json)",
+            ],
+        )
+        allow = self.top / "allow.json"
+        allow.write_text(
+            json.dumps(
+                {
+                    "files": {
+                        "core/artifacts/libsystem_kernel.dylib": self.hashes[:2],
+                        "stack/tools/table.c": self.hashes[:1],
+                    }
+                }
+            )
+        )
+        with (
+            mock.patch.object(KV, "ALLOW", allow),
+            mock.patch.object(KV, "PIN_TABLES", ()),
+        ):
+            self.assertEqual(KV.check(self.stage, [self.manifest]), [])
+        # one byte off is no hash
+        lib.write_bytes(macho() + h0[:31] + bytes([h0[31] ^ 1]))
+        with (
+            mock.patch.object(KV, "ALLOW", allow),
+            mock.patch.object(KV, "PIN_TABLES", ()),
+        ):
+            self.assertIn(
+                "core/artifacts/libsystem_kernel.dylib: 2 allowed Apple file hashes it no longer holds: remove them "
+                "from import_only_allow.json",
+                KV.check(self.stage, [self.manifest]),
+            )
+
+    def test_a_hash_the_pin_tables_record_is_counted_without_its_manifest(self) -> None:
+        """a 27.2 file's hash (not in the 26.5 manifest) recorded by a tpidrro row or a descriptor is counted too"""
+        other = hashlib.sha256(b"another build's dyld_sim").hexdigest()
+        canon = self.top / "canon"
+        (canon / "darling/tpidrro-pins").mkdir(parents=True)
+        (canon / "darling/tpidrro-pins/99Z2.json").write_text(
+            json.dumps({"images": [{"sha256": other}, {"sha256": "0" * 64}]})
+        )
+        (self.stage / "core/artifacts").mkdir(parents=True)
+        (self.stage / "core/artifacts/libsystem_kernel.dylib").write_bytes(
+            macho() + bytes.fromhex(other)
+        )
+        with (
+            mock.patch.object(KV, "ALLOW", self.top / "no-allow.json"),
+            mock.patch.object(KV, "CANON", canon),
+        ):
+            self.assertEqual(
+                KV.check(self.stage, [self.manifest]),
+                [
+                    "core/artifacts/libsystem_kernel.dylib: 1 Apple file hashes beyond its allowance (import_only_allow.json)"
+                ],
+            )
+        self.assertIn(
+            b"fddea40733c1bcf35ce9b2cf58e6c3a7a99ac553c670490eb7ac011d7e46ade4",
+            KV.recorded_pins(),
+        )
+        self.assertIn(
+            b"12da24de1e85cfe0f8661bf76c36424fa7de9d32c64f619fd641982c7e3b3ccb",
+            KV.recorded_pins(),
+        )
 
     def test_the_variant_writes_no_bytecode_into_the_kit(self) -> None:
         self.assertEqual(list(self.stage.rglob("__pycache__")), [])
@@ -855,8 +935,11 @@ class TheVariant(unittest.TestCase):
         dnssd.write_text(json.dumps({"sdk": h1}))
 
         def problems() -> list[str]:
-            with mock.patch.object(KV, "ALLOW", allow):
-                return KV.check(self.stage, self.manifest)
+            with (
+                mock.patch.object(KV, "ALLOW", allow),
+                mock.patch.object(KV, "PIN_TABLES", ()),
+            ):
+                return KV.check(self.stage, [self.manifest])
 
         self.assertEqual(problems(), [])
         cases = {

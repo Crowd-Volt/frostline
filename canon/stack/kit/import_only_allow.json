@@ -1,9 +1,18 @@
 {
  "kind": "frostline-import-only-allow",
- "note": "Apple file hashes an import-only kit may still hold (kit_variant.py check --apple-manifest), as exact sets: each file holds exactly the hashes listed for it, so no pin can stand in for another, and one it no longer holds must be removed here. Each is a single identity pin of one Apple file (runtime code, fixtures, recorded build outputs, the two simruntime bundle plists named by the composed-runtime and transfer receipts); none is a list of a runtime. A recorded build output's path changes with every rebuild, so it is listed under its step's name in `steps` (prebuilt:<name>/out0): exactly `records` records of the step hold Apple hashes, each exactly `pins`, and only hashes these files of ours hold. This file is not part of the kit. Measured on the import-only form of canon 4.38.33.",
- "distinct": 49,
- "total": 300,
+ "note": "Apple file hashes an import-only kit may still hold (kit_variant.py check --apple-manifest), as exact sets: each file holds exactly the hashes listed for it, so no pin can stand in for another, and one it no longer holds must be removed here. Each is a single identity pin of one Apple file (runtime code, fixtures, recorded build outputs, the two simruntime bundle plists named by the composed-runtime and transfer receipts); none is a list of a runtime. A recorded build output's path changes with every rebuild, so it is listed under its step's name in `steps` (prebuilt:<name>/out0): exactly `records` records of the step hold Apple hashes, each exactly `pins`, and only hashes these files of ours hold. A hash counts in any of three forms: hex text of either case, its 32 raw bytes, or a run of C byte literals; the Darling core's libsystem_kernel binaries hold dyld_sim's and libdyld's (and 27.2's dyld_sim) as raw bytes, compiled from Darling's tpidrro table (patch D227; rows in canon/darling/tpidrro-pins). This file is not part of the kit. Measured on the import-only form of canon 4.38.33 (the core binaries on 2026-12-07).",
+ "distinct": 50,
+ "total": 305,
  "files": {
+  "core/artifacts/libsystem_kernel.dylib": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674",
+   "fddea40733c1bcf35ce9b2cf58e6c3a7a99ac553c670490eb7ac011d7e46ade4"
+  ],
+  "core/artifacts/libsystem_kernel_firstpass.dylib": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
   "core/core.template.json": [
    "4dc497446c705d09102c925349debd23eba3476ecb91e77f9a0abfce25dfc0ee"
   ],
