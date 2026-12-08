@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"frostline/domain/observe"
 	"frostline/schema"
 )
 
@@ -36,8 +37,17 @@ type InputDone struct { //nolint:govet // read order
 	// Durations are the reply's own time echo, and Effect its effect (nil for an input that did not wait).
 	Durations map[string]Duration
 	Effect    json.RawMessage
+	// Activity is the display's activity record as the input's settle read it, oldest first: the record keeps only the last
+	// update's box, so --expect-change judges each settle read, not only the reads after the input answered.
+	Activity []ActivitySample
 	// Moving is a region that kept moving (x, y, width, height): it says nothing about navigation.
 	Moving []int64
+}
+
+// ActivitySample is one read of the display's activity record, and how long before the input answered it was read.
+type ActivitySample struct {
+	Read observe.ActivityRead
+	Ago  time.Duration
 }
 
 // Expected is what a judged input found: Met and its durations when every condition holds, else Failed is the call's outcome,

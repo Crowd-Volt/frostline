@@ -124,6 +124,20 @@ func (e *expectation) arm(ctx context.Context) *service.Failure {
 	return nil
 }
 
+// replay gives the activity watch the records the input's settle read, at the times they were read. The record keeps only the
+// last update's box, so a watch fed only after the input answered judges the settle's whole change by its last box: one it never
+// counts (no region, a caret-sized box, the status rows) lost the change (RN-CORPUS-1207: Joplin's FAB, "the screen changes: not
+// met" beside effect.screen_changed: true).
+func (e *expectation) replay(seen []service.ActivitySample) {
+	if !e.change {
+		return
+	}
+	now := e.run.clock.Now()
+	for i := range seen {
+		e.watch.Feed(now.Add(-seen[i].Ago).Sub(e.epoch).Seconds(), &seen[i].Read)
+	}
+}
+
 // feed gives the activity watch the display's record as it is now.
 func (e *expectation) feed(ctx context.Context) {
 	record, known := e.obs.ActivityRecord(ctx)

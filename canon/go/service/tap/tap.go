@@ -79,6 +79,9 @@ type Call struct {
 	// PixelsChanged compares the last captured pixels with those captured before the input, outside region (nil: everywhere).
 	// known is false when either capture is missing.
 	PixelsChanged func(region *model.Rect) (changed, known bool)
+	// Activity reads the display's activity record (its count and last damage box) beside each settle sample, for --expect-change:
+	// the samples themselves are pixel captures. Nil, or false, is no read.
+	Activity func(context.Context) (model.Activity, bool)
 	// Run is the run's name, for the command that checks a screen that may be stale.
 	Run      string
 	Baseline *model.Presented
@@ -130,12 +133,23 @@ type Result struct {
 	// Moving is the display rectangle of the loop the settle accepted (a spinner, a caret, a looping banner). It is nil after a
 	// quiet screen, because a transition that finished is not an animation, and after a wait that ran out.
 	Moving *model.Rect
+	// Seen is the display's activity record as each settle sample read it, oldest first: what --expect-change judges.
+	Seen []Seen
 	// Changed says the screen moved at all after the input.
 	Changed    bool
 	Settlement settle.Phase
 	DeviceNS   model.HostDurationNS
 	Stages     Stages
 }
+
+// Seen is one read of the display's activity record during a settle: when, and the record (its count and last damage box).
+type Seen struct {
+	Activity model.Activity
+	At       model.MonotonicNS
+}
+
+// seenLimit bounds the reads one settle keeps; a settle that reads more keeps the first ones.
+const seenLimit = 1024
 
 // Run plans one tap, injects it once, and commits the result before returning.
 func (r *Runner) Run(ctx context.Context, c *Call) (Result, error) {
@@ -189,7 +203,7 @@ func (r *Runner) Run(ctx context.Context, c *Call) (Result, error) {
 			start := r.clock.Now()
 			sampled, err := r.sample(ctx, c, receipt, c.deadline(receipt.At, c.SettleLimit), c.Loop)
 			phase := sampled.phase
-			result.Moving, result.Changed = sampled.moving, sampled.changed
+			result.Moving, result.Changed, result.Seen = sampled.moving, sampled.changed, sampled.seen
 			result.Stages.Settle = model.HostDurationNS(r.clock.Now() - start)
 			result.DeviceNS += result.Stages.Settle
 			if err != nil {
@@ -259,7 +273,7 @@ func (r *Runner) SettleAfter(ctx context.Context, c *Call, receipt model.ActionR
 	}
 	began := r.clock.Now()
 	sampled, err := r.sample(ctx, c, delivered, c.deadline(began, c.SettleLimit), c.Loop)
-	result.Settlement, result.Moving, result.Changed = sampled.phase, sampled.moving, sampled.changed
+	result.Settlement, result.Moving, result.Changed, result.Seen = sampled.phase, sampled.moving, sampled.changed, sampled.seen
 	result.Stages.Settle = model.HostDurationNS(r.clock.Now() - began)
 	result.DeviceNS = result.Stages.Settle
 	if result.Settlement == settle.Invalidated {
@@ -300,6 +314,7 @@ func (c *Call) deadline(from model.MonotonicNS, limit model.HostDurationNS) mode
 
 // Rewatched is what watching a delivered tap's screen again saw: whether the screen went still, and whether it moved at all.
 type Rewatched struct {
+	Seen             []Seen
 	Settled, Changed bool
 	Took             model.HostDurationNS
 }
@@ -320,12 +335,13 @@ func (r *Runner) Rewatch(ctx context.Context, c *Call, receipt model.ActionRecei
 	if err != nil {
 		return Rewatched{}, fmt.Errorf("watch the screen again: %w", err)
 	}
-	return Rewatched{Settled: sampled.phase == settle.Settled, Changed: sampled.changed,
+	return Rewatched{Seen: sampled.seen, Settled: sampled.phase == settle.Settled, Changed: sampled.changed,
 		Took: model.HostDurationNS(r.clock.Now() - began)}, nil
 }
 
 type sampled struct {
 	moving  *model.Rect
+	seen    []Seen
 	phase   settle.Phase
 	changed bool
 }
@@ -365,7 +381,13 @@ func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredRec
 			}
 			observation = nil
 		}
-		next, decision, err := settle.Advance(state, settle.Sample{At: r.clock.Now(), Observation: observation})
+		at := r.clock.Now()
+		if c.Activity != nil && len(out.seen) < seenLimit {
+			if activity, ok := c.Activity(ctx); ok {
+				out.seen = append(out.seen, Seen{Activity: activity, At: at})
+			}
+		}
+		next, decision, err := settle.Advance(state, settle.Sample{At: at, Observation: observation})
 		if err != nil {
 			return failed(settle.EvidenceUnavailable, fmt.Errorf("classify observation: %w", err))
 		}

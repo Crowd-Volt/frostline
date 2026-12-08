@@ -70,6 +70,7 @@ func (j *judging) Check(ctx context.Context, done *service.InputDone) service.Ex
 	if len(done.Moving) == 4 {
 		e.moving = &model.Rect{X: done.Moving[0], Y: done.Moving[1], Width: done.Moving[2], Height: done.Moving[3]}
 	}
+	e.replay(done.Activity)
 	answer, f := e.check(ctx, r.call.RunOwnerOnly)
 	if f == nil {
 		if err := e.obs.Check(ctx); err != nil {

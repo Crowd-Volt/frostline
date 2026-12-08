@@ -117,21 +117,30 @@ func (o observer) ActivityRecord(ctx context.Context) (observe.ActivityRead, boo
 	if !ok {
 		return observe.ActivityRead{}, false
 	}
-	read := observe.ActivityRead{Count: uint64(activity.Evidence.Count)} //nolint:gosec // checked non-negative by activity
-	if box := activity.Evidence.Damage; box != nil {
-		read.Box = observe.Box{box.X, box.Y, box.Width, box.Height}
-	}
-	return read, true
+	return observe.ActivityOf(activity.Evidence), true
 }
 
 func (o observer) activity(ctx context.Context) (frames.Activity, bool) {
-	dir, err := OpenFrames(ctx, o.session.state, o.session.uid, &o.session.session)
+	return readActivity(ctx, o.session.state, o.session.uid, &o.session.session)
+}
+
+// ActivityReader reads a device's display activity record (its count and last damage box) for a tap's settle, whose own samples
+// are pixel captures: --expect-change judges the record.
+func ActivityReader(state string, uid uint32, session *ControlSession) func(context.Context) (model.Activity, bool) {
+	return func(ctx context.Context) (model.Activity, bool) {
+		activity, ok := readActivity(ctx, state, uid, session)
+		return activity.Evidence, ok
+	}
+}
+
+// readActivity is the display's activity record now; false when it cannot be read.
+func readActivity(ctx context.Context, state string, uid uint32, session *ControlSession) (frames.Activity, bool) {
+	dir, err := OpenFrames(ctx, state, uid, session)
 	if err != nil {
 		return frames.Activity{}, false
 	}
 	defer func() { _ = dir.Close() }()
-	geometry := o.session.Geometry()
-	activity, err := frames.ReadActivity(ctx, dir, geometry.Width, geometry.Height)
+	activity, err := frames.ReadActivity(ctx, dir, session.Geometry.Width, session.Geometry.Height)
 	if err != nil || activity.Evidence.Count < 0 {
 		return frames.Activity{}, false
 	}

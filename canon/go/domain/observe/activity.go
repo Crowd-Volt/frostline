@@ -1,5 +1,7 @@
 package observe
 
+import "frostline/domain/model"
+
 // The screen-changed signal of the display's activity record, as Python's ActivityWatch (frostline_demand.py) reads it: an advance of
 // the record's count whose damage box reaches below the status rows, that is neither a text caret's blink nor a proven loop. The
 // record holds only the last update's box, so one advance between two reads is judged by that box.
@@ -34,6 +36,15 @@ type ActivityRead struct {
 	Box Box
 	// Count is how many updates have damaged the screen.
 	Count uint64
+}
+
+// ActivityOf is a read of the display's activity record as the watch takes it: the count, and the last damage box (zero: no region).
+func ActivityOf(activity model.Activity) ActivityRead {
+	read := ActivityRead{Count: uint64(max(activity.Count, 0))} //nolint:gosec // non-negative
+	if box := activity.Damage; box != nil {
+		read.Box = Box{box.X, box.Y, box.Width, box.Height}
+	}
+	return read
 }
 
 func (b Box) inside(outer Box, slack int64) bool {

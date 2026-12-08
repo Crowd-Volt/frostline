@@ -64,6 +64,7 @@ func (v *Verbs) conclude(ctx context.Context, request Request, reply *Reply) *se
 	}
 	if watched := reply.Watched; watched != nil {
 		done.Moving = watched.Animating // a region that keeps moving says nothing about navigation
+		done.Activity = watched.activity
 		if watched.Effect != nil {
 			if raw, err := json.Marshal(watched.Effect); err == nil {
 				done.Effect = raw

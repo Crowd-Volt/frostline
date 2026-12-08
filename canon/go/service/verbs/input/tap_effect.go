@@ -13,7 +13,9 @@ import (
 	"frostline/domain/budget"
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/domain/settle"
+	"frostline/service"
 	tapservice "frostline/service/tap"
 )
 
@@ -51,6 +53,9 @@ type Watched struct { //nolint:govet // wire key order
 	// lateDraw is how long the settle watched a screen that had not drawn after its tree changed: part of settle_ms, and a stage
 	// of its own.
 	lateDraw time.Duration
+	// activity is the display's activity record as the settle and its watches read it, oldest first, each with how long before
+	// the effect was built it was read: --expect-change judges these as well as its own later reads.
+	activity []service.ActivitySample
 }
 
 // navLabelChanges is how many labels must come and go for a changed label set to count as another screen (Python's
@@ -100,6 +105,8 @@ func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapse
 		out.SettleNote = unsettledNote(float64(device.SettleLimit) / 1e9 / scale)
 	}
 
+	seen := result.Seen
+	defer func() { out.activity = activitySamples(seen, runner.Now()) }()
 	effect := &tapEffect{ScreenChanged: screenChanged(device, result)}
 	out.Effect = effect
 	after := readScreen(ctx, device)
@@ -111,6 +118,7 @@ func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapse
 		// The tree moved and the screen has not drawn yet: the app answered late (the first tap after a launch). Watch the
 		// screen for what it still owes, so the reply is not given on a screen that is about to change.
 		watch := waitForLateDraw(ctx, runner, device, result)
+		seen = append(seen, watch.Seen...)
 		counted(watch.Took) // the wait is part of the settle whether or not the screen drew
 		if watch.Changed {
 			effect.ScreenChanged, settled = true, watch.Settled
@@ -130,7 +138,9 @@ func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapse
 	}
 	unchanged := !effect.ScreenChanged && !is(effect.TreeChanged)
 	if unchanged && effect.TargetAnimating {
-		unchanged = judgeAfterAnimation(ctx, runner, device, result, effect, before)
+		var watched []tapservice.Seen
+		unchanged, watched = judgeAfterAnimation(ctx, runner, device, result, effect, before)
+		seen = append(seen, watched...)
 	}
 	if is(effect.Covered) {
 		// The point was under another view or window: whatever changed, the touch went to that, not to the target.
@@ -247,17 +257,17 @@ func waitForLateDraw(ctx context.Context, runner *tapservice.Runner, device *tap
 }
 
 // judgeAfterAnimation watches again until the animation under the target is over, then judges the screen outside what had
-// been looping, and a fresh tree. It returns whether the tap still shows no effect.
+// been looping, and a fresh tree. It returns whether the tap still shows no effect, and the activity reads of the watch.
 func judgeAfterAnimation(ctx context.Context, runner *tapservice.Runner, device *tapservice.Call, result *tapservice.Result,
-	effect *tapEffect, before *tapservice.Screen) bool {
+	effect *tapEffect, before *tapservice.Screen) (bool, []tapservice.Seen) {
 	limit, err := budget.WallDuration(afterAnimation, device.Snapshot.TimeScale)
 	if err != nil {
-		return true
+		return true, nil
 	}
 	watch, err := runner.Rewatch(ctx, device, result.Receipt, limit, 0)
 	if err != nil || !watch.Settled {
 		effect.Unjudged = "the target kept animating; the effect could not be judged from the screen"
-		return false
+		return false, watch.Seen
 	}
 	if device.PixelsChanged != nil {
 		if changed, known := device.PixelsChanged(result.Moving); known {
@@ -269,7 +279,17 @@ func judgeAfterAnimation(ctx context.Context, runner *tapservice.Runner, device 
 		changed := is(effect.TreeChanged) || before.Signature != after.Signature
 		effect.TreeChanged = &changed
 	}
-	return !effect.ScreenChanged && !is(effect.TreeChanged)
+	return !effect.ScreenChanged && !is(effect.TreeChanged), watch.Seen
+}
+
+// activitySamples is what the settle read of the display's activity record, as the expectation's watch reads it: each read's
+// count and damage box, and how long before now it was read.
+func activitySamples(seen []tapservice.Seen, now model.MonotonicNS) []service.ActivitySample {
+	out := make([]service.ActivitySample, 0, len(seen))
+	for _, s := range seen {
+		out = append(out, service.ActivitySample{Ago: time.Duration(max(now-s.At, 0)), Read: observe.ActivityOf(s.Activity)})
+	}
+	return out
 }
 
 var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
