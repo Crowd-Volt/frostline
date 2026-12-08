@@ -194,6 +194,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/compare/steps.go:ReadPass",                                  // host: the observations this compare's own flow calls wrote
 		"adapters/pyruntime/hold_linux.go:runnerAlive",                   // host: the runner's time page, opened below a pinned control folder, never followed
 		"adapters/pyruntime/hold_linux.go:readDeviceClockRecord",         // host: the control folder's own record, below a pinned folder
+		"adapters/pyruntime/state.go:Doctor",                             // host: this process's own /proc/self/mountinfo (the /proc mount's hidepid)
 		"adapters/pyruntime/folder_linux.go:openControlRun",              // host: the control folder, pinned below the state folder, a link never followed
 		"adapters/pyruntime/folder_linux.go:pinDir",                      // host: the control folder, pinned below the state folder, a link never followed
 		"adapters/pyruntime/folder_linux.go:readControlFile",             // host: the control folder, pinned below the state folder, a link never followed

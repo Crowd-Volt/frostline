@@ -991,6 +991,20 @@ if [ "$arch" = aarch64 ]; then
   elif [ -n "$cpumiss" ]; then bad "cpu features" "CPU part ${cpupart:-?} lacks:$cpumiss (needs ARMv8.4 at Apple M1 level: Neoverse N2/V2 or newer, e.g. Azure Dpsv6, AWS Graviton4; Graviton2, Ampere Altra and Cortex-A7x boards cannot run Frostline)"
   else ok "cpu features" "ilrcpc jscvt (part ${cpupart:-?})"; fi
 fi
+# /proc hidepid (noaccess, invisible, ptraceable) hides this kit's non-dumpable steps from the account's own core, which then refuses
+# them: setup, up, look, record and down fail (MEASURED, sec-hardening-08). The mount's gid= group is exempt. `frostline doctor` has
+# the same row (canon/go/adapters/pyruntime/prochiding.go). proc_hiding MOUNTINFO GID...: the hidepid value that hides, or nothing.
+proc_hiding() {
+  local info=$1; shift
+  awk -v groups=" $* " '$5 == "/proc" { split($0, p, " - "); split(p[2], f, " "); if (f[1] == "proc") o = f[3] }
+    END { n = split(o, a, ","); h = ""; g = ""
+          for (i = 1; i <= n; i++) { if (a[i] ~ /^hidepid=/) h = substr(a[i], 9); if (a[i] ~ /^gid=/) g = substr(a[i], 5) }
+          if (g == "") g = "0"   # the kernel shows no gid= for group 0; under ptraceable it weighs no group
+          if (h != "" && h != "0" && h != "off" && (h == "ptraceable" || h == "4" || index(groups, " " g " ") == 0)) print h }' "$info"
+}
+hide=$(proc_hiding /proc/self/mountinfo $(id -G "$ACCOUNT" 2>/dev/null) 2>/dev/null || true)   # unreadable: doctor says it later
+if [ -z "$hide" ]; then ok "proc hiding" "none for $ACCOUNT"
+else bad "proc hiding" "/proc is mounted hidepid=$hide: it hides this kit's own steps from $ACCOUNT's core, which refuses them (setup, up, look, record and down fail): sudo mount -o remount,hidepid=off /proc and take hidepid off the /proc line in /etc/fstab (every account then lists every process), or (not for ptraceable) add $ACCOUNT to the mount's gid= group and restart its user manager (it then sees every process)"; fi
 ps=$(getconf PAGESIZE); [ "$ps" = 4096 ] && ok "page size" "$ps" || bad "page size" "$ps (needs 4 KiB pages; 16K/64K kernels can't run Darling arm64)"
 ncpu=$(nproc --all)
 if [ "$ncpu" -ge 4 ]; then ok "cpus" "$ncpu"

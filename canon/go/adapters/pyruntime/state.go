@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 
 	"frostline/ports"
 )
@@ -99,5 +100,6 @@ func (r Runtime) Threads(ctx context.Context, as ports.RunAs, seconds float64) (
 
 // Doctor implements ports.Reader.
 func (r Runtime) Doctor(ctx context.Context, as ports.RunAs, q *ports.DoctorQuery) (ports.Report, error) {
-	return r.report(r.state(ctx, as, "state.doctor", q))
+	mountinfo, _ := os.ReadFile("/proc/self/mountinfo") //nolint:errcheck // unreadable: no hidepid row, the step runs
+	return r.doctor(ctx, as, q, mountinfo, accountGroups())
 }
