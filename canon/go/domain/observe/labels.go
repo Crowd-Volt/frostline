@@ -380,13 +380,19 @@ func copyVisible(visible *bool) *bool {
 	return &value
 }
 
+// Covered is look's rule for a node another view covers: the tree's hit test at the node's centre reached another view (a sheet or
+// an overlay is above it; text drawn outside its parent edges fails the chain too and reads covered). A node the hit test was not
+// asked about is not covered. The default look and --expect-gone leave a covered node out.
+func Covered(n *Node) bool {
+	return n.Hit != nil && !*n.Hit && n.Synthetic == "" && !strings.Contains(n.Class, "StatusBar")
+}
+
 // noiseReason says why a labelled, visible node is left out of the default look, or "".
 func noiseReason(n *Node) string {
 	switch {
 	case n.Keyboard || containsAny(n.Class, "KBKey", "KeyboardLayout"):
 		return "keyboard_key"
-	case n.Hit != nil && !*n.Hit && n.Synthetic == "" && !strings.Contains(n.Class, "StatusBar"):
-		// the tree's hit test at the node's centre reached another view: a sheet or an overlay is above it; text drawn outside its parent edges fails the chain too and reads covered
+	case Covered(n):
 		return "covered"
 	case n.Label == "" && n.Text == "" && n.Identifier != "" && kindRole(n) == "text":
 		return "identifier_only"

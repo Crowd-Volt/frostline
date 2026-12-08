@@ -134,7 +134,7 @@ func (e *expectation) feed(ctx context.Context) {
 	e.watch.Feed(e.run.clock.Now().Sub(e.epoch).Seconds(), read)
 }
 
-func (e *expectation) unmet(nodes []observe.Node) []string {
+func (e *expectation) unmet(ctx context.Context, nodes []observe.Node, deadline time.Time) []string {
 	var out []string
 	for _, v := range e.visible {
 		hits := observe.MatchNodes(nodes, v, e.contains)
@@ -146,11 +146,50 @@ func (e *expectation) unmet(nodes []observe.Node) []string {
 		}
 	}
 	for _, g := range e.gone {
-		if len(observe.MatchNodes(nodes, g, e.contains)) != 0 {
+		if len(e.shown(ctx, nodes, observe.MatchNodes(nodes, g, e.contains), deadline)) != 0 {
 			out = append(out, "gone "+observe.PyRepr(g))
 		}
 	}
 	return out
+}
+
+// goneHitLimit is how many matches of a gone label one check asks the hit test about; the rest count as shown.
+const goneHitLimit = 64
+
+// shown is the matches look lists: it asks the app's hit test about them (the tree read has no hit answers), within the
+// expectation's deadline, and leaves out the ones look calls covered (observe.Covered). A match the hit test does not answer for,
+// or a failed hit test, counts as shown.
+func (e *expectation) shown(ctx context.Context, nodes []observe.Node, hits []int, deadline time.Time) []int {
+	var ids []observe.NodeID
+	for _, i := range hits {
+		if i < len(nodes) && nodes[i].Synthetic == "" && nodes[i].Hit == nil && len(ids) < goneHitLimit {
+			ids = append(ids, nodes[i].ID)
+		}
+	}
+	if len(ids) == 0 {
+		return hits
+	}
+	hitCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	answers, err := e.obs.Hits(hitCtx, ids)
+	if err != nil {
+		return hits
+	}
+	kept := hits[:0:0]
+	for _, i := range hits {
+		if i >= len(nodes) {
+			kept = append(kept, i)
+			continue
+		}
+		n := nodes[i]
+		if n.Hit == nil {
+			n.Hit = answers[n.ID].Hit
+		}
+		if !observe.Covered(&n) {
+			kept = append(kept, i)
+		}
+	}
+	return kept
 }
 
 // check waits, in app time, until everything expected holds; it is the failure with the evidence when it does not.
@@ -188,7 +227,7 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 				baseline = nodes
 			}
 			if haveScreen {
-				unmet = append(unmet, e.unmet(nodes)...)
+				unmet = append(unmet, e.unmet(ctx, nodes, deadline)...)
 			} else {
 				unmet = append(unmet, unreadScreen)
 			}

@@ -34,6 +34,8 @@ type fakeObserver struct {
 	env        map[string]string // the caller's environment
 	lastAction []byte            // the run's last-action record
 	hits       map[observe.NodeID]ports.Hit
+	hitErr     error              // the hit test's failure, when it fails
+	asked      [][]observe.NodeID // the nodes each hit test was asked about
 	screens    []ports.Screen
 	frames     [][]uint32
 	cells      [][]uint32             // each frame's cells, when the test draws on the cell grid
@@ -76,7 +78,11 @@ func (o *fakeObserver) Read(ctx context.Context, _ bool) (ports.Screen, error) {
 	screen.Geometry = o.Geometry()
 	return screen, nil
 }
-func (o *fakeObserver) Hits(context.Context, []observe.NodeID) (map[observe.NodeID]ports.Hit, error) {
+func (o *fakeObserver) Hits(_ context.Context, ids []observe.NodeID) (map[observe.NodeID]ports.Hit, error) {
+	o.asked = append(o.asked, ids)
+	if o.hitErr != nil {
+		return nil, o.hitErr
+	}
 	return o.hits, nil
 }
 func (o *fakeObserver) Activity(context.Context) (uint64, bool) { return o.count, true }
