@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "iosurface_ledger.h"   /* metal-batch-15: holders of each surface */
 
 typedef void *IOSClient;
 static IOSClient (*em_create)(CFDictionaryRef);
@@ -73,7 +74,10 @@ enum { ST_OFF = 0x30, ST_LEN = 0x48, PL_OFF = 0x78, PL_LEN = 0x48, PL_MAX = 20 }
 #define IOS_BAD_ARG 0xe00002c2ULL
 #define IOS_NOT_FOUND 0xe00002f0ULL
 
-struct surf { uint32_t id; IOSClient c; xpc_object_t shmem; mach_port_t port; unsigned refs; struct surf *next; };
+struct surf { uint32_t id; IOSClient c; xpc_object_t shmem; mach_port_t port; unsigned refs; struct surf *next;
+              struct iosl_holders holders; };   /* metal-batch-15: per pid, its references (iosurface_ledger.h) */
+/* a peer connection's context: its references (id -> count) and its peer pid, read once */
+struct conn { CFMutableDictionaryRef refs; int pid; };
 static struct surf *surfs;           /* server queue only */
 static uint32_t next_id = 0x51000;   /* server ids: never 0 */
 static dispatch_queue_t q;
@@ -88,6 +92,11 @@ static int peer_pid(xpc_connection_t c) {   /* marked unavailable in the iOS SDK
     static int (*f)(xpc_connection_t); if (!f) *(void **)&f = dlsym(RTLD_DEFAULT, "xpc_connection_get_pid");
     return f ? f(c) : -1;
 }
+static int conn_pid(xpc_connection_t c) {
+    struct conn *cx = xpc_connection_get_context(c);
+    if (cx && cx->pid <= 0) cx->pid = peer_pid(c);
+    return cx ? cx->pid : -1;
+}
 static struct surf *by_id(uint32_t id) { for (struct surf *s = surfs; s; s = s->next) if (s->id == id) return s; return NULL; }
 static struct surf *by_port(mach_port_t p) { for (struct surf *s = surfs; s; s = s->next) if (s->port && s->port == p) return s; return NULL; }
 static uint32_t client_id(IOSClient c) { return *(uint32_t *)((char *)c + ST_OFF + 4); }
@@ -96,31 +105,42 @@ static void put_state(xpc_object_t r, struct surf *s) {
     xpc_dictionary_set_data(r, K_SurfaceState, (char *)s->c + ST_OFF, ST_LEN);
 }
 
-/* per-connection references: connection context = CFMutableDictionary id -> count */
+/* per-connection references (struct conn: id -> count), and the same change in the surface's row for the peer's pid */
 static void conn_ref(xpc_connection_t c, struct surf *s, int delta) {
-    CFMutableDictionaryRef refs = xpc_connection_get_context(c);
-    if (!refs) return;
+    struct conn *cx = xpc_connection_get_context(c);
+    if (!cx) return;
+    CFMutableDictionaryRef refs = cx->refs;
+    iosl_ref(&s->holders, conn_pid(c), delta);
     const void *k = (const void *)(uintptr_t)s->id;
     intptr_t n = (intptr_t)CFDictionaryGetValue(refs, k) + delta;
     if (n > 0) CFDictionarySetValue(refs, k, (const void *)n); else CFDictionaryRemoveValue(refs, k);
+}
+static int conn_holds_ref(xpc_connection_t c, uint32_t id) {
+    struct conn *cx = xpc_connection_get_context(c);
+    return cx && (intptr_t)CFDictionaryGetValue(cx->refs, (const void *)(uintptr_t)id) > 0;
 }
 static void surf_unref(struct surf *s) {
     if (!s || !s->refs || --s->refs) return;
     for (struct surf **pp = &surfs; *pp; pp = &(*pp)->next) if (*pp == s) { *pp = s->next; break; }
     if (s->port) mach_port_mod_refs(mach_task_self(), s->port, MACH_PORT_RIGHT_RECEIVE, -1);
     if (s->shmem) xpc_release(s->shmem);
+    iosl_free(&s->holders);
     em_release(s->c);
     free(s);
 }
 static void conn_gone(xpc_connection_t c) {
-    CFMutableDictionaryRef refs = xpc_connection_get_context(c);
-    if (!refs) return;
+    struct conn *cx = xpc_connection_get_context(c);
+    if (!cx) return;
+    int pid = conn_pid(c);
+    CFMutableDictionaryRef refs = cx->refs;
     xpc_connection_set_context(c, NULL);
+    free(cx);
     CFIndex n = CFDictionaryGetCount(refs);
     const void **ks = calloc((size_t)n + 1, sizeof(void *)), **vs = calloc((size_t)n + 1, sizeof(void *));
     if (ks && vs) {
         CFDictionaryGetKeysAndValues(refs, ks, vs);
-        for (CFIndex i = 0; i < n; i++) { struct surf *s = by_id((uint32_t)(uintptr_t)ks[i]); for (intptr_t k = (intptr_t)vs[i]; s && k > 0; k--) surf_unref(s); }
+        for (CFIndex i = 0; i < n; i++) { struct surf *s = by_id((uint32_t)(uintptr_t)ks[i]); if (s) iosl_ref(&s->holders, pid, -(long)(intptr_t)vs[i]);
+            for (intptr_t k = (intptr_t)vs[i]; s && k > 0; k--) surf_unref(s); }
         if (c != self_conn) for (CFIndex i = 0; i < n; i++) lc_drop_if_unshared((uint32_t)(uintptr_t)ks[i]);   /* lab 2 C83 */
     }
     free(ks); free(vs); CFRelease(refs);
@@ -174,7 +194,7 @@ static ocid lc_init_with_id(ocid self, void *cmd, uint32_t sid) {
 static void lc_drop_if_unshared(uint32_t id) {
     struct surf *s = by_id(id);
     intptr_t mine = 0;
-    if (self_conn) { CFMutableDictionaryRef refs = xpc_connection_get_context(self_conn); if (refs) mine = (intptr_t)CFDictionaryGetValue(refs, (const void *)(uintptr_t)id); }
+    if (self_conn) { struct conn *cx = xpc_connection_get_context(self_conn); CFMutableDictionaryRef refs = cx ? cx->refs : NULL; if (refs) mine = (intptr_t)CFDictionaryGetValue(refs, (const void *)(uintptr_t)id); }
     if (s && (intptr_t)s->refs > mine) return;
     ocid drop = NULL;
     pthread_mutex_lock(&lc_mu);
@@ -220,6 +240,11 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
     struct surf *s = method > 2 ? by_id((uint32_t)xpc_dictionary_get_uint64(m, K_SurfaceID)) : NULL;
     served++;
     if (method > 2 && !s && method != 3) { err = IOS_NOT_FOUND; goto out; }
+    /* metal-batch-15: use counts only for a process that holds the surface; anyone else gets the unknown-id answer */
+    if (s && iosl_holder_method(method) && !iosl_holds(&s->holders, conn_pid(conn))) {
+        LOG("use-count refused method=%llu id=%#x pid=%d (not a holder)\n", (unsigned long long)method, s->id, conn_pid(conn));
+        err = IOS_NOT_FOUND; s = NULL; goto out;
+    }
     switch (method) {
     case 0: case 1: {   /* connect (its request arrives without a Method this server reads: MEASURED t27): the in-process client's own limits (cache-line alignment masks, 0x7fffffff maxima, no client memory) */
         uint32_t lim[10] = {0};
@@ -254,7 +279,10 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
         s->refs++; conn_ref(conn, s, 1);
         xpc_dictionary_set_value(r, K_MemoryObject, s->shmem);
         break; }
-    case 3:   /* release: the client's last reference in this process */
+    case 3:   /* release: the client's last reference in this process; only a reference this connection holds (metal-batch-15:
+               * before, any connection could drop any surface's reference, and a later cleanup then freed it twice) */
+        if (s && !conn_holds_ref(conn, s->id)) { LOG("release refused id=%#x pid=%d (no reference on this connection)\n", s->id, conn_pid(conn));
+                 s = NULL; break; }   /* answered as a release of an unknown id (0): nothing about ids leaks */
         if (s) { uint32_t rid = s->id; conn_ref(conn, s, -1); struct surf *t = s; s = NULL; surf_unref(t);
                  if (conn != self_conn) lc_drop_if_unshared(rid); }   /* lab 2 C83 */
         break;
@@ -364,7 +392,10 @@ __attribute__((visibility("default"))) int cv_iosurface_remote_start(mach_port_t
         /* the client connection is sim2host (xpc_connection_enable_sim2host_4sim: messages packed for platform 2, the host's);
          * the peer must speak the same, or this libxpc refuses its first message and the connection goes invalid (MEASURED t27) */
         { static void (*s2h)(xpc_connection_t); if (!s2h) *(void **)&s2h = dlsym(RTLD_DEFAULT, "xpc_connection_enable_sim2host_4sim"); if (s2h) s2h(c); }
-        xpc_connection_set_context(c, (void *)CFDictionaryCreateMutable(NULL, 0, NULL, NULL));
+        struct conn *cx = calloc(1, sizeof *cx);
+        if (cx) cx->refs = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+        if (cx && !cx->refs) { free(cx); cx = NULL; }
+        xpc_connection_set_context(c, cx);
         if (peer_pid(c) == getpid() && !self_conn) self_conn = c;   /* lab 2 C83: this process's own client (retained below, never released) */
         xpc_connection_set_target_queue(c, q);
         xpc_connection_set_event_handler(c, ^(xpc_object_t ev) {
