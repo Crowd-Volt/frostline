@@ -230,14 +230,17 @@ def tracer_still_current(env: Mapping[str, str], env_now: Mapping[str, str]) -> 
         return
     if env_now.get('__mldr_ptracer') != want:
         raise ExecError(EXIT_EXEC, 'the device started a new generation while this exec waited for a slot: run it again')
-    pid, _, start = want.partition(':')
-    try:
-        with open('/proc/%d/stat' % int(pid), 'rb') as f:
-            now = f.read().rsplit(b')', 1)[1].split()[19].decode()
-    except (OSError, ValueError, IndexError):
-        now = None
-    if now != start:
+    if checked_server(want) is None:
         raise ExecError(EXIT_EXEC, "the device's darlingserver is gone: start the device again (`frostline up`)")
+
+
+def checked_server(value):
+    """D314: the pid of the darlingserver an __mldr_ptracer value names ("PID:INODE", the runner's checked server and its
+    pidfs inode) while that very task runs, else None (gone, or the number now names another task)"""
+    pid, _, inode = str(value or '').partition(':')
+    if not (pid.isdigit() and inode.isdigit()):
+        return None
+    return int(pid) if SS.runs(int(pid), int(inode)) else None   # pidfs (not an anonymous inode), that inode, not exited
 
 
 def _proc_facts(pid):
@@ -254,9 +257,9 @@ def donor_pid(s, mldr, env, device_host):
     the device's PID receipts: the root is the oldest mldr image the runner started beside the session's darlingserver (same
     Linux parent, inside the session, started no earlier: a reparented orphan never is); each step down is the oldest child."""
     import frostline_runs as FRU
-    pid, _, start = str((env or {}).get('__mldr_ptracer') or '').partition(':')
-    server = _proc_facts(int(pid)) if pid.isdigit() and start.isdigit() and s.get('runsh_pid') else None
-    if not server or server[1] != int(start) or not (server[0] == s['runsh_pid'] or FRU.below_session(s, server[0])):
+    pid = checked_server((env or {}).get('__mldr_ptracer')) if s.get('runsh_pid') else None
+    server = _proc_facts(pid) if pid else None
+    if not server or not (server[0] == s['runsh_pid'] or FRU.below_session(s, server[0])):
         return None   # no runner, or the session's darlingserver is gone or not the runner's
     image = os.path.realpath(mldr)
     procs = {p: f for p, f in ((int(n), _proc_facts(int(n))) for n in os.listdir('/proc') if n.isdigit())

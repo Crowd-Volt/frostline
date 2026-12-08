@@ -110,6 +110,7 @@ OPEN_TREE_CLONE, AT_EMPTY_PATH, MOVE_F_EMPTY, MOVE_T_EMPTY = 1, 0x1000, 4, 0x40
 MOUNT_ATTR_NOSUID, MOUNT_ATTR_NODEV = 2, 4
 LINUX_CAPABILITY_VERSION_3 = int("20080522", 16)
 
+TREE_PROC_OPTIONS = "hidepid=invisible"  # a device tree's own procfs (#2134, D314)
 STATE_TARGET = "/var/lib/frostline"  # where the account's state shows inside its namespace (cache keys and seals contain this path)
 ETC = "/etc/frostline"
 RECORD = ETC + "/userns.json"
@@ -1426,10 +1427,11 @@ def prepare_tree(uid: int, home: str) -> list[str]:
     os.unshare(
         CLONE_NEWIPC
     )  # the account session's SysV shared memory and queues (X, a browser) are not the device's
-    # #2134: a procfs of the tree's own, without the host's hidepid. A device keeps the view of /proc it always had (mldr checks
-    # darlingserver's /proc entry before it grants ptrace, D253, and darlingserver is in an outer Landlock domain, which hidepid
-    # would hide); the host's /proc, which members' shells use, stays hidepid=invisible on a team box. Before the hides below.
-    mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
+    # #2134: a procfs of the tree's own, hidepid=invisible on every box: device code sees only the processes it may ptrace
+    # (its own Landlock domain's and the ones nested in it), never another account's, the host's or a sibling device's. mldr
+    # finds darlingserver, which runs outside the guard's domain, by a pidfd (D314), not by /proc. Not the host's mount: on a
+    # team box that one carries the core's group (gid=frostline-proc), which nothing in a device holds. Before the hides below.
+    mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, TREE_PROC_OPTIONS)
     hidden = ng.hide(lc, uid, home, STATE_TARGET)
     hidden = hidden + hide_group_access(ng)
     mount_private_ptys()

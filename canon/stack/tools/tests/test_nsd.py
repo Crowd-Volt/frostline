@@ -963,7 +963,8 @@ class StandInFolder(unittest.TestCase):
 
 
 class TreeProc(unittest.TestCase):
-    """#2134: a tree gets a procfs of its own (no host hidepid) before anything is hidden in it"""
+    """#2134: a tree gets a procfs of its own, hidepid=invisible (D314: mldr needs no /proc entry of darlingserver), before
+    anything is hidden in it"""
 
     def test_the_tree_mounts_its_own_proc_first(self) -> None:
         order: list[str] = []
@@ -986,7 +987,7 @@ class TreeProc(unittest.TestCase):
             flags: int,
             data: str | None = None,
         ) -> None:
-            order.append(f"mount {fstype} {target}")
+            order.append(f"mount {fstype} {target} {data}")
 
         with (
             mock.patch.object(N, "ng", ng),
@@ -999,7 +1000,7 @@ class TreeProc(unittest.TestCase):
             mock.patch.object(N.os.path, "isdir", return_value=False),
         ):
             N.prepare_tree(uid, home)
-        self.assertEqual(order[:2], ["mount proc /proc", "hide"])
+        self.assertEqual(order[:2], ["mount proc /proc hidepid=invisible", "hide"])
 
 
 class Facts(unittest.TestCase):

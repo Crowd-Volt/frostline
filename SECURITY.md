@@ -46,7 +46,10 @@ canary-lite step), these are open in 0.1:
   `hidepid=invisible,gid=frostline-proc`: a member lists and reads only its own processes, never another member's apps, run folders
   or the launcher's arguments. The `frostline-proc` group has no member and no process holds it, not even the core: the core asks the
   namespace service about its own processes the mount hides from it. The mount changes at once, with devices up or not, and nothing
-  restarts; `team box` says so when it could not. A device keeps a procfs of its own without `hidepid` (the runtime checks its own server's `/proc` entry, which `hidepid` would hide across Landlock domains), so app code inside a device can still list other members' processes; members' shells cannot. On a personal box `/proc` is left as the host has it: other host accounts can still list its processes. Launch secrets
+  restarts; `team box` says so when it could not. Every device, on any box, has a procfs of its own with `hidepid=invisible`: app
+  code inside a device sees only the processes of its own device's sandbox, never another account's, a sibling device's or the
+  host's (the runtime names its own server by a pidfd, D314, not by `/proc`). On a personal box the host's `/proc` is left as the
+  host has it: other host accounts can still list its processes. Launch secrets
   (`up --secret-env`, `--secret-arg`, `--secrets`) travel in a file the launcher reads and deletes, never on a command line. A host
   daemon that must list every account's processes and lacks `CAP_SYS_PTRACE` needs `SupplementaryGroups=frostline-proc` in a
   drop-in; logind and polkit need none (measured: a member's ssh login gets its logind session, and polkit checks its processes).

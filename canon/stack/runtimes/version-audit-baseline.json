@@ -435,6 +435,12 @@
     "digest": "490092fee908fc2a411785de6ecd13dabc1c35d197b394279f6864c878590028"
    }
   },
+  "runtime/arm-dnssd/serve.py": {
+   "offset": {
+    "count": 1,
+    "digest": "d9399a5028209601a27a1b0b84af311261accc1fdb8445e1be301b86faa8e5b4"
+   }
+  },
   "runtime/arm-frontboard-provider/cv_client_settings_consumer.h": {
    "offset": {
     "count": 3,

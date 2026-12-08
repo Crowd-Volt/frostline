@@ -104,7 +104,8 @@ KERNEL_HEADERS = {f for f in HEADERS if f.startswith(EMU_INC)}
 # canon4.12 (lab 4 L4-0062/0065): mldr's own headers (src/startup/mldr, quoted includes resolve in the canon tree because
 # mldr units compile from it); every mldr unit whose source includes a changed one is recompiled
 MLDR_HEADERS = {f for f in HEADERS if f.startswith('src/startup/mldr/')}
-MLDR_INCLUDED = {'src/startup/mldr/loader.c': 'src/startup/mldr/mldr.c', 'src/startup/mldr/stack.c': 'src/startup/mldr/mldr.c'}   # lab 3 v32: L4-D01 (stack.c is #included by mldr.c)   # mldr.c #includes loader.c (no unit of its own)
+MLDR_INCLUDED = {'src/startup/mldr/loader.c': 'src/startup/mldr/mldr.c', 'src/startup/mldr/stack.c': 'src/startup/mldr/mldr.c',
+                 'src/startup/mldr/ptracer.c': 'src/startup/mldr/mldr.c'}   # D314: the ptracer check   # lab 3 v32: L4-D01 (stack.c is #included by mldr.c)   # mldr.c #includes loader.c (no unit of its own)
 MLDR_HEADERS |= {f for f in MLDR_INCLUDED if f in changed and not same_as_plan(f)}
 assert HEADERS - SERVER_HEADERS - KERNEL_HEADERS - MLDR_HEADERS <= LOCAL_HEADERS, ('only darlingserver, kernel emulation and canon-local header changes are handled',
                                                                     HEADERS - SERVER_HEADERS - KERNEL_HEADERS - MLDR_HEADERS - LOCAL_HEADERS)

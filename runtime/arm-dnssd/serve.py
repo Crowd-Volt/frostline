@@ -192,12 +192,37 @@ def frostline_mdnsd_daemons(proc=Path('/proc')):
     return sockets, uids
 
 
+def regular_uid(uid):
+    """a regular account's uid (login.defs UID_MIN and up, directory-service ranges too), not root's, a system service's,
+    nobody's or a systemd DynamicUser's (61184..65519)"""
+    return uid >= 1000 and not 61184 <= uid <= 65519 and uid != 65534 and uid < 0xFFFFFFFF
+
+
+def proc_hides(proc):
+    """whether the procfs mounted last at /proc (this tree's own, over the host's) hides other processes (hidepid set, not 0/off)"""
+    opts = ''
+    for line in (proc / 'self/mountinfo').read_text().splitlines():
+        head, _, tail = line.partition(' - ')
+        fields, rest = head.split(), tail.split()
+        if len(fields) > 4 and fields[4] == '/proc' and rest[:1] == ['proc']:
+            opts = rest[2] if len(rest) > 2 else ''
+    return re.search(r'(?:^|,)hidepid=(?!0(?:,|$)|off(?:,|$))', opts) is not None
+
+
 def shared_port_check(listeners, proc=Path('/proc')):
     """-> (foreign listeners, record fields). lab 4 L4-0097: other devices' Frostline daemons share UDP/5353; canon4.23: the
     installed and lab routes share it too; #1467: so do sibling device trees (frostline_mdnsd_daemons). Anything else is
     refused as before."""
     ours, others = frostline_mdnsd_daemons(proc) if listeners else ({}, set())
     foreign = [x for x in listeners if x['inode'] not in ours and int(x['uid']) not in others]
+    if foreign and proc_hides(proc):
+        # #2134 (a device's own /proc is hidepid=invisible): no other device's daemon is visible, so a listener of this account or
+        # of another regular account (a team member's device) cannot be named and is kept in the record; root's or a system
+        # service's (avahi, resolved: /proc/net/udp still names its uid) stays foreign. An exclusive holder still makes mdnsd's bind fail.
+        unnamed = [x for x in foreign if int(x['uid']) == os.getuid() or regular_uid(int(x['uid']))]
+        foreign = [x for x in foreign if x not in unnamed]
+        if not foreign:
+            return [], {'host_udp5353_unattributed': unnamed}
     return foreign, {'host_udp5353_frostline_daemons': sorted({ours[x['inode']] for x in listeners if x['inode'] in ours}),
                      'host_udp5353_frostline_uids': sorted({int(x['uid']) for x in listeners
                                                             if x['inode'] not in ours and int(x['uid']) in others})}
