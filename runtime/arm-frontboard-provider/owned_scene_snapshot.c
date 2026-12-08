@@ -88,7 +88,8 @@ int cv_owned_scene_with_snapshot(CVOwnedSceneAuthority *a, const CVOwnedSceneSna
                                 int (*copy)(void *), void *context) {
     if(!a || !s || !copy || s==&a->snapshot)return EINVAL;
     int e=pthread_mutex_lock(&a->mutex); if(e)return e;
-    if(!a->live || !a->has_snapshot || s->epoch!=a->epoch ||
+    if(a->live && s->epoch<a->epoch)e=EAGAIN;   /* superseded while the frame rendered: drop it, the next frame renders the new epoch */
+    else if(!a->live || !a->has_snapshot || s->epoch!=a->epoch ||
        !cv_owned_scene_snapshots_equal(&a->snapshot,s))e=ESTALE;
     else if((e=validate(a,s))==0)e=copy(context);
     pthread_mutex_unlock(&a->mutex); return e;

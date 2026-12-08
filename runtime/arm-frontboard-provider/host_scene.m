@@ -643,6 +643,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     BOOL _laterEnded, _laterInFlight;
     BOOL _followScene;            /* opt-in: retain every accepted diff, sample the latest */
     BOOL _followRenderEnded;      /* independent of live settings authority / _laterEnded */
+    NSUInteger _ownedSupersededRun;   /* frames dropped in a row because the scene outran them (cv_owned_frame_outcome) */
     NSError *_followRenderError;
     NSUInteger _followLayerCount; /* actual count, even when whole metadata is refused */
     BOOL _followLayerCountKnown;
@@ -2214,10 +2215,8 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
     if (!_ownedPortrait || !_ownedAuthority) return;
     uint64_t epoch=0; int e=cv_owned_scene_begin_update(_ownedAuthority,&epoch);
     CVHostAuthorityWake();   /* lab 3 v176: a new owned epoch (settings apply, later or first diff, keyboard fold) wakes the clock */
-    if (e && !_followRenderEnded) {
-        _followRenderEnded=YES;
-        _followRenderError=fail(e,@"Owned snapshot authority retired; live FBS settings retention continues.");
-    }
+    if (e && !_followRenderEnded)
+        [self endRenderLane:fail(e,@"Owned snapshot authority retired; live FBS settings retention continues.") site:"begin-update"];
 }
 /* Under the monitor: a failed genuine apply retires the snapshot authority. */
 - (void)ownedApplyFailed {
@@ -2313,13 +2312,22 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
     }
     return out;
 }
+/* p-landscape-keys: the render lane's end on stderr, with where and why. The evidence rows that record it are capped per host,
+ * so a lane that ended late in a run (the display then keeps its last frame) left no trace. Under the monitor. */
+- (void)endRenderLane:(NSError *)why site:(const char *)site {
+    if (_followRenderEnded) return;   /* the first reason is the cause; later ones follow from it */
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
+    fprintf(stderr,"frostline-render-lane ended site=%s errno=%ld error=%s mono_ms=%lld\n",site,(long)why.code,
+        why.localizedDescription.UTF8String ?: "(none)",(long long)ts.tv_sec*1000+ts.tv_nsec/1000000);
+    _followRenderEnded=YES; _followRenderError=why;
+}
 /* Under the monitor, after an applied follow-mode diff: record the actual layer
  * set when it differs from the last recorded one. EPROTO (pinned ABI) ends. */
 - (void)recordShapeIfChanged {
     NSError *error=nil; NSArray *meta=[self layerMetadata:&error];
     if (!meta) {
         if(error.code==EPROTO) [self endLaterSampling:@"follow-layer-metadata-abi" error:error];
-        else { _followRenderEnded=YES; _followRenderError=error; }
+        else [self endRenderLane:error site:"shape-metadata"];
         [self recordShape:@{@"event":@"follow-scene-shape",@"count":_followLayerCountKnown ? @(_followLayerCount) : [NSNull null],@"layers":[NSNull null],
             @"metadata_complete":@NO,@"errno":@(error.code),@"error":error.localizedDescription ?: [NSNull null]}];
         return;
@@ -2824,7 +2832,7 @@ static void CVHostPacingKick(void) {
         if (shape || _followRenderEnded) {
             BOOL ends=shape.code==EPROTO;
             if (ends) { _laterEnded=YES; _laterEpoch++; }
-            if (shape && !meta && !ends) { _followRenderEnded=YES; _followRenderError=shape; }
+            if (shape && !meta && !ends) [self endRenderLane:shape site:"follow-shape"];
             NSError *reason=shape ?: _followRenderError ?: fail(ESTALE,@"Current-scene render lane already retired; live FBS retention continues.");
             NSMutableDictionary *r=[row(meta) mutableCopy];
             [r addEntriesFromDictionary:@{@"consumer_called":@NO,@"copied":@NO,@"frame_errno":@(reason.code),
@@ -2849,7 +2857,7 @@ static void CVHostPacingKick(void) {
          * never retires the independently live FBS settings authority or clocks. */
         BOOL retryable=!copied && [frameError.userInfo[@"current_scene_snapshot_retryable"] isEqual:@YES] &&
             [frameError.userInfo[@"current_scene_snapshot_lane_retired"] isEqual:@NO];
-        if (!copied && !retryable) { _followRenderEnded=YES; _followRenderError=frameError ?: fail(EPROTO,@"Current-scene renderer failed without disposition."); }
+        if (!copied && !retryable) [self endRenderLane:frameError ?: fail(EPROTO,@"Current-scene renderer failed without disposition.") site:"follow-render"];
         BOOL ends=!authority || after.code==EPROTO;
         if (ends) { _laterEnded=YES; _laterEpoch++; }
         NSMutableDictionary *r=[row(meta) mutableCopy];
@@ -2903,16 +2911,26 @@ static void CVHostPacingKick(void) {
         _laterInFlight=NO;
         BOOL authority=!_closed && _connection && !_laterEnded && epoch==_laterEpoch;
         uint64_t epochNow=0; int epochError=_ownedAuthority ? cv_owned_scene_epoch(_ownedAuthority,&epochNow) : ESTALE;
-        BOOL sameTarget=authority && !epochError && [bridgeRow[@"same_target_after"] isEqual:@YES] &&
-            [bridgeRow[@"snapshot_epoch"] isEqual:@(epochNow)];
-        BOOL credited=copied && sameTarget;
-        NSInteger code=credited ? 0 : (!authority ? ECANCELED : (copied ? ESTALE : (frameError.code ?: EPROTO)));
         BOOL retryable=!copied && [frameError.userInfo[@"owned_portrait_snapshot_retryable"] isEqual:@YES] &&
             [frameError.userInfo[@"owned_portrait_snapshot_lane_retired"] isEqual:@NO];
-        if (!copied && !retryable) { _followRenderEnded=YES; _followRenderError=frameError ?: fail(EPROTO,@"Owned renderer failed without disposition."); }
-        if (copied && !sameTarget && !_followRenderEnded) {
-            _followRenderEnded=YES; _followRenderError=fail(ESTALE,@"Owned target changed during the copy; no credit.");
-        }
+        /* owned_scene_snapshot.h cv_owned_frame_outcome: a frame the scene outran (a rotation's settings apply during the render)
+         * is dropped and the next tick renders the new epoch; only a lease change or an unexplained change ends the lane */
+        NSNumber *frameEpoch=[bridgeRow[@"snapshot_epoch"] isKindOfClass:NSNumber.class] ? bridgeRow[@"snapshot_epoch"] : nil;
+        int outcome=cv_owned_frame_outcome(authority,copied,retryable,[bridgeRow[@"same_target_after"] isEqual:@YES],
+            [bridgeRow[@"lease_valid_after"] isEqual:@YES],frameEpoch.unsignedLongLongValue,epochError ?: (frameEpoch ? 0 : EPROTO),epochNow);
+        BOOL sameTarget=outcome==CV_OWNED_FRAME_CREDITED;
+        BOOL credited=copied && sameTarget;
+        NSInteger code=credited ? 0 : (!authority ? ECANCELED : (copied ? ESTALE : (frameError.code ?: EPROTO)));
+        /* a scene that keeps outrunning its frames draws nothing: say so at 1, 2, 4, ... superseded frames since the last drawn
+         * one (the rows are capped) */
+        if (outcome==CV_OWNED_FRAME_DROPPED && (copied || [frameError.userInfo[@"owned_portrait_snapshot_superseded"] isEqual:@YES])) {
+            NSUInteger run=++_ownedSupersededRun;
+            if (!(run & (run-1))) fprintf(stderr,"frostline-render-lane frame superseded run=%lu copied=%d epoch=%llu now=%llu\n",
+                (unsigned long)run,(int)copied,frameEpoch.unsignedLongLongValue,(unsigned long long)epochNow);
+        } else if (outcome==CV_OWNED_FRAME_CREDITED) _ownedSupersededRun=0;
+        if (outcome==CV_OWNED_FRAME_RETIRE)
+            [self endRenderLane:copied ? fail(ESTALE,@"Owned target or lease changed during the copy, with no newer scene epoch to explain it.") :
+                (frameError ?: fail(EPROTO,@"Owned renderer failed without disposition.")) site:copied ? "owned-copy" : "owned-render"];
         BOOL ends=!authority;
         if (ends) { _laterEnded=YES; _laterEpoch++; }
         [base addEntriesFromDictionary:@{@"consumer_called":@YES,@"copied":@(credited),@"copy_completed_before_host_recheck":@(copied),
@@ -2920,7 +2938,8 @@ static void CVHostPacingKick(void) {
                 ((copied && !sameTarget) ? @"Owned target changed during the sample; no credit." : (frameError.localizedDescription ?: [NSNull null])),
             @"retryable":@(retryable),@"host_authority_after":@(authority),@"same_target_after":@(sameTarget),
             @"authority_epoch_after":epochError ? [NSNull null] : [NSString stringWithFormat:@"%llu",(unsigned long long)epochNow],
-            @"render_lane_retired":@(_followRenderEnded),@"sampling_ended":@(ends),@"bridge":bridgeRow ?: [NSNull null]}];
+            @"render_lane_retired":@(_followRenderEnded),@"sampling_ended":@(ends),@"bridge":bridgeRow ?: [NSNull null],
+            @"outcome":outcome==CV_OWNED_FRAME_CREDITED ? @"credited" : outcome==CV_OWNED_FRAME_DROPPED ? @"dropped" : @"retire"}];
         [self recordReserved:base];
     }
 }

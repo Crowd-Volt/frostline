@@ -41,13 +41,32 @@ void cv_owned_scene_retire(CVOwnedSceneAuthority *);
  * callback into host settings, or other lock acquisition by copy is allowed.
  * No path may acquire the framebuffer lock while holding the snapshot mutex.
  * The expected snapshot must be an independent captured value, not &a->snapshot.
- * Return 0 only if the actual copy succeeded. Copy failure is never success. */
+ * Return 0 only if the actual copy succeeded. Copy failure is never success.
+ * EAGAIN: the scene moved to a newer epoch after this snapshot was captured (a settings apply such as a rotation, or a
+ * keyboard fold, landed while the frame rendered). Nothing is copied; the frame is dropped and the next one renders the new
+ * epoch. ESTALE: the authority is retired, it has no published snapshot at this epoch, the snapshot is newer than the
+ * authority, or it differs at its own epoch; the render lane ends. */
 int cv_owned_scene_with_snapshot(CVOwnedSceneAuthority *, const CVOwnedSceneSnapshot *,
                                 int (*copy)(void *), void *context);
 
 /* Pure field equality, including full RID64 and every transform coefficient.
  * Padding, unused layer slots, and incidental object addresses are excluded. */
 int cv_owned_scene_snapshots_equal(const CVOwnedSceneSnapshot *, const CVOwnedSceneSnapshot *);
+
+/* What one owned frame's outcome does to the render lane (host_scene.m ownedSample). A frame whose scene moved to a newer
+ * epoch while it rendered is dropped without credit, and the next tick renders the newer epoch: it never ends the lane. MEASURED
+ * (alpha-4.38.33.1, XCUITest rotation loop): ending it there froze the compositor on the old orientation's tree for the rest of
+ * the run; XCUITest taps in landscapeRight then found no context (router ENOENT) and typed nothing. copied: the module copied a frame;
+ * retryable: the module's disposition for a frame it did not copy; authority: the host's sampling authority still holds;
+ * snapshot_epoch: the frame's captured epoch; epoch_now (with epoch_error): the authority's epoch after the frame. */
+enum { CV_OWNED_FRAME_CREDITED=0, CV_OWNED_FRAME_DROPPED=1, CV_OWNED_FRAME_RETIRE=2 };
+static inline int cv_owned_frame_outcome(int authority, int copied, int retryable, int same_target_after, int lease_valid_after,
+                                         uint64_t snapshot_epoch, int epoch_error, uint64_t epoch_now) {
+    if (!copied) return retryable ? CV_OWNED_FRAME_DROPPED : CV_OWNED_FRAME_RETIRE;
+    if (!authority || epoch_error) return CV_OWNED_FRAME_RETIRE;
+    if (same_target_after && snapshot_epoch==epoch_now) return CV_OWNED_FRAME_CREDITED;
+    return lease_valid_after && snapshot_epoch<epoch_now ? CV_OWNED_FRAME_DROPPED : CV_OWNED_FRAME_RETIRE;
+}
 
 /* Only after retire AND externally established quiescence; cannot race a gate.
  * Success destroys the mutex. Do not use the authority again except fresh init. */

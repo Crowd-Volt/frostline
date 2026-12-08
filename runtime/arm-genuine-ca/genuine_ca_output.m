@@ -1663,6 +1663,13 @@ static void cvLevelOrder(const double *levels,NSUInteger count,NSUInteger *order
         order[j]=i;
     }
 }
+/* p-landscape-keys: a retired current/owned lane is permanent (the display keeps its last frame), so say so once on stderr with
+ * the reason; the rows that carry it are capped. */
+static void cvLaneRetired(BOOL *retired,const char *lane,NSError *why) {
+    if(!*retired)fprintf(stderr,"frostline-gca-lane retired lane=%s errno=%ld error=%s\n",lane,(long)why.code,
+        why.localizedDescription.UTF8String?:"(none)");
+    *retired=YES;
+}
 static void cvLogComposition(const char *lane,const uint32_t *ids,const double *levels,const NSUInteger *order,NSUInteger count) {
     static char last[512];char line[512];int n=snprintf(line,sizeof(line),"frostline-compose %s n=%lu",lane,(unsigned long)count);
     for(NSUInteger k=0;k<count && n>0 && n<(int)sizeof(line)-40;k++)
@@ -1966,7 +1973,7 @@ int cv_gca_context_on_unrotated_panel(uint32_t context) {
             }
         } @catch(id exception) {(void)exception;keep=NO;@throw;}
         @finally {
-            @synchronized(self) {if(!keep)_currentRetired=YES;_currentCalling=NO;_busy=NO;}
+            @synchronized(self) {if(!keep)cvLaneRetired(&_currentRetired,"current",error?*error:nil);_currentCalling=NO;_busy=NO;}
         }
     }
 }
@@ -2153,7 +2160,7 @@ int cv_gca_context_on_unrotated_panel(uint32_t context) {
                 *error=[NSError errorWithDomain:cause.domain code:cause.code userInfo:info];
             }
         } @catch(id exception) {(void)exception;keep=NO;@throw;}
-        @finally {@synchronized(self){if(!keep)_currentRetired=YES;_currentCalling=NO;_busy=NO;}}
+        @finally {@synchronized(self){if(!keep)cvLaneRetired(&_currentRetired,"owned",error?*error:nil);_currentCalling=NO;_busy=NO;}}
     }
 }
 
@@ -2518,6 +2525,14 @@ int cv_gca_context_on_unrotated_panel(uint32_t context) {
             atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);}
         return nowNS()>=deadline?ETIMEDOUT:0;
     });
+    /* Owned lane only (its gate is owned_scene_snapshot.c, the one source of EAGAIN before the copy): the scene moved to a newer
+     * epoch while this frame rendered. Nothing was copied; the frame stays retryable and the next one renders the new epoch. */
+    if(e==EAGAIN && calls==0 && _portraitMode && _currentCalling && _currentMode) {
+        _currentReadbackPending=YES;
+        if(error)*error=[NSError errorWithDomain:@"org.ios-linux-lab.GenuineCAOutput" code:EAGAIN userInfo:@{
+            NSLocalizedDescriptionKey:@"Scene superseded during the frame; nothing copied, the next frame renders it.",
+            @"owned_portrait_snapshot_superseded":@YES}];
+        return nil;}
     if(e || calls!=1){fail(error,e?:EPROTO,@"Owner lease gate/copy failed; stop this run, no frame credit.");return nil;}
     {
         cvDemand.refresh=0;
