@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 7 Dec 2026 23:42:09 +0000
+Subject: [PATCH] fix(xnu-emulation): a second thread in sys_exit waits for the
+ first instead of entering glibc exit() (D317)
+
+sys_exit runs native_exit, which is glibc exit() in mldr. glibc 2.39's exit() is not safe in two threads at once: each
+caller walks __exit_funcs, and when one finishes a handler block it frees it while the other still holds it. The other
+then reads a freed block's idx (a heap pointer) and faults in __run_exit_handlers (libc+0x3f158, ldr x0, [x2, #0x10]).
+Two threads reach sys_exit together at the end of a test, when BackBoardServices' connections are invalidated and
+more than one of its handlers calls exit() (INFERRED: the exit() traces name both BKSHIDEventObserver and
+BKSHIDEventDeliveryManager). On XNU the process ends at the first __exit.
+The first caller now runs as before, so the process ends with its status after its handlers and flushes ran; a later
+caller from another thread logs 'darling: sys_exit concurrent' and waits (futex, re-checked every 200 ms) for that
+exit_group. A re-entry by the first thread keeps the old path. The owner must be a live thread of this process
+(tgkill(pid, owner, 0)): a fork child inherits a copy of the owner (vfork is fork here), and a thread can end without
+the process ending; in both cases the caller logs and takes the exit over (with its own status). A wait of 150 rounds
+that each ran out their 200 ms (30 s; a stopped process does not count) means the owner is stuck, e.g. on a lock a
+waiter holds: the caller logs and ends the process with the owner's status instead of hanging it.
+
+Evidence: MEASURED on the 4.38.32 step board (230 app tails): libc+0x3f158 is in __run_exit_handlers called from exit
+(frame 0 lr libc+0x3f30c is exit's return); x19 (the block) is a heap address and its idx field holds another heap
+pointer (0xC57412E5E020), so the block was freed and reused; __new_exitfn_called (x26) = 0x14A2, about 165 calloc'd
+blocks of native handlers. Every one of the 13 runs with this fault has two tpidrro exit summaries (two sys_exit
+calls) 40-1530 us apart; no run faults without such a pair (54 pairs did not fault).
+Lab A/B, MEASURED on lab 4, kit 4.38.33, step board (sealed 14bd8641fcd1 vs this patch in core 65ac0a4a7f14):
+- sealed: the fault in 4 of 10 runs of Zulip (1/2), Flame (2/2) and Confetti (1/6);
+- with D317's first form (the later caller called exit_group at once): 0 of 12 runs (4 each); 'sys_exit concurrent'
+  fired in 3 of them, no fault, step results unchanged. The wait form's lab A/B is in PR #2347's description.
+
+Origin: ours (the lab's glibc is Ubuntu 2.39).
+---
+ .../src/xnu_syscall/bsd/impl/unistd/exit.c    | 57 +++++++++++++++++++
+ 1 file changed, 57 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/exit.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/exit.c
+index 8d589dc..d1b0062 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/exit.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/exit.c
+@@ -1,14 +1,71 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/exit.h>
+ 
+ #include <darling/emulation/common/base.h>
++#include <darling/emulation/common/simple.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
+ #include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+ 
++// Frostline D317: the Linux tid of the thread that owns this process's exit (0 = none yet), and that thread's status.
++static int exit_owner;
++static int exit_owner_status;
++
++// A later caller re-checks the owner every 200 ms and stops waiting after 150 rounds that ran out their whole 200 ms
++// (30 s of waiting; a stopped process or a signal does not count as waiting).
++#define D317_ROUND_NS 200000000L
++#define D317_ROUNDS 150
++
++struct d317_timespec { long tv_sec; long tv_nsec; };
++
+ long sys_exit(int status)
+ {
+ 	int ret;
++	int self = (int) LINUX_SYSCALL(__NR_gettid);
++	int pid = (int) LINUX_SYSCALL(__NR_getpid);
++	int owner = 0;
++	int rounds = -1;
++
++	// Frostline D317: native_exit is glibc exit(), which is not safe in two threads at once: the second walker of
++	// __exit_funcs reads a handler block the first one has already freed (SIGSEGV in __run_exit_handlers). The first
++	// caller exits as before, so the process ends with its status after its handlers and flushes have run; a later
++	// caller from another thread waits for that exit_group and never enters glibc exit(). A re-entry by the owner itself
++	// (an exit handler that exits) keeps the old path. The owner must be a live thread of this process: a fork child
++	// inherits a copy of exit_owner, and a thread can end without the process ending; then the caller takes the exit
++	// over. A wait that lasts 30 s (the owner is stuck, e.g. on a lock a waiter holds) ends the process with the owner's
++	// status instead of hanging it.
++	for (;;)
++	{
++		if (__atomic_compare_exchange_n(&exit_owner, &owner, self, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || owner == self)
++			break;
++		if (LINUX_SYSCALL(__NR_tgkill, pid, owner, 0) == -LINUX_ESRCH)
++		{
++			// not a live thread of this process: take the exit over (compare against that stale owner)
++			__simple_fprintf(2, "darling: sys_exit concurrent tid=%d status=%d: tid=%d is not a live thread here, taking the exit over\n",
++				self, status, owner);
++			continue;
++		}
++		if (rounds < 0)
++		{
++			rounds = 0;
++			__simple_fprintf(2, "darling: sys_exit concurrent tid=%d status=%d: waiting for tid=%d to end the process\n",
++				self, status, owner);
++		}
++		else if (rounds >= D317_ROUNDS)
++		{
++			int owner_status = __atomic_load_n(&exit_owner_status, __ATOMIC_ACQUIRE);
++			__simple_fprintf(2, "darling: sys_exit concurrent tid=%d: tid=%d did not end the process in 30 s, ending it with its status=%d\n",
++				self, owner, owner_status);
++			LINUX_SYSCALL1(__NR_exit_group, owner_status);
++		}
++		struct d317_timespec round = { 0, D317_ROUND_NS };
++		if (LINUX_SYSCALL(__NR_futex, &exit_owner, 0 /* FUTEX_WAIT */ | 128 /* FUTEX_PRIVATE_FLAG */, owner, &round, 0, 0)
++				== -LINUX_ETIMEDOUT)
++			rounds++;
++		owner = 0;   // the next compare reads the current owner again
++	}
++	__atomic_store_n(&exit_owner_status, status, __ATOMIC_RELEASE);
+ 
+ 	// arm-hello: the experimental TPIDRRO emulation's counters, when it is on
+ 	tpidrro_emulation_report_exit(status);
+-- 
+2.43.0
+
