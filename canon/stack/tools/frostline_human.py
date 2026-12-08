@@ -339,6 +339,34 @@ def _launch_settings(cfg: Config | SimpleNamespace, path: str | Path, records: d
 
 RECIPE_KEYS = ('variant', 'minutes', 'timezone')
 
+# Diagnostic, probe and A/B measurement tokens (probes, diagnostic modes, logs, captures, experiment arms, the prebuilt
+# recording): a launch that asks for one gets it, but a recipe never keeps one, so a diagnostic run once is not replayed on
+# every later `up` (12-07: lab 10's recipe kept commitprobe, a 1 ms poll thread in DisplayHost, -10% box CPU per op). A stored
+# recipe is read without them, and the next `up` writes it back without them. Go's lifecycle.DiagnosticWords and
+# DiagnosticPrefixes are the same; test_dj_launch_recipe classifies every runner token as one of these or a setting.
+DIAGNOSTIC_TOKENS = frozenset({
+    'commitprobe', 'frameprobe', 'dmgprobe', 'dmgverify',   # lab 4 L4-0071, L4-0077/0078, L4-0083/0084 probes
+    'pacediag', 'daemondiag', 'ntdiag', 'diagverbs', 'ukmarkonly',   # diagnostic modes (pacing, daemons, notifications, verbs, C56)
+    'pastedlogs', 'fullrecord', 'monframes', 'monpng', 'audiowav',   # logs and captures (L2-SS-0012, L4-0129, C79)
+    'admitfull', 'noophold0', 'dmgoff', 'iosurfemu',   # A/B and experiment arms (L4-0090/0092, L4-0071, L4-0088, C66)
+    'cpu45', 'cpu47', 'cpuall',   # CPU pinning A/B arms that beat the per-device budget (users pass --cpus)
+    'pbrec',   # P99: records every toolchain step into the prebuilt store (kit build only)
+})
+DIAGNOSTIC_PREFIXES = ('logs.', 'debuglogs.')   # a daemon's os_log mirrored to its stderr (L2-LS-0001, t50)
+
+
+def _diagnostic(token: str) -> bool:
+    return token in DIAGNOSTIC_TOKENS or token.startswith(DIAGNOSTIC_PREFIXES)
+
+
+def _recipe_without_diagnostics(recipe: dict) -> dict:
+    """the recipe as an `up` may replay it: its variant without diagnostic tokens (no variant when nothing else is left)"""
+    variant = recipe.get('variant')
+    if not isinstance(variant, str) or not any(_diagnostic(t) for t in variant.split('+')):
+        return recipe
+    kept = '+'.join(t for t in variant.split('+') if t and not _diagnostic(t))
+    return {k: v for k, v in recipe.items() if k != 'variant'} | ({'variant': kept} if kept else {})
+
 
 def recipe_allowed(cfg: Config | SimpleNamespace, path: str | Path) -> bool:
     """A registry app's launch recipe is read or replaced by the account's own commands, never by a step of one."""
@@ -354,7 +382,8 @@ def launch_settings(path: str | Path, cfg: Config | SimpleNamespace | None = Non
         return {}
     recipe = _launch_settings(cfg, path, records).get('recipe')
     if isinstance(recipe, dict) and recipe_allowed(cfg, path):
-        return {'recipe': {k: v for k, v in recipe.items() if k != '_owner'}}   # a recipe a team box filed carries its adder: not shown
+        # a recipe a team box filed carries its adder: not shown
+        return {'recipe': _recipe_without_diagnostics({k: v for k, v in recipe.items() if k != '_owner'})}
     return {}
 
 
@@ -419,13 +448,23 @@ def save_recipe(cfg: Config | SimpleNamespace, app_path: str | Path, given: dict
     if not recipe_allowed(cfg, app_path):
         return None
     p = Path(app_path)
-    recipe = {k: given[k] for k in RECIPE_KEYS if given.get(k) not in (None, '')}
+    recipe = _recipe_without_diagnostics({k: given[k] for k in RECIPE_KEYS if given.get(k) not in (None, '')})
     prior = launch_settings(p, cfg).get('recipe')
-    if not recipe or (prior and {k: v for k, v in prior.items() if k != 'at'} == recipe):
-        return prior
-    recipe['at'] = int(now if now is not None else time.time())
+    if given.get('variant') and 'variant' not in recipe and prior and prior.get('variant'):
+        recipe['variant'] = prior['variant']   # a launch that asked only for diagnostics keeps the stored variant
     cur = _launch_settings(cfg, p)
-    cur['recipe'] = dict(recipe)
+    stale = isinstance(cur.get('recipe'), dict) and _recipe_without_diagnostics(cur['recipe']) != cur['recipe']
+    if not recipe or (prior and {k: v for k, v in prior.items() if k != 'at'} == recipe):
+        if not stale:
+            return prior
+        recipe = prior or {}   # an old record that kept diagnostic tokens is written back without them
+    else:
+        recipe['at'] = int(now if now is not None else time.time())
+    if {k for k in recipe if k != 'at'}:
+        cur['recipe'] = dict(recipe)
+    else:
+        cur.pop('recipe', None)
+        recipe = {}
     entry = app_entry(apps_dir(cfg), p)
     if entry is None:
         return None

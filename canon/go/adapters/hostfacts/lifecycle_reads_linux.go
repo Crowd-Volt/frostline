@@ -90,7 +90,8 @@ func readApp(owner, dir string, records map[string]ports.AppRecord) (lifecycle.A
 }
 
 // launchSettings is frostline_human.launch_settings: the recipe the store keeps for the app, without the `_owner` key a team box's
-// core wrote beside it (the adder it was filed for; every account has its own registry now); nil when there is none.
+// core wrote beside it (the adder it was filed for; every account has its own registry now) and without the diagnostic words
+// an older kit kept in its variant (an up never replays them); nil when there is none.
 func launchSettings(stored []byte) json.RawMessage {
 	var doc struct {
 		Recipe map[string]json.RawMessage `json:"recipe"`
@@ -102,6 +103,14 @@ func launchSettings(stored []byte) json.RawMessage {
 	for k, v := range doc.Recipe {
 		if k != "_owner" {
 			rest[k] = v
+		}
+	}
+	var variant string
+	if json.Unmarshal(rest["variant"], &variant) == nil {
+		if kept := lifecycle.WithoutDiagnostics(variant); kept == "" {
+			delete(rest, "variant")
+		} else if kept != variant {
+			rest["variant"], _ = json.Marshal(kept)
 		}
 	}
 	out, err := json.Marshal(map[string]any{"recipe": rest})
