@@ -1,0 +1,61 @@
+"""pr_check's report-only steps run in a process group of their own: a timeout ends the step's children too (port_loc.py
+--ledgers measures in a process pool, whose workers outlive a killed parent and keep a piped reader from ever seeing EOF)."""
+import importlib.util
+import os
+import select
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+CI = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('pr_check_under_group_test', CI / 'pr_check.py')
+PC = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(PC)
+
+# A slow step that starts a grandchild, as a process pool does, then hangs.
+SLOW = '''
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+open(sys.argv[1], 'w').write(str(child.pid))
+time.sleep(60)
+'''
+
+
+def gone(pid):
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] in 'ZX'   # a zombie waits for its reaper
+    except FileNotFoundError:
+        return True
+
+
+class Group(unittest.TestCase):
+    def test_a_timeout_ends_the_grandchild_and_the_pipe(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        pidfile = Path(temp.name) / 'grandchild'
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        try:
+            ended = PC.run_in_group([sys.executable, '-c', SLOW, str(pidfile)], 3, stdout=write)
+        finally:
+            os.close(write)
+        self.assertFalse(ended)
+        grandchild = int(pidfile.read_text())
+        deadline = time.monotonic() + 5
+        while not gone(grandchild) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        alive = not gone(grandchild)
+        if alive:
+            os.kill(grandchild, 9)    # the test's own grandchild, by PID
+        self.assertFalse(alive, 'the step timed out but its grandchild still runs')
+        self.assertEqual(select.select([read], [], [], 5)[0], [read], 'a reader of the step\'s output never sees EOF')
+        self.assertEqual(os.read(read, 1), b'')
+
+    def test_a_quick_step_says_it_ended(self):
+        self.assertTrue(PC.run_in_group([sys.executable, '-c', 'pass'], 30))
+
+
+if __name__ == '__main__':
+    unittest.main()

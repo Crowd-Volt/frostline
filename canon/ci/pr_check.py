@@ -302,6 +302,10 @@ def lint(env):
             rc = subprocess.run([sys.executable, str(ratchet), '--check'], cwd=REPO, env=env).returncode
             if rc:
                 return rc
+            # R2..R6 of DESIGN-simplify 5b in report mode: one line per ledger, never a failure yet. Measured 2026-12-07: 4-17 s
+            # with a warm Go build cache, 12-33 s with an empty one (gocx is built by `go run`), on a loaded 10-CPU box
+            if not run_in_group([sys.executable, str(ratchet), '--ledgers'], 120, cwd=REPO, env=env):
+                say('PR-CHECK ledgers (report mode): no report in 120 s')
         renames = REPO / 'canon/ci/rename_gate.py'
         if renames.is_file():
             rc = subprocess.run([sys.executable, '-B', str(renames)], cwd=REPO, env=env).returncode
@@ -440,6 +444,21 @@ def kill_group(p):
         os.killpg(p.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+def run_in_group(argv, timeout, **kwargs):
+    """Run ARGV in a session of its own; after TIMEOUT seconds (or on Ctrl-C) kill its whole group, not only ARGV: a process pool's
+    workers outlive a killed parent and hold its stdout open. True when it ended in time."""
+    p = subprocess.Popen(argv, start_new_session=True, **kwargs)
+    try:
+        p.wait(timeout)
+        return True
+    except subprocess.TimeoutExpired:
+        return False
+    finally:
+        if p.returncode is None:     # the leader is alive, so the group id is still ours
+            kill_group(p)
+            p.wait()
 
 
 # A job that is about to time out first prints every thread's stack, so a hang names its test and line: the kill leaves no
