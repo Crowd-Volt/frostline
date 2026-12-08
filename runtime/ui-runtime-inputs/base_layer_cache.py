@@ -726,16 +726,17 @@ def custody_verify(module, module_path, directory, digest, cache_dir, verdict_di
                 rec.pop('entries_split', None)
                 recheck_s = float(os.environ.get('FROSTLINE_CUSTODY_RECHECK_S', CUSTODY_RECHECK_S))
                 base_delay = float(os.environ.get('FROSTLINE_CUSTODY_CHECK_DELAY_S', CUSTODY_CHECK_DELAY_S))
+                walk = None if read_only else _RecheckWalk(directory, path, record)   # one walk per box; read-only launches walk alone
                 if recheck_s > 0 and 0 <= age_s < recheck_s and not record.get('inconclusive'):
                     # Fresh within the cooldown: do not run during startup/first-minute idle, but still schedule
                     # a check when the cooldown expires so a launch that stays up past the hour gets rechecked.
                     defer_s = max(base_delay, recheck_s - age_s)
-                    bg = _background_check(directory, record, path, revoke, delay_override=defer_s, recheck_s=recheck_s, read_only=read_only)
+                    bg = _background_check(directory, record, path, revoke, fingerprint_fn=walk, delay_override=defer_s, recheck_s=recheck_s, read_only=read_only)
                     bg['fresh_age_s'] = round(age_s, 1)
                 else:
                     # Overdue past 2 * recheck_s (e.g. short launches kept missing T+120s): shorten delay back to 20 s
                     delay = min(base_delay, 20.0) if (recheck_s > 0 and age_s >= 2 * recheck_s) else base_delay
-                    bg = _background_check(directory, record, path, revoke, delay_override=delay, recheck_s=0.0, read_only=read_only)
+                    bg = _background_check(directory, record, path, revoke, fingerprint_fn=walk, delay_override=delay, recheck_s=0.0, read_only=read_only)
                 info = {'fingerprint': record['fingerprint'], 'fingerprint_entries': record['entries'], 'key': record['key'],
                         'cache': 'custody', 'custody_established': record['established'],
                         'seconds': round(time.monotonic() - t0, 3), 'entries': 'lazy',
@@ -882,6 +883,8 @@ class _RenewalWalk:
 
     attempts = 1   # no retries: a retry would run past the window (see STALE_WINDOW_S); the next launch renews or walks
     lock_fd = None   # from a finished walk until settled(); None whenever a check is parked (a check that walks is not a sleeper)
+    joined = False   # the last call returned another launch's outcome: this check walked nothing, so it writes no confirmation
+    window = None    # how long after `admitted` a launch that does not walk waits for the walker (None: STALE_WINDOW_S)
 
     def __init__(self, directory, custody_path, record):
         self.directory, self.custody_path = str(directory), str(custody_path)
@@ -944,6 +947,7 @@ class _RenewalWalk:
                 else:
                     held = True
                 done = self.outcome()   # the walker may have finished just before the lock came free
+                self.joined = done is not None
                 if done is not None:
                     return done
                 if held:
@@ -953,8 +957,8 @@ class _RenewalWalk:
             finally:
                 if fd is not None:
                     os.close(fd)   # the lock goes with the descriptor; a walk that raised leaves nothing to wait for
-            if time.time() > self.admitted + STALE_WINDOW_S:
-                raise TimeoutError('the walk of another launch did not finish within this launch\'s window of %d s' % STALE_WINDOW_S)
+            if time.time() > self.admitted + (self.window or STALE_WINDOW_S):
+                raise TimeoutError('the walk of another launch did not finish within this launch\'s window of %d s' % (self.window or STALE_WINDOW_S))
             time.sleep(WALK_POLL_S)
 
     def settled(self):
@@ -963,6 +967,31 @@ class _RenewalWalk:
         fd, self.lock_fd = self.lock_fd, None
         if fd is not None:
             os.close(fd)
+
+
+class _RecheckWalk(_RenewalWalk):
+    """The due re-check's walk, one walker per record on the box like a renewal (density-2x r8, lab 10: 16 devices walked the shared
+    layer at once). Unlike a renewal: the re-check's retries, a window per attempt and as long as the walk may run, and only a
+    confirmation stamped since the attempt began counts (an older stamp is the check this one repeats: REV-custody-one-walk)."""
+    attempts = property(lambda self: CUSTODY_RETRIES)
+    window = 1860.0   # fingerprint()'s 1800 s timeout and a margin
+
+    def __call__(self):
+        self.admitted = time.time()
+        return super().__call__()
+
+    def outcome(self):
+        try:   # one read: this record, confirmed since this attempt began
+            cur = _load(Path(self.custody_path))
+            if isinstance(cur, dict) and cur.get('fingerprint') == self.fingerprint and cur.get('established', 0) >= self.admitted:
+                return self.fingerprint, self.entries
+        except (OSError, EOFError, ValueError, TypeError):
+            pass
+        got = super().outcome()
+        return got if got is not None and got[0] != self.fingerprint else None   # a revocation since the record was established
+
+    def _walk(self):
+        return fingerprint(self.directory, processes=1, nice=19, ionice_idle=True)
 
 
 def _renew_stale(module, module_path, directory, digest, cache_dir, record, custody_path, revoke, age_s, t0):
@@ -1063,7 +1092,7 @@ def _background_check(directory, record, custody_path, revoke, fingerprint_fn=No
         say({'confirmed': fp == record['fingerprint'], 'seconds': status['seconds'], 'entries': n})
         if fp == record['fingerprint']:
             status['state'] = 'confirmed'
-            if not read_only:
+            if not read_only and not getattr(fingerprint_fn, 'joined', False):   # only a walk confirms on disk (REV-custody-one-walk 2)
                 # the record on disk, not this launch's copy: another process may have renewed it already (keep its fields) or
                 # revoked and dropped it (never write it back)
                 try:

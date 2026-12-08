@@ -816,6 +816,95 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
         self.assertEqual((a['background']['state'], b['background']['state']), ('confirmed', 'confirmed'))
         self.assertEqual(started, [1])
 
+    # ---- the due re-check of a fresh record: one walk per box, every launch keeps its own verdict (density-2x round 8)
+    def due_launch(self, revoked=None):
+        env = {'FROSTLINE_CUSTODY_RECHECK_S': '1', 'FROSTLINE_CUSTODY_CHECK_DELAY_S': '0', 'FROSTLINE_CUSTODY_RETRY_S': '0'}
+        with mock.patch.dict(os.environ, env), mock.patch.object(blc, 'WALK_POLL_S', 0.05):
+            return self.custody(revoke=(revoked.append if hasattr(revoked, 'append') else revoked))
+
+    def test_due_rechecks_of_two_launches_walk_once_and_both_confirm(self):
+        self.custody()
+        self.age(5)   # past twice the 1 s re-check interval: the re-check is overdue, far inside the stale bound
+        gate, started = self.gated_walk()
+        _, a = self.due_launch()
+        self.assertTrue(self.until(lambda: started))   # the first launch's walk holds the lock
+        _, b = self.due_launch()
+        self.assertIsNot(a['background'], b['background'])
+        time.sleep(0.3)
+        self.assertEqual(started, [1])   # the second waits, it does not walk
+        gate.set()
+        self.wait_done(a)
+        self.wait_done(b)
+        self.assertEqual((a['background']['state'], b['background']['state']), ('confirmed', 'confirmed'))
+        self.assertEqual(started, [1])
+
+    def test_due_rechecks_of_two_launches_over_a_changed_layer_walk_once_and_both_are_stopped(self):
+        self.custody()
+        self.age(5)
+        (self.deep / 'f17.bin').write_bytes(b'TAMPERED-CONTENT')   # below the depth the admission looks at
+        gate, started = self.gated_walk()
+        first, second = [], []
+        _, a = self.due_launch(first)
+        self.assertTrue(self.until(lambda: started))
+        _, b = self.due_launch(second)
+        gate.set()
+        self.wait_done(a)
+        self.wait_done(b)
+        self.assertEqual(started, [1])
+        self.assertEqual((first, second), (['base layer fingerprint differs from its custody record'],) * 2)   # each stopped, once
+
+    def test_the_recheck_walk_keeps_its_retries_and_a_window_from_each_attempt(self):
+        self.custody()
+        cpath = blc._custody_path(self.verdict_dir, self.digest)
+        walk = blc._RecheckWalk(self.layer, cpath, blc._load(cpath))
+        self.assertEqual(walk.attempts, blc.CUSTODY_RETRIES)
+        walk.admitted = time.time() - 3 * blc.STALE_WINDOW_S   # the launch was admitted long ago
+        with mock.patch.object(blc, 'fingerprint', return_value=('f' * 64, 1)):
+            self.assertEqual(walk(), ('f' * 64, 1))   # not refused as past a window that ran from the admission
+        walk.settled()
+
+    def test_a_due_recheck_never_takes_a_stamp_from_before_its_attempt_as_its_confirmation(self):
+        # REV-custody-one-walk 1 (MEASURED by the reviewer): a launch's copy of the record is older than a stamp another process
+        # wrote before this check began; that stamp is the check this one repeats, so the layer is walked again and the change found
+        self.custody()
+        cpath = blc._custody_path(self.verdict_dir, self.digest)
+        record = dict(blc._load(cpath), established=time.time() - 3600)   # this launch's copy, read an hour ago
+        blc._store(cpath, dict(record, established=time.time() - 60))     # an earlier confirmation, after that copy
+        (self.deep / 'f17.bin').write_bytes(b'TAMPERED-CONTENT')
+        walk = blc._RecheckWalk(self.layer, cpath, record)
+        fp, _ = walk()
+        walk.settled()
+        self.assertFalse(walk.joined)
+        self.assertNotEqual(fp, record['fingerprint'])   # walked, and found the change
+
+    def test_a_check_that_joined_another_walk_writes_no_confirmation(self):
+        # REV-custody-one-walk 2: only a walk stamps `established`; a waiter's stamp read as confirmation by the next launch
+        self.custody()
+        cpath = blc._custody_path(self.verdict_dir, self.digest)
+        record = blc._load(cpath)
+
+        class Joined:
+            joined, attempts = True, 1
+
+            def __call__(self):
+                return record['fingerprint'], record['entries']
+        with mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_RETRY_S': '0'}):
+            status = blc._background_check(self.layer, record, cpath, None, fingerprint_fn=Joined(), delay_override=0)
+            self.assertTrue(self.until(lambda: status.get('done')))
+        self.assertEqual(status['state'], 'confirmed')
+        self.assertEqual(blc._load(cpath)['established'], record['established'])
+
+    def test_a_read_only_due_recheck_walks_alone_without_the_lock(self):
+        # REV-custody-one-walk 3: an overlay launch may not create the lock in the verdict directory; it walks as before
+        self.custody()
+        self.age(5)
+        with mock.patch.object(blc, '_RecheckWalk', side_effect=AssertionError('a read-only launch took the walk lock')):
+            env = {'FROSTLINE_CUSTODY_RECHECK_S': '1', 'FROSTLINE_CUSTODY_CHECK_DELAY_S': '0', 'FROSTLINE_CUSTODY_RETRY_S': '0'}
+            with mock.patch.dict(os.environ, env):
+                _, info = self.custody(read_only=True)
+        self.wait_done(info)
+        self.assertEqual(info['background']['state'], 'confirmed')
+
     def test_a_launch_admitted_in_the_gap_after_the_walk_revoked_is_stopped_without_its_own_walk(self):
         """the walk has decided and unlinked the record, its callbacks are still running; a launch that read the record before that
         is admitted now. It must not walk (about 2 minutes on a changed layer) but be stopped by what the walk settled."""
