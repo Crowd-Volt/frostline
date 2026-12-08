@@ -70,6 +70,30 @@ func Judge(before, after *Values, text, key string) Verdict {
 			changed = append(changed, field)
 		}
 	}
+	// The native text input focused before typing is the only native input the keys went to: a changed other one (an input
+	// that appeared holding the text, one the app moved focus to) is not judged. Without it, a native text input is judged
+	// before any other native node whose value changed with it (a scroll indicator's "0%" that came with a results list).
+	// Hosted and web fields, which the app's focus does not name, stay.
+	typed, known := before.Focused()
+	for _, keep := range []func(Field) bool{func(f Field) bool { return known && f == typed },
+		func(f Field) bool { return !known && f.Input }} {
+		if known || slices.ContainsFunc(changed, keep) {
+			changed = slices.DeleteFunc(changed, func(f Field) bool {
+				value, _ := after.Get(f)
+				return !keep(f) && !f.Hosted && !value.Web
+			})
+			break
+		}
+	}
+	// A secure field re-entered with a text as long as the old one shows as many bullets as before (iOS clears it on the first
+	// key): its keyed hash says whether it holds the text.
+	// A field that already held the text (the same hash before typing) is not proof: the keys may not have landed yet.
+	if value, seen := after.Get(typed); known && seen && key != "" && value.Hash != "" && IsSecure(value.Text) &&
+		runes(text) <= hashLimit && value.Hash == ValueHash(key, text) {
+		if held, _ := before.Get(typed); held.Hash != value.Hash {
+			return Verdict{Field: typed, State: Arrived, How: ByHash}
+		}
+	}
 	// Exact plaintext is stronger evidence than an unrelated secure field's changed bullet count.
 	for _, field := range changed {
 		if v := after.Text(field); v == text || v == before.Text(field)+text {

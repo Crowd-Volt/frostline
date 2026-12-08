@@ -202,6 +202,10 @@ type typed struct { //nolint:govet // read order
 	// display is the call's reader of the screen, opened by the first poll.
 	display       ports.Observer
 	displayFailed bool
+	// checkKey is the typed-field check's hash key, made before the read before typing.
+	checkKey string
+	// leadWait is how long the call waited for the app to take first keys typed alone into an empty field.
+	leadWait time.Duration
 }
 
 // typeFailure is a type call that failed: before any input, or with the field not holding the text. body is the whole reply

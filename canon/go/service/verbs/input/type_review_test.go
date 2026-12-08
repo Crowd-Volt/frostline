@@ -115,7 +115,7 @@ func TestAnInputWithAnUnknownEndIsNeverSentAgain(t *testing.T) {
 	for _, c := range []struct {
 		text, want string
 		caret      []int
-	}{{"", "ab", nil}, {"old ", "old ab", nil}, {"xy", "xaby", []int{1}}} {
+	}{{"", "a", nil}, {"old ", "old ab", nil}, {"xy", "xaby", []int{1}}} { // into an empty field the first key goes alone: not followed
 		f := field(c.text, c.caret...)
 		f.late = func(plan int) bool { return plan == 0 }
 		got := typeBox(t, f).run("one", "type", "ab")
@@ -156,12 +156,12 @@ func TestNoPathSendsAgainAfterAnUnknownEnd(t *testing.T) {
 	has(t, got, `"check":"unverified: outcome unknown`)
 
 	g := field("")
-	g.mangle = first("aper")
-	g.late = func(plan int) bool { return plan == 1 } // the backspaces
+	g.mangle = firstTry("aper")
+	g.late = func(plan int) bool { return plan == 2 } // the backspaces
 	lost := typeBox(t, g).run("one", "type", "appear")
 	g.landLate()
-	if g.plans != 2 {
-		t.Fatalf("%d plans, want the text and one run of backspaces", g.plans)
+	if g.plans != 3 {
+		t.Fatalf("%d plans, want the text (its first key, then the rest) and one run of backspaces", g.plans)
 	}
 	has(t, lost, `"ok":false`)
 	has(t, lost, `outcome unknown`)

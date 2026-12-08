@@ -51,6 +51,42 @@ type testField struct { //nolint:govet // read order
 	hosted  bool
 	devices int
 	stdin   string
+	// doubleStart: a plan of several characters that lands on an empty field has its first doubleStart typed twice, as UIKit
+	// did with keys that landed while Wikipedia took the first character of its search (lab 3, 12-08).
+	doubleStart int
+	// moves: once keys land, the app shows a list before the field: the field's node index moves and a scroll indicator with
+	// a value takes its old index.
+	moves, moved bool
+	// above: an empty text input shows above the field until keys land, then scrolls off; below: one of the same class shows
+	// below it once keys land (a form that scrolled).
+	above, below bool
+	// clearOnType: the first key clears the field (iOS, a secure field focused again); resignOnBackspace: the app ends
+	// editing on a backspace; focusLate: the focus mark shows only once keys land; holdReads: a plan's keys land only after
+	// this many tree reads.
+	clearOnType, resignOnBackspace, resigned, focusLate bool
+	holdReads                                           int
+	// belowText is what the input that shows below holds; resign: the app ends editing once keys land (no focus mark).
+	belowText string
+	resign    bool
+	// noFocus: an observer that marks neither each input's view nor the focused one.
+	noFocus bool
+	// next is a second input; once advanceAt characters are in the field, the app moves focus to it and later keys go there
+	// (an OTP's next box).
+	next      []rune
+	advanceAt int
+	advanced  bool
+	// viewID is the observer's number for the field's view (7 when unset).
+	viewID int
+	// drip: of each plan's characters only the first lands at once, the rest one per tree read (a starved app).
+	drip     bool
+	dripping []rune
+	// pauseAt: after this many characters dripped, the next lands only six reads (1.5 s) later.
+	pauseAt, dripped, paused int
+	// slowBackspaces: backspaces land one per tree read (a starved app).
+	slowBackspaces bool
+	backspacing    int
+	// animating is how many more times the display says an animation runs.
+	animating int
 
 	plans, typedPlans, backspaces int
 	forgot                        []model.PlanID
@@ -71,7 +107,26 @@ func field(text string, caret ...int) *testField {
 	return f
 }
 
+func (f *testField) view() int {
+	if f.viewID == 0 {
+		return 7
+	}
+	return f.viewID
+}
+
 func (f *testField) put(s []rune) {
+	if f.next != nil && !f.advanced && f.advanceAt > 0 {
+		if room := f.advanceAt - len(f.text); room <= len(s) {
+			f.text = slices.Concat(f.text[:f.start], s[:max(room, 0)], f.text[f.end:])
+			f.start += max(room, 0)
+			f.end = f.start
+			f.advanced, s = true, s[max(room, 0):]
+		}
+	}
+	if f.advanced {
+		f.next = append(f.next, s...)
+		return
+	}
 	f.text = slices.Concat(f.text[:f.start], s, f.text[f.end:])
 	f.start += len(s)
 	f.end = f.start
@@ -79,6 +134,13 @@ func (f *testField) put(s []rune) {
 
 func (f *testField) backspace() {
 	f.backspaces++
+	f.resigned = f.resigned || f.resignOnBackspace
+	if f.advanced { // focus moved: the backspace deletes from the other input
+		if len(f.next) > 0 {
+			f.next = f.next[:len(f.next)-1]
+		}
+		return
+	}
 	if f.start == f.end && f.start > 0 {
 		f.start--
 	}
@@ -123,6 +185,8 @@ func (f *testField) apply(steps []byte) {
 		case kind != gesture.KeyDown:
 		case command && usage == 4:
 			f.start, f.end = 0, len(f.text)
+		case usage == 42 && f.slowBackspaces:
+			f.backspacing++
 		case usage == 42:
 			f.backspace()
 		case usage == 40:
@@ -132,13 +196,56 @@ func (f *testField) apply(steps []byte) {
 			}
 		}
 	}
-	if len(typed) != 0 {
+	if len(typed) == 0 {
+		return
+	}
+	{
 		if f.mangle != nil {
 			typed = f.mangle(f.typedPlans, typed)
 		}
+		if f.clearOnType && f.typedPlans == 0 {
+			f.text, f.start, f.end = nil, 0, 0
+		}
 		f.typedPlans++
-		f.put(typed)
+		f.moved = f.moves || f.above || f.below || f.resign || f.focusLate
+		if f.holdReads > 0 {
+			typed, f.dripping = nil, append(f.dripping, typed...)
+		}
+		if f.doubleStart > 0 && len(f.text) == 0 && len(typed) > 1 {
+			typed = slices.Concat(typed[:min(f.doubleStart, len(typed))], typed)
+		}
+		if f.drip && len(typed) > 1 {
+			typed, f.dripping = typed[:1], append(f.dripping, typed[1:]...)
+		}
+		if len(typed) != 0 {
+			f.put(typed)
+		}
 	}
+}
+
+// dripOne lands one more character of a dripping plan.
+func (f *testField) dripOne() {
+	if f.holdReads > 0 && len(f.dripping) != 0 {
+		if f.holdReads--; f.holdReads == 0 {
+			f.put(f.dripping)
+			f.dripping = nil
+		}
+		return
+	}
+	if f.backspacing > 0 {
+		f.backspacing--
+		f.backspace()
+	}
+	if len(f.dripping) == 0 {
+		return
+	}
+	if f.pauseAt != 0 && f.dripped == f.pauseAt && f.paused < 6 {
+		f.paused++
+		return
+	}
+	f.put(f.dripping[:1])
+	f.dripping = f.dripping[1:]
+	f.dripped++
 }
 
 func (f *testField) shown() string {
@@ -152,6 +259,13 @@ func (f *testField) node(hash string) observe.Node {
 	yes := true
 	members := map[string]any{"i": 3, "cls": f.class, "field": true, "vis": true, "f": []float64{20, 100, 300, 40},
 		"c": []float64{170, 120}, "label": "Name", "empty": len(f.text) == 0}
+	if !f.noFocus { // the observer's number for this view, and its focus mark
+		members["fid"] = f.view()
+		if !f.unfocused && !f.unfocusedUntilTap && !f.advanced && (!f.resign || !f.moved) && !f.resigned &&
+			(!f.focusLate || f.moved) {
+			members["focus"] = true
+		}
+	}
 	value := f.shown()
 	if len(f.text) == 0 {
 		value = "Placeholder"
@@ -219,7 +333,39 @@ func (f *testField) Tree(_ context.Context, argument string, _ int, _ bool) (por
 	if f.noCaret {
 		caps = []string{"empty"}
 	}
-	return ports.TypingTree{Nodes: append([]observe.Node{f.node(hash)}, f.extra...), Caps: caps}, nil
+	f.dripOne()
+	node := f.node(hash)
+	nodes := []observe.Node{node}
+	input := func(id observe.NodeID, view int, text string, focus bool) observe.Node {
+		members := map[string]any{"empty": text == ""}
+		if !f.noFocus {
+			members["fid"] = view
+			if focus {
+				members["focus"] = true
+			}
+		}
+		raw, _ := json.Marshal(members)
+		value := text
+		if text == "" {
+			value = "Other"
+		}
+		return observe.Node{ID: id, Class: f.class, Field: true, Value: value, Raw: raw}
+	}
+	if f.above && !f.moved {
+		nodes = append([]observe.Node{input(1, 8, "", false)}, nodes...)
+	}
+	if f.below && f.moved {
+		nodes = append(nodes, input(node.ID+1, 9, f.belowText, false))
+	}
+	if f.next != nil { // the field focus may move to
+		nodes = append(nodes, input(node.ID+2, 10, string(f.next), f.advanced))
+	}
+	if f.moves && f.moved {
+		indicator := observe.Node{ID: node.ID, Class: "_UIScrollViewScrollIndicator", Value: "0%"}
+		node.ID += 6
+		nodes = []observe.Node{indicator, node}
+	}
+	return ports.TypingTree{Nodes: append(nodes, f.extra...), Caps: caps}, nil
 }
 
 func (f *testField) ForgetPlan(_ context.Context, plan model.PlanID) {
@@ -249,6 +395,13 @@ func (s *fieldScreen) Hits(_ context.Context, ids []observe.NodeID) (map[observe
 }
 func (s *fieldScreen) Activity(context.Context) (uint64, bool)             { return 0, false }
 func (s *fieldScreen) LastChangeAge(context.Context) (time.Duration, bool) { return time.Second, true }
+func (s *fieldScreen) AnimationPending(context.Context) bool {
+	if s.field.animating > 0 {
+		s.field.animating--
+		return true
+	}
+	return false
+}
 
 // typingDevice injects one plan into the field.
 type typingDevice struct { //nolint:govet // one value per plan
@@ -334,21 +487,287 @@ func first(got string) func(int, []rune) []rune {
 	}
 }
 
-func TestLostOrDoubledKeysInsideTheTextEraseNothing(t *testing.T) {
+// firstTry delivers got in place of the first try at a text typed into an empty field: its first key alone (plan 0), then the
+// rest (plan 1). Retypes are exact.
+func firstTry(got string) func(int, []rune) []rune {
+	return func(plan int, text []rune) []rune {
+		switch plan {
+		case 0:
+			return []rune(got)[:1]
+		case 1:
+			return []rune(got)[1:]
+		}
+		return text
+	}
+}
+
+func TestLostOrDoubledKeysInsideTheTextEraseNothingAndFail(t *testing.T) {
 	for _, c := range []struct{ text, got, after string }{{"hello", "hllo", "ahllob"}, {"x", "xx", "axxb"}} {
 		f := field("ab", 1)
 		f.mangle = first(c.got)
 		got := typeBox(t, f).run("one", "type", c.text)
-		has(t, got, `"check":"unverified: the typed text is not whole at one place beside the earlier text; nothing erased"`)
-		has(t, got, `"ok":true`)
+		has(t, got, `"ok":false`)
+		has(t, got, `"check":"mismatch: the typed text is not whole at one place beside the earlier text; nothing erased"`)
+		has(t, got, `"error":"verify"`)
 		holds(t, f, c.after, 0)
+		if got.outcome.Code != 10 {
+			t.Fatalf("exit %d, want 10 (a field that does not hold the text is never ok)", got.outcome.Code)
+		}
 	}
+}
+
+// 12-08 (lab 3, 8 Wikipedia devices): "70de7e0xy3zu6..." read back "70de7e70de7e0xy3zu6..." in 10 of 200 plans, 6 of them ok.
+func TestTheStartOfTheTextIsNeverTypedTwiceIntoAnEmptyField(t *testing.T) {
+	const text = "70de7e0xy3zu6tfj"
+	f := field("")
+	f.doubleStart = 6
+	f.animating = 3
+	got := typeBox(t, f).run("one", "type", text, "--via", "hid", "--clear")
+	has(t, got, `"injector":"done","ok":true,"check":"ok"`)
+	holds(t, f, text, 1) // --clear's backspace only
+	if f.typedPlans != 2 || f.animating != 0 {
+		t.Fatalf("%d plans typed text, animation asked until %d: want the first key alone, then the rest once the screen is quiet",
+			f.typedPlans, f.animating)
+	}
+}
+
+func TestARetypeIntoAnEmptyFieldNeverTypesTheStartTwice(t *testing.T) {
+	f := field("")
+	f.doubleStart = 3
+	f.mangle = func(plan int, text []rune) []rune {
+		if plan == 1 { // the rest after the first key loses one
+			return text[1:]
+		}
+		return text
+	}
+	got := typeBox(t, f).run("one", "type", "appear", "--via", "hid")
+	has(t, got, `"check":"ok after 1 retype"`)
+	holds(t, f, "appear", 5)
+}
+
+func TestAFieldWhoseNodeMovesIsStillTheFieldTyped(t *testing.T) {
+	for _, c := range []struct {
+		earlier, want string
+		backspaces    int
+	}{{"old ", "old appear", 5}, {"", "appear", 5}} {
+		f := field(c.earlier)
+		f.moves = true
+		lossy := 0 // the plan that types the text, or its rest after the first key into an empty field
+		if c.earlier == "" {
+			lossy = 1
+		}
+		f.mangle = func(plan int, text []rune) []rune {
+			if plan == lossy {
+				return text[1:]
+			}
+			return text
+		}
+		got := typeBox(t, f).run("one", "type", "appear", "--via", "hid")
+		has(t, got, `"check":"ok after 1 retype"`)
+		holds(t, f, c.want, c.backspaces)
+	}
+}
+
+// Review of #2386: backspaces that land one per read, for longer than a native field's clear deadline, are waited for.
+func TestARetypeWaitsForBackspacesStillLanding(t *testing.T) {
+	f := field("old ")
+	f.slowBackspaces = true
+	f.mangle = first("123456789ab")
+	got := typeBox(t, f).run("one", "type", "0123456789ab", "--via", "hid")
+	has(t, got, `"check":"ok after 1 retype"`)
+	holds(t, f, "old 0123456789ab", 11)
+}
+
+// Review of #2386: a text too long for one plan is refused before its first key, even into an empty field.
+func TestATextTooLongForAPlanSendsNoKey(t *testing.T) {
+	f := field("")
+	got := typeBox(t, f).run("one", "type", strings.Repeat("a", gesture.MaxSteps), "--via", "hid")
+	has(t, got, `split it`)
+	if f.plans != 0 {
+		t.Fatalf("%d plans before the refusal", f.plans)
+	}
+}
+
+// Review of #2386: a field is named by its place among the inputs only while the inputs are the same. An input above it that
+// scrolls off must not make the typed field read as that input, whose emptiness would prove the user's text this call's.
+func TestAnInputThatScrollsOffNeverMakesTheUsersTextOurs(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		below, focus bool
+	}{{"one scrolls off", false, true}, {"one scrolls off, one of its class scrolls in", true, true},
+		{"one scrolls off, observer without focus", false, false}, {"a swap, observer without focus", true, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := field("pp")
+			f.above, f.below, f.noFocus = true, c.below, !c.focus
+			got := typeBox(t, f).run("one", "type", "appear", "--via", "hid")
+			holds(t, f, "ppappear", 0)
+			if c.focus { // the focused field is the one typed into, wherever it moved
+				has(t, got, `"ok":true,"check":"ok"`)
+				return
+			}
+			has(t, got, `"ok":false`) // no proof which input it is: nothing erased, never ok
+		})
+	}
+}
+
+// Review of #2386 round 3: the app moves focus to the next input mid-text (an OTP's next box, holding text): nothing is
+// erased there or typed again, and the call fails.
+func TestFocusMovingToTheNextInputErasesNothingThere(t *testing.T) {
+	f := field("")
+	f.next, f.advanceAt = []rune("5551234"), 3
+	got := typeBox(t, f).run("one", "type", "123456", "--via", "hid")
+	has(t, got, `"ok":false`)
+	has(t, got, `no longer has focus; nothing erased or typed again`)
+	holds(t, f, "123", 0)
+	if string(f.next) != "5551234456" {
+		t.Fatalf("the next input holds %q", string(f.next))
+	}
+}
+
+// Review of #2386 round 3: an app that formats the text and ends editing still typed it: the call is ok.
+func TestAFieldThatFormatsAndEndsEditingIsOk(t *testing.T) {
+	f := field("")
+	f.resign = true
+	f.mangle = func(plan int, text []rune) []rune {
+		if plan == 1 {
+			return []rune("55) 123-4567")
+		}
+		return []rune("(5")
+	}
+	got := typeBox(t, f).run("one", "type", "5551234567", "--via", "hid")
+	has(t, got, `"ok":true,"check":"ok: the app changed the text`)
+	holds(t, f, "(555) 123-4567", 0)
+}
+
+// Review of #2386 round 3 (C): every key lost, while an input holding exactly the text appears: never ok, never typed again.
+func TestAnotherInputHoldingTheTextIsNotTheTypedField(t *testing.T) {
+	f := field("")
+	f.below, f.belowText = true, "a@b.co"
+	f.mangle = func(int, []rune) []rune { return nil }
+	got := typeBox(t, f).run("one", "type", "a@b.co", "--via", "hid")
+	has(t, got, `"ok":false`)
+	has(t, got, `the focused field shows none of the typed text; nothing typed again`)
+	if f.typedPlans != 2 || f.backspaces != 0 {
+		t.Fatalf("%d typing plans, %d backspaces", f.typedPlans, f.backspaces)
+	}
+}
+
+// Review of #2386 round 4: a password field focused again clears on the first key; a new one as long as the old shows as
+// many bullets. Its keyed hash proves the text.
+func TestASecureFieldReenteredWithAsManyCharactersIsOk(t *testing.T) {
+	f := field("pass")
+	f.secure, f.clearOnType, f.stdin = true, true, "word\n"
+	got := typeBox(t, f).run("one", "type", "--secret")
+	has(t, got, `"ok":true,"check":"ok","compare":"hash"`)
+	holds(t, f, "word", 0)
+}
+
+// Review of #2386 round 5: a focused password field whose keyed hash shows it does not hold the text is never ok, and one that
+// already held the text before typing is not proof the keys arrived.
+func TestAPasswordFieldNotHoldingTheTextIsNeverOk(t *testing.T) {
+	f := field("pass")
+	f.secure, f.stdin = true, "word\n"
+	f.mangle = func(int, []rune) []rune { return nil } // every key lost
+	got := typeBox(t, f).run("one", "type", "--secret")
+	has(t, got, `"ok":false`)
+	holds(t, f, "pass", 0)
+	// It held the text already: not proof the keys arrived, so not judged on the first read; after the wait it holds the
+	// text, which is said as unverified (round 6: re-entering the same password, cleared by its first key, is not a failure).
+	for _, lost := range []bool{true, false} {
+		g := field("word")
+		g.secure, g.clearOnType, g.stdin = true, !lost, "word\n" // a key that arrives clears it
+		if lost {
+			g.mangle = func(int, []rune) []rune { return nil }
+		}
+		got := typeBox(t, g).run("one", "type", "--secret")
+		has(t, got, `"ok":true,"check":"unverified: the focused password field holds the text, as it did before typing"`)
+		holds(t, g, "word", 0)
+	}
+}
+
+// Review of #2386 round 5: the same on the echo path (two devices up), a secure field included.
+func TestAnEchoIntoAFocusedPasswordFieldThatShowsNothingFails(t *testing.T) {
+	f := field("pass")
+	f.secure, f.devices, f.stdin = true, 2, "word\n"
+	f.mangle = func(int, []rune) []rune { return nil }
+	got := typeBox(t, f).run("one", "type", "--secret")
+	has(t, got, `"ok":false,"error":"verify","check":"opaque input: the focused field shows none of the typed text`)
+}
+
+// Review of #2386 round 4: a secret echoed key by key (two devices up) whose focused field shows none of it is never ok.
+func TestAnEchoIntoAFocusedFieldThatShowsNothingFails(t *testing.T) {
+	f := field("")
+	f.devices, f.hosted, f.stdin = 2, false, "word\n"
+	f.mangle = func(int, []rune) []rune { return nil }
+	got := typeBox(t, f).run("one", "type", "--secret")
+	has(t, got, `"ok":false,"error":"verify","check":"opaque input: the focused field shows none of the typed text`)
+}
+
+// Review of #2386 round 4: the app ends editing while the field is cleared: no more backspaces, no retype.
+func TestFocusLostWhileClearingStopsTheRetype(t *testing.T) {
+	f := field("")
+	f.slowBackspaces, f.resignOnBackspace = true, true
+	f.mangle = firstTry("123456789ab")
+	got := typeBox(t, f).run("one", "type", "0123456789ab", "--via", "hid")
+	has(t, got, `"ok":false`)
+	has(t, got, `lost focus while it was cleared; nothing erased or typed again after that`)
+	if f.plans != 3 {
+		t.Fatalf("%d plans, want the first key, the rest and one run of backspaces", f.plans)
+	}
+}
+
+// Review of #2386 round 4: a field focused only once keys landed is not proved the one typed into: nothing erased.
+func TestAFocusMarkSeenOnlyAfterTypingProvesNothing(t *testing.T) {
+	f := field("old ")
+	f.focusLate = true
+	f.mangle = first("ppear")
+	got := typeBox(t, f).run("one", "type", "appear", "--via", "hid")
+	has(t, got, `"ok":false`)
+	holds(t, f, "old ppear", 0)
+}
+
+// Review of #2386 round 4: a starved app whose keys all land five seconds late is waited for, not failed.
+func TestKeysThatAllLandLateAreWaitedFor(t *testing.T) {
+	f := field("x")
+	f.holdReads = 20
+	got := typeBox(t, f).run("one", "type", "abcd", "--via", "hid")
+	has(t, got, `"injector":"done","ok":true,"check":"ok"`)
+	holds(t, f, "xabcd", 0)
+}
+
+// Review of #2386 (B): an input appearing elsewhere does not fail a type that arrived whole into a field with text.
+func TestAnInputAppearingElsewhereDoesNotFailAWholeType(t *testing.T) {
+	f := field("ab")
+	f.below = true
+	f.moves = false
+	got := typeBox(t, f).run("one", "type", "xy", "--via", "hid")
+	has(t, got, `"ok":true,"check":"ok"`)
+	holds(t, f, "abxy", 0)
+}
+
+// 12-08 (lab 3): 95 of 200 fields were still filling when the check judged them, and whole 3 s later.
+func TestKeysStillLandingAreWaitedForNotRetyped(t *testing.T) {
+	f := field("x")
+	f.drip = true
+	got := typeBox(t, f).run("one", "type", "0123456789abcdef", "--via", "hid")
+	has(t, got, `"injector":"done","ok":true,"check":"ok"`)
+	holds(t, f, "x0123456789abcdef", 0)
+
+	// keys that stop landing for longer than a native field's still window, then go on: still waited for
+	g := field("x")
+	g.drip, g.pauseAt = true, 4
+	got = typeBox(t, g).run("one", "type", "0123456789", "--via", "hid")
+	has(t, got, `"injector":"done","ok":true,"check":"ok"`)
+	holds(t, g, "x0123456789", 0)
 }
 
 func TestLostKeysAreRetypedAndOnlyTheyAreDeleted(t *testing.T) {
 	for _, c := range []struct{ earlier, want string }{{"old ", "old appear"}, {"", "appear"}} {
 		f := field(c.earlier)
 		f.mangle = first("aper")
+		if c.earlier == "" {
+			f.mangle = firstTry("aper")
+		}
 		got := typeBox(t, f).run("one", "type", "appear")
 		has(t, got, `"check":"ok after 1 retype"`)
 		has(t, got, `"retype_gap_ms":120`)
@@ -358,7 +777,12 @@ func TestLostKeysAreRetypedAndOnlyTheyAreDeleted(t *testing.T) {
 
 func TestAFieldThatKeepsLosingKeysFailsAfterTwoRetypes(t *testing.T) {
 	f := field("")
-	f.mangle = func(_ int, text []rune) []rune { return text[:len(text)-2] }
+	f.mangle = func(_ int, text []rune) []rune { // the rest after the first key loses two
+		if len(text) < 3 {
+			return text
+		}
+		return text[:len(text)-2]
+	}
 	got := typeBox(t, f).run("one", "type", "appear")
 	has(t, got, `"ok":false`)
 	has(t, got, `"check":"mismatch: the field holds 4 characters where 6 were typed, after 2 retypes (other characters)","compare":"content","error":"verify"`)
@@ -375,7 +799,7 @@ func TestASecureFieldWithTextIsNeverErased(t *testing.T) {
 		f.mangle = first("wrd")
 		got := typeBox(t, f).run("one", "type", "--secret")
 		has(t, got, `"text":"<secret: 4 chars>","via":"hid"`)
-		has(t, got, `"check":"unverified:`)
+		has(t, got, `"ok":false,"check":"mismatch: the typed text is not whole at one place beside the earlier text; nothing erased"`)
 		has(t, got, `"field_secure":true`)
 		if len(f.text) != 7 || f.backspaces != 0 {
 			t.Fatalf("the field holds %d characters after %d backspaces", len(f.text), f.backspaces)
@@ -496,7 +920,9 @@ func TestAHostedFieldWithTwoDevicesUpEchoesEveryCharacter(t *testing.T) {
 func TestNoCheckAndNoVerifyOnlySendTheKeys(t *testing.T) {
 	f := field("")
 	got := typeBox(t, f).run("one", "type", "abc", "--no-check", "--no-verify", "--no-settle")
-	has(t, got, `"text":"abc","via":"hid","plan":1,"injector":"done","ok":true,"field_secure":false,"cmd":"type"`)
+	// into an empty field the first key goes alone, then the rest: two plans
+	has(t, got, `"text":"abc","via":"hid","plan":2,"injector":"done","ok":true,"lead_ms":`)
+	has(t, got, `"field_secure":false,"cmd":"type"`)
 	holds(t, f, "abc", 0)
 }
 

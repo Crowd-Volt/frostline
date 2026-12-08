@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -32,6 +33,7 @@ const (
 	checkAsyncRune  = 250 * time.Millisecond
 	checkAsyncMax   = 15 * time.Second
 	checkEvery      = 250 * time.Millisecond
+	checkNone       = 8 * time.Second        // the least a focused field that shows none of the text is waited for
 	checkHosted     = 500 * time.Millisecond // a hosted web field's read runs a script in WebContent
 	clearPause      = 400 * time.Millisecond
 	backspaceUsage  = 42
@@ -58,6 +60,56 @@ func settleDeadline(field typing.Field, value typing.Value, chars int) time.Dura
 		return checkApp
 	}
 	return min(checkAsyncMax, checkAsyncBase+time.Duration(chars)*checkAsyncRune)
+}
+
+// hashed reports a read that has field's keyed hash.
+func hashed(values *typing.Values, field typing.Field) bool {
+	value, _ := values.Get(field)
+	return value.Hash != ""
+}
+
+// holdsByHash reports a read whose keyed hash of field is the text's.
+func holdsByHash(values *typing.Values, field typing.Field, key, text string) bool {
+	value, _ := values.Get(field)
+	return value.Hash != "" && value.Hash == typing.ValueHash(key, text)
+}
+
+// noneArrived is the check of a focused field that shows none of the typed text after noneDeadline: the keys may still land.
+const noneArrived = "mismatch: the focused field shows none of the typed text; nothing typed again. " +
+	"Look at the field before typing again"
+
+// noneDeadline is how long a focused field that shows none of the text is waited for: a starved app's first keys.
+func noneDeadline(chars int) time.Duration { return max(checkNone, lateDeadline(chars)) }
+
+// lateDeadline is how long a native field whose keys are still landing is waited for: as a web field's.
+func lateDeadline(chars int) time.Duration {
+	return min(checkAsyncMax, checkAsyncBase+time.Duration(chars)*checkAsyncRune)
+}
+
+// landing reports a plain field that grew from one read to the next and still holds what it held before typing followed by
+// the start of the text: keys of this call are still arriving (MEASURED 12-08, 8 devices: 95 of 200 fields were still
+// filling 1.5 s after the injector's end, and whole 3 s later).
+func landing(before *typing.Values, field typing.Field, last, now typing.Value, text string) bool {
+	earlier, seen := before.Get(field)
+	if !seen || typing.IsSecure(now.Text) {
+		return false
+	}
+	grew, ok := strings.CutPrefix(now.Text, earlier.Text)
+	return ok && utf8.RuneCountInString(now.Text) > utf8.RuneCountInString(last.Text) && strings.HasPrefix(text, grew)
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 func round2(seconds float64) float64 { return float64(int64(seconds*100+0.5)) / 100 }
@@ -120,7 +172,10 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 	}
 	text, secret := t.call.text, t.call.secret
 	length := utf8.RuneCountInString(text)
-	key := hex.EncodeToString(newSalt()) // this check's own hash key, never written to a report
+	key := t.checkKey // this check's own hash key, never written to a report
+	if key == "" {
+		key = hex.EncodeToString(newSalt())
+	}
 	retyped, pid, gap := 0, 0, int64(0)
 	var waited []float64
 	paced := func() {
@@ -141,7 +196,7 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 		began := t.now()
 		limit, since := checkApp, began
 		var last typing.Value
-		haveLast := false
+		haveLast, landed := false, false
 		for { // the field updates on the app's (or the hosted process's) main thread: allow it a moment
 			if pid != 0 {
 				t.poll(ctx, checkHosted)
@@ -180,16 +235,25 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 				value, _ := after.Get(verdict.Field)
 				limit = settleDeadline(verdict.Field, value, length)
 				if !haveLast || value.Text != last.Text {
+					if haveLast && landing(before, verdict.Field, last, value, text) {
+						landed = true
+					}
 					last, haveLast, since = value, true, t.now()
 				} else {
 					still := checkStill
-					if async(verdict.Field, value) {
+					if async(verdict.Field, value) || landed { // a starved app pauses longer between keys still to land
 						still = checkAsyncStill
 					}
 					if t.now().Sub(since) >= still {
 						break // a field that stopped changing: judge it now
 					}
 				}
+			}
+			if landed { // keys still landing on a starved app: judged once the field is still, not at the native deadline
+				limit = max(limit, lateDeadline(length))
+			}
+			if _, known := before.Focused(); known && verdict.State == typing.NoField {
+				limit = max(limit, noneDeadline(length)) // the field the keys went to shows none yet: a starved app's first keys
 			}
 			if t.now().Sub(began) >= limit {
 				break
@@ -201,6 +265,22 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 			return nil
 		}
 		if verdict.State == typing.NoField {
+			if typed, known := before.Focused(); known && typing.IsSecure(after.Text(typed)) && holdsByHash(after, typed, key, text) {
+				// a password field focused again clears on the first key: the same text typed again leaves the same hash. It
+				// holds the text; whether these keys put it there cannot be told
+				body.set("check", "unverified: the focused password field holds the text, as it did before typing")
+				return nil
+			}
+			if typed, known := before.Focused(); known && (!typing.IsSecure(after.Text(typed)) || hashed(after, typed)) {
+				// the field the keys went to is known and shows none of them: never ok, and not typed again (they may still land).
+				// A secure field may show as many bullets as before (iOS clears it on the first key): only its keyed hash, which
+				// did not match the text (Judge), proves it does not hold it.
+				body.set("ok", false)
+				body.set("check", noneArrived)
+				body.set("error", "verify")
+				body.set("settle_s", waited)
+				return nil
+			}
 			body.set("check", "unverified: no field in the tree changed (a web view or a field outside the tree)")
 			return nil
 		}
@@ -210,6 +290,10 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 		own, proved := typing.OwnChars(earlier.Text, hadEarlier, value.Text) // never delete what this type did not put there
 		// a selection takes characters away as the keys add theirs: the count above is not what this type put there
 		proved = proved && !t.selected.selects()
+		// a native input is proved the one typed into only as the view the observer saw focused before typing: its place in the
+		// tree is not proof (review of #2386: a same-class input that scrolled off gave its place, and its emptiness, to the
+		// typed field), nor is a focus mark alone (focus moves: an OTP's next box)
+		proved = proved && (!field.Input || before.HasFocus(field))
 		if proved && earlier.Text != "" && !typing.IsSecure(value.Text) && typing.Inserted(earlier.Text, value.Text, text) &&
 			!t.selected.rulesOutSelection(field, value, earlier.Text) {
 			// "Price: 10" typed "100" and the field reads "Price: 100": a replaced selection, or two lost keys
@@ -236,22 +320,23 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 			paced()
 			return nil
 		}
-		if !proved {
-			if earlier.Text != "" && !typing.IsSecure(value.Text) && typing.Inserted(earlier.Text, value.Text, text) {
-				body.set("check", "ok") // the keys replaced a selection
-				body.set("compare", typing.ByInsertion)
-				return nil
-			}
-			body.set("check", "unverified: the typed text is not whole at one place beside the earlier text; nothing erased")
-			unwritten(verdict.How)
-			return nil
-		}
 		failed := func(check string) {
 			body.set("ok", false)
 			body.set("check", check)
 			unwritten(verdict.How)
 			body.set("error", "verify")
 			body.set("settle_s", waited)
+		}
+		if !proved {
+			if earlier.Text != "" && !typing.IsSecure(value.Text) && typing.Inserted(earlier.Text, value.Text, text) {
+				body.set("check", "ok") // the keys replaced a selection
+				body.set("compare", typing.ByInsertion)
+				return nil
+			}
+			// the field changed and does not hold the text: never ok (12-08: a doubled start of the text read ok), and nothing
+			// this type cannot prove it put there is deleted
+			failed("mismatch: the typed text is not whole at one place beside the earlier text; nothing erased")
+			return nil
 		}
 		if retyped >= typeRetypes {
 			others := ""
@@ -260,6 +345,12 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 			}
 			failed(fmt.Sprintf("mismatch: the field holds %d characters where %d were typed, after %d retypes%s",
 				verdict.Count, length, retyped, others))
+			return nil
+		}
+		if field.Input && !after.HasFocus(field) {
+			// the app moved focus (an OTP's next box, a form's next field): a backspace or a key now goes elsewhere
+			failed(fmt.Sprintf("mismatch: the field held %d of %d characters and no longer has focus; nothing erased or typed again",
+				verdict.Count, length))
 			return nil
 		}
 		retyped++
@@ -277,15 +368,33 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 		}
 		t.pause(ctx, clearPause)
 		cleared, read := t.values(ctx, "", pid)
-		// the backspaces are applied as late as the keys were: wait for the field to empty
+		// the backspaces are applied as late as the keys were: wait for the field to empty, for longer while it is still changing
+		// (MEASURED 12-08: on a starved app the backspaces landed after the native deadline and an emptied field read as not
+		// cleared)
 		wait := func(chars int) {
-			end := t.now().Add(settleDeadline(field, value, chars))
+			began := t.now()
+			end, shown := began.Add(settleDeadline(field, value, chars)), cleared.Text(field)
 			for ctx.Err() == nil && read && !emptied(cleared, before, field) && t.now().Before(end) {
 				t.poll(ctx, checkEvery)
 				cleared, read = t.values(ctx, "", pid)
+				if now := cleared.Text(field); read && now != shown {
+					shown = now
+					end = maxTime(end, minTime(t.now().Add(checkAsyncStill), began.Add(lateDeadline(chars))))
+				}
 			}
 		}
 		wait(verdict.Count + 2)
+		lostFocus := func() bool { // the app moved focus while the field was cleared: a backspace or a key now goes elsewhere
+			if field.Input && read && !cleared.HasFocus(field) {
+				failed(fmt.Sprintf("mismatch: the field held %d of %d characters and lost focus while it was cleared; nothing "+
+					"erased or typed again after that", verdict.Count, length))
+				return true
+			}
+			return false
+		}
+		if lostFocus() {
+			return nil
+		}
 		if read && !emptied(cleared, before, field) && earlier.Text == "" {
 			// keys still landing after the judgment leave more than was counted. The field held nothing before this call, so
 			// all it holds now is this call's: delete it once more, and wait again
@@ -303,7 +412,10 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 			failed(fmt.Sprintf("mismatch: the field held %d of %d characters and could not be cleared", verdict.Count, length))
 			return nil
 		}
-		again, err := t.keys(ctx, gesture.PlanText(keys, gap), secret)
+		if lostFocus() {
+			return nil
+		}
+		again, err := t.typeKeys(ctx, keys, gap, secret, !secret && earlier.Text == "")
 		if err != nil {
 			return err
 		}
@@ -413,7 +525,11 @@ func (t *typed) echo(ctx context.Context, body *fields, keys []gesture.TextKey, 
 			secureAt := found && typing.IsSecure(after.Text(at))
 			if !ok && !expanded && !secureAt {
 				// a formatting field ("(2" for "2") echoes the typed letters and digits
-				if j, hit := typing.FormattedEcho(before, after, prefix, t.call.text, field); hit {
+				in := field
+				if typed, known := before.Focused(); in == nil && known { // only the field the keys went to
+					in = &typed
+				}
+				if j, hit := typing.FormattedEcho(before, after, prefix, t.call.text, in); hit {
 					at, ok, found, formatted = j, true, true, true
 				}
 			}
@@ -500,6 +616,10 @@ func (t *typed) unobserved(ctx context.Context, body *fields, keys []gesture.Tex
 		if !t.now().Before(end) {
 			if verdict.State != typing.NoField {
 				opaque(body, "final echo mismatch; input not replayed")
+				return nil
+			}
+			if _, known := before.Focused(); known { // a field that did not change at all took none of it, secure or not
+				opaque(body, "the focused field shows none of the typed text; input not replayed")
 				return nil
 			}
 			body.set("ok", true)

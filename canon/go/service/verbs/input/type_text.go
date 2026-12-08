@@ -5,6 +5,7 @@ package inputverbs
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -253,7 +254,8 @@ func (t *typed) text(ctx context.Context) (*fields, error) {
 	}
 	var before *typing.Values
 	if t.call.check {
-		before, _ = t.values(ctx, "", 0)
+		t.checkKey = hex.EncodeToString(newSalt()) // the check's own hash key, never written to a report: a secure field's
+		before, _ = t.values(ctx, t.checkKey, 0)   // hash before typing tells a field that already held the text
 	}
 	if t.call.check && before != nil && t.echoes(ctx, before) {
 		if err := t.echo(ctx, body, keys, before); err != nil {
@@ -268,7 +270,11 @@ func (t *typed) text(ctx context.Context) (*fields, error) {
 	if t.call.check && before != nil {
 		t.selected = t.caretBefore(ctx, before)
 	}
-	done, err := t.keys(ctx, gesture.PlanText(keys, keyGapMS), secret)
+	empty := false
+	if shown := held.value(); !secret && shown != nil && *shown == "" {
+		empty = true
+	}
+	done, err := t.typeKeys(ctx, keys, keyGapMS, secret, empty)
 	if err != nil {
 		return nil, err
 	}
@@ -280,6 +286,9 @@ func (t *typed) text(ctx context.Context) (*fields, error) {
 		if err := t.checkField(ctx, body, keys, before, done.done()); err != nil {
 			return nil, err
 		}
+	}
+	if empty && len(keys) > 1 { // the waits for the app to take a first key alone, retypes included
+		body.set("lead_ms", t.leadWait.Round(time.Millisecond).Milliseconds())
 	}
 	if t.call.verify {
 		t.pause(ctx, verifyPause)
@@ -357,6 +366,67 @@ func (t *typed) insert(ctx context.Context) (*fields, error) {
 	}
 	body.set("field_secure", fieldSecure)
 	return body, nil
+}
+
+// Into an empty field the first key goes alone and the rest once the app has taken it. MEASURED (lab 3, sealed 4.38.33.1, 8
+// Wikipedia devices, `type --clear` of 30 characters into the search field, 200 plans an arm): the whole text as one plan
+// typed the start of the text twice in 10 plans ("70de7e" + "70de7e0xy3zu6..."; the injector sent each key once: UIKit typed
+// again the keys that landed while the app took its first character); the first key alone, then the rest once the field
+// showed it and a second passed, in none of 200 (and in none of 800 with three seconds).
+const (
+	leadEcho  = 5 * time.Second        // how long the first key's echo is waited for
+	leadQuiet = 500 * time.Millisecond // the display unchanged this long, with no animation running, is an app that took it
+	leadWait  = time.Second            // how long the app is waited for once the field shows the key (a blinking caret keeps
+	// the display from going quiet, so a lead takes this long: MEASURED 12-08, none of 200 duplicated at 1 s, none of 800 at 3 s)
+	leadPoll = 50 * time.Millisecond
+)
+
+// typeKeys types keys, each once: one plan, or into an empty field (lead) the first key alone, then the rest once the field
+// shows it and the screen is quiet. A first key whose end the injector did not report is not followed by the rest.
+func (t *typed) typeKeys(ctx context.Context, keys []gesture.TextKey, gap int64, secret, lead bool) (injected, error) {
+	whole := gesture.PlanText(keys, gap)
+	if !lead || len(keys) < 2 || len(whole) > gesture.MaxSteps { // a text too long for one plan is refused before any key
+		return t.keys(ctx, whole, secret)
+	}
+	first, err := t.keys(ctx, gesture.PlanText(keys[:1], gap), secret)
+	if err != nil || !first.done() {
+		return first, err
+	}
+	t.led(ctx)
+	return t.keys(ctx, gesture.PlanText(keys[1:], gap), secret)
+}
+
+// led waits until the focused field shows a character (at most leadEcho), then until the display has been quiet leadQuiet (at
+// most leadWait). A device whose display cannot say waits leadQuiet past the echo.
+func (t *typed) led(ctx context.Context) {
+	began := t.now()
+	defer func() { t.leadWait += t.now().Sub(began) }()
+	end := t.now().Add(leadEcho)
+	for {
+		if found, err := t.query(ctx); err == nil && found.focused() {
+			if shown := found.value(); shown != nil && *shown != "" {
+				break
+			}
+		}
+		if ctx.Err() != nil || !t.now().Before(end) {
+			return // no echo: the rest goes now, and the check judges what arrived
+		}
+		t.poll(ctx, leadPoll)
+	}
+	end = t.now().Add(leadWait)
+	for ctx.Err() == nil && t.now().Before(end) {
+		t.poll(ctx, leadPoll)
+		if t.display == nil {
+			t.pause(ctx, leadQuiet)
+			return
+		}
+		if age, known := t.display.LastChangeAge(ctx); !known {
+			t.pause(ctx, leadQuiet)
+			return
+		} else if age >= leadQuiet && !t.display.AnimationPending(ctx) {
+			return
+		}
+	}
 }
 
 // paced is the acknowledged fill of a controlled field: ok only when the field shows the whole text (exactly, or with
