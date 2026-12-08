@@ -1,7 +1,6 @@
 """Check CLI Python against the locked tools and the existing debt allowances."""
 
 import argparse
-import ast
 import json
 import os
 import subprocess
@@ -13,17 +12,8 @@ BASELINE = Path("canon/ci/cli_quality_baseline.json")
 ENTRYPOINT = "canon/stack/tools/frostline.py"
 SERVICE_CORE = "canon/stack/tools/frostline_core.py"
 TOOLS = "canon/stack/tools"
-DOMAIN = f"{TOOLS}/frostline_domain"
-DIAGRAMS = "canon/ci/core_state_diagrams.py"
-SOURCES = (TOOLS, "canon/ci/cli_quality.py", DIAGRAMS)
+SOURCES = (TOOLS, "canon/ci/cli_quality.py")
 TY_SEARCH = ("--extra-search-path", TOOLS)
-STRICT_SOURCES = (
-    DOMAIN,
-    f"{TOOLS}/frostline_service",
-    f"{TOOLS}/tests/test_core_v2_domain.py",
-    f"{TOOLS}/tests/test_core_v2_machines.py",
-    DIAGRAMS,
-)
 UV = ("uv", "run", "--locked", "--python", "3.12", "--no-python-downloads")
 
 type Allowances = dict[str, dict[str, int]]
@@ -76,100 +66,6 @@ def increased(current: Allowances, previous: Allowances) -> list[str]:
     ]
 
 
-def immutable_expression(node: ast.expr) -> bool:
-    if isinstance(node, (ast.Constant, ast.Name)):
-        return True
-    if isinstance(node, ast.Attribute):
-        return immutable_expression(node.value)
-    if isinstance(node, ast.Tuple):
-        return all(immutable_expression(item) for item in node.elts)
-    if isinstance(node, ast.BinOp) and isinstance(
-        node.op, (ast.BitOr, ast.Add, ast.Sub, ast.Pow)
-    ):
-        return immutable_expression(node.left) and immutable_expression(node.right)
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-        return node.func.id in {
-            "NewType",
-            "TypeVar",
-            "auto",
-            "frozenset",
-            "MonotonicNS",
-            "index_transitions",
-        } and all(
-            immutable_expression(item)
-            for item in (*node.args, *(keyword.value for keyword in node.keywords))
-        )
-    return False
-
-
-PURE_IMPORTS = frozenset(
-    {
-        "collections",
-        "dataclasses",
-        "enum",
-        "frostline_domain",
-        "math",
-        "types",
-        "typing",
-    }
-)
-
-
-def domain_violations(source: str) -> list[tuple[int, str]]:
-    tree = ast.parse(source)
-    findings = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Global):
-            findings.append((node.lineno, "global mutation"))
-        if isinstance(node, ast.Import | ast.ImportFrom):
-            names = (
-                (item.name for item in node.names)
-                if isinstance(node, ast.Import)
-                else (node.module or "",)
-            )
-            for name in names:
-                if name.split(".", 1)[0] not in PURE_IMPORTS:
-                    findings.append((node.lineno, f"non-domain import {name}"))
-
-    scopes = [
-        tree.body,
-        *(node.body for node in ast.walk(tree) if isinstance(node, ast.ClassDef)),
-    ]
-    for body in scopes:
-        for node in body:
-            if isinstance(node, (ast.Assign, ast.AnnAssign)):
-                targets = (
-                    node.targets if isinstance(node, ast.Assign) else [node.target]
-                )
-                if any(not isinstance(target, ast.Name) for target in targets) or (
-                    node.value is not None and not immutable_expression(node.value)
-                ):
-                    findings.append((node.lineno, "mutable binding"))
-            elif isinstance(node, ast.FunctionDef):
-                defaults = (*node.args.defaults, *node.args.kw_defaults)
-                if any(
-                    value is not None and not immutable_expression(value)
-                    for value in defaults
-                ):
-                    findings.append((node.lineno, "mutable default"))
-            elif not isinstance(
-                node,
-                (ast.ClassDef, ast.FunctionDef, ast.Import, ast.ImportFrom, ast.Pass),
-            ) and not (
-                isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
-            ):
-                findings.append((node.lineno, "dynamic binding"))
-    return sorted(findings)
-
-
-def mutable_domain_bindings() -> list[str]:
-    return [
-        f"{path.relative_to(ROOT)}:{line}: {reason}"
-        for path in sorted((ROOT / DOMAIN).rglob("*.py"))
-        for line, reason in domain_violations(path.read_text())
-    ]
-
-
 def check() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -199,20 +95,6 @@ def check() -> int:
                 print("CLI quality FAIL: baseline allowances increased")
                 print("\n".join(growth))
                 return 1
-    mutable = mutable_domain_bindings()
-    if mutable:
-        print("CLI quality FAIL: domain module has a mutable or dynamic binding")
-        print("\n".join(mutable))
-        return 1
-    strict = diagnostics(
-        ("ty", "check", "--output-format", "gitlab", "--error", "all", *TY_SEARCH),
-        STRICT_SOURCES,
-    )
-    if strict:
-        print("CLI quality FAIL: strict type diagnostics in the new service packages")
-        for finding in strict:
-            print(f"{finding['location']}: {finding['description']}")
-        return 1
     current = measure()
     growth = increased(current, allowed)
     if growth:

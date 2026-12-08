@@ -1,6 +1,7 @@
 // Package domain is the pure core of Frostline: values and the state machines that decide what a call does.
 //
-// The subpackages port core v2's Python domain (canon/stack/tools/frostline_domain) one to one:
+// The subpackages port core v2's Python domain (canon/stack/tools/frostline_domain, now deleted; testdata/oracle keeps its
+// recorded answers) one to one:
 //
 //   - model: validated values, sealed unions and the command error union.
 //   - machine: transition tables and the illegal-transition error every machine shares.

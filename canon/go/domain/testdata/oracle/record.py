@@ -1,6 +1,8 @@
 """Record every core v2 domain call the Python suites make, as golden fixtures for the Go port.
 
-Run from the repository root of a checkout whose canon/stack/tools still has frostline_domain (main before W2-tap):
+The recording is frozen: calls.jsonl.gz is the golden, and the Python it recorded (frostline_domain, frostline_service,
+test_core_v2_domain, test_core_v2_machines and canon/ci/core_state_diagrams.py) was deleted after c2c849d686. To re-record,
+run from the repository root of a checkout that still has them (main before W2-tap):
 
     python3 -I canon/go/domain/testdata/oracle/record.py canon/stack/tools calls.jsonl.gz
 
