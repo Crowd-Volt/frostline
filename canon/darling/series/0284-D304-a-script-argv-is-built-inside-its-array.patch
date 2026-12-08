@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Sun, 6 Dec 2026 21:25:11 +0000
+Subject: [PATCH] fix(execve): a #! script's argv is built inside its array
+ (D304)
+
+What: sys_execve sizes the argv it builds for a #! script as argc + 5 entries (mldr, interpreter, optional #! argument,
+script path, the caller's argv[1..argc-1], NULL), copies only the caller's arguments and writes an explicit NULL. A failed
+expansion of the interpreter path returns a BSD errno, as the script path's expansion already did.
+
+Why: the count loop `while (argvp[len++]);` leaves len = argc + 1, and the copy loop ran j = 1..len, so it read
+argvp[argc + 1] (one past the caller's NULL) and, with a #! argument, wrote modargvp[argc + 4] into an alloca of argc + 4
+entries: a stack write past the array on every `#!/bin/sh -e` style exec. With an empty caller argv the array was one entry
+short even after the count fix.
+
+Evidence: host test run_execve_script_argv_test.sh compiles the real block of sys_execve under AddressSanitizer with the
+caller's argv on the heap: the D303 tree reports heap-buffer-overflow (read past the caller's NULL); with D304 all four
+cases (with and without a #! argument, argc 1 and 0) produce exactly the expected argv.
+
+From darlinghq/darling-xnu@cff8de26 and darlinghq/darling-xnu@8019327c (execve.c part only)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../src/xnu_syscall/bsd/impl/process/execve.c | 22 +++++++++++--------
+ 1 file changed, 13 insertions(+), 9 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+index 163b481..14d4f4a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+@@ -105,7 +105,7 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
+ 	{
+ 		char *nl, *interp, *arg;
+ 		const char** modargvp;
+-		int i, j, len = 0;
++		int i, j, orig_argc = 0;
+ 
+ 		nl = memchr(shebang, '\n', ret);
+ 		if (!nl)
+@@ -134,28 +134,32 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
+ 			}
+ 
+ 			// Count original arguments
+-			while (argvp[len++]);
++			while (argvp[orig_argc])
++				orig_argc++;
+ 
+-			// Allocate a new argvp
+-			modargvp = (const char**) __builtin_alloca(sizeof(void*) * (len+3));
++			// Allocate a new argvp: mldr_path, interp (vc.path), [arg], fname,
++			// argvp[1..orig_argc-1], NULL. That is at most orig_argc + 4 entries,
++			// or 5 when the caller passed an empty argv.
++			modargvp = (const char**) __builtin_alloca(sizeof(void*) * (orig_argc + 5));
+ 
+ 			i = 0;
+ 			modargvp[i++] = mldr_path;
+ 			modargvp[i++] = vc.path; // expanded later
+ 			if (arg != NULL)
+ 				modargvp[i++] = arg;
+-			modargvp[i] = fname;
++			modargvp[i++] = fname;
+ 
+-			// Append original arguments
+-			for (j = 1; j < len+1; j++)
+-				modargvp[i+j] = argvp[j];
++			// Append original arguments (skipping argvp[0])
++			for (j = 1; j < orig_argc; j++)
++				modargvp[i++] = argvp[j];
++			modargvp[i++] = NULL;
+ 
+ 			argvp = modargvp;
+ 			strcpy(vc.path, interp);
+ 
+ 			ret = vchroot_expand(&vc);
+ 			if (ret < 0)
+-				return ret;
++				return errno_linux_to_bsd(ret);
+ 
+ 			path_to_exec = mldr_path;
+ 	} else if (is_macho) {
+-- 
+2.43.0
+
