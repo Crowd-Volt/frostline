@@ -16,6 +16,8 @@ import (
 
 	"frostline/adapters/workspace/workspacetest"
 	"frostline/ports"
+
+	"golang.org/x/sys/unix"
 )
 
 // deviceCgroupText places a fake process in a device launch unit: only those are held to the mask.
@@ -589,5 +591,156 @@ func TestACheckADeviceProcessRefusedIsRepeatedUntilItSettles(t *testing.T) {
 	}
 	if err := checkSettled(walk, wait, now); err == nil || calls != 1 {
 		t.Fatalf("a failed walk was repeated: %d checks", calls)
+	}
+}
+
+// A procfs mounted with hidepid answers "gone" for a live device thread the core may not ptrace-read (a non-dumpable one of its
+// own account), and the check passes over a thread that is gone: a hidepid /proc the core is not exempt from refuses at once.
+func TestAProcThatCanHideADeviceProcessRefuses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, options string
+		allow         bool
+	}{
+		{"no hidepid", "rw", true},
+		{"hidepid=off", "rw,hidepid=off", true},
+		{"invisible", "rw,hidepid=invisible", false},
+		{"invisible with a group the core is not in", "rw,hidepid=invisible,gid=" + strconv.Itoa(unusedGroup(t)), false},
+		{"invisible with the core's group", "rw,hidepid=invisible,gid=" + strconv.Itoa(os.Getegid()), true},
+		{"noaccess with the core's group", "rw,hidepid=noaccess,gid=" + strconv.Itoa(os.Getegid()), true},
+		{"ptraceable ignores the group", "rw,hidepid=ptraceable,gid=" + strconv.Itoa(os.Getegid()), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			proc := workspacetest.HostProc(t)
+			// Process 123 is in a device unit, and /proc does not show it: hidden, or gone.
+			thread := filepath.Join(proc, "123", "task", "123")
+			must(t, os.MkdirAll(thread, 0o700))
+			must(t, os.WriteFile(filepath.Join(thread, "cgroup"), []byte(deviceCgroupText), 0o600))
+			workspacetest.Cgroups(t, proc)
+			must(t, os.RemoveAll(filepath.Join(proc, "123")))
+			mounts := "24 1 0:19 / / rw - overlay overlay rw\n" + mountIDOf(t, proc) + " 24 0:64 / " + proc + " rw,nosuid - proc proc " + tc.options + "\n"
+			must(t, os.WriteFile(filepath.Join(proc, "self", "mountinfo"), []byte(mounts), 0o600))
+			must(t, os.WriteFile(filepath.Join(proc, "self", "gid_map"), []byte("         0          0 4294967295\n"), 0o600))
+			err := CheckNamespaces(proc, "/state/core-io", os.Geteuid())
+			if (tc.allow && err != nil) || (!tc.allow && !errors.Is(err, errUnmaskedCoreIO)) {
+				t.Fatalf("allow=%t, got %v", tc.allow, err)
+			}
+			var refused processRefused
+			if errors.As(err, &refused) {
+				t.Fatalf("a /proc that can hide processes is answered at once, not repeated: %v", err)
+			}
+		})
+	}
+}
+
+func TestProcHides(t *testing.T) {
+	t.Parallel()
+	const base = "24 1 0:19 / / rw - overlay overlay rw\n"
+	member := func(gid int) bool { return gid == 50 }
+	for _, tc := range []struct {
+		name, mounts string
+		hides        bool
+	}{
+		{"plain procfs", base + "112 24 0:64 / /proc rw,nosuid,nodev,noexec,relatime shared:581 - proc proc rw\n", false},
+		{"numeric invisible", base + "112 24 0:64 / /proc rw - proc proc rw,hidepid=2\n", true},
+		{"numeric noaccess with the group", base + "112 24 0:64 / /proc rw - proc proc rw,hidepid=1,gid=50\n", false},
+		{"invisible with another group", base + "112 24 0:64 / /proc rw - proc proc rw,hidepid=invisible,gid=51\n", true},
+		{"subset=pid alone hides no process", base + "112 24 0:64 / /proc rw - proc proc rw,subset=pid\n", false},
+		{"an unknown hidepid value", base + "112 24 0:64 / /proc rw - proc proc rw,hidepid=9\n", true},
+		{"the mount's own row, not another at the same path", base + "112 24 0:64 / /proc rw - proc proc rw,hidepid=2\n113 112 0:65 / /proc rw - proc proc rw\n", true},
+		{"another mount's hidepid", base + "111 24 0:64 / /proc rw - proc proc rw,hidepid=2\n112 24 0:83 / /x rw - proc proc rw\n", false},
+		{"no row for the mount", base, false},
+		{"another filesystem", base + "112 24 0:64 / /proc rw - tmpfs tmpfs rw,hidepid=invisible\n", false},
+		{"a cut mount line", base + "112 24 0:64 / /proc rw - proc\n", true},
+	} {
+		if got := procHides([]byte(tc.mounts), "112", nil, member) != ""; tc.hides && !got {
+			t.Errorf("%s: no gid_map, and it did not hide", tc.name)
+		}
+		if got := procHides([]byte(tc.mounts), "112", []byte(identityMap), member) != ""; got != tc.hides {
+			t.Errorf("%s: hides=%t, want %t", tc.name, got, tc.hides)
+		}
+	}
+	// This process's own table and /proc, reached directly and through a link: the check finds the procfs, so hidepid there is seen.
+	own, err := os.ReadFile("/proc/self/mountinfo")
+	must(t, err)
+	gidMap, err := os.ReadFile("/proc/self/gid_map")
+	must(t, err)
+	link := filepath.Join(t.TempDir(), "proc")
+	must(t, os.Symlink("/proc", link))
+	id := mountIDOf(t, link)
+	if id != mountIDOf(t, "/proc") {
+		t.Fatal("the link does not lead to /proc's mount")
+	}
+	var marked []string
+	for line := range strings.SplitSeq(string(own), "\n") {
+		if fields := strings.Fields(line); len(fields) > 4 && fields[0] == id {
+			line += ",hidepid=invisible"
+		}
+		marked = append(marked, line)
+	}
+	if why := procHides(own, id, gidMap, inGroup); why != "" {
+		t.Fatalf("this test's own /proc: %s", why)
+	}
+	if procHides([]byte(strings.Join(marked, "\n")), id, gidMap, inGroup) == "" {
+		t.Fatal("the check did not find this process's own procfs")
+	}
+}
+
+// A /proc of another pid namespace numbers no process as the cgroup files do: the check would find none of them.
+func TestAProcOfAnotherPidNamespaceRefuses(t *testing.T) {
+	t.Parallel()
+	proc := workspacetest.HostProc(t)
+	self := filepath.Join(proc, "self")
+	must(t, os.Rename(self, filepath.Join(proc, "1")))
+	must(t, os.Symlink("1", self))
+	if err := CheckNamespaces(proc, "/state/core-io", os.Geteuid()); err == nil || !errors.Is(err, errUnmaskedCoreIO) || !strings.Contains(err.Error(), "pid namespace") {
+		t.Fatalf("got %v", err)
+	}
+	must(t, os.Remove(self))
+	must(t, os.Rename(filepath.Join(proc, "1"), filepath.Join(proc, strconv.Itoa(os.Getpid()))))
+	must(t, os.Symlink(strconv.Itoa(os.Getpid()), self))
+	must(t, CheckNamespaces(proc, "/state/core-io", os.Geteuid()))
+}
+
+// mountIDOf is the id of the mount path resolves to, as mountinfo's first field names it.
+func mountIDOf(t *testing.T, path string) string {
+	t.Helper()
+	var st unix.Statx_t
+	must(t, unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_MNT_ID, &st))
+	return strconv.FormatUint(st.Mnt_id, 10)
+}
+
+// unusedGroup is a group id the test process is not in.
+func unusedGroup(t *testing.T) int {
+	t.Helper()
+	for gid := 60000; gid < 61000; gid++ {
+		if !inGroup(gid) {
+			return gid
+		}
+	}
+	t.Fatal("no unused group")
+	return -1
+}
+
+func TestGroupInside(t *testing.T) {
+	t.Parallel()
+	const container = "         0    1000000 1000000000\n"
+	for _, tc := range []struct {
+		gidMap      string
+		gid, inside int
+		mapped      bool
+	}{
+		{identityMap, 50, 50, true},
+		{container, 1060000, 60000, true},
+		{container, 60000, 0, false},
+		{container, -1, 0, false},
+		{"", 50, 0, false},
+		{"0 x 5\n", 50, 0, false},
+		{"0 1000 10\n100 2000 10\n", 2005, 105, true},
+	} {
+		if inside, mapped := groupInside([]byte(tc.gidMap), tc.gid); inside != tc.inside || mapped != tc.mapped {
+			t.Errorf("%q %d: got %d %t", tc.gidMap, tc.gid, inside, mapped)
+		}
 	}
 }

@@ -80,7 +80,10 @@ notifications (the core is given a socket of the client as `NOTIFY_SOCKET`; a `T
 non-dumpable, which closes its memory, descriptors, namespace links and root to the account's other processes but not its mount
 table: while `/proc` has no `hidepid`, the kernel shows `/proc/PID/mountinfo` whatever the dumpability (measured, Linux 6.17 and 7.0). The core's check of device
 processes passes the client only because the service vouches for it (`/run/frostline-nsd/standin`), and refuses a device thread whose
-mount table it cannot read.
+mount table it cannot read. A `/proc` mounted with `hidepid` would show a non-dumpable device thread to its own account as gone, and
+the check passes over a thread that is gone, so the check refuses at once while its `/proc` has `hidepid=ptraceable`, or
+`hidepid=noaccess|invisible` with a `gid=` group the core is not in (measured, Linux 6.17: a non-dumpable same-account process is
+absent, a dumpable one shown, and the group shows both).
 
 **Capabilities in the service's workers.** A child that must still make mounts (a supervisor's or a tree's namespace, the namespace
 builder) first becomes the account's user and group with `CAP_SYS_ADMIN` and `CAP_SETPCAP` kept, so every path it opens is opened with the

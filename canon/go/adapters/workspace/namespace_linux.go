@@ -56,6 +56,22 @@ func CheckNamespaces(proc, target string, uid int) error {
 	if err != nil {
 		return fmt.Errorf("identify dispatcher root: %w", err)
 	}
+	// cgroup.procs names processes as the dispatcher's pid namespace numbers them: a /proc of another one finds none of them.
+	if self, linkErr := os.Readlink(host); linkErr == nil && self != strconv.Itoa(os.Getpid()) {
+		return fmt.Errorf("%w: %s is not the dispatcher's pid namespace's (self is %s)", errUnmaskedCoreIO, proc, self)
+	}
+	var procMount unix.Statx_t
+	statErr := unix.Statx(unix.AT_FDCWD, proc, 0, unix.STATX_MNT_ID, &procMount)
+	if statErr == nil && procMount.Mask&unix.STATX_MNT_ID == 0 {
+		statErr = errors.New("the kernel names no mount id")
+	}
+	if statErr != nil {
+		return fmt.Errorf("%w: identify the mount of %s: %w", errUnmaskedCoreIO, proc, statErr)
+	}
+	gidMap, _ := os.ReadFile(filepath.Join(host, "gid_map")) //nolint:gosec // fixed procfs entry; unread, no gid= group is held
+	if why := procHides(hostMounts, strconv.FormatUint(procMount.Mnt_id, 10), gidMap, inGroup); why != "" {
+		return fmt.Errorf("%w: %s can hide a device process from the dispatcher (%s)", errUnmaskedCoreIO, proc, why)
+	}
 	state := filepath.Dir(target)
 	stateMount, ok := stateMountAt(hostMounts, state)
 	if !ok {
@@ -82,6 +98,94 @@ func CheckNamespaces(proc, target string, uid int) error {
 		}
 	}
 	return nil
+}
+
+// procHides says how the procfs mounted at proc (mounts is the dispatcher's own table) can hide a live process of the dispatcher's
+// account from it, or "" when it shows them all. The check finds every device thread in /proc and passes over one /proc says is
+// gone; a procfs with hidepid answers "gone" (invisible) or a refusal (noaccess) for a process the reader may not ptrace-read,
+// which a non-dumpable process of the reader's own account is: a device thread that made itself non-dumpable would pass unread.
+// The mount is the one the path resolves to (mountID, from statx: a link or a folder inside a procfs leads to it). The mount's gid=
+// group exempts its members from noaccess and invisible, not from ptraceable; the kernel prints that group as the initial user
+// namespace numbers it (MEASURED, Linux 6.17 in a container: gid=60000 reads gid=1060000), so it is read back through the
+// dispatcher's gid_map. A mount the table does not list (only a test's fixture table can omit it) or that is no procfs (a
+// fixture tree) shows what its files show.
+func procHides(mounts []byte, mountID string, gidMap []byte, member func(gid int) bool) string {
+	var row []string
+	for line := range strings.SplitSeq(string(mounts), "\n") {
+		if fields := strings.Fields(line); len(fields) >= 5 && fields[0] == mountID {
+			row = fields
+		}
+	}
+	if row == nil {
+		return ""
+	}
+	separator := slices.Index(row, "-")
+	if separator < 0 || len(row) < separator+4 {
+		return "an unreadable mount line"
+	}
+	if row[separator+1] != "proc" {
+		return ""
+	}
+	hide, gid := "", -1
+	for option := range strings.SplitSeq(row[separator+3], ",") {
+		name, value, _ := strings.Cut(option, "=")
+		switch name {
+		case "hidepid":
+			hide = value
+		case "gid":
+			parsed, err := strconv.Atoi(value)
+			if err != nil {
+				return "gid=" + value
+			}
+			gid = parsed
+		}
+	}
+	switch hide {
+	case "", "off", "0":
+		return ""
+	case "noaccess", "1", "invisible", "2":
+		if local, mapped := groupInside(gidMap, gid); mapped && member(local) {
+			return ""
+		}
+		return "hidepid=" + hide + ", and the dispatcher is not in its gid= group"
+	default:
+		return "hidepid=" + hide
+	}
+}
+
+// groupInside is the group the initial user namespace numbers gid, as a gid_map maps it into the reader's namespace.
+func groupInside(gidMap []byte, gid int) (int, bool) {
+	if gid < 0 {
+		return 0, false
+	}
+	for line := range strings.SplitSeq(string(gidMap), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			continue
+		}
+		span := make([]int, 0, len(fields))
+		for _, field := range fields {
+			value, err := strconv.Atoi(field)
+			if err != nil || value < 0 {
+				return 0, false
+			}
+			span = append(span, value)
+		}
+		inside, outside, count := span[0], span[1], span[2]
+		if gid >= outside && gid-outside < count {
+			return inside + gid - outside, true
+		}
+	}
+	return 0, false
+}
+
+// inGroup is the kernel's in_group_p for the dispatcher: its filesystem group (its effective one) or a supplementary group.
+func inGroup(gid int) bool {
+	if unix.Getegid() == gid {
+		return true
+	}
+	groups, err := unix.Getgroups()
+	return err == nil && slices.Contains(groups, gid)
 }
 
 // processRefused is a check that a device process's own view refused (errViewUnmasked): not the walk that lists the processes, and
@@ -643,7 +747,8 @@ func standInVouched(status string) bool {
 // process of a launch tree has, in its own mount table, exactly one tmpfs mask (frostline-nsguard) at core-io under both paths of
 // the state, and holds no capability. The exceptions are the stand-ins systemd starts in the unit's cgroup (the clients of
 // `supervise`, `tree` and `enter`): the service vouches for them by name and start time (standInVouched). A thread whose mount
-// table the core cannot read refuses. Making itself non-dumpable does not hide a thread while /proc has no hidepid: mountinfo is
+// table the core cannot read refuses. Making itself non-dumpable does not hide a thread while /proc has no hidepid (CheckNamespaces
+// refuses a /proc whose hidepid could, procHides): mountinfo is
 // world-readable whatever the dumpability (the ns links, root, cwd, fd and memory are what close), so every live thread of the
 // account is read (MEASURED, lab 7, kernel 7.0: 293 of 293 device threads, 15 of them non-dumpable; SEC-caller-01).
 func (l *launcherRecord) hold(tables *mountTables, dir, target string) error {

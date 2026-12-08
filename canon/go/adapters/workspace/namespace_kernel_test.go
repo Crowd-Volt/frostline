@@ -387,3 +387,79 @@ func TestAThreadListReadUnderChurnIsNotRefused(t *testing.T) {
 	}
 	t.Logf("%d reads, %d named a 0", reads, dirty)
 }
+
+// The kernel facts procHides stands on: under hidepid=invisible a live non-dumpable
+// process of the reader's own account is absent from /proc while a dumpable one is shown, the mount's gid= group shows both, and
+// the mount line prints the options the check reads.
+func TestKernelHidepidHidesANonDumpableProcessOfTheSameAccount(t *testing.T) {
+	if mode := os.Getenv("FROSTLINE_TEST_HIDEPID_CHILD"); mode != "" {
+		if mode == "nondumpable" {
+			if err := ProtectProcess(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, _ = os.Stdout.WriteString("ready\n")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		return
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("a root reader sees every process")
+	}
+	if exec.CommandContext(t.Context(), "sudo", "-n", "true").Run() != nil {
+		t.Skip("needs sudo -n to mount a procfs in a private mount namespace")
+	}
+	pids := map[string]int{}
+	for _, mode := range []string{"dumpable", "nondumpable"} {
+		child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestKernelHidepidHidesANonDumpableProcessOfTheSameAccount$") //nolint:gosec // the test binary itself
+		child.Env = append(os.Environ(), "FROSTLINE_TEST_HIDEPID_CHILD="+mode)
+		stdin, err := child.StdinPipe()
+		must(t, err)
+		stdout, err := child.StdoutPipe()
+		must(t, err)
+		must(t, child.Start())
+		t.Cleanup(func() { _ = stdin.Close(); _ = child.Wait() })
+		if line, readErr := bufio.NewReader(stdout).ReadString('\n'); readErr != nil || line != "ready\n" {
+			t.Fatalf("%s child: %q %v", mode, line, readErr)
+		}
+		pids[mode] = child.Process.Pid
+	}
+	dir, group := t.TempDir(), unusedGroup(t)
+	// $1 mount point, $2 gid= group, $3 uid, $4 gid, $5 dumpable pid, $6 non-dumpable pid.
+	const script = `set -e
+mount -t proc -o hidepid=invisible,gid="$2" proc "$1"
+grep " $1 " /proc/self/mountinfo
+for groups in --clear-groups --groups="$2"; do
+	for pid in "$5" "$6"; do
+		if setpriv --reuid="$3" --regid="$4" $groups -- test -e "$1/$pid/status"; then seen=shown; else seen=absent; fi
+		echo "$groups $pid $seen"
+	done
+done`
+	out, err := exec.CommandContext(t.Context(), "sudo", "-n", "unshare", "--mount", "--propagation", "private", "sh", "-c", script, "sh", //nolint:gosec // fixed script
+		dir, strconv.Itoa(group), strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid()),
+		strconv.Itoa(pids["dumpable"]), strconv.Itoa(pids["nondumpable"])).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("output: %s", out)
+	}
+	gidMap, err := os.ReadFile("/proc/self/gid_map")
+	must(t, err)
+	row := strings.Fields(lines[0])[0]
+	if procHides([]byte(lines[0]), row, gidMap, func(int) bool { return false }) == "" {
+		t.Errorf("the check did not see hidepid in %q", lines[0])
+	}
+	if why := procHides([]byte(lines[0]), row, gidMap, func(gid int) bool { return gid == group }); why != "" {
+		t.Errorf("the check did not see the gid= exemption in %q: %s", lines[0], why)
+	}
+	want := []string{
+		fmt.Sprintf("--clear-groups %d shown", pids["dumpable"]),
+		fmt.Sprintf("--clear-groups %d absent", pids["nondumpable"]),
+		fmt.Sprintf("--groups=%d %d shown", group, pids["dumpable"]),
+		fmt.Sprintf("--groups=%d %d shown", group, pids["nondumpable"]),
+	}
+	if !slices.Equal(lines[1:], want) {
+		t.Fatalf("got %q, want %q", lines[1:], want)
+	}
+}
