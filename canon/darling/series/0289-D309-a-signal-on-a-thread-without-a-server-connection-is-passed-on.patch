@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 7 Dec 2026 00:32:57 +0000
+Subject: [PATCH] fix(libsystem_kernel): a signal on a thread without a
+ darlingserver connection is passed on, not an abort (D309)
+
+sigexc_handler starts by entering darlingserver. When that failed it called __simple_abort(), so the process died with
+SIGABRT and the signal was lost. A thread a native library created (Mesa/llvmpipe workers and other host-library
+threads never get a connection) did not even get that far: mldr's __darling_thread_rpc_socket() called abort() as soon
+as such a thread asked for its socket. So a SIGWINCH, SIGPIPE or SIGTERM the kernel happened to hand such a thread
+killed the whole app, and a fault there was reported as an abort on an uninvolved stack.
+
+Now mldr answers -1 for a thread without a socket (the RPC wrappers turn it into a broken pipe), and
+handle_signal_without_server() takes the signal. On a thread that never had a connection, a signal sent to the process
+(or to this thread) is kept blocked once the handler returns and sent to the process again (rt_sigqueueinfo for one
+that carries data, kill() for SI_USER/SI_TKILL, which the kernel refuses to requeue), so a thread that can process it
+takes it, or it stays pending until one can. A fault of this thread, a signal on the main thread, a signal on a thread
+whose connection failed (the server is gone, so no other thread could take it either), or a resend the kernel refuses
+gets the default action on this thread. A failed entry on a connected thread is logged to stderr (first 8, then powers
+of two). The arm64 frame's mask is read at its real offset (40): struct linux_ucontext keeps the x86 member order. The
+L3-0295 interrupt depth taken before the failed entry is given back. A worker thread that ends forgets its socket number
+before closing it, so a signal that lands on it while it exits is passed on (not given the default action for a closed
+socket), and a number a later open() reuses is never taken for its socket. A main thread that ends (dispatch_main) also
+forgets the main socket number and parks with every signal blocked (glibc keeps its two internal ones open), so a signal
+sent to the process goes to a thread that can still take it instead of getting the default action there.
+
+Evidence: host test run_sigexc_noserver_test.sh links the tree's handle_signal_without_server() (cut out of sigexc.c)
+and mldr's __darling_thread_rpc_socket() (cut out of threads.c) with real threads and signals: a native thread's socket
+request answers -1; kill(), tgkill() to a serverless thread and sigqueue() (value kept) reach the connected thread and
+stay blocked on the serverless one; a serverless thread's SIGSEGV ends the process with SIGSEGV and is never passed on;
+SIGTERM on the main thread gets its default action; after a refused resend the thread's mask is as it was; once the
+server is gone, SIGTERM that only a failed thread can take ends the process; a worker that ends has no socket number
+left; the parked main thread blocks SIGTERM, keeps no socket number, and a signal to the process reaches a worker. Each
+of these fails when its line is reverted (mldr abort, the never-connected condition, the fault condition, the mask line,
+the mask restore, either forgotten socket number, the full park mask).
+
+Origin: darlinghq/darling-xnu beefac2 (Lubos Dolezel, 2026-11-06), the requeue half of a01b9ad (2026-11-07) and
+darlinghq/darling 9c8d91c1 (mldr, 2026-11-06). Not ported: a01b9ad's eventfd counting for libkqueue signal filters,
+which needs a libkqueue change of its own. Differs from upstream: a01b9ad requeues only with rt_sigqueueinfo, which the
+kernel refuses for kill() and tgkill() siginfo from a non-main thread, so upstream gives those the default action
+process-wide; here they are passed on with kill() (the sender's pid and si_code are then this process's).
+---
+ .../src/linux_premigration/signal/sigexc.c    | 98 ++++++++++++++++++-
+ src/startup/mldr/elfcalls/threads.c           | 21 ++--
+ 2 files changed, 111 insertions(+), 8 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+index e8f39c0..b5bfd22 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+@@ -11,6 +11,7 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigaltstack.h>
+ #include <darling/emulation/other/mach/lkm.h>
++#include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
+ #include <darling/emulation/common/simple.h>
+@@ -322,6 +323,98 @@ static void state_from_kernel(struct linux_ucontext* ctxt, const void* tstate, c
+ #endif
+ }
+ 
++/* D309: whether the kernel raised this signal for a fault of the current thread; only that thread can take it. */
++static bool sigexc_is_thread_fault(int linux_signum, const struct linux_siginfo* info)
++{
++	if (info == NULL || info->si_code <= 0)
++		return false; // sent by a process, not raised by the kernel
++
++	switch (linux_signum)
++	{
++		case LINUX_SIGSEGV:
++		case LINUX_SIGBUS:
++		case LINUX_SIGILL:
++		case LINUX_SIGFPE:
++		case LINUX_SIGTRAP:
++		case LINUX_SIGSYS:
++			return true;
++		default:
++			return false;
++	}
++}
++
++/* D309: the mask sigreturn restores. struct linux_ucontext keeps the x86 member order; the Linux arm64 frame is
++ * struct linux_a64_ucontext (above), with uc_sigmask at offset 40. */
++static unsigned long long* sigexc_frame_sigmask(struct linux_ucontext* ctxt)
++{
++#if defined(__aarch64__) || defined(__arm64__)
++	return &((struct linux_a64_ucontext*)ctxt)->uc_sigmask;
++#else
++	return (unsigned long long*)&ctxt->uc_sigmask;
++#endif
++}
++
++#define SIGEXC_LINUX_SI_TKILL (-6)
++
++/* D309: the signal arrived on a thread that cannot talk to darlingserver: one that was not created as a Darwin thread
++ * (Mesa/llvmpipe workers and other host-library threads never get a connection), or a thread whose server is gone.
++ * It used to abort the whole process. On a thread that never had a connection, a signal sent to the process is kept
++ * blocked once the handler returns and sent to the process again, so a thread that can process it takes it (or it stays
++ * pending until one can); one sent to this very thread is passed on the same way. A fault of this thread, a signal on
++ * the main thread, a signal on a thread whose connection failed (no other thread can reach the server either, so
++ * passing it on would leave it pending for good), or a resend the kernel refuses gets the default action on this
++ * thread, as if no handler were installed (returning from a fault handler would only fault again).
++ * Upstream: darlinghq/darling-xnu beefac2 + a01b9ad. */
++static void handle_signal_without_server(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt,
++	int status)
++{
++	int pid = LINUX_SYSCALL0(__NR_getpid);
++	int tid = LINUX_SYSCALL0(__NR_gettid);
++	bool never_connected = __dserver_per_thread_socket() < 0;
++
++	if (!never_connected)
++	{
++		static unsigned int failed;
++		unsigned int n = __atomic_add_fetch(&failed, 1, __ATOMIC_RELAXED);
++		if (n <= 8 || !(n & (n - 1)))
++			__simple_fprintf(2, "sigexc: signal %d on tid %d: interrupt_enter failed with %d (n=%u), default action\n",
++				linux_signum, tid, status, n);
++	}
++
++	if (never_connected && !sigexc_is_thread_fault(linux_signum, info) && tid != pid && info != NULL && ctxt != NULL)
++	{
++		unsigned long long* mask = sigexc_frame_sigmask(ctxt);
++		long requeued;
++
++		*mask |= (1ull << (linux_signum - 1));
++
++		// The kernel lets a thread other than the main one use rt_sigqueueinfo() only for signals that carry data
++		// (sigqueue(), timers, ...): it refuses the siginfo of kill() and tgkill() (SI_USER, SI_TKILL), which are sent
++		// again with kill().
++		if (info->si_code < 0 && info->si_code != SIGEXC_LINUX_SI_TKILL)
++			requeued = LINUX_SYSCALL(__NR_rt_sigqueueinfo, pid, linux_signum, info);
++		else
++			requeued = LINUX_SYSCALL(__NR_kill, pid, linux_signum);
++
++		if (requeued == 0)
++			return;
++		*mask &= ~(1ull << (linux_signum - 1));
++	}
++
++	struct linux_sigaction sa;
++	sa.sa_sigaction = (linux_sig_handler*) NULL; // SIG_DFL
++	sa.sa_mask = 0;
++	sa.sa_flags = LINUX_SA_RESTORER | LINUX_SA_SIGINFO;
++	sa.sa_restorer = sig_restorer;
++
++	LINUX_SYSCALL(__NR_rt_sigaction, linux_signum, &sa, NULL, sizeof(sa.sa_mask));
++
++	linux_sigset_t unblock = (1ull << (linux_signum - 1));
++	LINUX_SYSCALL(__NR_rt_sigprocmask, 1 /* LINUX_SIG_UNBLOCK */, &unblock, NULL, sizeof(linux_sigset_t));
++
++	LINUX_SYSCALL(__NR_tgkill, pid, tid, linux_signum);
++}
++
+ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
+ {
+ 	// arm-hello: when the experimental TPIDRRO emulation is on, it sees a SIGSEGV first, before
+@@ -350,8 +443,9 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
+ 	int status = dserver_rpc_interrupt_enter();
+ 
+ 	if (status != 0) {
+-		__simple_printf("*** dserver_rpc_interrupt_enter failed with code %d ***\n", status);
+-		__simple_abort();
++		__atomic_sub_fetch(&__lab3_irq_depth, 1, __ATOMIC_ACQ_REL);   /* lab 3 v52 L3-0295 */
++		handle_signal_without_server(linux_signum, info, ctxt, status);   /* D309 */
++		return;
+ 	}
+ 
+ 	kern_printf("sigexc_handler(%d, %p, %p)\n", linux_signum, info, ctxt);
+diff --git a/src/startup/mldr/elfcalls/threads.c b/src/startup/mldr/elfcalls/threads.c
+index 998d9ae..ee6855a 100644
+--- a/src/startup/mldr/elfcalls/threads.c
++++ b/src/startup/mldr/elfcalls/threads.c
+@@ -41,6 +41,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+ 
+ extern int __mldr_create_rpc_socket(void);
+ extern void __mldr_close_rpc_socket(int socket);
++extern int __dserver_main_thread_socket_fd;
+ 
+ // The point of this file is build macOS threads on top of native libc's threads,
+ // otherwise it would not be possible to make native calls from these threads.
+@@ -430,7 +431,13 @@ int __darling_thread_terminate(void* stackaddr,
+ 	// close the RPC FD (if necessary)
+ 	// it should already have been unguarded by our caller
+ 	if (t_server_socket != -1) {
+-		__mldr_close_rpc_socket(t_server_socket);
++		// D309: forget the number before closing it. A signal that lands on this thread from here on finds no
++		// connection and is passed on to a thread that has one, and a later open() may reuse the number.
++		int fd = t_server_socket;
++		t_server_socket = -1;
++		if (fd == __dserver_main_thread_socket_fd)
++			__dserver_main_thread_socket_fd = -1;
++		__mldr_close_rpc_socket(fd);
+ 	}
+ 
+ 	if (getpid() == syscall(SYS_gettid))
+@@ -438,8 +445,11 @@ int __darling_thread_terminate(void* stackaddr,
+ 		// dispatch_main() calls pthread_exit(NULL) on the main thread,
+ 		// which turns our process into a zombie on Linux.
+ 		// Let's just hang around forever.
++		// D309: with every signal blocked (glibc keeps its own two internal ones open), so the kernel hands a signal
++		// sent to the process to a thread that can still reach darlingserver; this thread has none any more and
++		// would give each one its default action.
+ 		sigset_t mask;
+-		memset(&mask, 0, sizeof(mask));
++		sigfillset(&mask);
+ 
+ 		while (1)
+ 			sigsuspend(&mask);
+@@ -460,16 +470,15 @@ void* __darling_thread_get_stack(void)
+ 	return __mldr_main_stack_top;
+ }
+ 
+-extern int __dserver_main_thread_socket_fd;
+-
+ int __darling_thread_rpc_socket(void) {
+ 	if (t_server_socket == -1) {
+ 		if (getpid() == syscall(SYS_gettid)) {
+ 			// this is the main thread
+ 			t_server_socket = __dserver_main_thread_socket_fd;
+ 		} else {
+-			// threads should already have a per-thread socket assigned when they're created
+-			abort();
++			// D309: threads created by native libraries have no darlingserver connection;
++			// RPC wrappers report a negative socket as a broken pipe (upstream 9c8d91c1)
++			return -1;
+ 		}
+ 	}
+ 	return t_server_socket;
+-- 
+2.43.0
+

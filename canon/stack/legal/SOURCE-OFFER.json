@@ -311,6 +311,24 @@
    "licence": "GPL-3.0"
   },
   {
+   "patch": "D309",
+   "repository": "darlinghq/darling-xnu",
+   "commit": "beefac2657bf932f65a8b48f7b0789e233d4c3b6",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D309",
+   "repository": "darlinghq/darling-xnu",
+   "commit": "a01b9ad45d3818b936f20e23c6ffb8bfbc0b2afa",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D309",
+   "repository": "darlinghq/darling",
+   "commit": "9c8d91c13873ef60f34e04a9b4703021fd1b1d60",
+   "licence": "GPL-3.0"
+  },
+  {
    "patch": "D312",
    "repository": "darlinghq/darling",
    "commit": "a03e0c314c1da879c85dad833245a90c0992c974",
