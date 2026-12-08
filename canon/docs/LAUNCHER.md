@@ -159,7 +159,15 @@ A device tree runs as the account's uid, in the host's user namespace, with **no
 supplementary group** (round 1 could not drop them inside a one-uid user namespace), Landlock (filesystem, signals and abstract sockets
 scoped; mounting is refused to a Landlocked process), the home folder, `/run/user/UID`, the system bus, the state's private folders, the
 service's own folder and the container sockets (`docker`, `podman`, `containerd`, `libvirt`, `lxd`, `incus`) hidden, private `/tmp`, `/var/tmp`,
-`/dev/shm`, its own IPC namespace and pty instance and POSIX queue mount. What it still shares with the account:
+`/dev/shm`, its own IPC namespace and pty instance and POSIX queue mount, and a **system-call filter** (`frostline_seccomp.py`, installed by the
+namespace service as the last step before it execs the tree, so it holds for every process of the device): the calls measured on the app
+board plus Darling's own are allowed; mounts, namespaces (unshare, setns, clone with a `CLONE_NEW*` flag), BPF, perf events, keyrings, ptrace
+and `pidfd_getfd`, module and kexec loading, io_uring, userfaultfd, handle-based opens, the kernel log, the clock and the host name answer
+EPERM; `socket` takes unix, inet, inet6 and netlink only (not inet as `SOCK_PACKET`, which the kernel makes an `AF_PACKET`
+socket) and `socketpair` unix only: another family answers EAFNOSUPPORT before the kernel loads or runs its code (the protocol
+argument is not checked, so inet and netlink may still load a protocol's module, such as SCTP); `clone3` and every call outside
+the policy answer ENOSYS; a call of another architecture ends the process. `process_vm_readv`/`writev` stay allowed (darlingserver
+reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope and Yama still decide whom they reach. What it still shares with the account:
 
 - **The network.** The device shares the host network namespace (it needs Metro and the forwards on 127.0.0.1): it can connect to the
   account's other localhost services and to other accounts' (a browser debugging port, a dev server). **Decision for 0.1: shared**, documented here.

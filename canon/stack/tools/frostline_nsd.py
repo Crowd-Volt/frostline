@@ -78,6 +78,7 @@ import frostline_arbiter as ARB  # noqa: E402
 import frostline_mount  # noqa: E402
 import frostline_nsguard as ng  # noqa: E402
 import frostline_nsproto as proto  # noqa: E402
+import frostline_seccomp  # noqa: E402
 
 CLONE_NEWNS, CLONE_NEWIPC = os.CLONE_NEWNS, os.CLONE_NEWIPC
 MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_REMOUNT, MS_BIND, MS_REC = (
@@ -1639,6 +1640,10 @@ class Spawn:
                 os.chdir(self.cwd_hint or "/")
             except OSError:
                 os.chdir("/")
+        if (
+            self.kind == "tree"
+        ):  # the last step: the device's system-call filter (frostline_seccomp.py), or no device
+            frostline_seccomp.install(_libc)
         os.execve(self.argv[0], self.argv, env)
 
 

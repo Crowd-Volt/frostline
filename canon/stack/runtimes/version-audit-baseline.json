@@ -177,6 +177,12 @@
     "digest": "b9622114f671b341a44295ccfb853d8275ef758c8729296a3114e69a79005605"
    }
   },
+  "canon/stack/tools/frostline_seccomp.py": {
+   "offset": {
+    "count": 10,
+    "digest": "62236ca3bc233021355c3a170e9072d57152760ed7cf0e9be4d1def431f3052c"
+   }
+  },
   "canon/stack/tools/frostline_setup.py": {
    "offset": {
     "count": 6,
