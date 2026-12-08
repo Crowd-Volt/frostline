@@ -43,6 +43,7 @@ type ctrlDevice struct {
 	key         string             // the session key the server publishes (the capture receipt's "session")
 	appScale    int                // the scale the app sees (1..3): native capture's scale 0
 	nonces      map[int64]struct{} // native capture nonces issued by this server (its epoch)
+	socketRoot  string             // the state root: its control-socket directory holds every device's endpoint (nsguard hides it)
 	sessionKey  string
 	coreSocket  string
 	sid         string
@@ -61,13 +62,13 @@ type ctrlDevice struct {
 }
 
 func newCtrlDevice(rec map[string]any) (*ctrlDevice, error) {
-	d := &ctrlDevice{state: rStr(rec, "state"), key: rStr(rec, "key"), appScale: int(rNum(rec, "app_scale")), sessionKey: rStr(rec, "session_key"), coreSocket: rStr(rec, "core_socket"), sid: rStr(rec, "sid"),
+	d := &ctrlDevice{state: rStr(rec, "state"), socketRoot: rStr(rec, "socket_root"), key: rStr(rec, "key"), appScale: int(rNum(rec, "app_scale")), sessionKey: rStr(rec, "session_key"), coreSocket: rStr(rec, "core_socket"), sid: rStr(rec, "sid"),
 		frames: rStr(rec, "frames"), textTimeout: time.Duration(rNum(rec, "text_timeout_s") * float64(time.Second)),
 		screenW: rNum(rec, "screen_w"), screenH: rNum(rec, "screen_h"), pinFd: -1, log: newRidLog()}
 	if t, ok := rec["t_up"]; ok {
 		d.tUp, _ = json.Marshal(t)
 	}
-	if d.state == "" || d.key == "" || d.appScale < 1 || d.appScale > 3 || d.sessionKey == "" || d.sid == "" || d.frames == "" || d.textTimeout <= 0 || d.screenW <= 0 || d.screenH <= 0 {
+	if d.state == "" || d.socketRoot == "" || d.key == "" || d.appScale < 1 || d.appScale > 3 || d.sessionKey == "" || d.sid == "" || d.frames == "" || d.textTimeout <= 0 || d.screenW <= 0 || d.screenH <= 0 {
 		return nil, errors.New("control record incomplete")
 	}
 	d.startGen = generation(d.frames)

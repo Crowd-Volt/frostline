@@ -40,23 +40,15 @@ class StageRmtree(unittest.TestCase):
             F.APPS = apps
             d = apps / 'com.apple.Preferences-ffea0fc3946d'
             readonly_app(d)
-            dead = apps / '.stage-999999999-7'
+            dead = apps / '.stage-999999999'
             readonly_app(dead)
-            ino = F.SS.pidfs_inode(os.getppid())
-            assert ino is not None
-            live = apps / f'.stage-{os.getppid()}-{ino}'   # a live stager's copy stays (judged by pidfd: #2134 B')
+            live = apps / ('.stage-%d' % os.getppid())   # a live stager's copy stays
             live.mkdir()
-            reused = apps / f'.stage-{os.getppid()}-{ino + 1}'   # its pid names another task now
-            reused.mkdir()
-            older = apps / f'.stage-{os.getppid()}'   # a name from before the inode: no live stager of this kit
-            older.mkdir()
             apps_mode = apps.stat().st_mode
             F.rmtree_staged(d)
             self.assertFalse(d.exists())
             self.assertFalse(dead.exists())
             self.assertTrue(live.exists())
-            self.assertFalse(reused.exists())
-            self.assertFalse(older.exists())
             self.assertEqual(outside.stat().st_mode & 0o777, 0o755)
             self.assertEqual(apps.stat().st_mode, apps_mode)
 

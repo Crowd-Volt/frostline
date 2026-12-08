@@ -6,9 +6,7 @@
 package pyruntime
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -25,7 +22,6 @@ import (
 	"time"
 	"unsafe"
 
-	"frostline/adapters/ctrlchan"
 	"frostline/ports"
 )
 
@@ -41,9 +37,6 @@ const CoreStepEnv = "FROSTLINE_CORE_STEP"
 
 // Runner runs the wrapper.
 type Runner struct {
-	// Channels receives the control channels a call's process returns (ctrlchan): every process gets a return socket at
-	// fd 3 (ReturnEnv); nil gives none.
-	Channels   *ctrlchan.Registry
 	Knobs      map[string]string // the box limits its administrator set in the core's own environment: Knobs(os.Environ())
 	Wrapper    string            // $PREFIX/bin/frostline (the Python CLI)
 	Home       string            // FROSTLINE_HOME, the kit
@@ -52,13 +45,6 @@ type Runner struct {
 	UserHome   string            // its home
 	RuntimeDir string            // /run/user/<uid>, the account's systemd --user manager
 }
-
-// ReturnEnv names the descriptor of a process's return socket (frostline_guard.RETURN_ENV); CtrlEnv a supervisor's
-// channel. Only the core sets them.
-const (
-	ReturnEnv = "FROSTLINE_STEP_RETURN_FD"
-	CtrlEnv   = "FROSTLINE_CTRL_FD"
-)
 
 // NewRunner is the runner of the account the process runs as: its name, its home and its runtime directory are the process's own
 // (XDG_RUNTIME_DIR, else /run/user/UID). The core's box limits are read from its environment.
@@ -124,8 +110,6 @@ type Result struct {
 func stripped(name string) bool {
 	return name == "FROSTLINE_GATED" || name == "FROSTLINE_CORE_IO_DIR" ||
 		name == "FROSTLINE_CORE_NONDUMPABLE" || name == CoreStepEnv ||
-		name == "FROSTLINE_STEP_WORKER" || name == "FROSTLINE_STEP_IO" || // the step's own (frostline_guard.py)
-		name == ReturnEnv || name == CtrlEnv ||
 		name == "FROSTLINE_DEVICE"
 }
 
@@ -155,9 +139,6 @@ func (r *Runner) Environ(req *Request) []string {
 	}
 	if req.IODir != "" {
 		env["FROSTLINE_CORE_IO_DIR"] = req.IODir
-	}
-	if r.Channels != nil {
-		env[ReturnEnv] = "3" // the first extra file Run hands the process
 	}
 	out := make([]string, 0, len(env))
 	for k, v := range env {
@@ -197,15 +178,9 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 			return Result{}, fmt.Errorf("stdin: %w", err)
 		}
 	}
-	returns, err := r.returnSocket(cmd)
-	if err != nil {
-		return Result{}, err
-	}
-	if err = cmd.Start(); err != nil {
-		returns.close()
+	if err := cmd.Start(); err != nil {
 		return Result{}, fmt.Errorf("start %s: %w", r.Wrapper, err)
 	}
-	returns.started()
 	pgid := cmd.Process.Pid
 	if stdin != nil {
 		go func() {
@@ -234,7 +209,6 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 						_ = syscall.Kill(-pgid, syscall.SIGKILL)
 					}
 					_ = cmd.Wait()
-					r.collect(ctx, returns, req)
 				}()
 				return Result{Code: 137, Started: true}, errors.New("legacy process did not exit after SIGKILL")
 			}
@@ -245,110 +219,13 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 	if observed == nil {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}
-	err = cmd.Wait()
-	r.collect(ctx, returns, req)
+	err := cmd.Wait()
 	res := Result{Code: exitCode(cmd.ProcessState, err), Started: true}
 	var ee *exec.ExitError
 	if err != nil && !errors.As(err, &ee) {
 		return res, fmt.Errorf("legacy I/O: %w", err)
 	}
 	return res, nil
-}
-
-// returnSocket is a call's return socket: the process's end is cmd's fd 3 (ReturnEnv), the core keeps the other.
-type returnSocket struct {
-	step *os.File
-	core int
-}
-
-func (r *Runner) returnSocket(cmd *exec.Cmd) (*returnSocket, error) {
-	if r.Channels == nil {
-		return nil, nil //nolint:nilnil // no registry: no return socket
-	}
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return nil, fmt.Errorf("return socket: %w", err)
-	}
-	rs := &returnSocket{core: fds[0], step: os.NewFile(uintptr(fds[1]), "return-socket")}
-	cmd.ExtraFiles = []*os.File{rs.step}
-	return rs, nil
-}
-
-// started drops the core's copy of the process's end: only the process holds it.
-func (rs *returnSocket) started() {
-	if rs != nil {
-		_ = rs.step.Close()
-	}
-}
-
-// collect binds every channel the process returned (it has exited), closes the core's end and starts the warm-pool refill
-// the process asked for, with the caller's environment: at most one, for the device the step itself served. A refill
-// outlives the call: ctx's end does not end it.
-func (r *Runner) collect(ctx context.Context, rs *returnSocket, req *Request) {
-	if rs == nil {
-		return
-	}
-	var refill []string
-	r.Channels.ReadReturns(rs.core, func(body []byte) bool {
-		argv, ok := refillArgv(body)
-		if !ok || refill != nil || argv[1] != stepDevice(req.Argv) {
-			return false
-		}
-		refill = argv
-		return true
-	})
-	_ = syscall.Close(rs.core)
-	if refill != nil {
-		go r.refill(context.WithoutCancel(ctx), refill, req.Env)
-	}
-}
-
-// stepDevice is the device a step's words name (`--device NAME` before the verb), or "".
-func stepDevice(argv []string) string {
-	if i := slices.Index(argv, "--device"); i >= 0 && i+1 < len(argv) {
-		return argv[i+1]
-	}
-	return ""
-}
-
-// RefillTimeout bounds a warm-pool refill the core runs for a down.
-const RefillTimeout = 10 * time.Minute
-
-var (
-	refillToken  = regexp.MustCompile(`^[0-9a-f]{1,16}-[0-9a-f]{8}$`)
-	refillDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-)
-
-// refillArgv reads {"refill":TOKEN,"device":NAME}, exactly as frostline_guard.request_refill writes it, into the refill
-// step's words.
-func refillArgv(body []byte) ([]string, bool) {
-	var req struct {
-		Refill string `json:"refill"`
-		Device string `json:"device"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&req) != nil || dec.More() || !refillToken.MatchString(req.Refill) || !refillDevice.MatchString(req.Device) ||
-		req.Device == "auto" {
-		return nil, false
-	}
-	return []string{"--device", req.Device, "_pool-refill", req.Refill}, true
-}
-
-// refill runs a down's warm-pool refill as the core's own step, after the down has ended: like every process the core
-// runs it gets a return socket, so the standby supervisor it starts returns its control channel to the core. The
-// refill decides under the pool locks itself and writes its own log (frostline_warm_pool._pool_refill).
-func (r *Runner) refill(ctx context.Context, argv []string, env map[string]string) {
-	ctx, cancel := context.WithTimeout(ctx, RefillTimeout)
-	defer cancel()
-	_, _ = r.Run(ctx, &Request{Env: env, Argv: argv, Output: "json", Step: true})
-}
-
-func (rs *returnSocket) close() {
-	if rs != nil {
-		_ = rs.step.Close()
-		_ = syscall.Close(rs.core)
-	}
 }
 
 // waitExited blocks until pid has exited, leaving it unreaped (waitid P_PID WEXITED|WNOWAIT). An error means the exit

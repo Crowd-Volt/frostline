@@ -10,9 +10,6 @@ down)."""
 import contextlib
 import errno
 import json
-import os
-import select
-import signal
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -103,118 +100,6 @@ def drain(wait_s: float = RESUME_WAIT_S) -> bool:
     except SessionStoreError:
         return False
     return True
-
-
-# A process's pidfs inode names that one task until the next boot (Linux 6.9+, where a pidfd lives on pidfs; an execve keeps it).
-# The session record names its supervisor by pid AND inode (supervisor_ino), so liveness needs no /proc: the supervisor is not
-# dumpable, and a team box's /proc is hidepid=invisible, which hides it even from its own account (#2134). Go: internal/events.
-PIDFS_MAGIC = 0x50494446
-
-
-def pidfs_inode(pid: int) -> int | None:
-    """the pidfs inode of process pid, or None when it is not there or this kernel's pidfds are anonymous inodes (one for every
-    task: nothing to tell two apart by)"""
-    try:
-        fd = os.pidfd_open(pid)
-    except (OSError, TypeError, ValueError, OverflowError):
-        return None
-    try:
-        return fd_inode(fd)
-    finally:
-        os.close(fd)
-
-
-def fd_inode(fd: int) -> int | None:
-    """the pidfs inode of pidfd fd (None on a kernel whose pidfds are anonymous inodes)"""
-    import ctypes  # only here: the CLI's start does not pay for it
-
-    buf = ctypes.create_string_buffer(
-        256
-    )  # struct statfs; f_type (a long) is its first field
-    if ctypes.CDLL(None, use_errno=True).fstatfs(fd, buf) != 0:
-        return None
-    if (
-        int.from_bytes(buf.raw[: ctypes.sizeof(ctypes.c_long)], sys.byteorder)
-        != PIDFS_MAGIC
-    ):
-        return None
-    return os.fstat(fd).st_ino
-
-
-def runs(pid: object, ino: object) -> bool:
-    """process pid is the task whose pidfs inode is ino and has not exited (a zombie's pidfd polls readable); a record written
-    before the inode was (no ino) never runs"""
-    if (
-        not isinstance(pid, int)
-        or isinstance(pid, bool)
-        or pid <= 0
-        or not isinstance(ino, int)
-        or ino <= 0
-    ):
-        return False
-    try:
-        fd = os.pidfd_open(pid)
-    except (OSError, OverflowError):
-        return False
-    try:
-        if fd_inode(fd) != ino:
-            return False
-        poll = select.poll()
-        poll.register(fd, select.POLLIN)
-        return not poll.poll(0)
-    finally:
-        os.close(fd)
-
-
-IDENTITY_FILE = "monitor.id"  # a run's frame monitor names itself here: {"pid": N, "ino": M} (monitor.py)
-
-
-def write_identity(folder: str | os.PathLike[str]) -> None:
-    """this process names itself (pid and pidfs inode) in FOLDER/IDENTITY_FILE, so a stop signals it by pidfd: under
-    hidepid=invisible no /proc listing shows a non-dumpable process, even to its own account"""
-    pid = os.getpid()
-    ino = pidfs_inode(pid)
-    if ino is None:
-        return
-    path = os.path.join(folder, IDENTITY_FILE)
-    tmp = f"{path}.{pid}"
-    with open(tmp, "w") as f:
-        json.dump({"pid": pid, "ino": ino}, f)
-    os.replace(tmp, path)
-
-
-def signal_identity(folder: str | os.PathLike[str], sig: int) -> bool:
-    """send SIG to the process FOLDER/IDENTITY_FILE names, through a pidfd whose inode is the one it wrote (a reused pid is
-    another task and is left alone); True when it was sent"""
-    try:
-        with open(os.path.join(folder, IDENTITY_FILE)) as f:
-            doc = json.load(f)
-    except (OSError, ValueError):
-        return False
-    pid, ino = (
-        (doc.get("pid"), doc.get("ino")) if isinstance(doc, dict) else (None, None)
-    )
-    if (
-        not isinstance(pid, int)
-        or isinstance(pid, bool)
-        or pid <= 0
-        or not isinstance(ino, int)
-        or ino <= 0
-    ):
-        return False
-    try:
-        fd = os.pidfd_open(pid)
-    except OSError:
-        return False
-    try:
-        if fd_inode(fd) != ino:
-            return False
-        signal.pidfd_send_signal(fd, sig)
-        return True
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
 
 
 def read(device: str) -> dict[str, Any] | None:

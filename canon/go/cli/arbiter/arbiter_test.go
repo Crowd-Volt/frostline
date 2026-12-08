@@ -154,7 +154,7 @@ func TestTypedRequests(t *testing.T) {
 			return ok(`{"ok":true,"removed":"alice","ended":{"devices":2}}`)
 		case "team.set":
 			if _, box := request["box_slots"]; box {
-				return ok(`{"ok":true,"box_slots":12,"processes":"failed: could not remount /proc: busy"}`)
+				return ok(`{"ok":true,"box_slots":12}`)
 			}
 			return ok(`{"ok":true,"name":"alice","uid":1001,"port":7401,"slots":3,"admin":true}`)
 		case "team.enroll":
@@ -208,8 +208,8 @@ func TestTypedRequests(t *testing.T) {
 		t.Fatalf("set request without options carries %v", request)
 	}
 	box, err := c.TeamSetBox(ctx, 12, "")
-	if err != nil || box.Slots != 12 || box.Processes != "failed: could not remount /proc: busy" {
-		t.Fatalf("team.set box %+v %v", box, err)
+	if err != nil || box != 12 {
+		t.Fatalf("team.set box %d %v", box, err)
 	}
 	if request := <-f.seen; request["box_slots"] != float64(12) || request["name"] != nil {
 		t.Fatalf("box request %v", request)

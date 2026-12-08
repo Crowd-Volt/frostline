@@ -29,12 +29,11 @@ func RunMCPBroker(ctx context.Context, errs io.Writer, kit string, protect func(
 		_, _ = fmt.Fprintln(errs, "frostline: the MCP broker runs as the account that serves")
 		return 2
 	}
-	listener, stored, err := local.SystemdListener()
+	listener, err := local.SystemdListener()
 	if err != nil {
 		_, _ = fmt.Fprintln(errs, "frostline: the MCP broker is started by its socket unit:", err)
 		return 2
 	}
-	local.CloseStored(stored) // a broker unit stores no descriptors: none is kept
 	front, err := os.Executable()
 	if err != nil {
 		_, _ = fmt.Fprintln(errs, "frostline: the MCP broker cannot find its front:", err)
@@ -70,12 +69,11 @@ func RunForwardBroker(ctx context.Context, errs io.Writer, kit string, protect f
 		_, _ = fmt.Fprintln(errs, "frostline: the forward broker runs as the account that serves")
 		return 2
 	}
-	listener, stored, err := local.SystemdListener()
+	listener, err := local.SystemdListener()
 	if err != nil {
 		_, _ = fmt.Fprintln(errs, "frostline: the forward broker is started by its socket unit:", err)
 		return 2
 	}
-	local.CloseStored(stored) // a broker unit stores no descriptors: none is kept
 	if err = protect(); err != nil {
 		_, _ = fmt.Fprintln(errs, "frostline: the forward broker could not make itself non-dumpable:", err)
 		return 2

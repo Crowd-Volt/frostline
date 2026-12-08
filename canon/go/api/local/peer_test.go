@@ -13,12 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
-
-	"frostline/api/wire"
 	"frostline/domain/principal"
-	"frostline/internal/devicecg"
-	"frostline/internal/procfacts"
 )
 
 // The test binary doubles as a peer process: FROSTLINE_TEST_PEER=nnp|plain|handoff connects to FROSTLINE_TEST_SOCK.
@@ -367,124 +362,5 @@ func TestTheCoreSocketMustBeTheAccountsAndPrivate(t *testing.T) {
 	}
 	if err := CheckSocketPath(path, me()+1); err == nil {
 		t.Fatal("another account's socket was accepted")
-	}
-}
-
-// selfConn is a connection whose peer is this test process (SO_PEERCRED and SO_PEERPIDFD name it).
-func selfConn(t *testing.T) *net.UnixConn {
-	t.Helper()
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := os.NewFile(uintptr(fds[1]), "peer")
-	file := os.NewFile(uintptr(fds[0]), "conn")
-	c, err := net.FileConn(file)
-	_ = file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close(); _ = other.Close() })
-	uc, ok := c.(*net.UnixConn)
-	if !ok {
-		t.Fatal("not a unix connection")
-	}
-	return uc
-}
-
-// TestAPeerHiddenFromProcIsReadByTheNamespaceService: hidepid=invisible hides a non-dumpable process of the core's own account
-// (a core step, a supervisor) from the core, so the admission asks the namespace service, naming the peer by its pidfs inode,
-// and admits only what the service read for exactly those credentials (#2134 B').
-func TestAPeerHiddenFromProcIsReadByTheNamespaceService(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("known-root-env: the table has no row for root")
-	}
-	procRoot = t.TempDir() // nothing of the peer is visible
-	t.Cleanup(func() { procRoot = "/proc" })
-	pidfd, err := unix.PidfdOpen(os.Getpid(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var st syscall.Stat_t
-	if err = syscall.Fstat(pidfd, &st); err != nil {
-		t.Fatal(err)
-	}
-	_ = syscall.Close(pidfd)
-	uid, gid := me(), uint32(os.Getgid()) //nolint:gosec // a gid
-	mine := procfacts.Facts{Cgroup: "/user.slice/user-1000.slice/session-1.scope", UIDs: [4]uint32{uid, uid, uid, uid},
-		GIDs: [4]uint32{gid, gid, gid, gid}}
-	ask := func(f procfacts.Facts, fail error) (Peer, []uint64, error) {
-		var asked []uint64
-		p, rerr := readPeer(selfConn(t), func(pid int32, ino uint64) (procfacts.Facts, error) {
-			if int(pid) != os.Getpid() {
-				t.Errorf("asked about pid %d", pid)
-			}
-			asked = append(asked, ino)
-			return f, fail
-		})
-		return p, asked, rerr
-	}
-	p, asked, err := ask(mine, nil)
-	if err != nil || !p.Alive || p.NoNewPrivs || p.DeviceCgroup || p.Cgroup != "0::"+mine.Cgroup+"\n" {
-		t.Fatalf("%+v %v", p, err)
-	}
-	if len(asked) != 1 || asked[0] != st.Ino {
-		t.Fatalf("asked %v, want the pidfs inode %d", asked, st.Ino)
-	}
-	if _, err = admitter().Admit(p); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = readPeer(selfConn(t), nil); err == nil {
-		t.Fatal("a hidden peer was admitted with no namespace service")
-	}
-	other := mine
-	other.UIDs[2] = uid + 1
-	if _, _, err = ask(other, nil); err == nil {
-		t.Fatal("facts with another saved uid were taken")
-	}
-	if _, _, err = ask(mine, errors.New("no such process of yours")); err == nil {
-		t.Fatal("a refusal of the service was taken")
-	}
-	nnp := mine
-	nnp.NoNewPrivs = true
-	p, _, err = ask(nnp, nil)
-	if err != nil || !p.NoNewPrivs {
-		t.Fatalf("%+v %v", p, err)
-	}
-	refused(t, admitter(), p, "NoNewPrivs")
-	device := mine
-	device.Cgroup = "/user.slice/user-1000.slice/user@1000.service/app.slice/" + devicecg.Prefix + "x.service"
-	if p, _, err = ask(device, nil); err != nil || !p.DeviceCgroup {
-		t.Fatalf("%+v %v", p, err)
-	}
-}
-
-// TestAHiddenSenderIsReadByTheNamespaceService: a call's sender /proc hides is admitted on the service's facts, and only on them.
-func TestAHiddenSenderIsReadByTheNamespaceService(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("known-root-env: the table has no row for root")
-	}
-	procRoot = t.TempDir()
-	t.Cleanup(func() { procRoot = "/proc" })
-	pidfd, err := unix.PidfdOpen(os.Getpid(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := os.NewFile(uintptr(pidfd), "pidfd")
-	t.Cleanup(func() { _ = file.Close() })
-	uid, gid := me(), uint32(os.Getgid())                                            //nolint:gosec // a gid
-	sender := &wire.Sender{Pidfd: file, PID: int32(os.Getpid()), UID: uid, GID: gid} //nolint:gosec // a pid
-	mine := procfacts.Facts{Cgroup: "/user.slice/x.scope", UIDs: [4]uint32{uid, uid, uid, uid}, GIDs: [4]uint32{gid, gid, gid, gid}}
-	p, err := InspectSender(sender, func(int32, uint64) (procfacts.Facts, error) { return mine, nil })
-	if err != nil || !p.Alive || p.Cgroup != "0::/user.slice/x.scope\n" {
-		t.Fatalf("%+v %v", p, err)
-	}
-	if _, err = InspectSender(sender, nil); err == nil {
-		t.Fatal("a hidden sender was admitted with no namespace service")
-	}
-	changed := mine
-	changed.GIDs[1] = gid + 1
-	if _, err = InspectSender(sender, func(int32, uint64) (procfacts.Facts, error) { return changed, nil }); err == nil {
-		t.Fatal("a hidden sender whose effective gid changed was admitted")
 	}
 }

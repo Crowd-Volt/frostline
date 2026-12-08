@@ -473,8 +473,8 @@ func (r *waitRun) session(ctx context.Context) (*waitSession, error) {
 		return nil, fmt.Errorf("read session: %w", perr)
 	}
 	now := float64(h.now().UnixNano()) / 1e9
-	l := h.StatusHost.Liveness(parsed.PID, parsed.Ino)
-	alive := status.SupervisorAlive(parsed, l)
+	l := h.StatusHost.Liveness(parsed.PID, parsed.ID)
+	alive := status.SupervisorAlive(parsed, l, now)
 	if parsed.PID > 0 && alive { // a supervisor that is already gone has nothing to wake the wait with
 		r.pids = append(r.pids, parsed.PID)
 	}

@@ -1,6 +1,5 @@
-"""lab 3 v166 D253 (#1023 follow-up D): the runner names this generation's darlingserver to mldr as "PID:INODE" (D314: the
-pidfs inode of a pidfd for it) only after checking that /proc/PID/exe is the kit server (same device and inode); mldr then
-grants ptrace to that task alone, found by a pidfd, without reading /proc (a device's /proc may hide it, #2134).
+"""lab 3 v166 D253 (#1023 follow-up D): the runner names this generation's darlingserver to mldr as "PID:START" only after
+checking that /proc/PID/exe is the kit server (same device and inode); mldr then grants ptrace to that PID alone.
 Run: python3 -m unittest canon/stack/runner/tests/test_mldr_ptracer.py"""
 import os
 import re
@@ -23,14 +22,6 @@ def ptracer_for():
     ns = {'os': os}
     exec(m.group(0), ns)
     return ns['ptracer_for']
-
-
-def pidfs_inode(pid):
-    fd = os.pidfd_open(pid)
-    try:
-        return os.fstat(fd).st_ino
-    finally:
-        os.close(fd)
 
 
 def wait_for_server_exec(proc, server):
@@ -56,11 +47,12 @@ class MldrPtracer(unittest.TestCase):
         self.addCleanup(self.proc.kill)
         wait_for_server_exec(self.proc, server)
 
-    def test_the_server_binary_gives_pid_and_its_pidfs_inode(self):
+    def test_the_server_binary_gives_pid_and_its_start_time(self):
         value = ptracer_for()(self.proc.pid, os.path.realpath(shutil.which('sleep')))
-        pid, inode = value.split(':')
+        pid, start = value.split(':')
         self.assertEqual(int(pid), self.proc.pid)
-        self.assertEqual(int(inode), pidfs_inode(self.proc.pid))
+        with open('/proc/%d/stat' % self.proc.pid) as f:
+            self.assertEqual(start, f.read().rsplit(')', 1)[1].split()[19])
 
     def test_another_binary_is_refused(self):
         with self.assertRaisesRegex(RuntimeError, 'does not run the kit server'):
@@ -73,7 +65,6 @@ class MldrPtracer(unittest.TestCase):
 
 SERIES = REPO / 'canon/darling/series'
 D253 = sorted(SERIES.glob('*-D253-*.patch'))
-D314 = sorted(SERIES.glob('*-D314-*.patch'))   # mldr's check as the series leaves it: src/startup/mldr/ptracer.c
 
 
 def added_lines(patch, path_suffix):
@@ -130,37 +121,44 @@ def FORK_C_AFTER():
 
 
 def grant_source(patch):
-    """mldr's ptracer check as D314 leaves it (the whole of src/startup/mldr/ptracer.c), with test-only seams: the Yama file
-    (FL_TEST_YAMA) and prctl (FL_TEST_PRCTL=fail, or kill: SIGKILL the target right after the grant); every prctl call is
-    logged to stderr. main: `start` runs grant_ptracer, `regrant PID INODE` the fork child's check."""
-    code = '\n'.join(added_lines(patch, 'mldr/ptracer.c')).replace('"/proc/sys/kernel/yama/ptrace_scope"', 'fl_test_yama()')
+    """mldr's ptracer code as the series adds it (from ptracer_say to __mldr_ptracer_regrant), with test-only seams: the Yama
+    file (FL_TEST_YAMA), getpid (FL_TEST_GETPID_OFFSET) and prctl (FL_TEST_PRCTL=fail, or kill: SIGKILL the target right
+    after the grant); every prctl call is logged to stderr. main: `start` runs grant_ptracer, `regrant PID START` the fork
+    child's check."""
+    body = '\n'.join(added_lines(patch, 'mldr/mldr.c'))
+    a = body.index('static void ptracer_say(')
+    b = body.index('\n}\n', body.index('int __mldr_ptracer_regrant(void)')) + 3
+    code = body[a:b].replace('"/proc/sys/kernel/yama/ptrace_scope"', 'fl_test_yama()')
     return ('#define _GNU_SOURCE\n#include <errno.h>\n#include <fcntl.h>\n#include <limits.h>\n#include <poll.h>\n#include <signal.h>\n'
             '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n#include <sys/prctl.h>\n'
-            '#include <sys/stat.h>\n#include <sys/syscall.h>\n#include <sys/wait.h>\n'
+            '#include <sys/stat.h>\n#include <sys/syscall.h>\n#ifndef __NR_pidfd_open\n#define __NR_pidfd_open 434\n#endif\n'
             'static const char* fl_test_yama(void) { const char* y = getenv("FL_TEST_YAMA"); return y ? y : "/proc/sys/kernel/yama/ptrace_scope"; }\n'
+            'static pid_t fl_getpid(void) { const char* o = getenv("FL_TEST_GETPID_OFFSET"); return getpid() + (o ? atoi(o) : 0); }\n'
             'static int fl_prctl(int op, unsigned long a, unsigned long b, unsigned long c, unsigned long d) {\n'
             '  const char* m = getenv("FL_TEST_PRCTL"); fprintf(stderr, "prctl %d %lu\\n", op, a);\n'
             '  if (m && !strcmp(m, "fail") && a) { errno = EINVAL; return -1; }\n'
             '  int r = prctl(op, a, b, c, d);\n'
-            '  if (m && !strcmp(m, "kill") && a) { int fd = (int) syscall(__NR_pidfd_open, (pid_t) a, 0); kill((pid_t) a, SIGKILL);\n'
-            '      struct pollfd x = { .fd = fd, .events = POLLIN }; poll(&x, 1, 2000); close(fd); }\n'
+            '  if (m && !strcmp(m, "kill") && a) { kill((pid_t) a, SIGKILL); for (int i = 0; i < 200; i++) { char p[64]; char s[512];\n'
+            '      snprintf(p, sizeof p, "/proc/%lu/stat", a); FILE* f = fopen(p, "r"); if (!f) break; size_t n = fread(s, 1, sizeof s - 1, f); fclose(f);\n'
+            '      s[n] = 0; char* q = strrchr(s, 41); if (q && (q[2] == 90 || q[2] == 88)) break; usleep(5000); } usleep(20000); }\n'
             '  return r; }\n'
-            '#define prctl fl_prctl\n' + code + '\n#undef prctl\n'
+            'int __mldr_ptracer_pid = 0;\nunsigned long long __mldr_ptracer_start = 0;\nchar __mldr_ptracer_text[48] = "";\nint __mldr_ptracer_scope = -2;\n'
+            '#define getpid fl_getpid\n#define prctl fl_prctl\n' + code + '\n#undef getpid\n#undef prctl\n'
             'int main(int argc, char** argv) {\n'
-            '  if (argc > 1 && !strcmp(argv[1], "regrant")) { __mldr_ptracer_pid = atoi(argv[2]); __mldr_ptracer_ino = strtoull(argv[3], 0, 10);\n'
+            '  if (argc > 1 && !strcmp(argv[1], "regrant")) { __mldr_ptracer_pid = atoi(argv[2]); __mldr_ptracer_start = strtoull(argv[3], 0, 10);\n'
             '    int r = __mldr_ptracer_regrant(); printf("regrant %d\\n", r); return r ? 1 : 0; }\n'
             '  grant_ptracer(); printf("granted %d %s\\n", __mldr_ptracer_pid, __mldr_ptracer_text); return 0; }\n')
 
 
-@unittest.skipUnless(D314 and sys.platform.startswith('linux') and shutil.which('cc'), 'needs the series, Linux and cc')
+@unittest.skipUnless(D253 and sys.platform.startswith('linux') and shutil.which('cc'), 'needs the series, Linux and cc')
 class GrantPtracerOnHost(unittest.TestCase):
-    """mldr's check, compiled from the series patch and run against real processes: only the live task whose pidfs inode
-    the runner read gets the grant; anything else refuses to start"""
+    """mldr's check, compiled from the series patch and run against real processes: only a live process named
+    darlingserver, of this user, with the start time the runner read, gets the grant; anything else refuses to start"""
     @classmethod
     def setUpClass(cls):
         import tempfile
         cls.tmp = Path(tempfile.mkdtemp())
-        (cls.tmp / 'g.c').write_text(grant_source(D314[0].read_text()))
+        (cls.tmp / 'g.c').write_text(grant_source(D253[0].read_text()))
         subprocess.run(['cc', '-O0', '-o', str(cls.tmp / 'grant'), str(cls.tmp / 'g.c')], check=True, capture_output=True)
         cls.server = cls.tmp / 'darlingserver'   # a process whose comm is darlingserver
         shutil.copy2(os.path.realpath(shutil.which('sleep')), cls.server)
@@ -203,35 +201,18 @@ class GrantPtracerOnHost(unittest.TestCase):
         self.assertRefused('abc', 'not-a-pid')
         self.assertRefused('1:5', 'not-a-pid')
         self.assertRefused('%d' % os.getpid(), 'not-a-pid')
-        self.assertRefused('%d:' % os.getpid(), 'no-inode')
+        self.assertRefused('%d:' % os.getpid(), 'no-start-time')
 
     def test_another_process_is_refused(self):
-        server = self.spawn(self.server)
-        other = self.spawn(shutil.which('sleep'))
-        self.assertRefused('%d:%d' % (other.pid, pidfs_inode(server.pid)), 'not-the-checked-server')
+        p = self.spawn(shutil.which('sleep'))
+        with open('/proc/%d/stat' % p.pid) as f:
+            start = f.read().rsplit(')', 1)[1].split()[19]
+        self.assertRefused('%d:%s' % (p.pid, start), 'not-darlingserver')
 
     def test_a_recycled_pid_is_refused(self):
         p = self.spawn(self.server)
-        pid, inode = ptracer_for()(p.pid, str(self.server)).split(':')
-        self.assertRefused('%s:%d' % (pid, int(inode) + 1), 'not-the-checked-server')
-
-    def test_the_check_reads_no_proc(self):
-        """#2134: a device's /proc may be hidepid=invisible, which hides darlingserver (outside the guard's Landlock domain)
-        from mldr. The check finds the server by its pidfd alone: granted with /proc covered by an empty tmpfs (a user and
-        mount namespace of the test's own), and its code names no /proc path but the Yama setting."""
-        code = [l.split('//')[0] for l in added_lines(D314[0].read_text(), 'mldr/ptracer.c') if not l.lstrip().startswith(('*', '/*'))]
-        self.assertEqual([l for l in code if '/proc' in l], ['\tint fd = open("/proc/sys/kernel/yama/ptrace_scope", O_RDONLY | O_CLOEXEC);'])
-        unshare = shutil.which('unshare')
-        probe = subprocess.run([unshare or 'unshare', '-Urm', 'true'], capture_output=True) if unshare else None
-        if not probe or probe.returncode != 0:
-            self.skipTest('no unprivileged user namespaces here')
-        p = self.spawn(self.server)
-        value = ptracer_for()(p.pid, str(self.server))
-        yama = self.tmp / 'yama1'
-        yama.write_text('1\n')
-        r = subprocess.run([unshare, '-Urm', 'sh', '-c', 'mount -t tmpfs none /proc && ls /proc | wc -l && exec "$0"', str(self.tmp / 'grant')],
-                           env=dict(os.environ, __mldr_ptracer=value, FL_TEST_YAMA=str(yama)), capture_output=True, text=True)
-        self.assertEqual((r.returncode, r.stdout.split()), (0, ['0', 'granted', str(p.pid), value]), r.stderr)
+        pid, start = ptracer_for()(p.pid, str(self.server)).split(':')
+        self.assertRefused('%s:%d' % (pid, int(start) + 1), 'start-time')
 
     def test_a_dead_server_is_refused(self):
         p = self.spawn(self.server)
@@ -240,7 +221,7 @@ class GrantPtracerOnHost(unittest.TestCase):
         p.wait()
         r = self.grant(value)
         self.assertEqual(r.returncode, 1)
-        self.assertRegex(r.stderr, r'reason=(pidfd|gone) ')
+        self.assertRegex(r.stderr, r'reason=(pidfd|target-stat|gone) ')
 
 
 if __name__ == '__main__':

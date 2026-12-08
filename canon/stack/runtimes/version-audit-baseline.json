@@ -177,12 +177,6 @@
     "digest": "62236ca3bc233021355c3a170e9072d57152760ed7cf0e9be4d1def431f3052c"
    }
   },
-  "canon/stack/tools/frostline_sessions.py": {
-   "offset": {
-    "count": 1,
-    "digest": "434f89d7e7cabf6636b63b0635cf21cefd739b3da276d1a68967ec80a43b4257"
-   }
-  },
   "canon/stack/tools/frostline_setup.py": {
    "offset": {
     "count": 6,
@@ -433,12 +427,6 @@
    "version": {
     "count": 1,
     "digest": "490092fee908fc2a411785de6ecd13dabc1c35d197b394279f6864c878590028"
-   }
-  },
-  "runtime/arm-dnssd/serve.py": {
-   "offset": {
-    "count": 1,
-    "digest": "d9399a5028209601a27a1b0b84af311261accc1fdb8445e1be301b86faa8e5b4"
    }
   },
   "runtime/arm-frontboard-provider/cv_client_settings_consumer.h": {

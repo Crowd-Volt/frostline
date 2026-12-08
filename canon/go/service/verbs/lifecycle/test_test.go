@@ -108,7 +108,7 @@ func newTestStage(t *testing.T) *testStage {
 	r := &runnerStub{}
 	device := filepath.Join(t.TempDir(), "device-io")
 	h := &Test{Runner: r, Extract: laidOut(t), Work: &fake.Workspace{Dir: root, Device: device}, Sessions: emptySessions{}}
-	h.Judge = func() service.Judge { return service.Judge{} }
+	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
 	return &testStage{root: root, device: device, handle: h, runner: r}
 }
 
@@ -409,16 +409,23 @@ func TestAProductsTargetBesideItsArchiveRootIsResolved(t *testing.T) {
 	}
 }
 
-// liveSessions is the stored records of the devices named, each with a supervisor the judge says runs, and that judge.
+// liveSessions is the stored records of the devices named, each with a supervisor the fake /proc says is running, and that /proc.
 func liveSessions(t *testing.T, names ...string) (map[string]json.RawMessage, service.Judge) {
 	t.Helper()
-	rows, live := map[string]json.RawMessage{}, map[int]bool{}
+	proc := t.TempDir()
+	rows := map[string]json.RawMessage{}
 	for i, name := range names {
 		pid, id := 100+i, "s-"+name
-		live[pid] = true
+		dir := filepath.Join(proc, strconv.Itoa(pid))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte("python\x00frostline.py\x00_supervise\x00"+id+"\x00"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		rows[name] = json.RawMessage(`{"id":"` + id + `","state":"ready","supervisor_pid":` + strconv.Itoa(pid) + `,"supervisor_t":1,"t_up":1}`)
 	}
-	return rows, service.Judge{Runs: func(pid int, _ uint64) bool { return live[pid] }, Now: time.Unix(1000, 0)}
+	return rows, service.Judge{Procfs: proc, Now: time.Unix(1000, 0)}
 }
 
 func TestAHostedRunTakesADeviceOfItsOwnOnlyWhenAnotherSessionIsLive(t *testing.T) {

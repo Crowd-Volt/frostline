@@ -32,17 +32,13 @@ type deviceProcess struct {
 // deviceProcesses lists the processes of the device launch units with their threads, as the units' cgroups list them: the
 // membership devicecg.InText reads from one process, read once a unit instead of from every thread of the box. The whole tree
 // is walked, as the core's own root shows it, and it must name the core itself: another tree would list no device and pass.
-// probe (set while /proc can hide a device thread as gone) pins a task /proc did not show: one that lives is returned as hidden,
-// unless only another account's own cgroups list it (anothers).
-func deviceProcesses(proc string, uid int, probe func(tid int) (uint64, bool, error)) ([]deviceProcess, []hiddenTask, error) {
+func deviceProcesses(proc string, uid int) ([]deviceProcess, error) {
 	root := filepath.Join(proc, "self", "root", "sys", "fs", "cgroup")
 	lists := newMemberLists()
 	if err := ownCgroup(proc, root, lists); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var leaders, threads []int
-	foreign := map[int]bool{} // listed by another account's own cgroups only
-	listedOurs := map[int]bool{}
 	// unread passes over a directory that went away, or a closed one that hides no device of the core's account; any other
 	// failure ends the walk.
 	unread := func(path string, err error) error {
@@ -78,41 +74,28 @@ func deviceProcesses(proc string, uid int, probe func(tid int) (uint64, bool, er
 				continue
 			}
 			*list.into = append(*list.into, ids...)
-			theirs := anothers(path, uid)
-			for _, id := range ids {
-				if theirs && !listedOurs[id] {
-					foreign[id] = true
-				} else {
-					listedOurs[id], foreign[id] = true, false
-				}
-			}
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("walk the cgroups: %w", err)
+		return nil, fmt.Errorf("walk the cgroups: %w", err)
 	}
-	return processesOf(proc, leaders, threads, probe, foreign)
+	return processesOf(proc, leaders, threads)
 }
 
 // processesOf groups the units' threads by process: every thread of a listed process, and a listed thread of any other.
-// With probe, a task /proc says is gone is pinned: one that lives is hidden, returned apart (its threads are each listed).
-func processesOf(proc string, leaders, threads []int, probe func(tid int) (uint64, bool, error), foreign map[int]bool) ([]deviceProcess, []hiddenTask, error) {
+func processesOf(proc string, leaders, threads []int) ([]deviceProcess, error) {
 	found, seen := map[int][]int{}, map[int]bool{}
-	var hidden []hiddenTask
 	for _, pid := range leaders {
 		if _, done := found[pid]; done {
 			continue
 		}
 		entries, err := os.ReadDir(filepath.Join(proc, strconv.Itoa(pid), "task"))
 		if processGone(err) {
-			if probe != nil {
-				threads = append(threads, pid) // hidden or gone: pinned with the threads
-			}
 			continue
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("list process threads: %w", err)
+			return nil, fmt.Errorf("list process threads: %w", err)
 		}
 		found[pid] = []int{}
 		for _, entry := range entries {
@@ -128,25 +111,14 @@ func processesOf(proc string, leaders, threads []int, probe func(tid int) (uint6
 		}
 		status, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(tid), "status")) //nolint:gosec // fixed procfs entry
 		if processGone(err) {
-			if probe == nil || foreign[tid] {
-				continue
-			}
-			ino, alive, probeErr := probe(tid)
-			if probeErr != nil {
-				return nil, nil, probeErr
-			}
-			if alive {
-				hidden = append(hidden, hiddenTask{tid: tid, ino: ino})
-				seen[tid] = true
-			}
 			continue
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("find the process of thread %d: %w", tid, err)
+			return nil, fmt.Errorf("find the process of thread %d: %w", tid, err)
 		}
 		pid, err := strconv.Atoi(statusField(string(status), "Tgid:"))
 		if err != nil {
-			return nil, nil, fmt.Errorf("thread %d names no process", tid)
+			return nil, fmt.Errorf("thread %d names no process", tid)
 		}
 		found[pid] = append(found[pid], tid)
 		seen[tid] = true
@@ -155,7 +127,7 @@ func processesOf(proc string, leaders, threads []int, probe func(tid int) (uint6
 	for _, pid := range slices.Sorted(maps.Keys(found)) {
 		processes = append(processes, deviceProcess{pid: pid, threads: found[pid]})
 	}
-	return processes, hidden, nil
+	return processes, nil
 }
 
 func statusField(status, name string) string {

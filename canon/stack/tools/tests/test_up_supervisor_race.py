@@ -2,8 +2,7 @@
 
 The build stream (sealed 4.34, 1 in 3,541 ups): `up --clear-state --dev` returned launch-failed with no reason and a null boot
 record in 120 ms while its supervisor lived on and ran the launch (wrapper-exit=0). read_session() had rewritten the session
-to failed because /proc/<pid>/cmdline did not show the supervise command at that instant. Since #2134 the record names the
-supervisor by its pidfs inode, which a fork, an execve and a hidepid /proc leave as they are.
+to failed because /proc/<pid>/cmdline did not show the supervise command at that instant.
 
 Run: python3 -m unittest canon/stack/tools/tests/test_up_supervisor_race.py
 """
@@ -13,6 +12,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _scratch import scratch_dir
 
@@ -48,14 +48,14 @@ class SupervisorGrace(unittest.TestCase):
     def write(self, row):
         SSF.STORE.put('@solo', row)
 
-    def test_the_fork_exec_window_is_alive(self):
-        """#2134: the supervisor is known by its pidfs inode, recorded with its pid by `up` right after the fork: alive before its
-        own code runs (the L4-0250 window), whatever its command line says."""
+    def test_fork_exec_window_is_alive_within_grace_only(self):
         pid, w = fork_without_exec()
         try:
-            s = {'id': 'sid-1', 'state': 'booting', 'supervisor_pid': pid, 'supervisor_ino': F.SS.pidfs_inode(pid), 't_up': time.time()}
-            self.assertTrue(F.supervisor_alive(s))
-            self.write(s)
+            s = {'id': 'sid-1', 'state': 'booting', 'supervisor_pid': pid, 't_up': time.time()}
+            self.assertFalse(F.supervisor_alive(s))                       # the old rule alone: a false "dead"
+            self.assertTrue(F.supervisor_alive(dict(s, supervisor_t=time.time())))
+            self.assertFalse(F.supervisor_alive(dict(s, supervisor_t=time.time() - F.SUPERVISOR_GRACE_S - 1)))
+            self.write(dict(s, supervisor_t=time.time()))
             out = READ_SESSION()
             self.assertEqual(out['state'], 'booting')                     # not rewritten to failed
             self.assertNotIn('orphaned', out)
@@ -64,54 +64,70 @@ class SupervisorGrace(unittest.TestCase):
             os.close(w)
             os.waitpid(pid, 0)
 
-    def test_a_zombie_or_reaped_supervisor_is_gone(self):
+    def test_dead_or_zombie_supervisor_is_not_saved_by_grace(self):
         pid, w = fork_without_exec()
-        ino = F.SS.pidfs_inode(pid)
         os.write(w, b'x')
         os.close(w)
-        s = {'id': 'sid-2', 'state': 'booting', 'supervisor_pid': pid, 'supervisor_ino': ino, 'supervisor_t': time.time()}
         deadline = time.time() + 5
-        while F.supervisor_alive(s) and time.time() < deadline:      # exited, not reaped yet: a zombie
+        while F._pid_running(pid) and time.time() < deadline:   # exited, not reaped yet: a zombie
             time.sleep(0.01)
+        s = {'id': 'sid-2', 'state': 'booting', 'supervisor_pid': pid, 'supervisor_t': time.time()}
         self.assertFalse(F.supervisor_alive(s))
-        self.assertEqual(F.SS.pidfs_inode(pid), ino)                     # still the same task: a zombie, not a reused pid
         self.write(s)
         self.assertEqual(READ_SESSION()['state'], 'failed')
         os.waitpid(pid, 0)
         self.assertFalse(F.supervisor_alive(s))                           # reaped: gone
 
-    def test_an_execve_keeps_the_supervisor(self):
-        """the supervisor parks as the Go worker (os.execv, same pid) and comes back: the same task, the same inode, alive for
-        the whole exec (P-false-launch-failed: 'supervisor exited before cleanup (session was ready)')."""
-        child = subprocess.Popen([sys.executable, '-c', 'import os, sys; print(flush=True); sys.stdin.readline(); '
-                                  'os.execv(sys.executable, [sys.executable, "-c", "print(flush=True); import time; time.sleep(30)"])'],
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        assert child.stdin is not None and child.stdout is not None
+    def test_a_supervisor_in_execve_is_alive_past_the_grace(self):
+        """`up` reads the record right after ready, as the supervisor parks as the Go worker (os.execv, same pid): the command
+        line reads empty for the window. P-false-launch-failed: 'supervisor exited before cleanup (session was ready)'."""
+        pid, w = fork_without_exec()
         try:
-            self.assertEqual(child.stdout.readline(), b'\n')
-            s = {'id': 'sid-4', 'state': 'ready', 'supervisor_pid': child.pid, 'supervisor_ino': F.SS.pidfs_inode(child.pid)}
-            self.assertTrue(F.supervisor_alive(s))
-            child.stdin.write(b'go\n')
-            child.stdin.flush()
-            self.assertEqual(child.stdout.readline(), b'\n')                # the program after the exec runs
-            self.assertTrue(F.supervisor_alive(s))
+            s = {'id': 'sid-4', 'state': 'ready', 'supervisor_pid': pid, 'supervisor_t': time.time() - 60, 't_up': time.time() - 60}
             self.write(s)
-            self.assertEqual(READ_SESSION()['state'], 'ready')
+            self.assertEqual(READ_SESSION()['state'], 'failed')           # another command line: a reused pid
+            with mock.patch.object(F, 'pid_argv', return_value=[]):
+                self.assertTrue(F.supervisor_alive(s))
+                out = READ_SESSION()
+            self.assertEqual(out['state'], 'ready')
+            self.assertNotIn('orphaned', out)
+        finally:
+            os.write(w, b'x')
+            os.close(w)
+            os.waitpid(pid, 0)
+
+    def test_an_empty_command_line_is_no_supervisor_when_the_process_is_a_zombie_or_a_kernel_thread(self):
+        pid, w = fork_without_exec()
+        os.write(w, b'x')
+        os.close(w)
+        deadline = time.time() + 5
+        while F._pid_running(pid) and time.time() < deadline:
+            time.sleep(0.01)
+        try:
+            self.assertFalse(F._pid_in_exec(pid))                         # zombie
+            with mock.patch('builtins.open', mock.mock_open(read_data=b'2 (kthreadd) S 0 0 0 0 -1 2129984 0')):
+                self.assertFalse(F._pid_in_exec(2))                       # PF_KTHREAD
+            with mock.patch('builtins.open', mock.mock_open(read_data=b'4242 (python3) S 1 1 1 0 -1 4194560 0')):
+                self.assertTrue(F._pid_in_exec(4242))
+        finally:
+            os.waitpid(pid, 0)
+
+    def test_real_supervise_cmdline_still_matches(self):
+        sid = 'sid-3'
+        child = subprocess.Popen([sys.executable, '-c', 'import time; print(flush=True); time.sleep(30)', str(HERE / 'frostline.py'),
+                                  '_supervise', sid], stdout=subprocess.PIPE)
+        assert child.stdout is not None
+        try:
+            # Wait for the child's own code, not for supervisor_alive(): while an execve is in flight the command line reads
+            # empty, which counts as alive for ANY session id (_pid_in_exec), so the second assertion below saw True.
+            self.assertEqual(child.stdout.readline(), b'\n')
+            s = {'id': sid, 'supervisor_pid': child.pid}                  # no supervisor_t: the command-line rule only
+            self.assertTrue(F.supervisor_alive(s))
+            self.assertFalse(F.supervisor_alive(dict(s, id='another-sid')))
         finally:
             child.kill()
             child.wait()
-            child.stdin.close()
             child.stdout.close()
-
-    def test_another_task_at_the_pid_or_no_inode_is_gone(self):
-        """a reused pid (another inode) and a record written before supervisor_ino existed are no supervisor"""
-        me = os.getpid()
-        ino = F.SS.pidfs_inode(me)
-        assert ino is not None
-        self.assertTrue(F.supervisor_alive({'id': 's', 'supervisor_pid': me, 'supervisor_ino': ino}))
-        for s in ({'id': 's', 'supervisor_pid': me, 'supervisor_ino': ino + 1}, {'id': 's', 'supervisor_pid': me},
-                  {'id': 's', 'supervisor_pid': me, 'supervisor_ino': ino, 'boot_id': 'another boot'}):
-            self.assertFalse(F.supervisor_alive(s), s)
 
 
 class UpPoll(unittest.TestCase):

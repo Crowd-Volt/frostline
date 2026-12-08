@@ -15,8 +15,6 @@ import (
 	"os"
 	"syscall"
 	"time"
-
-	"frostline/internal/procfacts"
 )
 
 const (
@@ -103,8 +101,7 @@ func mustMarshal(v any) json.RawMessage {
 }
 
 // Conn is one connection to the service. The service's workers answer one request per connection (frostline_nsproto.call), so
-// use a Client for the operations; a Conn is for a caller that keeps the connection as a handle (a forward lease) or asks
-// `facts` again on it (Facts).
+// use a Client for the operations; a Conn is for a caller that keeps the connection as a handle (a forward lease).
 type Conn struct {
 	conn *net.UnixConn
 }
@@ -260,23 +257,4 @@ func (r raw) result(op string) (Reply, error) {
 	}
 	delete(r.fields, "ok")
 	return Reply{Fields: r.fields, FDs: r.fds}, nil
-}
-
-// Facts asks for the facts of the caller's own task pid (a process or a thread), named by its pidfs inode (#2134 B'; any other
-// task, of this account or another, is the same not-found refusal, and the connection stays). view asks for its View too. The
-// service keeps serving `facts` on this connection, each request read afresh; any other refusal or error ends it: close it and
-// dial again.
-func (c *Conn) Facts(ctx context.Context, pid int32, ino uint64, view bool) (procfacts.Facts, error) {
-	var out procfacts.Facts
-	fields := Fields{"pid": Int(int(pid)), "ino": mustMarshal(ino)}
-	if view {
-		fields["view"] = Bool(true)
-	}
-	reply, err := c.Call(ctx, "facts", fields)
-	if err != nil {
-		return out, err
-	}
-	defer reply.Close()
-	err = reply.decode(&out)
-	return out, err
 }

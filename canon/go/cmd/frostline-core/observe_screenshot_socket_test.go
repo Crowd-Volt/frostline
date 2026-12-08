@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"frostline/adapters/workspace/workspacetest"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,11 +45,23 @@ func sealedKitShapedState(t *testing.T, session map[string]any) (state string) {
 func TestLookAndScreenshotRefuseAnotherSessionsResident(t *testing.T) {
 	uid := uint32(os.Getuid()) //nolint:gosec // a process uid is not negative
 	pid := os.Getpid()
-	conns, ino := testResident(t)
 	state := sealedKitShapedState(t, map[string]any{"id": "s1", "boot_id": "b", "state": "ready", "frames": "/f", "run": "/r",
-		"t_up": 5.0, "supervisor_pid": pid, "supervisor_ino": ino})
+		"t_up": 5.0, "supervisor_pid": pid})
+	key := fmt.Sprintf(`["s1","b",5,%d]`, pid)
+	hash := sha256.Sum256([]byte(key))
+	sockPath := filepath.Join(state, "control-socket", fmt.Sprintf("%x.sock", hash[:12]))
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", sockPath)
+	if err != nil || listener == nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	must(t, os.Chmod(sockPath, 0o600))
 	go func() {
-		for conn := range conns {
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
 			go func() {
 				defer func() { _ = conn.Close() }()
 				var head [4]byte
@@ -94,23 +109,34 @@ func TestLookAndScreenshotRefuseAnotherSessionsResident(t *testing.T) {
 	}
 }
 
-// A device whose control server cannot be reached is told to relaunch, which starts a supervisor with a new channel: look
-// and screenshot never guess from the device's files. Both shapes are covered: no channel to the supervisor at all, and a
-// supervisor whose server is not running (it said so on the channel).
+// A device whose socket is not served is told to relaunch, which publishes a new one: look and screenshot never guess
+// from the device's files. Both shapes are covered: no socket at all (an older kit's launch) and the name a dead
+// supervisor left behind, whose dial is refused.
 func TestLookAndScreenshotWithoutAControlSocketSayRelaunch(t *testing.T) {
 	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // a process uid is not negative
 	pid := os.Getpid()
-	for _, shape := range []string{"absent", "not serving"} {
-		ino := uint64(1) // no channel of this name
-		if shape == "not serving" {
-			conns, fresh := testResident(t)
-			_ = conns
-			ino = fresh
-			stopServing(t, fresh)
-		}
+	for _, shape := range []string{"absent", "dead"} {
 		state := sealedKitShapedState(t, map[string]any{"id": "s1", "boot_id": "b", "state": "ready", "frames": "/f", "run": "/r",
-			"t_up": 5.0, "supervisor_pid": pid, "supervisor_ino": ino})
+			"t_up": 5.0, "supervisor_pid": pid})
+		if shape == "dead" {
+			hash := sha256.Sum256([]byte(fmt.Sprintf(`["s1","b",5,%d]`, pid)))
+			sockPath := filepath.Join(state, "control-socket", fmt.Sprintf("%x.sock", hash[:12]))
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", sockPath)
+			if err != nil || listener == nil {
+				t.Fatalf("listen: %v", err)
+			}
+			unix, ok := listener.(*net.UnixListener)
+			if !ok {
+				t.Fatal("not a unix listener")
+			}
+			unix.SetUnlinkOnClose(false)
+			must(t, os.Chmod(sockPath, 0o600))
+			must(t, listener.Close())
+			if info, statErr := os.Lstat(sockPath); statErr != nil || info.Mode()&os.ModeSocket == 0 {
+				t.Fatalf("the dead socket is not left behind: %v", statErr)
+			}
+		}
 		bridge := &legacyBridge{procRoot: workspacetest.HostProc(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/false"}}
 		for _, verb := range []string{"look"} {
 			t.Run(shape+" "+verb, func(t *testing.T) {

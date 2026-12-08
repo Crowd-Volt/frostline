@@ -15,15 +15,11 @@ import (
 
 	"frostline/api/wire"
 	"frostline/internal/devicecg"
-	"frostline/internal/procfacts"
 )
 
 const (
 	soPeerPidfd = 77 // SO_PEERPIDFD, Linux 6.5
 )
-
-// procRoot is where the peer's /proc entries are read (a test points it at an empty folder: a peer hidepid hides).
-var procRoot = "/proc"
 
 // Peer is what the kernel says about the process at the other end of a connection.
 type Peer struct {
@@ -36,19 +32,11 @@ type Peer struct {
 	Alive        bool
 }
 
-// Hidden asks the namespace service for what /proc does not show: hidepid=invisible hides a non-dumpable process (a core step, a
-// supervisor) even from its own account (#2134 B'). It answers only for the asker's own process, named by pid and pidfs inode,
-// and only when all four of each of its ids are the asker's (frostline_nsd op_facts).
-type Hidden func(pid int32, ino uint64) (procfacts.Facts, error)
-
 // ReadPeer reads the peer's credentials from the kernel, in the order that defeats pid reuse: SO_PEERCRED (pid, uid, gid at
 // connect), SO_PEERGROUPS, SO_PEERPIDFD; then /proc/PID (every thread's NoNewPrivs, the cgroup); then
 // the pidfd is polled. A peer that exited before the poll (so PID could have named another process during the /proc reads)
 // is reported not alive. Errors mean the kernel could not answer; the caller refuses the connection.
-func ReadPeer(c *net.UnixConn) (Peer, error) { return readPeer(c, nil) }
-
-// readPeer is ReadPeer that asks hidden for a peer /proc hides (nil: refused, as an unreadable /proc).
-func readPeer(c *net.UnixConn, hidden Hidden) (Peer, error) {
+func ReadPeer(c *net.UnixConn) (Peer, error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return Peer{}, err
@@ -72,7 +60,7 @@ func readPeer(c *net.UnixConn, hidden Hidden) (Peer, error) {
 			inner = errors.New("peer has no pid")
 			return
 		}
-		if e := inspect(&p, pidfd, hidden); e != nil {
+		if e := inspect(&p, pidfd); e != nil {
 			inner = e
 			return
 		}
@@ -108,69 +96,40 @@ func PeerUID(c *net.UnixConn) (uint32, error) {
 }
 
 // inspect reads the process p.PID names through /proc, then polls pidfd (the same process, for certain): every thread's
-// NoNewPrivs and the cgroup, and whether it was still alive after those reads. A process /proc hides is read by hidden.
-func inspect(p *Peer, pidfd int, hidden Hidden) error {
-	proc := procRoot + "/" + strconv.Itoa(int(p.PID))
-	nnp, err := anyThreadNoNewPrivs(proc)
-	cgroup := ""
-	if err == nil {
-		cgroup, err = readCgroup(proc)
+// NoNewPrivs and the cgroup, and whether it was still alive after those reads.
+func inspect(p *Peer, pidfd int) error {
+	proc := "/proc/" + strconv.Itoa(int(p.PID))
+	var err error
+	if p.NoNewPrivs, err = anyThreadNoNewPrivs(proc); err != nil {
+		return err // the process is gone or /proc is unreadable: refuse
 	}
-	if err != nil {
-		f, ferr := hiddenFacts(p, pidfd, hidden)
-		if ferr != nil {
-			return errors.Join(err, ferr) // the process is gone or cannot be read: refuse
-		}
-		nnp, cgroup = f.NoNewPrivs, "0::"+f.Cgroup+"\n"
+	if p.Cgroup, err = readCgroup(proc); err != nil {
+		return err
 	}
-	p.NoNewPrivs, p.Cgroup = nnp, cgroup
 	p.DeviceCgroup = devicecg.InText(p.Cgroup)
 	p.Alive = !exited(pidfd)
 	return nil
 }
 
-// hiddenFacts asks hidden about a peer /proc did not show: only while the peer lives, named by its pidfd's inode, and only when
-// every id the service read is the kernel's credential for the peer.
-func hiddenFacts(p *Peer, pidfd int, hidden Hidden) (procfacts.Facts, error) {
-	if hidden == nil || exited(pidfd) {
-		return procfacts.Facts{}, errors.New("the peer is not visible")
-	}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(pidfd, &st); err != nil {
-		return procfacts.Facts{}, fmt.Errorf("peer pidfd: %w", err)
-	}
-	f, err := hidden(p.PID, st.Ino)
-	if err != nil {
-		return procfacts.Facts{}, fmt.Errorf("namespace service facts: %w", err)
-	}
-	if f.UIDs != [4]uint32{p.UID, p.UID, p.UID, p.UID} || f.GIDs != [4]uint32{p.GID, p.GID, p.GID, p.GID} {
-		return procfacts.Facts{}, errors.New("the hidden peer's ids are not its credentials")
-	}
-	return f, nil
-}
-
 // InspectSender checks the process that wrote a call (its kernel-attached credentials and pidfd) the way ReadPeer checks
 // the connector, with the sender's group vector read from its status now. The service runs it when the call arrives and
 // again right before the call runs, so a connection handed to another process, a process that sandboxed itself, exec'd
-// into something else or exited, is refused. A sender /proc hides is read by hidden (nil: refused).
-func InspectSender(s *wire.Sender, hidden Hidden) (Peer, error) {
+// into something else or exited, is refused.
+func InspectSender(s *wire.Sender) (Peer, error) {
 	if s == nil || s.Pidfd == nil || s.PID <= 0 {
 		return Peer{}, errors.New("call without a sender")
 	}
 	p := Peer{PID: s.PID, UID: s.UID, GID: s.GID}
-	ids, err := statusIdentity(procRoot + "/" + strconv.Itoa(int(s.PID)) + "/status")
+	ids, err := statusIdentity("/proc/" + strconv.Itoa(int(s.PID)) + "/status")
 	if err != nil {
-		if _, ferr := hiddenFacts(&p, int(s.Pidfd.Fd()), hidden); ferr != nil { // its ids are all the credentials, or refused
-			return Peer{}, errors.Join(err, ferr)
-		}
-		ids = [4]uint32{s.UID, s.UID, s.GID, s.GID}
+		return Peer{}, err
 	}
 	// The kernel's credentials were attached when the call was written; the process's credentials now must still be
 	// those (a setuid exec or a setresuid since then is refused).
 	if ids[0] != s.UID || ids[1] != s.UID || ids[2] != s.GID || ids[3] != s.GID {
 		return Peer{}, errors.New("the sender's credentials changed since it wrote the call")
 	}
-	if err := inspect(&p, int(s.Pidfd.Fd()), hidden); err != nil {
+	if err := inspect(&p, int(s.Pidfd.Fd())); err != nil {
 		return Peer{}, err
 	}
 	return p, nil

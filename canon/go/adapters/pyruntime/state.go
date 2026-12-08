@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 
-	"frostline/internal/teambox"
 	"frostline/ports"
 )
 
@@ -99,17 +97,7 @@ func (r Runtime) Threads(ctx context.Context, as ports.RunAs, seconds float64) (
 	}{seconds}))
 }
 
-// teamRecords are the namespace record and the host's membership record that tell a team box (a test points them elsewhere).
-var teamRecords = [2]string{teambox.NamespaceRecord, teambox.File} //nolint:gochecknoglobals // a test points them elsewhere
-
 // Doctor implements ports.Reader.
 func (r Runtime) Doctor(ctx context.Context, as ports.RunAs, q *ports.DoctorQuery) (ports.Report, error) {
-	mountinfo, _ := os.ReadFile("/proc/self/mountinfo") //nolint:errcheck // unreadable: no hidepid row, the step runs
-	return r.doctorWith(ctx, as, q, mountinfo, accountGroups())
-}
-
-// doctorWith is Doctor on this mount table and these groups. The core runs in the account's namespace, whose /etc/frostline holds
-// no team.json: teambox reads the namespace record's `team` there.
-func (r Runtime) doctorWith(ctx context.Context, as ports.RunAs, q *ports.DoctorQuery, mountinfo []byte, groups []int) (ports.Report, error) {
-	return r.doctor(ctx, as, q, mountinfo, groups, teambox.Is(teamRecords[0], teamRecords[1]))
+	return r.report(r.state(ctx, as, "state.doctor", q))
 }

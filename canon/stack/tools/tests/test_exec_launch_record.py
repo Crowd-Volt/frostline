@@ -114,11 +114,9 @@ class ExecLaunchRecord(unittest.TestCase):
             name, pid = line.decode().split()
             names[name] = int(pid)
         server = names.pop('server')
-        pidfd = os.pidfd_open(server)   # D314: the runner names its server by the pidfs inode
-        inode = os.fstat(pidfd).st_ino
-        os.close(pidfd)
+        start = Path(f'/proc/{server}/stat').read_text().rsplit(')', 1)[1].split()[19]
         s = dict(self.s, runsh_pid=runner.pid)
-        return s, {'__mldr_ptracer': f'{server}:{inode}'}, names, os.path.realpath(sys.executable)
+        return s, {'__mldr_ptracer': f'{server}:{start}'}, names, os.path.realpath(sys.executable)
 
     def test_plain_launch_donor_is_the_second_stage(self) -> None:
         app = ['/apps/Settings.app/Settings', [['/apps/Settings.app/Settings', [], 'appchild']], 'app']

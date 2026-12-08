@@ -22,8 +22,6 @@ var ErrPrivate = errors.New("invalid private output")
 
 // Space is the private workspace of one state directory.
 type Space struct {
-	// Hidden reads the device threads hidepid=invisible hides from the core (nil: a /proc that can hide one refuses).
-	Hidden HiddenThreads
 	// State is the state directory.
 	State string
 	// Proc is the procfs the namespace check reads ("/proc" when empty; a test's fixture otherwise).
@@ -75,7 +73,7 @@ func (s *Space) Check() (string, error) {
 		proc = "/proc"
 	}
 	pause := func(d time.Duration) error { return sampler.Pause(context.Background(), d) }
-	if checkErr := checkSettled(func() error { return CheckNamespaces(proc, root, os.Geteuid(), s.Hidden) }, pause, time.Now); checkErr != nil {
+	if checkErr := checkSettled(func() error { return CheckNamespaces(proc, root, os.Geteuid()) }, pause, time.Now); checkErr != nil {
 		return "", checkErr
 	}
 	return root, nil

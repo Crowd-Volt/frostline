@@ -26,19 +26,9 @@ import (
 // namespace's /proc/PID/ns links (ptrace_may_access): the row could not tell them from a device. It does not need to. A device
 // tree always has NoNewPrivs (the launcher sets it before the tree's first exec, and its Landlock guard needs it) and always
 // lives in its launch unit's cgroup; it can clear neither.
-//
-// A caller /proc hides (hidepid=invisible hides a non-dumpable process, a core step or a supervisor, even from its own account)
-// is read by the namespace service instead (WithHidden): the same facts, for exactly the kernel's credentials of the caller.
 type Admission struct {
-	hidden  Hidden
 	account string
 	uid     uint32
-}
-
-// WithHidden reads the callers hidepid hides from the core (its own non-dumpable processes) through hidden.
-func (a *Admission) WithHidden(hidden Hidden) *Admission {
-	a.hidden = hidden
-	return a
 }
 
 // NewAdmission admits the processes of uid (the core's own), named account.
@@ -51,7 +41,7 @@ func (a *Admission) PeerUID(raw *net.UnixConn) (uint32, error) { return PeerUID(
 
 // AdmitConn admits the connecting process.
 func (a *Admission) AdmitConn(raw *net.UnixConn) (principal.Principal, error) {
-	peer, err := readPeer(raw, a.hidden)
+	peer, err := ReadPeer(raw)
 	if err != nil {
 		return principal.Principal{}, err
 	}
@@ -60,7 +50,7 @@ func (a *Admission) AdmitConn(raw *net.UnixConn) (principal.Principal, error) {
 
 // AdmitSender admits the process that wrote a call.
 func (a *Admission) AdmitSender(pid int32, uid, gid uint32, pidfd *os.File) (principal.Principal, error) {
-	peer, err := InspectSender(&wire.Sender{Pidfd: pidfd, PID: pid, UID: uid, GID: gid}, a.hidden)
+	peer, err := InspectSender(&wire.Sender{Pidfd: pidfd, PID: pid, UID: uid, GID: gid})
 	if err != nil {
 		return principal.Principal{}, err
 	}

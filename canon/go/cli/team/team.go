@@ -36,7 +36,7 @@ type Asker interface {
 	TeamAdd(ctx context.Context, name string) (arbiter.Member, error)
 	TeamRemove(ctx context.Context, name string, force bool) (arbiter.Removed, error)
 	TeamSetMember(ctx context.Context, name string, slots *int, admin *bool) (arbiter.Member, error)
-	TeamSetBox(ctx context.Context, boxSlots int, first string) (arbiter.Box, error)
+	TeamSetBox(ctx context.Context, boxSlots int, first string) (int, error)
 	TeamEnroll(ctx context.Context, name, action, value string) (json.RawMessage, error)
 	Devices(ctx context.Context, all bool) ([]arbiter.Device, error)
 }
@@ -375,22 +375,14 @@ func (r *run) set(ctx context.Context, call *teamCall) int {
 }
 
 func (r *run) box(ctx context.Context, call *teamCall) int {
-	box, err := r.asker.TeamSetBox(ctx, *call.boxSlots, call.first)
+	slots, err := r.asker.TeamSetBox(ctx, *call.boxSlots, call.first)
 	if err != nil {
 		return r.failed(err, "box", "")
-	}
-	slots := box.Slots
-	if strings.HasPrefix(box.Processes, "failed") { // the team is made; its members can still see each other's processes
-		_, _ = fmt.Fprintf(r.Err, "frostline: team box: /proc is not hidden between members (%s); fix it, then run the kit's installer again (its team sync hides /proc)\n",
-			box.Processes)
 	}
 	if r.json {
 		reply := map[string]any{"box_slots": slots}
 		if call.first != "" {
 			reply["admin"] = call.first
-		}
-		if box.Processes != "" {
-			reply["processes"] = box.Processes
 		}
 		_ = json.NewEncoder(r.Out).Encode(reply)
 		return 0

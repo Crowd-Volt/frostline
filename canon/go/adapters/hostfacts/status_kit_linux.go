@@ -9,11 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"frostline/domain/status"
-	"frostline/internal/events"
 )
 
 const (
@@ -43,16 +43,20 @@ func readBounded(path string, limit int64) ([]byte, error) {
 	return b, nil
 }
 
-// SupervisorLiveness reads what frostline_core.supervisor_alive reads: the boot id, and whether the supervisor's pid is
-// the task its pidfs inode names and has not exited (events.Runs: no /proc read). A pid that opens no pidfd, or names another
-// task, is no live supervisor; a poll that fails (not EINTR) answers live, since only a readable pidfd proves the exit.
-func SupervisorLiveness(pid int, ino uint64) status.Liveness {
-	var l status.Liveness
+// SupervisorLiveness reads what frostline_core.supervisor_alive reads: the boot id, the supervisor's command line and stat
+// (status.ProcLiveness judges them). Unreadable answers are false: never a live supervisor by default.
+func SupervisorLiveness(pid int, sessionID string) status.Liveness {
+	var boot string
 	if b, err := readBounded("/proc/sys/kernel/random/boot_id", 4096); err == nil {
-		l.BootID = strings.TrimSpace(string(b))
+		boot = strings.TrimSpace(string(b))
 	}
-	l.Runs = events.Runs(pid, ino)
-	return l
+	if pid <= 0 || sessionID == "" {
+		return status.Liveness{BootID: boot}
+	}
+	proc := "/proc/" + strconv.Itoa(pid)
+	cmdline, _ := readBounded(proc+"/cmdline", procLimit) // nil when unreadable; read and empty during an execve
+	stat, _ := readBounded(proc+"/stat", procLimit)
+	return status.ProcLiveness(boot, cmdline, stat, sessionID)
 }
 
 // ErrProfiles means the kit's device profiles could not be listed.

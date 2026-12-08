@@ -54,10 +54,6 @@ OUT = Path(sys.argv[2])
 BOUND = float(sys.argv[3]) if len(sys.argv) > 3 and not sys.argv[3].startswith('--') else 600.0
 OUT.mkdir(parents=True, exist_ok=True)
 T0 = time.time()
-if RESUME is None:   # a stop signals this monitor by the pid and pidfs inode it names here (an exec keeps both)
-    import frostline_sessions as SS  # noqa: E402
-
-    SS.write_identity(OUT)
 
 
 if RESUME is not None:

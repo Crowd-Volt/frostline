@@ -27,10 +27,13 @@ func TestInstalledAgentRegistryReaders(t *testing.T) {
 
 	owners := testOwners(t)
 	for key, id := range map[string]string{"canary-core": "named-session", sqlite.SoloSession: "solo-session"} {
-		// this test process stands in for both supervisors, known by its pidfs inode
-		seedSession(t, owners, key, []byte(fmt.Sprintf(`{"id":%q,"state":"ready","supervisor_pid":%d,"supervisor_ino":%d}`, id, os.Getpid(), selfIno(t))))
+		seedSession(t, owners, key, []byte(fmt.Sprintf(`{"id":%q,"state":"ready","supervisor_pid":%d}`, id, os.Getpid())))
 	}
-	judge := service.Judge{Now: time.Now()}
+	// this test process stands in for both supervisors: a /proc whose entry for it names them
+	proc := filepath.Join(t.TempDir(), fmt.Sprint(os.Getpid()))
+	must(t, os.MkdirAll(proc, 0o700))
+	must(t, os.WriteFile(filepath.Join(proc, "cmdline"), []byte("python3\x00/kit/frostline.py\x00_supervise\x00named-session\x00solo-session\x00"), 0o600))
+	judge := service.Judge{Procfs: filepath.Dir(proc), Now: time.Now()}
 	if live, ended, err := service.Reconcile(t.Context(), owners, owners, judge, time.Second); err != nil || live != 2 || ended != 0 {
 		t.Errorf("reconcile = %d live, %d ended, %v; want 2 live sessions", live, ended, err)
 	}

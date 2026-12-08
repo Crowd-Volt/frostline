@@ -83,7 +83,7 @@ func TestAnOrphanedSessionsInputRowEndsAtReconcile(t *testing.T) {
 	boot := service.HostBootID()
 	seedSession(t, store, "d1", []byte(fmt.Sprintf(`{"id":"s1","state":"launching","boot_id":%q,"t_up":1}`, boot)))
 	typed(t, store, 7)
-	judge := service.Judge{BootID: boot, Now: time.Now()}
+	judge := service.Judge{Procfs: t.TempDir(), BootID: boot, Now: time.Now()}
 	if _, ended, rerr := service.Reconcile(context.Background(), store, store, judge, time.Second); rerr != nil || ended != 1 {
 		t.Fatalf("reconcile: %d ended, %v", ended, rerr)
 	}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +50,13 @@ func TestCPUTextAndLeftoverNext(t *testing.T) {
 func psReads(t *testing.T, docs map[string]string) Reads {
 	t.Helper()
 	now := time.Unix(1100, 0)
+	proc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proc, "4242"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proc, "4242", "stat"), []byte("4242 (x) S 1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return Reads{
 		Sessions: func(context.Context) (map[string]json.RawMessage, error) {
 			out := map[string]json.RawMessage{}
@@ -56,9 +65,7 @@ func psReads(t *testing.T, docs map[string]string) Reads {
 			}
 			return out, nil
 		},
-		Judge: func() service.Judge {
-			return service.Judge{Runs: func(pid int, _ uint64) bool { return pid == 4242 }, Now: now}
-		},
+		Judge:    func() service.Judge { return service.Judge{Procfs: proc, Now: now} },
 		Profiles: func() ([]status.Profile, error) { return nil, nil },
 		Procs: func(context.Context, lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) {
 			return []lifecycle.DeviceProc{{PID: 3, Comm: "mldr", Folder: "/s/dn-aaaaaa/p"}, {PID: 7, Comm: "mldr", Folder: "/s/dn-bbbbbb/p"},

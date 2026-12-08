@@ -95,66 +95,6 @@ def free_udp_port() -> int:
         return s.getsockname()[1]
 
 
-class HiddenProc(unittest.TestCase):
-    """#2134: under /proc hidepid a device sees no other device's daemon, so a listener it cannot name is recorded, not refused."""
-
-    def check(self, mountinfo: str, uid: int | None = None) -> tuple[list, dict]:
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location("serve_hidepid", SERVE)
-        assert spec is not None and spec.loader is not None
-        serve = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(serve)
-        proc = Path(tempfile.mkdtemp(prefix="fakeproc-"))
-        self.addCleanup(shutil.rmtree, proc, True)
-        (proc / "self").mkdir()
-        (proc / "self/mountinfo").write_text(mountinfo)
-        listener = {
-            "address": "0.0.0.0:5353",
-            "inode": "4242",
-            "uid": str(os.getuid() if uid is None else uid),
-        }
-        return serve.shared_port_check([listener], proc)
-
-    def test_hidden_listeners_are_recorded_not_refused(self) -> None:
-        line = "22 1 0:21 / /proc rw,relatime shared:12 - proc proc rw,gid=986,hidepid=invisible\n"
-        foreign, record = self.check(line)
-        self.assertEqual(foreign, [])
-        self.assertEqual(
-            [x["inode"] for x in record["host_udp5353_unattributed"]], ["4242"]
-        )
-
-    def test_a_system_account_s_hidden_listener_stays_foreign(self) -> None:
-        """hidepid hides other accounts' daemons, not /proc/net/udp's uid: root's or a system service's responder (avahi,
-        resolved) is still refused; only an account's own or another regular account's (a team member's device) is kept"""
-        line = (
-            "22 1 0:21 / /proc rw,relatime shared:12 - proc proc rw,hidepid=invisible\n"
-        )
-        for uid in {0, 107, 999, 61184, 65534} - {os.getuid()}:
-            foreign, _ = self.check(line, uid)
-            self.assertEqual([x["inode"] for x in foreign], ["4242"], uid)
-        for uid in (
-            1001,
-            1_668_400_001,
-        ):  # a local account, a directory-service account
-            self.assertEqual(self.check(line, uid)[0], [], uid)
-
-    def test_only_the_proc_mounted_last_counts(self) -> None:
-        host = "22 1 0:21 / /proc rw,relatime shared:12 - proc proc rw,gid=986,hidepid=invisible\n"
-        tree = "90 80 0:55 / /proc rw,relatime - proc proc rw\n"
-        side = "91 80 0:56 / /run/x rw,relatime - proc proc rw,hidepid=invisible\n"
-        self.assertEqual(len(self.check(host + tree)[0]), 1)
-        self.assertEqual(len(self.check(tree + side)[0]), 1)
-        self.assertEqual(self.check(tree + host)[0], [])
-
-    def test_without_hidepid_an_unnamed_listener_stays_foreign(self) -> None:
-        for opts in ("rw", "rw,hidepid=off", "rw,hidepid=0"):
-            foreign, _ = self.check(
-                f"22 1 0:21 / /proc rw,relatime shared:12 - proc proc {opts}\n"
-            )
-            self.assertEqual([x["inode"] for x in foreign], ["4242"], opts)
-
-
 @unittest.skipUnless(
     sys.platform == "linux" and shutil.which("cc"), "needs Linux and a C compiler"
 )

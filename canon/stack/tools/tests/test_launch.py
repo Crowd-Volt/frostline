@@ -2,9 +2,6 @@
 a fake service (a thread speaking frostline_nsproto) and check what it sends, what it exits with and what it relays.
 Run: python3 -m unittest canon/stack/tools/tests/test_launch.py"""
 
-import array
-import contextlib
-import io
 import json
 import os
 import shutil
@@ -90,28 +87,6 @@ class Client(unittest.TestCase):
     def test_a_missing_service_is_one_clear_line(self) -> None:
         with mock.patch.object(proto, "SOCKET", "/nonexistent/nsd.sock"):
             self.assertEqual(L.main(["selftest"]), 2)
-
-    def test_sync_says_when_proc_could_not_be_hidden(self) -> None:
-        for processes, code in (
-            ("hidden", 0),
-            ("failed: could not remount /proc: busy", 1),
-        ):
-            svc = FakeService(
-                lambda s, c, r, p=processes: proto.send_frame(
-                    c, {"ok": True, "restarted": [], "skipped": [], "processes": p}
-                )
-            )
-            err = io.StringIO()
-            try:
-                with (
-                    mock.patch.object(proto, "ROOT_SOCKET", svc.path),
-                    contextlib.redirect_stderr(err),
-                    contextlib.redirect_stdout(io.StringIO()),
-                ):
-                    self.assertEqual(L.main(["sync"]), code, processes)
-            finally:
-                svc.close()
-            self.assertEqual("could not remount" in err.getvalue(), bool(code))
 
     def test_up_asks_for_the_state_and_names_the_kit(self) -> None:
         svc = FakeService(
@@ -269,45 +244,6 @@ class Proxy(unittest.TestCase):
         doc = json.loads((d / "real" / L.REFUSAL_FILE).read_text())
         self.assertEqual((doc["code"], len(doc["message"])), (None, L.REFUSAL_MAX))
 
-    def test_the_stand_in_hands_on_descriptors_only_from_the_core(self) -> None:
-        """any process of the account may write to the stand-in's socket: its text goes on, but a descriptor for the unit's fd
-        store only from the core the stand-in started (an impostor's sv-PID-INO channel would be adopted at the next start)"""
-        with tempfile.TemporaryDirectory() as d:
-            unit = os.path.join(d, "systemd-notify")
-            real = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-            self.addCleanup(real.close)
-            real.bind(unit)
-            real.settimeout(5)
-            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}):
-                notify = L.Notify(unit)
-            self.addCleanup(notify.close)
-            for core_pid, kept in ((os.getpid() + 1, 0), (os.getpid(), 1)):
-                notify.core_pid = core_pid
-                mine, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-                self.addCleanup(mine.close)
-                with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as tell:
-                    tell.sendmsg(
-                        [b"FDSTORE=1\nFDNAME=sv-1-2\n"],
-                        [
-                            (
-                                socket.SOL_SOCKET,
-                                socket.SCM_RIGHTS,
-                                array.array("i", [theirs.fileno()]),
-                            )
-                        ],
-                        0,
-                        notify.path,
-                    )
-                theirs.close()
-                notify.forward()
-                data, anc, _f, _a = real.recvmsg(64, socket.CMSG_SPACE(4))
-                fds = [fd for _l, _k, c in anc for fd in array.array("i", c)]
-                for fd in fds:
-                    os.close(fd)
-                self.assertEqual(
-                    (data, len(fds)), (b"FDSTORE=1\nFDNAME=sv-1-2\n", kept)
-                )
-
     def test_core_passes_the_socket_activation_descriptors_and_relays_notifications(
         self,
     ) -> None:
@@ -315,28 +251,10 @@ class Proxy(unittest.TestCase):
 
         def script(s: FakeService, c: socket.socket, r: dict[str, Any]) -> None:
             seen["notify"] = r["env"].get("NOTIFY_SOCKET")
-            proto.send_frame(
-                c, {"ok": True, "pid": os.getpid()}
-            )  # the "core" that notifies below is this process
+            proto.send_frame(c, {"ok": True, "pid": 1})
             if seen["notify"]:
                 tell = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
                 tell.sendto(b"READY=1", seen["notify"])
-                # a control channel for the unit's fd store: the descriptor rides on (go/adapters/ctrlchan)
-                mine, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-                seen["channel"] = mine
-                tell.sendmsg(
-                    [b"FDSTORE=1\nFDNAME=sv-1-2\n"],
-                    [
-                        (
-                            socket.SOL_SOCKET,
-                            socket.SCM_RIGHTS,
-                            array.array("i", [theirs.fileno()]),
-                        )
-                    ],
-                    0,
-                    seen["notify"],
-                )
-                theirs.close()
                 tell.close()
             for _ in range(100):  # the client relays it to the unit's own socket
                 if seen.get("relayed"):
@@ -364,14 +282,9 @@ class Proxy(unittest.TestCase):
             os.environ.update(env)
             try:
                 got: list[bytes] = []
-                stored: list[int] = []
 
                 def read() -> None:
                     got.append(real.recv(64))
-                    data, anc, _f, _a = real.recvmsg(64, socket.CMSG_SPACE(4))
-                    got.append(data)
-                    for _level, _kind, cdata in anc:
-                        stored.extend(array.array("i", cdata))
                     seen["relayed"] = True
 
                 t = threading.Thread(target=read, daemon=True)
@@ -392,15 +305,7 @@ class Proxy(unittest.TestCase):
                     os.close(keep3)
                 listen.close()
         self.assertEqual(code, 0)
-        self.assertEqual(got, [b"READY=1", b"FDSTORE=1\nFDNAME=sv-1-2\n"])
-        self.assertEqual(
-            len(stored), 1
-        )  # the stand-in passed the channel on, and kept no copy of it
-        with socket.socket(fileno=stored[0]) as relayed:
-            relayed.send(b"U")
-            seen["channel"].settimeout(5)
-            self.assertEqual(seen["channel"].recv(8), b"U")
-        seen["channel"].close()
+        self.assertEqual(got, [b"READY=1"])
         ((req, nfds),) = svc.requests
         self.assertEqual(
             (req["kind"], req["state"], req["nfds"], nfds), ("core", "/s", 1, 4)

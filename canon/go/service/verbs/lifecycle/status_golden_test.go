@@ -123,13 +123,6 @@ func kitOf(t *testing.T, want map[string]json.RawMessage) *string {
 	return l.Kit
 }
 
-// goldenRuns is whether a golden case's process is its record's supervisor. The golden was recorded under the command-line rule
-// (before #2134 named the supervisor by its pidfs inode): a matching command line, or a running process within 3 s of the
-// supervisor's start, was the recorded supervisor; a running process with another command line was a reused pid.
-func goldenRuns(s *status.Session, matches, running bool, now float64) bool {
-	return matches || running && s.SupervisorT != nil && now-*s.SupervisorT >= 0 && now-*s.SupervisorT < 3
-}
-
 // The native answer matches the real Python status, key for key, on every host fact it reports.
 func TestStatusMatchesThePythonGolden(t *testing.T) {
 	var g struct {
@@ -149,7 +142,7 @@ func TestStatusMatchesThePythonGolden(t *testing.T) {
 		}
 		// the fixture runs have no logs: status.py reads limits_hit 0 and no limits_note
 		got := status.Build(&status.Inputs{Session: s, Kit: kitOf(t, g.HostFacts.Out[i]), Device: c.Device, Profiles: profiles, Now: c.Now, Limits: &status.RunLimits{},
-			Liveness: status.Liveness{BootID: c.Boot, Runs: goldenRuns(s, c.Matches, c.Running, c.Now)}})
+			Liveness: status.Liveness{BootID: c.Boot, Matches: c.Matches, Running: c.Running}})
 		why := "supervisor exited before cleanup"
 		if s.BootID != "" && c.Boot != "" && s.BootID != c.Boot {
 			why = "previous boot"

@@ -52,7 +52,6 @@ mount the service recorded as trusted.
 | `ns.down {uid?}` | forget the namespace (processes inside keep it until they exit); root names a uid (the installer, at a kit switch) | an account, root |
 | `ns.refresh {uid?}` | mount into the live namespace what was published for the account since it was built (a view, a dyld cache), so its running core sees it; `up` does the same when it finds the namespace for this kit. `frostline_store.py publish` and `attach` ask for it. It replaces and detaches nothing | an account, root |
 | `store.prune {dry_run?, uid?}` | the account's published shared caches that no installed kit admitted and no running device leases or maps (`frostline_store.py prune`): listed, and removed only with `dry_run: false`. `frostline gc` asks it | an account, root (names the uid) |
-| `facts {pid, ino, view?}` | the cgroup, `NoNewPrivs` (any thread) and all four uids and gids of the asker's own task (a process or a thread), named by its pidfs inode, read as root: the core's admission asks it for a caller `hidepid=invisible` hides from the core (a non-dumpable core step or supervisor). With `view` it adds what the core's check of device threads reads of a hidden thread: its process id, state letter, process start time and mount table (at most 48 KiB). Any process that is not the asker's, or ended, is one refusal. The connection stays open: the core keeps one, and each further request on it is read afresh (no answer is kept) after the asker is classified again; another operation, an asker that is no longer an account process, 300 s idle, or a service stopped or restarted since (its workers outlive it: `KillMode=process`) ends it, and the core dials again (once per question; then it refuses the caller) | an account, not a device process |
 | `ns.selftest` | make a throwaway namespace, mount in it, drop to the account, check no capability is left (the installer's check) | an account |
 | `mount {argv}` | one of `mount --bind -o ro VIEW TARGET`, `tmpfs PREFIX BYTES`, `umount PATH`, made inside the account's namespace by `frostline_mount.mount_verb` (the root helper's checks: paths below the state, a launch's own folders, the account as owner, no link components), run by a child that has become the account (no supplementary group) with `CAP_SYS_ADMIN` only, so every path is opened with the account's own file rights, never as root | an account or a device unit's process |
 | `spawn {kind, argv, env, nfds}` | start a process in the account's namespace, as the account; the connection is its handle (below) | see the kinds |
@@ -83,11 +82,8 @@ table: while `/proc` has no `hidepid`, the kernel shows `/proc/PID/mountinfo` wh
 processes passes the client only because the service vouches for it (`/run/frostline-nsd/standin`), and refuses a device thread whose
 mount table it cannot read. A `/proc` mounted with `hidepid` would show a non-dumpable device thread to its own account as gone, and
 the check passes over a thread that is gone, so the check refuses at once while its `/proc` has `hidepid=ptraceable`, or
-`hidepid=noaccess` with a `gid=` group the core is not in (measured, Linux 6.17: a non-dumpable same-account process is
-absent, a dumpable one shown, and the group shows both). Under `hidepid=invisible` without the group (#2134: the core is in no
-procfs group) a thread `/proc` shows as gone is pinned by a thread pidfd: one that lives is hidden, and the core reads it through
-the service's `facts` with `view` (its process, state, process start and mount table, as root, for the core's own account only),
-then holds it to the same rules; without the service it refuses.
+`hidepid=noaccess|invisible` with a `gid=` group the core is not in (measured, Linux 6.17: a non-dumpable same-account process is
+absent, a dumpable one shown, and the group shows both).
 
 **Capabilities in the service's workers.** A child that must still make mounts (a supervisor's or a tree's namespace, the namespace
 builder) first becomes the account's user and group with `CAP_SYS_ADMIN` and `CAP_SETPCAP` kept, so every path it opens is opened with the

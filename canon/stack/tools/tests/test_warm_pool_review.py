@@ -529,10 +529,10 @@ class P2RequestsExpire(unittest.TestCase):
         fd = os.open(self.box.agent / "devices" / "pool.lock", os.O_RDWR | os.O_CREAT)
         fcntl.flock(fd, fcntl.LOCK_EX)
         self.addCleanup(os.close, fd)
-        self.ns["_pool_refill"](SimpleNamespace(token="t"))
+        self.ns["_pool_refill"](SimpleNamespace(sid="t"))
         self.assertFalse((self.box.state / "pool-refill.json").exists())
         self.put(token="newer")
-        self.ns["_pool_refill"](SimpleNamespace(token="t"))
+        self.ns["_pool_refill"](SimpleNamespace(sid="t"))
         self.assertTrue((self.box.state / "pool-refill.json").exists())
 
 

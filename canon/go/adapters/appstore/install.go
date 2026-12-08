@@ -20,7 +20,6 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/internal/apptree"
-	"frostline/internal/teambox"
 	"frostline/ports"
 )
 
@@ -36,6 +35,13 @@ type Store struct {
 	TeamFile, NamespaceRecord string
 }
 
+// teamFile is where a team box keeps its membership record (written by its arbiter alone); a box without it is one account's.
+// The core runs in the account's namespace, whose /etc/frostline holds no team.json: there namespaceRecord says `team`.
+const (
+	teamFile        = "/etc/frostline/team.json"
+	namespaceRecord = "/etc/frostline/userns.json"
+)
+
 // SharedRefusal refuses `add --shared` on a team box: every account there has a registry of its own, so an app filed as shared
 // would be seen by the account that added it and nobody else. A record that cannot be looked at refuses too.
 func (s Store) SharedRefusal() *ports.AppError {
@@ -47,16 +53,28 @@ func (s Store) SharedRefusal() *ports.AppError {
 		Next: "each member adds the app themselves: frostline app add PATH"}
 }
 
-// teamBox is teambox.Is on the store's records (a test's), else the fixed ones.
+// teamBox is frostline_config.team_box: the namespace record when there is one, else the membership record on the host. A
+// record that is there and cannot be read says "team".
 func (s Store) teamBox() bool {
 	record, team := s.NamespaceRecord, s.TeamFile
 	if record == "" {
-		record = teambox.NamespaceRecord
+		record = namespaceRecord
 	}
 	if team == "" {
-		team = teambox.File
+		team = teamFile
 	}
-	return teambox.Is(record, team)
+	data, err := os.ReadFile(record) //nolint:gosec // G304: the namespace service's fixed record (or a test's), never a caller's path
+	if err == nil {
+		var rec struct {
+			Team bool `json:"team"`
+		}
+		return json.Unmarshal(data, &rec) != nil || rec.Team
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	_, err = os.Lstat(team)
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // staleStaging is how long a staging folder may go untouched before the core, starting, takes it for a dead add's.

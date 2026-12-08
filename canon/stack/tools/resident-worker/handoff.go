@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"runtime"
 	"strconv"
@@ -341,10 +340,6 @@ func holdSignals(intr chan os.Signal, sigs ...syscall.Signal) {
 }
 
 func execBack(argv []string, rec map[string]any, keepFds []int) error {
-	if ctrlChannel >= 0 { // Python takes the core's control channel back (cmd_supervise's resume)
-		rec = maps.Clone(rec)
-		rec["ctrl_fd"] = ctrlChannel
-	}
 	fd, sum, err := writeHandoff(rec)
 	if err != nil {
 		return err
@@ -355,36 +350,7 @@ func execBack(argv []string, rec map[string]any, keepFds []int) error {
 	full := append(append([]string{}, argv...), "--resume-fd", strconv.Itoa(fd), "--resume-sha256", sum)
 	_ = os.Stdout.Sync()
 	_ = os.Stderr.Sync()
-	// The channel loses CLOEXEC only under the fork lock, so no child another goroutine starts meanwhile inherits it; an
-	// exec that fails gives it back.
-	syscall.ForkLock.Lock()
-	defer syscall.ForkLock.Unlock()
-	if ctrlChannel >= 0 {
-		_ = setCloexec(ctrlChannel, false)
-		defer func() { _ = setCloexec(ctrlChannel, true) }()
-	}
 	return syscall.Exec(argv[0], full, os.Environ())
-}
-
-// ctrlChannel is the core's control channel this supervisor holds (adoptChannel), or -1: close-on-exec except across
-// execBack.
-var ctrlChannel = -1
-
-// adoptChannel takes the channel descriptor a park record names (its top-level "ctrl_fd", passed by Python across its
-// exec), makes it close-on-exec at once and returns it, or -1 when the record names none. The supervisor does this before
-// anything else, whether or not it serves the channel, so no child it starts inherits it and execBack hands it back.
-func adoptChannel(rec map[string]any) int {
-	v, ok := rec["ctrl_fd"].(float64)
-	if !ok || v < 3 || v != float64(int(v)) {
-		return -1
-	}
-	fd := int(v)
-	_ = setCloexec(fd, true)
-	if socketIs(fd, syscall.SOCK_SEQPACKET) != nil {
-		return -1
-	}
-	ctrlChannel = fd
-	return fd
 }
 
 func clockMonotonic(ts *syscall.Timespec) {

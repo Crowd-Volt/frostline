@@ -198,8 +198,8 @@ func (l *logsCall) currentSession(ctx context.Context) (rec *record, alive bool,
 		return nil, false, fail("device-failed", "the device's session record is malformed; nothing was done")
 	}
 	now := float64(l.Clock.Now().UnixNano()) / 1e9
-	liveness := l.Logs.Liveness(parsed.PID, parsed.Ino)
-	alive = status.SupervisorAlive(parsed, liveness)
+	liveness := l.Logs.Liveness(parsed.PID, parsed.ID)
+	alive = status.SupervisorAlive(parsed, liveness, now)
 	rec.State = status.EffectiveState(parsed, liveness, alive, now).Recorded
 	return rec, alive, nil
 }

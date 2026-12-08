@@ -29,7 +29,7 @@ def runner_fn(name, extra=()):
     return ns[name]
 
 
-HOST = M.D314 and sys.platform.startswith('linux') and shutil.which('cc') and YAMA.is_file() and YAMA.read_text().strip() == '1'
+HOST = M.D253 and sys.platform.startswith('linux') and shutil.which('cc') and YAMA.is_file() and YAMA.read_text().strip() == '1'
 
 
 @unittest.skipUnless(HOST, 'needs the series, Linux, cc and Yama ptrace_scope 1')
@@ -37,7 +37,7 @@ class LoaderFindings(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
-        (cls.tmp / 'g.c').write_text(M.grant_source(M.D314[0].read_text()))
+        (cls.tmp / 'g.c').write_text(M.grant_source(M.D253[0].read_text()))
         subprocess.run(['cc', '-O0', '-o', str(cls.tmp / 'grant'), str(cls.tmp / 'g.c')], check=True, capture_output=True)
         cls.server = cls.tmp / 'darlingserver'
         shutil.copy2(os.path.realpath(shutil.which('sleep')), cls.server)
@@ -66,27 +66,27 @@ class LoaderFindings(unittest.TestCase):
     # P1 (fork): a fork child never grants the cached number to whatever owns it now, and a refusal fails the child
     def test_p1_fork_child_refuses_a_replaced_server(self):
         old = self.spawn()
-        pid, inode = self.ident(old).split(':')
+        pid, start = self.ident(old).split(':')
         old.kill()
         old.wait()
-        r = self.grant('regrant', pid, inode)
+        r = self.grant('regrant', pid, start)
         self.assertEqual((r.returncode, r.stdout.strip()), (1, 'regrant -1'), r.stderr)
-        self.assertRegex(r.stderr, r'reason=pidfd .* after-fork=1')
+        self.assertRegex(r.stderr, r'reason=(pidfd|target-stat) .* after-fork=1')
         self.assertNotIn('prctl 1499557217 %s' % pid, r.stderr)   # PR_SET_PTRACER never issued for it
-        new = self.spawn()   # a live darlingserver-named task that is not the one checked at start (another pidfs inode)
-        npid, _ = self.ident(new).split(':')
-        r = self.grant('regrant', npid, inode)
+        new = self.spawn()   # a live darlingserver-named task that is not the one checked at start (another start time)
+        npid, nstart = self.ident(new).split(':')
+        r = self.grant('regrant', npid, str(int(nstart) - 1))
         self.assertEqual(r.returncode, 1)
-        self.assertIn('reason=not-the-checked-server', r.stderr)
+        self.assertIn('reason=start-time', r.stderr)
         self.assertNotIn('prctl 1499557217 %d' % new.pid, r.stderr)
 
     def test_p1_fork_child_fails_when_the_grant_syscall_fails(self):
         p = self.spawn()
-        pid, inode = self.ident(p).split(':')
-        r = self.grant('regrant', pid, inode, FL_TEST_PRCTL='fail')
+        pid, start = self.ident(p).split(':')
+        r = self.grant('regrant', pid, start, FL_TEST_PRCTL='fail')
         self.assertEqual((r.returncode, r.stdout.strip()), (1, 'regrant -1'))
         self.assertIn('reason=prctl', r.stderr)
-        ok = self.grant('regrant', pid, inode)   # positive control
+        ok = self.grant('regrant', pid, start)   # positive control
         self.assertEqual((ok.returncode, ok.stdout.strip()), (0, 'regrant 0'), ok.stderr)
 
     # P2 (validation vs grant): the task must still be the checked one after the grant, else the grant is revoked
@@ -96,6 +96,13 @@ class LoaderFindings(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn('reason=changed-during-grant', r.stderr)
         self.assertRegex(r.stderr, r'prctl 1499557217 %d\n(.*\n)*prctl 1499557217 0\n' % p.pid)
+
+    def test_p2_a_foreign_pid_namespace_view_is_refused(self):
+        p = self.spawn()
+        r = self.grant(value=self.ident(p), FL_TEST_GETPID_OFFSET='100000')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('reason=pid-namespace', r.stderr)
+        self.assertNotIn('prctl 1499557217', r.stderr)
 
     # P2 (policy): the grant is required only where Yama gives it meaning, and a scope where it cannot work refuses
     def test_p2_yama_policy(self):
@@ -175,18 +182,16 @@ class LaunchInputFindings(unittest.TestCase):
         self.assertEqual((TOOLS / 'frostline_test.py').read_text().count("t.get('TestingEnvironmentVariables')"), 1)
 
     # P2 (stale record): after the slot wait the record must still name the same live server
-    @unittest.skipUnless(sys.platform.startswith('linux'), 'pidfd')
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'reads /proc')
     def test_p2_exec_refuses_a_moved_or_dead_server(self):
         p = subprocess.Popen([shutil.which('sleep'), '30'])
         try:
-            inode = M.pidfs_inode(p.pid)
-            env = {'__mldr_ptracer': '%d:%d' % (p.pid, inode)}
+            with open('/proc/%d/stat' % p.pid) as f:
+                start = f.read().rsplit(')', 1)[1].split()[19]
+            env = {'__mldr_ptracer': '%d:%s' % (p.pid, start)}
             self.X.tracer_still_current(env, dict(env))
             with self.assertRaisesRegex(self.X.ExecError, 'new generation'):
-                self.X.tracer_still_current(env, {'__mldr_ptracer': '%d:%d' % (p.pid, inode + 1)})
-            with self.assertRaisesRegex(self.X.ExecError, 'darlingserver is gone'):   # same text, another task's inode
-                bad = {'__mldr_ptracer': '%d:%d' % (p.pid, inode + 1)}
-                self.X.tracer_still_current(bad, dict(bad))
+                self.X.tracer_still_current(env, {'__mldr_ptracer': '%d:%d' % (p.pid, int(start) + 1)})
         finally:
             p.kill()
             p.wait()

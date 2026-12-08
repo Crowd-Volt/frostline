@@ -1013,6 +1013,7 @@ def run_fixture(state: Path, mode: str) -> None:
     for module in (
         "frostline_tree.py",
         "frostline_nsguard.py",
+        "frostline_ctrl_sock.py",
     ):
         shutil.copyfile(tree.TOOLS / module, tools / module)
     (tools / "frostline_core.py").write_text("""

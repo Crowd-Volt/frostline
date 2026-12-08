@@ -221,7 +221,8 @@ func (h *Down) alive(r *downRec) bool {
 }
 
 // supervisorGone waits until the session's supervisor has ended, up to until (frostline_core.supervisor_alive, watched
-// instead of polled): its process is watched for exit, then the record is judged again.
+// instead of polled): its process is watched for exit, then the record is judged again, which still counts a supervisor
+// that has just started as alive for a few seconds.
 func (h *Down) supervisorGone(ctx context.Context, r *downRec, until time.Time) bool {
 	if r.rec.SupervisorPID <= 0 || h.Judge().Judge(&r.rec) != service.Alive { // no pid after named(): nothing runs it
 		return true
@@ -231,6 +232,16 @@ func (h *Down) supervisorGone(ctx context.Context, r *downRec, until time.Time) 
 		if err != nil || !gone {
 			return false
 		}
+	}
+	if h.Judge().Judge(&r.rec) != service.Alive {
+		return true
+	}
+	timer := time.NewTimer(min(max(0, until.Sub(h.now())), time.Duration(service.SupervisorGraceS*float64(time.Second))))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		return false
 	}
 	return h.Judge().Judge(&r.rec) != service.Alive
 }

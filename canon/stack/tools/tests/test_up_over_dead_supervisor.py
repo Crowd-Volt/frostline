@@ -15,7 +15,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import frostline_sessions as SESS
 import frostline_shutdown as shutdown
 import frostline_unit as FUN
 import session_store_fake as SSF
@@ -272,7 +271,7 @@ class UpOverADeadSupervisor(unittest.TestCase):
         second.mkdir()
         SSF.put(
             second,
-            dict(self.record, state="ready", **self.live_supervisor()),
+            dict(self.record, state="ready", supervisor_pid=self.process_supervisor()),
         )
         before = self.open_fds()
         with self.auto("d1", "d2"), self.assertRaises(F.Fail) as raised:
@@ -298,19 +297,14 @@ class UpOverADeadSupervisor(unittest.TestCase):
         )
 
     def test_a_live_supervisors_session_is_busy_and_nothing_is_touched(self) -> None:
-        supervisor = self.live_supervisor()
-        SSF.put(self.device, dict(self.record, **supervisor))
+        supervisor = self.process_supervisor()
+        SSF.put(self.device, dict(self.record, supervisor_pid=supervisor))
         with self.assertRaises(F.Fail) as raised:
             self.up()
         self.assertEqual(raised.exception.kind, "busy")
         self.assertEqual(
             (self.signalled, len(self.alive()), len(self.mounted)), ([], 3, 2)
         )
-
-    def live_supervisor(self) -> dict[str, int | None]:
-        """a running supervisor's record fields: its pid and pidfs inode (#2134 A: liveness is the pair)"""
-        pid = self.process_supervisor()
-        return {"supervisor_pid": pid, "supervisor_ino": SESS.pidfs_inode(pid)}
 
     def process_supervisor(self) -> int:
         child = subprocess.Popen(

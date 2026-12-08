@@ -13,7 +13,7 @@ import (
 // statusDeps are the host facts status and the read stage read (ports.StatusHost). Tests replace them.
 type statusDeps struct {
 	session  func(ctx context.Context, device string) (hostfacts.StatusSession, error)
-	liveness func(pid int, ino uint64) status.Liveness
+	liveness func(pid int, id string) status.Liveness
 	limits   func(ctx context.Context, run string, appRun, frames model.GuestPath) (hostfacts.RunLimitsResult, error)
 	kit      func() *string
 }
@@ -23,7 +23,7 @@ var _ ports.StatusHost = statusDeps{}
 func (d statusDeps) Session(ctx context.Context, device string) (ports.StatusSession, error) {
 	return d.session(ctx, device)
 }
-func (d statusDeps) Liveness(pid int, i uint64) status.Liveness { return d.liveness(pid, i) }
+func (d statusDeps) Liveness(pid int, id string) status.Liveness { return d.liveness(pid, id) }
 func (d statusDeps) Limits(ctx context.Context, run string, appRun, frames model.GuestPath) (ports.RunLimitsResult, error) {
 	return d.limits(ctx, run, appRun, frames)
 }

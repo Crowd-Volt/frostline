@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"frostline/adapters/appstore"
-	"frostline/adapters/ctrlchan"
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/pyruntime"
 	"frostline/adapters/saveddata"
@@ -80,7 +79,6 @@ type legacyBridge struct {
 	owners   hostfacts.StateBook
 	r        *pyruntime.Runner
 	blobs    *blobStore
-	hidden   workspace.HiddenThreads // device threads hidepid hides from the core (nil: refused)
 	procRoot string
 	pages    service.Lent // find --scroll's swipe, set when the core serves one
 	archives archiveBudget
@@ -90,7 +88,7 @@ var errLaunchSecretStdin = errors.New("launch secrets are only taken by up")
 var errArchiveInput = errors.New("archive input missing or too large")
 
 func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Reply {
-	if len(c.LaunchSecrets) > 0 { // only `up` takes them, served natively (service/verbs/lifecycle/up.go)
+	if len(c.LaunchSecrets) > 0 { // `up` is the only verb that takes them and it is served natively (service/verbs/lifecycle/up.go)
 		return artifactFailure(c, false, errLaunchSecretStdin)
 	}
 	argv := []string{}
@@ -163,7 +161,6 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	runner.Channels = ctrlchan.ForCore(log)             // the steps return the supervisors' control channels; adopted again below
 	uid, account := uint32(os.Getuid()), runner.Account //nolint:gosec // a uid
 	openCtx, openCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	store, err := openStateStore(openCtx, *state, uid)
@@ -172,16 +169,14 @@ func serve(args []string) error {
 		return err
 	}
 	defer func() { _ = store.Close() }()
-	facts := hostfacts.NewFactsLink() // the core's one facts connection to the namespace service: admission and the device-thread check
-	defer facts.Close()
-	bridge := &legacyBridge{r: runner, owners: store, hidden: facts.View}
+	bridge := &legacyBridge{r: runner, owners: store}
 	bridge.archives.sessions = store
 	decoders := service.SchemaDecoders(&cat)
 	maps.Copy(decoders, service.NativeDecoders(&cat)) // _blob and later Go verbs
-	blobs := newBlobStore(*state, &bridge.archives)   // uploads, assemblies, parked outputs: one archive reservation
+	blobs := newBlobStore(*state, &bridge.archives)   // uploads, assemblies and parked outputs share one archive reservation
 	bridge.blobs = blobs
 	cfg := service.Config{
-		Admission: local.NewAdmission(uid, account).WithHidden(facts.Facts), Verbs: verbs, Decoders: decoders, AgentSessions: session.AccountBook(),
+		Admission: local.NewAdmission(uid, account), Verbs: verbs, Decoders: decoders, AgentSessions: session.AccountBook(),
 		Sessions: &hostfacts.DeviceScope{Book: store}, Reads: newStatusDeps(*home, *state, store),
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: workspace.Notifier(os.Getenv("NOTIFY_SOCKET")),
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: store, State: *state, UID: uid}),
@@ -205,11 +200,10 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	l, stored, err := local.SystemdListener()
+	l, err := local.SystemdListener()
 	if err != nil {
 		return fmt.Errorf("socket: %w", err)
 	}
-	runner.Channels.Adopt(stored)
 	defer func() { _ = l.Close() }()
 	if err := sweepPrivateIO(*state, store); err != nil {
 		return err
@@ -220,7 +214,7 @@ func serve(args []string) error {
 		return err
 	}
 	ev := service.EvProbed
-	judge := service.Judge{BootID: service.HostBootID(), Now: time.Now()}
+	judge := service.Judge{Procfs: "/proc", BootID: service.HostBootID(), Now: time.Now()}
 	if n, ended, err := service.Reconcile(context.Background(), store, store, judge, 10*time.Second); err != nil {
 		log.Warn("reconcile", "err", err)
 		ev = service.EvProbeDeadline
@@ -290,7 +284,7 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 		return nil, lv.ErrTakeSession
 	}
 	if _, checkErr := t.b.work().Check(); checkErr != nil { //nolint:contextcheck // no context: ms rereads
-		return nil, fmt.Errorf("%w: %w", errRecordDirectory, checkErr)
+		return nil, errRecordDirectory
 	}
 	var d *recordDirectory
 	if fresh {
@@ -376,7 +370,7 @@ func archiveReservation(bridge *legacyBridge, state string) lv.Budget {
 // coreFamilies is every Go verb the core serves, by family. The closer ends the input verbs' connections.
 func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store, catalog *schema.Catalog,
 	member enrollAccount, sign manifestSigner, blobs *blobStore, home, state string, uid uint32, owner model.Owner) ([]service.Family, func() error, error) {
-	space := &workspace.Space{State: state, Proc: bridge.procRoot, Hidden: bridge.hidden}
+	space := &workspace.Space{State: state, Proc: bridge.procRoot}
 	internal := func(name string, handle service.Handler) service.Native {
 		return service.Native{Name: name, Handle: handle, Repeat: service.Converges}
 	}

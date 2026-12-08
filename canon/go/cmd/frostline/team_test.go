@@ -39,9 +39,9 @@ func (a *refusingArbiter) TeamSetMember(context.Context, string, *int, *bool) (a
 	return arbiter.Member{}, a.err
 }
 
-func (a *refusingArbiter) TeamSetBox(context.Context, int, string) (arbiter.Box, error) {
+func (a *refusingArbiter) TeamSetBox(context.Context, int, string) (int, error) {
 	a.asked++
-	return arbiter.Box{}, a.err
+	return 0, a.err
 }
 
 func (a *refusingArbiter) TeamEnroll(context.Context, string, string, string) (json.RawMessage, error) {

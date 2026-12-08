@@ -34,7 +34,7 @@ func probeUp(t *testing.T, device, took string) *recLauncher {
 	t.Helper()
 	l := &recLauncher{Runtime: &fake.Runtime{}, device: took}
 	h := &Up{Runtime: l, Sessions: emptySessions{}}
-	h.Judge = func() service.Judge { return service.Judge{} }
+	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
 	var out strings.Builder
 	c := &service.Request{
 		Caller: service.Caller{Principal: principal.Principal{Account: "alice", UID: 1002}},

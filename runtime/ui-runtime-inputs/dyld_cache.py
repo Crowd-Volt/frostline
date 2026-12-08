@@ -352,23 +352,12 @@ def remove_dead_partials(root):
         return _remove_dead_partials(root)
 
 
-def _pid_alive(pid):
-    """Liveness by kill(pid, 0), never /proc: a device's own procfs (D314, hidepid=invisible) hides a sibling device's live
-    builder (MEASURED lab 6: an `up` beside a cache build removed its staging). EPERM (another Landlock domain or user) is alive."""
-    try:
-        return pid > 0 and os.kill(pid, 0) is None
-    except (ProcessLookupError, OverflowError):
-        return False
-    except PermissionError:
-        return True
-
-
 def _remove_dead_partials(root):
     """lab 3 v82 (L3-0405): an interrupted build leaves its working directory. `frostline down` (or a timeout) kills the
     builder's process group, and the `except` in generate() never runs: each <key>.staging-<pid> kept the 3-6 GB copy of its
     inputs and output (MEASURED lab 3: 5 of them, 26.5 GB, after five launches on new kits; 37 GB on lab 3 earlier). On
     start, every <64 hex>.staging-<pid> and .carry-<pid> or .relocate-<pid> whose process is gone is removed; a live pid (a build running in
-    another launch, or a reused pid) is left alone; liveness is _pid_alive's, never a /proc lookup. Nothing is chmod-ed: unlinking needs only the 0700 directories.
+    another launch, or a reused pid) is left alone. Nothing is chmod-ed: unlinking needs only the 0700 directories.
     Returns [(name, bytes)] of what was removed."""
     removed = []
     root = Path(root)
@@ -378,7 +367,7 @@ def _remove_dead_partials(root):
         return removed
     for p in entries:
         m = re.fullmatch(r'(?:\.gc-)?[0-9a-f]{64}\.(?:staging|carry|relocate|refused|retired)-(\d+)(?:-\d+)?', p.name)
-        if not m or _pid_alive(int(m.group(1))) or p.is_symlink() or not p.is_dir():
+        if not m or os.path.exists('/proc/%s' % m.group(1)) or p.is_symlink() or not p.is_dir():
             continue
         size = 0
         for dirpath, _, names in os.walk(p):

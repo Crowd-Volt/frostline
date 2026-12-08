@@ -96,8 +96,6 @@ def record(screen):
     resident = copy.deepcopy(screen['resident'])
 
     def text_cmd(s, verb, argument='', timeout=None, forget=False, **kw):
-        if verb == 'tree':   # the resident's own tree (the file route; the control socket's Python client is gone)
-            return copy.deepcopy(resident)
         if verb == 'remotehosts':
             return copy.deepcopy(screen['remotehosts'])
         if verb == 'hitremote':
@@ -112,6 +110,7 @@ def record(screen):
         return [{'pid': h['pid'], 'process': Path(h['process']).name, 'nodes': copy.deepcopy(h['reply']['nodes']),
                  'windows': copy.deepcopy(h['reply'].get('windows')), 'run_ms': h['reply'].get('run_ms')} for h in screen['hosted']]
 
+    C._control_socket_call = lambda s, method, **kw: resident
     C.text_cmd = text_cmd
     C.hosted_trees = hosted_trees
     C.frames = lambda s: frames

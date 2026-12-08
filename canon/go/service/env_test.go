@@ -27,7 +27,7 @@ func TestTheKitAllowlistLoadsAndKeepsTheNeverListOut(t *testing.T) {
 }
 
 func TestAnAllowlistThatNamesANeverVariableIsRefused(t *testing.T) {
-	for _, bad := range []string{`["PATH"]`, `["FROSTLINE_STEP_*"]`, `["FROSTLINE_*"]`, `["LD_*"]`, `["lower"]`, `["A","A_B*"]`, `{"a":1}`} {
+	for _, bad := range []string{`["PATH"]`, `["FROSTLINE_*"]`, `["LD_*"]`, `["lower"]`, `["A","A_B*"]`, `{"a":1}`} {
 		if _, err := ParseEnvKeep([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
 		}

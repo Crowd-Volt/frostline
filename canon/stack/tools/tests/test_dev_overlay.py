@@ -1518,7 +1518,6 @@ class CacheAndProvenance(unittest.TestCase):
                 "Path": Path,
                 "STATE": state,
                 "SS": Mock(),
-                "G": Mock(),
                 "DEVICE": None,
                 "read_session": lambda: session,
                 "supervise_tail": tail,
