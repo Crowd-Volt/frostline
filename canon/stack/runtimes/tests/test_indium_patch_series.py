@@ -24,7 +24,8 @@ class IndiumPatchSeries(unittest.TestCase):
     def test_each_patch_is_a_format_patch_with_a_conventional_subject(self):
         for p in self.patches():
             text = p.read_text(errors='replace')
-            self.assertRegex(text[:200], r'(^|\n)From [0-9a-f]{40} ', p.name)   # 0024 has one stray line before it
+            # the mbox header is the first line: a stray line before it makes `git am` read an empty author and refuse
+            self.assertRegex(text, r'\AFrom [0-9a-f]{40} ', p.name)
             self.assertRegex(text, SUBJECT, p.name)
             self.assertIn('\ndiff --git a/', text, p.name)
 
