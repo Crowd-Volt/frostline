@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -182,8 +183,13 @@ func TestTheSessionRecordCarriesTheAppExitAndTheRunner(t *testing.T) {
 		t.Fatalf("%+v, %v", session, err)
 	}
 	// Odd values name nothing and never refuse the session: a tap on a live device must not depend on them.
-	session, err = decodeControlSession(t.TempDir(), 1000, record(`,"runsh_pid":"soon","app_exit":"gone"`))
-	if err != nil || session.RunShPID != 0 || session.AppExit != "" {
+	session, err = decodeControlSession(t.TempDir(), 1000, record(`,"runsh_pid":"soon","app_exit":"gone","continues_sessions":"s0"`))
+	if err != nil || session.RunShPID != 0 || session.AppExit != "" || session.Lineage != "" {
+		t.Fatalf("%+v, %v", session, err)
+	}
+	// The launches it took the place of (open-url's switch to Safari carries them on).
+	session, err = decodeControlSession(t.TempDir(), 1000, record(`,"continues_sessions":["fc-check","s0"]`))
+	if err != nil || session.Lineage != "fc-check,s0" || !slices.Equal(lineage(session.Lineage), []string{"fc-check", "s0"}) || lineage("") != nil {
 		t.Fatalf("%+v, %v", session, err)
 	}
 }

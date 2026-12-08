@@ -34,9 +34,11 @@ type restart struct {
 	any     bool      // a down that named neither came
 }
 
-// covers says whether a down that came means the restart of session.
-func (r *restart) covers(session string) bool {
-	return r.any || slices.Contains(r.pins, session) || slices.ContainsFunc(r.befores, func(t float64) bool { return r.since <= t })
+// covers says whether a down that came means the restart of the launch whose lineage (its id, then the ids it took the
+// place of) is given: a down that names any of them stops it, as DownMismatch says.
+func (r *restart) covers(lineage []string) bool {
+	return r.any || slices.ContainsFunc(r.pins, func(pin string) bool { return slices.Contains(lineage, pin) }) ||
+		slices.ContainsFunc(r.befores, func(t float64) bool { return r.since <= t })
 }
 
 // restartsOwn marks the context of a restart's own down, which calls nothing off.
@@ -83,26 +85,26 @@ func (l *launches) callOff(ask lifecycle.DownAsk, covers func(device string) boo
 	}
 }
 
-// calledOff says whether a down that means the restart of session came since r began.
-func (l *launches) calledOff(r *restart, session string) bool {
+// calledOff says whether a down that means the restart of the launch with lineage came since r began.
+func (l *launches) calledOff(r *restart, lineage []string) bool {
 	if l == nil || r == nil {
 		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return r.covers(session)
+	return r.covers(lineage)
 }
 
 // restarted is calledOff as the relaunch's last word: in the same step it stops listening, so a down that comes after is an
 // ordinary down of the device's new record.
-func (l *launches) restarted(r *restart, session string) bool {
+func (l *launches) restarted(r *restart, lineage []string) bool {
 	if l == nil || r == nil {
 		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.restarts = slices.DeleteFunc(l.restarts, func(o *restart) bool { return o == r })
-	return r.covers(session)
+	return r.covers(lineage)
 }
 
 type launch struct {

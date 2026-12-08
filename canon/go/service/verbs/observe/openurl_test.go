@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,13 +92,15 @@ type fakeBrowser struct {
 	refusal  *BrowserRefusal
 	next     string
 	switched []string
+	lineage  [][]string // what each switch's context says Safari takes the place of
 
 	provided, known bool
 }
 
 func (b *fakeBrowser) Provided(context.Context) (bool, bool) { return b.provided, b.known }
-func (b *fakeBrowser) Switch(_ context.Context, _ *service.Request, sid string) (string, *BrowserRefusal) {
+func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, sid string) (string, *BrowserRefusal) {
 	b.switched = append(b.switched, sid)
+	b.lineage = append(b.lineage, service.ContinuedOf(ctx).Sessions)
 	return b.next, b.refusal
 }
 
@@ -474,6 +477,7 @@ func TestOpenURLAWebLinkStaysInASafariWebKitAndReloadsWithoutWaiting(t *testing.
 func TestOpenURLAWebLinkMovesToSafariWhenTheAppTakesNone(t *testing.T) {
 	t.Parallel()
 	toy := appDevice()
+	toy.session.Lineage = []string{"s0"} // a relaunch's launch: it took s0's place
 	safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, Variant: "webkit", Schemes: []string{}},
 		answers: map[string]string{"open-url": `{"status":"ok","delivered":true}`}, presented: []ports.Presented{{Count: 1, AtNS: 5}, {Count: 3, AtNS: 9}}, png: shot(t)}
 	rig := newRig(toy)
@@ -481,6 +485,9 @@ func TestOpenURLAWebLinkMovesToSafariWhenTheAppTakesNone(t *testing.T) {
 	got := rig.serve(t, "device open-url", `{"url":"https://example.test/page"}`)
 	if !got.flag("ok") || len(rig.browser.switched) != 1 || rig.browser.switched[0] != "s1" || len(toy.asked) != 0 || len(safari.asked) != 1 || toy.closed == 0 {
 		t.Fatalf("answer %s (switched %v, toy %v, safari %v)", got.stdout, rig.browser.switched, toy.asked, safari.asked)
+	}
+	if !slices.Equal(rig.browser.lineage[0], []string{"s1", "s0"}) { // the caller's `down --session s1` (or s0) stops Safari
+		t.Fatalf("Safari's up takes the place of %v", rig.browser.lineage[0])
 	}
 	// an app that registers the scheme keeps the link
 	toy2 := appDevice()

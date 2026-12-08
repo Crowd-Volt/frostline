@@ -42,7 +42,7 @@ func (d *urlDevice) Close() {}
 
 func (d *urlDevice) Session() ports.URLSession {
 	schemes, _ := d.session.URLRoutes(context.Background())
-	return ports.URLSession{ID: string(d.session.session.ID), Name: strings.TrimSuffix(d.session.session.AppName, ".app"), Run: d.session.session.Run, BundleID: d.session.session.BundleID, Variant: d.session.session.Variant, Schemes: schemes}
+	return ports.URLSession{ID: string(d.session.session.ID), Name: strings.TrimSuffix(d.session.session.AppName, ".app"), Run: d.session.session.Run, BundleID: d.session.session.BundleID, Variant: d.session.session.Variant, Schemes: schemes, Lineage: lineage(d.session.session.Lineage)}
 }
 
 func (d *urlDevice) Ask(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error) {
@@ -197,4 +197,12 @@ func SafariProvided(state string) func(context.Context) (provided, known bool) {
 		info, err := os.Stat(filepath.Join(machine.Base.Path, "RuntimeRoot", "Applications", "MobileSafari.app", "Info.plist"))
 		return err == nil && info.Mode().IsRegular(), true
 	}
+}
+
+// lineage is ControlSession.Lineage as a list: nil for a launch that took no other's place.
+func lineage(joined string) []string {
+	if joined == "" {
+		return nil
+	}
+	return strings.Split(joined, ",")
 }

@@ -3,11 +3,13 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
@@ -27,8 +29,9 @@ type restarted struct {
 	rows     map[string]bool
 	downSays string
 	steps    []string
+	lineage  []string // the launches the up takes the place of, as its context says
+	upSince  float64  // when the launch the up continues began, as its context says
 	upFails  bool
-	upSince  float64 // when the launch the up continues began, as its context says
 }
 
 // restartBox is a box whose app has WebGL saved on and whose running launch lacks it.
@@ -50,7 +53,7 @@ func restartBox(t *testing.T, record string) *restarted {
 		},
 		Up: func(ctx context.Context, c *service.Request) (service.Reply, error) {
 			box.steps = append(box.steps, "up")
-			box.upSince = continued(ctx)
+			box.upSince, box.lineage = service.ContinuedOf(ctx).Since, service.ContinuedOf(ctx).Sessions
 			box.up, _ = typedArgs[schema.UpArgs](c.Args)
 			if box.upFails {
 				return answer(`{"ok":false,"error":"launch-failed","message":"no frame"}`), nil
@@ -529,13 +532,13 @@ func TestTheUpOfARestartContinuesTheLaunchItReplaced(t *testing.T) {
 	log.up = h
 	h.Runtime = &bootProbe{Runtime: &fake.Runtime{}, during: func() { began = h.ups.pending[0].began }}
 	c := &service.Request{Output: wire.OutputJSON, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Args: upArgs(t), Device: "d1"}
-	if _, err := h.Handle(context.WithValue(t.Context(), continuing{}, 1000.0), c); err != nil {
+	if _, err := h.Handle(service.Continuing(t.Context(), service.Continued{Since: 1000, Sessions: []string{"s1", "s0"}}), c); err != nil {
 		t.Fatal(err)
 	}
 	if !began.Equal(time.Unix(1000, 0)) {
 		t.Fatalf("the launch was pending since %v", began)
 	}
-	if len(log.merges) == 0 || !strings.Contains(log.merges[0], `"continues_t_up":1000`) || !strings.Contains(log.merges[0], `"id":"s2"`) || log.pending[0] != 1 {
+	if len(log.merges) == 0 || !strings.Contains(log.merges[0], `"continues_t_up":1000`) || !strings.Contains(log.merges[0], `"continues_sessions":["s1","s0"]`) || !strings.Contains(log.merges[0], `"id":"s2"`) || log.pending[0] != 1 {
 		t.Fatalf("merges %q, pending then %v", log.merges, log.pending)
 	}
 	if last := log.merges[len(log.merges)-1]; len(log.merges) < 3 || !strings.Contains(last, "continues_t_up") { // again after what the launch itself wrote
@@ -546,7 +549,7 @@ func TestTheUpOfARestartContinuesTheLaunchItReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range log.merges {
-		if strings.Contains(m, "continues_t_up") {
+		if strings.Contains(m, "continues_t_up") || strings.Contains(m, "continues_sessions") {
 			t.Fatalf("an ordinary up said it continues a launch: %q", m)
 		}
 	}
@@ -556,18 +559,34 @@ func TestTheUpOfARestartContinuesTheLaunchItReplaced(t *testing.T) {
 func TestARestartTellsItsUpWhenTheLaunchItContinuesBegan(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
-		record string
-		want   float64
+		record  string
+		lineage []string
+		want    float64
 	}{
-		"a launch":           {downable, 1000},
-		"a claimed standby":  {strings.Replace(downable, `"t_up":1000`, `"t_up":1000,"standby":{"claimed_at":1800}`, 1), 1800},
-		"an unclaimed one":   {strings.Replace(downable, `"t_up":1000`, `"t_up":1000,"standby":false`, 1), 1000},
-		"a restarted launch": {strings.Replace(downable, `"t_up":1000`, `"t_up":1800,"continues_t_up":500`, 1), 500},
+		"a launch":           {downable, []string{"s1"}, 1000},
+		"a claimed standby":  {strings.Replace(downable, `"t_up":1000`, `"t_up":1000,"standby":{"claimed_at":1800}`, 1), []string{"s1"}, 1800},
+		"an unclaimed one":   {strings.Replace(downable, `"t_up":1000`, `"t_up":1000,"standby":false`, 1), []string{"s1"}, 1000},
+		"a restarted launch": {strings.Replace(downable, `"t_up":1000`, `"t_up":1800,"continues_t_up":500,"continues_sessions":["s0"]`, 1), []string{"s1", "s0"}, 500},
 	} {
 		box := restartBox(t, c.record)
 		out, _ := relaunchedOn(t, box.relaunch, "d1")
-		if box.upSince != c.want {
-			t.Fatalf("%s: the up was told %v, want %v: %s", name, box.upSince, c.want, out)
+		if box.upSince != c.want || !slices.Equal(box.lineage, c.lineage) {
+			t.Fatalf("%s: the up was told %v %v, want %v %v: %s", name, box.upSince, box.lineage, c.want, c.lineage, out)
 		}
+	}
+}
+
+// A down that names a launch the relaunched one took the place of (open-url's switch, an earlier restart) calls the restart
+// off, as it would stop that launch (DownMismatch); one that names another session does not.
+func TestADownNamingALaunchItTookThePlaceOfCallsTheRestartOff(t *testing.T) {
+	t.Parallel()
+	l := &launches{}
+	r := l.restarting("d1")
+	l.callOff(lifecycle.DownAsk{Session: "ou-T"}, func(string) bool { return true })
+	if l.calledOff(r, []string{"s2"}) {
+		t.Fatal("a down of another session called the restart off")
+	}
+	if !l.calledOff(r, []string{"s2", "s1", "ou-T"}) || !l.restarted(r, []string{"s2", "s1", "ou-T"}) {
+		t.Fatal("a down of the launch it took the place of did not call the restart off")
 	}
 }

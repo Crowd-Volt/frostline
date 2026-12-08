@@ -127,3 +127,17 @@ func TestARestartedLaunchBeganWhenTheOneItContinuesDid(t *testing.T) {
 		t.Fatal("a newer launch was stopped by a stop meant for an earlier one")
 	}
 }
+
+// A launch that took the place of another (a relaunch's restart, open-url's switch to Safari) answers to that one's id: a
+// teardown that names the launch it started stops what now runs in its place, and nothing else.
+func TestAStopForALaunchMeansTheOneThatTookItsPlace(t *testing.T) {
+	safari := &DownSession{ID: "agent-2", TUp: 2000, Lineage: []string{"fc-check", "s0"}}
+	for _, named := range []string{"agent-2", "fc-check", "s0"} {
+		if miss := DownMismatch(DownAsk{Session: named}, "d1", safari); miss != "" {
+			t.Fatalf("%s: %s", named, miss)
+		}
+	}
+	if miss := DownMismatch(DownAsk{Session: "other"}, "d1", safari); miss != "session other is not on device d1 now (it runs session agent-2)" {
+		t.Fatalf("a stop meant for an unrelated session: %q", miss)
+	}
+}

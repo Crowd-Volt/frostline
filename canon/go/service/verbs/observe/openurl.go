@@ -255,7 +255,9 @@ func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device
 	busy := func() *service.Failure {
 		return fail("busy", "The foreground app changed while opening the URL.").With("delivered", encode(false))
 	}
-	started, refusal := v.Browser.Switch(ctx, c, session.ID)
+	// Safari takes the place of the session's launch: a stop that names that launch (its caller's teardown) stops Safari.
+	continued := service.Continuing(ctx, service.Continued{Sessions: append([]string{session.ID}, session.Lineage...)})
+	started, refusal := v.Browser.Switch(continued, c, session.ID)
 	if refusal != nil {
 		if refusal.Stopped {
 			return device, session, busy()

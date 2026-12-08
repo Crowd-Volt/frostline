@@ -365,6 +365,25 @@ func TestADownDuringBootEndsTheRecord(t *testing.T) {
 	}
 }
 
+// The launch open-url's switch to Safari (or a relaunch) started in place of s0 answers to s0: the caller's teardown of the
+// launch it named stops it, and the stop step is asked for the session that runs.
+func TestADownForALaunchStopsTheOneThatTookItsPlace(t *testing.T) {
+	h := newDown(t, map[string]string{"d1": strings.Replace(liveDoc, `"t_up":1000`, `"t_up":1000,"continues_sessions":["s0"]`, 1)})
+	reply, obj := h.call(member, "d1", `{"session":"s0"}`)
+	if reply.Err != nil || obj["ok"] != true || obj["state"] != "ended" || obj["not_current"] != nil {
+		t.Fatalf("down: %+v %v", reply.Err, obj)
+	}
+	h.wantLog("begin", "ask", "merge:stop_by", "exit:4242", "finish", "merge:state,ended", "end")
+	if h.state("d1") != "ended" {
+		t.Fatalf("the record is %q", h.state("d1"))
+	}
+	// a chain: a relaunch of Safari, which took the place of the caller's launch: the first name still stops it
+	h = newDown(t, map[string]string{"d1": strings.Replace(liveDoc, `"t_up":1000`, `"t_up":1000,"continues_sessions":["s0","fc-check"]`, 1)})
+	if reply, obj := h.call(member, "d1", `{"session":"fc-check"}`); reply.Err != nil || obj["state"] != "ended" {
+		t.Fatalf("down of the first launch in the chain: %+v %v", reply.Err, obj)
+	}
+}
+
 func TestADownMeantForAnotherSessionLeavesTheDeviceAlone(t *testing.T) {
 	h := newDown(t, map[string]string{"d1": liveDoc})
 	reply, obj := h.call(member, "d1", `{"session":"old"}`)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,7 +46,10 @@ type ControlSession struct {
 	Unit  string
 	Owner model.Owner
 	// Launch is the name of the app's launch run, which names the launch's host-owned control folder.
-	Launch    LaunchName
+	Launch LaunchName
+	// Lineage is the record's continues_sessions, comma-joined (an id is [0-9A-Za-z.-]+): the launches this one took the place
+	// of. open-url's switch to Safari carries it on, so a stop that names any of them stops Safari.
+	Lineage   string
 	Endpoint  ControlEndpoint
 	Geometry  model.Geometry
 	RunShPID  int64
@@ -162,6 +166,7 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 			BundleID string          `json:"bundle_id"`
 		} `json:"app"`
 		Variant       string          `json:"variant"`
+		Lineage       json.RawMessage `json:"continues_sessions"`
 		FixtureRoutes json.RawMessage `json:"fixture_routes"`
 		AppExit       json.RawMessage `json:"app_exit"`
 		RunShPID      json.RawMessage `json:"runsh_pid"`
@@ -232,9 +237,19 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 	if !strings.HasPrefix(appExit, "{") {
 		appExit = ""
 	}
-	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, AppExit: appExit, RunShPID: runSh, Frames: session.Frames, Run: session.Run, Prefix: session.Prefix, Unit: session.Unit, Launch: session.Launch, AppDir: session.App.Dir, AppName: session.App.Name, BundleID: session.App.BundleID, Variant: session.Variant,
+	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, AppExit: appExit, RunShPID: runSh, Frames: session.Frames, Run: session.Run, Prefix: session.Prefix, Unit: session.Unit, Launch: session.Launch, Lineage: lineageOf(session.Lineage), AppDir: session.App.Dir, AppName: session.App.Name, BundleID: session.App.BundleID, Variant: session.Variant,
 		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Geometry: geometry, TimeScale: scale, DeviceType: session.Device.ID,
 		Endpoint: ControlEndpoint{Root: state, Key: ctrl.SessionKey(key), UID: uid, PID: session.PID}}, nil
+}
+
+// lineageOf is a record's continues_sessions comma-joined: a value that is not a list of ids names nothing and never refuses
+// the session (a tap on a live device must not depend on it).
+func lineageOf(raw json.RawMessage) string {
+	var ids []string
+	if json.Unmarshal(raw, &ids) != nil || slices.ContainsFunc(ids, func(id string) bool { return id == "" || strings.Contains(id, ",") }) {
+		return ""
+	}
+	return strings.Join(ids, ",")
 }
 
 func quoted(s string) json.RawMessage {

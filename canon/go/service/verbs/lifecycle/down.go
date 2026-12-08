@@ -182,6 +182,12 @@ func (r *downRec) session() *lifecycle.DownSession {
 	s := &lifecycle.DownSession{ID: r.id}
 	s.TUp, _ = r.doc["t_up"].(float64)
 	s.Continues, _ = r.doc[continuesField].(float64)
+	lineage, _ := r.doc[continuesSessionsField].([]any)
+	for _, id := range lineage {
+		if id, ok := id.(string); ok && id != "" {
+			s.Lineage = append(s.Lineage, id)
+		}
+	}
 	if sb, ok := r.doc["standby"].(map[string]any); ok {
 		s.ClaimedAt, _ = sb["claimed_at"].(float64)
 		s.ClaimBundleID = str(sb, "claim_bundle_id")

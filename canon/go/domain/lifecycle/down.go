@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,9 +24,12 @@ type DownAsk struct {
 type DownSession struct {
 	ID            string
 	ClaimBundleID string // the app a standby was claimed for ("" when none is named)
-	TUp           float64
-	ClaimedAt     float64 // standby.claimed_at, 0 while the standby is unclaimed
-	Continues     float64 // continues_t_up: when the launch a restart replaced began (0: this launch continues none)
+	// Lineage is continues_sessions: the ids of the launches this one took the place of (a relaunch's restart, open-url's
+	// switch to Safari). A stop that names one of them means this launch.
+	Lineage   []string
+	TUp       float64
+	ClaimedAt float64 // standby.claimed_at, 0 while the standby is unclaimed
+	Continues float64 // continues_t_up: when the launch a restart replaced began (0: this launch continues none)
 }
 
 // Started is when the session's present occupant began: its `up`, or the warm claim that turned a standby into this
@@ -61,7 +65,7 @@ func DownMismatch(ask DownAsk, device string, s *DownSession) string {
 	if device == "" {
 		device = "default"
 	}
-	if ask.Session != "" && (s == nil || s.ID != ask.Session) {
+	if ask.Session != "" && (s == nil || s.ID != ask.Session && !slices.Contains(s.Lineage, ask.Session)) {
 		now := "no session"
 		if s != nil {
 			now = "it runs session " + s.ID

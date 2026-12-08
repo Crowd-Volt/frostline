@@ -18,6 +18,8 @@ type URLSession struct {
 	Variant string
 	// Schemes are the custom URL schemes the installed app registers, lower case.
 	Schemes []string
+	// Lineage are the ids of the launches this one took the place of (a relaunch's restart, an earlier switch to Safari).
+	Lineage []string
 }
 
 // Presented is the display's last presentation: how many frames it has presented and when.

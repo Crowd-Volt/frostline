@@ -23,29 +23,32 @@ import (
 // keptField is where a session record keeps what a relaunch that starts the device again needs of its `up`.
 const keptField = "up_words"
 
-// continuesField is where the record of a launch a restart made says when the launch it replaced began.
-const continuesField = "continues_t_up"
+// continuesField is where the record of a launch a restart made says when the launch it replaced began, and
+// continuesSessionsField the ids of the launches it takes the place of (service.Continued).
+const (
+	continuesField         = "continues_t_up"
+	continuesSessionsField = "continues_sessions"
+)
 
-// continuing marks the context of a restart's own `up` with that time.
-type continuing struct{}
-
-func continued(ctx context.Context) float64 {
-	since, _ := ctx.Value(continuing{}).(float64)
-	return since
-}
-
-// keepContinued writes on the new launch's record that it continues one that began earlier.
+// keepContinued writes on the new launch's record the launch it takes the place of (service.ContinuedOf).
 func (h *Up) keepContinued(ctx context.Context, key, session string) {
-	since := continued(ctx)
-	if since <= 0 || h.Sessions == nil || session == "" {
+	was := service.ContinuedOf(ctx)
+	if was.Since <= 0 && len(was.Sessions) == 0 || h.Sessions == nil || session == "" {
 		return
 	}
+	fields, keys := map[string]any{"id": session}, []string{}
+	if was.Since > 0 {
+		fields[continuesField], keys = was.Since, append(keys, continuesField)
+	}
+	if len(was.Sessions) > 0 {
+		fields[continuesSessionsField], keys = was.Sessions, append(keys, continuesSessionsField)
+	}
 	id, _ := json.Marshal(session) //nolint:errchkjson // a string
-	doc, err := json.Marshal(map[string]any{"id": session, continuesField: since})
+	doc, err := json.Marshal(fields)
 	if err != nil {
 		return
 	}
-	_, _ = h.Sessions.Merge(context.WithoutCancel(ctx), key, doc, []string{continuesField}, map[string]json.RawMessage{"id": id})
+	_, _ = h.Sessions.Merge(context.WithoutCancel(ctx), key, doc, keys, map[string]json.RawMessage{"id": id})
 }
 
 // keptUp is that: the words of the call (nil when it was given launch secrets, which are never kept), the WebGL setting it
@@ -78,6 +81,7 @@ type sessionFacts struct {
 	ExecHost   json.RawMessage `json:"exec_host"`
 	DevOverlay json.RawMessage `json:"dev_overlay"`
 	Standby    json.RawMessage `json:"standby"` // false, null or the claim: read by claimedAt
+	Sessions   []string        `json:"continues_sessions"`
 	TUp        float64         `json:"t_up"`
 	Continues  float64         `json:"continues_t_up"`
 }
@@ -140,9 +144,10 @@ func (h *Up) keepUp(ctx context.Context, key, session string, args *schema.UpArg
 type restartPlan struct {
 	words   map[string]any
 	by      string
-	session string  // the launch that was judged: nothing else is stopped
-	run     string  // its run folder
-	since   float64 // when it, or the launch it continues, began
+	session string   // the launch that was judged: nothing else is stopped
+	run     string   // its run folder
+	lineage []string // its id and the ids of the launches it continues
+	since   float64  // when it, or the launch it continues, began
 	on      bool
 	guest   bool // an agent's call on a device its session does not hold: the new launch claims nothing
 }
@@ -210,7 +215,8 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 	}
 	role, _, _ := c.Holds(key)
 	since := (&lifecycle.DownSession{TUp: facts.TUp, ClaimedAt: claimedAt(facts.Standby), Continues: facts.Continues}).Started()
-	return &restartPlan{words: words, session: facts.ID, run: facts.Run, since: since, on: setting.On, by: setting.By,
+	return &restartPlan{words: words, session: facts.ID, run: facts.Run, since: since, lineage: append([]string{facts.ID}, facts.Sessions...),
+		on: setting.On, by: setting.By,
 		guest: c.RunOwnerOnly && role == ""}, ""
 }
 
@@ -285,7 +291,7 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 			map[string]any{"why": why, "wait": true, "session": session, "no_refill": true}, h.Stop, h.DecodeDown)
 	}
 	h.Down.ups.continuing(mark, plan.since)
-	if h.Down.ups.calledOff(mark, plan.session) {
+	if h.Down.ups.calledOff(mark, plan.lineage) {
 		return calledOff("relaunch stopped and started nothing itself"), nil
 	}
 	select {
@@ -300,7 +306,7 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 		f.Message = "relaunch had to stop the device to turn WebGL " + state + " and could not (a stop it asked for goes on by itself): " + f.Message
 		return refuse(f, "frostline "+deviceWords(device)+"status   (once the device is down: "+again+")"), nil
 	}
-	if h.Down.ups.calledOff(mark, plan.session) {
+	if h.Down.ups.calledOff(mark, plan.lineage) {
 		return calledOff("it is left down"), nil
 	}
 	if stopped["already"] == true || stopped["not_current"] == true { // another call ended or replaced the launch first
@@ -314,8 +320,8 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 				again+"   (starts from the app's last saved data)"), nil
 		}
 	}
-	answer, f := step(context.WithValue(ctx, continuing{}, plan.since), "up", plan.words, h.Up, h.DecodeUp)
-	if h.Down.ups.restarted(mark, plan.session) {
+	answer, f := step(service.Continuing(ctx, service.Continued{Since: plan.since, Sessions: plan.lineage}), "up", plan.words, h.Up, h.DecodeUp)
+	if h.Down.ups.restarted(mark, plan.lineage) {
 		if f == nil {
 			if _, left := stop(ctx, "relaunch: a down arrived during its restart", str(answer, "session")); left != nil {
 				left.Message = "a `down` of this device arrived while relaunch was restarting it, and the new launch could not be stopped: " + left.Message
