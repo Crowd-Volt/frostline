@@ -550,7 +550,7 @@ class RelocateTest(unittest.TestCase):
                     proc.terminate()
                     proc.join()
 
-    def test_read_only_hit_bounds_wait_for_slow_carry(self):
+    def test_a_read_only_hit_is_not_blocked_by_a_carry_check(self):   # xct-dyld-cache-2 (F1): before, CacheBusy
         self.admit()
         ctx = multiprocessing.get_context('fork')
         verifying, resume = ctx.Event(), ctx.Event()
@@ -570,8 +570,7 @@ class RelocateTest(unittest.TestCase):
         try:
             writer.start()
             self.assertTrue(verifying.wait(10))
-            with self.assertRaisesRegex(cache.CacheBusy, 'namespace is busy'):
-                self.admit(read_only=True)
+            self.assertEqual(self.admit(read_only=True)['key'], self.directory.name)
             self.assertTrue(writer.is_alive())
         finally:
             resume.set()

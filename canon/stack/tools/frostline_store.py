@@ -264,7 +264,7 @@ def list_names(fd: int, room: int) -> list[str]:
         return [e.name for e in itertools.islice(entries, room + 1)]
 
 
-LOCK_WAIT_S = 300  # for the shared cache's own lock: a carry holds it while it checks and links a generation
+LOCK_WAIT_S = 300  # for the shared cache's own lock: admissions, publications, relocations and builds hold it
 
 
 @dataclasses.dataclass
@@ -801,7 +801,7 @@ def publish(args: argparse.Namespace) -> int:
         if os.fstat(kfd).st_uid != account:
             continue
         if kind == "dyld":
-            try:  # the cache's own namespace lock: no carry, publication or removal of a generation while these keys move
+            try:  # the cache's own namespace lock: no publication or removal of a generation while these keys move
                 lock_bounded(kfd, LOCK_WAIT_S, "the account's shared-cache folder")
             except (
                 Unsafe
@@ -1120,7 +1120,7 @@ def prune_account(
         report: dict[str, object] = {"uid": uid, "removed": removed, "kept": kept}
         try:
             kfd = open_chain(state / "protected/dyld", uid)
-            # the account's own namespace lock: no admission or carry of a generation while one is judged and removed
+            # the account's own namespace lock: no admission or publication of a generation while one is judged and removed
             lock_bounded(kfd, PRUNE_LOCK_WAIT_S, "the account's shared-cache folder")
         except Unsafe as error:
             kept.update(dict.fromkeys(names, f"the account's state: {error}"))

@@ -261,10 +261,7 @@ def _publish(staged, final, replace=None):
     """Called with the root lock held. Retain the old tree until both names are durable."""
     if replace is None and os.path.lexists(final):
         return False
-    for folder, _, names in os.walk(staged, topdown=False):
-        for name in names:
-            _sync(Path(folder) / name)
-        _sync(folder)
+    store_carry.sync_tree(staged, _sync)
     parents = tuple(dict.fromkeys((staged.parent, final.parent)))
     for parent in parents:
         _sync(parent)
@@ -299,11 +296,11 @@ def _publish(staged, final, replace=None):
 def _retire(path, instance):
     if instance is None or _instance(path) != instance:
         return None
-    with _unleased(path) as available:
+    with _unleased(path) as available:   # held through the rename: a carry leases its donor without the namespace lock
         if not available:
             return None
-    aside = path.with_name(f'{path.name}.retired-{os.getpid()}-{time.monotonic_ns()}')
-    os.rename(path, aside)
+        aside = path.with_name(f'{path.name}.retired-{os.getpid()}-{time.monotonic_ns()}')
+        os.rename(path, aside)
     try:
         _sync(path.parent)
     except OSError:
@@ -1169,20 +1166,34 @@ def _relocate(directory, receipt, view_root, sha, protection, writable_roots, ge
     return result
 
 
-def carry(root, gen, sha, protection, writable_roots, view_root, log=None, lineage=None):
+def carry(root, gen, sha, protection, writable_roots, view_root, log=None, lineage=None, wait_s=None):
     """Publish gen by carrying forward an existing generation with the same runtime and builder inputs
     that is exactly what a build for this launch's view would produce
     (_carry_check). Its cache files are hard-linked (same bytes, same digests), the host copies are copied and re-hashed, and
     the receipt names gen with the view's current full identities. A kit update that changes only runtime additions (the
     usual fix) gives a new view key and so a new generation key, but caches none of the changed files: before this, the first
     launch after it ran without the cache (MEASURED lab 3 v71: MapTiles56 117 s, Toga failed) and a 2.5-4 min build followed.
-    Returns the record; raises ValueError (the caller keeps today's path: launch uncached, build in the background)."""
+    Returns the record; raises ValueError (the caller keeps today's path: launch uncached, build in the background).
+    xct-dyld-cache-2 (F1): the check and copy hold no namespace lock, only the publication does (store_carry.key_lock)."""
     root = Path(root).resolve(strict=True)
-    with _cache_lock(root, timeout=LAUNCH_LOCK_WAIT_S):
-        return _carry(root, gen, sha, protection, writable_roots, view_root, lineage)
+    final, leases = root / key(gen), []
+    with store_carry.key_lock(root, final.name, store_carry.carry_wait_s(wait_s), CacheBusy, lambda: os.path.lexists(final)) as waited:
+        if os.path.lexists(final):   # the launch this one waited for published it (a key is renamed into place whole)
+            store_carry.settle(_cache_lock, root, CacheBusy)
+            return {'state': 'already-published', 'waited_s': waited}
+        try:
+            with _cache_lock(root, timeout=0):
+                _remove_dead_partials(root)   # a carry or build killed mid-way (its process gone) leaves its working directory
+                store_carry.reap_key_locks(root)
+        except CacheBusy:
+            pass   # an admission holds the lock (it hashes a new copy under it): the next carry reaps them
+        try:
+            return dict(_carry(root, gen, sha, protection, writable_roots, view_root, lineage, leases), waited_s=waited)
+        finally:
+            store_carry.release(leases)
 
 
-def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
+def _carry(root, gen, sha, protection, writable_roots, view_root, lineage, leases):
     started = time.monotonic()
     if os.environ.get(CARRY_ENV, '1') == '0':
         raise ValueError('carry-forward off (%s=0)' % CARRY_ENV)
@@ -1190,10 +1201,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
     problem = protection(root, writable_roots)
     if problem:
         raise ValueError(problem)
-    _remove_dead_partials(root)   # a carry or build killed mid-way (its process gone) leaves its working directory
     final = root / key(gen)
-    if os.path.lexists(final):
-        return {'state': 'already-published'}
     # A locally sealed receipt changes after import. Candidate selection uses verified runtime/tool
     # content, and a changed receipt requires full verification of every image and alias below.
     local_keys = {'view', 'base_receipt'}
@@ -1206,18 +1214,20 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
             receipt_path = p / 'receipt.json'
             if not _owned_read_only(receipt_path) or receipt_path.stat().st_size > 1 << 20:
                 continue
-            r = json.loads(receipt_path.read_text())
+            r, mtime = json.loads(receipt_path.read_text()), p.stat().st_mtime   # unlocked: a generation can go meanwhile
         except (OSError, ValueError):
             continue
         g = r.get('generation') or {}
         if r.get('kind') == 'frostline-derived-dyld-cache' and 'identities' in r and {k: v for k, v in g.items() if k not in local_keys} == same:
-            cands.append((p.stat().st_mtime, p, r))
+            cands.append((mtime, p, r))
     if not cands:
         raise NoDonor('no generation of the same runtime, host libraries, tools and generator')
     reasons = []
     for _, p, r in sorted(cands, key=lambda c: c[0], reverse=True)[:KEEP_GENERATIONS]:
-        instance = _instance(p)
+        held = len(leases)
         try:
+            lease, instance = store_carry.lease_donor(p, _generation_lock, _instance)   # not retired or moved while copied
+            leases.append(lease)
             for path in (p, p / 'host'):
                 problem = protection(path, writable_roots)
                 if problem:
@@ -1228,13 +1238,15 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
             dev = (Path(view_root) / 'usr/lib/dyld_sim').stat().st_dev
             if r['generation'].get('base_receipt') != gen.get('base_receipt') or any(
                     not _device_is(ident[0], dev) for ident in r['identities'].values()):
-                out = _relocate(p, r, view_root, sha, protection, writable_roots, generation=gen)
+                with _cache_lock(root, timeout=LAUNCH_LOCK_WAIT_S):   # a relocation runs under the namespace lock, as before
+                    out = _relocate(p, r, view_root, sha, protection, writable_roots, generation=gen)
                 out['seconds'] = round(time.monotonic() - started, 2)
                 return out
             checked = _carry_check(p, r, view_root, protection, writable_roots, lineage)
         except (OSError, ValueError, struct.error) as error:
             checked = repr(error)
         if not isinstance(checked, tuple):
+            store_carry.release(leases, held)   # a refused donor stays free to withdraw or prune
             reasons.append('%s: %s' % (p.name[:12], checked))
             continue
         full, rebind, timing = checked[1], checked[2], checked[3]
@@ -1278,19 +1290,22 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
                                             'of the same bytes, rebound) and aliases unchanged'})
             (staging / 'receipt.json').write_text(json.dumps(receipt, indent=1, sort_keys=True))
             (staging / 'receipt.json').chmod(0o444)
-            if instance is None or _instance(p) != instance:
-                raise OSError('cache donor changed before publication')
-            if not _publish(staging, final):
-                _remove_tree(staging)
-                return {'state': 'already-published'}
-            out = {'state': 'carried', 'from': p.name, 'from_view': receipt['carried']['from_view'], 'check_s': round(t_check, 2),
-                   'rebound': len(rebind), 'copied': copy, 'timing': timing,
-                   'seconds': round(time.monotonic() - started, 2), 'images': r.get('images'), 'aliases': len(r.get('aliases', [])),
-                   'refused': reasons}
-            try:
-                out['pruned'] = _prune(root, final.name)
-            except OSError as error:
-                out['cleanup_error'] = repr(error)
+            store_carry.sync_tree(staging, _sync)   # most of a copy's 30 s, before the namespace lock
+            with _cache_lock(root, timeout=store_carry.PUBLISH_LOCK_WAIT_S):
+                if instance is None or _instance(p) != instance:
+                    raise OSError('cache donor changed before publication')
+                if not _publish(staging, final):
+                    _remove_tree(staging)
+                    return {'state': 'already-published'}
+                out = {'state': 'carried', 'from': p.name, 'from_view': receipt['carried']['from_view'], 'check_s': round(t_check, 2),
+                       'rebound': len(rebind), 'copied': copy, 'timing': timing,
+                       'seconds': round(time.monotonic() - started, 2), 'images': r.get('images'), 'aliases': len(r.get('aliases', [])),
+                       'refused': reasons}
+                store_carry.release(leases)   # the donor may go now
+                try:
+                    out['pruned'] = _prune(root, final.name)
+                except OSError as error:
+                    out['cleanup_error'] = repr(error)
             return out
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)

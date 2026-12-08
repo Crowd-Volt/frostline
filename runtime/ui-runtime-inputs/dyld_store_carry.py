@@ -6,16 +6,156 @@ the state is EXDEV although it is one file system (MEASURED lab 3 and lab 5 on s
 donor was refused, and the XCUITest view, which gets a new key after any re-derive, update or overlay and which no background
 build makes, ran without the shared cache while `wait --for cache-ready` passed on the plain view's key). A carry from such a
 donor copies the files instead; the copies are new inodes, so the image table's host-support rows are rebound to them.
+
+The copy and its fsync (MEASURED lab 5: 3124 MB, 29.9 s) hold no namespace lock (xct-dyld-cache-2, F1): under it every other
+launch of the account, plain ones included, was refused admission as busy and ran uncached. One carry per key at a time
+(key_lock); a second launch of the key waits for it and admits what it published. Only the publication takes the namespace lock.
 """
 import contextlib
 import errno
+import fcntl
 import json
+import math
 import os
+import re
 import shutil
 import time
 from pathlib import Path
 
 COPY_FLOOR_BYTES = 4 << 30   # a carry that copies leaves at least this much of the file system free
+CARRY_WAIT_S = 180.0   # how long a launch waits for another launch's carry of its key (run.py's switch FROSTLINE_DYLD_CARRY_WAIT_S;
+# 0 = none); past it the launch runs uncached, as before. MEASURED copy-carries: 29.9 s alone (lab 5), 42-106 s three at once (lab 4);
+# a waiter returns as soon as the key publishes, so the limit only bounds a stuck carry (root, 12-07)
+PUBLISH_LOCK_WAIT_S = 30.0   # the namespace lock wait for a staged carry's publication: its copy is paid for, and an admission
+# of a fresh copy hashes its ~3 GB under the shared lock
+KEY_LOCK = re.compile(r'\.([0-9a-f]{64})\.carrying')
+
+
+def carry_wait_s(value):
+    """The wait for a switch value (None or '': the default)."""
+    try:
+        wait = float(value if value not in (None, '') else CARRY_WAIT_S)
+    except ValueError:
+        return CARRY_WAIT_S
+    return min(max(wait, 0.0), 600.0) if math.isfinite(wait) else CARRY_WAIT_S
+
+
+def _held(path, fd):
+    """fd (locked) is still the file at path: its holder unlinks it before it lets go, and reap_key_locks removes free ones."""
+    try:
+        st = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return st.st_ino == os.fstat(fd).st_ino   # one folder, so one file system: the inode alone names the file
+
+
+@contextlib.contextmanager
+def key_lock(root, gen_key, wait_s, busy, ready=lambda: False):
+    """One carry of gen_key at a time: an exclusive flock on <root>/.<gen_key>.carrying, waited for up to wait_s (then busy is
+    raised: the launch runs uncached), or until ready() (the key is published: the body runs without the lock). Yields the
+    seconds waited. The holder unlinks the file before it lets go, so a waiter that gets the lock on an unlinked file opens the
+    new one; a holder that dies leaves the file, which the kernel unlocks."""
+    path = Path(root) / ('.%s.carrying' % gen_key)
+    started = time.monotonic()
+    fd = _acquire(path, started, wait_s, busy, ready)
+    try:
+        yield round(time.monotonic() - started, 2)
+    finally:
+        if fd is not None:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+
+
+def _acquire(path, started, wait_s, busy, ready):
+    """key_lock's fd, locked and still the file at path; None once ready() while another launch holds it."""
+    while True:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if ready():
+                        os.close(fd)
+                        return None
+                    left = started + wait_s - time.monotonic()
+                    if left <= 0:
+                        raise busy('another launch has carried this generation for over %.0f s' % wait_s) from None
+                    time.sleep(min(left, 0.1))
+            held = _held(path, fd)
+        except BaseException:
+            os.close(fd)
+            raise
+        if held:
+            return fd
+        os.close(fd)
+        if time.monotonic() - started > wait_s:
+            raise busy('the carry lock of this generation kept changing for %.0f s' % wait_s)
+
+
+def settle(lock, root, busy):
+    """A launch that saw its key published while the carrier still holds the namespace lock (its prune) waits for a shared hold,
+    up to PUBLISH_LOCK_WAIT_S, so its admission (0.5 s) is not refused as busy; past it the admission decides."""
+    try:
+        with lock(root, fcntl.LOCK_SH, timeout=PUBLISH_LOCK_WAIT_S):
+            pass
+    except busy:
+        pass
+
+
+def lease_donor(path, generation_lock, instance):
+    """(lease fd, instance) of a donor generation: a shared lease (prune, withdraw and the store leave a leased generation in
+    place) on the folder that is still at path when its instance is read."""
+    fd = generation_lock(path, fcntl.LOCK_SH)
+    try:
+        now = instance(path)
+        if now is None or os.fstat(fd).st_ino != now[1]:
+            raise ValueError('cache donor moved while it was leased')
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, now
+
+
+def release(fds, keep=0):
+    """Close and drop fds[keep:] (generation leases)."""
+    for fd in fds[keep:]:
+        os.close(fd)
+    del fds[keep:]
+
+
+def reap_key_locks(root):
+    """Remove the carry lock files nobody holds (a holder that was killed leaves its file). Called under the namespace lock."""
+    for name in os.listdir(root):
+        if not KEY_LOCK.fullmatch(name):
+            continue
+        path = Path(root) / name
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if _held(path, fd):
+                os.unlink(path)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
+def sync_tree(path, sync):
+    """fsync every file and folder of a tree, deepest first (_publish; a carry calls it before it takes the namespace lock, so
+    _publish's own pass finds them clean)."""
+    for folder, _, names in os.walk(path, topdown=False):
+        for name in names:
+            sync(Path(folder) / name)
+        sync(folder)
 
 
 def links_across(src_dir, dst_dir):

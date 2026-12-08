@@ -123,6 +123,7 @@ class CacheDisable(unittest.TestCase):
         return ctx['flags']
 
     def runner(self, root, overlay_doc: dict[str, Any] | None = None, *, refuse: bool = False, winner: bool = False):
+        self.carry_waits: list[Any] = []
         node = block(RUNNER, lambda n: isinstance(n, ast.If) and ast.unparse(n.test).startswith('args.dyld_cache_root is not None'))
         switch = block(RUNNER, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'fl_switch')
         calls = []
@@ -159,6 +160,7 @@ class CacheDisable(unittest.TestCase):
 
         def carry(*a, **kw):
             calls.append('carry')
+            self.carry_waits.append(kw.get('wait_s'))
             if (root / 'new').exists():
                 return {'state': 'already-published'}
             (root / 'new').mkdir()
@@ -210,6 +212,16 @@ class CacheDisable(unittest.TestCase):
             calls, ctx = self.runner(root)
             self.assertEqual(calls, ['admit', 'carry', 'prune', 'admit'])
             self.assertEqual(ctx['record']['dyld_cache']['state'], 'admitted')
+
+    def test_carry_wait_switch_reaches_the_carry(self) -> None:
+        for route in ('', 'env', 'child'):
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True), patch.object(sys, 'argv', ['run.py']):
+                if route == 'env':
+                    os.environ['FROSTLINE_DYLD_CARRY_WAIT_S'] = '7'
+                elif route == 'child':
+                    sys.argv += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_DYLD_CARRY_WAIT_S=7']
+                self.runner(Path(tmp))
+                self.assertEqual(self.carry_waits, ['7' if route else ''])
 
     def test_dev_overlay_only_reuses_cache_and_keeps_loader_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
