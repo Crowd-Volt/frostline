@@ -1,11 +1,13 @@
 package hostfacts
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"frostline/domain/model"
@@ -25,6 +27,29 @@ type ScopeBook interface {
 type DeviceScope struct {
 	Book  ScopeBook
 	alive func(s *status.Session) bool // tests only; nil reads /proc
+	// parsed is the last LiveDevices' parse of each record, by key. An entry is reused only for a record whose bytes are equal
+	// to the ones it was parsed from, so a record that changed, appeared or went away is never answered from it. The map is
+	// never written after it is published: each LiveDevices builds a new one.
+	parsed atomic.Pointer[map[string]parsedRecord]
+}
+
+// parsedRecord is one record's bytes and what status.ParseSession made of them (nil: they do not parse). The session is shared
+// by every LiveDevices that reuses it and is only read.
+type parsedRecord struct {
+	session *status.Session
+	raw     []byte
+}
+
+// parse is status.ParseSession(raw), reused from last when the record's bytes are the same as the ones last parsed.
+func parse(last map[string]parsedRecord, key string, raw json.RawMessage) parsedRecord {
+	if was, ok := last[key]; ok && bytes.Equal(was.raw, raw) {
+		return was
+	}
+	session, err := status.ParseSession(raw)
+	if err != nil {
+		session = nil
+	}
+	return parsedRecord{session: session, raw: bytes.Clone(raw)}
 }
 
 func (d *DeviceScope) supervised(s *status.Session) bool {
@@ -49,16 +74,24 @@ func (d *DeviceScope) LiveDevices(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("list the sessions: %w", err)
 	}
+	var last map[string]parsedRecord
+	if p := d.parsed.Load(); p != nil {
+		last = *p
+	}
+	next := make(map[string]parsedRecord, len(records))
 	up := 0
 	for key, raw := range records {
-		session, parseErr := status.ParseSession(raw)
-		if parseErr != nil || slices.Contains(internalDevices, key) || session.State == "ended" || session.State == "failed" {
+		rec := parse(last, key, raw)
+		next[key] = rec
+		session := rec.session
+		if session == nil || slices.Contains(internalDevices, key) || session.State == "ended" || session.State == "failed" {
 			continue
 		}
 		if d.supervised(session) {
 			up++
 		}
 	}
+	d.parsed.Store(&next)
 	return up, nil
 }
 
