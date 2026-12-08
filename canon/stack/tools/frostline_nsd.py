@@ -2135,14 +2135,37 @@ def listening_sockets(
 TICK_S = 30  # how often the service looks after what waits on time: ceilings held back by a member's running work (ARB.reconcile)
 
 
+def tick_due(force: bool = False, now: Callable[[], float] = time.time) -> bool:
+    """whether this tick has work: a fresh start, a held-back ceiling, a build lease, or a team box's minute of pressure samples"""
+    return (
+        force
+        or os.path.exists(ARB.DEFERRED)
+        or os.path.exists(ARB.BUILD_LEASE)
+        or ARB.pressure_due(now())
+    )
+
+
+def tick_work(force: bool = False, now: Callable[[], float] = time.time) -> None:
+    """The tick worker's body. Reconcile and the pressure pass fail apart: a reconcile that raises on every tick must not stop the
+    sampling (whose stamp would then never be touched, so every tick would fork)."""
+    for name, step in (
+        ("reconcile", lambda: ARB.reconcile(force)),
+        ("pressure", lambda: ARB.pressure_due(now()) and ARB.pressure_sweep(now())),
+    ):
+        try:
+            step()
+        except Exception as e:  # noqa: BLE001  (a failed tick is tried again at the next)
+            print(
+                f"frostline-nsd: tick: {name}: {type(e).__name__}: {e}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+
 def tick(workers: dict[int, int], force: bool = False) -> None:
     """The arbiter's periodic work, in a worker of its own like every request (root's subprocess calls must not meet reap()). FORCE: the
     service has just started, so every ceiling is made again (a build lease's raised one survives a reboot, its record does not)."""
-    if (
-        not force
-        and not os.path.exists(ARB.DEFERRED)
-        and not os.path.exists(ARB.BUILD_LEASE)
-    ):
+    if not tick_due(force):
         return
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
     try:
@@ -2155,13 +2178,7 @@ def tick(workers: dict[int, int], force: bool = False) -> None:
             signal.signal(signal.SIGCHLD, signal.SIG_DFL)
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
             try:
-                ARB.reconcile(force)
-            except Exception as e:  # noqa: BLE001  (a failed tick is tried again at the next)
-                print(
-                    f"frostline-nsd: tick: {type(e).__name__}: {e}",
-                    file=sys.stderr,
-                    flush=True,
-                )
+                tick_work(force)
             finally:
                 os._exit(0)
         workers[pid] = 0

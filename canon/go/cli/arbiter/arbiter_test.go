@@ -436,3 +436,18 @@ func TestRootOperationsAreAskedOfTheRootSocketOnly(t *testing.T) {
 		t.Errorf("shared socket saw %v", got["op"])
 	}
 }
+
+// slot.status's `pressure` object is the service's report of the caller's slice; a service that predates it leaves it nil.
+func TestSlotStatusDecodesTheSlicesPressureWarning(t *testing.T) {
+	t.Parallel()
+	var withWarn, without SlotStatus
+	if err := json.Unmarshal([]byte(`{"free":true,"held":2,"pressure":{"psi":true,"high_events_5m":4,"warn":"re-reading files"}}`), &withWarn); err != nil {
+		t.Fatal(err)
+	}
+	if withWarn.Pressure == nil || withWarn.Pressure.Warn != "re-reading files" {
+		t.Errorf("pressure %+v", withWarn.Pressure)
+	}
+	if err := json.Unmarshal([]byte(`{"free":true,"held":2}`), &without); err != nil || without.Pressure != nil {
+		t.Errorf("an older service: %+v, %v", without.Pressure, err)
+	}
+}

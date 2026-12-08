@@ -347,7 +347,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		} else if ok, _ := answer["ok"].(bool); ok {
 			h.keepUp(ctx, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), args, spec.AppPath, len(c.LaunchSecrets))
 		}
-		return h.answerLaunch(c, "up", started, answer, upLines)
+		return h.answerLaunch(c, "up", started, h.withPressure(ctx, answer), upLines)
 	}
 	made = begun.Session
 	if r := h.read(ctx, tgt.Device); claimed && made != "" && r != nil && str(r.doc, "id") == made {
@@ -374,7 +374,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if ok, _ := answer["ok"].(bool); ok {
 		h.keepUp(ctx, key, begun.Session, args, spec.AppPath, len(c.LaunchSecrets))
 	}
-	return h.answerLaunch(c, "up", started, answer, upLines)
+	return h.answerLaunch(c, "up", started, h.withPressure(ctx, answer), upLines)
 }
 
 // progress is the call's view of its own wait: nothing for a call that has no stderr or whose environment says no progress.
@@ -537,6 +537,9 @@ func upLines(m status.Marks, o map[string]any) []string {
 	}
 	if shot := str(o, "screenshot"); shot != "" {
 		lines = append(lines, "  Screenshot  "+shot)
+	}
+	if warn := str(o, "memory_pressure"); warn != "" {
+		lines = append(lines, "  Memory      "+warn, "              frostline limits")
 	}
 	if probe, ok := o["backend_probe"].(map[string]any); ok {
 		text := str(probe, "message")

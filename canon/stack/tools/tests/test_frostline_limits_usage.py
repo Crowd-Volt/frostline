@@ -1,5 +1,6 @@
 """The limits and usage extensions against a fake public CLI: what they read, how they join it, and what they print."""
 
+import ast
 import datetime
 import json
 import os
@@ -14,6 +15,7 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import frostline_limits as L  # noqa: E402
+import frostline_memshare as M  # noqa: E402
 import frostline_nsproto as proto  # noqa: E402
 
 # The fake answers `frostline --json ARGV...` from FAKE_DIR/<argv joined by _>.json, and logs each argv to FAKE_DIR/calls.
@@ -36,6 +38,26 @@ sys.stdout.write(answer.read_text())
 def iso(delta_h: float) -> str:
     t = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=delta_h)
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def kit_tree(root: Path) -> Path:
+    """an installed kit's layout under ROOT: libexec/frostline, and stack/tools holding this source tree's shared extension module
+    only when make_kit412.py's TOOLS ships it (as the kit does)"""
+    tree = ast.parse((TOOLS.parent / "kit" / "make_kit412.py").read_text())
+    shipped = next(
+        ast.literal_eval(n.value)
+        for n in tree.body
+        if isinstance(n, ast.Assign)
+        and any(getattr(t, "id", None) == "TOOLS" for t in n.targets)
+    )
+    kit = root / "kit"
+    (kit / "libexec/frostline").mkdir(parents=True)
+    (kit / "stack/tools").mkdir(parents=True)
+    if "frostline_memshare.py" in shipped:
+        (kit / "stack/tools/frostline_memshare.py").write_bytes(
+            (TOOLS / "frostline_memshare.py").read_bytes()
+        )
+    return kit
 
 
 class Extension(unittest.TestCase):
@@ -114,7 +136,7 @@ class MemoryShare(Extension):
             "upper bound for light apps",
             "about 4.5 GiB a device",
             "frostline usage --since 24h --by app",
-            "memory.pressure",
+            "WARNING",
         ):
             self.assertIn(said, text)
             self.assertIn(said, row["note"])
@@ -126,9 +148,7 @@ class MemoryShare(Extension):
     ) -> None:
         # lab 5, 12-06: `No module named 'frostline_nsproto'`. The kit installs the script as libexec/frostline/frostline-limits
         # and runs it from an open descriptor; the module is in the kit's stack/tools.
-        kit = self.root / "kit"
-        (kit / "libexec/frostline").mkdir(parents=True)
-        (kit / "stack/tools").mkdir(parents=True)
+        kit = kit_tree(self.root)
         installed = kit / "libexec/frostline/frostline-limits"
         installed.write_bytes((TOOLS / "frostline_limits.py").read_bytes())
         (kit / "stack/tools/frostline_nsproto.py").write_text(
@@ -152,6 +172,43 @@ class MemoryShare(Extension):
             )
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         self.assertIn("5.1 GiB for your account, at most 3 devices", done.stdout)
+
+    PRESSURE = {
+        "psi": True,
+        "samples": 12,
+        "memory_current": 5 * (1 << 30),
+        "memory_high": int(5.1 * (1 << 30)),
+        "memory_some_avg60": 4.0,
+        "io_some_avg60": 46.0,
+        "peak_avg60_1h": 48.0,
+        "high_events_5m": 9,
+        "warn": "your devices are re-reading files: run fewer devices",
+    }
+
+    def test_the_slices_own_pressure_is_shown_with_its_numbers_and_the_warning(
+        self,
+    ) -> None:
+        rows = self.rows(dict(self.REPLY, pressure=self.PRESSURE))
+        self.assertEqual(rows[0]["pressure"]["high_events_5m"], 9)
+        text = "\n".join(L.lines(rows))
+        for said in (
+            "pressure: memory 4%, disk reads 46% of the last minute stalled (hour peak 48%)",
+            "5.0 GiB held of 5.1 GiB before reclaim starts; at that limit 9 time(s) in 5 minutes",
+            "WARNING: your devices are re-reading files",
+        ):
+            self.assertIn(said, text)
+        calm = dict(self.PRESSURE, warn="", io_some_avg60=1.0, high_events_5m=0)
+        self.assertNotIn(
+            "WARNING: ", "\n".join(L.lines(self.rows(dict(self.REPLY, pressure=calm))))
+        )
+
+    def test_no_psi_is_said_and_an_older_arbiter_adds_nothing(self) -> None:
+        text = "\n".join(
+            L.lines(self.rows(dict(self.REPLY, pressure={"psi": False, "warn": ""})))
+        )
+        self.assertIn("pressure: not reported (this kernel has no PSI", text)
+        self.assertNotIn("pressure:", "\n".join(L.lines(self.rows(self.REPLY))))
+        self.assertEqual(L.pressure_lines(None), [])
 
     def test_a_personal_box_or_no_arbiter_has_no_memory_row(self) -> None:
         self.assertEqual(self.rows({"ok": True, "free": True}), [])
@@ -383,6 +440,58 @@ class Usage(Extension):
         )
         self.assertNotIn("run show bgcache-1", self.calls())
 
+    def test_usage_adds_the_same_pressure_lines_limits_prints(self) -> None:
+        import frostline_usage as U
+
+        reply = dict(MemoryShare.REPLY, pressure=MemoryShare.PRESSURE)
+        with mock.patch.object(M, "slot_status", return_value=reply):
+            pressure, lines = U.memory_pressure()
+        self.assertEqual(pressure, MemoryShare.PRESSURE)
+        self.assertEqual(lines, L.pressure_lines(MemoryShare.PRESSURE))
+        self.assertTrue(lines[-1].startswith("WARNING: your devices are re-reading"))
+        with mock.patch.object(M, "slot_status", return_value=None):
+            self.assertEqual(U.memory_pressure(), (None, []))
+        # no arbiter at all (the real call, nothing listening): a usage table and no pressure lines
+        doc = json.loads(self.run_ext("frostline_usage.py", "--json").stdout)
+        self.assertEqual((doc["pressure"], doc["memory_pressure"]), (None, []))
+
+    def test_usage_says_so_when_the_kit_lacks_the_limits_module(self) -> None:
+        import frostline_usage as U
+
+        with mock.patch.dict(sys.modules, {"frostline_memshare": None}):
+            pressure, lines = U.memory_pressure()
+        self.assertIsNone(pressure)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("no frostline_memshare module", lines[0])
+
+    def test_the_installed_usage_shows_pressure_from_the_kits_own_modules(self) -> None:
+        # REV-2238 finding 1: the kit installs usage as libexec/frostline/frostline-usage and runs it from an open descriptor;
+        # frostline_memshare must be among the tools the kit ships in stack/tools (make_kit412.py TOOLS), or usage shows no pressure.
+        kit = kit_tree(self.root)
+        installed = kit / "libexec/frostline/frostline-usage"
+        installed.write_bytes((TOOLS / "frostline_usage.py").read_bytes())
+        reply = dict(MemoryShare.REPLY, pressure=MemoryShare.PRESSURE)
+        (kit / "stack/tools/frostline_nsproto.py").write_text(
+            "class ProtocolError(Exception):\n    pass\n"
+            f"def call(op, timeout=0):\n    assert op == 'slot.status'\n    return {reply!r}\n"
+        )
+        with open(installed, "rb") as script:
+            done = subprocess.run(
+                [sys.executable, "-I", "-B", f"/proc/self/fd/{script.fileno()}"],
+                pass_fds=[script.fileno()],
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "FROSTLINE_BIN": str(self.fake),
+                    "FAKE_DIR": str(self.root),
+                },
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertIn("pressure: memory 4%, disk reads 46%", done.stdout)
+        self.assertIn("WARNING: your devices are re-reading", done.stdout)
+
     def test_by_app_sums_time_and_takes_the_largest_peak(self) -> None:
         doc = json.loads(
             self.run_ext(
@@ -424,6 +533,10 @@ class Packed(unittest.TestCase):
             self.assertTrue(
                 json.loads((TOOLS / f"{name}.ext.json").read_text())["public"]
             )
+        self.assertIn(
+            "'frostline_memshare.py'", maker
+        )  # in TOOLS (stack/tools), and nowhere else
+        self.assertEqual(maker.count("frostline_memshare"), 1)
 
 
 if __name__ == "__main__":

@@ -25,3 +25,10 @@ type SlotGate interface {
 	// Room is nil when a launch would get a slot, else why not.
 	Room(ctx context.Context) (*SlotRefusal, error)
 }
+
+// PressureGate is a SlotGate that can also say what the caller's own memory slice reports (the arbiter's PSI summary): the
+// plain warning line when the slice was held at its limit and stalled, "" when nothing is wrong (or nothing can be read). It is
+// a warning for an `up` that succeeded, never a refusal.
+type PressureGate interface {
+	Pressure(ctx context.Context) (string, error)
+}

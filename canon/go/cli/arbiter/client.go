@@ -130,16 +130,24 @@ func (c *Client) TeamShow(ctx context.Context) (TeamShow, error) {
 
 // SlotStatus is the answer to `slot.status`: whether a launch would get a slot now, and the counts.
 type SlotStatus struct {
-	Code     string `json:"code,omitempty"`
-	Why      string `json:"why,omitempty"`
-	Held     int    `json:"held"`
-	Slots    int    `json:"slots"`
-	BoxHeld  int    `json:"box_held"`
-	BoxSlots int    `json:"box_slots"`
+	// Pressure is the caller's slice as the kernel reports it (nil: a service that does not say, or no slice).
+	Pressure *Pressure `json:"pressure,omitempty"`
+	Code     string    `json:"code,omitempty"`
+	Why      string    `json:"why,omitempty"`
+	Held     int       `json:"held"`
+	Slots    int       `json:"slots"`
+	BoxHeld  int       `json:"box_held"`
+	BoxSlots int       `json:"box_slots"`
 	// MemoryDevices is the most devices a slot is given for in the caller's memory share, an upper bound for light apps (0: a service
 	// that does not say).
 	MemoryDevices int  `json:"memory_devices,omitempty"`
 	Free          bool `json:"free"`
+}
+
+// Pressure is the slice's report: Warn is the one plain line the service words when the slice sat at its memory limit and stalled
+// ("" when nothing is wrong).
+type Pressure struct {
+	Warn string `json:"warn"`
 }
 
 // SlotStatus asks whether the caller could start a device now.

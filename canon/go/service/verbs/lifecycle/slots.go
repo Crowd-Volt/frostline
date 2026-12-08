@@ -79,6 +79,28 @@ func (h *Up) slotRoom(ctx context.Context, tgt ports.RunAs) *service.Failure {
 	return slotRefusal(refusal)
 }
 
+// withPressure adds the arbiter's memory-pressure warning to the answer of an `up` that worked: a team member's slice that sat at its
+// limit and stalled is re-reading its files, and starting devices only makes it worse. It is a warning, never a refusal, and a gate
+// that cannot answer adds nothing.
+func (h *Up) withPressure(ctx context.Context, answer map[string]any) map[string]any {
+	gate, ok := h.Slots.(ports.PressureGate)
+	if !ok || answer == nil {
+		return answer
+	}
+	if good, _ := answer["ok"].(bool); !good {
+		return answer
+	}
+	warn, err := gate.Pressure(ctx)
+	if err != nil || warn == "" {
+		return answer
+	}
+	answer["memory_pressure"] = warn
+	if str(answer, "next") == "" {
+		answer["next"] = "frostline limits   (your memory share and what your devices are doing to it)"
+	}
+	return answer
+}
+
 func deviceKey(device string) string {
 	if device == "" {
 		return soloKey

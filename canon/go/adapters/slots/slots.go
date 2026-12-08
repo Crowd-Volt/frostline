@@ -21,6 +21,10 @@ type Asker interface {
 // askTimeout bounds the question: it is a precheck, never the reason a launch waits.
 const askTimeout = 3 * time.Second
 
+// pressureTimeout bounds the warning an `up` that already worked asks for: the arbiter answers slot.status in milliseconds, and a
+// slow one costs a successful launch at most this, never askTimeout (the warning is then left out).
+const pressureTimeout = 500 * time.Millisecond
+
 // internalDevices are the runtime's own chores: listed by the arbiter, never a slot of the caller's.
 var internalDevices = []string{"bgcache", "bgls"} //nolint:gochecknoglobals // a fixed list
 
@@ -31,6 +35,24 @@ type Gate struct {
 
 // New is a gate over the namespace service at socket ("" is the default socket).
 func New(socket string) *Gate { return &Gate{Arbiter: &arbiter.Client{Socket: socket}} }
+
+// Pressure answers ports.PressureGate: the arbiter's warning for the caller's slice. A box with no team, an arbiter that cannot be
+// asked, or one that says nothing is no warning.
+func (g *Gate) Pressure(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, pressureTimeout)
+	defer cancel()
+	status, err := g.Arbiter.SlotStatus(ctx)
+	if err != nil {
+		if errors.Is(err, arbiter.ErrUnreachable) || arbiter.IsCode(err, arbiter.CodeNoTeam) || arbiter.IsCode(err, arbiter.CodeNotMember) {
+			return "", nil
+		}
+		return "", err //nolint:wrapcheck // the arbiter's own failure
+	}
+	if status.Pressure == nil {
+		return "", nil
+	}
+	return status.Pressure.Warn, nil
+}
 
 // Room answers ports.SlotGate. An arbiter that cannot be asked is not a refusal: the supervisor's own spawn enforces the limit.
 func (g *Gate) Room(ctx context.Context) (*ports.SlotRefusal, error) {

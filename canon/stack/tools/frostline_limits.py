@@ -17,6 +17,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# The kit installs this as libexec/frostline/frostline-limits and runs it from an open descriptor (/proc/self/fd/N): the modules it
+# shares with `frostline usage` are in the kit's stack/tools, two folders up from the resolved file (beside it in the source tree).
+_HERE = Path(os.path.realpath(__file__))
+sys.path += [str(_HERE.parent), str(_HERE.parents[2] / "stack" / "tools")]
+from frostline_memshare import pressure_lines, slot_status, team_share  # noqa: E402
+
 CLI_TIMEOUT_S = 60
 OTHER = "every other limit, and how to raise it: the Limits table in ALPHA-KNOWN-ISSUES.md (the kit's docs folder)"
 DEVICE_SOURCES = {
@@ -40,8 +46,8 @@ MEMORY_RAISE = (
 # The device count of the share is the one `up` refuses past, worked out for light apps (frostline_arbiter.SHARE_DEVICE_GIB).
 MEMORY_NOTE = (
     "an upper bound for light apps; a large app with live content can need about 4.5 GiB a device",
-    "check: frostline usage --since 24h --by app (mem peak), and with devices up, in /sys/fs/cgroup/user.slice/user-$(id -u).slice,",
-    "memory.current close to memory.high with io.pressure or memory.pressure staying high: run fewer devices or raise the share",
+    "check: frostline usage --since 24h --by app (mem peak); the pressure line below is your own slice's, sampled once a minute while",
+    "devices are up: held at memory.high and stalled (the WARNING) means run fewer devices or raise the share",
 )
 
 
@@ -77,25 +83,6 @@ def cli(executable: str, *argv: str) -> dict[str, Any]:
     return doc
 
 
-def slot_status() -> dict[str, Any] | None:
-    """the arbiter's `slot.status` for this account, which `up` asks too (it enforces the same numbers at the slot it gives); None
-    where there is no arbiter to ask"""
-    # The kit installs this as libexec/frostline/frostline-limits and runs it from an open descriptor (/proc/self/fd/N): the
-    # wire module is in the kit's stack/tools, two folders up from the resolved file (beside it in the source tree).
-    here = Path(os.path.realpath(__file__))
-    sys.path += [str(here.parent), str(here.parents[2] / "stack" / "tools")]
-    try:
-        import frostline_nsproto as proto
-    except ImportError:
-        return None
-
-    try:
-        reply = proto.call("slot.status", timeout=3)
-    except (OSError, EOFError, ValueError, proto.ProtocolError):
-        return None
-    return reply if isinstance(reply, dict) and reply.get("ok") else None
-
-
 def team_slots(reply: dict[str, Any] | None) -> dict[str, int] | None:
     """the device slots of a member of a team box from `slot.status`: the box's (`box_slots`, `box_held`) and the account's
     (`slots`, `held`), as team.json sets them and the arbiter counts them; None on a personal box and for no member"""
@@ -105,25 +92,8 @@ def team_slots(reply: dict[str, Any] | None) -> dict[str, int] | None:
     return {k: reply[k] for k in wanted}
 
 
-def team_share(reply: dict[str, Any] | None) -> dict[str, Any] | None:
-    """the memory share of a member of a team box from `slot.status`; None on a personal box, for no member, and where there is no
-    arbiter to ask"""
-    if reply is None:
-        return None
-    wanted = (
-        "memory_high",
-        "memory_devices",
-        "members",
-        "total_slots",
-        "box_memory",
-        "slots",
-        "held",
-    )
-    return reply if all(type(reply.get(k)) is int for k in wanted) else None
-
-
 def limits(executable: str) -> list[dict[str, Any]]:
-    """the limits rows: [{name, scope, value, used, source, raise}]"""
+    """the limits rows: [{name, scope, value, used, source, raise}] (memory also: pressure, the arbiter's report of the slice)"""
     status, devices = cli(executable, "status"), cli(executable, "device", "list")
     rows = []
     reply = slot_status()
@@ -179,6 +149,7 @@ def limits(executable: str) -> list[dict[str, Any]]:
                 "source": f"{share['slots']} of {share['total_slots']} device slots among {members} member{'' if members == 1 else 's'}"
                 f" of the box's {share['box_memory'] / (1 << 30):.1f} GiB",
                 "raise": MEMORY_RAISE,
+                "pressure": share.get("pressure"),
             }
         )
     for limit in devices.get("limits") or []:
@@ -230,6 +201,7 @@ def lines(rows: list[dict[str, Any]]) -> list[str]:
                 f"{'':<8} {'note: ' if i == 0 else '      '}{line}"
                 for i, line in enumerate(MEMORY_NOTE)
             )
+            out.extend(f"{'':<8} {line}" for line in pressure_lines(r.get("pressure")))
         out.append(f"{'':<8} raise: {r['raise']}")
     if not rows:
         out.append(
@@ -248,7 +220,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--json",
         action="store_true",
-        help="one JSON object: {ok, limits: [{name, scope, value, used, source, raise}]}",
+        help="one JSON object: {ok, limits: [{name, scope, value, used, source, raise}]} (the memory row also: pressure, your slice's report)",
     )
     return p
 

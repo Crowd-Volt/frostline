@@ -541,6 +541,9 @@ def op_slot_status(
         "free": True,
         **share_of(team, entry),
     }
+    pressure = pressure_of(peer.uid, time.time())
+    if pressure is not None:
+        out["pressure"] = pressure
     try:
         check_room(peer, team, name, entry)
     except N.Refused as e:
@@ -907,6 +910,209 @@ def slice_ceiling(uid: int, root: str | None = None) -> int | None:
     return _read_int(
         os.path.join(root or CGROUP_USERS, f"user-{uid}.slice", "memory.max")
     )
+
+
+# ---- memory pressure of a member's slice (DESIGN-density-2x-psi) ---------------------------------------------------------------
+# The share is a floor for light apps (SHARE_*): a large app with live content can pass it and then re-read its own files nonstop. The
+# kernel says so itself: the slice's PSI `some` averages and its `memory.events` `high` count. The tick samples them once a minute for
+# members that hold a slot and keeps an hour; `slot.status` answers with the summary and one plain line when the slice was held at its
+# limit and stalled. Files under RUN_DIR/pressure/UID.json (tmpfs, root's, one worker at a time per tick), never read by the account.
+PRESSURE_DIR = os.path.join(proto.RUN_DIR, "pressure")
+PRESSURE_EVERY_S = 60
+PRESSURE_KEEP_S = 3600
+PRESSURE_WINDOW_S = 300  # `memory.high` hits are counted over this long
+# PROVISIONAL: the only two data points (CI proof, 12-05, 4 devices, 42 flows, one run per arm) are IO pressure 46% (5/42) and 24%
+# (40/42); this sits between them. The report always shows the numbers; replace the constant when two runs per arm exist.
+PRESSURE_WARN_PCT = 25.0
+PRESSURE_FIELDS = ("mem10", "mem60", "io10", "io60")
+
+
+def _psi_some(path: str) -> tuple[float, float] | None:
+    """(avg10, avg60) of the `some` line of a PSI file; None when the file is missing or has no PSI (kernel without psi=1)"""
+    try:
+        with open(path) as f:
+            for line in f:
+                words = line.split()
+                if words[:1] == ["some"]:
+                    kv = dict(w.split("=", 1) for w in words[1:] if "=" in w)
+                    return float(kv["avg10"]), float(kv["avg60"])
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def _events_high(path: str) -> int | None:
+    try:
+        with open(path) as f:
+            for line in f:
+                words = line.split()
+                if len(words) == 2 and words[0] == "high":
+                    return int(words[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def pressure_sample(
+    uid: int, now: float, root: str | None = None
+) -> dict[str, Any] | None:
+    """One reading of the member's slice, or None when the account has no slice now"""
+    base = os.path.join(root or CGROUP_USERS, f"user-{uid}.slice")
+    if not os.path.isdir(base):
+        return None
+    out: dict[str, Any] = {
+        "t": now,
+        "cur": _read_int(os.path.join(base, "memory.current")),
+        "high": _read_int(os.path.join(base, "memory.high")),
+        "ev": _events_high(os.path.join(base, "memory.events")),
+    }
+    for name, fname in (("mem", "memory.pressure"), ("io", "io.pressure")):
+        got = _psi_some(os.path.join(base, fname))
+        out[name + "10"], out[name + "60"] = got if got else (None, None)
+    return out
+
+
+def _pressure_file(uid: int, dirpath: str | None = None) -> str:
+    return os.path.join(dirpath or PRESSURE_DIR, f"{int(uid)}.json")
+
+
+def pressure_history(
+    uid: int, now: float, dirpath: str | None = None
+) -> list[dict[str, Any]]:
+    """the samples of the last hour, oldest first (a file that is missing or damaged is no history)"""
+    try:
+        with open(_pressure_file(uid, dirpath)) as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(rows, list):
+        return []
+    return [
+        r
+        for r in rows
+        if isinstance(r, dict)
+        and isinstance(r.get("t"), (int, float))
+        and 0 <= now - r["t"] <= PRESSURE_KEEP_S
+    ]
+
+
+def pressure_record(
+    uid: int,
+    now: float,
+    dirpath: str | None = None,
+    root: str | None = None,
+) -> bool:
+    """Take one sample of the member's slice into its hour. False when the account has no slice."""
+    sample = pressure_sample(uid, now, root)
+    if sample is None:
+        return False
+    dirpath = dirpath or PRESSURE_DIR
+    os.makedirs(dirpath, mode=0o700, exist_ok=True)
+    rows = pressure_history(uid, now, dirpath) + [sample]
+    path = _pressure_file(uid, dirpath)
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(rows[-(PRESSURE_KEEP_S // PRESSURE_EVERY_S) :], f)
+    os.replace(tmp, path)
+    return True
+
+
+def pressure_due(now: float, dirpath: str | None = None) -> bool:
+    """whether the tick should sample now: on a team box, once a minute (the stamp is touched by every sampling pass)"""
+    try:
+        if not is_team_box():
+            return False
+    except N.Refused:  # a registry that cannot be trusted stops everything but hello: no reason to fork
+        return False
+    try:
+        stamp = os.stat(os.path.join(dirpath or PRESSURE_DIR, ".stamp")).st_mtime
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return now - stamp >= PRESSURE_EVERY_S - 5
+
+
+def pressure_sweep(
+    now: float,
+    dirpath: str | None = None,
+    slots: str | None = None,
+    root: str | None = None,
+) -> int:
+    """The tick's sampling pass: every member that holds a slot gets one sample; history of members that hold none ages out. Returns how many
+    members were sampled."""
+    dirpath = dirpath or PRESSURE_DIR
+    os.makedirs(dirpath, mode=0o700, exist_ok=True)
+    held = {int(e["uid"]) for e in _entries(slots) if type(e.get("uid")) is int}
+    sampled = sum(1 for uid in sorted(held) if pressure_record(uid, now, dirpath, root))
+    for name in os.listdir(dirpath):
+        if (
+            name.endswith(".json")
+            and name[:-5].isdigit()
+            and int(name[:-5]) not in held
+        ):
+            if not pressure_history(int(name[:-5]), now, dirpath):
+                with contextlib.suppress(OSError):
+                    os.unlink(os.path.join(dirpath, name))
+        # a writer's temp file left by a crash between write and replace
+        elif re.fullmatch(r"[0-9]+\.json\.[0-9]+", name):
+            with contextlib.suppress(OSError):
+                if (
+                    now - os.stat(os.path.join(dirpath, name)).st_mtime
+                    > PRESSURE_EVERY_S
+                ):
+                    os.unlink(os.path.join(dirpath, name))
+    with open(os.path.join(dirpath, ".stamp"), "w"):
+        pass
+    os.utime(os.path.join(dirpath, ".stamp"), (now, now))
+    return sampled
+
+
+def _level(sample: dict[str, Any]) -> tuple[float, str] | None:
+    """the worse of memory and IO `some` avg60 in a sample, with its name; None without PSI"""
+    seen = [
+        (sample[k], word)
+        for k, word in (("mem60", "memory reclaim"), ("io60", "disk reads"))
+        if isinstance(sample.get(k), (int, float))
+    ]
+    return max(seen) if seen else None
+
+
+def pressure_of(
+    uid: int,
+    now: float,
+    dirpath: str | None = None,
+    root: str | None = None,
+) -> dict[str, Any] | None:
+    """What the account's own slice says now, with its last hour behind it. None when the account has no slice. `warn` is one plain
+    line, "" when nothing is wrong: the slice was held at memory.high in the last five minutes AND stalled over PRESSURE_WARN_PCT."""
+    live = pressure_sample(uid, now, root)
+    if live is None:
+        return None
+    rows = pressure_history(uid, now, dirpath) + [live]
+    window = [r for r in rows if now - r["t"] <= PRESSURE_WINDOW_S]
+    evs = [r["ev"] for r in window if isinstance(r.get("ev"), int)]
+    hits = max(0, evs[-1] - evs[0]) if len(evs) >= 2 else 0
+    peaks = [lv[0] for lv in map(_level, rows) if lv]
+    out: dict[str, Any] = {
+        "psi": _level(live) is not None,
+        "samples": len(rows) - 1,
+        "memory_current": live["cur"],
+        "memory_high": live["high"],
+        "memory_some_avg60": live["mem60"],
+        "io_some_avg60": live["io60"],
+        "peak_avg60_1h": max(peaks) if peaks else None,
+        "high_events_5m": hits,
+        "warn": "",
+    }
+    level = _level(live)
+    if level and hits > 0 and level[0] >= PRESSURE_WARN_PCT:
+        out["warn"] = (
+            f"your devices are re-reading files: your account's memory sat at its limit {hits} time{'' if hits == 1 else 's'} in the last"
+            f" 5 minutes and {level[1]} stalled {level[0]:.0f}% of the last minute; run fewer devices at once, or ask an administrator"
+            " for a bigger share (frostline limits)"
+        )
+    return out
 
 
 def build_lease_of(uid: int) -> int | None:

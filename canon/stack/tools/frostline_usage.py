@@ -28,6 +28,24 @@ class Failed(Exception):
     pass
 
 
+def memory_pressure() -> tuple[dict[str, Any] | None, list[str]]:
+    """What the account's own slice says about its devices now: the arbiter's `pressure` and the lines `frostline limits` prints for
+    the memory row, from the same read; (None, []) on a personal box or with no arbiter to ask."""
+    # The kit installs this as libexec/frostline/frostline-usage and runs it from an open descriptor (/proc/self/fd/N): the
+    # frostline_memshare module is in the kit's stack/tools, two folders up from the resolved file (beside it in the source tree).
+    here = Path(os.path.realpath(__file__))
+    sys.path += [str(here.parent), str(here.parents[2] / "stack" / "tools")]
+    try:
+        import frostline_memshare as memshare
+    except ImportError:  # a kit without the module: say so rather than show a calm box
+        return None, [
+            "pressure: not reported (this kit has no frostline_memshare module in stack/tools)"
+        ]
+    share = memshare.team_share(memshare.slot_status())
+    pressure = share.get("pressure") if share else None
+    return pressure, memshare.pressure_lines(pressure)
+
+
 def cli(executable: str, *argv: str) -> dict[str, Any]:
     """one public CLI read with --json: its object, or Failed with what it said"""
     try:
@@ -235,7 +253,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--json",
         action="store_true",
-        help="one JSON object: {ok, since, by, rows, total}",
+        help="one JSON object: {ok, pressure, memory_pressure, since, by, rows, total} (pressure: your slice's report, memory_pressure: its lines)",
     )
     return p
 
@@ -264,11 +282,14 @@ def main() -> int:
         else:
             print(f"frostline usage: {exc}", file=sys.stderr)
         return 1
+    pressure, pressure_lines = memory_pressure()
     if as_json:
         print(
             json.dumps(
                 {
                     "ok": True,
+                    "pressure": pressure,
+                    "memory_pressure": pressure_lines,
                     "since": since.astimezone(datetime.UTC).strftime(
                         "%Y-%m-%dT%H:%M:%SZ"
                     ),
@@ -279,7 +300,7 @@ def main() -> int:
             )
         )
     else:
-        print("\n".join(lines(rows, total, args.by)))
+        print("\n".join([*lines(rows, total, args.by), *pressure_lines]))
     return 0
 
 

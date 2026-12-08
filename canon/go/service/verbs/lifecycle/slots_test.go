@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"frostline/api/wire"
+	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/service"
@@ -94,5 +96,89 @@ func TestAGateWithRoomOrNoAnswerLetsTheLaunchGoOn(t *testing.T) {
 		if len(boot.launch) != 1 {
 			t.Errorf("%s: boot ran %d times, want 1", name, len(boot.launch))
 		}
+	}
+}
+
+// pressureGate is a gate with room that can also say what the caller's own slice reports.
+type pressureGate struct {
+	perr error
+	warn string
+	gateStub
+	asked int
+}
+
+func (g *pressureGate) Pressure(context.Context) (string, error) {
+	g.asked++
+	return g.warn, g.perr
+}
+
+// A slice that sat at its memory limit and stalled is a warning on the answer of an `up` that worked, with the way on, and never
+// a refusal; nothing wrong, a gate that cannot say, and a gate that does not report add nothing.
+func TestAnUpOnASliceUnderPressureWarnsAndStillLaunches(t *testing.T) {
+	t.Parallel()
+	const line = "your devices are re-reading files: run fewer devices at once"
+	for name, tc := range map[string]struct {
+		gate ports.SlotGate
+		want string
+	}{
+		"under pressure":    {&pressureGate{warn: line}, line},
+		"nothing wrong":     {&pressureGate{}, ""},
+		"cannot say":        {&pressureGate{warn: line, perr: errors.New("the namespace service is not reachable")}, ""},
+		"does not report":   {&gateStub{}, ""},
+		"no gate (no team)": {nil, ""},
+	} {
+		boot := &recLauncher{Runtime: &fake.Runtime{}}
+		h := &Up{Runtime: boot, Sessions: emptySessions{}, Slots: tc.gate}
+		h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
+		var out strings.Builder
+		c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &strings.Builder{}, Args: upArgs(t)}
+		if _, err := h.Handle(t.Context(), c); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(boot.launch) != 1 {
+			t.Fatalf("%s: boot ran %d times, want 1 (a warning is no refusal): %s", name, len(boot.launch), out.String())
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(out.String()), &obj); err != nil {
+			t.Fatalf("%s: answer %q", name, out.String())
+		}
+		got, _ := obj["memory_pressure"].(string)
+		if got != tc.want {
+			t.Errorf("%s: memory_pressure %q, want %q (answer %s)", name, got, tc.want, out.String())
+		}
+		if tc.want != "" && !strings.Contains(fmt.Sprint(obj["next"]), "frostline limits") {
+			t.Errorf("%s: no way on in next: %v", name, obj["next"])
+		}
+		if tc.want == "" && obj["memory_pressure"] != nil {
+			t.Errorf("%s: a warning where there is none: %v", name, obj["memory_pressure"])
+		}
+	}
+}
+
+// REV-2238 round 2: the warning goes only on an `up` that worked (a failed or empty answer is left alone and the gate is not
+// asked), and the human answer prints it with the way on.
+func TestThePressureWarningIsOnlyForAnUpThatWorked(t *testing.T) {
+	t.Parallel()
+	const line = "your devices are re-reading files"
+	for name, tc := range map[string]struct {
+		answer map[string]any
+		want   string
+		asked  int
+	}{
+		"worked":  {map[string]any{"ok": true}, line, 1},
+		"failed":  {map[string]any{"ok": false, "error": "busy"}, "", 0},
+		"no ok":   {map[string]any{"error": "busy"}, "", 0},
+		"nothing": {nil, "", 0},
+	} {
+		gate := &pressureGate{warn: line}
+		got := (&Up{Slots: gate}).withPressure(t.Context(), tc.answer)
+		warn, _ := got["memory_pressure"].(string)
+		if warn != tc.want || gate.asked != tc.asked {
+			t.Errorf("%s: memory_pressure %q after %d asks, want %q after %d", name, warn, gate.asked, tc.want, tc.asked)
+		}
+	}
+	text := strings.Join(upLines(status.UnicodeMarks, map[string]any{"ok": true, "memory_pressure": line}), "\n")
+	if !strings.Contains(text, "Memory      "+line) || !strings.Contains(text, "frostline limits") {
+		t.Errorf("the human answer does not show the warning and the way on:\n%s", text)
 	}
 }
