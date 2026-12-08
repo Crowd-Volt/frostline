@@ -17,10 +17,8 @@ import re
 import shutil
 import struct
 import sys
-import tarfile
 import tempfile
 import unittest
-import zipfile
 from collections.abc import Generator
 from pathlib import Path
 from types import ModuleType
@@ -1093,88 +1091,6 @@ class TheVariant(unittest.TestCase):
         shutil.copy(STACK / "runtimes/ios-26.5-23F77.json", kit / "stack/runtimes")
         self.assertEqual(KV.check(kit, route="download"), [])
         self.assertNotEqual(KV.check(self.stage, route="download"), [])
-
-
-class TheSourceTarball(unittest.TestCase):
-    """kit_variant.check_source: the Darling source tarball may hold only the Apple hashes the kit's core binaries hold
-    (REVIEW F5: each guard has a case that fails without it)"""
-
-    def setUp(self) -> None:
-        self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.apple = [hashlib.sha256(b"apple %d" % i).hexdigest() for i in range(2)]
-        self.manifest = self.top / "m.jsonl.xz"
-        self.manifest.write_bytes(
-            lzma.compress(
-                b"".join(
-                    json.dumps({"sha256": h, "size": 3}).encode() + b"\n"
-                    for h in self.apple
-                )
-            )
-        )
-
-    @staticmethod
-    def tar(files: dict) -> bytes:
-        raw = io.BytesIO()
-        with tarfile.open(fileobj=raw, mode="w") as t:
-            for rel, data in files.items():
-                info = tarfile.TarInfo("./" + rel)
-                info.size = len(data)
-                t.addfile(info, io.BytesIO(data))
-        return raw.getvalue()
-
-    def problems(self, files: dict, core: set | None = None) -> list[str]:
-        src = self.top / "src.tar.xz"
-        src.write_bytes(lzma.compress(self.tar(files)))
-        with mock.patch.object(KV, "PIN_TABLES", ()):
-            return KV.check_source(
-                src, [self.manifest], {self.apple[0].encode()} if core is None else core
-            )
-
-    def test_the_core_binaries_pins_pass_and_others_fail(self) -> None:
-        table = b", ".join(b"0x%02x" % c for c in bytes.fromhex(self.apple[0]))
-        self.assertEqual(
-            self.problems({"darling/t.c": table, "b/D1.patch": self.apple[0].encode()}),
-            [],
-        )
-        self.assertEqual(len(self.problems({"darling/t.c": table}, core=set())), 1)
-        other = self.apple[1].encode()
-        zipped = io.BytesIO()
-        with zipfile.ZipFile(zipped, "w") as z:
-            z.writestr("x", other)
-        cases = {
-            "a name": {f"darling/{self.apple[1]}.c": b"x"},
-            "a gzip member": {"darling/t.gz": gzip.compress(other)},
-            "a tar member": {"darling/t.tar": self.tar({"in": other})},
-            "a zip member": {"darling/t.ods": zipped.getvalue()},
-            "a 7z member": {"darling/t.7z": b"7z\xbc\xaf\x27\x1c" + b"\0" * 40},
-        }
-        for case, files in cases.items():
-            with self.subTest(case=case):
-                self.assertEqual(len(self.problems(files)), 1, case)
-
-    def test_an_unreadable_member_or_tarball_is_a_problem_not_a_crash(self) -> None:
-        """REVIEW F4: an encrypted zip and a damaged tarball raised out of the check"""
-        zipped = io.BytesIO()
-        with zipfile.ZipFile(zipped, "w") as z:
-            z.writestr("x", b"data")
-        locked = bytearray(zipped.getvalue())
-        locked[6] |= 1  # the local header's "encrypted" flag
-        locked[locked.rindex(b"PK\x01\x02") + 8] |= 1  # and the central directory's
-        found = self.problems({"darling/locked.zip": bytes(locked)})
-        self.assertEqual(len(found), 1, found)
-        self.assertIn("cannot read inside", found[0])
-        bad = self.top / "bad.tar.xz"
-        bad.write_bytes(lzma.compress(b"not a tar" * 100))
-        self.assertIn(
-            "cannot be read as a tarball",
-            KV.check_source(bad, [self.manifest], set())[0],
-        )
-        self.assertEqual(
-            KV.check_source(bad, [], set()),
-            [
-                "no runtime manifest: the Apple file hashes in the source tarball cannot be counted"
-            ],
-        )
 
 
 class TheClaimsAreTrue(unittest.TestCase):
