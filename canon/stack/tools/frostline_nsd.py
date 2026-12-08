@@ -31,6 +31,7 @@ read-only mounts, /etc/frostline is a read-only tmpfs of root's files ending in 
 import ctypes
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import pwd
@@ -386,11 +387,50 @@ def admin_files() -> dict[str, str]:
             ):
                 continue
             check_root_path(ETC)
-            with open(p) as f:
+            with (
+                open(p, encoding="utf-8", errors="replace") as f
+            ):  # as the host's readers do (frostline_run.policy_status): text that is not UTF-8 is a policy error there, so it must reach the namespace, not be dropped
                 out[name] = f.read()
         except (OSError, Refused):
             continue
     return out
+
+
+def settings_digest(admin: dict[str, str]) -> str:
+    """What a namespace's copies of root's settings were: a live one whose digest differs is built again at the next core start."""
+    return hashlib.sha256(json.dumps(admin, sort_keys=True).encode()).hexdigest()
+
+
+def ns_record(
+    uid: int,
+    gid: int,
+    state: str,
+    kit: str,
+    trusted: list[str],
+    parts: list[str],
+    root: str | None,
+    admin: dict[str, str],
+) -> dict[str, Any]:
+    """The namespace's record (its /etc/frostline/userns.json, and nsd's own copy with the holder added)."""
+    return {
+        "version": 1,
+        "uid": uid,
+        "gid": gid,
+        "state": STATE_TARGET,
+        "real_state": state,
+        "kit": kit,
+        "trusted": trusted,
+        "parts": parts,
+        "store": root,
+        "net": ARB.net_of(
+            uid
+        ),  # the account's forward address range (team.json; 0 on a box of one account)
+        "settings": settings_digest(
+            admin
+        ),  # of the root settings files copied in (the ones this namespace was built with)
+        "team": ARB.is_team_box(),  # the namespace hides /etc/frostline/team.json: this is how the runtime inside it tells a team box
+        "pid": 0,
+    }
 
 
 # ---- privileges ---------------------------------------------------------------------------------------------------------------
@@ -768,22 +808,9 @@ def build_namespace(
         ]  # keys published later are mounted below these
         + [kit, ETC]
     )
-    record = {
-        "version": 1,
-        "uid": uid,
-        "gid": gid,
-        "state": STATE_TARGET,
-        "real_state": state,
-        "kit": kit,
-        "trusted": trusted,
-        "parts": [rel for rel, _ in parts],
-        "store": root,
-        "net": ARB.net_of(
-            uid
-        ),  # the account's forward address range (team.json; 0 on a box of one account)
-        "team": ARB.is_team_box(),  # the namespace hides /etc/frostline/team.json: this is how the runtime inside it tells a team box
-        "pid": 0,
-    }
+    record = ns_record(
+        uid, gid, state, kit, trusted, [rel for rel, _ in parts], root, admin
+    )
     # /etc/frostline: root's files in a tmpfs made read-only for good (nothing that runs in the namespace holds CAP_SYS_ADMIN)
     mount(
         "frostline-etc",
@@ -938,9 +965,10 @@ def ensure_ns(
                 (
                     rec.get("net") == ARB.net_of(uid)
                     and rec.get("team") == ARB.is_team_box()
+                    and rec.get("settings") == settings_digest(admin_files())
                 )
                 or ARB.holds_any(uid)
-            )  # a range or a team changed by `team` is taken at the next build: not under devices that run
+            )  # a range or a team changed by `team`, or root's settings, are taken at the next build: not under devices that run
         )
         if live and (current or not for_core and core_runs(uid)):
             if not current:

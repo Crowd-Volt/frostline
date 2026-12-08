@@ -746,6 +746,83 @@ class OneNamespaceAnAccount(unittest.TestCase):
             N.ensure_ns(1000, 1000, "someone", self.OWN)
             self.assertEqual(built, ["new", "new"])
 
+    def test_roots_settings_reach_the_namespace_at_the_next_core_start(self) -> None:
+        """root's settings files are copied into the namespace when it is built; a live namespace with older copies is built again
+        at the next start of the core, never under devices that run (MEASURED 12-07 lab 8: a policy written, nsd and core
+        restarted, the namespace's /etc/frostline unchanged until a reboot)."""
+        built: list[dict[str, str]] = []
+        settings = {"frame-step": "16\n"}
+
+        def build(*_: object) -> dict[str, object]:
+            built.append(dict(settings))
+            return dict(current, settings=N.settings_digest(settings))
+
+        with scratch_dir() as d:
+            current = {
+                "kit": N.KIT,
+                "name": "someone",
+                "state_arg": self.OWN,
+                "net": 0,
+                "team": False,
+                "settings": N.settings_digest(settings),
+            }
+            Path(d, "record.json").write_text(json.dumps(current))
+            with (
+                mock.patch.object(N, "account_dir", return_value=d),
+                mock.patch.object(N, "make_account_dir"),
+                mock.patch.object(N, "ns_alive", return_value=True),
+                mock.patch.object(N, "holder_of", return_value=4242),
+                mock.patch.object(N, "refresh_ns"),
+                mock.patch.object(N, "core_runs", return_value=False),
+                mock.patch.object(N, "admin_files", side_effect=lambda: dict(settings)),
+                mock.patch.object(N.ARB, "net_of", return_value=0),
+                mock.patch.object(N.ARB, "is_team_box", return_value=False),
+                mock.patch.object(N.ARB, "holds_any", return_value=False) as holds,
+                mock.patch.object(N, "_build_and_bind", side_effect=build),
+                mock.patch.object(N, "end_holder") as end,
+            ):
+                N.ensure_ns(1000, 1000, "someone", self.OWN, for_core=True)
+                self.assertEqual(
+                    (built, end.call_count), ([], 0)
+                )  # same settings: the live one stays
+                settings["warm-pool"] = "1\n"
+                holds.return_value = True  # a device runs: taken after it ends
+                N.ensure_ns(1000, 1000, "someone", self.OWN, for_core=True)
+                self.assertEqual(built, [])
+                holds.return_value = False
+                N.ensure_ns(1000, 1000, "someone", self.OWN, for_core=True)
+                self.assertEqual(built, [{"frame-step": "16\n", "warm-pool": "1\n"}])
+                end.assert_called_once_with(4242)
+        self.assertNotEqual(
+            N.settings_digest({"run": "a"}), N.settings_digest({"ksm": "a"})
+        )  # a file's name counts, not only its text
+        self.assertEqual(N.settings_digest({}), N.settings_digest({}))
+        with (
+            mock.patch.object(N.ARB, "net_of", return_value=0),
+            mock.patch.object(N.ARB, "is_team_box", return_value=False),
+        ):  # the record a build writes carries the digest of the files it copied (without it every core start builds again)
+            made = N.ns_record(1000, 1000, "/s", N.KIT, [], [], None, {"run": "off\n"})
+        self.assertEqual(made["settings"], N.settings_digest({"run": "off\n"}))
+
+    def test_a_settings_file_that_is_not_text_reaches_the_namespace(self) -> None:
+        """a root file that is not UTF-8 must not stop every core start (it raised ValueError), nor be dropped: a `run` file the
+        host reads as a policy error would turn Code Mode on inside the namespace if it were left out."""
+        with scratch_dir() as d:
+            Path(d, "run").write_bytes(b"\xff\xfe")
+            Path(d, "ksm").write_text("1\n")
+            real = os.lstat
+
+            def as_root(p: str) -> os.stat_result:
+                st = real(p)
+                return os.stat_result((st.st_mode & ~0o022, *st[1:4], 0, *st[5:]))
+
+            with (
+                mock.patch.object(N, "ETC", d),
+                mock.patch.object(N, "check_root_path"),
+                mock.patch.object(N.os, "lstat", side_effect=as_root),
+            ):
+                self.assertEqual(N.admin_files(), {"run": "\ufffd\ufffd", "ksm": "1\n"})
+
     def test_the_old_namespace_ends_only_after_the_new_one_stands(self) -> None:
         ended_before: list[int] = []
 
