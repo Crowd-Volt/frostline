@@ -30,24 +30,19 @@ FL_TMP = FL_STATE / 'tmp' if INSTALLED else Path('/run/ios-linux-lab-1000/tmp')
 
 # canon4.15: canon's accepted variant tokens (the launcher asserts every token is one of these after the prefixed and service
 # tokens below are consumed); `launch.py --check-variant V` reports which tokens of V canon accepts (stack/scoreboard uses it).
-ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'assistant', 'photos', 'speechxpc', 'nosecurecontrol', 'location', 'dszc', 'nodszc', 'nonotifyd', 'noicons', 'daemondiag', 'pasted', 'pastedlogs', 'tccdjob', 'lsd', 'jobroot', 'ffretry', 'pasteallow', 'alertallow', 'alertdeny',   # lab 2 C08, C47
+ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'assistant', 'photos', 'speechxpc', 'location', 'dszc', 'pasted', 'tccdjob', 'lsd', 'alertallow', 'alertdeny',   # lab 2 C08, C47
                       'notccprompt',   # lab 2 C183: suppress automatic genuine TCC for declared interactive permissions
-                      'demand', 'nodemand',   # lab 2 C16
-                      'noprewarm', 'pwlsd', 'nopwcm',   # lab 2 C44, C54
+                      'demand',   # lab 2 C16
                       'ntdiag',   # lab 2 C51 DIAGNOSTIC
-                      'nouikitmark', 'ukmarkonly',   # lab 2 C56 (ukmarkonly DIAGNOSTIC)
-                      'nolsretry',   # lab 2 C57
-                      'nolsappstore', 'nopwpasted',   # lab 2 C58
-                      'viewsvc', 'noviewsvc',   # lab 2 C59; canon4.20: default with LaunchServices, noviewsvc = off
-                      'nodeviceids',   # lab 2 C61
+                      'nolsappstore',   # lab 2 C58
+                      'viewsvc',   # lab 2 C59; canon4.20: default with LaunchServices
                       'iosurfemu',   # lab 2 C66 (experiment, opt-in)
                       'iosurfremote',   # lab 2 C75 (default since C77; kept so old variants still parse)
-                      'audio', 'audiowav', 'noaudio',   # lab 2 C78/C79: audiohald server in DisplayHost (default; `audio` kept as a no-op) / + a WAV per IO session / off
-                      'noiosurfremote',   # lab 2 C77: no com.apple.IOSurface.Remote server (the pre-C77 route)
+                      'audio', 'audiowav',   # lab 2 C78/C79: audiohald server in DisplayHost (default; `audio` kept as a no-op) / + a WAV per IO session
                       'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
                       'nopwnet',   # configd_sim's @ui prewarm off (network state ready before the first keyboard)
                       'lean', 'pwkbd', 'pwpicker', 'pwsharingd',   # lab 2 t175: the lean device profile (frostline up --profile lean) and the per-service prewarm opt-ins
-                      'nosearchd', 'pwsearchd',   # lab 2 C172: no hosted searchd / searchd prewarmed after the first UI
+                      'pwsearchd',   # lab 2 C172: searchd prewarmed after the first UI
                       'noliveact',   # lab 2 C183: no hosted liveactivitiesd/chronod
                       'nonetstate',   # lab 2 t143: no hosted configd_sim network state
                       'nopwkbd',   # lab 2 C182: no @ui prewarm of the keyboard daemon kbd
@@ -55,20 +50,20 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'testparity', 'notestparity',   # lab 2 t148: test runs host the default route's demand jobs (default since t149) / not
                       'device', 'nodevice',   # lab 2 C55
                       'standby',   # lab 3 v193 (Wave 2C): a warm-pool standby device (runner --standby-claim)
-                      'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
-                      'nodevenv', 'axrt', 'nosysd', 'timescalelive', 'framestep', 'noframestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
-                      'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
+                      'webkit', 'nowebkit', 'cfprefsd', 'extkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
+                      'nodevenv', 'axrt', 'nosysd', 'timescalelive', 'framestep', 'noframestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgon', 'dmgoff', 'nofill', 'nostatusbar',
+                      'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'webgl', 'nowebgl', 'noshadercache', 'noskiaraster', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
-                      'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
-                      'commitprobe', 'noophold0', 'daemoncache', 'nodaemoncache',
+                      'pace60', 'pace120', 'pacediag', 'nopace', 'swpool', 'sdfmemo',
+                      'daemoncache',
                       'dhcache', 'nodhcache',   # lab 2 t176: DisplayHost on the shared cache (self-checked) / not
                       'ksm', 'noksm',   # lab 5 r33: device processes join KSM (kernel same-page merging); see ksm_plan()
                       'monframes', 'monpng', 'fullrecord',   # lab 4 L4-0129 (diagnostic: monitor frame files, the full run record)
                       'noaxlazy', 'axlazy',   # lab 4 L4-0130: no lazy AX runtime; lazy with the AccessibilityBundles (L4-0132: the default)
                       'noaxneg',   # lab 4 L4-0139: no AX negative connect cache (LinuxAXLookupCache.dylib)
                       'axswitch'})   # lab 4 L4-0132: lazy AX runtime without the bundles (L4-0130's default)
-SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc', 'nofileprovider', 'nogeod'})
+SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'nokbd'})
 STATUS_BAR_TIME = re.compile(r'sbtime\.([0-9]|[01][0-9]|2[0-3])\.([0-5][0-9])')
 
 
@@ -291,7 +286,7 @@ def picker_prewarm_child_env(tokens, environ):
 SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'com.apple.nanoregistryd',
                       # lab 2 C117: fileproviderd: the document picker's Browse, "On My iPhone" (LocalStorage), bookmark extension
                       # and import (C111-C116). Started by the first lookup of its names, so a launch that opens no picker pays nothing
-                      # (nofileprovider = off; it stays an explicit job with job.com.apple.FileProvider)
+                      # (it stays an explicit job with job.com.apple.FileProvider)
                       'com.apple.FileProvider',
                       # C145: MapKit's configuration/cache/tile broker, started only on demand.
                       'com.apple.geod',
@@ -301,7 +296,6 @@ SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'c
                       # lab 2 C172 (with C171): Spotlight's searchd. The document browser's and picker's Recents and Favorites are
                       # Spotlight queries (DocumentManager's FPSpotlightCollector); unserved, they ended CSSearchQueryErrorDomain -2001
                       # and the tab showed "Content Unavailable" where a Mac shows "No Recents" (G2 ShapeScript, U13 Readium).
-                      # nosearchd = off
                       'com.apple.searchd',
                       # lab 2 C183 (t155): ActivityKit's daemons, the runtime's own LaunchAgents. Unhosted, Activity.request failed with
                       # "Could not connect to daemon" where the Mac simulator returns the activity (MEASURED lab 2 t155: SwiftPizza's
@@ -340,7 +334,7 @@ def main():
                         'canon clock 50 ms ("period100" = canon4.3 100 ms); "notls" (no P61 TLS guard); "noedge" (no P63 display edge info); '
                         '"sbdemo" (status bar with UIKit demo data, no P64 host data); "nofill" --sw-fill 0; "nostatusbar"; "noguards" (no map/securityd guards); '
                         'diagnostic: "nosecd" omits --securityd-daemon, "notrustd" omits --trustd-daemon; '
-                        '"idonly" omits --scene-safe-area; "scenelaunchactive" = the scene active from creation (L3-0306 off); "period2000" keeps the 2 s hosted frame clock; "core-<name>" runs on a '
+                        '"idonly" omits --scene-safe-area; "period2000" keeps the 2 s hosted frame clock; "core-<name>" runs on a '
                         'bisect core from the recipe\'s variants.json')
     parser.add_argument('--census', action='store_true', help='lab validation: link the read-only task_threads census')
     parser.add_argument('--app-directory', help='lab 2 wave 1 (H11): a generic app input (DIR/receipt.json + DIR/expanded/<Name>.app, '
@@ -392,7 +386,7 @@ def main():
     # canon4.10 H12 (lab 2 0024 P80 = canon P87): uislight/uisdark = the scene appearance (--user-interface-style); sb941 = the
     # Mac simulator's status-bar override (UIKit demo data + time 9:41, implies sbdemo)
     # lab 2 C50: location.<lat>_<lon> = the simulated location handed to the hosted locationd (default: none, as a fresh Mac
-    # Simulator reports no location; frostline up --location); nolocation = no location services (below)
+    # Simulator reports no location; frostline up --location)
     locs = [t for t in tokens if t.startswith('location.')]
     assert len(locs) <= 1 and all(re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', t) for t in locs), args.variant
     # lab 2 t158: no simulated fix unless a location.<lat>_<lon> token names one, on `up` and on test runs. A fresh Mac Simulator
@@ -527,7 +521,7 @@ def main():
             jobs = jobs + [j for j in ('com.apple.FileCoordination',) if j not in jobs]
         if 'noshare' not in tokens:
             tokens |= {'sharingd', 'sharesheet'}
-        # lab 2 C37: the runtime's iconservicesagent (com.apple.iconservices), demand-started on the first lookup; noicons = off
+        # lab 2 C37: the runtime's iconservicesagent (com.apple.iconservices), demand-started on the first lookup
         # lab 2 C50: the runtime's keyboard daemon kbd (com.apple.TextInput.kbd, demand-started from its own plist). Without it the
         # keyboard's TextInput preferences and input manager never answer (lookup error 124): no auto-capitalisation, the return
         # key never auto-disables on an empty field (MEASURED lab 2 t13 k13a vs k13b, against the Mac ground truth). nokbd = off.
@@ -535,27 +529,22 @@ def main():
             jobs = jobs + [j for j in ('com.apple.TextInput.kbd',) if j not in jobs]
         # lab 2 C50: location services: locationd and the two daemons its client path waits on (nanoregistryd, systemstatusd;
         # MEASURED lab 2 t13 lo13d: without them locationd deadlocks and the app's first CLLocationManager call blocks its main
-        # thread), each demand-started; plus the simulated location. nolocation = off.
-        if 'nolocation' not in tokens:
-            tokens |= {'location'}
-        if 'noicons' not in tokens:
-            jobs = jobs + [j for j in ('com.apple.iconservices.iconservicesagent',) if j not in jobs]
+        # thread), each demand-started; plus the simulated location.
+        tokens |= {'location'}
+        jobs = jobs + [j for j in ('com.apple.iconservices.iconservicesagent',) if j not in jobs]
         # lab 2 C51: the runtime's usernotificationsd (demand-started by an app's first UNUserNotificationCenter call, lookup of
         # com.apple.usernotifications.listener). It forwards every app request to SpringBoard's notification services, which
-        # DisplayHost serves (C51 provider): authorization prompts, local notifications, banners, responses. nonotifications = off.
-        if 'nonotifications' not in tokens:
-            jobs = jobs + [j for j in ('com.apple.usernotificationsd',) if j not in jobs]
+        # DisplayHost serves (C51 provider): authorization prompts, local notifications, banners, responses.
+        jobs = jobs + [j for j in ('com.apple.usernotificationsd',) if j not in jobs]
         # lab 2 C53: the runtime's assistantd (AssistantServices: com.apple.assistant.dictation, .client, .settings, ...) as a demand job.
         # Without it dictation and intent donations have no peer (lookup 124). Needs C53's launchd routine 720 answer (it trapped in
-        # xpc_get_instance) and C53's Darling mincore (it trapped in SQLite's fts3_tokenizer through Contacts). noassistant = off.
-        # Speech's own XPC service is on with the services too (lab 2 C54; nospeechxpc = off).
-        if 'noassistant' not in tokens:
-            tokens |= {'assistant'}
-        # lab 2 C54: Speech's own framework XPC service (localspeechrecognition.xpc) with the services; nospeechxpc = off. Turn 16 kept it
+        # xpc_get_instance) and C53's Darling mincore (it trapped in SQLite's fts3_tokenizer through Contacts).
+        # Speech's own XPC service is on with the services too (lab 2 C54).
+        tokens |= {'assistant'}
+        # lab 2 C54: Speech's own framework XPC service (localspeechrecognition.xpc) with the services. Turn 16 kept it
         # opt-in after DuckDuckGo stalled before its first window in 2 of 8 launches; with C54 it ran 26 of 26 clean (MEASURED lab 2 t17
         # dd17s1-20 defaults, dd17n1-6 nopwcm: 3 service connections each, 0 faults). The turn 16 stall's cause was not found (REPORT t17).
-        if 'nospeechxpc' not in tokens:
-            tokens |= {'speechxpc'}
+        tokens |= {'speechxpc'}
         tokens |= {'demand'}
         # lab 2 C55: the device host with the services (the device jobs and LaunchServices stay up across relaunches and the next
         # app); nodevice = off (each generation boots every job again, as before)
@@ -583,9 +572,8 @@ def main():
         # a demand job (no prewarm: an app that never coordinates starts nothing). NSFileCoordinator / UIDocument / file
         # providers dial it; without it the connection fails at once ("filecoordinationd crashed") and document apps that
         # coordinate their own files abort: KeePassium (FileKeeper.swift:151) right after `state push` + import (canon4.26 M).
-        # It was hosted only with the services (C22). nofilecoord = off.
-        if 'nofilecoord' not in tokens:
-            jobs = jobs + [j for j in ('com.apple.FileCoordination',) if j not in jobs]
+        # It was hosted only with the services (C22).
+        jobs = jobs + [j for j in ('com.apple.FileCoordination',) if j not in jobs]
     # lab 2 t148: the keyboard daemon kbd (C50) on every route with the runtime base layer, app-hosted and UI test runs included.
     # It was hosted only with the opt-in services, so on the default route and in `frostline test` UIKit's input manager and
     # TextInput preferences lookups answered 124 ("closed connection to keyboard daemon"): no auto-shift at the first focus and an
@@ -598,32 +586,24 @@ def main():
     # canon4.20 (lab 2 C59-C71): the view services (SafariViewService for SFSafariViewController, ASWebAuthenticationSession and
     # OAuth sign-in) by default wherever the launch runs the LaunchServices half they need (SafariViewService's main crashes on a
     # nil container path without it: lab 2 t24): the default route since C72, and the services. MEASURED lab 2 t26: Ice Cubes and
-    # Mastodon sign in through the sheet. noviewsvc = off; inert for an app that never opens a view service.
+    # Mastodon sign in through the sheet. Inert for an app that never opens a view service.
     viewsvc_asked = 'viewsvc' in tokens
-    if 'lsd' in tokens and 'noviewsvc' not in tokens and app_route and base_layer_default:
+    if 'lsd' in tokens and app_route and base_layer_default:
         tokens |= {'viewsvc'}
     # canon4.25 goal 3: location services on the default route too (were on only with the services, C50). locationd and the two
     # daemons its client path waits on stay demand jobs, so an app that never makes a CLLocationManager call starts none of them;
     # one that asks gets the location permission alert, as on the Mac (Organic Maps, Panda Nap: no alert at all in canon4.24 wave 4),
     # and the simulated location (location.<lat>_<lon>, frostline up --location; default none, as on a fresh Mac Simulator).
-    # nolocation = off.
-    if 'lsd' in tokens and 'nolocation' not in tokens and app_route and base_layer_default:
+    if 'lsd' in tokens and app_route and base_layer_default:
         tokens |= {'location', 'demand'}
     # lab 2 C118: an app-hosted test run (frostline test, hosted) gets assistantd and Speech's own XPC service as demand jobs even
     # without the services (lab 3 v58 keeps those off there), as every app launch has had since C53/C54. The test host is the app:
     # without the Speech service its SFSpeechRecognizer runs the NSXPCConnection error path (turn 16's DuckDuckGo crash frame,
     # fixed for app launches by C54), and the build stream's DuckDuckGo UnitTests host died a few seconds into each launch in
     # Speech -> AssistantServices -> CoreFoundation (RESULTS-3, 990 tests never run). Both start only on a lookup of their names.
-    # noassistant / nospeechxpc = off, as with the services.
     if xct_hosted_run and not services_on:
-        if 'noassistant' not in tokens:
-            tokens |= {'assistant', 'demand'}
-        if 'nospeechxpc' not in tokens:
-            tokens |= {'speechxpc'}
-    tokens -= {'noviewsvc'}
-    no_geod = 'nogeod' in tokens
-    no_fileprovider = 'nofileprovider' in tokens   # lab 2 C117 (read below, after the service tokens are taken out)
-    tokens -= {'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc', 'nofileprovider', 'nogeod'}
+        tokens |= {'assistant', 'demand', 'speechxpc'}
+    tokens -= {'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'nokbd'}
     # canon4.12 r12 made `demand` imply noearly: early children (P135) hold the jobs' lookups, and DisplayHost's own start had
     # demand-started containermanagerd_system and waited on it (a deadlock). lab 2 C73: DisplayHost's own lookups of hosted job
     # names answer 124 while the gate is closed, so demand jobs keep the early child order (Simplenote first UI -0.5..-1.1 s,
@@ -711,8 +691,7 @@ def main():
     # pressure, stable kern.boottime). The app CPU allowance stays taskset 4,5 (P35 APP_LIMITS) in every variant.
     flags += (['--diagnosticd-stub'] if '--securityd-daemon' in flags else []) + ['--frame-timing'] + \
              ['--hosted-frame-period-ms', '2000' if 'period2000' in tokens else '100' if 'period100' in tokens else '50'] + \
-             ([] if 'idonly' in tokens else ['--scene-safe-area', '--scene-corner-radius'] + (['--scene-corner-radius-pt', scr[0][3:]] if scr else [])) + \
-             (['--scene-launch-active'] if 'scenelaunchactive' in tokens else [])   # lab 3 v55 L3-0306 kill switch
+             ([] if 'idonly' in tokens else ['--scene-safe-area', '--scene-corner-radius'] + (['--scene-corner-radius-pt', scr[0][3:]] if scr else []))
     flags += ['--no-prefix-dev'] if 'noprefixdev' in tokens else []   # lab 3 v56 L3-0309 kill switch
     # canon4.3 H05: P45-P50 NEON fills (--sw-fill 2), P49 nil-Metal map gate, P51 securityd init guard (with securityd),
     # P55 Liquid Glass ON with the FeatureFlags additions (variant glassoff = gate closed, gate-closed additions), P56 the
@@ -795,9 +774,8 @@ def main():
     # canon4.25 r5 (root's rule, lab 3 v55 L3-0307): the Skia CPU canvas (skia_raster_bg.mm, pinned to one DemoApp build) is
     # retired as the default: with the layer on it stands aside for the layer's device, which now draws those Skia canvases (MEASURED
     # installed route, DemoApp home: the header glow and chevron on the layer as with the CPU canvas, top-band mean 38.9-44.1
-    # vs 41.6-46.5 over 4 frames each). skiaraster = the CPU canvas, opt-in for one release; noskiaraster is accepted (now the default).
-    if 'skiaraster' not in tokens:
-        flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_SKIA_RASTER=off']
+    # vs 41.6-46.5 over 4 frames each). noskiaraster is accepted (now the default).
+    flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_SKIA_RASTER=off']
     # canon4.12 B15 (generic since #1334): the deferred-content stacks the kit's shipped extensions name (frostline_markers.py);
     # the observer holds ui-ready for their content notification
     import frostline_markers
@@ -855,17 +833,17 @@ def main():
     # run.py also puts it in DisplayHost's environment, which every daemon and extension job inherits: review 4.35 F10).
     if 'nogotls' in tokens:
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_GO_TLS=0']
-    flags += ([] if 'notls' in tokens else ['--tls-fast-guard'] + (['--no-daemon-tls-guard'] if 'nodaemontls' in tokens else [])) + \
+    flags += ([] if 'notls' in tokens else ['--tls-fast-guard']) + \
              ([] if 'noedge' in tokens or 'idonly' in tokens else ['--uis-display-edge']) + \
              ([] if 'sbdemo' in tokens or 'nostatusbar' in tokens else ['--status-bar-host'])
     # canon4.5 H07: P67 compile cache (variant nocc = compile every UI source, as canon4.4). The cache lives under the
     # launch unit's writable /run/ios-linux-lab-1000/tmp; a hit re-hashes every recorded input and the object. Variant nogz
     # (run.sh / the front: FRONT_GZIP=0) relays the bundle uncompressed, as canon4.4.
     # canon4.11 (lab 4 L4-0049): launch caches and verdicts live in the protected state root, outside every guest
-    # --allow-output root (the old tmp locations let a guest rewrite cache entries); noverdict = no verdict store
+    # --allow-output root (the old tmp locations let a guest rewrite cache entries)
     pcfg = FC.resolve(export=False)
     flags += [] if 'nocc' in tokens else ['--compile-cache', str(pcfg.protected / 'cc' if overlay_requested else FC.protected_dir(pcfg, 'cc'))]
-    flags += [] if 'noverdict' in tokens else ['--verdict-cache', str(pcfg.protected / 'verdicts' if overlay_requested else FC.protected_dir(pcfg, 'verdicts'))]
+    flags += ['--verdict-cache', str(pcfg.protected / 'verdicts' if overlay_requested else FC.protected_dir(pcfg, 'verdicts'))]
     # canon4.33 (build stream, lab-build: UI tests did not run from an installed client, whose sudo kept none of the switches): a UI
     # test (an XCTRunner host with an app under test, IsUITestBundle) turns on what it needs itself: the UI-test target job (C108),
     # the app's second scene (C123) and the hosted tree (C96). The caller's FROSTLINE_UITEST_TARGET_JOB / _APP_SCENE (either form)
@@ -917,9 +895,6 @@ def main():
     flags += ['--notification-diagnostic'] if 'ntdiag' in tokens else []   # lab 2 C51 DIAGNOSTIC harness (in-app delegate)
     # canon4.7 H09/P73: variant keepserver = one darlingserver across relaunch generations
     flags += ['--relaunch-keep-server'] if ('keepserver' in tokens or 'device' in tokens) and 'norelaunch' not in tokens else []
-    # lab 2 C56: the UIKit marker in hosted jobs (nouikitmark = off); ukmarkonly = DIAGNOSTIC, DisplayHost uses the markers only
-    flags += ['--no-daemon-uikit-mark'] if 'nouikitmark' in tokens else []
-    flags += ['--uikit-test-mark-only'] if 'ukmarkonly' in tokens else []
     # lab 2 C55: variant device = the device host keeps the device jobs (lsd, container managers, pkd, ...) across generations
     flags += ['--device-host'] if 'device' in tokens and 'norelaunch' not in tokens else []
     # lab 3 v193 (Wave 2C, DESIGN-wave2c-warm-pool.md): variant standby = boot the device (kept darlingserver + device host) and
@@ -963,8 +938,6 @@ def main():
     flags += ['--share-sheet-in-process', '--extension-registry'] if 'sharesheet' in tokens else []
     # lab 2 C08: the genuine sharingd needs the host CoreFoundation link (canon P92 --host-system-cf)
     flags += ['--sharingd-daemon'] + ([] if '--host-system-cf' in flags else ['--host-system-cf']) if 'sharingd' in tokens else []
-    # lab 2 share sheet / LaunchServices (canon port C08 of 0036/0039/0042; every token opt-in)
-    flags += ['--daemon-diag'] if 'daemondiag' in tokens else []   # lab 2 L2-SS-0005 (diagnostic)
     jobs = (['com.apple.pasteboard.pasted'] if 'pasted' in tokens else []) + (['com.apple.tccd'] if 'tccdjob' in tokens else []) + jobs
     # lab 2 C101: a UI test run (frostline test of an XCTRunner host with an app under test) gets the runtime's testmanagerd
     # (com.apple.testmanagerd from /Developer/Library/LaunchDaemons) as a demand job: XCUIApplication's daemon session looks up
@@ -975,7 +948,7 @@ def main():
         jobs = jobs + [j for j in ('com.apple.testmanagerd', 'com.apple.dt.automationmode-writer') if j not in jobs]
         # lab 2 C104: and notifyd (testmanagerd registers for the AX-loaded notification; XCTDaemonErrorDomain 48 "Error
         # registering for AX loaded notification: 9" = NOTIFY_STATUS_SERVER_NOT_FOUND without it)
-        tokens |= {'demand'} | ({'notifyd'} if 'nonotifyd' not in tokens else set())
+        tokens |= {'demand', 'notifyd'}
         # lab 2 C105: the system-wide AX server (backboardd's com.apple.iphone.axserver-systemwide) and per-pid app AX servers;
         # without them testmanagerd's AXDisableAccessibilityOnTermination gets kAXErrorServerNotFound. noaxserver = off.
         if 'noaxserver' not in tokens:
@@ -1023,11 +996,7 @@ def main():
     ui_sysd = bool(xct and xct.get('ui_target')) and 'nouisysd' not in tokens
     if '--runtime-base-layer' in flags and (args.xct is None or ui_sysd) and 'nosysd' not in tokens:
         for j in SYSTEM_DEMAND_JOBS:
-            if j == 'com.apple.geod' and (no_geod or j in jobs):
-                continue
-            if j == 'com.apple.FileProvider' and (no_fileprovider or j in jobs):   # lab 2 C117
-                continue
-            if j == 'com.apple.searchd' and ('nosearchd' in tokens or j in jobs):   # lab 2 C172
+            if j in ('com.apple.geod', 'com.apple.FileProvider', 'com.apple.searchd') and j in jobs:   # lab 2 C117, C172
                 continue
             if j in ('com.apple.liveactivitiesd', 'com.apple.chronod') and ('noliveact' in tokens or j in jobs):   # lab 2 C183
                 continue
@@ -1039,7 +1008,7 @@ def main():
     netstate_hosted = '--runtime-base-layer' in flags and 'nonetstate' not in tokens
     if netstate_hosted and 'com.apple.configd_sim' not in jobs:
         flags += ['--launchd-demand-job', 'com.apple.configd_sim', '--network-state']
-    # lab 2 C53 (C54: on with the services, nospeechxpc = off; was opt-in) (speechxpc): Speech's own framework XPC service (com.apple.speech.localspeechrecognition), which SFSpeechRecognizer
+    # lab 2 C53 (C54: on with the services; was opt-in) (speechxpc): Speech's own framework XPC service (com.apple.speech.localspeechrecognition), which SFSpeechRecognizer
     # dials; without it the lookup answers 124 and the client runs its NSXPCConnection error path (the DuckDuckGo triage crash's frame).
     # Turn 16: not a default then: hosted, DuckDuckGo's launch stalled before its first window in 2 of 8 launches (MEASURED lab 2 t16 dd16v3, ddd4).
     if 'speechxpc' in tokens:
@@ -1047,27 +1016,27 @@ def main():
     # lab 2 C98: UIKit's secure-control service (UIPasteControl / SwiftUI PasteButton draw and authorize through
     # com.apple.UIKit.SecureControlService, UIKitCore.framework/XPCServices, a System-type XPC service launchd_sim starts on
     # lookup; without it the lookup answers 124 and no paste control appears). A demand job: started only by an app that looks
-    # it up (MEASURED lab 2 t42: VLC, Panda Nap never do). nosecurecontrol = off.
-    if '--runtime-base-layer' in flags and app_route and 'nosecurecontrol' not in tokens:
+    # it up (MEASURED lab 2 t42: VLC, Panda Nap never do).
+    if app_route and '--runtime-base-layer' in flags:
         flags += ['--framework-xpc-service', '/System/Library/PrivateFrameworks/UIKitCore.framework/XPCServices/SecureControlService.xpc']
-    # lab 2 C16: launchd on-demand start for hosted jobs whose plist has neither RunAtLoad nor KeepAlive (demand; nodemand = off)
-    flags += ['--launchd-demand-start'] if jobs and 'demand' in tokens and 'nodemand' not in tokens else []
-    # lab 2 C44 (prewarm; noprewarm = off): hosted demand jobs started without waiting for their first lookup (launchd semantics
+    # lab 2 C16: launchd on-demand start for hosted jobs whose plist has neither RunAtLoad nor KeepAlive (demand)
+    flags += ['--launchd-demand-start'] if jobs and 'demand' in tokens else []
+    # lab 2 C44 (prewarm): hosted demand jobs started without waiting for their first lookup (launchd semantics
     # unchanged). filecoordinationd at arming: warm before the first coordinated read (MEASURED lab 2 t11: CompatProbe
-    # fs.handle-replace-coordinate cold 590 ms -> 133 ms; DemoApp read-back waited ~470 ms for its check-in). lsd at arming is
-    # opt-in (pwlsd): the launch waits on lsd's boot via the registration, but starting it early gave no first-UI gain with notifyd.
-    if jobs and 'demand' in tokens and 'nodemand' not in tokens and 'noprewarm' not in tokens:
+    # fs.handle-replace-coordinate cold 590 ms -> 133 ms; DemoApp read-back waited ~470 ms for its check-in). lsd at arming
+    # was an opt-in: the launch waits on lsd's boot via the registration, but starting it early gave no first-UI gain with notifyd.
+    if jobs and 'demand' in tokens:
         # lab 2 C101: filecoordinationd at arming with the services only (on the default route it is a plain demand job)
-        pw = (['lsd@0'] if 'com.apple.lsd' in jobs and 'pwlsd' in tokens else []) + (['filecoordinationd@0'] if 'com.apple.FileCoordination' in jobs and services_on else [])
+        pw = ['filecoordinationd@0'] if 'com.apple.FileCoordination' in jobs and services_on else []
         # lab 2 C54: lsd's boot asks containermanagerd_system for lsd's system container (_LSDefaultsBaseSystemContainerURL ->
         # container_system_path_for_identifier), which in turn starts containermanagerd; as demand jobs the three booted one after
         # another on every launch while the app waited for its registration (MEASURED lab 2 t17 sn17s1 stack samples: lsd's main thread
         # ~3 s in that synchronous query). Both managers at arming: helper wait -0.7..-1.8 s, first UI -1.2..-2.1 s on all 4 apps
-        # (t17 timing queue, medians of 5). lsd itself stays on demand (lsd@0 too gave no further gain). nopwcm = off.
-        pw += [t + '@0' for t in ('containermanagerd', 'containermanagerd_system')] if 'com.apple.lsd' in jobs and 'nopwcm' not in tokens else []
-        # lab 2 C58: pasted at arming (nopwpasted = off): its demand start (~0.7 s, lab 2 t19) was inside the first paste, which ran at
+        # (t17 timing queue, medians of 5). lsd itself stays on demand (lsd@0 too gave no further gain).
+        pw += [t + '@0' for t in ('containermanagerd', 'containermanagerd_system')] if 'com.apple.lsd' in jobs else []
+        # lab 2 C58: pasted at arming: its demand start (~0.7 s, lab 2 t19) was inside the first paste, which ran at
         # 1.5-2.0 s of CompatProbe's 2 s uikit.pasteboard budget under load
-        pw += ['pasted@0'] if 'com.apple.pasteboard.pasted' in jobs and 'nopwpasted' not in tokens else []
+        pw += ['pasted@0'] if 'com.apple.pasteboard.pasted' in jobs else []
         # lab 2 C73: sharingd and lsd are demand jobs on the default route. lsd starts after the app's first UI (@ui) in both
         # profiles: warm for the first LaunchServices call. sharingd starts on its first lookup unless pwsharingd asks for the same
         # early start (sharingd_prewarm_requested).
@@ -1077,7 +1046,7 @@ def main():
         # prewarm went, #1667, nothing asked early) it answered too late: the key was missing on the first keyboard (MEASURED:
         # Logseq search keyboard, mic back with configd_sim@ui, not with pkd@ui or the picker). nopwnet = off; lean leaves it.
         pw += ['configd_sim@ui'] if netstate_hosted and netstate_prewarm_requested(tokens) else []
-        pw += ['lsd@ui'] if 'com.apple.lsd' in jobs and 'pwlsd' not in tokens and 'noprewarmui' not in tokens else []
+        pw += ['lsd@ui'] if 'com.apple.lsd' in jobs and 'noprewarmui' not in tokens else []
         # lab 2 C182: the keyboard daemon kbd (a demand job) after the first UI too: its first lookup came from the first text
         # field to take focus, so its cold start and first input manager were inside the keyboard bring-up. MEASURED lab 2 t70,
         # Wikipedia: first keyboard 1.7-1.8 s prewarmed, 2.2-2.3 s on demand; t174 (4.37.11): 1,753 ms against 2,648 ms. The warm
@@ -1087,34 +1056,30 @@ def main():
         # (avfoundation.avplayer-m4a FAIL 6 of 6; on demand only PASS 3 of 3, MEASURED lab 2 t63), and it did not make the
         # picker's first Recents query succeed: searchd builds its index on the first query (~3.7 s), not at start.
         pw += ['searchd@ui'] if ('--runtime-base-layer' in flags and app_route and 'pwsearchd' in tokens
-                                 and not tokens & {'nosysd', 'nosearchd'} and 'com.apple.searchd' not in jobs) else []
+                                 and 'nosysd' not in tokens and 'com.apple.searchd' not in jobs) else []
         flags += ['--launchd-job-prewarm', ','.join(pw)] if pw else []
     # lab 2 L2-LS-0019/0020: lsd scans the generation view (real bundle directories) and every process shares one stable simulator
-    # root per generation; jobroot = the turn 3 genuine-RuntimeRoot jobs instead (A/B; clients refuse that store's stamp).
-    flags += ['--launchd-job-genuine-root'] if 'jobroot' in tokens else []   # lab 2 L2-LS-0009
-    flags += ['--view-ls-bundles', '--stable-simulator-root'] if 'lsd' in tokens and 'jobroot' not in tokens else []
+    # root per generation.
+    flags += ['--view-ls-bundles', '--stable-simulator-root'] if 'lsd' in tokens else []
     flags += ['--lsd-system-store', str(FC.protected_dir(pcfg, 'lsd-store'))] if not overlay_requested and 'lsd' in tokens else []   # lab 2 L2-LS-0014
     # lab 2 C29: the installer half of LaunchServices registration runs on every launch route that hosts lsd (run.py registers the
     # bundle the launch receipt names, which every route has)
     flags += ['--lsd-register-app'] if 'lsd' in tokens else []   # lab 2 L2-LS-0015
-    flags += ['--device-identifiers', str(device_identifiers_dir(pcfg))] if not overlay_requested and 'nodeviceids' not in tokens else []   # lab 2 C61, C63: per device
+    flags += ['--device-identifiers', str(device_identifiers_dir(pcfg))] if not overlay_requested else []   # lab 2 C61, C63: per device
     flags += ['--iosurface-emulated'] if 'iosurfemu' in tokens else []   # lab 2 C66 (experiment, opt-in)
     # lab 2 C79: com.apple.audio.audiohald in DisplayHost by default (audio output: AudioQueue, AVAudioPlayer, AVPlayer, AVAudioEngine;
-    # microphone input = silence). `noaudio` restores the route without an audio server (no default device: AQMEIO -66680).
-    flags += ['--audio-server'] if 'noaudio' not in tokens or 'audiowav' in tokens else []
+    # microphone input = silence).
+    flags += ['--audio-server']
     flags += ['--audio-sink', 'wav'] if 'audiowav' in tokens else []
     # lab 2 C75/C77: DisplayHost serves com.apple.IOSurface.Remote by default (AVPlayer frames, IOSurface-backed pixel buffers,
-    # VideoToolbox encode); `noiosurfremote` restores the old route. C66's in-process client (`iosurfemu`) replaces it when asked.
-    flags += ['--iosurface-remote'] if 'noiosurfremote' not in tokens and 'iosurfemu' not in tokens else []
+    # VideoToolbox encode). C66's in-process client (`iosurfemu`) replaces it when asked.
+    flags += ['--iosurface-remote'] if 'iosurfemu' not in tokens else []
     flags += ['--view-services'] if 'viewsvc' in tokens and '--runtime-base-layer' in flags else []   # lab 2 C59 (experiment, opt-in)
     flags += ['--no-lsd-app-store'] if 'lsd' in tokens and 'nolsappstore' in tokens else []   # lab 2 C58: re-register on every launch
-    flags += ['--lsd-register-no-retry'] if 'lsd' in tokens and 'nolsretry' in tokens else []   # lab 2 C57: nolsretry = launch unregistered after the bound (old behaviour)
     # lab 2 C36 + C40: darlingserver's zero-copy out-of-line transport, DEFAULT-ON (lab 2 turn 10: lab 3's XCTest bundles 0 flips,
-    # chains/apps/30-min soak clean); nodszc = off, dszc = accepted (no-op)
-    flags += ([] if 'nodszc' in tokens else ['--darlingserver-zerocopy'])
-    flags += ['--paste-from-other-apps', 'allow'] if 'pasteallow' in tokens else []   # lab 2 L2-LS-0023 (needs lsd + tccdjob)
-    flags += ['--daemon-logs', ','.join((['pasted', 'tccd'] if 'pastedlogs' in tokens else []) + log_tags)] \
-        if 'pastedlogs' in tokens or log_tags else []   # lab 2 L2-SS-0012 (diagnostic)
+    # chains/apps/30-min soak clean); dszc = accepted (no-op)
+    flags += ['--darlingserver-zerocopy']
+    flags += ['--daemon-logs', ','.join(log_tags)] if log_tags else []   # lab 2 L2-SS-0012 (diagnostic)
     flags += ['--daemon-debug-logs', ','.join(debug_log_tags)] if debug_log_tags else []   # lab 2 t50 (diagnostic)
     # lab 2 wave 1b P79 (canon P76; needs the base layer). lab 2 C40: the runtime's notifyd is default-on for service-enabled launches
     # with the base layer: without it LaunchServices reads its invalid notify token as "database changed" and every client refetches
@@ -1123,11 +1088,11 @@ def main():
     # answers NOTIFY_STATUS_SERVER_NOT_FOUND (9) in every process, LaunchServices' _LSDatabaseNeedsUpdate is always true, and every
     # LS call in the app, sharingd and pkd copies lsd's whole store again: applicationProxyForIdentifier: 6-10 ms -> 1.0 ms,
     # UTTypeConformsTo 8 ms -> 0.3 ms; the share sheet's activity and extension matching makes hundreds of them (uikit.share-sheet
-    # 5.1 s / 6 s timeout -> 2.3 s; MEASURED lab 2 t35 a4/a5). nonotifyd = off.
-    flags += ['--notifyd-daemon'] if 'notifyd' in tokens or ((services_on or 'lsd' in tokens) and 'nonotifyd' not in tokens and '--runtime-base-layer' in flags) else []
+    # 5.1 s / 6 s timeout -> 2.3 s; MEASURED lab 2 t35 a4/a5).
+    flags += ['--notifyd-daemon'] if 'notifyd' in tokens or ((services_on or 'lsd' in tokens) and '--runtime-base-layer' in flags) else []
     # lab 3 v32 WebKit on canon (lab 4 L4-0004/0006/0026): the WKWebView extension-launch bridge is on for an --app that links
     # WebKit.framework (app_links_webkit, from the app's own load commands); webkit = on for any app, nowebkit = off. With it,
-    # the genuine cfprefsd daemon that the app and the WebKit helpers share (nocfprefsd = CF direct mode, as before); extkit =
+    # the genuine cfprefsd daemon that the app and the WebKit helpers share; extkit =
     # the hosted extensionkitservice (opt-in: ExtensionKit discovery answers an empty registry).
     # lab 3 0234: a hosted XCTest launch (frostline test, mode hosted) gets the bridge by the same rule when its test host links
     # WebKit.framework. Without it a test that loads a WKWebView waits forever: Wikipedia's Swift Testing
@@ -1155,7 +1120,7 @@ def main():
               ('the UI test\'s app under test links WebKit.framework (%s)' % ui_target_webkit) if ui_target_webkit and not webkit_image else
               'variant' if not webkit_image else 'the app links WebKit.framework (%s)' % webkit_image, flush=True)
     # canon4.12 r12: one hosted extensionkitservice (lab 2 C17: XPC-service role library, no bridge needed), not tied to WebKit
-    flags += ['--extensionkit-service'] if 'extkit' in tokens and 'noextkit' not in tokens and '--runtime-base-layer' in flags else []
+    flags += ['--extensionkit-service'] if 'extkit' in tokens and '--runtime-base-layer' in flags else []
     flags += ['--webkit-bridge'] if webkit else []
     webgl_on, webgl_note = webgl_decision(tokens, webkit)
     flags += ['--webgl'] if webgl_on else []
@@ -1164,8 +1129,8 @@ def main():
     # lab 3 v55 L3-0308: the genuine cfprefsd for every app (as launchd_sim runs it for every simulator app; was WebKit apps
     # only). CF's in-process direct mode writes an update of an existing plist only on its 10 s periodic sync
     # (_CFPrefsSynchronizer, DISPATCH_SOURCE_TYPE_INTERVAL 10000 ms) and keeps a per-process cache: an update by a short-lived
-    # or second process was lost, and other processes read stale values. nocfprefsd = direct mode, as before.
-    flags += ['--cfprefsd-daemon'] if 'nocfprefsd' not in tokens and '--runtime-base-layer' in flags else []
+    # or second process was lost, and other processes read stale values.
+    flags += ['--cfprefsd-daemon'] if '--runtime-base-layer' in flags else []
     flags += ['--no-keyboard-hosting'] if 'nokbhost' in tokens else []   # canon4.10 P106
     flags += ['--keyboard-hosting'] if 'kbhost' in tokens else []   # canon4.10 P109 (opt-in software keyboard drawing)
     flags += ['--diag-verbs'] if 'diagverbs' in tokens else []   # canon4.10 P108 (diagnostics only)
@@ -1187,7 +1152,6 @@ def main():
     # path unless l3v25 is given; nol3v25 = off.
     if 'nol3v25' not in tokens and ('l3v25' in tokens or args.app_directory or args.xct):
         flags += ['--hid-tolerant-connections', '--host-system-cf', '--first-frame-retry']
-    flags += ['--first-frame-retry'] if 'ffretry' in tokens and '--first-frame-retry' not in flags else []   # lab 2 C08 (= P94 for DemoApp)
     # canon4.12: launchd answers a routine it does not implement with error 45; DisplayHost does the same for every --app/--xct
     # launch, nol3v25 included (MEASURED: with the AX runtime on, P141, an app sends routine 204 at launch; without the reply
     # DisplayHost ended: 'fatal unsupported-bootstrap-framing', no first UI, 2 of 2)
@@ -1221,12 +1185,10 @@ def main():
     # beats against the app's commits); the scale pays for the extra renders. pace60 keeps 60 Hz.
     # canon4.12 r3 (lab 4 L4-0071/0074/0076): with damage pacing (the default) DisplayHost also runs QuartzCore's software raster
     # bands on a persistent pool and memoizes its SDF span samplers (lab 4: both whenever pace60 is on; both refuse themselves on a
-    # QuartzCore whose pinned words differ). noswpool / nosdfmemo = off; swpool / sdfmemo force them; swserial = inline diagnostic.
+    # QuartzCore whose pinned words differ). swpool / sdfmemo force them.
     paced = 'nopace' not in tokens and 'pacediag' not in tokens
-    assert len(tokens & {'swpool', 'swserial', 'noswpool'}) <= 1 and len(tokens & {'sdfmemo', 'nosdfmemo'}) <= 1, args.variant
-    flags += ['--sw-raster', 'serial'] if 'swserial' in tokens else ['--sw-raster', 'pool'] if 'swpool' in tokens or (paced and 'noswpool' not in tokens) else []
-    flags += ['--sw-sdf-memo'] if 'sdfmemo' in tokens or (paced and 'nosdfmemo' not in tokens) else []
-    flags += ['--commit-probe'] if 'commitprobe' in tokens else []   # lab 4 L4-0071 (diagnostic)
+    flags += ['--sw-raster', 'pool'] if 'swpool' in tokens or paced else []
+    flags += ['--sw-sdf-memo'] if 'sdfmemo' in tokens or paced else []
     # Named launch roots use the same device identity as the trust CLI.
     trust_dir = trust_roots.device_roots(FL_STATE, os.environ.get('FROSTLINE_DEVICE'))
     flags += ['--trust-roots', str(trust_dir)] if trust_dir.is_dir() and any(trust_dir.glob('*.der')) else []
@@ -1240,16 +1202,12 @@ def main():
     flags += launch_secrets_flags(os.environ)
     flags += ['--frame-clock-probe'] if 'frameprobe' in tokens else []   # lab 4 L4-0077/0078 (diagnostic)
     flags += ['--full-record'] if 'fullrecord' in tokens else []   # lab 4 L4-0129 (diagnostic)
-    flags += ['--dyld-admission-verdict', 'off'] if 'admitfull' in tokens else []   # lab 4 L4-0090/0092 (A/B: every admission checks every image)
-    assert len(tokens & {'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff'}) <= 1, args.variant   # lab 4 L4-0083/0084 damage history (opt-in)
-    flags += ['--damage', 'probe'] if 'dmgprobe' in tokens else ['--damage', 'verify'] if 'dmgverify' in tokens else \
-             ['--damage', 'on'] if 'dmgon' in tokens else ['--damage', 'off'] if 'dmgoff' in tokens else []   # lab 4 L4-0088: dmgoff (A/B)
-    flags += ['--pacing-noop-streak', '0'] if 'noophold0' in tokens else []   # lab 4 L4-0071 STOPGAP hold off (A/B)
+    assert len(tokens & {'dmgon', 'dmgoff'}) <= 1, args.variant   # lab 4 L4-0083/0084 damage history (opt-in)
+    flags += ['--damage', 'on'] if 'dmgon' in tokens else ['--damage', 'off'] if 'dmgoff' in tokens else []   # lab 4 L4-0088: dmgoff (A/B)
     # lab 4 L4-0114/L4-0119: the provider's daemons map the admitted shared cache by default (L4-0074 was opt-in). MEASURED lab 4
     # turn 28: cold, the C52 share group's sharingd read 669 MB of framework images from disk beside the cache; on the cache
-    # 297 MB (trustd and securityd map it too). Turn 11: -208 MB private dirty per app. 'nodaemoncache' is the A/B off switch.
-    assert len(tokens & {'daemoncache', 'nodaemoncache'}) <= 1, args.variant
-    flags += [] if 'nodaemoncache' in tokens else ['--daemon-dyld-cache']
+    # 297 MB (trustd and securityd map it too). Turn 11: -208 MB private dirty per app. 'daemoncache' is accepted (no-op).
+    flags += ['--daemon-dyld-cache']
     # lab 2 t176: DisplayHost maps the admitted cache too when run.py's pin self-check passes (default; nodhcache or
     # FROSTLINE_CHILD_ENV_FROSTLINE_DISPLAYHOST_CACHE=0 forces it off). MEASURED lab 6: DisplayHost 2.58 -> 1.41 CPU-s in `up`.
     assert len(tokens & {'dhcache', 'nodhcache'}) <= 1, args.variant

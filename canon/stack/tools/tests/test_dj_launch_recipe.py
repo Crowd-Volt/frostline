@@ -39,6 +39,17 @@ def ns(**kw: object) -> argparse.Namespace:
     )
 
 
+def runner_tokens(name: str) -> frozenset:
+    """launch.py's NAME = frozenset({...}) as it stands in the tree"""
+    return next(
+        ast.literal_eval(n.value.args[0])
+        for n in ast.parse((HERE.parent / "runner/launch.py").read_text()).body
+        if isinstance(n, ast.Assign)
+        and isinstance(n.value, ast.Call)
+        and getattr(n.targets[0], "id", "") == name
+    )
+
+
 from frostline_commands import up_effects  # noqa: E402
 
 
@@ -170,11 +181,11 @@ class Diagnostics(unittest.TestCase):
         return a
 
     def test_a_launch_with_a_probe_keeps_only_its_settings(self) -> None:
-        self.up(variant="lean+commitprobe+uisdark", minutes=60)
+        self.up(variant="lean+frameprobe+uisdark", minutes=60)
         self.assertEqual(self.stored()["variant"], "lean+uisdark")
         self.assertEqual(self.up().variant, "lean+uisdark")
         SSF.put_app("DJ", launch={})
-        self.up(variant="commitprobe+pbrec", minutes=60)
+        self.up(variant="frameprobe+pbrec", minutes=60)
         self.assertNotIn("variant", self.stored())
         self.assertIsNone(self.up().variant)
 
@@ -183,7 +194,7 @@ class Diagnostics(unittest.TestCase):
     ) -> None:
         SSF.put_app(
             "DJ",
-            launch={"recipe": {"variant": "lean+commitprobe", "minutes": 60, "at": 1}},
+            launch={"recipe": {"variant": "lean+frameprobe", "minutes": 60, "at": 1}},
         )
         self.assertEqual(
             H.launch_settings(self.app, self.cfg)["recipe"],
@@ -193,16 +204,14 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(self.stored(), {"variant": "lean", "minutes": 60, "at": 1})
         SSF.put_app(
             "DJ",
-            launch={"metro_url": "x", "recipe": {"variant": "commitprobe", "at": 1}},
+            launch={"metro_url": "x", "recipe": {"variant": "frameprobe", "at": 1}},
         )
         self.assertIsNone(self.up().variant)
         self.assertEqual(SSF.STORE.apps["DJ"]["launch"], {"metro_url": "x"})
 
     def test_an_explicit_probe_still_runs_for_that_launch(self) -> None:
         SSF.put_app("DJ", launch={"recipe": {"variant": "lean", "at": 1}})
-        self.assertEqual(
-            self.up(variant="lean+commitprobe").variant, "lean+commitprobe"
-        )
+        self.assertEqual(self.up(variant="lean+frameprobe").variant, "lean+frameprobe")
         self.assertEqual(self.stored()["variant"], "lean")
 
     def test_a_launch_that_asks_only_for_diagnostics_keeps_the_stored_variant(
@@ -211,37 +220,82 @@ class Diagnostics(unittest.TestCase):
         SSF.put_app(
             "DJ", launch={"recipe": {"variant": "lean", "minutes": 60, "at": 1}}
         )
-        self.up(variant="commitprobe+logs.lsd", minutes=30)
+        self.up(variant="frameprobe+logs.lsd", minutes=30)
         self.assertEqual(self.stored()["variant"], "lean")
         self.assertEqual(self.stored()["minutes"], 30)
-        self.up(variant="lean+debuglogs.tccd+ukmarkonly")
+        self.up(variant="lean+debuglogs.tccd+pacediag")
         self.assertEqual(self.stored()["variant"], "lean")
+        self.up(variant="core-d56+lean")
+        self.assertEqual(self.stored()["variant"], "lean")
+
+    def test_an_old_record_with_a_retired_token_is_cleaned_not_refused(self) -> None:
+        """#2352 took 44 tokens out of the runner (diagnostics, settings and service switches), which refuses them now. A
+        recipe stored before that (lab 10's kept commitprobe, a lab's noviewsvc) is read and replayed without them, so the
+        next `up` never sends the runner a token it refuses."""
+        accepted = runner_tokens("ACCEPTED_TOKENS") | runner_tokens("SERVICE_TOKENS")
+        removed = next(
+            ast.literal_eval(n.value)
+            for n in ast.parse(
+                (
+                    HERE.parent / "runner/tests/test_removed_variant_tokens.py"
+                ).read_text()
+            ).body
+            if isinstance(n, ast.Assign)
+            and getattr(n.targets[0], "id", "") == "REMOVED"
+        )
+        self.assertEqual(H.RETIRED_TOKENS, set(removed))
+        for token in sorted(H.RETIRED_TOKENS):
+            with self.subTest(token=token):
+                self.assertNotIn(token, accepted)
+                SSF.put_app(
+                    "DJ",
+                    launch={
+                        "recipe": {
+                            "variant": f"lean+{token}+uisdark",
+                            "minutes": 60,
+                            "at": 1,
+                        }
+                    },
+                )
+                self.assertEqual(
+                    H.launch_settings(self.app, self.cfg)["recipe"],
+                    {"variant": "lean+uisdark", "minutes": 60, "at": 1},
+                )
+                replayed = self.up().variant
+                self.assertEqual(replayed, "lean+uisdark")
+                self.assertLessEqual(set(replayed.split("+")) - {"uisdark"}, accepted)
+                self.assertEqual(
+                    self.stored(), {"variant": "lean+uisdark", "minutes": 60, "at": 1}
+                )
+                SSF.put_app(
+                    "DJ",
+                    launch={"metro_url": "x", "recipe": {"variant": token, "at": 1}},
+                )
+                self.assertIsNone(self.up().variant)
+                self.assertEqual(SSF.STORE.apps["DJ"]["launch"], {"metro_url": "x"})
 
     def test_every_runner_token_is_a_diagnostic_or_a_setting_and_go_agrees(
         self,
     ) -> None:
         """A new runner token fails here until it is classified: a setting a recipe may replay, or a diagnostic it never keeps."""
         launch = (HERE.parent / "runner/launch.py").read_text()
-        accepted = next(
-            ast.literal_eval(n.value.args[0])
-            for n in ast.parse(launch).body
-            if isinstance(n, ast.Assign)
-            and isinstance(n.value, ast.Call)
-            and getattr(n.targets[0], "id", "") == "ACCEPTED_TOKENS"
-        )
+        accepted = runner_tokens("ACCEPTED_TOKENS")
         self.assertLessEqual(H.DIAGNOSTIC_TOKENS, accepted)
-        services = next(
-            ast.literal_eval(n.value.args[0])
-            for n in ast.parse(launch).body
-            if isinstance(n, ast.Assign)
-            and isinstance(n.value, ast.Call)
-            and getattr(n.targets[0], "id", "") == "SERVICE_TOKENS"
+        self.assertFalse(
+            H.RETIRED_TOKENS & (accepted | runner_tokens("SERVICE_TOKENS")),
+            "a retired token is back in the runner: classify it again",
         )
-        self.assertEqual(services, SERVICE_SETTINGS, "classify the new service token")
+        self.assertFalse(H.RETIRED_TOKENS & H.DIAGNOSTIC_TOKENS)
+        services = runner_tokens("SERVICE_TOKENS")
+        self.assertEqual(
+            services,
+            SERVICE_SETTINGS,
+            "classify the new service token (a removed one joins H.RETIRED_TOKENS)",
+        )
         self.assertEqual(
             accepted - H.DIAGNOSTIC_TOKENS,
             RECIPE_SETTINGS,
-            "classify the new token in one of the two sets",
+            "classify the new token in one of the two sets (a removed one joins H.RETIRED_TOKENS)",
         )
         prefixes = set(re.findall(r"startswith\('([a-z]+\.)'\)", launch))
         self.assertEqual(prefixes - set(H.DIAGNOSTIC_PREFIXES), SETTING_PREFIXES)
@@ -249,33 +303,31 @@ class Diagnostics(unittest.TestCase):
         for name, want in (
             ("DiagnosticWords", H.DIAGNOSTIC_TOKENS),
             ("DiagnosticPrefixes", set(H.DIAGNOSTIC_PREFIXES)),
+            ("RetiredWords", H.RETIRED_TOKENS),
         ):
             words = re.search(name + r" += \[\]string\{([^}]*)\}", go)
             assert words, name
             self.assertEqual(
-                set(re.findall(r'"([a-z0-9.]+)"', words.group(1))), want, name
+                set(re.findall(r'"([a-z0-9.-]+)"', words.group(1))), want, name
             )
 
 
 # Runner tokens a recipe keeps: real settings and feature switches (reviewed 12-07, #2265). Not diagnostics.
 RECIPE_SETTINGS = frozenset(
-    """alertallow alertdeny appgroup assistant audio axlazy axrt axswitch car cfprefsd daemoncache demand
-    device dhcache dmgon dszc extkit ffretry framestep glassoff hostedtree idonly indiummetal iosurfremote jobroot kbhost
-    keepserver ksm l3v25 l3v27 lean location lsd maphost noappgroup noaudio noaxlazy noaxneg noaxserver nocar nocc nocfprefsd
-    nodaemoncache nodaemontls nodemand nodevenv nodevice nodeviceids nodhcache nodszc nodyldcache noearly noedge noextkit
-    nofbact nofilecoord nofill noframestep nogotls noguards nogz nohostedtree noicons noindiummetal noiosurfremote nojobs
-    nokbhost noksm nol3v25 nol3v27 nolc noliveact nolsappstore nolsretry nomcdef nonetstate nonotifyd nopace noprefixdev
-    noprewarm noprewarmui nopwcm nopwkbd nopwloc nopwnet nopwpasted norbstub norelaunch nortbase nosdfmemo nosearchd nosecd
-    nosecurecontrol noshadercache noskiaraster nostatusbar noswpool nosysd notccd notccprompt notestmanagerd notestparity
-    notifyd notls notrustd nouikitmark nouisysd noverdict noviewsvc nowebgl nowebkit pace120 pace60 pasteallow pasted
-    period100 period2000 photos pwkbd pwloc pwlsd pwpicker pwsearchd pwsharingd rtbase sbdemo scenelaunchactive sdfmemo
-    sharesheet sharingd skiaraster softmetal speechxpc standby swkbd swpool swserial tccdjob testparity timescalelive viewsvc
-    webgl webkit""".split()
+    """alertallow alertdeny appgroup assistant audio axlazy axrt axswitch car cfprefsd daemoncache demand device
+    dhcache dmgon dszc extkit framestep glassoff hostedtree idonly indiummetal iosurfremote kbhost keepserver ksm
+    l3v25 l3v27 lean location lsd maphost noappgroup noaxlazy noaxneg noaxserver nocar nocc nodevenv nodevice
+    nodhcache nodyldcache noearly noedge nofbact nofill noframestep nogotls noguards nogz nohostedtree noindiummetal
+    nojobs nokbhost noksm nol3v25 nol3v27 nolc noliveact nolsappstore nomcdef nonetstate nopace noprefixdev
+    noprewarmui nopwkbd nopwloc nopwnet norbstub norelaunch nortbase nosecd noshadercache noskiaraster nostatusbar
+    nosysd notccd notccprompt notestmanagerd notestparity notifyd notls notrustd nouisysd nowebgl nowebkit pace120
+    pace60 pasted period100 period2000 photos pwkbd pwloc pwpicker pwsearchd pwsharingd rtbase sbdemo sdfmemo
+    sharesheet sharingd softmetal speechxpc standby swkbd swpool tccdjob testparity timescalelive viewsvc webgl
+    webkit""".split()
 )
 # launch.py SERVICE_TOKENS: hosted service on/off choices, all settings (reviewed 12-07, #2265)
 SERVICE_SETTINGS = frozenset(
-    """services noservices noautoservices nolsd nopaste noshare noicons nonotifications nolocation nokbd noassistant
-    nospeechxpc nofileprovider nogeod""".split()
+    """services noservices noautoservices nolsd nopaste noshare nokbd""".split()
 )
 SETTING_PREFIXES = {
     "arg.",
