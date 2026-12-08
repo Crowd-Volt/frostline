@@ -3,6 +3,7 @@
 from _scratch import scratch_dir
 import ast
 import contextlib
+import errno
 import json
 import os
 import secrets
@@ -42,7 +43,8 @@ def _runner_geo_caches():
     if src is None:
         return None
     tree = ast.parse(src.read_text())
-    names = {'geo_caches', 'device_cache_merge', '_guest_cache_dir', '_stat_at', '_copy_fd', '_write_all'}
+    names = {'geo_caches', 'device_cache_merge', '_guest_cache_dir', '_stat_at', '_copy_fd', '_write_all', '_sig', '_cost',
+             '_cache_use'}
     body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in names)
             or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '').startswith('DEVICE_CACHE') for t in n.targets))]
     ns = {'os': os, 'shutil': shutil, 'time': time, 'Path': Path, 'contextlib': contextlib, 'sqlite3': sqlite3,
@@ -163,9 +165,11 @@ class GeoDeviceCacheTest(unittest.TestCase):
         dev = self.d / 'dev'
         u = self.d / 'p/Users/runner'
         vault = u / 'Library/Caches/com.apple.geod/Vault'
-        self.wal_db(vault / 'wal.db', 1).close()
+        db = self.wal_db(vault / 'wal.db', 1)   # held open, as geod does: closed, SQLite folds and removes the log
+        self.addCleanup(db.close)
         for p in vault.iterdir():
             os.utime(p, (time.time() - 100, time.time() - 100))
+        self.assertTrue((vault / 'wal.db-wal').is_file())
         real_read = os.read
 
         def read_then_touch(fd: int, length: int) -> bytes:
@@ -413,6 +417,111 @@ class GeoDeviceCacheTest(unittest.TestCase):
         self.geo(u, dev, seed=False)
         self.assertTrue((dev / 'GeoServices/shallow.pbd').exists())
         self.assertFalse(any(p.name == 'deep.pbd' for p in (dev / 'GeoServices').rglob('*')), 'the walk descended past the depth cap')
+
+    def test_a_log_rewritten_to_its_old_time_while_it_is_copied_is_left_for_next_time(self) -> None:
+        # SEC-geocache follow-up: the -wal is held to its inode, size and change time, as the database is, not to its mtime alone.
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        vault = u / 'Library/Caches/com.apple.geod/Vault'
+        db = self.wal_db(vault / 'wal.db', 1)   # held open, as geod does: the log stays
+        self.addCleanup(db.close)
+        old = time.time() - 100
+        for p in vault.iterdir():
+            os.utime(p, (old, old))
+        log = vault / 'wal.db-wal'
+        before = log.stat()
+        real_read = os.read
+        grown = []
+
+        def read_then_grow(fd: int, length: int) -> bytes:
+            data = real_read(fd, length)
+            if not grown:
+                grown.append(1)
+                with open(log, 'ab') as f:
+                    f.write(b'\0' * 4096)   # the log grew mid-copy ...
+                os.utime(log, ns=(before.st_atime_ns, before.st_mtime_ns))   # ... and its mtime was put back
+            return data
+        with mock.patch.object(os, 'read', side_effect=read_then_grow):
+            self.assertEqual(self.geo(u, dev, seed=False)['geod'], 0)
+        self.assertEqual(os.listdir(dev / 'geod/Vault'), [])   # nothing torn is installed
+        self.assertEqual(log.stat().st_mtime_ns, before.st_mtime_ns)
+
+    def test_the_devices_own_cache_stops_growing_at_its_quota(self) -> None:
+        # SEC-geocache follow-up: a guest writing many distinct cache names cannot grow STATE across calls. A file costs an
+        # entry (4 KiB) and its blocks, a directory an entry: empty ones are not free (second read of #2222).
+        self.geo.__globals__['DEVICE_CACHE_QUOTA'] = 4 * 4096 * 2 + 4096   # the key folder and four files of one block
+        self.addCleanup(self.geo.__globals__.__setitem__, 'DEVICE_CACHE_QUOTA', 1 << 30)
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        g = u / 'Library/Caches/GeoServices'
+        for i in range(6):
+            self.put(g / f'f{i}.pbd', b'x' * 80)
+        for _ in range(3):
+            self.geo(u, dev, seed=False)
+        kept = sorted(p for p in (dev / 'GeoServices').iterdir() if p.is_file())
+        self.assertEqual(len(kept), 4)   # 4096 (the folder) + 4 x 8192 = the quota; a fifth file would pass it
+        self.put(g / kept[0].name, b'y' * 80, age=10)   # a newer copy of a kept file grows nothing: it still syncs
+        self.assertEqual(self.geo(u, dev, seed=False)['GeoServices'], 1)
+        self.assertEqual(kept[0].read_bytes(), b'y' * 80)
+        self.put(u / 'private/var/protected/trustd/valid.txt', b'')   # the quota is the whole device's, and an empty file costs
+        self.assertEqual(self.geo(u, dev, seed=False)['trustd'], 0)
+        self.assertEqual(list((dev / 'trustd').iterdir()), [])   # (its key folder is one of three fixed names)
+        for i in range(50):
+            self.put(g / f'd{i}' / 'e', b'', age=100)   # many empty folders and files
+        self.geo(u, dev, seed=False)
+        self.assertEqual(sum(1 for _ in (dev / 'GeoServices').rglob('*')), 4)
+        (self.d / 'q/Users/runner').mkdir(parents=True)
+        r = self.geo(self.d / 'q/Users/runner', dev)   # seeding a home is not held to it
+        self.assertEqual(r['GeoServices'], 4)
+
+    def test_a_folder_in_the_cache_under_a_files_name_is_left_alone(self) -> None:
+        # Re-read of #2222: a -wal folder planted in STATE made the log's rename fail after the database was installed, uncharged.
+        self.geo.__globals__['DEVICE_CACHE_QUOTA'] = 64 * 4096
+        self.addCleanup(self.geo.__globals__.__setitem__, 'DEVICE_CACHE_QUOTA', 1 << 30)
+        dev = self.d / 'dev'
+        u = self.d / 'p/Users/runner'
+        g = u / 'Library/Caches/GeoServices'
+        self.put(g / 'x.db-wal' / 'e', b'')
+        self.geo(u, dev, seed=False)   # the folder goes into STATE
+        self.assertTrue((dev / 'GeoServices/x.db-wal').is_dir())
+        old = time.time() - 1000
+        os.utime(dev / 'GeoServices/x.db-wal', (old, old))   # older than the guest's files: the merge reaches the rename
+        shutil.rmtree(g / 'x.db-wal')
+        self.put(g / 'x.db', b'd' * 100_000)
+        self.put(g / 'x.db-wal', b'w' * 100)
+        self.assertEqual(self.geo(u, dev, seed=False)['GeoServices'], 0)
+        self.assertFalse((dev / 'GeoServices/x.db').exists())   # not installed past a folder it cannot replace
+
+    def test_a_database_is_charged_even_when_its_log_does_not_go_in(self) -> None:
+        # Second re-read of #2222: the charge follows the database's rename, not the log's. Two databases that fit only one at a time,
+        # every log rename refused: one database goes in, and it is charged, so the other does not.
+        self.geo.__globals__['DEVICE_CACHE_QUOTA'] = 40 * 4096
+        self.addCleanup(self.geo.__globals__.__setitem__, 'DEVICE_CACHE_QUOTA', 1 << 30)
+        dev = self.d / 'dev'
+        g = self.d / 'p/Users/runner/Library/Caches/GeoServices'
+        for n in ('x', 'y'):
+            self.put(g / f'{n}.db', b'd' * 100_000)
+            self.put(g / f'{n}.db-wal', b'w' * 100)
+        real = os.rename
+
+        def no_log(src: str, dst: str, **kw: int) -> None:
+            if str(dst).endswith('-wal'):
+                raise OSError(errno.EIO, 'log rename refused (test)')
+            return real(src, dst, **kw)
+
+        with mock.patch.object(os, 'rename', no_log):
+            self.geo(self.d / 'p/Users/runner', dev, seed=False)
+        self.assertEqual(len([p for p in (dev / 'GeoServices').iterdir() if p.name.endswith('.db')]), 1)
+
+    def test_a_size_walk_the_deadline_cuts_counts_as_full(self) -> None:
+        dev = self.d / 'dev'
+        self.put(dev / 'GeoServices' / 'kept.pbd', b'k')
+        self.assertEqual(self.geo.__globals__['_cache_use'](dev, time.monotonic() - 1), float('inf'))
+        u = self.d / 'p/Users/runner'
+        self.put(u / 'Library/Caches/GeoServices/f.pbd', b'x')
+        clock = iter([0.0, 0.0] + [100.0] * 50)   # the deadline is set at 0 s; the walk starts after it has passed
+        with mock.patch.object(time, 'monotonic', lambda: next(clock)):
+            self.assertEqual(self.geo(u, dev, seed=False)['GeoServices'], 0)
 
     def test_a_call_stops_at_the_byte_budget_and_the_rest_syncs_next_call(self) -> None:
         # SEC-geocache sixth read: the whole call shares one byte budget, so a guest cannot keep the inline loop merging forever.
