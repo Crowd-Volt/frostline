@@ -23,11 +23,12 @@ descriptor's pins.base_layer.inventory_sha256) and seals it; DESIGN-import-only.
     the sha256 recorded here in derive/TOKENS.json; the transfer manifest ships uncompressed for the same reason.
 
 `check` fails on anything of the download route or an Apple download address in KIT. With the runtime's manifest (the build
-lab has it; an import-only check without it fails) it also counts every Apple file hash left in every file, in either case: no file or count
-beyond import_only_allow.json (single identity pins of Apple files: in our runtime code, and the two simruntime bundle plists
-outside RuntimeRoot that the tokenised receipts name; listed for the lawyer). A recorded build output (RECORDED) is counted
-under its step's name (its `steps` entry prebuilt:<name>/out0, every record of the step together), since its path changes with every rebuild,
-and may hold only hashes an allowed file of ours holds: it is that code compiled. It reads every member as it would be
+lab has it; an import-only check without it fails) it also finds every Apple file hash left in every file, in either case,
+and each file must hold exactly the set import_only_allow.json lists for it (single identity pins of Apple files: in our
+runtime code, and the two simruntime bundle plists outside RuntimeRoot that the tokenised receipts name; listed for the
+lawyer): a pin cannot stand in for another, and one that goes away must leave the list. A recorded build output (RECORDED) is
+listed under its step's name (its `steps` entry prebuilt:<name>/out0: how many records, and the pins each holds), since its
+path changes with every rebuild, and may hold only hashes an allowed file of ours holds: it is that code compiled. It reads every member as it would be
 read: through any layers of xz, gzip and bzip2, and a member it cannot open (zstd, damaged) is a problem.
 """
 import argparse
@@ -37,6 +38,7 @@ import hashlib
 import importlib.util
 import json
 import lzma
+import os
 import re
 import sys
 import zlib
@@ -67,6 +69,8 @@ TOKEN = re.compile(rb'@([LU])([0-9]+)@')
 # a compressed member's first bytes, and how to open it
 LAYERS = ((re.compile(rb'\xfd7zXZ\x00'), lzma.decompress), (re.compile(rb'\x1f\x8b\x08'), gzip.decompress),
           (re.compile(rb'BZh[1-9]1AY&SY'), bz2.decompress), (re.compile(rb'\x28\xb5\x2f\xfd'), None))
+# an archive's first bytes (zip, 7z, ar; tar's mark sits at 257): its members are not read, so the check refuses it
+ARCHIVE = re.compile(rb'PK\x03\x04|7z\xbc\xaf\x27\x1c|!<arch>\n')
 
 
 def sha(b: bytes) -> str:
@@ -279,16 +283,21 @@ def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-on
             r = json.loads(line)
             if r.get('sha256') and r.get('size'):   # an empty file's hash names nothing of Apple's
                 apple.add(r['sha256'].encode())
-    listed = json.loads(ALLOW.read_text()) if ALLOW.is_file() else {}
-    allow, steps = listed.get('files', {}), listed.get('steps', {})   # apart: a file named like a step gets no step's share
-    source_pins, recorded, counts = set(), {}, {}
+    allow, steps = allowances(ALLOW)   # apart: a file named like a step gets no step's share
+    held, records = {}, {}
     for p in sorted(kit.rglob('*')):
+        rel = str(p.relative_to(kit))
+        named = rel + ('\0' + os.readlink(p) if p.is_symlink() else '')   # a name or link target is never an allowed pin
+        if apple and any(h.lower() in apple for h in HEX64.findall(named.encode())):
+            problems.append('%s: names an Apple file by its hash (in its path or link target)' % rel)
         if not p.is_file() or p.is_symlink():
             continue
-        rel = str(p.relative_to(kit))
         data = unwrapped(p.read_bytes())
         if data is None:
             problems.append('%s: compressed in a way this check cannot open' % rel)
+            continue
+        if ARCHIVE.match(data) or data[257:262] == b'ustar':
+            problems.append('%s: an archive this check cannot read inside' % rel)
             continue
         for m in sorted(set(FORBIDDEN.findall(data))):
             problems.append('%s: %s' % (rel, m.decode(errors='replace')))
@@ -306,20 +315,50 @@ def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-on
         if apple:
             pins = {h.lower() for h in HEX64.findall(data) if h.lower() in apple}
             key = recorded_key(kit, rel)
-            if key:
-                recorded[rel] = pins
-                counts[key] = counts.get(key, 0) + len(pins)
-            elif len(pins) > allow.get(rel, 0):
-                problems.append('%s: %d Apple file hashes, %d allowed (import_only_allow.json)' % (rel, len(pins), allow.get(rel, 0)))
-            else:
-                source_pins |= pins
-    for key, n in sorted(counts.items()):
-        if n > steps.get(key, 0):
-            problems.append('%s: %d Apple file hashes, %d allowed (import_only_allow.json steps)' % (key, n, steps.get(key, 0)))
-    for rel, pins in sorted(recorded.items()):
-        if pins - source_pins:
-            problems.append('%s: %d Apple file hashes that no allowed file of the kit holds (a recorded build may only repeat '
-                            'the identity pins of our code)' % (rel, len(pins - source_pins)))
+            if key and pins:
+                records.setdefault(key, []).append((rel, pins))
+            elif pins:
+                held[rel] = pins
+    if apple:
+        problems += pin_problems(held, records, allow, steps)
+    return problems
+
+
+def allowances(path: Path) -> tuple[dict, dict]:
+    """import_only_allow.json as sets: {file: pins}, {step: (records, pins)}; pins are lower-case hex bytes."""
+    listed = json.loads(path.read_text()) if path.is_file() else {}
+    files = {rel: {h.encode() for h in pins} for rel, pins in listed.get('files', {}).items()}
+    steps = {key: (v['records'], {h.encode() for h in v['pins']}) for key, v in listed.get('steps', {}).items()}
+    return files, steps
+
+
+def pin_problems(held: dict, records: dict, allow: dict, steps: dict) -> list[str]:
+    """Every file holds exactly the pins listed for it, and every step exactly its number of records, each with exactly the
+    step's pins: no pin can stand in for another, and a pin or record that went away takes its allowance with it. A record
+    may only repeat pins that a listed file of ours holds (it is that code compiled)."""
+    problems, source_pins = [], set()
+    for rel in sorted(set(held) | set(allow)):
+        pins, ok = held.get(rel, set()), allow.get(rel, set())
+        if pins - ok:
+            problems.append('%s: %d Apple file hashes beyond its allowance (import_only_allow.json)' % (rel, len(pins - ok)))
+        if ok - pins:
+            problems.append('%s: %d allowed Apple file hashes it no longer holds: remove them from import_only_allow.json'
+                            % (rel, len(ok - pins)))
+        source_pins |= pins & ok
+    for key in sorted(set(records) | set(steps)):
+        n, ok = steps.get(key, (0, set()))
+        recs = records.get(key, [])
+        if len(recs) != n:
+            problems.append('%s: %d records hold Apple file hashes, %d allowed (import_only_allow.json steps)' % (key, len(recs), n))
+        for rel, pins in sorted(recs):
+            if pins - ok:
+                problems.append('%s (%s): %d Apple file hashes beyond its step\'s allowance' % (rel, key, len(pins - ok)))
+            if ok - pins:
+                problems.append('%s (%s): %d of its step\'s allowed Apple file hashes it does not hold: correct '
+                                'import_only_allow.json' % (rel, key, len(ok - pins)))
+            if pins - source_pins:
+                problems.append('%s: %d Apple file hashes that no allowed file of the kit holds (a recorded build may only '
+                                'repeat the identity pins of our code)' % (rel, len(pins - source_pins)))
     return problems
 
 

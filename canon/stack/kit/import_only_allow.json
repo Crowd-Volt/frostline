@@ -1,96 +1,442 @@
 {
  "kind": "frostline-import-only-allow",
- "note": "Apple file hashes an import-only kit may still hold, per file (kit_variant.py check --apple-manifest). Each is a single identity pin of one Apple file (runtime code, fixtures, recorded build outputs, the two simruntime bundle plists named by the composed-runtime and transfer receipts); none is a list of a runtime. A recorded build output's path changes with every rebuild, so it is counted under its step's name in `steps` (prebuilt:<name>/out0, all records of the step together) and may hold only hashes these files of ours hold. Measured on the import-only form of canon 4.38.27 (recorded outputs re-keyed on 4.38.33, same counts); a count may only go down.",
+ "note": "Apple file hashes an import-only kit may still hold (kit_variant.py check --apple-manifest), as exact sets: each file holds exactly the hashes listed for it, so no pin can stand in for another, and one it no longer holds must be removed here. Each is a single identity pin of one Apple file (runtime code, fixtures, recorded build outputs, the two simruntime bundle plists named by the composed-runtime and transfer receipts); none is a list of a runtime. A recorded build output's path changes with every rebuild, so it is listed under its step's name in `steps` (prebuilt:<name>/out0): exactly `records` records of the step hold Apple hashes, each exactly `pins`, and only hashes these files of ours hold. This file is not part of the kit. Measured on the import-only form of canon 4.38.33.",
+ "distinct": 49,
  "total": 300,
  "files": {
-  "core/core.template.json": 1,
-  "derive/additions-car/files/resources/usr/lib/libFrostlineTLS19.dylib": 1,
-  "derive/additions-glass/files/resources/usr/lib/libFrostlineTLS19.dylib": 1,
-  "derive/additions-xct/files/resources/usr/lib/libFrostlineTLS19.dylib": 1,
-  "derive/additions/files/resources/usr/lib/libFrostlineTLS19.dylib": 1,
-  "derive/runtime/receipt.template.json": 1,
-  "frostline/runtime/arm-ca-fixture/fixture/ca_fixture.m": 1,
-  "frostline/runtime/arm-ca-fixture/fixture/clips/api-evidence.json": 1,
-  "frostline/runtime/arm-ca-fixture/fixture/source_config.py": 1,
-  "frostline/runtime/arm-cpu-query/observed/r/20261029T222851Z-cedd7c/execute.stderr": 2,
-  "frostline/runtime/arm-cpu-query/observed/r/20261029T222851Z-cedd7c/result.json": 2,
-  "frostline/runtime/arm-cpu-query/observed/r/20261029T222853Z-1ff71d/execute.stderr": 2,
-  "frostline/runtime/arm-cpu-query/observed/r/20261029T222853Z-1ff71d/result.json": 2,
-  "frostline/runtime/arm-cpu-query/observed/r/20261029T223535Z-b7bc60/execute.stderr": 2,
-  "frostline/runtime/arm-cpu-query/observed/r/20261029T223535Z-b7bc60/result.json": 2,
-  "frostline/runtime/arm-cpu-query/observed/r/20261029T223537Z-dea017/execute.stderr": 2,
-  "frostline/runtime/arm-cpu-query/observed/r/20261029T223537Z-dea017/result.json": 2,
-  "frostline/runtime/arm-display/ca_display_info.h": 1,
-  "frostline/runtime/arm-display/ca_display_wire.h": 1,
-  "frostline/runtime/arm-display/observed/20261030T145140Z-5e80/result.json": 1,
-  "frostline/runtime/arm-display/observed/20261030T160505Z-91b8/result.json": 1,
-  "frostline/runtime/arm-display/observed/20261030T195721Z-f6c2/result.json": 1,
-  "frostline/runtime/arm-dnssd/inputs.json": 1,
-  "frostline/runtime/arm-frontboard-provider/cv_client_settings_consumer.m": 1,
-  "frostline/runtime/arm-frontboard-provider/host_scene.m": 6,
-  "frostline/runtime/arm-frontboard-provider/provider_bridge.m": 6,
-  "frostline/runtime/arm-genuine-ca/current_scene_snapshot_fixture.m": 1,
-  "frostline/runtime/arm-genuine-ca/first_hosted_frame_fixture.m": 1,
-  "frostline/runtime/arm-genuine-ca/foreign_layer_fixture.m": 1,
-  "frostline/runtime/arm-genuine-ca/genuine_ca_output.m": 1,
-  "frostline/runtime/arm-genuine-ca/later_hosted_frame_fixture.m": 1,
-  "frostline/runtime/arm-genuine-ca/owned_portrait_compositor_fixture.m": 1,
-  "frostline/runtime/arm-genuine-ca/run.py": 1,
-  "frostline/runtime/arm-hid-delivery/exit_origin_gdb.py": 1,
-  "frostline/runtime/arm-hid-delivery/hid_delivery.m": 3,
-  "frostline/runtime/arm-hid-delivery/hid_observer.m": 3,
-  "frostline/runtime/arm-hid-delivery/hid_rule_inspector.inc": 3,
-  "frostline/runtime/arm-iohid-transport/iohid_ring.h": 1,
-  "frostline/runtime/arm-keyboard-service/keyboard_client_probe.m": 1,
-  "frostline/runtime/arm-keyboard-service/keyboard_service.m": 3,
-  "frostline/runtime/arm-uis-initialization/listener.m": 2,
-  "frostline/runtime/demoapp-launch/observed/20261030T144410Z-d94f/result.json": 2,
-  "frostline/runtime/demoapp-launch/observed/20261030T145240Z-1773/result.json": 2,
-  "frostline/runtime/demoapp-launch/observed/20261030T145554Z-f20a/result.json": 2,
-  "frostline/runtime/demoapp-launch/run.py": 7,
-  "frostline/runtime/ui-runtime-inputs/dh_cache_pins/23F77.json": 10,
-  "frostline/runtime/ui-runtime-inputs/guards/tls19.m": 1,
-  "frostline/runtime/ui-runtime-inputs/metadata/CoreGlyphs-23F77.json": 16,
-  "frostline/runtime/ui-runtime-inputs/metadata/SFUI-23F77.json": 1,
-  "frostline/runtime/ui-runtime-inputs/metadata/libobjc-trampolines-23F77.json": 1,
-  "frostline/runtime/ui-runtime-inputs/resource_view.py": 11,
-  "frostline/runtime/ui-runtime-inputs/textinputui.py": 2,
-  "infra/ios-linux-lab/arm-hello/tool/015d75f57f53/runtime/arm-hello/hello.lock.json": 3,
-  "infra/runtime-transfer/manifest.jsonl": 2,
-  "infra/runtime-transfer/receipt.json": 1,
-  "infra/runtime-verdict10/arm-cpu-query/observed/r/20261029T222851Z-cedd7c/result.json": 2,
-  "infra/runtime-verdict10/arm-cpu-query/observed/r/20261029T222853Z-1ff71d/result.json": 2,
-  "infra/runtime-verdict10/arm-cpu-query/observed/r/20261029T223535Z-b7bc60/result.json": 2,
-  "infra/runtime-verdict10/arm-cpu-query/observed/r/20261029T223537Z-dea017/result.json": 2,
-  "infra/runtime-verdict10/arm-dnssd/inputs.json": 1,
-  "infra/runtime-verdict10/arm-workqueue/observed/20261030T200319Z-023579/result.json": 2,
-  "infra/runtime-verdict10/arm-workqueue/observed/h42-workloop-20261030T164248Z/native-sync/result.json": 2,
-  "infra/runtime-verdict10/arm-workqueue/observed/h42-workloop-20261030T164248Z/public-dispatch/result.json": 1,
-  "infra/runtime-verdict10/arm-workqueue/observed/h51-send-once-20261030T201223Z/native/result.json": 2,
-  "infra/runtime-verdict10/arm-workqueue/observed/h51-send-once-20261030T201223Z/xpc-async/result.json": 1,
-  "infra/runtime-verdict10/arm-workqueue/observed/h51-send-once-20261030T201223Z/xpc-mutant/result.json": 1,
-  "infra/runtime-verdict10/arm-workqueue/observed/h51-send-once-20261030T201223Z/xpc-sync/result.json": 1,
-  "infra/runtime-verdict10/ui-frame-probe/observed/20261029T205424Z-bb9a/input-inspection.json": 3,
-  "infra/runtime-verdict10/ui-runtime-inputs/additions.py": 1,
-  "infra/runtime-verdict10/ui-runtime-inputs/metadata/CoreGlyphs-23F77.json": 16,
-  "infra/runtime-verdict10/ui-runtime-inputs/metadata/SFUI-23F77.json": 1,
-  "infra/runtime-verdict10/ui-runtime-inputs/metadata/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-receipt.json": 5,
-  "infra/runtime-verdict10/ui-runtime-inputs/metadata/ios-26.5-23F77-ui-20261029T210209Z-cc71e0.json": 2,
-  "infra/runtime-verdict10/ui-runtime-inputs/metadata/libobjc-trampolines-23F77.json": 1,
-  "infra/runtime-verdict10/ui-runtime-inputs/resource_view.py": 9,
-  "infra/runtime-verdict10/ui-runtime-inputs/textinputui.py": 2,
-  "stack/runtimes/ios-26.5-23F77.json": 3
+  "core/core.template.json": [
+   "4dc497446c705d09102c925349debd23eba3476ecb91e77f9a0abfce25dfc0ee"
+  ],
+  "derive/additions-car/files/resources/usr/lib/libFrostlineTLS19.dylib": [
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "derive/additions-glass/files/resources/usr/lib/libFrostlineTLS19.dylib": [
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "derive/additions-xct/files/resources/usr/lib/libFrostlineTLS19.dylib": [
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "derive/additions/files/resources/usr/lib/libFrostlineTLS19.dylib": [
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "derive/runtime/receipt.template.json": [
+   "b6234798a97fec5b18cc5f60f4a1022ab9379556ca693c08da5a40ade7d63c67"
+  ],
+  "frostline/runtime/arm-ca-fixture/fixture/ca_fixture.m": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-ca-fixture/fixture/clips/api-evidence.json": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-ca-fixture/fixture/source_config.py": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-cpu-query/observed/r/20261029T222851Z-cedd7c/execute.stderr": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "frostline/runtime/arm-cpu-query/observed/r/20261029T222851Z-cedd7c/result.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "frostline/runtime/arm-cpu-query/observed/r/20261029T222853Z-1ff71d/execute.stderr": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "frostline/runtime/arm-cpu-query/observed/r/20261029T222853Z-1ff71d/result.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "frostline/runtime/arm-cpu-query/observed/r/20261029T223535Z-b7bc60/execute.stderr": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "frostline/runtime/arm-cpu-query/observed/r/20261029T223535Z-b7bc60/result.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "frostline/runtime/arm-cpu-query/observed/r/20261029T223537Z-dea017/execute.stderr": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "frostline/runtime/arm-cpu-query/observed/r/20261029T223537Z-dea017/result.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "frostline/runtime/arm-display/ca_display_info.h": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-display/ca_display_wire.h": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-display/observed/20261030T145140Z-5e80/result.json": [
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "frostline/runtime/arm-display/observed/20261030T160505Z-91b8/result.json": [
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "frostline/runtime/arm-display/observed/20261030T195721Z-f6c2/result.json": [
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "frostline/runtime/arm-dnssd/inputs.json": [
+   "d6451aaad560fe46e3c962eaeadd12ef4d514cf7523d299010e581f0f2c26d1d"
+  ],
+  "frostline/runtime/arm-frontboard-provider/cv_client_settings_consumer.m": [
+   "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152"
+  ],
+  "frostline/runtime/arm-frontboard-provider/host_scene.m": [
+   "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+   "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
+   "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
+   "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+   "f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295"
+  ],
+  "frostline/runtime/arm-frontboard-provider/provider_bridge.m": [
+   "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+   "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
+   "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
+   "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+   "f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295"
+  ],
+  "frostline/runtime/arm-genuine-ca/current_scene_snapshot_fixture.m": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-genuine-ca/first_hosted_frame_fixture.m": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-genuine-ca/foreign_layer_fixture.m": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-genuine-ca/genuine_ca_output.m": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-genuine-ca/later_hosted_frame_fixture.m": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-genuine-ca/owned_portrait_compositor_fixture.m": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-genuine-ca/run.py": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+  ],
+  "frostline/runtime/arm-hid-delivery/exit_origin_gdb.py": [
+   "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab"
+  ],
+  "frostline/runtime/arm-hid-delivery/hid_delivery.m": [
+   "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+   "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc"
+  ],
+  "frostline/runtime/arm-hid-delivery/hid_observer.m": [
+   "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+   "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc"
+  ],
+  "frostline/runtime/arm-hid-delivery/hid_rule_inspector.inc": [
+   "35914bf7c3311ae3dea1924c45fbeb88e56e128c76796c55ed4b71798ee1b0ea",
+   "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+   "efc653e51debbd3951ac9b15c7538aaaf9656e972f9cbb760eacaa1e39381be0"
+  ],
+  "frostline/runtime/arm-iohid-transport/iohid_ring.h": [
+   "bb948cded449a328a0cbe913c4de0293c6a84afaa3008ff6940175f7433cada7"
+  ],
+  "frostline/runtime/arm-keyboard-service/keyboard_client_probe.m": [
+   "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab"
+  ],
+  "frostline/runtime/arm-keyboard-service/keyboard_service.m": [
+   "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+   "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc"
+  ],
+  "frostline/runtime/arm-uis-initialization/listener.m": [
+   "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e"
+  ],
+  "frostline/runtime/demoapp-launch/observed/20261030T144410Z-d94f/result.json": [
+   "0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea",
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "frostline/runtime/demoapp-launch/observed/20261030T145240Z-1773/result.json": [
+   "0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea",
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "frostline/runtime/demoapp-launch/observed/20261030T145554Z-f20a/result.json": [
+   "0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea",
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "frostline/runtime/demoapp-launch/run.py": [
+   "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+   "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
+   "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
+   "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+   "f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295"
+  ],
+  "frostline/runtime/ui-runtime-inputs/dh_cache_pins/23F77.json": [
+   "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+   "5075d2ab34708325d55b1c14d2b02d85c68aeae0fdeb45f378960d3b3db9f6eb",
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+   "881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b",
+   "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
+   "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
+   "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+   "eaac3b5c8d71f1cf0ba4cdad74bae730062a976c4472cb7ec3dbbe489f4b4717",
+   "f69219fb91787bffb354f0024e4de85179ecf23b04ef9612ad579d6fcb381714"
+  ],
+  "frostline/runtime/ui-runtime-inputs/guards/tls19.m": [
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "frostline/runtime/ui-runtime-inputs/metadata/CoreGlyphs-23F77.json": [
+   "0e76411a634cfbb055455ae5bb9940e686ac07a2391a10c3bf748a5972a990b1",
+   "17a8bbbf6114c7a3b14253371749266706b4378fd0500ee336e1f89f0d9f1394",
+   "20ea7740e4edea90d3f82fc97b0004b04eca5c8f2438623cc6d8d7074bdfcb92",
+   "29a767651ce53d8861e28d3eaa20b50d3e02a85fe5a79d557ce1fbff7fa4ebad",
+   "2e1b1c3d629d26ac1e75861f33cb1cbbb3348e142a2b6c1aaf9bba546273f13b",
+   "308c38e0207a08821e06418788a80442a77f8bb6ed5d210778cd495c80efb1e8",
+   "32e59a09b3ce7f5adff0b537e439048ce2028dff99e8b68ea3aae4e896596707",
+   "470951e7274f9af6d5d9b3cd22b3279a1528fb3303865b076e8152f5a1494d0a",
+   "52d56e9b602eb733860f3c340fc11b0c523462ac03833de4a35d97cb847bdfd6",
+   "585192e01e7ddd017c015411999024d3dc6f910b906e20d5a2876c820fd55683",
+   "5b86f3e46227a7ef2738a929f3bbf544aebb3096966bd2e90da005c039d690f9",
+   "617dde0c7b74e881efd3568106c389ab1fc089c6b8484d81703326fc7ed5a229",
+   "987920904eab650e75788c054aa0b0524e6a80bfc71aa32df8d237a61743f986",
+   "a277cf5b63017ed497d5b6b3ea96bbee4f407b76776af41bcb52943007335b5c",
+   "b519ebc12c57e96fa05e2018af54477433dc6b0d9aec69f3a51ee5385c40f005",
+   "d53625866abb9e872456d99a5f2d716d4fea62b2f5f31408de2c9c954beab4f1"
+  ],
+  "frostline/runtime/ui-runtime-inputs/metadata/SFUI-23F77.json": [
+   "0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea"
+  ],
+  "frostline/runtime/ui-runtime-inputs/metadata/libobjc-trampolines-23F77.json": [
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "frostline/runtime/ui-runtime-inputs/resource_view.py": [
+   "0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea",
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "27d6f05d8cd6e4ec645807d0be1a7f41cb55c2d4fe5041d821a6105689b827d2",
+   "31eee5cd991e615fa7c8288555ace70b1170b4c18e35cbd18cf49428aa41838c",
+   "327d09f9e798492441b2a7839e2ce11498c64ae4c36ea98e248b89c5fc3172fe",
+   "38df5b9b0642ded24f10bd88f96ad9939a12b0a52b2855dfaac3ff1323290513",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674",
+   "e5af39f85fa200eb0dfe5783c21de76139d76edeee6f3cebbe795b9d2f6cd5a1",
+   "e95268c396c0ea5cfa122f754afbebebb631028a9451ed81c122e45028afed4b",
+   "f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295",
+   "f8d22e1bbfd036f5e6b5bfdbe42a2452e5ab2499abc246739b4dc585e94cb269"
+  ],
+  "frostline/runtime/ui-runtime-inputs/textinputui.py": [
+   "ac3ad3539a6aa31a3f9fa87c1da197b4405e89afe8462a1c446a60e08dfac0a9",
+   "f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295"
+  ],
+  "infra/ios-linux-lab/arm-hello/tool/015d75f57f53/runtime/arm-hello/hello.lock.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674",
+   "5075d2ab34708325d55b1c14d2b02d85c68aeae0fdeb45f378960d3b3db9f6eb"
+  ],
+  "infra/runtime-transfer/manifest.jsonl": [
+   "b6234798a97fec5b18cc5f60f4a1022ab9379556ca693c08da5a40ade7d63c67",
+   "c31b70485b0d5f7d0c04a0f4edf205af149dbae65c1b70c0b2db80fe301139e4"
+  ],
+  "infra/runtime-transfer/receipt.json": [
+   "b6234798a97fec5b18cc5f60f4a1022ab9379556ca693c08da5a40ade7d63c67"
+  ],
+  "infra/runtime-verdict10/arm-cpu-query/observed/r/20261029T222851Z-cedd7c/result.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "infra/runtime-verdict10/arm-cpu-query/observed/r/20261029T222853Z-1ff71d/result.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "infra/runtime-verdict10/arm-cpu-query/observed/r/20261029T223535Z-b7bc60/result.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "infra/runtime-verdict10/arm-cpu-query/observed/r/20261029T223537Z-dea017/result.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "infra/runtime-verdict10/arm-dnssd/inputs.json": [
+   "d6451aaad560fe46e3c962eaeadd12ef4d514cf7523d299010e581f0f2c26d1d"
+  ],
+  "infra/runtime-verdict10/arm-workqueue/observed/20261030T200319Z-023579/result.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "infra/runtime-verdict10/arm-workqueue/observed/h42-workloop-20261030T164248Z/native-sync/result.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "infra/runtime-verdict10/arm-workqueue/observed/h42-workloop-20261030T164248Z/public-dispatch/result.json": [
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "infra/runtime-verdict10/arm-workqueue/observed/h51-send-once-20261030T201223Z/native/result.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "infra/runtime-verdict10/arm-workqueue/observed/h51-send-once-20261030T201223Z/xpc-async/result.json": [
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "infra/runtime-verdict10/arm-workqueue/observed/h51-send-once-20261030T201223Z/xpc-mutant/result.json": [
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "infra/runtime-verdict10/arm-workqueue/observed/h51-send-once-20261030T201223Z/xpc-sync/result.json": [
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "infra/runtime-verdict10/ui-frame-probe/observed/20261029T205424Z-bb9a/input-inspection.json": [
+   "35914bf7c3311ae3dea1924c45fbeb88e56e128c76796c55ed4b71798ee1b0ea",
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+   "e6dd065888c590c3e3d83f3b0d19c96de9ba4a960fd099881cb28b2b6e0d9c58"
+  ],
+  "infra/runtime-verdict10/ui-runtime-inputs/additions.py": [
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "infra/runtime-verdict10/ui-runtime-inputs/metadata/CoreGlyphs-23F77.json": [
+   "0e76411a634cfbb055455ae5bb9940e686ac07a2391a10c3bf748a5972a990b1",
+   "17a8bbbf6114c7a3b14253371749266706b4378fd0500ee336e1f89f0d9f1394",
+   "20ea7740e4edea90d3f82fc97b0004b04eca5c8f2438623cc6d8d7074bdfcb92",
+   "29a767651ce53d8861e28d3eaa20b50d3e02a85fe5a79d557ce1fbff7fa4ebad",
+   "2e1b1c3d629d26ac1e75861f33cb1cbbb3348e142a2b6c1aaf9bba546273f13b",
+   "308c38e0207a08821e06418788a80442a77f8bb6ed5d210778cd495c80efb1e8",
+   "32e59a09b3ce7f5adff0b537e439048ce2028dff99e8b68ea3aae4e896596707",
+   "470951e7274f9af6d5d9b3cd22b3279a1528fb3303865b076e8152f5a1494d0a",
+   "52d56e9b602eb733860f3c340fc11b0c523462ac03833de4a35d97cb847bdfd6",
+   "585192e01e7ddd017c015411999024d3dc6f910b906e20d5a2876c820fd55683",
+   "5b86f3e46227a7ef2738a929f3bbf544aebb3096966bd2e90da005c039d690f9",
+   "617dde0c7b74e881efd3568106c389ab1fc089c6b8484d81703326fc7ed5a229",
+   "987920904eab650e75788c054aa0b0524e6a80bfc71aa32df8d237a61743f986",
+   "a277cf5b63017ed497d5b6b3ea96bbee4f407b76776af41bcb52943007335b5c",
+   "b519ebc12c57e96fa05e2018af54477433dc6b0d9aec69f3a51ee5385c40f005",
+   "d53625866abb9e872456d99a5f2d716d4fea62b2f5f31408de2c9c954beab4f1"
+  ],
+  "infra/runtime-verdict10/ui-runtime-inputs/metadata/SFUI-23F77.json": [
+   "0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea"
+  ],
+  "infra/runtime-verdict10/ui-runtime-inputs/metadata/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-receipt.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "2b5705435708293f44321d7f09e29f4d9fe28ac10510e2bb23d9502308db6103",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674",
+   "9c44df04b229c8f7c32e4edc02ac0888c491f7a13f3fbaa128e6dcf59adcc6e7",
+   "b6234798a97fec5b18cc5f60f4a1022ab9379556ca693c08da5a40ade7d63c67"
+  ],
+  "infra/runtime-verdict10/ui-runtime-inputs/metadata/ios-26.5-23F77-ui-20261029T210209Z-cc71e0.json": [
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+  ],
+  "infra/runtime-verdict10/ui-runtime-inputs/metadata/libobjc-trampolines-23F77.json": [
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "infra/runtime-verdict10/ui-runtime-inputs/resource_view.py": [
+   "0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea",
+   "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+   "27d6f05d8cd6e4ec645807d0be1a7f41cb55c2d4fe5041d821a6105689b827d2",
+   "31eee5cd991e615fa7c8288555ace70b1170b4c18e35cbd18cf49428aa41838c",
+   "327d09f9e798492441b2a7839e2ce11498c64ae4c36ea98e248b89c5fc3172fe",
+   "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674",
+   "e5af39f85fa200eb0dfe5783c21de76139d76edeee6f3cebbe795b9d2f6cd5a1",
+   "e95268c396c0ea5cfa122f754afbebebb631028a9451ed81c122e45028afed4b",
+   "f8d22e1bbfd036f5e6b5bfdbe42a2452e5ab2499abc246739b4dc585e94cb269"
+  ],
+  "infra/runtime-verdict10/ui-runtime-inputs/textinputui.py": [
+   "ac3ad3539a6aa31a3f9fa87c1da197b4405e89afe8462a1c446a60e08dfac0a9",
+   "f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295"
+  ],
+  "stack/runtimes/ios-26.5-23F77.json": [
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+   "881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b",
+   "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ]
  },
  "steps": {
-  "prebuilt-dnssd:build.json": 1,
-  "prebuilt:display-link/out0": 45,
-  "prebuilt:frontboard-compile-cv_client_settings_consumer.m/out0": 3,
-  "prebuilt:frontboard-compile-host_scene.m/out0": 18,
-  "prebuilt:frontboard-compile-provider_bridge.m/out0": 18,
-  "prebuilt:genuine-ca-compile/out0": 1,
-  "prebuilt:hid-delivery-compile/out0": 10,
-  "prebuilt:hid-observer-compile/out0": 6,
-  "prebuilt:keyboard-compile-keyboard_service.m/out0": 3,
-  "prebuilt:uis-compile-listener.m/out0": 4
+  "prebuilt-dnssd:build.json": {
+   "records": 1,
+   "pins": [
+    "d6451aaad560fe46e3c962eaeadd12ef4d514cf7523d299010e581f0f2c26d1d"
+   ]
+  },
+  "prebuilt:display-link/out0": {
+   "records": 5,
+   "pins": [
+    "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+    "35914bf7c3311ae3dea1924c45fbeb88e56e128c76796c55ed4b71798ee1b0ea",
+    "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+    "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+    "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
+    "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
+    "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+    "efc653e51debbd3951ac9b15c7538aaaf9656e972f9cbb760eacaa1e39381be0",
+    "f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295"
+   ]
+  },
+  "prebuilt:frontboard-compile-cv_client_settings_consumer.m/out0": {
+   "records": 3,
+   "pins": [
+    "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152"
+   ]
+  },
+  "prebuilt:frontboard-compile-host_scene.m/out0": {
+   "records": 3,
+   "pins": [
+    "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+    "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+    "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
+    "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
+    "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+    "f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295"
+   ]
+  },
+  "prebuilt:frontboard-compile-provider_bridge.m/out0": {
+   "records": 3,
+   "pins": [
+    "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+    "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+    "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
+    "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
+    "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+    "f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295"
+   ]
+  },
+  "prebuilt:genuine-ca-compile/out0": {
+   "records": 1,
+   "pins": [
+    "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51"
+   ]
+  },
+  "prebuilt:hid-delivery-compile/out0": {
+   "records": 2,
+   "pins": [
+    "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+    "35914bf7c3311ae3dea1924c45fbeb88e56e128c76796c55ed4b71798ee1b0ea",
+    "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+    "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+    "efc653e51debbd3951ac9b15c7538aaaf9656e972f9cbb760eacaa1e39381be0"
+   ]
+  },
+  "prebuilt:hid-observer-compile/out0": {
+   "records": 2,
+   "pins": [
+    "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+    "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+    "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc"
+   ]
+  },
+  "prebuilt:keyboard-compile-keyboard_service.m/out0": {
+   "records": 1,
+   "pins": [
+    "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+    "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
+    "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc"
+   ]
+  },
+  "prebuilt:uis-compile-listener.m/out0": {
+   "records": 2,
+   "pins": [
+    "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+    "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e"
+   ]
+  }
  }
 }

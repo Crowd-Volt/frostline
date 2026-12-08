@@ -531,6 +531,33 @@ class TheVariant(unittest.TestCase):
             self.result["tokenised"], 3
         )  # the two lists and the transfer manifest
 
+    def test_a_hash_in_a_name_a_link_or_an_archive_is_a_problem(self) -> None:
+        """REVIEW io4 M2: names, link targets and archive members were not read"""
+        h = self.hashes[2]
+        cases = {
+            "a file named by its hash": lambda: (
+                self.stage / f"stack/{h.upper()}.cer"
+            ).write_text("x"),
+            "a folder named by its hash": lambda: (self.stage / f"stack/{h}").mkdir(),
+            "a link to a hashed name": lambda: (self.stage / "stack/link").symlink_to(
+                f"Anchors/{h}.cer"
+            ),
+            "a zip": lambda: (self.stage / "stack/a.bin").write_bytes(
+                b"PK\x03\x04" + b"\0" * 40
+            ),
+            "a tar": lambda: (self.stage / "stack/a.dat").write_bytes(
+                b"\0" * 257 + b"ustar" + b"\0" * 250
+            ),
+        }
+        snapshot = self.top / "snapshot"
+        shutil.copytree(self.stage, snapshot, symlinks=True)
+        for name, change in cases.items():
+            with self.subTest(case=name):
+                shutil.rmtree(self.stage)
+                shutil.copytree(snapshot, self.stage, symlinks=True)
+                change()
+                self.assertEqual(len(self.problems()), 1, name)
+
     def test_the_variant_writes_no_bytecode_into_the_kit(self) -> None:
         self.assertEqual(list(self.stage.rglob("__pycache__")), [])
 
@@ -583,7 +610,9 @@ class TheVariant(unittest.TestCase):
         (self.stage / rel).write_bytes(today)
         self.assertEqual(
             self.problems(),
-            [f"{rel}: 1 Apple file hashes, 0 allowed (import_only_allow.json)"],
+            [
+                f"{rel}: 1 Apple file hashes beyond its allowance (import_only_allow.json)"
+            ],
         )
         # a mixed-case hash cannot come back byte for byte: it is left, and counted
         mixed = self.hashes[2][:32] + self.hashes[2][32:].upper()
@@ -595,7 +624,7 @@ class TheVariant(unittest.TestCase):
         self.assertEqual(
             self.problems(),
             [
-                "stack/tools/x.py: 1 Apple file hashes, 0 allowed (import_only_allow.json)"
+                "stack/tools/x.py: 1 Apple file hashes beyond its allowance (import_only_allow.json)"
             ],
         )
         # an upper-case token goes back upper case, a lower-case one lower case
@@ -765,13 +794,11 @@ class TheVariant(unittest.TestCase):
         source = "frostline/runtime/arm-x/host_scene.m"
         allow = self.top / "allow.json"
         allowed = {
-            "files": {
-                source: 2,
-                "prebuilt/"
-                + "1" * 64
-                + "/out0": 2,  # the 4.38.32 shape: by its old key
+            "files": {source: [h0, h1]},
+            "steps": {
+                "prebuilt:display-link/out0": {"records": 1, "pins": [h0, h1]},
+                "prebuilt-dnssd:build.json": {"records": 1, "pins": [h1]},
             },
-            "steps": {"prebuilt:display-link/out0": 2, "prebuilt-dnssd:build.json": 1},
         }
         allow.write_text(json.dumps(allowed))
         pinned = f'pinnedImage("A",@"{h0}") || pinnedImage("B",@"{h1}")\n'
@@ -815,7 +842,33 @@ class TheVariant(unittest.TestCase):
                 pinned.split("||")[1]
             ),
             "our code over its allowance": lambda: allow.write_text(
-                json.dumps({**allowed, "files": {source: 1}})
+                json.dumps({**allowed, "files": {source: [h0]}})
+            ),
+            # root 12-07: counts let a file swap a pin and a dropped record leave a spare share
+            "our code swaps a pin for another": lambda: (
+                (self.stage / source).write_text(pinned.replace(h1, h2)),
+                out.write_bytes(linked.replace(h1.encode(), h2.encode())),
+            ),
+            "a record of the step goes away": lambda: shutil.rmtree(out.parent),
+            "a record holds fewer pins than its step lists": lambda: out.write_bytes(
+                linked.replace(h1.encode(), b"0" * 8)
+            ),
+            "a listed file goes away": lambda: allow.write_text(
+                json.dumps({**allowed, "files": {source: [h0, h1], "x/gone.m": [h2]}})
+            ),
+            "a step lists one record more": lambda: allow.write_text(
+                json.dumps(
+                    {
+                        **allowed,
+                        "steps": {
+                            **allowed["steps"],
+                            "prebuilt:display-link/out0": {
+                                "records": 2,
+                                "pins": [h0, h1],
+                            },
+                        },
+                    }
+                )
             ),
             "a file named like a step": lambda: (
                 self.stage / "prebuilt:display-link" / "out0"
@@ -841,10 +894,15 @@ class TheVariant(unittest.TestCase):
             ],
             [],
         )
+        files, steps = KV.allowances(KV.ALLOW)
         self.assertEqual(
             shipped["total"],
-            sum(shipped["files"].values()) + sum(shipped["steps"].values()),
+            sum(map(len, files.values()))
+            + sum(n * len(pins) for n, pins in steps.values()),
         )
+        every = set().union(*files.values(), *(pins for _, pins in steps.values()))
+        self.assertEqual(shipped["distinct"], len(every))
+        self.assertTrue(all(re.fullmatch(rb"[0-9a-f]{64}", h) for h in every))
 
     def test_repin_keeps_the_derived_pins_and_repins_a_changed_runner(self) -> None:
         kit = self.top / "kit"
