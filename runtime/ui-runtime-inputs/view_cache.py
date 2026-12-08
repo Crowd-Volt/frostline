@@ -401,7 +401,7 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
 
 def _background_check(home, expected_identity, tree_identity, revoke, *, read_only=False):
     # lab 2 t174: the identity alone, not the whole stored record (46 MB of JSON, ~150 MiB decoded) for the 20 s the check waits
-    status = {'state': 'scheduled', 'delay_s': float(os.environ.get('FROSTLINE_VIEW_CHECK_DELAY_S', 20))}
+    status = {'state': 'scheduled', 'delay_s': 20.0}
 
     def run():
         time.sleep(status['delay_s'])

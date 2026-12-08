@@ -15,11 +15,11 @@ A namespace is removed only when ALL hold (otherwise it is kept and counted):
     owned by the caller's uid;
   - no mount point is at or below it (/proc/self/mountinfo): a mounted view or tmpfs is never walked;
   - no process has an argv token equal to it or under it (an argv ownership rule), or a cwd/root under it;
-  - stale only: it and its p/ were last modified at least FROSTLINE_NS_PRUNE_MIN_AGE_S ago (default 1800), so a
+  - stale only: it and its p/ were last modified at least 1800 s ago, so a
     namespace another tool has just created and not yet started anything in is never taken;
   - stale only: it is not the prefix namespace of a frostline session whose supervisor is alive (passed with --keep).
 Removal never crosses into another file system (lstat st_dev checked per entry). FROSTLINE_NS_PRUNE=off disables both.
-stale stops starting new removals after FROSTLINE_NS_PRUNE_BUDGET_S (default 20 s), so a launch never waits on a large backlog
+stale stops starting new removals after 20 s, so a launch never waits on a large backlog
 (MEASURED lab 4: the first prune of 2,097 namespaces, 342 of them full ~250 MB disk prefixes, took longer than 10 min); the rest
 is taken by later launches.
 Output: one JSON line."""
@@ -149,10 +149,10 @@ def main(argv):
             take(b)
     elif argv[:1] == ['stale']:
         keep = set(a.rstrip('/') for a in argv[1:] if a.startswith(R + '/'))
-        min_age = float(os.environ.get('FROSTLINE_NS_PRUNE_MIN_AGE_S', '1800'))
+        min_age = 1800.0
         names = sorted(n for n in os.listdir(R) if NS.fullmatch(n))
         out['before'] = len(names)
-        budget = time.monotonic() + float(os.environ.get('FROSTLINE_NS_PRUNE_BUDGET_S', '20'))
+        budget = time.monotonic() + 20.0
         for n in names:
             if time.monotonic() > budget:
                 out['budget_left'] = out.get('budget_left', 0) + 1

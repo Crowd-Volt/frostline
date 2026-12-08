@@ -17,8 +17,7 @@ RUN/frames-logs/
   <name>.tail       the last HEAD bytes, only when the file outgrew the head
   index.json        per file: bytes seen, kept, truncated, restarts (a relaunch starts frames/ again); the caps; errors
 
-Caps: FROSTLINE_FRAMELOGS_FILE_MB per file (default 4), FROSTLINE_FRAMELOGS_TOTAL_MB for the record (default 32),
-FROSTLINE_FRAMELOGS=off to disable.
+Caps: 4 MiB per file, 32 MiB for the record. FROSTLINE_FRAMELOGS=off to disable.
 
   python3 frostline_framelogs.py FRAMES OUT      one copy now (for scripts and for a look at a live device)
 """
@@ -91,18 +90,11 @@ def context_id(
     return fallback
 
 
-def _mb(name, default):
-    try:
-        return max(0.0, float(os.environ.get(name, default)))
-    except ValueError:
-        return float(default)
-
-
 class FrameLogs:
     def __init__(self, frames, out, file_cap=None, total_cap=None, period=PERIOD_S, clock=time.time):
         self.frames, self.out = Path(frames) if frames else None, Path(out)
-        self.file_cap = int(_mb('FROSTLINE_FRAMELOGS_FILE_MB', 4) * (1 << 20)) if file_cap is None else file_cap
-        self.total_cap = int(_mb('FROSTLINE_FRAMELOGS_TOTAL_MB', 32) * (1 << 20)) if total_cap is None else total_cap
+        self.file_cap = 4 << 20 if file_cap is None else file_cap
+        self.total_cap = 32 << 20 if total_cap is None else total_cap
         self.head = self.file_cap // 2
         self.period, self.clock = period, clock
         self.on = bool(self.frames) and os.environ.get('FROSTLINE_FRAMELOGS', 'on') != 'off' and self.file_cap > 0

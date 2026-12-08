@@ -7,8 +7,8 @@ now each was read with its own cap and one that was over it was silently left ou
   * a bigger one is shrunk by a whole factor (2, 3, 4, 6, 8: nearest pixel, so text stays crisp) until it fits, and the note says from
     what size to what size;
   * one that cannot fit, or cannot be read, is not inlined: the note says why and names the file on the box (the path fallback);
-  * a clip is a small animated PNG (APNG: up to 24 frames spread over the take, at most 240 px wide, up to CLIP_CAP bytes, default 1 MiB,
-    FROSTLINE_MCP_CLIP_CAP), shown as the first frame where a client cannot animate; a video file over VIDEO_CAP (2 MiB) is not embedded:
+  * a clip is a small animated PNG (APNG: up to 24 frames spread over the take, at most 240 px wide, up to CLIP_CAP bytes, 1 MiB),
+    shown as the first frame where a client cannot animate; a video file over VIDEO_CAP (2 MiB) is not embedded:
     its path is returned.
 
 Pure Python, standard library only (zlib and struct): the kit has no image library and may have no ffmpeg.
@@ -39,11 +39,11 @@ def image_cap():
 
 
 def clip_cap():
-    return _cap('FROSTLINE_MCP_CLIP_CAP', 1 << 20)
+    return 1 << 20
 
 
 def video_cap():
-    return _cap('FROSTLINE_MCP_VIDEO_CAP', 2 << 20)
+    return 2 << 20
 
 
 def _decode(data):

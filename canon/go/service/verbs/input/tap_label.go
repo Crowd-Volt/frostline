@@ -382,9 +382,8 @@ func (r *labelRun) wallMS(since time.Time) int64 {
 // settleAndTap waits for the screen under the node to stop moving, takes the node again from the settled screen, and taps it.
 func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Reply, error) {
 	out := &labelReply{}
-	credit := r.o.request.Call.Env["FROSTLINE_TAP_CREDIT"] != "0"
 	age, told := r.obs.LastChangeAge(ctx)
-	still := credit && told && age.Seconds() >= labelQuiet && !r.animationPending(ctx)
+	still := told && age.Seconds() >= labelQuiet && !r.animationPending(ctx)
 	if !r.noSettle && !still {
 		s := r.holdStill(ctx, w, node)
 		out.Settle = settleInfo{WaitedMS: s.waitedMS, Stable: s.stable}

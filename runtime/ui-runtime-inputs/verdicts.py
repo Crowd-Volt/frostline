@@ -47,13 +47,13 @@ VERSION = 2   # v2: tree verdicts; coldstart: the device is device_token(st_dev)
 CONTENT_DB = 'content-verdicts-v3.sqlite'   # file verdicts, one row per (device, inode), read one row at a time
 LOCAL_FS = frozenset({'ext4', 'ext3', 'ext2', 'xfs', 'btrfs', 'tmpfs', 'f2fs'})
 RACY_S = 2.0
-MAX_AGE_S = float(os.environ.get('FROSTLINE_VERDICT_MAX_AGE_S', 7 * 24 * 3600))
+MAX_AGE_S = 7 * 24 * 3600.0
 # launch CPU: file verdicts are an indexed table, so a launch reads only the rows it asks for. The earlier store was one marshal
 # of every file the machine had checked, loaded whole by every launch: MEASURED lab 6, 2026-11-26, 120,561 entries (18 MB),
 # 1.0 CPU-s to load, of which one launch asked for 655. A flush is one transaction (concurrent writers keep each other's rows).
 # Once per PRUNE_EVERY_S a flush deletes rows past MAX_AGE_S (never usable) and rows neither recorded nor used for UNUSED_S;
 # a used row's last use is written at most once per USE_LOG_S. A pruned live file is simply hashed again.
-UNUSED_S = float(os.environ.get('FROSTLINE_VERDICT_UNUSED_S', 3 * 24 * 3600))
+UNUSED_S = 3 * 24 * 3600.0
 USE_LOG_S = 3600.0
 PRUNE_EVERY_S = 3600.0
 # A lock held by someone else (another launch's flush, or any process that can open the file read-only) must cost a launch

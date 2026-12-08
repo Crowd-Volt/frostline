@@ -45,14 +45,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(os.environ.get("FROSTLINE_KSM_SYSFS", "/sys/kernel/mm/ksm"))
-UNIT = Path(
-    os.environ.get("FROSTLINE_KSM_UNIT", "/etc/systemd/system/frostline-ksm.service")
-)
-TEAM_OPTIN = Path(os.environ.get("FROSTLINE_KSM_TEAM_OPTIN", "/etc/frostline/ksm-team"))
-PRIOR = Path(os.environ.get("FROSTLINE_KSM_PRIOR", "/etc/frostline/ksm-prior.json"))
-PROC = Path(os.environ.get("FROSTLINE_KSM_PROC", "/proc"))
-MEMINFO = Path(os.environ.get("FROSTLINE_KSM_MEMINFO", "/proc/meminfo"))
+ROOT = Path("/sys/kernel/mm/ksm")
+UNIT = Path("/etc/systemd/system/frostline-ksm.service")
+TEAM_OPTIN = Path("/etc/frostline/ksm-team")
+PRIOR = Path("/etc/frostline/ksm-prior.json")
+PROC = Path("/proc")
+MEMINFO = Path("/proc/meminfo")
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 KEYS = (
     "run",

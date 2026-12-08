@@ -53,7 +53,7 @@ STATS_MAGIC = 0x53444C46  # 'FLDS'
 STATS = struct.Struct("<IIQQQQ")  # magic, version, seq, rendered, unchanged, requests
 BEAT_S = 0.5
 POKE_S = 0.2
-FRESH_TIMEOUT_S = float(os.environ.get("FROSTLINE_FRESH_FRAME_TIMEOUT_S") or 3.0)
+FRESH_TIMEOUT_S = 3.0
 _M64 = (1 << 64) - 1
 
 

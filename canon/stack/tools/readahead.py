@@ -77,10 +77,10 @@ import time
 
 PAGE = os.sysconf('SC_PAGE_SIZE')
 BUDGET = int(os.environ.get('FROSTLINE_READAHEAD_BUDGET', 1536 << 20))
-DEADLINE = float(os.environ.get('FROSTLINE_READAHEAD_DEADLINE_S', 60))
+DEADLINE = 60.0
 # REVIEW-1415: the boot CLI's hard alarm fires this long after the soft DEADLINE, so a replay that stops at the deadline
 # still prints its result line and exits 0 (an alarm armed at exactly DEADLINE always won and the line was lost)
-HARD_GRACE = float(os.environ.get('FROSTLINE_READAHEAD_HARD_GRACE_S', 5))
+HARD_GRACE = 5.0
 MERGE_GAP = 32 * PAGE
 
 
@@ -268,21 +268,20 @@ def replay(directory, key):
 
 # ---- lab 4 L4-0081: first-touch order record and ordered replay -------------------------------------------------------
 
-SAMPLE = float(os.environ.get('FROSTLINE_READAHEAD_SAMPLE_MS', 40)) / 1000
-TAIL = float(os.environ.get('FROSTLINE_READAHEAD_TAIL_S', 2))
-TRACE_DEADLINE = float(os.environ.get('FROSTLINE_READAHEAD_TRACE_DEADLINE_S', 240))
+SAMPLE = 0.04
+TAIL = 2.0
+TRACE_DEADLINE = 240.0
 QD = max(1, int(os.environ.get('FROSTLINE_READAHEAD_QD', 2)))   # MEASURED: 2 x 256 KiB keeps the disk at its sequential rate; more queue depth only delays the launch's own reads
 CHUNK = max(PAGE, int(os.environ.get('FROSTLINE_READAHEAD_CHUNK_KB', 256)) << 10)
-IOPRIO = os.environ.get('FROSTLINE_READAHEAD_IOPRIO', 'idle')
-META_THREADS = max(0, int(os.environ.get('FROSTLINE_READAHEAD_META_THREADS', 4)))
+META_THREADS = 4
 # lab 4 L4-0136: on a warm host (the record's pages already in the page cache) the replay still opened, stat'ed and cachestat'ed
 # every recorded range (~10k) and lstat'ed every entry of the recorded directories (~1.4k), next to the launch's own first-UI
 # work (MEASURED: 0.44-0.91 s wall, 0.7-1.1 s CPU, the directory walk 0.35-0.6 s of it). A sample of WARM_SAMPLE ranges
 # spread over the record decides first: at least WARM_SKIP of its bytes resident -> nothing
-# else is done ('warm_skip'). 'off' turns the check off.
-WARM_SKIP = os.environ.get('FROSTLINE_READAHEAD_WARM_SKIP', '0.9')   # MEASURED warm samples 0.945-1.0; the rest faults on demand
+# else is done ('warm_skip').
+WARM_SKIP = 0.9   # MEASURED warm samples 0.945-1.0; the rest faults on demand
 WARM_SAMPLE = 96
-META_LEAD_MS = int(os.environ.get('FROSTLINE_READAHEAD_META_LEAD_MS', 500))
+META_LEAD_MS = 500
 BUCKET_MS = 200
 _SKIP = ('/proc/', '/sys/', '/dev/', '/run/user/', '/memfd:')
 _libc = ctypes.CDLL(None, use_errno=True)
@@ -744,7 +743,7 @@ def working_set(record: str | Path, limit: int = 10) -> dict[str, object]:
             'largest': ranked[:limit]}
 
 
-FRESH_IDENT_MIN = float(os.environ.get('FROSTLINE_READAHEAD_FRESH_MIN', 0.75))   # L4-0133: share of a record's bytes
+FRESH_IDENT_MIN = 0.75   # L4-0133: share of a record's bytes
 
 
 CACHE_BASE = 'dyld_sim_shared_cache_arm64'
@@ -907,7 +906,7 @@ _IOPRIO_SET = {'aarch64': 30, 'arm64': 30, 'x86_64': 251}
 def _io_idle():
     """IOPRIO_CLASS_IDLE for this process (no privilege needed): the block layer dispatches the launch's own reads first"""
     nr = _IOPRIO_SET.get(os.uname().machine)
-    if IOPRIO != 'idle' or nr is None:
+    if nr is None:
         return False
     return _libc.syscall(nr, 1, 0, 3 << 13) == 0   # IOPRIO_WHO_PROCESS, self, IOPRIO_CLASS_IDLE
 
@@ -956,11 +955,8 @@ def _warm_sample(jobs):
     """lab 4 L4-0136: the resident share of WARM_SAMPLE ranges spread evenly over the record's jobs, by bytes. Each range is
     probed at its first and last page with preadv2(RWF_NOWAIT), which reads only what is already in the page cache (EAGAIN
     otherwise) and, unlike cachestat and mincore, answers for files the caller cannot write. Files whose identity changed or that
-    are gone are left out, as the replay skips them. None when the check is off or RWF_NOWAIT is missing."""
-    try:
-        limit = float(WARM_SKIP)
-    except ValueError:
-        return None
+    are gone are left out, as the replay skips them. None when RWF_NOWAIT is missing."""
+    limit = WARM_SKIP
     flag = getattr(os, 'RWF_NOWAIT', None)
     if not jobs or flag is None:
         return None
@@ -1009,9 +1005,9 @@ KBD_KIND = 'first-keyboard'
 # MEASURED lab 3 (11-25): profiles of 36.8-61.9 MB (the window ending at the key's echo); 115-150 MB when Settings' search work was
 # in the window. A window larger than this recorded something besides a keyboard, and is not kept (REVIEW-1547 5a: 64 MiB left
 # little headroom over 61.9 MB).
-KBD_LIMIT = int(os.environ.get('FROSTLINE_READAHEAD_KBD_LIMIT', 96 << 20))
+KBD_LIMIT = 96 << 20
 KBD_GAP = 16 * PAGE   # fault-around maps 64 KiB; a smaller gap would only split reads the disk serves in one
-KBD_SAMPLE_S = float(os.environ.get('FROSTLINE_READAHEAD_KBD_SAMPLE_MS', 250)) / 1000
+KBD_SAMPLE_S = 0.25
 KBD_KEEP = 4
 KBD_NAME = re.compile(r'k[a-f0-9]{31}\.kbd\.marshal')
 KITS_FILE = 'kit-generations.json'   # runtime/ui-runtime-inputs/dyld_cache.py: {kit id: {"key", "at"}} written at admission
@@ -1628,12 +1624,12 @@ def main():
         os.nice(19)
         print(json.dumps(replay(sys.argv[2], sys.argv[3])), flush=True)
     elif cmd == 'replay-order':   # L4-0081
-        os.nice(int(os.environ.get('FROSTLINE_READAHEAD_NICE', 10)))
+        os.nice(10)
         print(json.dumps(replay_order(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] if len(sys.argv) > 5 else None)), flush=True)
     elif cmd == 'trace':   # L4-0081
         # L4-0139: nice 10 (the launch's own priority), not 19: a nice 19 host job starved the tracer's samples and its stop
-        # (an add's recording waits for the tracer). FROSTLINE_READAHEAD_TRACE_NICE overrides.
-        os.nice(int(os.environ.get('FROSTLINE_READAHEAD_TRACE_NICE', 10)))
+        # (an add's recording waits for the tracer).
+        os.nice(10)
         print(json.dumps(trace(sys.argv[2], sys.argv[3], sys.argv[4:])), flush=True)
     elif cmd == 'coverage':   # L4-0117
         print(json.dumps(coverage(sys.argv[2], sys.argv[3:])), flush=True)

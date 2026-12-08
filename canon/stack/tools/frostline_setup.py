@@ -1266,7 +1266,7 @@ def start_lab2_check():
         try:
             # canon4.34 (install <= 600 s): one parallel walk in processes first (warm_processes), so the verify's own walks
             # (the custody find and base_layer.verify's stat digest) run on warm inodes; threads only if that is unavailable
-            n = warm_processes(LAB2_VERIFY['root']) if os.environ.get('FROSTLINE_SETUP_WARM') != 'threads' else None
+            n = warm_processes(LAB2_VERIFY['root'])
             chk['warm_mode'] = 'processes' if n is not None else 'threads'
             chk['n'] = n if n is not None else warm_metadata(LAB2_VERIFY['root'])
         except Exception as e:   # noqa: BLE001 - only a cache warmer
@@ -1687,7 +1687,7 @@ def export_state(a, ui):
     layer = rt / key
     out = a.export_state
     zstd = _zstd()
-    level = int(os.environ.get('FROSTLINE_EXPORT_LEVEL', '3'))
+    level = 3
     t0 = time.monotonic()
     with cache_lock(cache):
         prov_path = rt / (key + '.setup.json')

@@ -31,8 +31,6 @@ OFF_NEXT = {
     "setup": RELAUNCH,
 }
 
-FRAME_STEP_ENV = "FROSTLINE_FRAME_STEP_TAKE"
-
 
 def launch_run(cli: ModuleType | SimpleNamespace, s: dict[str, Any]) -> Path | None:
     """the runner's own run directory of this session's launch, or None (frame control lives in frame_ctl, not here)"""
@@ -158,7 +156,6 @@ def frame_step_hold(
     holds the clock the app's observer cannot answer (it polls on device time), so an input verb writes its plan and returns:
     no tree, no settle, no injector wait; the take picks the plan up at its next step (MEASURED lab 3: a tap during a paused
     take waited out the 10 s tree timeout and filed a stall snapshot)."""
-    rid = os.environ.get(FRAME_STEP_ENV)
     ctl = frame_ctl(cli, s, quiet=True)
     found = None
     if ctl:
@@ -186,8 +183,6 @@ def frame_step_hold(
         found is not None and frame_runner_alive(cli, s) is False
     ):  # review of #1284 (finding 2): a dead runner's status holds nothing
         found = None
-    if found is None and rid:
-        found = {"id": rid, "state": "paused"}
     return found
 
 

@@ -164,7 +164,7 @@ def main():
     started = time.monotonic()
     assert re.fullmatch(r'dn-[0-9a-f]{8}', args.prefix.parent.name) and args.prefix.name == 'p', 'prefix shape'
     assert re.fullmatch(r'task7-dn-[0-9a-f]{8}', args.out.parent.name), 'output shape'
-    if args.kit_store is not None and os.environ.get('FROSTLINE_DNSSD_KIT', 'on') != 'off':
+    if args.kit_store is not None:
         kkey, _ = kit_key(args.build_py)
         khome = args.kit_store / kkey
         if (khome / 'template.json').is_file():
