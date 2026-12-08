@@ -15,7 +15,8 @@ descriptor's pins.base_layer.inventory_sha256) and seals it; DESIGN-import-only.
 `import-only` changes the kit:
   * removes the download route: frostline_fetch.py, frostline_stream.py, frostline_apfs.py, kit_native_prebuilt.py (build time
     only; it reads frostline_stream), the vendored ipsw, the pinned manifests and APFS layouts, tools.json's ipsw and Apple root
-    CA rows, and each runtime descriptor's download facts (runtime_descriptor.DOWNLOAD_FIELDS);
+    CA rows, and each runtime descriptor's download facts (runtime_descriptor.DOWNLOAD_FIELDS); a descriptor that pins no
+    fingerprint (no import can use it: iOS 27.2) is removed whole;
   * carries its own THIRD-PARTY-NOTICES (canon/stack/legal/THIRD-PARTY-NOTICES.import-only, which gen_legal.py writes beside
     the download kit's from components.json): no download-route component, file or claim;
   * tokenises the files that list Apple files with their hashes (TOKENISED): every sha256 of a file of the sealed runtime
@@ -196,9 +197,11 @@ def make_import_only(stage: Path, layer_inventory: Path) -> dict:
         table['tools'].pop(name, None)
     tools.write_text(json.dumps(table, indent=2) + '\n')
     rd = descriptor_module(stage)
-    for p in sorted((stage / 'stack/runtimes').glob('*.json')):
-        d = json.loads(p.read_text())
-        if d.get('kind') == 'frostline-runtime-descriptor':
+    for p, d in descriptors(stage):
+        if not importable(d):
+            p.unlink()
+            removed.append(str(p.relative_to(stage)))
+        else:
             p.write_text(json.dumps(rd.strip_download(d), indent=2) + '\n')
     strip_xcode(stage)
     tokens = {}
@@ -214,6 +217,17 @@ def make_import_only(stage: Path, layer_inventory: Path) -> dict:
                                             'inventory_rows': len(hashes), 'files': tokens}, indent=1, sort_keys=True) + '\n')
     import_only_notices(stage)   # last: a run that failed before this can run again
     return {'removed': len(removed), 'tokenised': len(tokens), 'tokens': sum(t['tokens'] for t in tokens.values())}
+
+
+def importable(descriptor: dict) -> bool:
+    """Setup imports a runtime only by its fingerprint (pins.base_layer.inventory_sha256): a descriptor without one (iOS 27.2,
+    partial) serves no import-only kit, and its pins (27.2's trampolines file hash) would ship for nothing."""
+    return bool(((descriptor.get('pins') or {}).get('base_layer') or {}).get('inventory_sha256'))
+
+
+def descriptors(kit: Path) -> list:
+    out = [(p, json.loads(p.read_text())) for p in sorted((kit / 'stack/runtimes').glob('*.json'))]
+    return [(p, d) for p, d in out if d.get('kind') == 'frostline-runtime-descriptor']
 
 
 def import_only_notices(stage: Path, write: bool = True) -> None:
@@ -361,6 +375,8 @@ def check(kit: Path, apple_manifests=(), route: str = 'import-only') -> list[str
     if route == 'download':
         return ['%s: not a download descriptor' % n for n, r in routes.items() if r is not True]
     problems += ['stack/runtimes/%s: carries download facts' % n for n, r in routes.items() if r is not False]
+    problems += ['stack/runtimes/%s: pins no fingerprint, so no import can use it (kit_variant drops it)' % p.name
+                 for p, d in descriptors(kit) if not importable(d)]
     problems += ['%s: part of the download route' % rel for rel in DROP_FILES if (kit / rel).exists()]
     problems += ['%s: part of the download route' % rel for rel in DROP_TREES if (kit / rel).exists()]
     table = json.loads((kit / 'stack/setup/tools.json').read_text())['tools']

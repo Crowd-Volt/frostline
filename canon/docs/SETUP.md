@@ -114,7 +114,8 @@ Every import is checked with no manifest, in every kit (`inspect_import`):
   of 50 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); INSTALL.md lists the rest of what
   it holds of Apple's.
 - the iOS 27.2 runtime pins no fingerprint, so neither kit imports it from a folder (`inspect_import` says the kit pins no
-  fingerprint for it); before the fingerprint check the download kit accepted that import against the manifest.
+  fingerprint for it); before the fingerprint check the download kit accepted that import against the manifest. The
+  import-only kit does not carry its descriptor at all (`kit_variant.py` drops a descriptor that pins no fingerprint).
 The runtime's shared-cache builder and order files, taken from the `.dmg` or from beside a `.simruntime`'s RuntimeRoot,
 are checked by one pinned digest (`pins.runtime_tools.sha256`). `--export`/`--import` and `--import-image` rebuild the
 runtime from the pinned manifest, so they work with the download kit only.
