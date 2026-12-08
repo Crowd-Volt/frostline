@@ -61,10 +61,18 @@ class ScreenScaleAuto(unittest.TestCase):
             self.assertEqual(s, 1, why)
             self.assertIn('SpriteKit', why)
 
-    def test_games_category_is_1x(self):
+    def test_games_category_alone_is_3x(self):
+        """parity-ui: a games category without a GPU-canvas link is a UIKit screen (Gearboy): told 3x as on the Mac"""
         with tempfile.TemporaryDirectory() as d:
             app = bundle(d)
             (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'X', 'LSApplicationCategoryType': 'public.app-category.puzzle-games'}))
+            self.assertEqual(launch.screen_scale_auto(app)[0], 3)
+
+    def test_games_category_with_gl_link_is_1x(self):
+        """the GL link decides, not the category (Moonlight: OpenGLES, no SwiftUI)"""
+        with tempfile.TemporaryDirectory() as d:
+            app = bundle(d, macho(['/System/Library/Frameworks/OpenGLES.framework/OpenGLES']))
+            (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'X', 'LSApplicationCategoryType': 'public.app-category.games'}))
             self.assertEqual(launch.screen_scale_auto(app)[0], 1)
 
     def test_mapkit_link_stays_3x(self):
@@ -111,11 +119,12 @@ class ScreenScaleAuto(unittest.TestCase):
                          '/System/Library/Frameworks/SwiftUI.framework/SwiftUI'])
             self.assertEqual(launch.screen_scale_auto(bundle(d, exe))[0], 3)
 
-    def test_swiftui_link_does_not_lift_a_games_category(self):
+    def test_games_category_with_swiftui_and_gl_is_3x(self):
+        """parity-ui: RetroArch (games category; GLKit/OpenGLES beside SwiftUI) sizes its UI from physical pixels: 3x as on the Mac"""
         with tempfile.TemporaryDirectory() as d:
             app = bundle(d, macho(['/System/Library/Frameworks/OpenGLES.framework/OpenGLES', '/System/Library/Frameworks/SwiftUI.framework/SwiftUI']))
             (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'X', 'LSApplicationCategoryType': 'public.app-category.games'}))
-            self.assertEqual(launch.screen_scale_auto(app)[0], 1)
+            self.assertEqual(launch.screen_scale_auto(app)[0], 3)
 
     def test_swiftui_in_another_image_does_not_lift_the_rule(self):
         """the SwiftUI link must be in the image that links the GL framework (a top-level dylib beside a GL-only executable)"""

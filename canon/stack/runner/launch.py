@@ -1481,21 +1481,16 @@ def screen_scale_auto(app):
     WebKit draw backing stores at 3x and DisplayHost's composite samples them into its 1x framebuffer (MEASURED lab 3 v126 c438s:
     first UI +0.19 s median over 16 apps, composite +1.1-1.4 ms per frame, 3-4 % fewer frames while scrolling). An app whose
     whole screen is one GPU canvas sizes that drawable by the scale too (9x the pixels at 3x: SceneKit on Metal 60 -> 17 fps,
-    lab 3 v125), so it is told 1x when that is certain from the bundle: it embeds Flutter, declares a games category
-    (LSApplicationCategoryType), or its own code (the main executable and its top-level dylibs) links SpriteKit, GLKit or
-    OpenGLES in an image that does not link SwiftUI. Compose (Skiko) is 3x (MEASURED lab 3 r10, 7 apps). Linking SceneKit or Metal, or importing MTLCreateSystemDefaultDevice, is NOT enough: UIKit apps do it for one view
+    lab 3 v125), so it is told 1x when that is certain from the bundle: it embeds Flutter, or its own code (the main executable
+    and its top-level dylibs) links SpriteKit, GLKit or OpenGLES in an image that does not link SwiftUI. An App Store games
+    category is NOT enough (parity-ui 12-06, MEASURED lab 4): an app told 1x sees a 402 x 874 px screen, and one that sizes its UI
+    from physical pixels draws it differently from the Mac (RetroArch picks 163 dpi below 2208 px, 81 above: its whole UI 2x,
+    6 board steps); Gearboy and Moonlight are UIKit screens that cost the same at 3x (0.6 % CPU at either scale). Compose (Skiko) is 3x (MEASURED lab 3 r10, 7 apps). Linking SceneKit or Metal, or importing MTLCreateSystemDefaultDevice, is NOT enough: UIKit apps do it for one view
     (MEASURED v126: SwiftHub links SceneKit, BikeShare and Organic Maps import a Metal device, Home Assistant/Wikipedia/Go Map
-    embed WebRTC/Rive/MapLibre). A Metal or SceneKit game without a games category runs at 3x unless launched with --scale 1."""
-    import plistlib
+    embed WebRTC/Rive/MapLibre). A Metal or SceneKit game runs at 3x unless launched with --scale 1."""
     app = Path(app)
     if (app / 'Frameworks/Flutter.framework/Flutter').is_file():
         return 1, 'whole-screen GPU canvas: Flutter.framework'
-    try:
-        cat = str(plistlib.loads((app / 'Info.plist').read_bytes()).get('LSApplicationCategoryType') or '')
-    except Exception:   # noqa: BLE001
-        cat = ''
-    if cat == 'public.app-category.games' or cat.endswith('-games'):
-        return 1, 'whole-screen GPU canvas: games category (%s)' % cat
     own = [x for x in _bundle_execs(app) if x.parent == app]
     # lab 3 v128: an app on a deferred-content script stack (frostline_markers.py) draws with UIKit; its OpenGLES link is a
     # module's view (a GL view module in DemoApp and Streamyfin, MEASURED). DemoApp at 3x: the core flow (share sheet)
