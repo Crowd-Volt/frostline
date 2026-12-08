@@ -8,12 +8,19 @@
 
 struct linux_siginfo { int si_signo; int si_errno; int si_code; int pad[29]; };
 typedef unsigned long long linux_sigset_t;
+#if defined(__aarch64__)
+/* the Linux arm64 frame (D311): uc_sigmask right after uc_stack, then the rest of the 128-byte sigset, then the
+ * 16-aligned mcontext */
+struct linux_ucontext { unsigned long uc_flags; void* uc_link; struct { void* sp; int flags; unsigned long size; } uc_stack;
+	linux_sigset_t uc_sigmask; unsigned char __unused[128 - sizeof(linux_sigset_t)];
+	unsigned char uc_mcontext[4384] __attribute__((aligned(16))); };
+_Static_assert(offsetof(struct linux_ucontext, uc_sigmask) == 40, "Linux arm64 ucontext layout");
+_Static_assert(offsetof(struct linux_ucontext, uc_mcontext) == 176, "Linux arm64 ucontext layout");
+#else
 struct linux_ucontext { unsigned long uc_flags; void* uc_link; struct { void* sp; int flags; unsigned long size; } uc_stack;
 	unsigned char uc_mcontext[256]; linux_sigset_t uc_sigmask; };   /* x86_64 */
-/* the Linux arm64 frame, as sigexc.c declares it: uc_sigmask right after uc_stack */
-struct linux_a64_ucontext { unsigned long uc_flags; void* uc_link; struct { void* ss_sp; int ss_flags; unsigned long ss_size; } uc_stack;
-	unsigned long long uc_sigmask; };
-_Static_assert(offsetof(struct linux_a64_ucontext, uc_sigmask) == 40, "Linux arm64 ucontext layout");
+_Static_assert(offsetof(struct linux_ucontext, uc_sigmask) == 296, "Linux x86_64 ucontext layout");
+#endif
 typedef void linux_sig_handler(int, void*, void*);
 struct linux_sigaction { linux_sig_handler* sa_sigaction; unsigned long sa_flags; void (*sa_restorer)(void); linux_sigset_t sa_mask; };
 #define LINUX_SA_RESTORER 0x04000000
