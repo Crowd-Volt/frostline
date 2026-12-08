@@ -49,11 +49,42 @@ Details: [INSTALL.md](INSTALL.md).
 **You want iOS tests in CI.** Copy [the GitHub Actions workflow](canon/ci/examples/ios-on-linux/): your app is built on a
 macOS runner, then its XCUITests and a scripted agent drive run on a hosted Linux arm64 runner.
 
+## What works
+
+Frostline's main targets are React Native/Expo, SwiftUI, UIKit and Flutter apps, plus web and hybrid apps. Most React
+Native/Expo, SwiftUI, UIKit, web and hybrid apps work today. Flutter, Kotlin Multiplatform and .NET apps launch and respond,
+but fewer of their steps match the Mac. 3D, Metal and games, maps and some other areas are partial and still being worked
+on. The camera has no feed yet.
+
+Figures are from 2026-12-07. "Respond" means the app launches and responds to input in both of two launch-ladder runs. "Match" means at
+least 80% of an app's scripted steps match Apple's simulator on a Mac. Board figures are from alpha-4.38.32. React Native
+corpus figures are from alpha-4.38.33.
+
+| App kind | Status | Measured | Known gaps |
+|---|---|---|---|
+| React Native / Expo | works | Board apps: 6 of 6 respond, 5 of 6 match, 89.6% of steps match. A separate corpus of 10 open-source apps (alpha-4.38.33): 10 of 10 reach the right first screen in 8.5–12.7 s, 7 of 10 pass their core flow in both runs with no app-side failure, and none crashed in 26 runs | React Native Skia runtime-effect shaders draw blank. Rocket.Chat (3 runs) and the React Native Skia example (2 runs) crashed during or after board tests. Maps untested. 4 of the 10 corpus apps were built on Linux; the others were built on a Mac |
+| SwiftUI | works | 21 of 21 respond, 14 of 21 match, 81.2% of steps match | The misses include MapKit, material (blur) effects, layout, and live data or failures on the Mac side of the comparison |
+| UIKit | works | 11 of 11 respond, 8 of 11 match, 85.1% of steps match | Text metrics (Runestone), landscape (Moonlight), capture timing |
+| Flutter | partial | 9 of 9 respond, 4 of 9 match, 57.3% of steps match | Most misses look like live data that differs from the Mac reference (inferred, not proven): Hacki, Thunder, Saber. Immich and AppFlowy are capture timing. 5 Flutter app runs crashed during or after the test |
+| Web and hybrid (Capacitor, Ionic, Tauri, Toga) | works | 7 of 7 respond, 5 of 7 match, 91.1% of steps match | WebGL is off until an app first asks for it |
+| Kotlin Multiplatform, .NET | partial | KMP/Compose: 7 of 7 tested respond, 3 of 8 match. .NET: 2 of 3 respond, 2 of 3 match | Avalonia is not running 10 s after launch. Most KMP misses are live data (inferred). 4 KMP app runs crashed during or after the test |
+| 3D, Metal, games (SceneKit, RealityKit, SpriteKit, Bevy, emulators) | partial | 9 of 12 respond | Metal is drawn in software on the CPU. An app that links only SceneKit falls back to OpenGL and draws wrongly. RealityKit models are missing (VRMKit). Glide's UI tests never start (the accessibility handshake). Some Bevy scenes and a LÖVE game do not draw; RetroArch draws at the wrong scale. Video in a Metal scene can stall at 3x |
+| Maps (MapKit) | partial | Map captures that still showed the loading grid (3 map apps, 5 passes each): 18 of 40 before the fix now in alpha-4.38.33, 1 of 40 with it | alpha-4.38.33 has not had a full board yet. No React Native maps app tested |
+| Camera | not yet | Camera and microphone permission prompts work (1 app) | No camera feed |
+
+On the alpha-4.38.32 board, an app crashed during or after its test in 21 of 161 app runs (8 of them after every step had
+passed). This happened across Flutter, Kotlin Multiplatform, React Native, SwiftUI, game and two other apps, and two crash signatures
+account for 16 of the 21.
+
+These are the step board (77 apps, two runs each, with a third run where the first two differed) and the corpus. Some apps are compared by first screen only and are
+counted in the launch ladder below. Fixes that are built but not released are not counted here.
+Everything that does not work yet: [canon/docs/ALPHA-KNOWN-ISSUES.md](canon/docs/ALPHA-KNOWN-ISSUES.md).
+
 ## Status and limits
 
 This is a 0.1 preview. Compatibility, speed and density figures:
 
-Frostline is measured against Apple's iOS 26.5 Simulator on a Mac: the same apps and the same scripted taps, compared by screenshot and accessibility tree. On alpha-4.38.12, 75–77% of comparable steps across 77 apps match the Mac (two full runs: 77.2% and 74.8%; steps spoiled by live content or capture timing are not counted, and counting them as misses gives 69–73%). In a separate ladder of 104 apps, 98–100 launch and stay up, 95–98 respond to input, and the first screen matches the Mac for 44–51 of the 74 apps with a reference capture. The biggest sources of difference are live server data, maps, some graphics engines, and screens captured before an app finishes drawing.
+Frostline is measured against Apple's iOS 26.5 Simulator on a Mac: the same apps and the same scripted taps, compared by screenshot and accessibility tree. On alpha-4.38.32 (2026-12-07), 75.0% and 76.3% of comparable steps across 77 apps match the Mac in two full runs (steps spoiled by live content or capture timing are not counted; an all-black capture is never counted as a match; the blank-capture fix is applied to the recorded scores). Counting every compared step, 70.2% (416 of 593) match in both runs; three one-off infrastructure failures (CodeApp, SwiftRadio, AppFlowy) cost that figure about 3 points. In a separate ladder of 104 apps, 100 launch and stay up, 97 respond to input, and the first screen matches the Mac for 47 of the 74 apps with a reference capture. The biggest sources of difference are live server data and other faults on the Mac reference side, screens captured before an app finishes drawing, layout at some screen scales, some graphics engines, and maps.
 
 Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04, kernel 7.0, software rendering, shared dyld cache ready). Idle figures are from alpha-4.38.18, two runs per point: a light UIKit app (Bark) uses 906 MiB PSS for one device, and 348 and 307 MiB PSS per device at 8 and 16 idle devices (about 400 MiB per device of actual box RAM, counting tmpfs and kernel page tables; 7.5 GiB of box RAM in use at 16 devices). Each idle device takes 0.011–0.026 cores and 200–350 kernel wakeups a second (3.8% of total host CPU at 16 idle devices, `frostline-core` included). Launching Bark takes 6.4 s alone (warm or `--clear-state`), about 6.8 s beside 3 or 7 idle devices under `--cpus auto` (a launch uses every CPU until it is ready; 8.0–8.8 s on 4.38.18, which does not have that yet), and 13–16 s until all are ready for 8 launches at once. By default Frostline allows one device per vCPU, up to what memory holds at 1.5 GiB each after 2 GiB: 8 on this host (alpha-4.38.21 and earlier allow 5; `FROSTLINE_MAX_DEVICES` changes it), and one non-root account holds at most max(8, 2 × devices up) calls at once, never more than 24. Under continuous back-to-back UI driving (`tap`, `look`, `swipe`), measured by an independent verification on a 4.38.12-based build, 8 vCPUs saturate at about 8 active light devices (peak 6.1 operations a second, `tap` p95 2.0 s; up to 32 idle devices fit in RAM), while a heavier Flutter app (LocalSend, about 850–890 MiB of box RAM per device; its home screen animates all the time, so it takes about 1 idle core alone and 0.15–0.17 per device at 16) saturates the host at 4–8 active devices (14.8 GiB of RAM and 32–36% CPU with 16 idle).
 
