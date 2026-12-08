@@ -311,6 +311,35 @@ func TestWaitForCacheReadyNamesAnUncachedXCUITestView(t *testing.T) {
 	}
 }
 
+func TestWaitForCacheReadyRefusesAFailedBuildOverAnAdmittedKey(t *testing.T) {
+	t.Parallel()
+	// 12-07 golden 4.38.33 and lab 8: the build published its generation (the key is admitted) and then failed; the wait answered ok.
+	steps := map[string]map[string]json.RawMessage{"background": {
+		"background": json.RawMessage(`{"job":null,"running":false,"queued":false}`),
+		"shared_cache": json.RawMessage(`{"background":"failed","admitted_key":"k1","reason":"the warm-up did not reach ready",` +
+			`"next":"frostline setup   (retry)"}`),
+		"ready": json.RawMessage(`true`), "devices_up": json.RawMessage(`0`)}}
+	r := newWaitRig(t, nil, os.ErrNotExist, steps)
+	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":60}`)
+	msg, _ := obj["message"].(string)
+	if o.Code != 1 || obj["why"] != "cache-failed" || obj["next"] != "frostline setup   (retry)" ||
+		!strings.Contains(msg, "the warm-up did not reach ready") || !strings.Contains(msg, "failed") {
+		t.Fatalf("%+v %q", o, text)
+	}
+	// no next from the runtime: the retry is named
+	setBackground(steps, "shared_cache", json.RawMessage(`{"background":"failed","admitted_key":"k1"}`))
+	r = newWaitRig(t, nil, os.ErrNotExist, steps)
+	if o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":60}`); o.Code != 1 || obj["why"] != "cache-failed" || obj["next"] != cacheRetry {
+		t.Fatalf("%+v %q", o, text)
+	}
+	// a retry is running: the wait waits for it
+	setBackground(steps, "background", json.RawMessage(`{"job":"shared-cache build","running":true,"build_running":true,"queued":false}`))
+	r = newWaitRig(t, nil, os.ErrNotExist, steps)
+	if o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":3}`); o.Code != 5 || obj["why"] == "cache-failed" {
+		t.Fatalf("%+v %q", o, text)
+	}
+}
+
 func TestWaitForCacheReadyWithNoBuildSaysSo(t *testing.T) {
 	t.Parallel()
 	steps := map[string]map[string]json.RawMessage{"background": {

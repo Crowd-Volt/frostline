@@ -41,6 +41,7 @@ class CacheFailure(unittest.TestCase):
             F, R=root, AGENT_ROOT=root, BG_RECORD=root / 'bgcache.json', BG_WANT=root / 'bgcache.want',
             BG_STARTING=root / 'bgcache.starting', BG_HOLDER=root / 'bgcache.holder', BG_LOCK=root / 'bgcache.lock',
             INSTALLED=True, DEVICE=None, read_session=lambda: None, stored_sessions=lambda: {},
+            BG_RETRY_PAUSE_S=0.05,   # a refused launch is looked at again at once here
         )
         patches.start()
         self.addCleanup(patches.stop)
@@ -227,6 +228,26 @@ class CacheFailure(unittest.TestCase):
                 with mock.patch.object(F, '_admitted_shared_cache', return_value=None):
                     self.assertEqual(F._shared_cache_state()['background'], 'failed')
 
+    def test_setup_worker_watches_a_warm_up_that_is_still_launching(self) -> None:
+        # MEASURED lab 3 12-08 04:36Z: a worker stopped mid-launch (as an installer does) left its warm-up `launching`; the next
+        # worker's early check and its busy refusal both skipped it (only booting/ready counted), so it recorded failed in 0.7 s and
+        # the warm-up stayed live, watched by nobody, for its 23 minutes
+        for state in ('launching', 'launch-pending', 'relaunching'):
+            for case, early in (('live at the early check', True), ('seen at the busy refusal', False)):
+                with self.subTest(state=state, case=case):
+                    self.tearDown_record()
+                    doc = self.root / 'devices' / F.BG_DEVICE / 'session.json'
+
+                    def drawn(doc: Path = doc) -> None:   # the warm-up reaches its first screen while the worker watches it
+                        SSF.put(doc, dict(SSF.STORE.docs[F.BG_DEVICE], state='ready'))
+
+                    result, launched, session_id = self.adoption(alive=[True] * 50, cache={'state': 'admitted', 'key': 'k1'},
+                                                                 session_extra={'state': state, 'bound_end': F.time.time() + 1380},
+                                                                 early=early, during=drawn)
+                    self.assertTrue(result['ok'], F._bg_record().get('result'))
+                    downs = [c.args[0][-5:-2] for c in launched.call_args_list if 'down' in c.args[0]]
+                    self.assertEqual(downs, [['down', '--session', session_id]])
+
     def test_a_core_restart_is_not_the_end_of_the_warm_up_a_worker_watches(self) -> None:
         # REVIEW-1746 S3: an unreachable core read as an empty record, so the adopted warm-up "ended" and the build failed
         def restart() -> None:
@@ -388,7 +409,8 @@ class CacheFailure(unittest.TestCase):
     def test_a_stopped_build_is_never_a_lost_core(self) -> None:
         # REV-2322 r2 3 / REV-2322-opus 5: a build someone stopped is no try and no retry, even if the core restarted meanwhile
         reply = json.dumps({'ok': False, 'error': 'service_restarting', 'message': 'stop requested'})
-        self.lost_core(reply, live=False, cache={'state': 'not-admitted', 'key': 'k1'})
+        _, ran = self.lost_core(reply, live=False, cache={'state': 'not-admitted', 'key': 'k1'})
+        self.assertEqual(ran, ['up', 'down'])   # never launched again
         record = F._bg_record()
         self.assertNotIn('core_lost', record)
         self.assertNotIn('k1', record.get('tries') or {})
@@ -495,6 +517,120 @@ class CacheFailure(unittest.TestCase):
         record = F._bg_record()
         self.assertEqual(record['state'], 'failed')
         self.assertEqual(record['result']['up_error'], 'busy')
+
+    LOCK_BUSY = json.dumps({'ok': False, 'cmd': '_runtime', 'error': 'busy', 'message': 'Device bgcache is busy: another `up` or `down` '
+                            'on it is in progress. Pick a free device with `--device auto`, or wait a moment and try again.'})
+
+    def transient(self, replies: list[str], orphan_after: int | None = None, cache: dict | None = None) -> tuple[dict, list[str]]:
+        """A build whose `_runtime up` answers each of REPLIES in turn (then ok). ORPHAN_AFTER: after that many `up`s the launch an
+        installer's stopped worker left in flight is recorded on bgcache (same kit, live, admitted)."""
+        runtime_run = self.root / 'native-run'
+        runtime_run.mkdir()
+        ran: list[str] = []
+        session = self.root / 'devices' / F.BG_DEVICE / 'session.json'
+        session.parent.mkdir(parents=True)
+        orphan = 'bgcache-20261208T033820'
+        answers = iter(replies)
+        ups = [0]
+
+        def launch(argv: list[str], _env: dict[str, str], _timeout: float, stdin: str | None = None, cancel: object = None) -> tuple:
+            if 'down' in argv:
+                ran.append('down ' + argv[argv.index('--session') + 1])
+                return '', '', 0, None
+            ran.append('up')
+            ups[0] += 1
+            if orphan_after is not None and ups[0] >= orphan_after:
+                SSF.put(session, {'id': orphan, 'state': 'ready', 'supervisor_pid': 42, 'variant': '', 'app': {'source': CANARY_WARM_APP},
+                                  'bound_end': F.time.time() + 1380})
+            reply = next(answers, None)
+            if reply is not None:
+                return reply, '', 4 if '"busy"' in reply else 1, None
+            SSF.put(session, {'id': words(argv, stdin)[words(argv, stdin).index('--name') + 1], 'state': 'ready'})
+            return '{"ok":true}\n', '', 0, None
+
+        cli = str(Path(F.CLI_FILE).resolve()).encode()
+        with (mock.patch.object(F, '_bg_launch', side_effect=launch), mock.patch.object(F, 'own_app_run', return_value=runtime_run),
+              mock.patch.object(F, 'pid_argv', return_value=[cli, b'_supervise']),
+              mock.patch.object(F, 'supervisor_alive', return_value=True), mock.patch.object(F, 'ADOPT_POLL_S', 0.01),
+              mock.patch.object(F, '_launch_caches', return_value={'dyld_cache': cache or {'state': 'admitted', 'key': 'k1'}}),
+              mock.patch.object(F, '_ls_pending', return_value=False), mock.patch.object(F, '_bg_restale_drain', return_value=None),
+              mock.patch.dict(F.os.environ, {'FROSTLINE_BG_REORDER': 'off'})):
+            result = F.cmd_cache_build(argparse.Namespace(app=CANARY_WARM_APP, variant='', why='setup (already set up)'))
+        return result, ran
+
+    def test_a_launch_lock_held_by_a_stopped_workers_launch_is_watched_not_a_failure(self) -> None:
+        # 12-08 lab 4 03:38Z (and golden 4.38.33, 12-07 17:43Z): an installer stopped the setup's worker while its launch was still
+        # starting; the restarted worker's `up` met that launch's lock ("busy", no session named), recorded failed in 30 s and took
+        # down only its own name, and the stopped worker's warm-up stayed live, unwatched, for its 23 minutes
+        result, ran = self.transient([self.LOCK_BUSY], orphan_after=1)
+        self.assertTrue(result['ok'], F._bg_record().get('result'))
+        self.assertEqual(F._bg_record()['state'], 'done')
+        self.assertEqual(ran, ['up', 'down bgcache-20261208T033820'])   # the orphan is watched and taken down, not left 23 minutes
+
+    def test_a_launch_refused_while_the_core_restarts_is_launched_again(self) -> None:
+        # 12-07 lab 4 22:27Z: `the session store refused merge: the Frostline service is restarting` failed the build in 2.4 s
+        restarting = json.dumps({'ok': False, 'cmd': '_runtime', 'error': 'internal', 'message': 'frostline _runtime hit an internal error '
+                                 '(SessionStoreError: [Errno 5] the session store refused merge: the Frostline service is restarting)'})
+        for reply in (restarting, self.LOCK_BUSY):
+            with self.subTest(reply=reply[:60]):
+                self.tearDown_record()
+                with contextlib.suppress(OSError):
+                    for f in (self.root / 'native-run').iterdir():
+                        f.unlink()
+                    (self.root / 'native-run').rmdir()
+                with contextlib.suppress(OSError):
+                    (self.root / 'devices' / F.BG_DEVICE / 'session.json').unlink()
+                    (self.root / 'devices' / F.BG_DEVICE).rmdir()
+                result, ran = self.transient([reply])
+                self.assertTrue(result['ok'], F._bg_record().get('result'))
+                self.assertEqual(ran[:2], ['up', 'up'])
+
+    def test_a_launch_killed_for_memory_is_not_launched_again_whatever_it_answered(self) -> None:
+        runtime_run = self.root / 'native-run'
+        runtime_run.mkdir()
+        ups: list[str] = []
+
+        def launch(argv: list[str], env: dict[str, str], timeout: float, stdin: str | None = None, cancel: threading.Event | None = None) -> tuple:
+            if 'down' in argv:
+                return '', '', 0, None
+            ups.append('up')
+            doc = self.root / 'devices' / F.BG_DEVICE / 'session.json'
+            doc.parent.mkdir(parents=True, exist_ok=True)
+            SSF.put(doc, {'id': words(argv, stdin)[words(argv, stdin).index('--name') + 1]})
+            assert cancel is not None and cancel.wait(20), 'nothing ended the launch of a killed build'
+            return self.LOCK_BUSY, '', 4, None
+
+        killed = {'unit': 'ios-linux-app-x', 'kills': 1, 'limit': 1 << 30, 'peak': 1 << 30}
+        with (mock.patch.object(F, '_bg_launch', side_effect=launch), mock.patch.object(F, 'own_app_run', return_value=runtime_run),
+              mock.patch.object(F, '_ls_pending', return_value=False), mock.patch.object(F, '_bg_restale_drain', return_value=None),
+              mock.patch.object(F._bb(), 'take', return_value=(None, None)), mock.patch.object(F, 'BG_OOM_POLL_S', 0.05),
+              mock.patch.object(F._bb(), 'oom_kill', return_value=killed), mock.patch.dict(F.os.environ, {'FROSTLINE_BG_REORDER': 'off'})):
+            out = F.cmd_cache_build(argparse.Namespace(app=str(self.root / 'Settings.app'), variant='', why='test'))
+        self.assertFalse(out['ok'])
+        self.assertEqual(ups, ['up'])
+        self.assertIn('ran out of memory', F._bg_record()['result']['message'])
+
+    def test_a_busy_refusal_on_the_last_attempt_still_adopts_the_warm_up_it_names(self) -> None:
+        # REV-2370 r2 S1: the last refusal names the stopped worker's warm-up; it is watched, not left live for 23 minutes
+        named = json.dumps({'ok': False, 'cmd': '_runtime', 'error': 'busy', 'session': 'bgcache-20261208T033820',
+                            'message': 'Preferences is already launching on device bgcache'})
+        result, ran = self.transient([self.LOCK_BUSY] * F.BG_LAUNCH_RETRIES + [named], orphan_after=F.BG_LAUNCH_RETRIES + 1)
+        self.assertTrue(result['ok'], F._bg_record().get('result'))
+        self.assertEqual(ran, ['up'] * (F.BG_LAUNCH_RETRIES + 1) + ['down bgcache-20261208T033820'])
+
+    def test_a_launch_failure_that_only_quotes_restarting_is_not_launched_again(self) -> None:
+        # REV-2370 r2 S2: a real failure whose message quotes a log line is final, not a core restart
+        failed = json.dumps({'ok': False, 'cmd': '_runtime', 'error': 'timeout', 'message': 'no first screen (last log: backboardd restarting)'})
+        result, ran = self.transient([failed], cache={'state': 'not-admitted', 'key': 'k1'})
+        self.assertFalse(result['ok'])
+        self.assertEqual(ran.count('up'), 1)
+
+    def test_transient_launch_refusals_are_retried_a_bounded_number_of_times(self) -> None:
+        result, ran = self.transient([self.LOCK_BUSY] * 10, cache={'state': 'not-admitted', 'key': 'k1'})
+        self.assertFalse(result['ok'])
+        self.assertEqual(ran.count('up'), 1 + F.BG_LAUNCH_RETRIES)
+        record = F._bg_record()
+        self.assertEqual((record['state'], record['result']['up_error']), ('failed', 'busy'))
 
     def test_warm_wait_returns_the_failure_of_a_warm_up_it_watched(self) -> None:
         (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.root)}}))
@@ -756,11 +892,15 @@ class CacheFailure(unittest.TestCase):
             self.assertFalse(self.doctor()['ok'])
 
     def test_doctor_ignores_a_failed_receipt_when_the_cache_is_admitted(self) -> None:
+        # launches use the admitted key, so doctor passes; the state still names the failure and its retry (12-07 golden 4.38.33:
+        # `wait --for cache-ready` read "admitted" and answered ok over a build that had failed, so its passes never ran)
         self.write_failure()
         with mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64):
             row = F._shared_cache_state()
             self.assertEqual(row['background'], 'failed')
-            self.assertNotIn('next', row)
+            self.assertEqual((row['reason'], row['next']), ('builder inputs missing', F.CACHE_RETRY))
+            self.assertIn('build failed (builder inputs missing)', row['note'])
+            self.assertFalse(row.get('uncached'))
             doctor = self.doctor()
         self.assertTrue(doctor['ok'])
         self.assertNotIn('shared_cache', doctor)
@@ -820,5 +960,12 @@ class CacheFailure(unittest.TestCase):
             self.assertEqual('has not loaded accessibility' in warning, ui_test)
         F._bg_write({'state': 'done'})
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertIsNone(F._cache_launch_warning(''))
+        self.assertEqual(stderr.getvalue(), '')
+
+    def test_a_failed_build_over_an_admitted_key_is_no_uncached_warning(self) -> None:
+        # the build published its key and then failed: launches use the cache, so none of them is told it runs uncached
+        self.write_failure()
+        with mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64), contextlib.redirect_stderr(io.StringIO()) as stderr:
             self.assertIsNone(F._cache_launch_warning(''))
         self.assertEqual(stderr.getvalue(), '')

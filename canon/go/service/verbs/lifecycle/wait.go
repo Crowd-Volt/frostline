@@ -659,7 +659,23 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 			rep.stop = &waitStop{message: "this is the lab route: it has no shared-cache background build to wait for", extra: map[string]any{"why": "lab-route"}}
 			return rep
 		}
-		if *ready {
+		failed := sc["background"] == "failed"
+		if *ready && failed && !cacheBuildRunning(bg) && !queued {
+			// the build published its generation and then failed (12-07 golden 4.38.33, lab 8): the key is admitted, but the passes
+			// a finished build runs after it (load orders, the first-keyboard profile) did not; ok here hid that the build failed
+			reason, _ := sc["reason"].(string)
+			if reason == "" {
+				reason = "the build recorded no reason"
+			}
+			next, _ := sc["next"].(string)
+			if next == "" {
+				next = cacheRetry
+			}
+			rep.stop = &waitStop{message: "shared-cache build failed: " + reason + " (the cache is admitted, but the build's load-order and " +
+				"keyboard passes did not run)", extra: map[string]any{"why": "cache-failed", "shared_cache": sc, "next": next}}
+			return rep
+		}
+		if *ready && !failed {
 			rep.seen.set("admitted_key", sc["admitted_key"])
 			rep.seen.set("background_running", running)
 			rep.seen.set("background_queued", queued)
@@ -667,7 +683,6 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 			return rep
 		}
 		if !cacheBuildRunning(bg) && !queued {
-			failed := sc["background"] == "failed"
 			message, _ := sc["note"].(string)
 			why := "cache-failed"
 			if _, view := sc["uncached_views"]; view && !failed { // xct-dyld-cache: a launch view no build makes was refused its cache
