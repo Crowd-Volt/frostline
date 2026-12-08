@@ -23,6 +23,8 @@ probes=(
     run_semaphore_restart_test.sh
     run_rpc_sender_test.sh
     run_execve_script_argv_test.sh
+    run_dtape_thread_zero_init_test.sh
+    run_stack_pool_test.sh
     run_sigexc_noserver_test.sh
 )
 for probe in "${probes[@]}"; do

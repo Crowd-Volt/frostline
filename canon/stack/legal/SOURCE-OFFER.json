@@ -299,6 +299,18 @@
    "licence": "ISC"
   },
   {
+   "patch": "D307",
+   "repository": "darlinghq/darlingserver",
+   "commit": "b830267bb24929a8c2b3d9adf518d10782e3c29f",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D308",
+   "repository": "darlinghq/darlingserver",
+   "commit": "5b8fd7df19273aba690273c55eae4ba76502002e",
+   "licence": "GPL-3.0"
+  },
+  {
    "patch": "D309",
    "repository": "darlinghq/darling-xnu",
    "commit": "beefac2657bf932f65a8b48f7b0789e233d4c3b6",
