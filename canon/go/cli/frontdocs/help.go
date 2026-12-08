@@ -36,15 +36,17 @@ help team: setting up a teammate, and what a context does not carry yet.
 const MCPHelp = `usage: frostline mcp [--connect] [--device NAME] [--session ID | --name NAME] [--keep] [--grace SECONDS]
        frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--dry-run]
        frostline mcp call TOOL [JSON-OBJECT]
-       frostline mcp skill [--install|--print] [--dir DIR]
+       frostline mcp skill [--install [--dir DIR] | --refresh | --print]
 
 Run JavaScript or TypeScript with execute. Search for operations or read the frostline://run/fl.d.ts resource.
+The server serves this build's agent skill: the skill://frostline/SKILL.md resource, or the frostline prompt.
 The MCP client speaks JSON-RPC on stdin/stdout.
 
   frostline mcp                    serve the tools on stdio (what the client runs)
   frostline mcp --connect          on the box: print the command to run on your own machine
   frostline mcp install            on your own machine, after frostline login: add this server to the agents there
   frostline mcp skill --install    install the agent skill on this machine (--dir DIR: where it reads skills), or --print it
+  frostline mcp skill --refresh    bring the installed copies to this build's text, keeping edited ones (update and each mcp start do it)
   frostline mcp --device NAME      every tool call goes to this device unless the call names another
                                    (the same as FROSTLINE_DEVICE=NAME)
 

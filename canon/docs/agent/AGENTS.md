@@ -4,6 +4,7 @@ This project runs its iOS simulator builds with `frostline`. Before driving it, 
 
 - Path: `frostline mcp skill --print` prints it (installed kit: `/opt/frostline/docs/agent/SKILL.md`).
 - Claude Code: `frostline mcp skill --install` copies it to `~/.claude/skills/frostline/SKILL.md`.
+- MCP: the frostline server serves the current text as resource `skill://frostline/SKILL.md`.
 - Other agents: read that file before your first `frostline` call.
 
 ## The first hour

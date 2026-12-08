@@ -1,5 +1,5 @@
-// Package mcp serves Frostline Code Mode over MCP stdio: the execute and search tools, the fl.d.ts and artifact
-// resources, one JSON-RPC message per line. It replaces frostline_mcp.py; execute and artifact reads run the front
+// Package mcp serves Frostline Code Mode over MCP stdio: the execute and search tools, the fl.d.ts and agent skill
+// resources and the skill's prompt, one JSON-RPC message per line. It replaces frostline_mcp.py; execute and artifact reads run the front
 // itself as the caller, so every device call passes the same core checks as the CLI.
 package mcp
 
@@ -15,14 +15,17 @@ import (
 	"time"
 
 	"frostline/codemode"
+	"frostline/schema"
 	agentsession "frostline/session"
 )
 
 // Protocols are the MCP revisions this server speaks, newest first.
 var protocols = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"} //nolint:gochecknoglobals // a constant list
 
-// Instructions is the default text the agent receives at initialize.
-const Instructions = "Use execute to drive your device with JavaScript or TypeScript. The script is an async function body: " +
+// Instructions is the default text the agent receives at initialize: how to use the tools, then SkillNote.
+var Instructions = toolInstructions + "\n" + SkillNote() //nolint:gochecknoglobals // a constant text and this build's skill version
+
+const toolInstructions = "Use execute to drive your device with JavaScript or TypeScript. The script is an async function body: " +
 	"return a value to print it. d.* calls are synchronous and throw an error that names the fix. " +
 	"To keep a check, save it as a file on your machine and run that file: execute({file: PATH}). " +
 	"search returns each operation with its TypeScript declaration; frostline://run/fl.d.ts has them all. " +
@@ -30,6 +33,17 @@ const Instructions = "Use execute to drive your device with JavaScript or TypeSc
 	"Read the result before issuing another call. d.look({image: true}) attaches PNG images. " +
 	"A call that fails or is refused throws a FrostlineError with a code, such as not-found, expectation or scope. " +
 	"The script can catch it and continue."
+
+// SkillNote is the line of the instructions that names the agent skill this server serves and its version. An agent whose
+// frostline skill names another version (or none: copies written before versions) holds a stale copy and reads this one.
+func SkillNote() string {
+	return "The frostline skill of this server is MCP resource " + schema.AgentSkillURI + " (also the prompt frostline), " +
+		"version " + schema.AgentSkillVersion() + ". Read it before your first execute unless the frostline skill you have " +
+		"has the line Skill version `" + schema.AgentSkillVersion() + "`."
+}
+
+// skillPrompt is the one prompt: the agent skill, for clients that load a skill by running a prompt.
+const skillPrompt = "frostline"
 
 const (
 	typesURI      = "frostline://run/fl.d.ts"
@@ -193,15 +207,18 @@ func (s *Server) request(ctx context.Context, item any) *rpcResponse {
 		}
 		return response(id, map[string]any{
 			"protocolVersion": version,
-			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}, "resources": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "frostline", "version": s.Version},
-			"instructions":    instructions,
+			"capabilities": map[string]any{"tools": map[string]any{"listChanged": false}, "resources": map[string]any{},
+				"prompts": map[string]any{"listChanged": false}},
+			"serverInfo":   map[string]any{"name": "frostline", "version": s.Version},
+			"instructions": instructions,
 		}, nil)
 	case "ping":
 		return response(id, map[string]any{}, nil)
 	case "resources/list":
 		return response(id, map[string]any{"resources": []any{
 			map[string]any{"uri": typesURI, "name": "fl.d.ts", "description": "Frostline JavaScript and TypeScript declarations", "mimeType": "text/plain"},
+			map[string]any{"uri": schema.AgentSkillURI, "name": "SKILL.md", "title": "Frostline agent skill",
+				"description": "How to drive a Frostline device: the agent skill of this server's build", "mimeType": "text/markdown"},
 		}}, nil)
 	case "resources/templates/list":
 		return response(id, map[string]any{"resourceTemplates": []any{}}, nil)
@@ -211,7 +228,21 @@ func (s *Server) request(ctx context.Context, item any) *rpcResponse {
 			text := s.Surface.WithDevices(s.liveDevices(ctx)).Types()
 			return response(id, map[string]any{"contents": []any{map[string]any{"uri": typesURI, "mimeType": "text/plain", "text": text}}}, nil)
 		}
+		if uri == schema.AgentSkillURI {
+			return response(id, map[string]any{"contents": []any{
+				map[string]any{"uri": schema.AgentSkillURI, "mimeType": "text/markdown", "text": schema.AgentSkillText()},
+			}}, nil)
+		}
 		return notFound(id, "resource not found")
+	case "prompts/list":
+		return response(id, map[string]any{"prompts": []any{map[string]any{"name": skillPrompt, "title": "Frostline agent skill",
+			"description": "Load the Frostline agent skill of this server's build"}}}, nil)
+	case "prompts/get":
+		if params["name"] != skillPrompt {
+			return response(id, nil, &rpcError{Code: codeParams, Message: "no such prompt: the one prompt is " + skillPrompt})
+		}
+		return response(id, map[string]any{"description": "The Frostline agent skill, version " + schema.AgentSkillVersion(),
+			"messages": []any{map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": schema.AgentSkillText()}}}}, nil)
 	case "tools/list":
 		tools := s.Surface.MCPToolsJSON(codemode.JSONStyle{Compact: true})
 		if s.ClientFiles {

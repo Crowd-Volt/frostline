@@ -1,10 +1,12 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,10 +14,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
 	"frostline/api/https"
+	"frostline/cli/frontdocs"
 )
 
 // ErrUpdate is a self-update that did not replace the running front. Nothing on disk changed when it is returned (a failure
@@ -32,6 +37,7 @@ type Smoke func(ctx context.Context, binary string) error
 // Updated says what Update did.
 type Updated struct {
 	Path    string
+	Skills  frontdocs.SkillReport // what the new front's `mcp skill --refresh` did, after a change (UpdateOptions.Getenv)
 	From    https.Digest
 	To      https.Digest
 	Seq     uint64 // the signed manifest's sequence number
@@ -47,6 +53,8 @@ type UpdateOptions struct {
 	Smoke Smoke
 	// Origin is the box this front came from. With Auto it must be the box being updated from, and not pinned.
 	Origin *Origin
+	// Getenv is the caller's environment for the new front's `mcp skill --refresh` after a change; nil runs none.
+	Getenv func(string) string
 	// Want is the digest the 409 that started this named, zero when the user asked: the manifest must agree with it.
 	Want https.Digest
 	// MinSeq is the highest sequence number already installed from this box: an older signed manifest is a replay and is
@@ -54,6 +62,43 @@ type UpdateOptions struct {
 	MinSeq uint64
 	// Auto marks an update the front started itself on a refusal.
 	Auto bool
+}
+
+// skillRefreshTimeout bounds the new front's `mcp skill --refresh`: a few small files.
+const skillRefreshTimeout = 20 * time.Second
+
+// refreshSkillsWith has the front an update just installed run `mcp skill --refresh` (mcpinstall.RefreshSkills, the one
+// refresh `frostline mcp` also runs as it starts): the text is built into each front, so only the new one has the new text.
+// It adds no copy and keeps one its owner edited. The caller's environment decides the folders and
+// FROSTLINE_SKILL_REFRESH=0. A front older than --refresh refuses that flag as usage (exit 2, naming it): it carries no newer
+// skill, so there is nothing to say; any other failure (sudo included) is reported with what to run.
+func refreshSkillsWith(ctx context.Context, front string, getenv func(string) string) frontdocs.SkillReport {
+	ctx, cancel := context.WithTimeout(ctx, skillRefreshTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, front, "mcp", "skill", "--refresh", "--json") // #nosec G204 -- the front this update installed
+	command.WaitDelay = time.Second                                                   // a grandchild holding stdout open does not hold the update
+	env := os.Environ()
+	for _, key := range []string{"HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "FROSTLINE_SKILL_REFRESH"} {
+		env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, key+"=") })
+		env = append(env, key+"="+getenv(key))
+	}
+	command.Env = env
+	out, err := command.Output()
+	var reply struct {
+		frontdocs.SkillReport
+		OK bool `json:"ok"`
+	}
+	if err == nil {
+		err = json.Unmarshal(out, &reply)
+	}
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit) && exit.ExitCode() == 2 && bytes.Contains(out, []byte("not --refresh")):
+		return frontdocs.SkillReport{}
+	case err != nil || !reply.OK:
+		return frontdocs.SkillReport{Note: "the new front did not refresh the agent skill; run frostline mcp skill --refresh"}
+	}
+	return reply.SkillReport
 }
 
 // checkInstallDir refuses to update a front that someone else could race: the directory and the file must be this user's and
@@ -75,14 +120,25 @@ func checkInstallDir(exe string) error {
 	return nil
 }
 
-// Update makes the front at exe the build the box's kit pins for this target. The trust chain is the context's pinned TLS
-// key (the invite's) for the connection, then the box core's signature on the manifest (the invite's core key fingerprint:
-// a process that merely holds the member serve's TLS key cannot sign), then the sha256 of the bytes: a binary is installed
-// only if its hash is the signed manifest's entry for self.Target, and, when the 409 named a digest, only if that is the same
-// digest. The new file is written beside exe (same filesystem), checked, started once (smoke), then renamed over exe, which
-// is atomic: exe is always a whole binary. The old one is kept as exe.prev; if the file now at exe does not hash to the
-// manifest's value the old one is renamed back. Two updates at once are serialised by a lock beside exe.
+// Update makes the front at exe the build the box's kit pins for this target (install), then, after a change, has the new
+// front refresh this machine's installed copies of the agent skill (opt.Getenv; refreshSkillsWith). An automatic update
+// (Auto) refreshes too and prints nothing of it: the next `frostline mcp` start names any copy it keeps.
 func Update(ctx context.Context, rc *Resolved, self https.Build, exe string, opt UpdateOptions) (Updated, error) {
+	res, err := install(ctx, rc, self, exe, opt)
+	if err == nil && res.Changed && opt.Getenv != nil {
+		res.Skills = refreshSkillsWith(ctx, exe, opt.Getenv)
+	}
+	return res, err
+}
+
+// install is the update itself. The trust chain is the context's pinned TLS key (the invite's) for the connection, then the
+// box core's signature on the manifest (the invite's core key fingerprint: a process that merely holds the member serve's
+// TLS key cannot sign), then the sha256 of the bytes: a binary is installed only if its hash is the signed manifest's entry
+// for self.Target, and, when the 409 named a digest, only if that is the same digest. The new file is written beside exe
+// (same filesystem), checked, started once (smoke), then renamed over exe, which is atomic: exe is always a whole binary.
+// The old one is kept as exe.prev; if the file now at exe does not hash to the manifest's value the old one is renamed
+// back. Two updates at once are serialised by a lock beside exe.
+func install(ctx context.Context, rc *Resolved, self https.Build, exe string, opt UpdateOptions) (Updated, error) {
 	res := Updated{Path: exe, From: self.Digest}
 	if opt.Auto {
 		switch {

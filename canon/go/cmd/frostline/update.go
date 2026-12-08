@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"frostline/api/https"
+	"frostline/cli/frontdocs"
 	"frostline/cli/remote"
 	"frostline/render"
 )
@@ -28,8 +29,8 @@ func (app *frontend) exePath() (string, error) {
 // routeUpdate is `frostline update` on a laptop: it replaces this front with the build the context's box pins, verified
 // against the box's pinned key and the digests in its manifest. A box (where the kit's updater exists) keeps its own verb,
 // unless the call names a context (--context, FROSTLINE_CONTEXT) or the box has one saved and current: then the user is
-// asking this front to follow that box, as every other verb does through a context, and it does (a front the user cannot
-// write fails with the ordinary permission message).
+// asking this front to follow that box, as every other verb does through a context, and it does (an unwritable front fails
+// with the ordinary permission message).
 func (app *frontend) routeUpdate(ctx context.Context, tokens []string, contextName string, jsonMode bool) (int, bool) {
 	if len(tokens) == 0 || tokens[0] != "update" {
 		return 0, false
@@ -93,7 +94,7 @@ func (app *frontend) routeUpdate(ctx context.Context, tokens []string, contextNa
 	return app.printUpdate(jsonMode, "update", rc.Name, &res), true
 }
 
-// originOf opens the store and reads the origin of this front.
+// originOf opens the store and reads this front's origin.
 func (app *frontend) originOf() (*remote.Store, remote.Origin, bool, error) {
 	store, err := app.openStore(false)
 	if err != nil {
@@ -107,7 +108,7 @@ func (app *frontend) originOf() (*remote.Store, remote.Origin, bool, error) {
 	return store, o, ok, nil
 }
 
-// pinOrigin keeps this front from updating itself after a rollback; it reports whether there was an origin to pin.
+// pinOrigin keeps this front from updating itself after a rollback; it reports whether there was one.
 func (app *frontend) pinOrigin() bool {
 	store, origin, ok, err := app.originOf()
 	if err != nil {
@@ -170,7 +171,7 @@ func (app *frontend) runUpdate(ctx context.Context, rc *remote.Resolved, exe str
 	if err != nil {
 		return remote.Updated{}, err
 	}
-	opt.Smoke = app.updateSmoke
+	opt.Smoke, opt.Getenv = app.updateSmoke, app.getenv
 	return remote.Update(ctx, rc, build, exe, opt)
 }
 
@@ -191,20 +192,21 @@ func (app *frontend) printUpdate(jsonMode bool, verb, box string, res *remote.Up
 		Path    string `json:"path"`
 		From    string `json:"from"`
 		To      string `json:"to"`
-		Changed bool   `json:"changed"`
-		OK      bool   `json:"ok"`
-	}{verb, box, res.Path, res.From.String(), res.To.String(), res.Changed, true}, human)
+		frontdocs.SkillReport
+		Changed bool `json:"changed"`
+		OK      bool `json:"ok"`
+	}{verb, box, res.Path, res.From.String(), res.To.String(), res.Skills, res.Changed, true}, human+res.Skills.Human())
 }
 
-// selfUpdateOff is the environment switch that keeps a front from updating itself on a client_update refusal.
+// selfUpdateOff keeps a front from updating itself on a client_update refusal.
 const selfUpdateOff = "FROSTLINE_NO_SELF_UPDATE"
 
 // autoUpdate answers a client_update refusal by updating and running the same command again, once. It acts only for the box
 // this front came from, and not after a rollback: every context runs this one front, so another box that answers "update
 // required" must not replace it (REVIEW-1690 B1, S2). The box refuses a stale client before it reads a call frame, so nothing
-// ran and running again is safe; a command that already consumed stdin is never re-run (the caller passes only commands that
-// did not). The re-run carries FROSTLINE_UPDATED, so a box whose build still does not match after an update fails with the
-// ordinary message instead of looping. ok is false when no update was attempted or it failed (the refusal still follows).
+// ran and running again is safe; the caller never passes a command that already consumed stdin. The re-run carries
+// FROSTLINE_UPDATED, so a box whose build still does not match after an update fails with the ordinary message instead of
+// looping. ok is false when no update ran or it failed (the refusal still follows).
 func (app *frontend) autoUpdate(ctx context.Context, rc *remote.Resolved, stale *https.UpdateRequired, raw []string) (code int, ok bool) {
 	if app.getenv("FROSTLINE_UPDATED") != "" || app.getenv(selfUpdateOff) != "" || !app.contextsAllowed() {
 		return 0, false

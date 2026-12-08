@@ -1,0 +1,73 @@
+package schema
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+)
+
+// IsBuildSkill reports a text exactly as some build installed it: stamped (StampSkill), or one of the unstamped texts of
+// docs/agent/SKILL.md that builds installed before the stamp. Any other text was edited by its owner, or never was
+// frostline's.
+func IsBuildSkill(text string) bool {
+	sum := sha256.Sum256([]byte(text))
+	return isStamped(text) || shippedSkills[hex.EncodeToString(sum[:])]
+}
+
+// shippedSkills is the sha256 of each text of docs/agent/SKILL.md on main before the stamp (11-14 to 12-07, 54 texts,
+// from git log --follow). Every later build stamps what it installs, so the list does not grow.
+var shippedSkills = map[string]bool{ //nolint:gochecknoglobals // a fixed list
+	"4ca9c095e2af18be97bdb0a5d0f612c89a39f46f48042409af5f81ff783e01e3": true,
+	"3c6cff9194567d9c827f80a08d15f700258c36233c7ac32bd76c0c2c6e52ddf8": true,
+	"901d28601e8e5a2c0cead27d5f631a4b220fa39fd9fd82c92d3009658c42683e": true,
+	"7c1e4f8ed662677cd0dc9ba65b76074796aac9c7e5c01f98bbd23866aef88130": true,
+	"bf801c3af9c3a92e34c65b8c46767c3270e88347511b87a5a29d7fb9dbd70258": true,
+	"5f9c8105efdcf00fdbcadee3bc5ec9d5b944138172eeabce25af88bc8248aa47": true,
+	"adb819378d0884083da08daf79aac50e8f955c303c9726131281da529b7e737e": true,
+	"8f9538fcb3c22942d851020a2639eb83218bbd3d74585321bcb800527a8a96c8": true,
+	"0dee9bfd394d4a22589845b2ddf2422552d33d3573948d94cda615706b5be08f": true,
+	"0e79cdafe43cd2727d158cca5e230ce32c0a67337c6449bad93343ca6cc7bae1": true,
+	"7c9d76f252a51fc755d8b7f5a90ef354ba093a98ef5f93582294d457ac2c1fa3": true,
+	"1e6d4340a247de283f66005b8ef63d8a4bc4a1b44e043b5933bd8ac6bbc835fb": true,
+	"9c5884aaed8c9722d46be784054305260f0ed0dc64284cfc1bc598076ff7d9f4": true,
+	"f2cfea486a26babaf59c7a6291a7d54d0bbec05674952697156f124813653103": true,
+	"dd1a8de5fe21c2a1b9d6df7b063f500eb9e925c4da2095deb2fbc72af79fc57a": true,
+	"aca64f232425b83d99c564b30812eedb386c768c73204202ef0598255227c191": true,
+	"3d33a68d5872156d0ab437a9e4b403216327c75252c04dbaf7b7e56d8277fc40": true,
+	"452e23f249a7878e6636d5d8272efaa8d1fbfea29b956ba2ca1a0b68e3eb35ce": true,
+	"72be1ad1cffcb25eb11f7784f2eda49e6a91c659f128ecd5fe2532e539266733": true,
+	"483247839e7c5f5e445f437f0cb318d77bb1a4719cfa1afd598646c7a80c5db8": true,
+	"b0a0d49fe1192af3b7cce70084f027f7997740bed2b4c30fbe0997c3eb2daa32": true,
+	"74711440d547404ba0fa99169bc67866cfa0ea005fa4d90ef4fe32a71b1eb76a": true,
+	"eeae942516f20edd633e6db6d1c5742f23a0821e693ddc1584d88b4f59996d43": true,
+	"553cc4f7054780414a8adeaedce60ae4fbc225d3c7eb3145abc0c0e659123844": true,
+	"d4b44b09d6096321a3962d75eb6a5e0e4320c1fd67509d299a3beed21ca2eebf": true,
+	"2251204bc2ac922602acb370fa2ff3a85575d76ce85e8021b8ac489ed9bec6f1": true,
+	"028a6ced1ecd6fcb28c63690b725fcddee2140908e76f0e77e40606387b4577e": true,
+	"4519fa214566dd0f246e0f30b5e25f40ccbce813fba5fa0002f53b99d20897cf": true,
+	"604b398fb163c387af40734a4910b2eff99ddb0dc296bfc328b2b81b356de3d9": true,
+	"01cbcbcd7ae7800d9015dc7abb651bea2d6414b0a775510923063ff1be937883": true,
+	"b99d1875e61edeca0907582265e349f94c0b8bb37d5478c97019bf4e4cf0d845": true,
+	"389b40156a587187cc43c3f9928c0c35ddd3779ac0ecc906aefbaeccb1c06c0d": true,
+	"48eadab407b53d5c3af44284a5098dc81ab0624ac347ccde777d6d5bd4705cea": true,
+	"679f4633e089f1e81d4f01466fefdb532e2258c8f5fa5d1137d6e29fb312513f": true,
+	"c36c90403ab5ca26b37935c2e84c2e91aed9cbfdc7424f1f36a65148165c8e5b": true,
+	"b06b60ceb5f71930c909992f8e8f637df4d4beec3e1903f75882bb2e283120fb": true,
+	"e849fffbd7e78e925d886c6431a3503997b1ed4f1b51700244db1e299d900792": true,
+	"61e5434f5d9dcc7761958de6fa05034cb0d25404881e8781b74a9ee019a4c778": true,
+	"a982f9730795f1e7c169d8e2c0e4f419bd8213ff7c9f25d3397cb71d2e2901a0": true,
+	"115ea9f8595bb2608cf99d025c76c1140387e41b0b1883acf9529cdb16f0f32e": true,
+	"f3d2e4e852b61d2e5b029b87db2039711ce621b1be91ed4979f89f95fb21ced9": true,
+	"a6cb3c64872ecd0c5b7b32775495fbaad68f7c726a639fc6b69d5ccf7a168cc8": true,
+	"ca3be2af439d3952485b801b76aea7c41fe135b2506af395daed3c0b6aed0b25": true,
+	"fe18d58ecfbb369add639ea74e3464a390e6e94696d8fe38236b51cdf9585c01": true,
+	"4c7b8c5709c5ca672a9f6709f6e2a5bfda5bd00ecdbf6773d02cd1c5298f31f5": true,
+	"2950bbac3aefba93f1042805507c126815fd4c7ddde859b74519cbafa99fba88": true,
+	"6d159b48ed3b188f0a9a85abb88eb526e9583f84f751c907511ec9e7af531b99": true,
+	"f987764cba0175ce449eb69e7cbad0e500c9b3fdbc1d8bfb36bb4d13f8e59a26": true,
+	"ba5291a5763876fe09a1a71b76b2421be6cb0ff0390a68cc764259c16a2bc38a": true,
+	"51337f809cb1161326c6ad397604b1480eb6ebba2b76d0adc4e62d45d50bc230": true,
+	"47e767f306bb86bdc57f1f35a3f966de25b7df95e08692260875d60dfb9be7da": true,
+	"b93c5343cd90371fd075533a75b3e92c6ad7738c31b78b5885a73c58b114f054": true,
+	"38367c72959f45355482c3b2d50b4bb1693a5aeb99586a9f3f63dd347ca7bf0f": true,
+	"6fd4f78cfff39b108ffd4696d574a76499df815c7a21e528c05500e5791e171a": true,
+}

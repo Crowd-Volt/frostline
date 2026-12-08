@@ -5,14 +5,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"frostline/schema"
 )
 
-// BUG-skill-copies-never-refresh: dev-box's copies were written on 11-29 and on 12-07 still told agents `frostline add`,
+// BUG-skill-copies-never-refresh: a box's copies were written on 11-29 and on 12-07 still told agents `frostline add`,
 // through several client updates.
 func TestRefreshSkillsBringsOnlyTheInstalledCopiesToThisBuild(t *testing.T) {
 	home := t.TempDir()
@@ -20,8 +18,7 @@ func TestRefreshSkillsBringsOnlyTheInstalledCopiesToThisBuild(t *testing.T) {
 	getenv := func(k string) string {
 		return map[string]string{"HOME": home, "CODEX_HOME": codex}[k]
 	}
-	record := filepath.Join(home, ".config", "frostline")
-	old := "---\nname: frostline\ndescription: an older build's\n---\n\nRun `frostline add APP`.\n"
+	old := schema.StampSkill("---\nname: frostline\ndescription: an older build's\n---\n\nRun `frostline add APP`.\n")
 	write := func(path, text string, mode os.FileMode) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -39,12 +36,12 @@ func TestRefreshSkillsBringsOnlyTheInstalledCopiesToThisBuild(t *testing.T) {
 	write(claudeSkill, old, 0o644)
 	write(codexSkill, old, 0o640)
 	write(filepath.Join(cursor, "mcp.json"), "{}", 0o644) // Cursor reads no skill: none is added there
-	updated, left := RefreshSkills(getenv, record)
+	updated, left := RefreshSkills(getenv)
 	if !slices.Equal(updated, []string{claudeSkill, codexSkill}) || len(left) != 0 {
 		t.Fatalf("updated %v left %v", updated, left)
 	}
 	for _, p := range []string{claudeSkill, codexSkill} {
-		if got, err := os.ReadFile(p); err != nil || string(got) != schema.AgentSkill() { //nolint:gosec // the test's own folder
+		if got, err := os.ReadFile(p); err != nil || string(got) != schema.AgentSkillText() { //nolint:gosec // the test's own folder
 			t.Fatalf("%s: %v %.60q", p, err, got)
 		}
 	}
@@ -54,7 +51,7 @@ func TestRefreshSkillsBringsOnlyTheInstalledCopiesToThisBuild(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cursor, skillName)); !os.IsNotExist(err) {
 		t.Fatalf("no skill is added: %v", err)
 	}
-	if updated, left = RefreshSkills(getenv, record); len(updated)+len(left) != 0 {
+	if updated, left = RefreshSkills(getenv); len(updated)+len(left) != 0 {
 		t.Fatalf("a current copy is left as it is: %v %v", updated, left)
 	}
 
@@ -63,15 +60,14 @@ func TestRefreshSkillsBringsOnlyTheInstalledCopiesToThisBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(codexSkill, "---\nname: someone-elses\n---\nmine\n", 0o644)
-	if updated, left = RefreshSkills(getenv, record); len(updated)+len(left) != 0 {
+	if updated, left = RefreshSkills(getenv); len(updated)+len(left) != 0 {
 		t.Fatalf("updated %v left %v", updated, left)
 	}
 	if _, err := os.Stat(claudeSkill); !os.IsNotExist(err) {
 		t.Fatalf("a removed copy is not added back: %v", err)
 	}
 	write(codexSkill, old, 0o444)
-	noteSkillWritten(record, codexSkill, []byte(old)) // frostline's own older text, which it may replace
-	if updated, left = RefreshSkills(getenv, record); len(updated) != 0 || len(left) != 1 || !strings.Contains(left[0], "read-only") {
+	if updated, left = RefreshSkills(getenv); len(updated) != 0 || len(left) != 1 || !strings.Contains(left[0], "read-only") {
 		t.Fatalf("updated %v left %v", updated, left)
 	}
 	if got, _ := os.ReadFile(codexSkill); string(got) != old { //nolint:gosec // the test's own folder
@@ -79,104 +75,9 @@ func TestRefreshSkillsBringsOnlyTheInstalledCopiesToThisBuild(t *testing.T) {
 	}
 }
 
-// REV-2332 1: a copy its owner edited after frostline wrote it is theirs; a copy from before the record is frostline's.
-func TestRefreshSkillsKeepsACopyItsOwnerEdited(t *testing.T) {
-	home := t.TempDir()
-	getenv := func(k string) string { return map[string]string{"HOME": home}[k] }
-	record := filepath.Join(home, ".config", "frostline")
-	skill := filepath.Join(home, ".claude", skillName)
-	if err := os.MkdirAll(filepath.Dir(skill), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	put := func(text string) {
-		t.Helper()
-		if err := os.WriteFile(skill, []byte(text), 0o644); err != nil { //nolint:gosec // a skill is not a secret
-			t.Fatal(err)
-		}
-	}
-	put(schema.AgentSkill()) // a copy of this build's text from before the record: it is noted, not rewritten
-	if updated, _ := RefreshSkills(getenv, record); len(updated) != 0 {
-		t.Fatalf("updated %v", updated)
-	}
-	edited := schema.AgentSkill() + "\nMy own note.\n"
-	put(edited)
-	if updated, left := RefreshSkills(getenv, record); len(updated) != 0 || len(left) != 1 || !strings.Contains(left[0], "kept as edited") {
-		t.Fatalf("an edited copy is its owner's, and said: %v %v", updated, left)
-	}
-	if got, _ := os.ReadFile(skill); string(got) != edited { //nolint:gosec // the test's own folder
-		t.Fatalf("%.60q", got)
-	}
-	// what frostline wrote and nobody changed follows the build that serves the agent (an update, or its rollback)
-	if err := os.Remove(filepath.Join(record, skillRecord)); err != nil {
-		t.Fatal(err)
-	}
-	noteSkillWritten(record, skill, []byte(edited)) // as an older build would have recorded its own text
-	if updated, _ := RefreshSkills(getenv, record); len(updated) != 1 {
-		t.Fatalf("updated %v", updated)
-	}
-	if got := readSkillRecord(record)[skill]; got != textSum([]byte(schema.AgentSkill())) {
-		t.Fatalf("record %q", got)
-	}
-	if info, err := os.Stat(filepath.Join(record, skillRecord)); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("record %v %v", info, err)
-	}
-	// REV-2332 r2: `mcp skill --install` put this build's text over a recorded copy; the entry follows, so the copy is not frozen
-	noteSkillWritten(record, skill, []byte("an older build's text"))
-	put(schema.AgentSkill())
-	RefreshSkills(getenv, record)
-	if got := readSkillRecord(record)[skill]; got != textSum([]byte(schema.AgentSkill())) {
-		t.Fatalf("record %q", got)
-	}
-}
-
-// REV-2332 r2: the record is merged at the write (a start beside this one keeps its entries); a FIFO there is read as no record
-// without waiting, and a link out of the folder is neither read nor written through.
-func TestTheSkillRecordIsMergedAndReadWithoutWaiting(t *testing.T) {
-	dir := t.TempDir()
-	noteSkillWritten(dir, "/a", []byte("a"))
-	noteSkillsWritten(dir, map[string]string{"/b": "b"})
-	if got := readSkillRecord(dir); got["/a"] != textSum([]byte("a")) || got["/b"] != "b" {
-		t.Fatalf("record %v", got)
-	}
-	path := filepath.Join(dir, skillRecord)
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Mkfifo(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan map[string]string, 1)
-	go func() { done <- readSkillRecord(dir) }()
-	select {
-	case got := <-done:
-		if len(got) != 0 {
-			t.Fatalf("record %v", got)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a FIFO at the record's name held the read")
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	outside := filepath.Join(t.TempDir(), "elsewhere.json")
-	if err := os.WriteFile(outside, []byte(`{"/a":"x"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, path); err != nil {
-		t.Fatal(err)
-	}
-	noteSkillWritten(dir, "/b", []byte("b"))
-	if got := readSkillRecord(dir); len(got) != 0 {
-		t.Fatalf("a link out of the folder is not followed: %v", got)
-	}
-	if got, _ := os.ReadFile(outside); string(got) != `{"/a":"x"}` { //nolint:gosec // the test's own file
-		t.Fatalf("nor written through: %s", got)
-	}
-}
-
 func TestIsAgentSkillReadsTheFrontMatter(t *testing.T) {
 	for text, want := range map[string]bool{
-		schema.AgentSkill():                           true,
+		schema.AgentSkillText():                       true,
 		"---\nname: frostline\n---\n":                 true,
 		"---\ndescription: x\nname: frostline\n---\n": true,
 		"---\nname: frostline-extra\n---\n":           false,
@@ -186,6 +87,100 @@ func TestIsAgentSkillReadsTheFrontMatter(t *testing.T) {
 	} {
 		if isAgentSkill([]byte(text)) != want {
 			t.Errorf("%q: want %v", text, want)
+		}
+	}
+}
+
+// Beside the folders mcp install writes, a refresh reaches the copies in ~/.claude and each ~/.claude-NAME (this box's
+// CLAUDE_CONFIG_DIR folders), ~/.codex when CODEX_HOME moved Codex, ~/.agents and ~/.cursor; a folder named twice is
+// refreshed once, and FROSTLINE_SKILL_REFRESH=0 writes nothing.
+func TestRefreshSkillsReachesEveryAgentFolderOnce(t *testing.T) {
+	home := t.TempDir()
+	env := map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": filepath.Join(home, ".claude-work"), "CODEX_HOME": filepath.Join(home, "codex")}
+	getenv := func(k string) string { return env[k] }
+	old := schema.StampSkill("---\nname: frostline\ndescription: an older build's\n---\n") // as that build wrote it
+	var want []string
+	for _, folder := range []string{".claude-work", ".claude-personal", "codex", ".claude", ".codex", ".agents", ".cursor"} {
+		path := filepath.Join(home, folder, skillName)
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(old), 0o644); err != nil { //nolint:gosec // not a secret
+			t.Fatal(err)
+		}
+		want = append(want, path)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude-backup"), []byte("not a folder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env[RefreshOff] = "0"
+	if updated, left := RefreshSkills(getenv); updated != nil || left != nil {
+		t.Fatalf("off: %v %v", updated, left)
+	}
+	delete(env, RefreshOff)
+	updated, left := RefreshSkills(getenv)
+	slices.Sort(updated)
+	slices.Sort(want)
+	if !slices.Equal(updated, want) || len(left) != 0 {
+		t.Fatalf("updated %v left %v", updated, left)
+	}
+}
+
+// A copy is rewritten only when it is exactly a text some build installed: an edit, a text frostline
+// never wrote, or this build's text with a note added stays, under whatever name reaches it; one file under two names (a
+// linked folder) is one copy.
+func TestRefreshSkillsKeepsEveryEditedCopy(t *testing.T) {
+	older := schema.StampSkill("---\nname: frostline\ndescription: an older build's\n---\n")
+	put := func(t *testing.T, path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil { //nolint:gosec // not a secret
+			t.Fatal(err)
+		}
+	}
+	for name, link := range map[string][2]string{"config folder linked": {".claude", ".claude-personal"}, "agents linked": {".agents", ".claude"}} {
+		home := t.TempDir()
+		env := map[string]string{"HOME": home}
+		if link[1] == ".claude-personal" {
+			env["CLAUDE_CONFIG_DIR"] = filepath.Join(home, ".claude-personal")
+		}
+		getenv := func(k string) string { return env[k] }
+		copied := filepath.Join(home, link[1], skillName)
+		put(t, copied, older)
+		if err := os.Symlink(link[1], filepath.Join(home, link[0])); err != nil {
+			t.Fatal(err)
+		}
+		if updated, left := RefreshSkills(getenv); len(updated) != 1 || len(left) != 0 {
+			t.Fatalf("%s: one file is one copy: %v %v", name, updated, left)
+		}
+		edited := schema.AgentSkillText() + "My own note.\n"
+		put(t, copied, edited)
+		updated, left := RefreshSkills(getenv)
+		if got, _ := os.ReadFile(copied); string(got) != edited || len(updated) != 0 || len(left) != 1 { //nolint:gosec // the test's own file
+			t.Fatalf("%s: the edit was lost: %v %v", name, updated, left)
+		}
+	}
+	home := t.TempDir()
+	getenv := func(k string) string { return map[string]string{"HOME": home}[k] }
+	keep := map[string]string{
+		filepath.Join(home, ".claude", skillName):      "---\nname: frostline\ndescription: written by hand\n---\n", // never frostline's
+		filepath.Join(home, ".agents", skillName):      schema.AgentSkillText() + "My own note.\n",                  // --install --dir, then edited
+		filepath.Join(home, ".claude-work", skillName): strings.Replace(older, "older", "edited", 1),                // stamped, then edited
+		filepath.Join(home, ".cursor", skillName):      strings.TrimSuffix(older, "\n"),                             // even at the stamp line
+	}
+	for path, text := range keep {
+		put(t, path, text)
+	}
+	put(t, filepath.Join(home, ".codex", skillName), older)
+	updated, left := RefreshSkills(getenv)
+	if !slices.Equal(updated, []string{filepath.Join(home, ".codex", skillName)}) || len(left) != len(keep) {
+		t.Fatalf("updated %v left %v", updated, left)
+	}
+	for path, text := range keep {
+		if got, _ := os.ReadFile(path); string(got) != text { //nolint:gosec // the test's own file
+			t.Fatalf("%s was rewritten", path)
 		}
 	}
 }

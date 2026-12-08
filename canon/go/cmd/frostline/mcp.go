@@ -104,7 +104,7 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 		_, _ = fmt.Fprintf(app.stderr, "usage: frostline mcp [-h] [--device DEVICE] [--client-files]\nfrostline mcp: error: %s\n", problem)
 		return 2, true
 	}
-	mcpinstall.RefreshAtStart(app.getenv, app.configDir, app.uid, app.stderr)
+	mcpinstall.RefreshAtStart(app.getenv, app.uid, app.stderr)
 	surface, err := codemode.Load(codemode.KitCapabilities(kit))
 	if err != nil {
 		return writeFailure(app.stderr, err), true
@@ -121,7 +121,7 @@ func (app *frontend) contextMCP(ctx context.Context, tokens []string, rc *remote
 		return app.mcpSkill(tokens[2:], rc.Name, jsonMode)
 	}
 	if len(tokens) < 2 || tokens[1] != "install" || helpRequested(tokens[2:]) {
-		mcpinstall.RefreshAtStart(app.getenv, app.configDir, app.uid, app.stderr)
+		mcpinstall.RefreshAtStart(app.getenv, app.uid, app.stderr)
 		return app.remoteMCP(ctx, tokens, device, jsonMode)
 	}
 	dir, err := app.configDir()
@@ -135,9 +135,10 @@ func (app *frontend) contextMCP(ctx context.Context, tokens []string, rc *remote
 	return app.answered("mcp install", jsonMode, here.Install(tokens[2:]))
 }
 
-// mcpSkill is `frostline mcp skill`: the agent skill this front carries, printed or installed on this machine.
+// mcpSkill is `frostline mcp skill`: this front's agent skill, printed, installed or refreshed here.
 func (app *frontend) mcpSkill(args []string, contextName string, jsonMode bool) int {
-	here := frontdocs.Machine{Out: app.stdout, Home: app.getenv("HOME"), Context: contextName, JSON: jsonMode}
+	here := frontdocs.Machine{Out: app.stdout, Home: app.getenv("HOME"), Context: contextName, JSON: jsonMode,
+		Refresh: mcpinstall.Refresher(app.getenv)}
 	return app.answered("mcp skill", jsonMode, here.Skill(args))
 }
 
@@ -290,8 +291,8 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 	return 0
 }
 
-// mcpCall is one tools/call through the stdio route an agent client uses. Through a context (via) the server it asks is this
-// front's `mcp` in that context, so the call runs on the box's server as the context's token.
+// mcpCall is one tools/call over an agent client's stdio route. Through a context (via) it asks this front's `mcp` in
+// that context, so the call runs on the box's server as the context's token.
 func (app *frontend) mcpCall(ctx context.Context, args []string, device wire.DeviceID, via *remote.Resolved) int {
 	fail := func(kind, message string, code int) int {
 		record := codemode.NewObject()

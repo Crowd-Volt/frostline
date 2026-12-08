@@ -43,7 +43,7 @@ func TestSkillInstallThroughAContextWritesOnThisMachine(t *testing.T) {
 		t.Fatalf("%v %s", err, r.stdout)
 	}
 	got, err := os.ReadFile(want) //nolint:gosec // a path under the test's own folder
-	if err != nil || string(got) != schema.AgentSkill() || !strings.HasPrefix(string(got), "---\nname: frostline\n") {
+	if err != nil || string(got) != schema.AgentSkillText() || !strings.HasPrefix(string(got), "---\nname: frostline\n") {
 		t.Fatalf("%v %.80q", err, got)
 	}
 	if r.got.n != 0 || *r.local != 0 {
@@ -83,7 +83,7 @@ func TestSkillInstallDirNamesTheRealPathAndReplacesALink(t *testing.T) {
 	if !strings.Contains(r.stdout.String(), "Installed "+want+" on this machine") {
 		t.Fatalf("%s", r.stdout)
 	}
-	if got, err := os.ReadFile(want); err != nil || string(got) != schema.AgentSkill() { //nolint:gosec // a path under the test's own folder
+	if got, err := os.ReadFile(want); err != nil || string(got) != schema.AgentSkillText() { //nolint:gosec // a path under the test's own folder
 		t.Fatalf("%v %.80q", err, got)
 	}
 	if got, err := os.ReadFile(other); err != nil || string(got) != "mine\n" { //nolint:gosec // a path under the test's own folder
@@ -99,7 +99,7 @@ func TestSkillThroughAContextPrintsAndRefusesHere(t *testing.T) {
 	if code := r.run(t, "mcp", "skill"); code != 0 || !strings.Contains(r.stdout.String(), "frostline mcp skill --install") {
 		t.Fatalf("code %d: %s", code, r.stdout)
 	}
-	if code := r.run(t, "mcp", "skill", "--print"); code != 0 || r.stdout.String() != schema.AgentSkill() {
+	if code := r.run(t, "mcp", "skill", "--print"); code != 0 || r.stdout.String() != schema.AgentSkillText() {
 		t.Fatalf("code %d: %.80q %s", code, r.stdout, r.stderr)
 	}
 	if code := r.run(t, "mcp", "skill", "--help"); code != 2 || !strings.Contains(strings.ToLower(r.stdout.String()+r.stderr.String()), "usage: frostline mcp skill --install") {

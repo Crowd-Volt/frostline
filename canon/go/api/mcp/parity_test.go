@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"frostline/codemode"
+	"frostline/schema"
 )
 
 type cannedReply struct {
@@ -278,6 +279,7 @@ func normalize(responses []string, calls []invokeCall, requests []string, dir st
 			}
 			text = canonical(response)
 		}
+		text = strings.ReplaceAll(text, schema.AgentSkillVersion(), "{SKILL_VERSION}") // changes with every edit of SKILL.md
 		out = append(out, strings.ReplaceAll(text, dir, "{DIR}"))
 	}
 	normalized := make([]invokeCall, 0, len(calls))

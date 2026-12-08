@@ -278,11 +278,6 @@ func (m *Machine) Install(args []string) error {
 		if err := apply(writes); err != nil {
 			return err
 		}
-		for _, r := range results { // the text frostline put there: a later edit by the owner is kept (RefreshSkills)
-			if r.Kind == "skill" && r.Change != "skipped" {
-				noteSkillWritten(m.ContextDir, r.Path, []byte(schema.AgentSkill()))
-			}
-		}
 	}
 	return m.report(results, o.dryRun, len(writes) > 0)
 }
@@ -453,7 +448,7 @@ func planSkill(client string, to file) (result, *write) {
 	if err != nil {
 		return skip(err.Error())
 	}
-	text := []byte(schema.AgentSkill())
+	text := []byte(schema.AgentSkillText())
 	if old.exists && bytes.Equal(old.data, text) {
 		return r, nil
 	}

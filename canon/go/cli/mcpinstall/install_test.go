@@ -113,13 +113,8 @@ func TestClaudeCodeFormat(t *testing.T) {
 	if got := l.get(t, ".claude.json"); !isOurs(server(t, got)) {
 		t.Fatalf("entry: %s", got)
 	}
-	if got := l.get(t, ".claude/skills/frostline/SKILL.md"); got != schema.AgentSkill() {
+	if got := l.get(t, ".claude/skills/frostline/SKILL.md"); got != schema.AgentSkillText() {
 		t.Fatalf("skill: %.100q", got)
-	}
-	// the text frostline wrote there, so a later edit by its owner is kept (RefreshSkills)
-	skill := filepath.Join(l.home, ".claude", "skills", "frostline", "SKILL.md")
-	if got := readSkillRecord(filepath.Join(l.home, ".config", "frostline"))[skill]; got != textSum([]byte(schema.AgentSkill())) {
-		t.Fatalf("record %q", got)
 	}
 	info, err := os.Stat(filepath.Join(l.home, ".claude.json"))
 	if err != nil || info.Mode().Perm() != 0o600 {
@@ -205,7 +200,7 @@ func TestClaudeCodeFollowsItsConfigFolderSettings(t *testing.T) {
 	moved := filepath.Join(l.home, "cfg")
 	l.env["CLAUDE_CONFIG_DIR"] = moved
 	l.ok(t, "--client", "claude")
-	if !isOurs(server(t, l.get(t, "cfg/.claude.json"))) || l.get(t, "cfg/skills/frostline/SKILL.md") != schema.AgentSkill() {
+	if !isOurs(server(t, l.get(t, "cfg/.claude.json"))) || l.get(t, "cfg/skills/frostline/SKILL.md") != schema.AgentSkillText() {
 		t.Fatal("CLAUDE_CONFIG_DIR was not followed")
 	}
 	l.missing(t, ".claude.json", ".claude")

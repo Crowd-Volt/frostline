@@ -128,7 +128,7 @@ func TestRemoteMCPRefreshesThisMachinesSkill(t *testing.T) {
 	if code := r.run(t, "mcp"); code != 0 {
 		t.Fatalf("exit %d: %s %s", code, r.stdout, r.stderr)
 	}
-	if got, err := os.ReadFile(skill); err != nil || string(got) != schema.AgentSkill() { //nolint:gosec // the test's own folder
+	if got, err := os.ReadFile(skill); err != nil || string(got) != schema.AgentSkillText() { //nolint:gosec // the test's own folder
 		t.Fatalf("%v %.60q %s", err, got, r.stderr)
 	}
 }

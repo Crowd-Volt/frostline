@@ -106,7 +106,7 @@ func TestServeMCPRefreshesTheInstalledSkill(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		refreshed := string(got) == schema.AgentSkill() && strings.Contains(stderr.String(), skill+" now has this build's text")
+		refreshed := string(got) == schema.AgentSkillText() && strings.Contains(stderr.String(), skill+" now has this build's text")
 		if refreshed != (as != "root") {
 			t.Fatalf("%s: %.60q %q", as, got, stderr.String())
 		}
@@ -120,7 +120,7 @@ func writeOldSkill(t *testing.T, home string) string {
 	if err := os.MkdirAll(filepath.Dir(skill), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(skill, []byte("---\nname: frostline\n---\nRun `frostline add APP`.\n"), 0o644); err != nil { //nolint:gosec // not a secret
+	if err := os.WriteFile(skill, []byte(schema.StampSkill("---\nname: frostline\n---\nRun `frostline add APP`.\n")), 0o644); err != nil { //nolint:gosec // not a secret
 		t.Fatal(err)
 	}
 	return skill
