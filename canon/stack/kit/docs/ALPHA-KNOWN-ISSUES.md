@@ -191,8 +191,8 @@ What applies to you now: `frostline status --json` gives the box's device cap as
 
 ## Install, updates and disk
 
-- A 4.38 team box (one `frostline` service user) cannot be upgraded with alpha-4.38.9 to alpha-4.38.12: those kits lack the
-  migration tool and the installer refuses, changing nothing. Upgrade it straight to a release after alpha-4.38.12.
+- A 4.38 team box (one `frostline` service user, the group `frostline-users`) is refused by this release, changing nothing:
+  install alpha-4.38.33 first (it moves the team to per-member cores), then this release.
 
 - Requirements, and the machines that are refused: INSTALL.md.
 - An update that changes the runtime rebuilds the shared cache once. Launches are slower until it is done

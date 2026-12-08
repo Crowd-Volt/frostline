@@ -1,5 +1,5 @@
-"""Every canon tool the installer's own scripts run is in the kit. 4.38.9-4.38.12 left out frostline_migrate_team.py, which only
-install.sh runs, so those kits refused every upgrade of a 4.38 team box.
+"""Every canon tool the installer's own scripts run is in the kit. 4.38.9-4.38.12 left out the team move's tool, which only
+install.sh ran, so those kits refused every upgrade of a 4.38 team box.
 Run: python3 -m unittest canon/stack/tools/tests/test_kit_installer_tools.py"""
 
 import ast

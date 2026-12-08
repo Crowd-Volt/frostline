@@ -38,7 +38,7 @@ class MoveOldLayout(unittest.TestCase):
     def run_move(self, before: str = "") -> subprocess.CompletedProcess[str]:
         script = (
             "set -euo pipefail\n"
-            f"OLD_TEAM=0 OLD_STATE={self.old} STATE={self.new} MOVE_DIRS='apps appdata appdata-snapshots snapshots runs logs'\n"
+            f"OLD_STATE={self.old} STATE={self.new} MOVE_DIRS='apps appdata appdata-snapshots snapshots runs logs'\n"
             'as_account() { "$@"; }\n'
             'as_user() { shift; "$@"; }; OLD_SVC=old; state_parents_ok() { return 0; }\n'
             + before

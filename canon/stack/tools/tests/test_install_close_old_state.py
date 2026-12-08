@@ -1,7 +1,7 @@
 """#2133: the 4.38 service-user layout's old state (/var/lib/frostline on the host: every app, run and app data of the old team) was left
 0755 after the move, so every account on a migrated team box could read it. The installer closes its top folder (root's, 0700, nothing
-inside changed) at its end, on every install, but never while a team move is still to finish (that copy reads the old tree as the
-service user). userns-setup.sh, which makes the same path as an empty mount point, never opens an existing one again."""
+inside changed) at its end, on every install (a 4.38 team box whose move is not done is refused before any change, so none is still to
+finish here). userns-setup.sh, which makes the same path as an empty mount point, never opens an existing one again."""
 
 import os
 import subprocess
@@ -84,7 +84,7 @@ class CloseOldState(unittest.TestCase):
 
 
 class WhereTheInstallerClosesIt(unittest.TestCase):
-    def test_it_runs_after_the_team_move_is_registered_and_never_while_one_is_pending(
+    def test_it_runs_on_every_install_after_the_move(
         self,
     ) -> None:
         at = INSTALL.index(
@@ -92,12 +92,7 @@ class WhereTheInstallerClosesIt(unittest.TestCase):
         )
         guard = INSTALL[INSTALL.rindex("\nif ", 0, at) : at]
         self.assertIn('[ "$PHASE" = apply ]', guard)
-        self.assertIn('[ ! -f "$TEAM_PLAN" ] && [ ! -f "$TEAM_STARTED" ]', guard)
-        # after the team's registration (the move's last step, which spends the plan) and after the copy itself
-        self.assertLess(
-            INSTALL.index('mv -f "$TEAM_PLAN" /etc/frostline/team-migration.done.json'),
-            at,
-        )
+        # after the copy itself
         self.assertLess(
             INSTALL.index(
                 'doit "Move the service-user layout of $OLD_SVC to $ACCOUNT" move_old_layout'

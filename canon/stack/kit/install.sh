@@ -181,12 +181,12 @@ user_ctl() { as_account DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$ACCOUNT_U
 # the box's old service-user layout (4.38 and older): the facts that mean this install moves it. See "5. the service-user layout".
 OLD_LAYOUT=0
 if [ -e /etc/frostline/user ] || [ -e /etc/sudoers.d/frostline ] || [ -e /etc/systemd/system/frostline-core.service ]; then OLD_LAYOUT=1; fi
-# A 4.38 team move that started and stopped: its plan and its started marker outlive the files above, which the move removes first. The
-# move is resumed (same plan, same old state), never turned into a one-person install of whoever runs the installer again.
-TEAM_PLAN=/etc/frostline/team-migration.json
-TEAM_STARTED=/etc/frostline/team-migration.started
-RESUME_TEAM=0
-if [ -f "$TEAM_STARTED" ] && [ -f "$TEAM_PLAN" ]; then OLD_LAYOUT=1; RESUME_TEAM=1; fi
+# A 4.38 team box (that layout and the group frostline-users), or one whose team move by an older installer started and stopped (its
+# plan and started marker outlive the files above): alpha-4.38.33's installer moves it to per-member state, and this kit no longer carries
+# that move. Preflight refuses it below, before any change.
+OLD_TEAM=0
+if { [ "$OLD_LAYOUT" = 1 ] && getent group frostline-users >/dev/null 2>&1; } \
+   || { [ -f /etc/frostline/team-migration.started ] && [ -f /etc/frostline/team-migration.json ]; }; then OLD_TEAM=1; fi
 if [ "$MODE" = uninstall ]; then
   [ "$(id -u)" = 0 ] || { echo "install.sh --uninstall must run as root: sudo bash install.sh --uninstall" >&2; exit 2; }
   user_ctl disable --now frostline-core.socket frostline-core.service frostline-gc.timer frostline-readahead.service frostline-ns.service >/dev/null 2>&1 || true
@@ -1290,6 +1290,13 @@ stage_kit() {
   doit "Kit in place: $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" place "$KITS" "$KIT_ID" "$ROOT_UID"
 }
 
+# ---- the 4.38 team layout: refused, nothing changed (not even with --force) ---------------------------------------------
+if [ "$OLD_TEAM" = 1 ]; then   # --uninstall ended above
+  bad "team box" "this box still has the 4.38 team layout (one service user's core for every member); install alpha-4.38.33 first to migrate it, then this release"
+  echo "    Next: a team administrator (in both frostline-admin and frostline-users) runs alpha-4.38.33's installer, with every member's devices"
+  echo "    down first (frostline down --all as each member); the steps are canon/docs/TEAM-MIGRATION.md in the alpha-4.38.33 release."
+  echo "  Nothing was changed."; exit 1
+fi
 # ---- preflight result: stop before any change ---------------------------------------------------------------------------
 if [ "$FAIL" -gt 0 ]; then
   echo; echo "  ${R}${BADM}${N} ${B}This machine can't run Frostline yet${N} ($FAIL problem$([ $FAIL = 1 ] || echo s) above). Nothing was changed."
@@ -1419,22 +1426,12 @@ fi
 # account's own state. The old state folder is left for the person to delete, its contents untouched; its top folder is closed to every
 # account but root when nothing reads it any more (close_old_state, the end of this installer). Nothing is kept as a way back: a rollback
 # below this kit across this move is refused.
-OLD_STATE=""; OLD_SVC=""; OLD_TEAM=0
+OLD_STATE=""; OLD_SVC=""
 if [ "$OLD_LAYOUT" = 1 ]; then
   OLD_STATE=$(head -1 /etc/frostline/state 2>/dev/null || true); OLD_STATE=${OLD_STATE:-/var/lib/frostline}
   OLD_SVC=$(head -1 /etc/frostline/user 2>/dev/null || true); OLD_SVC=${OLD_SVC:-frostline}
-  if [ "$RESUME_TEAM" = 1 ]; then   # the files that said so are gone: the plan remembers where the old state is and who read it
-    read -r OLD_STATE OLD_SVC < "$TEAM_PLAN.where" 2>/dev/null || true
-    OLD_STATE=${OLD_STATE:-/var/lib/frostline}; OLD_SVC=${OLD_SVC:-frostline}
-  fi
   if [ "$OLD_SVC" = "$ACCOUNT" ]; then bad "service user" "$ACCOUNT is the old service user itself: install for a person's account (--user NAME)"; fi
-  if getent group frostline-users >/dev/null 2>&1; then   # a 4.38 team box: one core for every member, moved to one core each
-    OLD_TEAM=1; TEAM=1
-    { id -nG "$ACCOUNT" | tr ' ' '\n' | grep -qx frostline-admin && id -nG "$ACCOUNT" | tr ' ' '\n' | grep -qx frostline-users; } || bad "team box" "run this installer as an administrator of the team (a member of the groups frostline-admin and frostline-users); $ACCOUNT is not one"
-    warn "team box" "the team's one core moves to one core, one state and one serve for each member (every member's apps and data are COPIED; see canon/docs/TEAM-MIGRATION.md; every device must be down)"
-  else
-    warn "old layout" "the $OLD_SVC service user's layout is moved to $ACCOUNT's own (state copied from $OLD_STATE; every device must be down)"
-  fi
+  warn "old layout" "the $OLD_SVC service user's layout is moved to $ACCOUNT's own (state copied from $OLD_STATE; every device must be down)"
 fi
 # ---- 6. files ---------------------------------------------------------------------------------------------------------
 # The core is held for the whole switch by a root-owned lock, then stopped, socket included. Both user units carry
@@ -1569,36 +1566,6 @@ if [ "$OLD_LAYOUT" = 1 ] && [ "$PHASE" = apply ]; then   # the old service user'
     [ -z "$live" ] || { bad "devices up" "the old layout moves only with every device down (frostline down --all); up now: ${live//$'\n'/ }"; exit 1; }
   else bad "devices up" "the old layout's session records could not be read ($OLD_STATE), so it is not moved"; exit 1; fi
 fi
-# A 4.38 team box: what moves to whom is decided now, before anything is touched, and kept (root's, 0600) so a resumed install does not
-# need the old files it has removed by then. The plan refuses (a name collision, too little room, no administrator) with the core still up.
-migrate_tool() {
-  if [ "$KIT_DIR" = 1 ]; then printf '%s\n' "$KIT/stack/tools/frostline_migrate_team.py"; return; fi
-  local t; t=$(mktemp -d /run/frostline-migrate.XXXXXX) || return 1
-  tar -xf "$KIT" -C "$t" --wildcards '*stack/tools/frostline_migrate_team.py' && find "$t" -name frostline_migrate_team.py | head -1
-}
-if [ "$OLD_TEAM" = 1 ] && [ "$PHASE" = apply ]; then
-  MIGRATE=$(migrate_tool) || { bad "team plan" "the kit has no frostline_migrate_team.py"; exit 1; }
-  [ "$STATE" = "$(getent passwd "$ACCOUNT" | cut -d: -f6)/.local/state/frostline" ] || { bad "team plan" "a team box moves to each member's own ~/.local/state/frostline: --state is not used here"; exit 1; }
-  if [ "$RESUME_TEAM" = 1 ]; then ok "Team migration" "resumed: the plan $TEAM_PLAN of the move that stopped (old state $OLD_STATE)"
-  else
-    # a plan of a run that stopped before the old layout was touched describes a box that may have changed since: make it again
-    rm -f "$TEAM_PLAN" "$TEAM_PLAN.where"
-    install -d -o root -g root -m 0755 /etc/frostline
-    install -m 0600 /dev/null "$LOG.plan" 2>/dev/null || true
-    if ! python3 -I -B "$MIGRATE" plan --state "$OLD_STATE" --svc "$OLD_SVC" --admin "$ACCOUNT" --out "$TEAM_PLAN.new" > "$LOG.plan" 2>&1; then
-      python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); [print("  -", p) for p in d.get("problems", [])]' "$TEAM_PLAN.new" 2>/dev/null || tail -5 "$LOG.plan"
-      rm -f "$TEAM_PLAN.new"; bad "team plan" "the team cannot move yet (above); nothing was changed"; exit 1
-    fi
-    chmod 0600 "$TEAM_PLAN.new" && mv -f "$TEAM_PLAN.new" "$TEAM_PLAN" && printf '%s %s\n' "$OLD_STATE" "$OLD_SVC" > "$TEAM_PLAN.where" && chmod 0600 "$TEAM_PLAN.where"
-    ok "Team migration plan" "$TEAM_PLAN ($(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(", ".join("%s %s GB" % (k, v["gb"]) for k, v in d["members"].items()))' "$TEAM_PLAN"))"
-    # (the lines carry account and folder names: printed with anything unprintable escaped)
-    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); [print(head, "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(x))) for head, rows in (("  team:", d["accounts"]), ("  note:", d["notes"][:40]), ("  left where it is:", d["leftover"][:40])) for x in rows]' "$TEAM_PLAN"
-    if [ "$ASK" = 1 ]; then
-      printf "  Make these accounts members of the team and move their data? [Y/n] "; read -r ans || ans=n
-      case "$ans" in (''|y|Y|yes|YES) ;; (*) rm -f "$TEAM_PLAN" "$TEAM_PLAN.where"; echo "  Nothing was moved. To leave an account out: sudo gpasswd -d NAME frostline-users, then run the installer again."; exit 0;; esac
-    fi
-  fi
-fi
 # The kit being replaced runs, and keeps its records, in the state of whoever owns the box now: the old service user on the old layout.
 RUN_STATE=${OLD_STATE:-$STATE}; RUN_ACCOUNT=${OLD_SVC:-$ACCOUNT}; RUN_UID=$(id -u "$RUN_ACCOUNT" 2>/dev/null || echo "$ACCOUNT_UID")
 if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, on an unversioned kit, its devices)
@@ -1650,9 +1617,6 @@ fi
 MOVE_DIRS="apps appdata appdata-snapshots snapshots runs logs"
 move_old_layout() {
   local u unit
-  if [ "$OLD_TEAM" = 1 ]; then   # from here on the move is resumed by a second run, never started again (see RESUME_TEAM)
-    install -m 0600 /dev/null "$TEAM_STARTED" || return 1
-  fi
   for u in frostline-core.socket frostline-core.service frostline-readahead.service frostline-image.service \
            frostline-forward-guard.timer frostline-forward-guard-refresh.service frostline-forward-guard-monitor.service frostline-forward-guard.service; do
     systemctl disable --now "$u" >/dev/null 2>&1 || true
@@ -1677,23 +1641,6 @@ move_old_layout() {
   systemctl daemon-reload
   [ -d "$OLD_STATE" ] || return 0
   if bad_parent=$(state_parents_ok "$OLD_STATE"); then :; else echo "the old state's folders are not root's alone: $bad_parent" >&2; return 1; fi
-  if [ "$OLD_TEAM" = 1 ]; then   # every member's apps and data, each copied by the member it is for (frostline_migrate_team.py)
-    # nothing of the service user's may run while its tree is read: the old units are off now, so a device that was started since the check
-    # (the sudo rule lived until a moment ago) is stopped, and the copy refuses to read a tree that something still writes
-    if live=$(as_user "$OLD_SVC" python3 -I -c "$OLD_LAYOUT_LIVE_PY" "$OLD_STATE" store members 2>/dev/null) && [ -n "$live" ]; then echo "devices came up during the plan: ${live//$'\n'/ }" >&2; return 1; fi
-    # `sudo -u frostline frostline down --all` (what the procedure says) leaves the service user's session manager and its bus behind:
-    # nothing of a device is left (checked above), so the manager goes with the old units
-    loginctl terminate-user "$OLD_SVC" >/dev/null 2>&1 || true
-    # the session and the core the units just stopped end a moment later (round 4, lab 10: a `systemctl` of the service user was still there)
-    for _ in $(seq 1 40); do
-      left=$(ps -u "$OLD_SVC" -o comm= 2>/dev/null | grep -v -x -E 'systemd|\(sd-pam\)' | head -3 | tr '\n' ' ')
-      [ -z "$left" ] && break
-      sleep 0.5
-    done
-    if [ -n "$left" ]; then echo "processes of $OLD_SVC still run ($left): frostline down --all, or systemctl stop user@$(id -u "$OLD_SVC").service" >&2; return 1; fi
-    python3 -I -B "$MIGRATE" apply --plan "$TEAM_PLAN" --state "$OLD_STATE" --svc "$OLD_SVC" || return 1
-    return 0
-  fi
   # STATE itself is 0700 from the start (the namespace service refuses a state folder anyone else can enter; mkdir -p would make it
   # with the account's umask, 0775 on Ubuntu, and state_dirs below never chmods a folder that exists).
   as_account mkdir -p -- "$(dirname -- "$STATE")" || return 1
@@ -1938,9 +1885,9 @@ fi
 MEMBERS_MOVE=1
 if [ "${SELFTEST_FAILED:-0}" != 0 ] && [ "$PHASE" = apply ]; then
   MEMBERS_MOVE=0
-  if [ -f /etc/frostline/team.json ] && [ ! -f "$TEAM_PLAN" ]; then
+  if [ -f /etc/frostline/team.json ]; then
     warn "team members" "their running cores and serves are not restarted on this kit (the self-test failed); a reboot or a core restart moves them"
-  elif [ "$TEAM" = 1 ] && [ ! -f /etc/frostline/team.json ] && [ ! -f "$TEAM_PLAN" ]; then
+  elif [ "$TEAM" = 1 ] && [ ! -f /etc/frostline/team.json ]; then
     warn "team box" "not made: the self-test failed; run this installer again with --team once it passes"
   fi
 fi
@@ -1951,20 +1898,13 @@ if [ "$MEMBERS_MOVE" = 1 ] && [ "$PHASE" = apply ] && [ -f /etc/frostline/team.j
 fi
 # A team box: the installing account is its first member and administrator (the arbiter writes /etc/frostline/team.json); the others
 # are added with `sudo frostline team add NAME`. A box that already is a team box is left as it is.
-if [ "$OLD_TEAM" = 1 ] && [ "$PHASE" = apply ] && [ -f "$TEAM_PLAN" ]; then   # even after a failed Self-test (above)
-  # the old team becomes the new one: $ACCOUNT first (its store view and units exist), then every other member with the port their
-  # laptops dial; then the old group names go (the engine reads them no more) and the plan is spent
-  doit "The team's members ($BOX_SLOTS device slots)" python3 -I -B "$(readlink -f -- "$PREFIX")/stack/tools/frostline_migrate_team.py" register --plan "$TEAM_PLAN" --first "$ACCOUNT" --box-slots "$BOX_SLOTS"
-  doit "The old team groups" sh -c 'groupdel frostline-users 2>/dev/null; groupdel frostline-admin 2>/dev/null; true'
-  mv -f "$TEAM_PLAN" /etc/frostline/team-migration.done.json && chmod 0600 /etc/frostline/team-migration.done.json   # what moved where, and what stayed
-  rm -f "$TEAM_PLAN.where" "$TEAM_STARTED"
-elif [ "$MEMBERS_MOVE" = 1 ] && [ "$TEAM" = 1 ] && [ "$PHASE" = apply ] && [ ! -f /etc/frostline/team.json ]; then
+if [ "$MEMBERS_MOVE" = 1 ] && [ "$TEAM" = 1 ] && [ "$PHASE" = apply ] && [ ! -f /etc/frostline/team.json ]; then
   doit "Team box: $ACCOUNT is the first administrator ($BOX_SLOTS device slots)" "$WRAP" team box --slots "$BOX_SLOTS" --admin "$ACCOUNT"
 fi
 # #2133: the host's /var/lib/frostline is a mount point (each account's namespace binds its own state over it) or, on a box moved from
 # the 4.38 service-user layout, that layout's old state: every app, run and app data of the old team, which any account could read.
 # Root's alone from here on: 0700 on the top folder, nothing inside changed or deleted. It runs on every install, so a box moved by an
-# older kit is closed by the next one; never while a team move is still to finish (its copy reads the old tree as the service user).
+# older kit is closed by the next one.
 close_old_state() {  # close_old_state DIR...: each one that is a folder below root's own folders becomes root's, 0700
   local d
   for d in "$@"; do
@@ -1974,8 +1914,8 @@ close_old_state() {  # close_old_state DIR...: each one that is a folder below r
     chown root:root -- "$d" && chmod 0700 -- "$d" || return 1   # the folder itself only; nothing inside is changed
   done
 }
-if [ "$PHASE" = apply ] && [ ! -f "$TEAM_PLAN" ] && [ ! -f "$TEAM_STARTED" ]; then
-  # where the old state is: /var/lib/frostline, the folder this run moved from, the one a finished team move recorded
+if [ "$PHASE" = apply ]; then
+  # where the old state is: /var/lib/frostline, the folder this run moved from, the one a finished team move (by an older kit) recorded
   DONE_STATE=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["where"]["state"])' /etc/frostline/team-migration.done.json 2>/dev/null) || DONE_STATE=""
   doit "The old state closed to every account but root" close_old_state /var/lib/frostline ${OLD_STATE:+"$OLD_STATE"} ${DONE_STATE:+"$DONE_STATE"}
 fi

@@ -147,6 +147,7 @@ same code a member gets from `team invite`: one use, 24 hours). The laptop logs 
 refuses `serve invite`: its invites are the administrator's. `serve invite --revoke ID` withdraws an unused code; a
 login already made is ended with `frostline token revoke NAME`. An upgrade restarts the units that are on.
 
-## What the migration (P5) does with all this
+## A 4.38 team box
 
-See `frostline team migrate` (PR 2) and `canon/docs/TEAM-MIGRATION.md`.
+The move of a 4.38 team box to per-member cores (P5) shipped in alpha-4.38.33's installer. This release refuses such a box before
+any change: install alpha-4.38.33 first, then this release.

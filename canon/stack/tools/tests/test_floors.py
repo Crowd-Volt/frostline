@@ -166,7 +166,7 @@ class UpdateFloor(unittest.TestCase):
 class SelfTestGate(unittest.TestCase):
     """REV-2217: with the Self-test soft, a direct install (no --keep-prev) of a failing kit moved every member onto it and pruned
     the previous kit. A failed Self-test still ends the install with exit 1, and before that moves no running member, makes no new
-    team box and keeps the previous kit. A 4.38 team move still registers its members: its old layout is gone by then."""
+    team box and keeps the previous kit."""
 
     @staticmethod
     def run_block(block: str, env: str) -> subprocess.CompletedProcess:
@@ -178,31 +178,23 @@ class SelfTestGate(unittest.TestCase):
         start = INSTALL.index('# A failed Self-test moves no running member onto the new kit')
         block = INSTALL[start : INSTALL.index('# #2133: the host\'s /var/lib/frostline is a mount point', start)]
         team = Path(top, 'team.json')
-        # the team box's file, at a path the test owns; the team move's file steps are stubbed (mv, chmod, rm below)
+        # the team box's file, at a path the test owns
         return block.replace('/etc/frostline/team.json', str(team))
 
     def test_a_failed_self_test_moves_no_member_onto_the_new_kit(self) -> None:
         with tempfile.TemporaryDirectory() as top:
             block = self.members_block(top)
             Path(top, 'team.json').write_text('{}')
-            env = ('mv(){ echo "MV $*"; }\nchmod(){ :; }\nrm(){ :; }\n'
-                   f'PHASE=apply TEAM=0 OLD_TEAM=0 TEAM_PLAN={top}/plan TEAM_STARTED={top}/started PREFIX={top}/kit BOX_SLOTS=24 ACCOUNT=a WRAP=w\n')
+            env = f'PHASE=apply TEAM=0 PREFIX={top}/kit BOX_SLOTS=24 ACCOUNT=a WRAP=w\n'
             passed = self.run_block(block, env + 'SELFTEST_FAILED=0\n')
             failed = self.run_block(block, env + 'SELFTEST_FAILED=1\n')
             Path(top, 'team.json').unlink()
-            Path(top, 'plan').write_text('{}')
-            moving = self.run_block(block, env.replace(' TEAM=0 OLD_TEAM=0', ' TEAM=1 OLD_TEAM=1') + 'SELFTEST_FAILED=1\n')
-            Path(top, 'plan').unlink()
             fresh = self.run_block(block, env.replace(' TEAM=0', ' TEAM=1') + 'SELFTEST_FAILED=1\n')
             fresh_ok = self.run_block(block, env.replace(' TEAM=0', ' TEAM=1') + 'SELFTEST_FAILED=0\n')
         self.assertIn("DOIT The members' cores and serves", passed.stdout, passed.stderr)
         self.assertEqual(failed.returncode, 0, failed.stderr)
         self.assertNotIn('DOIT', failed.stdout)
         self.assertIn('WARN team members: their running cores and serves are not restarted on this kit', failed.stdout)
-        # a 4.38 team move finishes: the old units and sudo rules went before the Self-test, so without it no member has a core
-        self.assertIn("DOIT The team's members (24 device slots)", moving.stdout, moving.stderr)
-        self.assertIn('MV', moving.stdout)
-        self.assertNotIn('WARN', moving.stdout)
         self.assertNotIn('DOIT', fresh.stdout)   # a new team box is not made on it
         self.assertIn('WARN team box: not made: the self-test failed', fresh.stdout)
         self.assertIn('DOIT Team box: a is the first administrator', fresh_ok.stdout, fresh_ok.stderr)
