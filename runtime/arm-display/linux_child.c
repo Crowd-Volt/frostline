@@ -16,6 +16,7 @@ int linux_display_wait_child(long);
 #ifdef ARM_UIS_INITIALIZATION
 extern void linux_display_publish_child(long);
 extern void linux_display_child_exited(long);
+extern void linux_display_apps_first(const char *);   /* launcher.c (p-crashes) */
 #endif
 static long linux_call(long n,long a,long b,long c,long d,long e) {
  register long x8 __asm__("x8")=n,x0 __asm__("x0")=a,x1 __asm__("x1")=b,x2 __asm__("x2")=c,x3 __asm__("x3")=d,x4 __asm__("x4")=e;
@@ -376,6 +377,7 @@ int linux_display_wait_child_status(long child,long *waited_out) {
 int linux_display_wait_child(long child) {
  long waited=0;int rc=linux_display_wait_child_status(child,&waited);
 #ifdef ARM_UIS_INITIALIZATION
+ linux_display_apps_first("child-exit");   /* p-crashes: the app under test dies before the provider's connections close */
  linux_display_child_exited(child);
 #endif
  return rc;

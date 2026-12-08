@@ -216,7 +216,8 @@ struct daemon_spec { char prog[4096]; char ppath[4096]; char *dargv[12]; char ta
                      int terminating;      /* lab 2 C154: a RunningBoard terminate request killed it (not a crash) */
                      /* review of #1137: a number for each spawn of this job and whether that process is still running. A pid alone
                       * names nobody: the slot keeps a reaped pid until the next spawn, and the kernel may give it to another process. */
-                     unsigned long long instance; int live; };   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
+                     unsigned long long instance; int live;
+                     int top_app; };   /* p-crashes: a top-level application job (daemon_tag_is_top_app at its spawn), for apps_first_kill */   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
 static struct daemon_spec daemon_specs[MAX_DAEMONS];
 extern int linux_display_job_watch_owner(long);
 extern int linux_display_job_reclaim(long,int,int);
@@ -503,7 +504,8 @@ static long daemon_spawn(int idx) {
       denv_release(&e);
       pthread_mutex_unlock(&daemon_env_lock);
       daemon_pids[idx]=pid; sp->started=daemon_mono_s(); sp->started_ms=daemon_mono_ms();
-      if(pid>0){ sp->instance=__atomic_add_fetch(&daemon_instance_seq,1,__ATOMIC_ACQ_REL); __atomic_store_n(&sp->live,1,__ATOMIC_RELEASE); } }
+      if(pid>0){ __atomic_store_n(&sp->top_app,daemon_tag_is_top_app(tag),__ATOMIC_RELEASE);
+        sp->instance=__atomic_add_fetch(&daemon_instance_seq,1,__ATOMIC_ACQ_REL); __atomic_store_n(&sp->live,1,__ATOMIC_RELEASE); } }
     if(0){ env_fail:   /* lab 2 t70 (review 4.36 #452): one exit for every refused or failed environment */
       denv_release(&e); pthread_mutex_unlock(&daemon_env_lock); return -15; }
     fprintf(stderr,"linux-display daemon-spawn tag=%s pid=%ld program=%s host=%s\n",tag,pid,sp->prog,sp->ppath);
@@ -703,6 +705,53 @@ int linux_display_job_terminate(long pid,int wait_ms) {
    fprintf(stderr,"linux-display job-terminate tag=%s idx=%d pid=%ld reaped=%d\n",sp->tag,i,pid,!pending);
    return pending?1:0; }
  return -1;
+}
+/* p-crashes (AUDIT-1207; 4.38.32 board, MEASURED): the app under test dies before its provider, as on a Mac, where the end of the
+ * test SIGKILLs it. An application job runs in its own session (daemon_spawn: setsid), so neither the end of the device's
+ * child (the XCTest runner) nor run.py's killpg of this provider's group reached it: the provider closed its HID delivery,
+ * observer and BackBoard connections first, and BackBoardServices' invalidation handler ("backboardd must have unloaded,
+ * exiting") called exit() in the app. 133 of 153 board app runs ended in that exit(), and exit() with the app's threads still
+ * running crashed 16 of them (C++ statics: "mutex lock failed: Invalid argument"; Darling's native exit: native-fault pc ..F158).
+ * SIGKILL every running application job, marked terminating (an orderly stop for the reaper, as linux_display_job_terminate),
+ * then wait up to wait_ms for the reaper to see each one gone. Async-signal-safe (atomics, kill, nanosleep): the SIGTERM
+ * handler below runs it. Returns how many are still not reaped. */
+static int apps_first_kill(int wait_ms) {
+ long pids[MAX_DAEMONS]; int idx[MAX_DAEMONS], n=0;
+ int count=__atomic_load_n(&daemon_count,__ATOMIC_ACQUIRE);
+ for(int i=0;i<count&&i<MAX_DAEMONS;i++){ struct daemon_spec *sp=&daemon_specs[i];
+  long pid=__atomic_load_n(&daemon_pids[i],__ATOMIC_ACQUIRE);
+  if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER||!__atomic_load_n(&sp->top_app,__ATOMIC_ACQUIRE)||!__atomic_load_n(&sp->live,__ATOMIC_ACQUIRE))continue;
+  __atomic_store_n(&sp->terminating,1,__ATOMIC_RELEASE);
+  if(kill((pid_t)pid,SIGKILL)){ __atomic_store_n(&sp->terminating,0,__ATOMIC_RELEASE); continue; }
+  pids[n]=pid; idx[n]=i; n++;
+ }
+ for(int waited=0;;waited+=10){ int left=0;
+  for(int k=0;k<n;k++) if(__atomic_load_n(&daemon_pids[idx[k]],__ATOMIC_ACQUIRE)==pids[k]&&__atomic_load_n(&daemon_specs[idx[k]].live,__ATOMIC_ACQUIRE))left++;
+  if(!left||waited>=wait_ms)return left;
+  struct timespec ts={0,10*1000000L}; nanosleep(&ts,NULL);
+ }
+}
+/* the end of the device's child (linux_child.c linux_display_wait_child, app_child_wait_loop): before the provider's leases and
+ * connections close (linux_display_child_exited) */
+void linux_display_apps_first(const char *why) {
+ int count=__atomic_load_n(&daemon_count,__ATOMIC_ACQUIRE), apps=0;
+ for(int i=0;i<count&&i<MAX_DAEMONS;i++) if(__atomic_load_n(&daemon_specs[i].top_app,__ATOMIC_ACQUIRE)&&__atomic_load_n(&daemon_specs[i].live,__ATOMIC_ACQUIRE))apps++;
+ if(!apps)return;
+ int left=apps_first_kill(2000);
+ fprintf(stderr,"linux-display apps-first why=%s apps=%d unreaped=%d\n",why,apps,left);
+}
+/* run.py ends a test generation with killpg(SIGTERM) on this provider's group (end_generation); SIGTERM's default action ended the
+ * provider without its atexit(daemons_stop), and the application job, in its own session, outlived it. Kill it first, then end
+ * as SIGTERM would have. */
+static void apps_first_sigterm(int sig) {
+ static const char m[]="linux-display apps-first why=sigterm\n";
+ apps_first_kill(1500);
+ ssize_t w=write(2,m,sizeof m-1); (void)w;
+ signal(sig,SIG_DFL); raise(sig);
+}
+static void apps_first_sigterm_arm(void) {
+ struct sigaction sa; memset(&sa,0,sizeof(sa)); sa.sa_handler=apps_first_sigterm; sigemptyset(&sa.sa_mask);
+ int r=sigaction(SIGTERM,&sa,NULL); fprintf(stderr,"linux-display apps-first sigterm armed rc=%d\n",r);
 }
 /* lab 2 C95: RunningBoard extension launch (runningboard_stub.m). runningboardd launches an extension (an xpcservice identity:
  * PlugInKit/ExtensionKit hosts, the document picker's DocumentManagerUICore.Service, PHPicker, QuickLook) as a launchd job
@@ -1023,6 +1072,7 @@ static int spawn_daemons(char **argv) {
       } }
     daemon_count++;
    }
+   if(daemon_count>0)apps_first_sigterm_arm();   /* p-crashes: on SIGTERM the application jobs die before this provider */
    if(daemon_count>0){ atexit(daemons_stop); daemon_env_capture(); }   /* lab 2 C16: before any child-only environment */
    if(daemon_count>0)daemon_prewarm_arm();   /* lab 2 C44 */
   }
@@ -1241,11 +1291,11 @@ static int app_child_wait_loop(const char *mldr,char **child_argv,long child) {
  for(unsigned cycle=1;;cycle++) {
   long waited=0;int rc=linux_display_wait_child_status(child,&waited);
   int respawn=app_only_capable&&waited==child&&!rename("/frames/app-only.req","/frames/app-only.taken");
-  if(!respawn){linux_display_child_exited(child);return rc;}
+  if(!respawn){linux_display_apps_first("child-exit");linux_display_child_exited(child);return rc;}
   struct timespec t0,t1;clock_gettime(CLOCK_MONOTONIC,&t0);
   int e=linux_display_child_replaced(child,cycle);
   if(e){fprintf(stderr,"linux-display app-only cycle=%u replace-failed=%d (generation ends)\n",cycle,e);
-   linux_display_child_exited(child);return rc;}
+   linux_display_apps_first("child-exit");linux_display_child_exited(child);return rc;}
   unlink("/frames/client-pid.txt");
   long next=linux_display_spawn_child(mldr,child_argv,"/frames/client-pid.txt",1);
   clock_gettime(CLOCK_MONOTONIC,&t1);
