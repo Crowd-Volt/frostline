@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 7 Dec 2026 23:48:03 +0000
+Subject: [PATCH] fix(xnu-emulation): a thread that ends inside an RPC receive
+ clears its socket's rescue slot (D316)
+
+lab 3's 0228 S2C rescue keeps, per RPC socket, the buffer of the receive in progress, so that a receive nested in a
+signal handler can run an S2C call its outer frame took but had not started. Every receive puts the previous buffer
+back when it returns, but a thread that ends inside a receive (a signal handler that interrupted the receive exits the
+thread) never does. Its socket number then goes to a later thread, whose first receive took the dead thread's buffer
+for an outer receive and faulted at the msg_iov load once that stack was unmapped or reused.
+Now the thread clears its own socket's slot in bsdthread_terminate, after its last RPC ('darling: lab3-0228 thread
+ended inside a receive' on stderr when the slot still held a buffer), and a fork child clears every slot: the parent's
+other threads are not in the child. The receive path is unchanged (no syscall, no extra load).
+An identity check in the receive cannot do this: glibc gives the next thread a joined thread's cached stack, so the new
+thread's thread pointer equals the dead one's (MEASURED: a TPIDR_EL0 owner check still faulted in rpc_slot_reuse).
+
+Evidence: MEASURED, RocketChat on the 4.38.32 step board, r1 and r3 (step 06 to 07, after Bugsnag's app-hang report):
+pc libsystem_kernel+0x79B54 = dserver_rpc_hooks_receive_message+0x94, ldr x8, [x21, #0x10] (outer->msg_iov) with x21 =
+slot->msg (0xF14A5473DAD8 / 0xED903C300AD8, the same page offset in both runs) on no live stack; frames
+dserver_rpc_explicit_interrupt_enter+0x18c <- sigrt_handler+0x38 <- sig_restorer, sockets 0xFD7 / 0xFD6.
+The guest probe rpc_slot_reuse (a thread blocked in mach_msg receive ends from its SIGUSR1 handler, is joined, and
+16 later threads make RPCs, 8 rounds) faults on a core without this change (SIGSEGV in
+dserver_rpc_hooks_receive_message, NULL msg_iov, the new thread's first RPC) and passes with it.
+
+Origin: ours (fixes lab 3 0228).
+---
+ .../resources/dserver-rpc-defs.h              |  8 ++++++
+ .../resources/dserver-rpc-defs.c              | 28 +++++++++++++++++++
+ .../bsd/impl/bsdthread/bsdthread_terminate.c  |  6 ++++
+ .../src/xnu_syscall/bsd/impl/process/fork.c   |  3 ++
+ 4 files changed, 45 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+index 2399db4..7550c62 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+@@ -286,6 +286,14 @@ struct lab3_rx_slot {
+ 	dserver_rpc_hooks_msghdr_t* msg;   /* the message buffer of the receive in progress on this socket (innermost) */
+ };
+ extern struct lab3_rx_slot __lab3_rx_table[LAB3_RX_SLOTS];   /* dserver-rpc-defs.c */
++/* Frostline D316: a slot never outlives its thread. A thread that ends inside a receive (a signal handler that interrupted
++ * it exits the thread) never puts the outer buffer back, and its socket number goes to a later thread, whose first receive
++ * then took the dead thread's buffer for an outer receive: SIGSEGV at the msg_iov load once that stack was unmapped or
++ * reused (RocketChat, MEASURED: slot->msg on no live stack). The thread clears its own socket's slot as it terminates, and
++ * a fork child clears every slot (the parent's other threads are not in the child). glibc reuses a joined thread's stack
++ * and thread pointer for the next thread, so the thread pointer cannot tell the two threads apart. */
++void __lab3_rx_forget(int socket);   /* bsdthread_terminate.c */
++void __lab3_rx_postfork(void);       /* fork.c */
+ 
+ static struct lab3_rx_slot* lab3_rx_slot_for(int socket) {
+ 	int key = socket + 1;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c
+index 8d1f819..983baa3 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c
+@@ -12,6 +12,34 @@
+ /* lab 3 0228: per-RPC-socket receive slots for the S2C rescue (dserver-rpc-defs.h) */
+ struct lab3_rx_slot __lab3_rx_table[LAB3_RX_SLOTS];
+ 
++/* Frostline D316: clear this socket's slot without claiming a new one (slots keep their key once claimed) */
++void __lab3_rx_forget(int socket) {
++	int key = socket + 1;
++	unsigned int start = (unsigned int)socket & (LAB3_RX_SLOTS - 1);
++	for (unsigned int i = 0; i < LAB3_RX_SLOTS; i++) {
++		struct lab3_rx_slot* slot = &__lab3_rx_table[(start + i) & (LAB3_RX_SLOTS - 1)];
++		int k = __atomic_load_n(&slot->key, __ATOMIC_ACQUIRE);
++		if (k == 0)
++			return;
++		if (k == key) {
++			if (slot->msg) {
++				static int lab3_ended_in_receive = 0;
++				int n = __atomic_add_fetch(&lab3_ended_in_receive, 1, __ATOMIC_RELAXED);
++				if (n <= 5 || n % 1000 == 0)
++					__simple_fprintf(2, "darling: lab3-0228 thread ended inside a receive socket=%d n=%d\n", socket, n);
++				slot->msg = NULL;
++			}
++			return;
++		}
++	}
++}
++
++/* Frostline D316: in a fork child only the forking thread exists, and it gets a new socket */
++void __lab3_rx_postfork(void) {
++	for (unsigned int i = 0; i < LAB3_RX_SLOTS; i++)
++		__lab3_rx_table[i].msg = NULL;
++}
++
+ #ifndef DSERVER_RPC_USE_LOG_FILE
+ 	// CHANGE TO 0 BEFORE COMMITTING
+ 	#define DSERVER_RPC_USE_LOG_FILE 1
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
+index 90cba8a..c72b3fa 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
+@@ -24,6 +24,7 @@ int bsdthread_terminate_trap(
+ int semaphore_signal_trap_impl(int signal_name);
+ 
+ extern void _xtrace_thread_exit(void);
++void __lab3_rx_forget(int socket);   /* Frostline D316 (dserver-rpc-defs.c) */
+ 
+ long sys_bsdthread_terminate(void* stackaddr, unsigned long freesize, int port,
+ 		int join_sem)
+@@ -53,6 +54,11 @@ long sys_bsdthread_terminate(void* stackaddr, unsigned long freesize, int port,
+ 	// release this thread's 52 KiB signal stack (mapped by sigexc_thread_setup at thread start)
+ 	sigexc_thread_exit();
+ 
++	// Frostline D316: a receive this thread was interrupted in (it is ending from a signal handler) left its buffer in
++	// the socket's slot; the socket number goes to a later thread once mldr closes it. After this thread's last RPC
++	// through these hooks (mldr's checkout in __darling_thread_terminate uses its own, which keep no slot).
++	__lab3_rx_forget(mach_driver_get_fd());
++
+ 	return __darling_thread_terminate(stackaddr, freesize, pthread_obj_size);
+ #else
+ 	return bsdthread_terminate_trap((uintptr_t) stackaddr, freesize,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
+index 015e6f2..6ee93ba 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
+@@ -1,5 +1,6 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/process/fork.h>
+ void __lab3_0255_postfork(void);   /* lab 3 0255 (mach_traps.c) */
++void __lab3_rx_postfork(void);     /* Frostline D316 (dserver-rpc-defs.c) */
+ 
+ #include <_libkernel_init.h>
+ 
+@@ -51,6 +52,8 @@ long sys_fork(void)
+ 
+ 		// lab 3 0255: the parent's deferred port-set extracts and timer records are not this process's
+ 		__lab3_0255_postfork();
++		// Frostline D316: the parent's receive slots belong to threads this child does not have
++		__lab3_rx_postfork();
+ 
+ 		// the old RPC FD will be closed in `guard_table_postfork_child`;
+ 		// we don't need to close it ourselves.
+-- 
+2.43.0
+

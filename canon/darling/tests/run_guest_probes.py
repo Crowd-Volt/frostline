@@ -30,10 +30,13 @@ PROBES = (
     "commpage_cache_line",
     "commpage_cpu_fields",
     "vm_task_pages",
+    "rpc_slot_reuse",
 )
 # probes that rest past the pumps' and dispatchers' own retirement times need longer than the 45 s default
 SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120}
 ROW_LIMIT = 40
+# probes whose stderr must show that the case under test happened (not only a clean exit)
+EXPECT_STDERR = {"rpc_slot_reuse": "darling: lab3-0228 thread ended inside a receive"}
 
 
 def load_hello():
@@ -99,6 +102,9 @@ def run_probe(hello, build, runtime, work, name, extra_environment):
         print_rows(work, name)
         if status or server.proc.poll() is not None:
             raise RuntimeError(f"{name} exited {status}, see {work / 'guest.log'} and {work / 'server.log'}")
+        expected = EXPECT_STDERR.get(name)
+        if expected and expected not in (work / "guest.err").read_text(errors="replace"):
+            raise RuntimeError(f"{name} never printed {expected!r}: the case did not happen, see {work / 'guest.err'}")
     print(f"Darling guest probe {name}: PASS", flush=True)
 
 
