@@ -257,7 +257,11 @@ func statusLines(m Marks, o object) []string {
 		if o.truthy("reason") {
 			reason = ": " + o.str("reason")
 		}
-		return []string{"No app is running.  Last session " + session + " " + st + reason + "."}
+		lines := []string{"No app is running.  Last session " + session + " " + st + reason + "."}
+		if o.truthy("next") {
+			lines = append(lines, "  Next  "+o.str("next"))
+		}
+		return lines
 	}
 	return []string{m.Dot + " " + capitalize(st) + "  (session " + session + ")"}
 }

@@ -117,3 +117,48 @@ func TestHumanStatusNamesTheLeanProfileOnly(t *testing.T) {
 		t.Fatalf("warm: %q lean: %q", line("warm"), line("lean"))
 	}
 }
+
+// The lab 9 run of #2297: a launch refused at the box's cap was failed with failure_kind slots and the step that frees a
+// slot, and status showed neither (failure_kind null).
+func TestAFailedLaunchSaysWhatFailedAndWhatToDo(t *testing.T) {
+	t.Parallel()
+	answer := func(state string) map[string]json.RawMessage {
+		raw := `{"id":"s1","state":"` + state + `","supervisor_pid":0,"t_up":10,"reason":"this box already runs 4 devices",` +
+			`"failure_kind":"slots","failure_next":"frostline team ls --devices"}`
+		s, err := ParseSession([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(Build(&Inputs{Session: s, Device: "c1", Now: 20}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]json.RawMessage
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	failed := answer("failed")
+	if string(failed["failure_kind"]) != `"slots"` || string(failed["next"]) != `"frostline team ls --devices"` {
+		t.Fatalf("failed: failure_kind %s next %s", failed["failure_kind"], failed["next"])
+	}
+	lines := strings.Join(HumanLines(UnicodeMarks, mustJSON(t, failed)), "\n")
+	if !strings.Contains(lines, "failed: this box already runs 4 devices.") || !strings.Contains(lines, "Next  frostline team ls --devices") {
+		t.Fatalf("human: %q", lines)
+	}
+	for _, state := range []string{"ready", "ended"} { // a kind left in a record that did not fail is not this answer's
+		if got := answer(state); got["failure_kind"] != nil || got["next"] != nil {
+			t.Fatalf("%s: failure_kind %s next %s", state, got["failure_kind"], got["next"])
+		}
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

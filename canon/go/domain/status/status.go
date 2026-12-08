@@ -83,6 +83,8 @@ type Session struct {
 	Frames      model.GuestPath            `json:"frames"`
 	Reason      json.RawMessage            `json:"reason"`
 	Why         json.RawMessage            `json:"why"`
+	FailureKind json.RawMessage            `json:"failure_kind"`
+	FailureNext json.RawMessage            `json:"failure_next"`
 	ReadyBy     json.RawMessage            `json:"ready_by"`
 	ReadyHold   json.RawMessage            `json:"ready_hold"`
 	ReadyReason json.RawMessage            `json:"ready_reason"`
@@ -656,6 +658,8 @@ type Result struct {
 	ReadyBy      json.RawMessage            `json:"ready_by,omitempty"`
 	DevOverlay   json.RawMessage            `json:"dev_overlay,omitempty"`
 	Reason       json.RawMessage            `json:"reason,omitempty"`
+	FailureKind  json.RawMessage            `json:"failure_kind,omitempty"`
+	Next         json.RawMessage            `json:"next,omitempty"`
 	ReadyWaitMS  json.RawMessage            `json:"ready_wait_ms,omitempty"`
 	Boot         json.RawMessage            `json:"boot,omitempty"`
 	Context      json.RawMessage            `json:"context,omitempty"`
@@ -732,6 +736,12 @@ func Build(in *Inputs) Result {
 		var label string
 		if json.Unmarshal(s.Label, &label) == nil && present(s.Label) {
 			out.Label = s.Label
+		}
+	}
+	if s.State == "failed" && truthy(s.FailureKind) { // what the launch's failure was and what to do (the lab 9 run of #2297: refused)
+		out.FailureKind = s.FailureKind
+		if truthy(s.FailureNext) {
+			out.Next = s.FailureNext
 		}
 	}
 	if truthy(s.ReadyHold) {
