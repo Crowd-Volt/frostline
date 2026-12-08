@@ -40,11 +40,14 @@ import bz2
 import gzip
 import hashlib
 import importlib.util
+import io
 import json
 import lzma
 import os
 import re
 import sys
+import tarfile
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -431,6 +434,67 @@ def check(kit: Path, apple_manifests=(), route: str = 'import-only') -> list[str
                 held[rel] = pins
     if apple:
         problems += pin_problems(held, records, allow, steps)
+    return problems
+
+
+def check_source(tarball: Path, apple_manifests, core_pins: set) -> list[str]:
+    """Problems with the Darling source tarball (frostline-darling-source-*.tar.xz; release_check.py runs this before a release
+    is tagged; [] = none). It is the complete corresponding source of the core's binaries, so it holds the pin table they
+    compile (Darling patch D227 writes each pinned file's sha256 as C byte literals). It may hold only the Apple file hashes
+    CORE_PINS names: those the same kit's core binaries hold (counted there by `check` against import_only_allow.json), so
+    the rule comes from the release's own files, not from the checkout that runs it. Every member is read as the kit check
+    reads one (names, link targets, compression layers), and so is every member of a zip or tar in it."""
+    if not apple_manifests:
+        return ['no runtime manifest: the Apple file hashes in the source tarball cannot be counted']
+    apple = AppleHashes(apple_manifests)
+    problems, held = [], {}
+
+    def read(rel: str, data: bytes, depth: int = 0) -> None:
+        data = unwrapped(data)
+        if data is None or depth > 4:
+            problems.append('%s: compressed or nested in a way this check cannot open' % rel)
+            return
+        try:
+            if data.startswith(b'PK\x03\x04'):
+                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                    for info in z.infolist():
+                        name(rel + '!' + info.filename, '')
+                        if not info.is_dir():
+                            read(rel + '!' + info.filename, z.read(info), depth + 1)
+                return
+            if data[257:262] == b'ustar':
+                with tarfile.open(fileobj=io.BytesIO(data)) as t:
+                    members(t, rel + '!', depth + 1)
+                return
+        except (zipfile.BadZipFile, tarfile.TarError, RuntimeError, NotImplementedError, OSError, EOFError, ValueError,
+                lzma.LZMAError, zlib.error) as e:   # damaged, encrypted, a compression zipfile lacks
+            problems.append('%s: an archive this check cannot read inside (%s)' % (rel, e))
+            return
+        if ARCHIVE.match(data):
+            problems.append('%s: an archive this check cannot read inside' % rel)
+            return
+        pins = apple.in_data(data)
+        if pins:
+            held[rel] = held.get(rel, set()) | pins
+
+    def name(rel: str, link: str) -> None:
+        if apple.in_text((rel + '\0' + link).encode()):
+            problems.append('%s: names an Apple file by its hash (in its path or link target)' % rel)
+
+    def members(t: tarfile.TarFile, prefix: str, depth: int) -> None:
+        for m in t:
+            rel = prefix + m.name.removeprefix('./')
+            name(rel, m.linkname or '')
+            if m.isfile():
+                read(rel, t.extractfile(m).read(), depth)
+
+    try:
+        with tarfile.open(tarball) as t:
+            members(t, '', 0)
+    except (tarfile.TarError, OSError, EOFError, lzma.LZMAError, zlib.error) as e:
+        return problems + ['%s: cannot be read as a tarball (%s)' % (tarball.name, e)]
+    problems += ['%s: %d Apple file hashes that no core binary of the kit holds (the source holds only what it compiles into '
+                 'them)' % (rel, len(pins - core_pins)) for rel, pins in sorted(held.items()) if pins - core_pins]
     return problems
 
 
