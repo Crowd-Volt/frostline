@@ -200,7 +200,10 @@
         for (const node of nodes) {
             const label = names(node)[0];
             if (!label) continue;
-            if (node.button || (node.cls || "").includes("ActionView")) actions.push([label, center(node)]);
+            const c = center(node);   // a button and the label view inside it share label and center: one action (a UIKit alert)
+            if (node.button || (node.cls || "").includes("ActionView")) {
+                if (!actions.some(([name, at]) => name === label && JSON.stringify(at) === JSON.stringify(c))) actions.push([label, c]);
+            }
             else text.push(label);
         }
         if (synthetic && nodes.length === 0) {
