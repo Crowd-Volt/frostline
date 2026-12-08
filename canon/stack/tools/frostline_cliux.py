@@ -52,11 +52,11 @@ def up_readiness_budget(timeout: str | int | float | None, ui_timeout: str | int
 
 def budget_args(p: argparse.ArgumentParser) -> None:
     """lab 4 L4-0100"""
-    p.add_argument('--cpus', help='CPU budget: auto (devices: a fair block of the host CPUs; live devices are re-split), share '
-                   '(shared CPUs, pools sized to the fair share), all, a list like 0-2,5, or a count N (N dedicated CPUs, never '
+    p.add_argument('--cpus', help='CPU budget: share (the device default: the host CPUs shared, less any a --cpus N device holds; pools sized to the fair share), auto (a fair block of the host CPUs; live devices are re-split), '
+                   'all, a list like 0-2,5, or a count N (N dedicated CPUs, never '
                    're-split: use it for motion and timing reviews). The JSON states the budget as app_cpus')
     p.add_argument('--slots', type=int, choices=range(1, 65), metavar='N',
-                   help='with --cpus auto: split the host into at least N blocks (default: live devices + 1; FROSTLINE_DEVICE_SLOTS)')
+                   help='with --cpus auto: split the host into at least N blocks; with share: size the pools for N devices (default: live devices + 1; FROSTLINE_DEVICE_SLOTS)')
 
 
 def _guesses() -> tuple[dict[str, str], dict[tuple[str, str], str]]:

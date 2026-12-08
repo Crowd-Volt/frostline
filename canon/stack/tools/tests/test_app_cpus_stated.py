@@ -37,7 +37,7 @@ class AppCpusStated(unittest.TestCase):
                 F.allocate_cpus('9', None)
 
     def test_count_takes_the_highest_free_cpus(self):
-        with patch.object(F, 'host_cpus', return_value=list(range(8))), patch.object(F, '_reserving_paths', return_value=[]):
+        with patch.object(F, 'host_cpus', return_value=list(range(8))), patch.object(F, '_sessions_reserving', return_value=[]):
             cpus, rec = F.allocate_cpus('3', None)
         self.assertEqual((cpus, rec['mode'], rec['cpus']), ([5, 6, 7], 'count', '5-7'))
 

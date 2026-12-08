@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -925,13 +925,26 @@ def stage_launch(
         gone = host._learned_forget(s["app"].get("bundle_id") or "")
         if gone:
             s["services_learned_cleared"] = gone.get("state")
-    # lab 4 L4-0100: the CPU budget. Devices default to auto (a fair block); solo only with an explicit --cpus.
-    want = getattr(a, "cpus", None) or ("auto" if host.DEVICE else None)
+    want = cpu_want(a, host)
     slots = getattr(a, "slots", None) or int(
         os.environ.get("FROSTLINE_DEVICE_SLOTS", "0") or 0
     )
     publish_session(a, host, s, want, slots, label_fd)
     return StagedLaunch(s, sid, run, launch_secrets_file, app_seconds, lifetime)
+
+
+def cpu_want(a: argparse.Namespace, host: Host) -> str | None:
+    return getattr(a, "cpus", None) or ("share" if host.DEVICE else None)
+
+
+def cpu_env(env: dict[str, str], s: dict[str, Any], text: Callable[..., str]) -> None:
+    """lab 4 L4-0100: the runner's --cpu-list (a held list) and --cpu-budget (a share device's pool, with or without a list)"""
+    env.pop("FROSTLINE_CPU_LIST", None)
+    env.pop("FROSTLINE_CPU_BUDGET", None)
+    if s.get("cpus"):
+        env["FROSTLINE_CPU_LIST"] = text(s["cpus"])
+    if (s.get("cpu_budget") or {}).get("mode") == "share":
+        env["FROSTLINE_CPU_BUDGET"] = str(s["cpu_budget"]["pool_cpus"])
 
 
 def publish_session(
@@ -1053,16 +1066,7 @@ def start_supervisor(
         env["FROSTLINE_SHARE_5353"] = "1"
     else:
         env.pop("FROSTLINE_SHARE_5353", None)
-    env.pop("FROSTLINE_CPU_LIST", None)
-    env.pop("FROSTLINE_CPU_BUDGET", None)
-    if s.get("cpus"):
-        env["FROSTLINE_CPU_LIST"] = host.cpu_text(
-            s["cpus"]
-        )  # lab 4 L4-0100: run.sh -> launch.py -> the runner's --cpu-list
-    elif (s.get("cpu_budget") or {}).get("mode") == "share":
-        env["FROSTLINE_CPU_BUDGET"] = str(
-            s["cpu_budget"]["pool_cpus"]
-        )  # L4-0100: -> the runner's --cpu-budget (pool size)
+    cpu_env(env, s, host.cpu_text)
     # lab 4 L4-0100: with a pinned budget the supervisor and everything it starts outside the app unit inherit the device's CPUs
     pin = (lambda: os.sched_setaffinity(0, s["cpus"])) if s.get("cpus") else None
     if (
