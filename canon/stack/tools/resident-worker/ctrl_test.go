@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -40,7 +41,7 @@ func newFixtureWait(t *testing.T, textWait float64) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	f := &fixture{textWait: textWait, state: filepath.Join(dir, "s"), frames: filepath.Join(dir, "frames"), key: `["test",null,1.5,1]`}
 	for _, d := range []string{f.state, f.frames} {
 		if err := os.Mkdir(d, 0o700); err != nil {
@@ -84,7 +85,7 @@ func (f *fixture) dial(t *testing.T) net.Conn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { c.Close() })
+	t.Cleanup(func() { _ = c.Close() })
 	return c
 }
 
@@ -100,7 +101,7 @@ func call(t *testing.T, c net.Conn, id int, method string, params any) map[strin
 
 func rawCall(t *testing.T, c net.Conn, b []byte) map[string]any {
 	t.Helper()
-	c.SetDeadline(time.Now().Add(10 * time.Second))
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	if _, err := c.Write(b); err != nil {
 		return nil
 	}
@@ -135,8 +136,8 @@ func answer(t *testing.T, dir, request, response string, body any) {
 	}
 	b, _ := json.Marshal(body)
 	tmp := filepath.Join(dir, response+".tmp")
-	os.WriteFile(tmp, b, 0o600)
-	os.Rename(tmp, filepath.Join(dir, response))
+	_ = os.WriteFile(tmp, b, 0o600)
+	_ = os.Rename(tmp, filepath.Join(dir, response))
 }
 
 func TestPingTreeAndTapThroughTheMailbox(t *testing.T) {
@@ -164,7 +165,7 @@ func TestPingTreeAndTapThroughTheMailbox(t *testing.T) {
 	plan, _ := os.ReadFile(filepath.Join(f.frames, "frostline-input-plan-1.bin"))
 	want := append([]byte{}, planHeader(12, 2)...)
 	want = append(append(want, step(stepDown, 10, 20.5, 80)...), step(stepUp, 10, 20.5, 0)...)
-	if string(plan) != string(want) {
+	if !bytes.Equal(plan, want) {
 		t.Fatalf("plan bytes differ from the Python layout")
 	}
 	for name, v := range map[string]string{"text": "2", "plan": "2"} {
@@ -211,8 +212,8 @@ func TestStrictRequestsAndVersions(t *testing.T) {
 	}
 	// an oversized header is refused before its body is read
 	c2 := f.dial(t)
-	c2.Write(binary.BigEndian.AppendUint32(nil, ctrlMaxPlanRequest+1))
-	c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _ = c2.Write(binary.BigEndian.AppendUint32(nil, ctrlMaxPlanRequest+1))
+	_ = c2.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if n, _ := c2.Read(make([]byte, 1)); n != 0 {
 		t.Fatal("an oversized request was answered")
 	}
@@ -232,8 +233,8 @@ func TestTheSessionAndGenerationAreCheckedEveryCall(t *testing.T) {
 	}
 	// a relaunch archives frames/ as frames.g1 and the session has not caught up: unavailable (the file route serves it)
 	f.writeSession(t, map[string]any{"id": "test", "state": "ready", "t_up": 1.5, "frames": f.frames})
-	os.Rename(f.frames, f.frames+".g1")
-	os.Mkdir(f.frames, 0o700)
+	_ = os.Rename(f.frames, f.frames+".g1")
+	_ = os.Mkdir(f.frames, 0o700)
 	if r := call(t, c, 3, "tree", map[string]any{"all_nodes": false, "hit": false}); r["error"].(map[string]any)["code"] != "unavailable" {
 		t.Fatalf("%v", r)
 	}
@@ -254,7 +255,7 @@ func TestGuestRepliesAreCheckedAndBounded(t *testing.T) {
 		end := time.Now().Add(5 * time.Second)
 		for time.Now().Before(end) {
 			if _, err := os.Stat(filepath.Join(f.frames, "frostline-text-cmd-1.txt")); err == nil {
-				syscall.Mkfifo(filepath.Join(f.frames, "frostline-text-result-1.json"), 0o600)
+				_ = syscall.Mkfifo(filepath.Join(f.frames, "frostline-text-result-1.json"), 0o600)
 				return
 			}
 			time.Sleep(time.Millisecond)
@@ -269,7 +270,7 @@ func TestGuestRepliesAreCheckedAndBounded(t *testing.T) {
 		t.Fatal("the FIFO was not in the reply's place")
 	}
 	// occupied names are skipped (2 has a .taken); a guest-shaped observer result (nodes not objects) is refused
-	os.WriteFile(filepath.Join(f.frames, "frostline-text-cmd-2.taken"), nil, 0o600)
+	_ = os.WriteFile(filepath.Join(f.frames, "frostline-text-cmd-2.taken"), nil, 0o600)
 	go answer(t, f.frames, "frostline-text-cmd-3.txt", "frostline-text-result-3.json", map[string]any{"status": "ok", "nodes": []any{1, 2}})
 	r = call(t, c, 2, "tree", map[string]any{"all_nodes": false, "hit": false})
 	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "internal" {
@@ -300,7 +301,7 @@ func TestPresentWaitReturnsANewActivityCount(t *testing.T) {
 	binary.LittleEndian.PutUint32(page[192:], actMagic)
 	binary.LittleEndian.PutUint32(page[196:], 1)
 	binary.LittleEndian.PutUint64(page[208:], 11)
-	os.WriteFile(filepath.Join(f.frames, "display.present"), page, 0o600)
+	_ = os.WriteFile(filepath.Join(f.frames, "display.present"), page, 0o600)
 	f.start(t)
 	c := f.dial(t)
 	if r := call(t, c, 1, "present_wait", map[string]any{"after": 10, "timeout_ms": 100}); r["result"].(map[string]any)["count"] != 11.0 {
@@ -351,7 +352,7 @@ func TestCtrlHelper(t *testing.T) {
 	if addr == "" {
 		t.Skip("helper mode only")
 	}
-	syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0)
+	_, _, _ = syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0)
 	c, err := net.Dial("unix", addr)
 	if err != nil {
 		fmt.Println("refused (dial)")
@@ -367,18 +368,18 @@ func TestCtrlHelper(t *testing.T) {
 func TestStaleEndpointsAreReclaimedAndForeignOnesKept(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(f.state, "control-socket")
-	os.Mkdir(dir, 0o700)
+	_ = os.Mkdir(dir, 0o700)
 	stale := filepath.Join(dir, strings.Repeat("a", 24)+".sock")
 	l, _ := net.Listen("unix", stale)
 	l.(*net.UnixListener).SetUnlinkOnClose(false)
-	l.Close()
-	os.Chmod(stale, 0o600)
+	_ = l.Close()
+	_ = os.Chmod(stale, 0o600)
 	old := time.Now().Add(-time.Minute)
-	os.Chtimes(stale, old, old)
+	_ = os.Chtimes(stale, old, old)
 	defer func(age time.Duration) { ctrlStaleAge = age }(ctrlStaleAge)
 	ctrlStaleAge = 0 // chmod set the ctime to now
 	foreign := filepath.Join(dir, "notes.txt")
-	os.WriteFile(foreign, nil, 0o600)
+	_ = os.WriteFile(foreign, nil, 0o600)
 	f.start(t)
 	if _, err := os.Lstat(stale); err == nil {
 		t.Fatal("the dead supervisor's endpoint was kept")
@@ -395,7 +396,7 @@ func TestStaleEndpointsAreReclaimedAndForeignOnesKept(t *testing.T) {
 func TestASymlinkedStateDirectoryIsRefused(t *testing.T) {
 	f := newFixture(t)
 	link := f.state + "-link"
-	os.Symlink(f.state, link)
+	_ = os.Symlink(f.state, link)
 	if _, err := startCtrlServer(link, f.key, f.key, nil, nil, nil); err == nil {
 		t.Fatal("served through a symlinked state directory")
 	}
@@ -420,8 +421,8 @@ func echo(method string, p map[string]json.RawMessage, _ time.Time, _ func() boo
 
 func refused(t *testing.T, c net.Conn) {
 	t.Helper()
-	c.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if n, err := c.Read(make([]byte, 1)); n != 0 || (err != io.EOF && !errors.Is(err, syscall.ECONNRESET)) {
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if n, err := c.Read(make([]byte, 1)); n != 0 || (!errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET)) {
 		t.Fatalf("not refused: %d %v", n, err)
 	}
 }
@@ -445,22 +446,22 @@ func TestAPeerOfAnotherUIDIsRefused(t *testing.T) {
 func TestStartupKeepsASymlinkOrForeignSocketAtItsName(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(f.state, "control-socket")
-	os.Mkdir(dir, 0o700)
+	_ = os.Mkdir(dir, 0o700)
 	target := filepath.Join(f.state, "protected")
-	os.WriteFile(target, []byte("keep"), 0o600)
-	os.Symlink(target, f.address())
+	_ = os.WriteFile(target, []byte("keep"), 0o600)
+	_ = os.Symlink(target, f.address())
 	if _, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
 		t.Fatal("replaced a symlink")
 	}
 	if b, _ := os.ReadFile(target); string(b) != "keep" {
 		t.Fatal("the symlink target changed")
 	}
-	os.Remove(f.address())
+	_ = os.Remove(f.address())
 	l, err := net.Listen("unix", f.address())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	before, _ := os.Lstat(f.address())
 	if _, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
 		t.Fatal("replaced a foreign socket")
@@ -473,12 +474,12 @@ func TestStartupKeepsASymlinkOrForeignSocketAtItsName(t *testing.T) {
 func TestTeardownKeepsAForeignReplacement(t *testing.T) {
 	f := newFixture(t)
 	srv := serveWith(t, f, echo, nil)
-	os.Remove(f.address())
+	_ = os.Remove(f.address())
 	l, err := net.Listen("unix", f.address())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	l.(*net.UnixListener).SetUnlinkOnClose(false)
 	replacement, _ := os.Lstat(f.address())
 	srv.close()
@@ -518,10 +519,10 @@ func TestPartialFramesAndIdlePeersDoNotPoisonOthers(t *testing.T) {
 	f := newFixture(t)
 	serveWith(t, f, echo, nil)
 	gone := f.dial(t)
-	gone.Write(append(binary.BigEndian.AppendUint32(nil, 100), '{'))
-	gone.Close()
+	_, _ = gone.Write(append(binary.BigEndian.AppendUint32(nil, 100), '{'))
+	_ = gone.Close()
 	stalled := f.dial(t)
-	stalled.Write([]byte{0})
+	_, _ = stalled.Write([]byte{0})
 	refused(t, stalled)
 	ping(t, f)
 }
@@ -549,16 +550,16 @@ func TestCtrlFlood(t *testing.T) {
 	if addr == "" {
 		t.Skip("helper mode only")
 	}
-	syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0)
+	_, _, _ = syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0)
 	n, _ := strconv.Atoi(os.Getenv("FROSTLINE_CTRL_FLOOD_N"))
 	for range n {
 		c, err := net.Dial("unix", addr)
 		if err != nil {
 			continue
 		}
-		c.SetReadDeadline(time.Now().Add(2 * time.Second))
-		c.Read(make([]byte, 1))
-		c.Close()
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _ = c.Read(make([]byte, 1))
+		_ = c.Close()
 	}
 }
 
@@ -598,7 +599,7 @@ func TestCallsGetADeadlineAndCloseWaitsForThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { c.Write(req); io.Copy(io.Discard, c) }()
+	go func() { _, _ = c.Write(req); _, _ = io.Copy(io.Discard, c) }()
 	<-entered
 	srv.close()
 	select {
@@ -631,7 +632,7 @@ func TestGuestShapedResultsAreRefused(t *testing.T) {
 func TestAFreshEndpointIsKeptAndTheReclaimIsBounded(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(f.state, "control-socket")
-	os.Mkdir(dir, 0o700)
+	_ = os.Mkdir(dir, 0o700)
 	stale := func(name string) string {
 		p := filepath.Join(dir, name)
 		l, err := net.Listen("unix", p)
@@ -639,8 +640,8 @@ func TestAFreshEndpointIsKeptAndTheReclaimIsBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 		l.(*net.UnixListener).SetUnlinkOnClose(false)
-		l.Close()
-		os.Chmod(p, 0o600)
+		_ = l.Close()
+		_ = os.Chmod(p, 0o600)
 		return p
 	}
 	young := stale(strings.Repeat("a", 24) + ".sock")
@@ -648,7 +649,7 @@ func TestAFreshEndpointIsKeptAndTheReclaimIsBounded(t *testing.T) {
 	if _, err := os.Lstat(young); err != nil {
 		t.Fatal("a fresh endpoint was reclaimed")
 	}
-	os.Remove(young)
+	_ = os.Remove(young)
 	many := []string{}
 	for n := 10; n < 20; n++ {
 		many = append(many, stale(fmt.Sprintf("%024x.sock", n)))
@@ -704,14 +705,14 @@ func tickFixture(t *testing.T) (*fixture, *atomic.Int64, func(count uint64)) {
 		}
 		var b [8]byte
 		binary.LittleEndian.PutUint64(b[:], count)
-		pg.WriteAt(b[:], 208)
-		pg.Close()
+		_, _ = pg.WriteAt(b[:], 208)
+		_ = pg.Close()
 		tk, err := os.OpenFile(tickPath, os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		tk.WriteAt(b[:], 0)
-		tk.Close()
+		_, _ = tk.WriteAt(b[:], 0)
+		_ = tk.Close()
 	}
 	return f, &calls, bump
 }
@@ -754,7 +755,7 @@ func TestPresentWaitWithoutATickFilePollsAsBefore(t *testing.T) {
 	binary.LittleEndian.PutUint32(page[196:], 1)
 	binary.LittleEndian.PutUint64(page[208:], 10)
 	presentPath := filepath.Join(f.frames, "display.present")
-	os.WriteFile(presentPath, page, 0o600)
+	_ = os.WriteFile(presentPath, page, 0o600)
 	f.start(t) // no display.tick: an older DisplayHost
 	got := make(chan any, 1)
 	go func() {
@@ -765,8 +766,8 @@ func TestPresentWaitWithoutATickFilePollsAsBefore(t *testing.T) {
 	pg, _ := os.OpenFile(presentPath, os.O_RDWR, 0)
 	var b [8]byte
 	binary.LittleEndian.PutUint64(b[:], 12)
-	pg.WriteAt(b[:], 208)
-	pg.Close()
+	_, _ = pg.WriteAt(b[:], 208)
+	_ = pg.Close()
 	select {
 	case c := <-got:
 		if c != 12.0 {
@@ -783,7 +784,7 @@ func TestPresentWaitIgnoresATickThatChangedNothingAndEndsAtTheTimeout(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tk.Close()
+	defer func() { _ = tk.Close() }()
 	got := make(chan any, 1)
 	go func() {
 		r := call(t, f.dial(t), 1, "present_wait", map[string]any{"after": 10, "timeout_ms": 600})
@@ -791,7 +792,7 @@ func TestPresentWaitIgnoresATickThatChangedNothingAndEndsAtTheTimeout(t *testing
 	}()
 	for range 5 { // a hostile guest hammering the hint only costs one more read of the page per write
 		time.Sleep(50 * time.Millisecond)
-		tk.WriteAt([]byte{1, 2, 3, 4, 5, 6, 7, 8}, 0)
+		_, _ = tk.WriteAt([]byte{1, 2, 3, 4, 5, 6, 7, 8}, 0)
 	}
 	select {
 	case c := <-got:

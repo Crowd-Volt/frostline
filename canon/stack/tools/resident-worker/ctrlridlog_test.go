@@ -108,8 +108,8 @@ func TestAFullLogNeverForgetsAnID(t *testing.T) {
 	if r, _ := l.seen(1, "r2"); r["guest_receipt"] == nil {
 		t.Fatal("the newest receipt was dropped")
 	}
-	l.tombstone(1, 1, "t1")
-	l.tombstone(1, 1, "t2")
+	_, _ = l.tombstone(1, 1, "t1")
+	_, _ = l.tombstone(1, 1, "t2")
 	if _, err := l.tombstone(1, 1, "t3"); code(err) != "busy" {
 		t.Fatalf("a full tombstone set took more: %v", err)
 	}
@@ -283,7 +283,7 @@ func TestVersion2TapsAreLoggedDedupedAndTombstoned(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"tombstone","params":{"rid":"a"},"v":2}`,
 	} {
 		var m map[string]any
-		json.Unmarshal([]byte(bad), &m)
+		_ = json.Unmarshal([]byte(bad), &m)
 		b, _ := frame(m, ctrlMaxRequest)
 		if r := rawCall(t, f.dial(t), b); r != nil {
 			t.Errorf("answered %s: %v", bad, r)

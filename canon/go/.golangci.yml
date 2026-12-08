@@ -116,6 +116,54 @@ linters:
       - path-except: '^domain/'
         text: 'domain obtains time and IO through ports'
         linters: [forbidigo]
+      # The Go modules of their own beside this one (canon/go/tools/check.py LINT_MODULES): their paths are relative to this file.
+      # Each is a command (package main), as cmd/ is here.
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool))/'
+        text: 'fmt.Print is reserved for cmd'
+        linters: [forbidigo]
+      # Style the code was written without, reported here in their hundreds: struct field order for size, a shadowed err in an
+      # inner scope, a struct passed or ranged by value. None changes behaviour, and canon/go keeps them.
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool))/'
+        text: '^(fieldalignment|shadow): '
+        linters: [govet]
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool))/'
+        text: '^(hugeParam|rangeValCopy): '
+        linters: [gocritic]
+      # fmt.Errorf with %v where errorlint asks for %w: the text is the same, but %w lets errors.Is and errors.As see a cause
+      # they do not see today. Each switch is a change of behaviour of its own, not part of bringing these under the gate.
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool))/'
+        text: '^non-wrapping format verb for fmt.Errorf'
+        linters: [errorlint]
+      # Their tests: a failed type assertion panics and fails the test, and a helper may keep a parameter every caller sets
+      # alike. They launch the binary under test and helpers, write fixtures with ordinary modes, dial and listen on local
+      # sockets under the test's own deadline, and poke the kernel ABI.
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool))/.*_test\.go$'
+        linters: [forcetypeassert, noctx, unparam]
+      - path: '^\.\./(stack/tools/(resident|goru)-worker|valtools/(labctl|abtool))/.*_test\.go$'
+        text: '^G(103|115|204|301|304|306|404):'
+        linters: [gosec]
+      # The lab tools run on the operator's machine on paths and commands the operator names, and write the files of a kit
+      # that other users on a lab read (0o644, 0o755 on purpose).
+      - path: '^\.\./valtools/(labctl|abtool)/'
+        text: '^G(301|302|304|306):'
+        linters: [gosec]
+      # The device-side workers talk to the kernel: unsafe.Pointer for syscall arguments and integer conversions between the
+      # kernel's widths and Go's are the ABI. The resident worker also reads and writes the session's files under folders the
+      # core names, shared with the app and the core under other uids, and runs the app it was asked to.
+      - path: '^\.\./stack/tools/(resident|goru)-worker/'
+        text: '^G(103|115):'
+        linters: [gosec]
+      - path: '^\.\./stack/tools/resident-worker/'
+        text: '^G(204|301|302|304|306):'
+        linters: [gosec]
+      # The Code Mode jail's seccomp program is appended one commented block at a time, so a reviewer reads each rule alone.
+      - path: '^\.\./stack/tools/goru-worker/sandbox\.go$'
+        text: '^appendCombine: '
+        linters: [gocritic]
+      # The resident worker's own test hook (FROSTLINE_RESIDENT_TEST_PANIC) panics on purpose to prove its recovery.
+      - path: '^\.\./stack/tools/resident-worker/'
+        source: 'panic\("test'
+        linters: [forbidigo]
 
 issues:
   max-issues-per-linter: 0

@@ -71,7 +71,7 @@ func servedOf(fr string) (served uint64, rec, torn bool) {
 	if err != nil {
 		return 0, false, false
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	for range 4 {
 		raw := make([]byte, actSize)
 		if n, err := preadFull(fd, raw, actOffset); err != nil || n != actSize {
@@ -105,7 +105,7 @@ func presentSeq(fr string) (uint64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	raw := make([]byte, 16)
 	if n, err := preadFull(fd, raw, 0); err != nil || n != 16 ||
 		binary.LittleEndian.Uint32(raw[0:4]) != presentMagic || binary.LittleEndian.Uint32(raw[4:8]) != 1 {
@@ -180,7 +180,7 @@ func bumpWant(fr string, served uint64) (uint64, bool) {
 		if cerr != nil {
 			return 0, false
 		}
-		defer syscall.Close(nfd)
+		defer func() { _ = syscall.Close(nfd) }()
 		page := make([]byte, demandPageSize)
 		copy(page, demandBytes(want, 0))
 		if n, werr := syscall.Pwrite(nfd, page, 0); werr != nil || n != len(page) {
@@ -188,7 +188,7 @@ func bumpWant(fr string, served uint64) (uint64, bool) {
 		}
 		return want, true
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	if !lockPage(fd, captureLockWait) {
 		return 0, false
 	}
@@ -197,7 +197,7 @@ func bumpWant(fr string, served uint64) (uint64, bool) {
 	if n, err := syscall.Pread(fd, raw, 0); err == nil && n == 32 {
 		got := [4]uint64{binary.LittleEndian.Uint64(raw[0:]), binary.LittleEndian.Uint64(raw[8:]),
 			binary.LittleEndian.Uint64(raw[16:]), binary.LittleEndian.Uint64(raw[24:])}
-		if got[0] == w[0] && got[3] == demandCheck(got[0], got[1], got[2]) {
+		if got[0] == w[0] && got[3] == demandCheck(got[0], got[1], got[2]) { //nolint:gosec // G602: got and w are [4]uint64
 			w = got
 		}
 	}
@@ -208,7 +208,7 @@ func bumpWant(fr string, served uint64) (uint64, bool) {
 	if n, err := syscall.Pwrite(fd, demandBytes(w[1], w[2]), 0); err != nil || n != 32 {
 		return 0, false
 	}
-	return w[1], true
+	return w[1], true //nolint:gosec // G602: w is a [4]uint64
 }
 
 // pokePage writes the request again (one more wake for DisplayHost). A page that is gone is recreated; one a guest
@@ -219,7 +219,7 @@ func pokePage(fr string, want uint64) {
 		bumpWant(fr, want-1) // gone or replaced: write the same request again
 		return
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	if !lockPage(fd, 50*time.Millisecond) {
 		return
 	}
@@ -300,7 +300,7 @@ func copyFrame(fr, name string, size int) (int, [32]byte, error) {
 	if err != nil {
 		return -1, sum, cfail("device-failed", "the frame is not a readable regular file", map[string]any{"why": "frame-file"})
 	}
-	defer syscall.Close(src)
+	defer func() { _ = syscall.Close(src) }()
 	var before syscall.Stat_t
 	if syscall.Fstat(src, &before) != nil || before.Size != int64(size) {
 		return -1, sum, cfail("device-failed", "the frame is not the display's size", map[string]any{"want_bytes": size})
@@ -315,7 +315,7 @@ func copyFrame(fr, name string, size int) (int, [32]byte, error) {
 	}
 	mfd := int(r)
 	fail := func(ce *ctrlError) (int, [32]byte, error) {
-		syscall.Close(mfd)
+		_ = syscall.Close(mfd)
 		return -1, sum, ce
 	}
 	h := sha256.New()
@@ -431,11 +431,11 @@ func (d *ctrlDevice) capture(fr string, gen int, held bool, wait time.Duration, 
 		p1, ok1 := presentSeq(fr)
 		s1, sok, _ := servedOf(fr)
 		if !d.stillLive(fr) {
-			syscall.Close(mfd)
+			_ = syscall.Close(mfd)
 			return nil, unavailable("the device is switching generations")
 		}
 		if !ok1 || p1 != p0 || !sok || !ahead(s1, req) { // a copy into display.rgba (or a lost record) during ours
-			syscall.Close(mfd)
+			_ = syscall.Close(mfd)
 			if attempt == 2 {
 				return nil, cfail("device-failed", "the frame was redrawn while it was copied", map[string]any{"why": "torn"})
 			}
@@ -518,7 +518,7 @@ func (d *ctrlDevice) captureNative(fr string, gen, scale int, wait time.Duration
 		w, okw := strictDim(answer["w"])
 		h, okh := strictDim(answer["h"])
 		pw, ph := int64(d.screenW)*int64(effective), int64(d.screenH)*int64(effective)
-		if !okw || !okh || !((w <= pw && h <= ph) || (w <= ph && h <= pw)) || w*h*4 > captureMaxBytes {
+		if !okw || !okh || ((w > pw || h > ph) && (w > ph || h > pw)) || w*h*4 > captureMaxBytes { // fits neither way round
 			return cfail("device-failed", "the native frame's size is out of bounds", map[string]any{"why": "native-size"})
 		}
 		size := int(w * h * 4)
@@ -527,7 +527,7 @@ func (d *ctrlDevice) captureNative(fr string, gen, scale int, wait time.Duration
 			return err
 		}
 		if !d.stillLive(fr) { // the generation the answer belongs to is still the live one (F2/F4 bracket)
-			syscall.Close(mfd)
+			_ = syscall.Close(mfd)
 			return unavailable("the device is switching generations")
 		}
 		var mono syscall.Timespec
@@ -593,7 +593,7 @@ func readCapped(path string, limit int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	buf := make([]byte, limit+1)
 	n, err := preadFull(fd, buf, 0) // EINTR and short reads retried (F4)
 	if err != nil || n > limit {

@@ -114,13 +114,13 @@ func writeHandoff(rec any) (int, string, error) {
 	for off := 0; off < len(data); {
 		n, err := syscall.Write(fd, data[off:])
 		if err != nil {
-			syscall.Close(fd)
+			_ = syscall.Close(fd)
 			return -1, "", err
 		}
 		off += n
 	}
 	if _, err := fcntl(fd, fAddSeals, sealAll); err != nil {
-		syscall.Close(fd)
+		_ = syscall.Close(fd)
 		return -1, "", err
 	}
 	sum := sha256.Sum256(data)
@@ -145,7 +145,7 @@ func pollIn(fds []int, timeoutMs int) []int {
 	if len(fds) == 0 {
 		if timeoutMs > 0 {
 			ts := syscall.NsecToTimespec(int64(timeoutMs) * 1e6)
-			syscall.Syscall(syscall.SYS_NANOSLEEP, uintptr(unsafe.Pointer(&ts)), 0, 0)
+			_, _, _ = syscall.Syscall(syscall.SYS_NANOSLEEP, uintptr(unsafe.Pointer(&ts)), 0, 0)
 		}
 		return nil
 	}
@@ -233,7 +233,7 @@ func reapExcept(keep map[int]bool) {
 		}
 		if st := procState(pid); st == "Z" {
 			var ws syscall.WaitStatus
-			syscall.Wait4(pid, &ws, syscall.WNOHANG, nil)
+			_, _ = syscall.Wait4(pid, &ws, syscall.WNOHANG, nil)
 		}
 	}
 }
@@ -246,9 +246,10 @@ func exitCode(ws syscall.WaitStatus) int {
 	return ws.ExitStatus()
 }
 
-func argInt(args []string, name string) (int, bool) {
+// handoffFD is the --handoff-fd argument.
+func handoffFD(args []string) (int, bool) {
 	for i := 0; i+1 < len(args); i++ {
-		if args[i] == name {
+		if args[i] == "--handoff-fd" {
 			v, err := strconv.Atoi(args[i+1])
 			return v, err == nil
 		}
@@ -324,14 +325,14 @@ func holdSignals(intr chan os.Signal, sigs ...syscall.Signal) {
 	for _, s := range sigs {
 		set |= uint64(1) << (uint(s) - 1)
 	}
-	syscall.RawSyscall6(syscall.SYS_RT_SIGPROCMASK, 0 /* SIG_BLOCK */, uintptr(unsafe.Pointer(&set)), 0, 8, 0, 0)
+	_, _, _ = syscall.RawSyscall6(syscall.SYS_RT_SIGPROCMASK, 0 /* SIG_BLOCK */, uintptr(unsafe.Pointer(&set)), 0, 8, 0, 0)
 	if intr == nil {
 		return
 	}
 	for {
 		select {
 		case sig := <-intr:
-			syscall.Tgkill(syscall.Getpid(), syscall.Gettid(), sig.(syscall.Signal))
+			_ = syscall.Tgkill(syscall.Getpid(), syscall.Gettid(), sig.(syscall.Signal)) //nolint:forcetypeassert // signal.Notify delivers syscall.Signal on Linux
 		default:
 			return
 		}
@@ -344,14 +345,14 @@ func execBack(argv []string, rec map[string]any, keepFds []int) error {
 		return err
 	}
 	for _, k := range keepFds {
-		setCloexec(k, false)
+		_ = setCloexec(k, false)
 	}
 	full := append(append([]string{}, argv...), "--resume-fd", strconv.Itoa(fd), "--resume-sha256", sum)
-	os.Stdout.Sync()
-	os.Stderr.Sync()
+	_ = os.Stdout.Sync()
+	_ = os.Stderr.Sync()
 	return syscall.Exec(argv[0], full, os.Environ())
 }
 
 func clockMonotonic(ts *syscall.Timespec) {
-	syscall.Syscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(ts)), 0)
+	_, _, _ = syscall.Syscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(ts)), 0)
 }

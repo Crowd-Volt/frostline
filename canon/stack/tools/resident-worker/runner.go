@@ -75,13 +75,13 @@ func runnerMain(args []string) int {
 		logf("runner: no resume argv")
 		return 2
 	}
-	fd, okfd := argInt(args, "--handoff-fd")
+	fd, okfd := handoffFD(args)
 	sum := argStr(args, "--handoff-sha256")
 	var rec map[string]any
 	var err error
 	if okfd {
 		rec, _, err = readHandoff(fd, sum, "runner")
-		setCloexec(fd, true)
+		_ = setCloexec(fd, true)
 	} else {
 		err = os.ErrInvalid
 	}
@@ -133,7 +133,7 @@ func safeNewRunner(rec map[string]any, resume []string, fd int, sum string) (p *
 		return nil, fmt.Errorf("channel fd %d is not a socket", p.channel)
 	}
 	for _, k := range p.keepFds {
-		setCloexec(k, true) // nothing is started here, but no fd leaks if something ever is; execBack clears it
+		_ = setCloexec(k, true) // nothing is started here, but no fd leaks if something ever is; execBack clears it
 	}
 	if pid := rInt(rec, "kept_server_pid"); pid > 1 {
 		p.serverPid = pid
@@ -151,7 +151,7 @@ func safeNewRunner(rec map[string]any, resume []string, fd int, sum string) (p *
 // arm (re)creates the inotify watch on the control folder; armed reports whether it is on the folder now at that path.
 func (p *runnerPark) arm() {
 	if p.inotify >= 0 {
-		syscall.Close(p.inotify)
+		_ = syscall.Close(p.inotify)
 		p.inotify = -1
 	}
 	p.armed = false
@@ -165,7 +165,7 @@ func (p *runnerPark) arm() {
 	}
 	p.inotify = int(in)
 	if os.Getenv("FROSTLINE_RESIDENT_TEST_NO_WATCH") != "" || addWatchWd(p.inotify, p.control, watchMask) < 0 {
-		syscall.Close(p.inotify)
+		_ = syscall.Close(p.inotify)
 		p.inotify = -1
 		return
 	}

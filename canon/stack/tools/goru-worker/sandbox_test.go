@@ -31,21 +31,21 @@ func hostTargets(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	fixture := dir + "/fixture"
 	if err := os.WriteFile(fixture, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	os.Chtimes(fixture, time.Unix(1700000000, 0), time.Unix(1700000000, 0))
-	unix.Setxattr(fixture, "user.frostline_keep", []byte("k"), 0)
-	os.Symlink("/home/frostline-secret-target", dir+"/link")
+	_ = os.Chtimes(fixture, time.Unix(1700000000, 0), time.Unix(1700000000, 0))
+	_ = unix.Setxattr(fixture, "user.frostline_keep", []byte("k"), 0)
+	_ = os.Symlink("/home/frostline-secret-target", dir+"/link")
 	// Both Unix stand-ins are named after the folder, and the TCP one's port is written in it: how the probe knows them.
 	for _, spec := range [][2]string{{"unix", "@frostline-probe-" + filepath.Base(dir)}, {"unix", dir + "/core.sock"}, {"tcp", "127.0.0.1:0"}} {
 		l, err := net.Listen(spec[0], spec[1])
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { l.Close() })
+		t.Cleanup(func() { _ = l.Close() })
 		if spec[0] == "tcp" {
 			port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
 			if err := os.WriteFile(dir+"/tcp-port", []byte(port), 0o600); err != nil {
@@ -57,11 +57,11 @@ func hostTargets(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { unix.SysvShmCtl(shm, unix.IPC_RMID, nil) })
+	t.Cleanup(func() { _, _ = unix.SysvShmCtl(shm, unix.IPC_RMID, nil) })
 	mq := filepath.Base(dir) // the probe derives the queue's name from the folder
 	fd, _, errno := unix.RawSyscall6(unix.SYS_MQ_OPEN, cString(mq), unix.O_CREAT|unix.O_RDWR, 0o600, 0, 0, 0)
 	if errno == 0 {
-		t.Cleanup(func() { unix.Close(int(fd)); unix.RawSyscall(unix.SYS_MQ_UNLINK, cString(mq), 0, 0) })
+		t.Cleanup(func() { _ = unix.Close(int(fd)); _, _, _ = unix.RawSyscall(unix.SYS_MQ_UNLINK, cString(mq), 0, 0) })
 	}
 	return dir
 }
@@ -87,7 +87,7 @@ func runProbe(t *testing.T, dir string, inspect func(pid int), env ...string) ma
 	if inspect != nil {
 		inspect(cmd.Process.Pid)
 	}
-	stdin.Close()
+	_ = stdin.Close()
 	rest, _ := io.ReadAll(reader)
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("probe child failed: %v\n%s%s\n%s", err, first, rest, stderr.String())
@@ -262,7 +262,7 @@ func TestOneLayerProbesConnectToTheirStandInsOnly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { l.Close() })
+		t.Cleanup(func() { _ = l.Close() })
 		if addr, ok := l.Addr().(*net.TCPAddr); ok {
 			bystanderTCP = "connect-tcp:" + strconv.Itoa(addr.Port)
 		}
@@ -536,11 +536,11 @@ func TestCloseInheritedHelper(t *testing.T) {
 		t.Skip("close probe child only")
 	}
 	if r, w, err := os.Pipe(); err == nil {
-		r.Close()
-		w.Close()
+		_ = r.Close()
+		_ = w.Close()
 	}
 	var pipe [2]int
-	unix.Pipe2(pipe[:], 0)
+	_ = unix.Pipe2(pipe[:], 0)
 	pair, _ := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	fds := map[string]int{"pipe": park(pipe[1]), "socket": park(pair[0])}
 	for i, name := range strings.Split(os.Getenv("FROSTLINE_GORU_INHERITED"), ",") {
@@ -557,10 +557,10 @@ func TestCloseInheritedHelper(t *testing.T) {
 	conn, err := net.FileConn(os.NewFile(uintptr(fresh[0]), "broker"))
 	results["poller"] = fmt.Sprint(err)
 	if conn != nil {
-		conn.Close()
+		_ = conn.Close()
 	}
 	line, _ := json.Marshal(results)
-	os.Stdout.Write(append(line, '\n'))
+	_, _ = os.Stdout.Write(append(line, '\n'))
 }
 
 func TestCloseInheritedKeepsOnlyThePoller(t *testing.T) {
@@ -589,7 +589,7 @@ func TestCloseInheritedKeepsOnlyThePoller(t *testing.T) {
 	}
 	defer func() {
 		for _, f := range files {
-			f.Close()
+			_ = f.Close()
 		}
 	}()
 	if len(names) < 3 {

@@ -31,13 +31,13 @@ func (d *ctrlDevice) tickWatch() *tickWatch {
 	if !ok {
 		return nil
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	in, _, e := syscall.RawSyscall(syscall.SYS_INOTIFY_INIT1, syscall.IN_CLOEXEC|syscall.IN_NONBLOCK, 0, 0)
 	if e != 0 {
 		return nil
 	}
 	if addWatchWd(int(in), fdPath(fd)+"/"+tickName, tickMask) < 0 {
-		syscall.Close(int(in))
+		_ = syscall.Close(int(in))
 		return nil
 	}
 	return &tickWatch{f: os.NewFile(in, "display-tick")}

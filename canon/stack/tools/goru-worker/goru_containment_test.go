@@ -30,9 +30,9 @@ func runGuestWall(t *testing.T, script, lang string, wall time.Duration, answer 
 	wf, hf := os.NewFile(uintptr(fds[0]), "w"), os.NewFile(uintptr(fds[1]), "h")
 	worker, _ := net.FileConn(wf)
 	host, _ := net.FileConn(hf)
-	wf.Close()
-	hf.Close()
-	defer host.Close()
+	_ = wf.Close()
+	_ = hf.Close()
+	defer func() { _ = host.Close() }()
 	calls := 0
 	done := make(chan struct{})
 	go func() {
@@ -45,9 +45,9 @@ func runGuestWall(t *testing.T, script, lang string, wall time.Duration, answer 
 			}
 			calls++
 			var req map[string]any
-			json.Unmarshal(body, &req)
+			_ = json.Unmarshal(body, &req)
 			if !answer(req, host) {
-				host.Close()
+				_ = host.Close()
 				return
 			}
 		}
@@ -55,7 +55,7 @@ func runGuestWall(t *testing.T, script, lang string, wall time.Duration, answer 
 	ctx, cancel := context.WithTimeout(context.Background(), wall)
 	defer cancel()
 	result := execute(ctx, engine, worker, limits{WallMS: uint32(wall.Milliseconds()), CPU: 10, Output: 4096})
-	worker.Close()
+	_ = worker.Close()
 	<-done
 	return result, calls
 }

@@ -16,19 +16,19 @@ func selfPin(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	io.Copy(h, f)
+	_, _ = io.Copy(h, f)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
 func runPlan(t *testing.T, plan map[string]any, pin string) (int, string) {
 	dir := t.TempDir()
 	b, _ := json.Marshal(plan)
-	os.WriteFile(filepath.Join(dir, "launch.json"), b, 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "launch.json"), b, 0o644)
 	old, _ := os.Getwd()
-	os.Chdir(dir)
-	defer os.Chdir(old)
+	_ = os.Chdir(dir)
+	defer func() { _ = os.Chdir(old) }()
 	rc := launchWorkerMain([]string{"--sha256", pin})
 	c, _ := os.ReadFile(filepath.Join(dir, "completion.json"))
 	return rc, string(c)

@@ -274,7 +274,7 @@ func restrictLandlock() error {
 		return fmt.Errorf("containment: Landlock ruleset: %w", e)
 	}
 	_, _, e = syscall.AllThreadsSyscall(unix.SYS_LANDLOCK_RESTRICT_SELF, ruleset, 0, 0)
-	unix.Close(int(ruleset))
+	_ = unix.Close(int(ruleset))
 	if e != 0 {
 		return fmt.Errorf("containment: Landlock restrict: %w", e)
 	}
@@ -313,7 +313,7 @@ func closeInherited() error {
 	for {
 		n, err := unix.Getdents(dir, buf)
 		if err != nil {
-			unix.Close(dir)
+			_ = unix.Close(dir)
 			return err
 		}
 		if n == 0 {
@@ -334,7 +334,7 @@ func closeInherited() error {
 			keep = append(keep, fd)
 		}
 	}
-	unix.Close(dir)
+	_ = unix.Close(dir)
 	slices.Sort(keep)
 	next := 3
 	for _, fd := range keep {

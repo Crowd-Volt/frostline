@@ -18,7 +18,7 @@ import (
 func capErr(t *testing.T, r map[string]any, fd int, code, why string) {
 	t.Helper()
 	if fd >= 0 {
-		syscall.Close(fd)
+		_ = syscall.Close(fd)
 		t.Fatalf("a refused capture carried a descriptor: %v", r)
 	}
 	e, ok := r["error"].(map[string]any)
@@ -43,7 +43,7 @@ func TestATornActivityBaselineNeverYieldsAnOlderFrame(t *testing.T) {
 	dh.publish(50) // DisplayHost answered up to 50; display.rgba holds frame 50
 	dh.tornAct.Store(true)
 	dh.publish(50) // and now its record reads as mid-update, every time
-	os.Remove(filepath.Join(f.frames, demandPage))
+	_ = os.Remove(filepath.Join(f.frames, demandPage))
 	dh.silent.Store(false)
 	r, fd := captureCall(t, f, 2, capParams(t, f, 2000))
 	capErr(t, r, fd, "unavailable", "")
@@ -84,16 +84,16 @@ func TestADisplayBeyondTheSizeCapIsRefused(t *testing.T) {
 // F4: a frame file that is a link, or has a second name, is refused (#1418's rules), without following it.
 func TestALinkedFrameFileIsRefused(t *testing.T) {
 	for _, mk := range []func(frames, target string){
-		func(frames, target string) { os.Symlink(target, filepath.Join(frames, "display.rgba")) },
-		func(frames, target string) { os.Link(target, filepath.Join(frames, "display.rgba")) },
+		func(frames, target string) { _ = os.Symlink(target, filepath.Join(frames, "display.rgba")) },
+		func(frames, target string) { _ = os.Link(target, filepath.Join(frames, "display.rgba")) },
 	} {
 		f := newFixture(t)
 		f.start(t)
 		dh := startDisplayHost(t, f.frames, 402*874*4)
 		dh.noDraw.Store(true)
 		target := filepath.Join(f.frames, "elsewhere")
-		os.WriteFile(target, bytes.Repeat([]byte{7}, 402*874*4), 0o600)
-		os.Remove(filepath.Join(f.frames, "display.rgba"))
+		_ = os.WriteFile(target, bytes.Repeat([]byte{7}, 402*874*4), 0o600)
+		_ = os.Remove(filepath.Join(f.frames, "display.rgba"))
 		mk(f.frames, target)
 		r, fd := captureCall(t, f, 2, capParams(t, f, 2000))
 		capErr(t, r, fd, "device-failed", "frame-file")
@@ -105,15 +105,15 @@ func TestAFrameThatChangesDuringTheCopyIsRefused(t *testing.T) {
 	cases := map[string]func(path string){
 		"grows": func(p string) {
 			f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
-			f.Write([]byte{1, 2, 3, 4})
-			f.Close()
+			_, _ = f.Write([]byte{1, 2, 3, 4})
+			_ = f.Close()
 		},
-		"shrinks": func(p string) { os.Truncate(p, 402*874*4-4) },
+		"shrinks": func(p string) { _ = os.Truncate(p, 402*874*4-4) },
 		"changes": func(p string) {
 			time.Sleep(10 * time.Millisecond)
 			f, _ := os.OpenFile(p, os.O_WRONLY, 0)
-			f.WriteAt([]byte{0xab}, 100)
-			f.Close()
+			_, _ = f.WriteAt([]byte{0xab}, 100)
+			_ = f.Close()
 		},
 	}
 	for name, change := range cases {
@@ -139,7 +139,7 @@ func TestRefusedCapturesLeakNoDescriptors(t *testing.T) {
 	before := openFDs(t)
 	for i := range 10 {
 		if _, fd := captureCall(t, f, i+2, p); fd >= 0 {
-			syscall.Close(fd)
+			_ = syscall.Close(fd)
 		}
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -154,8 +154,8 @@ func threadFixture(t *testing.T) (string, func(tid, nnp string)) {
 	root := t.TempDir()
 	task := filepath.Join(root, "42", "task")
 	mk := func(tid, nnp string) {
-		os.MkdirAll(filepath.Join(task, tid), 0o755)
-		os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t"+nnp+"\n"), 0o644)
+		_ = os.MkdirAll(filepath.Join(task, tid), 0o755)
+		_ = os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t"+nnp+"\n"), 0o644)
 	}
 	mk("42", "0")
 	old := procRoot
@@ -178,8 +178,8 @@ func TestPersistentThreadChurnIsRefusedAfterFiveInspections(t *testing.T) {
 
 func TestAVanishedThreadIsInspectedAgainAndAdmitted(t *testing.T) {
 	task, mk := threadFixture(t)
-	os.MkdirAll(filepath.Join(task, "43"), 0o755) // listed, but its status is gone (the thread ended)
-	retryHook = func(int) { os.RemoveAll(filepath.Join(task, "43")) }
+	_ = os.MkdirAll(filepath.Join(task, "43"), 0o755) // listed, but its status is gone (the thread ended)
+	retryHook = func(int) { _ = os.RemoveAll(filepath.Join(task, "43")) }
 	if !nativeProcess(42) {
 		t.Fatal("a peer whose ended thread disappeared on the next inspection was refused")
 	}
@@ -213,7 +213,7 @@ func TestSelfNNPHelper(t *testing.T) {
 	if os.Getenv("FROSTLINE_SELF_NNP") == "" {
 		t.Skip("helper mode only")
 	}
-	syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0)
+	_, _, _ = syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0)
 	fmt.Printf("nnp=%v\n", selfNoNewPrivs())
 	_ = binary.LittleEndian
 }
@@ -228,7 +228,7 @@ func TestAFrameOfAnotherOwnerIsRefused(t *testing.T) {
 	startDisplayHost(t, f.frames, 402*874*4) // answers every request: only the owner check stands in the way
 	r, fd := captureCall(t, f, 2, capParams(t, f, 2000))
 	if fd >= 0 {
-		syscall.Close(fd)
+		_ = syscall.Close(fd)
 		t.Fatal("a file of another owner was read")
 	}
 	if r["error"] == nil {
@@ -239,11 +239,11 @@ func TestAFrameOfAnotherOwnerIsRefused(t *testing.T) {
 // F3 (strict JSON): a guest reply with a duplicate key is not a reply.
 func TestAGuestReplyWithDuplicateKeysIsRefused(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "r.json"), []byte(`{"status":"ok","status":"done"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "r.json"), []byte(`{"status":"ok","status":"done"}`), 0o600)
 	if _, err := receipt(filepath.Join(dir, "r.json"), 4096); err == nil {
 		t.Fatal("a duplicate-key reply was accepted")
 	}
-	os.WriteFile(filepath.Join(dir, "r.json"), []byte("{\"status\":\"\xff\"}"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "r.json"), []byte("{\"status\":\"\xff\"}"), 0o600)
 	if _, err := receipt(filepath.Join(dir, "r.json"), 4096); err == nil {
 		t.Fatal("an invalid UTF-8 reply was accepted")
 	}
@@ -261,14 +261,14 @@ func TestACorruptedPageIsRepairedWhileWaiting(t *testing.T) {
 		page := make([]byte, 4096)
 		binary.LittleEndian.PutUint64(page[0:], uint64(demandMagic)|1<<32) // a valid magic, a want of 0, a wrong check
 		binary.LittleEndian.PutUint64(page[24:], 99)
-		os.WriteFile(filepath.Join(f.frames, demandPage), page, 0o664)
+		_ = os.WriteFile(filepath.Join(f.frames, demandPage), page, 0o664)
 		dh.silent.Store(false)
 	}()
 	r, fd := captureCall(t, f, 2, p)
 	if fd < 0 {
 		t.Fatalf("the corrupted request was never repaired: %v", r)
 	}
-	syscall.Close(fd)
+	_ = syscall.Close(fd)
 }
 
 func TestADeviceRecordWithoutASessionKeyIsRefused(t *testing.T) {

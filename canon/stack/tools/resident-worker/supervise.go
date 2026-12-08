@@ -121,13 +121,13 @@ func superviseMain(args []string) int {
 		logf("supervise: no resume argv")
 		return 2
 	}
-	fd, okfd := argInt(args, "--handoff-fd")
+	fd, okfd := handoffFD(args)
 	sum := argStr(args, "--handoff-sha256")
 	var rec map[string]any
 	var err error
 	if okfd {
 		rec, _, err = readHandoff(fd, sum, "supervise")
-		setCloexec(fd, true)
+		_ = setCloexec(fd, true)
 	} else {
 		err = os.ErrInvalid
 	}
@@ -184,7 +184,7 @@ func newSupervisor(rec map[string]any, resume []string) *supervisor {
 		return nil
 	}
 	for _, k := range s.keepFds {
-		setCloexec(k, true) // our children never get the device's locks; execBack clears it again
+		_ = setCloexec(k, true) // our children never get the device's locks; execBack clears it again
 	}
 	s.fl = newFrameLogsFromRecord(rMap(rec, "framelogs"), wall)
 	s.fl.Next = wall() + s.fl.Period
@@ -267,7 +267,7 @@ func (s *supervisor) adoptApp(a map[string]any) {
 	if fd <= 2 || pid <= 1 {
 		return
 	}
-	setCloexec(fd, true)
+	_ = setCloexec(fd, true)
 	b, err := os.ReadFile("/proc/self/fdinfo/" + strconv.Itoa(fd))
 	fdPid := -2
 	for _, line := range strings.Split(string(b), "\n") {
@@ -276,7 +276,7 @@ func (s *supervisor) adoptApp(a map[string]any) {
 		}
 	}
 	if err != nil || (fdPid != pid && fdPid != -1) || (fdPid == pid && startTicks(pid) >= 0 && startTicks(pid) != ticks) {
-		syscall.Close(fd)
+		_ = syscall.Close(fd)
 		return
 	}
 	sig := rInts(a, "sig")
@@ -297,7 +297,7 @@ func (s *supervisor) tlBackToLineStart() {
 		s.tlOff = 0
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	from := s.tlOff - 4096
 	if from < 0 {
 		from = 0
@@ -355,7 +355,6 @@ type stepJob struct {
 	exited  chan error
 	started time.Time
 	err     error
-	over    bool
 }
 
 // request queues a step unless the same event is already queued. A rescan event (boot, repin) asked while the same
@@ -381,7 +380,7 @@ func (s *supervisor) startStep() {
 	s.queue = s.queue[1:]
 	j := &stepJob{stepReq: req, exited: make(chan error, 1), started: time.Now()}
 	argv := append(append([]string{}, s.stepArgv...), req.event)
-	j.cmd = exec.Command(argv[0], argv[1:]...)
+	j.cmd = exec.Command(argv[0], argv[1:]...) //nolint:noctx // a step outlives the request that queued it; the supervisor ends it itself
 	j.cmd.Stdout = &j.out
 	j.cmd.Stderr = os.Stderr
 	j.cmd.Env = os.Environ()
@@ -396,7 +395,7 @@ func (s *supervisor) startStep() {
 	go func() {
 		j.exited <- j.cmd.Wait()
 		if w >= 0 {
-			syscall.Write(w, []byte{1})
+			_, _ = syscall.Write(w, []byte{1})
 		}
 	}()
 }
@@ -420,7 +419,7 @@ func (s *supervisor) pollStep() {
 	var reply map[string]any
 	lines := strings.Split(strings.TrimSpace(j.out.String()), "\n")
 	if len(lines) > 0 {
-		json.Unmarshal([]byte(lines[len(lines)-1]), &reply)
+		_ = json.Unmarshal([]byte(lines[len(lines)-1]), &reply)
 	}
 	if rBool(reply, "retry") { // the core stayed down for the step's whole wait: ask again, the evidence is still there
 		s.request(j.event, j.done)
@@ -439,7 +438,7 @@ func (s *supervisor) killStep(bound time.Duration) {
 	}
 	s.cur = nil
 	if j.cmd.Process != nil {
-		syscall.Kill(-j.cmd.Process.Pid, syscall.SIGKILL)
+		_ = syscall.Kill(-j.cmd.Process.Pid, syscall.SIGKILL)
 	}
 	select {
 	case <-j.exited:
@@ -522,7 +521,7 @@ func (s *supervisor) appCheck() {
 	}
 	errSig := statSig(s.appStderr)
 	if s.appPfd >= 0 && len(pollIn([]int{s.appPfd}, 0)) > 0 {
-		syscall.Close(s.appPfd)
+		_ = syscall.Close(s.appPfd)
 		s.appPfd = -1
 		s.appGone = true
 	}
@@ -572,7 +571,7 @@ func (s *supervisor) bindApp() {
 	}
 	unbind := func() {
 		if s.appPfd >= 0 {
-			syscall.Close(s.appPfd)
+			_ = syscall.Close(s.appPfd)
 			s.appPfd = -1
 		}
 		s.appVerified = false
@@ -599,7 +598,7 @@ func (s *supervisor) bindApp() {
 		return
 	}
 	if startTicks(pid) != t || !s.belowSession(pid) {
-		syscall.Close(pfd)
+		_ = syscall.Close(pfd)
 		return
 	}
 	s.appPfd, s.appVerified = pfd, true
@@ -614,7 +613,7 @@ func (s *supervisor) tlScan(mark bool) {
 	if err != nil {
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	st, err := f.Stat()
 	if err != nil {
 		return
@@ -651,9 +650,10 @@ func (s *supervisor) tlScan(mark bool) {
 			continue
 		}
 		key := ""
-		if row.Event == "first-ui-frame" {
+		switch row.Event {
+		case "first-ui-frame":
 			key = row.Event
-		} else if row.Event == "marker" {
+		case "marker":
 			if m, ok := row.Marker.(string); ok && strings.HasPrefix(m, "ms:") {
 				key = "marker:" + m
 			}
@@ -715,9 +715,9 @@ func execBusy(dir string) bool {
 		}
 		busy := syscall.Flock(fd, syscall.LOCK_SH|syscall.LOCK_NB) != nil
 		if !busy {
-			syscall.Flock(fd, syscall.LOCK_UN)
+			_ = syscall.Flock(fd, syscall.LOCK_UN)
 		}
-		syscall.Close(fd)
+		_ = syscall.Close(fd)
 		if busy {
 			return true
 		}
@@ -778,13 +778,13 @@ func (s *supervisor) psaveTick() {
 	}
 	devnull, _ := os.Open(os.DevNull)
 	p, err := os.StartProcess(prog, argv, &os.ProcAttr{Env: os.Environ(), Files: []*os.File{devnull, out, out}})
-	out.Close()
+	_ = out.Close()
 	if devnull != nil {
-		devnull.Close()
+		_ = devnull.Close()
 	}
 	if err == nil {
 		s.psPid = p.Pid
-		p.Release() // reaped by psaveRunning (wait4 on this PID only)
+		_ = p.Release() // reaped by psaveRunning (wait4 on this PID only)
 	}
 }
 
@@ -798,7 +798,7 @@ func signalMonitor(want []string) bool {
 		return false
 	}
 	names, _ := d.Readdirnames(-1)
-	d.Close()
+	_ = d.Close()
 	for _, n := range names {
 		pid, e := strconv.Atoi(n)
 		if e != nil || pid <= 1 {
@@ -813,7 +813,7 @@ func signalMonitor(want []string) bool {
 			have[strings.ToValidUTF8(a, "\uFFFD")] = true
 		}
 		if have[want[0]] && have[want[1]] && have[want[2]] {
-			syscall.Kill(pid, syscall.SIGTERM)
+			_ = syscall.Kill(pid, syscall.SIGTERM)
 		}
 	}
 	return true
@@ -835,7 +835,7 @@ func (s *supervisor) resumeEnd(event string) int {
 		rec["monitor_signalled"] = true
 	}
 	if s.appPfd >= 0 {
-		syscall.Close(s.appPfd)
+		_ = syscall.Close(s.appPfd)
 	}
 	err := execBack(s.resumeArgv, rec, s.keepFds)
 	logf("cannot return to Python for %s: %v", event, err)
@@ -847,7 +847,7 @@ func (s *supervisor) resumeEnd(event string) int {
 func (s *supervisor) recoverToPython(why string) int {
 	logf("panic: %s; the supervisor goes back to Python", why)
 	func() {
-		defer func() { recover() }()
+		defer func() { _ = recover() }()
 		s.stopCtrl()
 	}()
 	s.queue = nil
@@ -858,14 +858,14 @@ func (s *supervisor) recoverToPython(why string) int {
 	rec := map[string]any{"kind": "supervise-resume", "v": 1, "event": "stay", "sid": s.sid, "why": "panic: " + why,
 		"psave_pid": s.psPid, "psave_next": s.psNext, "psave_control": s.psControl, "session": lastSession(s.coreSocket, s.session)}
 	func() {
-		defer func() { recover() }()
+		defer func() { _ = recover() }()
 		if s.fl.On {
 			s.fl.sync(true)
 		}
 		rec["framelogs"] = s.fl.state()
 	}()
 	if s.appPfd >= 0 {
-		syscall.Close(s.appPfd)
+		_ = syscall.Close(s.appPfd)
 	}
 	err := execBack(s.resumeArgv, rec, s.keepFds)
 	logf("cannot return to Python: %v", err)
@@ -981,7 +981,7 @@ func (s *supervisor) iter() (int, bool) {
 	}
 	if len(pollIn(fds, int(wait*1000))) > 0 && s.wakeR >= 0 {
 		var b [64]byte
-		syscall.Read(s.wakeR, b[:])
+		_, _ = syscall.Read(s.wakeR, b[:])
 	}
 	return 0, false
 }

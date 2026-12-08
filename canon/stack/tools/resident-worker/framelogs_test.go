@@ -13,8 +13,8 @@ func TestFrameLogsHeadTailRestart(t *testing.T) {
 	f := &frameLogs{On: true, Frames: frames, Out: out, FileCap: 20, TotalCap: 1000, Head: 10, Period: 2, Files: map[string]*flFile{},
 		clock: func() float64 { return now }}
 	p := filepath.Join(frames, "notifyd.stderr")
-	os.WriteFile(p, []byte("0123456789abcdefghijKLMNOP"), 0o644)
-	os.WriteFile(filepath.Join(frames, "ignored.txt"), []byte("x"), 0o644)
+	_ = os.WriteFile(p, []byte("0123456789abcdefghijKLMNOP"), 0o644)
+	_ = os.WriteFile(filepath.Join(frames, "ignored.txt"), []byte("x"), 0o644)
 	f.sync(true)
 	head, _ := os.ReadFile(filepath.Join(out, "notifyd.stderr"))
 	tail, _ := os.ReadFile(filepath.Join(out, "notifyd.stderr.tail"))
@@ -27,8 +27,8 @@ func TestFrameLogsHeadTailRestart(t *testing.T) {
 	}
 	// more bytes: the tail keeps the last HEAD bytes across a flush from disk
 	fh, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
-	fh.WriteString("qrs")
-	fh.Close()
+	_, _ = fh.WriteString("qrs")
+	_ = fh.Close()
 	now += 20
 	f.sync(true)
 	tail, _ = os.ReadFile(filepath.Join(out, "notifyd.stderr.tail"))
@@ -36,8 +36,8 @@ func TestFrameLogsHeadTailRestart(t *testing.T) {
 		t.Fatalf("tail after append %q", tail)
 	}
 	// a relaunch: the file starts again (smaller), the restart marker goes to the tail
-	os.Remove(p)
-	os.WriteFile(p, []byte("new"), 0o644)
+	_ = os.Remove(p)
+	_ = os.WriteFile(p, []byte("new"), 0o644)
 	f.sync(true)
 	if f.Files["notifyd.stderr"].Restarts != 1 {
 		t.Fatal("restart not counted")

@@ -42,9 +42,7 @@ type ridLog struct {
 
 func newRidLog() *ridLog {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic("crypto/rand: " + err.Error()) // never on Linux (getrandom)
-	}
+	_, _ = rand.Read(b[:]) // never fails: since Go 1.24 crypto/rand crashes the program rather than return an error
 	return &ridLog{epoch: hex.EncodeToString(b[:]), entries: map[string]*ridEntry{}, tombs: map[string]struct{}{}}
 }
 
@@ -176,7 +174,7 @@ func validRID(s string) bool {
 		return false
 	}
 	for _, c := range []byte(s) {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == ':' || c == '-') {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != ':' && c != '-' {
 			return false
 		}
 	}

@@ -23,13 +23,13 @@ func dnssdMain(args []string) int {
 		logf("dnssd-hold: no resume argv")
 		return 2
 	}
-	fd, okfd := argInt(args, "--handoff-fd")
+	fd, okfd := handoffFD(args)
 	sum := argStr(args, "--handoff-sha256")
 	var rec map[string]any
 	var err error
 	if okfd {
 		rec, _, err = readHandoff(fd, sum, "dnssd-hold")
-		setCloexec(fd, true)
+		_ = setCloexec(fd, true)
 	} else {
 		err = os.ErrInvalid
 	}
@@ -70,7 +70,7 @@ func dnssdMain(args []string) int {
 			if len(pollIn([]int{pfd}, int(remaining*1000))) > 0 {
 				event = "exited"
 			}
-			syscall.Close(pfd)
+			_ = syscall.Close(pfd)
 		} else {
 			end := time.Now().Add(time.Duration(remaining * float64(time.Second)))
 			for time.Now().Before(end) {

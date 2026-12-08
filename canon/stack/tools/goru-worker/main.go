@@ -39,7 +39,7 @@ type broker struct {
 // later exchange may reuse a connection whose framing is uncertain.
 func (b *broker) fail(reason string) error {
 	b.failure.CompareAndSwap(nil, &reason)
-	b.conn.Close()
+	_ = b.conn.Close()
 	return errors.New(*b.failure.Load())
 }
 
@@ -63,12 +63,12 @@ func rejectCall(ctx context.Context, args map[string]any) (any, error) {
 	return nil, bridge.fail("call refused before the broker: " + strconv.Quote(name[:min(len(name), 64)]))
 }
 
-func readFrame(r io.Reader, max uint32) ([]byte, error) {
+func readFrame(r io.Reader, limit uint32) ([]byte, error) {
 	var size uint32
 	if err := binary.Read(r, binary.BigEndian, &size); err != nil {
 		return nil, err
 	}
-	if size > max {
+	if size > limit {
 		return nil, errors.New("broker frame exceeds byte limit")
 	}
 	body := make([]byte, size)
@@ -175,17 +175,18 @@ func execute(ctx context.Context, engine *executor.Executor, conn net.Conn, lim 
 		result.Output = mapStack(result.Output, wrapLines(boot.Prelude), positions)
 	}
 	out := outcome{Output: result.Output[:min(len(result.Output), int(lim.Output)+1)]}
-	if ctx.Err() != nil {
+	switch {
+	case ctx.Err() != nil:
 		out.Error, out.Code = ctx.Err().Error(), 124
-	} else if reason := bridge.failed(); reason != "" {
-		out.Error, out.Code = reason, bridgeFailureCode
-	} else if errors.Is(result.Error, executor.ErrProtocolViolation) {
+	case bridge.failed() != "": // set once, never cleared
+		out.Error, out.Code = bridge.failed(), bridgeFailureCode
+	case errors.Is(result.Error, executor.ErrProtocolViolation):
 		out.Error, out.Code = "call refused before the broker: "+result.Error.Error(), bridgeFailureCode
-	} else if errors.Is(result.Error, executor.ErrProtocolLimit) {
+	case errors.Is(result.Error, executor.ErrProtocolLimit):
 		out.Error, out.Code = result.Error.Error(), bridgeFailureCode
-	} else if bridge.overload.Load() {
+	case bridge.overload.Load():
 		out.Error, out.Code = "too many pending device calls", 1
-	} else if result.Error != nil {
+	case result.Error != nil:
 		out.Error, out.Code = result.Error.Error(), 1
 	}
 	out.Error = out.Error[:min(len(out.Error), int(lim.Output))]
@@ -207,7 +208,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	io.WriteString(os.Stdout, result.Output)
+	_, _ = os.Stdout.WriteString(result.Output)
 	if result.Error != "" {
 		fmt.Fprintln(os.Stderr, result.Error)
 	}

@@ -56,8 +56,10 @@ check whose scratch is RAM does not start (exit 2); on disk it runs without a bu
 FROSTLINE_PR_CHECK_BUDGET=off runs without a budget (a box of your own, or the measurement); never on a shared box.
 
 The Go gate (2026-11-26). It runs for a change to the Go tree, a worker built from it or the Code Mode inputs, and for every
-release (FROSTLINE_KIT_RELEASE). go-pins.sh, inside it, builds the pinned binaries twice when an input of one changed, for a
-release and when git cannot say what changed. canon/go/tools/check.py runs lint, pins and tests in lanes at once when the
+release (FROSTLINE_KIT_RELEASE); a change to labctl or abtool alone (GO_LINT_ONLY) runs only the lint of the Go modules beside
+canon/go (`check.py modules`). The lint lane lints each of those four modules only when its own files or the shared lint config
+changed, goru-worker only when the jail's suite runs, and all four on a release (go_lint_modules). go-pins.sh, inside it,
+builds the pinned binaries twice when an input of one changed, for a release and when git cannot say what changed. canon/go/tools/check.py runs lint, pins and tests in lanes at once when the
 memory it can reach holds them; pr_check always has it run them one after the other. A full check that runs the gate asks
 for 5500M and runs the gate and the suites in turn; on a runner with 14 GB free it asks for 7 GB (2 GB of scratch) and runs
 them side by side when each running check has 8 CPUs; a check without the gate keeps the budget below (measurements:
@@ -1485,23 +1487,44 @@ def goru_input(path):
     return name.startswith('goru-worker/') or re.fullmatch(r'frostline_run(_\w+)?\.py|frostline_client_main\.py|prelude\.js', name) is not None
 
 
+# Go modules of their own that the gate only lints (canon/go/tools/check.py LINT_MODULES; the other two are GO_PIN_INPUTS). Their
+# tests run in the Python suites (canon/ci/unrun_tests.json), so a change to them alone runs `check.py modules`.
+GO_LINT_ONLY = ('canon/valtools/labctl/', 'canon/valtools/abtool/')
+GORU_WORKER = 'canon/stack/tools/goru-worker/'
+# check.py's LINT_MODULES as folders, and what changes how every one of them is linted.
+GO_LINT_MODULES = ('canon/stack/tools/resident-worker/', GORU_WORKER) + GO_LINT_ONLY
+GO_LINT_CONFIG = ('canon/go/.golangci.yml', 'canon/go/tools/check.py')
+
+
+def go_lint_modules(paths, goru):
+    """FROSTLINE_GO_LINT_MODULES: the modules beside canon/go whose lint this diff needs, as check.py names them. All of them for a
+    release or an unknown diff (paths None); goru-worker only when the jail's suite runs (goru), since linting it builds goru from
+    the network; each other one when its own files or the shared lint config changed."""
+    config = paths is None or any(path in GO_LINT_CONFIG for path in paths)
+    return ' '.join(folder.removeprefix('canon/').rstrip('/') for folder in GO_LINT_MODULES
+                    if (goru if folder == GORU_WORKER else config or any(path.startswith(folder) for path in paths)))
+
+
 def go_plan(env, *, do_lint, do_tests):
     """(argv, env) for the Go gate, or None when this diff needs none. It always runs for a release
     (FROSTLINE_KIT_RELEASE) and when git cannot say what changed; go-pins, inside it, runs then too and whenever an input
-    of a pinned binary changed."""
+    of a pinned binary changed. A diff that touches no Go but GO_LINT_ONLY lints those modules alone."""
     root = REPO / 'canon/go'
     release = bool(env.get('FROSTLINE_KIT_RELEASE'))
     paths = None if release else changed_paths()
-    if paths is not None and not any(path.startswith(GO_PIN_INPUTS)
-            or path in ('canon/ci/pr_check.py', GO_PIN_SCRIPT) + GO_CODE_MODE_INPUTS or goru_input(path) for path in paths):
-        return None
     if not root.is_dir():
         return None
     mode = 'all' if do_lint and do_tests else 'lint' if do_lint else 'tests'
+    if paths is not None and not any(path.startswith(GO_PIN_INPUTS)
+            or path in ('canon/ci/pr_check.py', GO_PIN_SCRIPT) + GO_CODE_MODE_INPUTS or goru_input(path) for path in paths):
+        if not (do_lint and any(path.startswith(GO_LINT_ONLY) for path in paths)):
+            return None
+        mode = 'modules'
     pins = paths is None or any(path.startswith(GO_PIN_INPUTS) or path == GO_PIN_SCRIPT for path in paths)
     goru = paths is None or any(goru_input(path) for path in paths)   # a release and an unknown diff run the jail's suite too
     return [sys.executable, str(root / 'tools/check.py'), mode], dict(
-        env, FROSTLINE_GO_PINS='1' if pins else '0', FROSTLINE_GORU_TESTS='1' if goru else '0')
+        env, FROSTLINE_GO_PINS='1' if pins else '0', FROSTLINE_GORU_TESTS='1' if goru else '0',
+        FROSTLINE_GO_LINT_MODULES=go_lint_modules(paths, goru))
 
 
 def go_verdict(returncode, started):
@@ -1545,7 +1568,8 @@ def budget_default(argv, env):
     OVERLAP_MEM_MAX for a full check on a runner that has the memory free; GATE_MEM_MAX for any other full check with it."""
     full = not any(a.split('=', 1)[0] in ('--lint', '--tests', '--suite', '--only', '--changed', '--affected', '--record-impact')
                    for a in argv)
-    if not (full and (REPO / 'canon/go/tools/check.py').is_file()) or go_plan(env, do_lint=True, do_tests=True) is None:
+    plan = go_plan(env, do_lint=True, do_tests=True) if full and (REPO / 'canon/go/tools/check.py').is_file() else None
+    if plan is None or plan[0][-1] == 'modules':   # the side modules' lint alone peaks near 0.4 GiB
         return MEM_MAX
     if not env.get('FROSTLINE_PR_CHECK_ON_RUNNER'):
         return GATE_MEM_MAX

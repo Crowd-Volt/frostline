@@ -35,7 +35,7 @@ func brokerRegistry(operations []string) *hostfunc.Registry {
 	registry := hostfunc.NewRegistry()
 	for _, op := range operations {
 		registry.Register(op, func(ctx context.Context, args map[string]any) (any, error) {
-			return ctx.Value(brokerKey{}).(*broker).forward(ctx, op, args)
+			return ctx.Value(brokerKey{}).(*broker).forward(ctx, op, args) //nolint:forcetypeassert // execute() puts the broker in the context of every run before the engine starts
 		})
 	}
 	return registry
@@ -70,11 +70,11 @@ func runOnce(args []string) (outcome, error) {
 		return outcome{}, err
 	}
 	conn, err := net.FileConn(os.Stdin)
-	os.Stdin.Close()
+	_ = os.Stdin.Close()
 	if err != nil {
 		return outcome{}, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, ok := conn.(*net.UnixConn); !ok {
 		return outcome{}, errors.New("the broker descriptor must be a Unix socket")
 	}
@@ -90,7 +90,7 @@ func runOnce(args []string) (outcome, error) {
 	if err != nil {
 		return outcome{}, err
 	}
-	defer engine.Close()
+	defer func() { _ = engine.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(wall)*time.Millisecond)
 	defer cancel()
 	return execute(ctx, engine, conn, limits{WallMS: uint32(wall), CPU: uint32(cpu), Output: uint16(output)}), nil

@@ -78,7 +78,7 @@ func newCtrlDevice(rec map[string]any) (*ctrlDevice, error) {
 	}
 	var st syscall.Stat_t
 	if err := syscall.Fstat(fd, &st); err != nil {
-		syscall.Close(fd)
+		_ = syscall.Close(fd)
 		return nil, err
 	}
 	d.pinFd, d.pinKey = fd, [3]uint64{uint64(d.startGen), st.Dev, st.Ino}
@@ -148,7 +148,7 @@ func (d *ctrlDevice) pin(cur map[string]any) (int, int, error) {
 	if err != nil {
 		return -1, 0, unavailable("the device frames directory is not available (" + err.Error() + ")")
 	}
-	defer syscall.Close(fresh)
+	defer func() { _ = syscall.Close(fresh) }()
 	var st syscall.Stat_t
 	if err := syscall.Fstat(fresh, &st); err != nil {
 		return -1, 0, unavailable("the device frames directory is not available")
@@ -174,7 +174,7 @@ func (d *ctrlDevice) pin(cur map[string]any) (int, int, error) {
 		}
 		syscall.CloseOnExec(nfd)
 		if d.pinFd >= 0 {
-			syscall.Close(d.pinFd)
+			_ = syscall.Close(d.pinFd)
 		}
 		d.pinFd, d.pinKey = nfd, key
 	}
@@ -227,7 +227,7 @@ func (d *ctrlDevice) sample() (uint64, bool) {
 	if !ok {
 		return 0, false
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	return activityCount(fdPath(fd))
 }
 
@@ -236,7 +236,7 @@ func (d *ctrlDevice) close() {
 	defer d.mu.Unlock()
 	d.closed = true
 	if d.pinFd >= 0 {
-		syscall.Close(d.pinFd)
+		_ = syscall.Close(d.pinFd)
 		d.pinFd = -1
 	}
 }
@@ -247,7 +247,7 @@ func activityCount(frames string) (uint64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	raw := make([]byte, actSize)
 	again := make([]byte, 16)
 	for range 4 {
@@ -285,7 +285,7 @@ func openRegular(path string, flags int) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	defer syscall.Close(dfd)
+	defer func() { _ = syscall.Close(dfd) }()
 	var dst syscall.Stat_t
 	if err := syscall.Fstat(dfd, &dst); err != nil {
 		return -1, err
@@ -295,7 +295,7 @@ func openRegular(path string, flags int) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	defer syscall.Close(node)
+	defer func() { _ = syscall.Close(node) }()
 	var st syscall.Stat_t
 	if err := syscall.Fstat(node, &st); err != nil {
 		return -1, err
@@ -366,7 +366,7 @@ func receiptFile(path string, limit int) (out map[string]any, modified time.Time
 		return nil, time.Time{}, err
 	}
 	f := os.NewFile(uintptr(fd), path)
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if info, statErr := f.Stat(); statErr == nil {
 		modified = info.ModTime()
 	}
@@ -402,15 +402,15 @@ func (d *ctrlDevice) flock(name string, deadline time.Time, cancelled func() boo
 	}
 	for {
 		if cancelled() { // checked before the lock is granted, available or not (REVIEW-1422 M2)
-			syscall.Close(fd)
+			_ = syscall.Close(fd)
 			return nil, cfail("no-session", "the device control server is stopping; nothing was sent", nil)
 		}
 		if !time.Now().Before(deadline) {
-			syscall.Close(fd)
+			_ = syscall.Close(fd)
 			return nil, cfail("busy", "the device input is busy; nothing was sent", nil)
 		}
 		if syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB) == nil {
-			return func() { syscall.Close(fd) }, nil
+			return func() { _ = syscall.Close(fd) }, nil
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -521,7 +521,7 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, deadl
 	if err != nil {
 		return nil, err
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	fr := fdPath(fd)
 	switch method {
 	case "ping": // version 2: the request-ID log's identities
@@ -762,9 +762,9 @@ func writeReplace(dir, name string, body []byte) error {
 		return err
 	}
 	tmp := f.Name()
-	defer os.Remove(tmp)
+	defer func() { _ = os.Remove(tmp) }()
 	if _, err := f.Write(body); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Close(); err != nil {
@@ -890,7 +890,7 @@ func writeExclusive(path string, b []byte) error {
 	if err != nil {
 		return err
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	for len(b) > 0 {
 		k, err := syscall.Write(fd, b)
 		if err != nil {
@@ -1074,15 +1074,15 @@ func expireRows(cur map[string]any) error {
 	path := filepath.Join(rStr(cur, "run"), "rows.json")
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		return nil //nolint:nilerr // no rows file to read: nothing to expire
 	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(b, &doc) != nil {
-		return nil
+		return nil //nolint:nilerr // not a rows file this worker can rewrite: nothing to expire
 	}
 	var active bool
 	if json.Unmarshal(doc["active"], &active) != nil || !active {
-		return nil
+		return nil //nolint:nilerr // no active frame: nothing to expire
 	}
 	doc["active"] = json.RawMessage("false")
 	out, err := json.Marshal(doc)
@@ -1099,7 +1099,7 @@ func expireRows(cur map[string]any) error {
 			if err == nil {
 				err = os.Rename(tmp, path)
 			}
-			os.Remove(tmp)
+			_ = os.Remove(tmp)
 		}
 	}
 	if err != nil {

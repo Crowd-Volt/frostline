@@ -13,7 +13,7 @@ func TestHandoffRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	rec, _, err := readHandoff(fd, sum, "supervise")
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +28,7 @@ func TestHandoffRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	if _, _, err := readHandoff(fd, strings.Repeat("0", 64), "supervise"); err == nil {
 		t.Fatal("accepted a record whose digest differs")
 	}
@@ -41,18 +41,18 @@ func TestHandoffRefusals(t *testing.T) {
 	if e != 0 {
 		t.Fatal(e)
 	}
-	defer syscall.Close(int(r))
-	syscall.Write(int(r), []byte(`{"kind":"supervise","v":1}`))
+	defer func() { _ = syscall.Close(int(r)) }()
+	_, _ = syscall.Write(int(r), []byte(`{"kind":"supervise","v":1}`))
 	if _, _, err := readHandoff(int(r), sum, "supervise"); err == nil || !strings.Contains(err.Error(), "sealed") {
 		t.Fatalf("accepted an unsealed record: %v", err)
 	}
 	// a regular file
 	f, _ := os.CreateTemp(t.TempDir(), "rec")
-	f.WriteString(`{"kind":"supervise","v":1}`)
+	_, _ = f.WriteString(`{"kind":"supervise","v":1}`)
 	if _, _, err := readHandoff(int(f.Fd()), sum, "supervise"); err == nil || !strings.Contains(err.Error(), "not a handoff memfd") {
 		t.Fatalf("accepted a file: %v", err)
 	}
-	f.Close()
+	_ = f.Close()
 	if _, _, err := readHandoff(9999, sum, "supervise"); err == nil {
 		t.Fatal("accepted a closed fd " + strconv.Itoa(9999))
 	}
@@ -60,13 +60,13 @@ func TestHandoffRefusals(t *testing.T) {
 
 func TestCloexecToggle(t *testing.T) {
 	f, _ := os.Open(os.DevNull)
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	fd := int(f.Fd())
-	setCloexec(fd, false)
+	_ = setCloexec(fd, false)
 	if v, _ := fcntl(fd, syscall.F_GETFD, 0); v&syscall.FD_CLOEXEC != 0 {
 		t.Fatal("still close-on-exec")
 	}
-	setCloexec(fd, true)
+	_ = setCloexec(fd, true)
 	if v, _ := fcntl(fd, syscall.F_GETFD, 0); v&syscall.FD_CLOEXEC == 0 {
 		t.Fatal("not close-on-exec")
 	}

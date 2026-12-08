@@ -170,7 +170,8 @@ class Runner(unittest.TestCase):
               patch.object(mod, 'changed_paths', return_value=['canon/stack/tools/verbs.json']),
               patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run):
             self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1)
-            run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': '0', **mod.GATE_LANES})
+            run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={
+                'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': '0', 'FROSTLINE_GO_LINT_MODULES': '', **mod.GATE_LANES})
 
     def test_code_mode_input_runs_go_gate(self) -> None:
         spec = importlib.util.spec_from_file_location('pr_check_go_code_mode', SRC)
@@ -185,7 +186,9 @@ class Runner(unittest.TestCase):
                   patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run):
                 self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1, changed)
                 run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'],
-                                            env={'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': goru, **mod.GATE_LANES})
+                                            env={'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': goru,
+                                                 'FROSTLINE_GO_LINT_MODULES': 'stack/tools/goru-worker' if goru == '1' else '',
+                                                 **mod.GATE_LANES})
 
     def test_clean_worktree_runs_the_exact_commit(self):
         self.git('add', '-A')

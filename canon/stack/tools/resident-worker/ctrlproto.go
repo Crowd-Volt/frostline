@@ -56,7 +56,7 @@ type ctrlRequest struct {
 }
 
 // readFrame reads one frame; io.EOF only between frames. The length is checked before the body is read.
-func readFrame(c net.Conn, max int, deadline time.Time) ([]byte, error) {
+func readFrame(c net.Conn, limit int, deadline time.Time) ([]byte, error) {
 	if err := c.SetReadDeadline(deadline); err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func readFrame(c net.Conn, max int, deadline time.Time) ([]byte, error) {
 		return nil, ctrlRefuse("incomplete control socket frame")
 	}
 	size := binary.BigEndian.Uint32(hdr[:])
-	if size == 0 || size > uint32(max) {
+	if size == 0 || size > uint32(limit) {
 		return nil, ctrlRefuse("frame exceeds size limit")
 	}
 	body := make([]byte, size)
@@ -81,8 +81,8 @@ func readFrame(c net.Conn, max int, deadline time.Time) ([]byte, error) {
 	return body, nil
 }
 
-// frame encodes v as one length-prefixed frame of at most max payload bytes.
-func frame(v any, max int) ([]byte, error) {
+// frame encodes v as one length-prefixed frame of at most limit payload bytes.
+func frame(v any, limit int) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -90,7 +90,7 @@ func frame(v any, max int) ([]byte, error) {
 		return nil, ctrlRefuse("invalid JSON payload")
 	}
 	body := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-	if len(body) == 0 || len(body) > max {
+	if len(body) == 0 || len(body) > limit {
 		return nil, ctrlRefuse("frame exceeds size limit")
 	}
 	return append(binary.BigEndian.AppendUint32(make([]byte, 0, len(body)+4), uint32(len(body))), body...), nil
@@ -248,7 +248,7 @@ func checkResult(method string, result map[string]any) error {
 		format, lane := result["format"], r["lane"]
 		if len(result) != 5 || !ok1 || !ok2 || !ok3 || !ok4 || w < 1 || h < 1 || n != w*h*4 || n > captureMaxBytes ||
 			len(r) != 12 || r["kind"] != captureKind ||
-			!(format == "rgba8" && lane == "presented" || format == "bgra8" && lane == "native") {
+			((format != "rgba8" || lane != "presented") && (format != "bgra8" || lane != "native")) {
 			return ctrlRefuse("invalid capture result")
 		}
 	case "seen", "tombstone":

@@ -146,7 +146,7 @@ func (g *shaderGate) stderrCounts() lineCounts {
 	if err != nil {
 		return lineCounts{}
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var st syscall.Stat_t
 	if syscall.Fstat(int(f.Fd()), &st) != nil {
 		return lineCounts{}
@@ -160,7 +160,7 @@ func (g *shaderGate) stderrCounts() lineCounts {
 	for {
 		n, err := f.ReadAt(buf, pos)
 		if n > 0 {
-			data := append(carry, buf[:n]...)
+			data := append(carry, buf[:n]...) //nolint:gocritic // appendAssign: carry is set from data's tail below
 			start := 0
 			for i := 0; i < len(data); i++ {
 				if data[i] == '\n' || data[i] == '\r' {
@@ -249,6 +249,6 @@ func (g *shaderGate) write() {
 	}
 	tmp := strings.TrimSuffix(g.target, ".json") + ".tmp"
 	if os.WriteFile(tmp, pyJSON(keys, vals, false), 0o666) == nil {
-		os.Rename(tmp, g.target)
+		_ = os.Rename(tmp, g.target)
 	}
 }

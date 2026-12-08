@@ -30,8 +30,8 @@ func startFakeCore(t *testing.T, sock string) *fakeCore {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { l.Close() })
-	c := &fakeCore{close: func() { l.Close() }}
+	t.Cleanup(func() { _ = l.Close() })
+	c := &fakeCore{close: func() { _ = l.Close() }}
 	go func() {
 		for {
 			conn, err := l.Accept()
@@ -39,7 +39,7 @@ func startFakeCore(t *testing.T, sock string) *fakeCore {
 				return
 			}
 			go func() {
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				head := make([]byte, 4)
 				if _, err := io.ReadFull(conn, head); err != nil {
 					return
@@ -52,7 +52,7 @@ func startFakeCore(t *testing.T, sock string) *fakeCore {
 				c.mu.Unlock()
 				body, _ := json.Marshal(map[string]any{"t": "exit", "code": 0, "result": result})
 				binary.BigEndian.PutUint32(head, uint32(len(body)))
-				conn.Write(append(head, body...))
+				_, _ = conn.Write(append(head, body...))
 			}()
 		}
 	}()

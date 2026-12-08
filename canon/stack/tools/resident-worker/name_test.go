@@ -16,14 +16,14 @@ func TestTheProcessIsNamedBeforeMain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		os.Stdout.WriteString("comm=" + strings.TrimSpace(string(comm)) + "\n")
+		_, _ = os.Stdout.WriteString("comm=" + strings.TrimSpace(string(comm)) + "\n")
 		return
 	}
 	self, err := os.Open("/proc/self/exe")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer self.Close()
+	defer func() { _ = self.Close() }()
 	cmd := exec.Command("/proc/self/fd/3", "-test.run=^TestTheProcessIsNamedBeforeMain$")
 	cmd.ExtraFiles = []*os.File{self}
 	cmd.Env = append(os.Environ(), child+"=1")

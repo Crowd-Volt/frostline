@@ -145,7 +145,7 @@ func TestShutdownEndsAWorkerBlockedOnASlowReader(t *testing.T) {
 	}, nil)
 	c := f.dial(t)
 	b, _ := frame(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tree", "params": map[string]any{"all_nodes": false, "hit": false}}, ctrlMaxRequest)
-	c.Write(b) // and never read the multi-megabyte reply
+	_, _ = c.Write(b) // and never read the multi-megabyte reply
 	time.Sleep(300 * time.Millisecond)
 	srv.close()
 	done := make(chan struct{})
@@ -170,17 +170,17 @@ func TestAWaitForAWorkSlotEndsAtShutdown(t *testing.T) {
 	for i := range ctrlMaxWork {
 		c := f.dial(t)
 		b, _ := frame(map[string]any{"jsonrpc": "2.0", "id": i + 1, "method": "tree", "params": map[string]any{"all_nodes": false, "hit": false}}, ctrlMaxRequest)
-		c.Write(b)
+		_, _ = c.Write(b)
 	}
 	time.Sleep(100 * time.Millisecond)
 	waiter := f.dial(t)
 	got := make(chan time.Time, 1)
 	go func() {
 		b, _ := frame(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tree", "params": map[string]any{"all_nodes": false, "hit": false}}, ctrlMaxRequest)
-		waiter.Write(b)
+		_, _ = waiter.Write(b)
 		var hdr [4]byte
-		waiter.SetReadDeadline(time.Now().Add(10 * time.Second))
-		waiter.Read(hdr[:])
+		_ = waiter.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_, _ = waiter.Read(hdr[:])
 		got <- time.Now()
 	}()
 	time.Sleep(100 * time.Millisecond)
@@ -199,25 +199,25 @@ func TestPeerChecksFailClosed(t *testing.T) {
 	root := t.TempDir()
 	task := filepath.Join(root, "42", "task")
 	for _, tid := range []string{"42", "43"} {
-		os.MkdirAll(filepath.Join(task, tid), 0o755)
-		os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t0\n"), 0o644)
+		_ = os.MkdirAll(filepath.Join(task, tid), 0o755)
+		_ = os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t0\n"), 0o644)
 	}
-	os.WriteFile(filepath.Join(root, "42", "cgroup"), []byte("0::/user.slice/user@1000.service/app.slice\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "42", "cgroup"), []byte("0::/user.slice/user@1000.service/app.slice\n"), 0o644)
 	oldProcRoot := procRoot
 	t.Cleanup(func() { procRoot = oldProcRoot })
 	procRoot = root
 	if !nativeProcess(42) || inAppCgroup(42) {
 		t.Fatal("a native host process was refused")
 	}
-	os.Chmod(filepath.Join(task, "43", "status"), 0)
+	_ = os.Chmod(filepath.Join(task, "43", "status"), 0)
 	if nativeProcess(42) {
 		t.Fatal("an unreadable thread status was skipped")
 	}
-	os.WriteFile(filepath.Join(root, "42", "cgroup"), []byte("0::/user.slice/ios-linux-app-7.scope\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "42", "cgroup"), []byte("0::/user.slice/ios-linux-app-7.scope\n"), 0o644)
 	if !inAppCgroup(42) {
 		t.Fatal("a device app's cgroup was admitted")
 	}
-	os.Remove(filepath.Join(root, "42", "cgroup"))
+	_ = os.Remove(filepath.Join(root, "42", "cgroup"))
 	if !inAppCgroup(42) {
 		t.Fatal("an unreadable cgroup was admitted")
 	}
@@ -232,7 +232,7 @@ func TestAHandedConnectionIsNotServed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestCtrlHandedHelper$")
 	cmd.Env = append(os.Environ(), "FROSTLINE_CTRL_HANDED=1")
 	cmd.ExtraFiles = []*os.File{file}
@@ -252,10 +252,10 @@ func TestCtrlHandedHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	if r := call(t, c, 1, "ping", map[string]any{}); r != nil {
-		os.Stdout.WriteString("answered\n")
+		_, _ = os.Stdout.WriteString("answered\n")
 		return
 	}
-	os.Stdout.WriteString("refused\n")
+	_, _ = os.Stdout.WriteString("refused\n")
 }
 
 // M3: a name swapped between bind and opening it is never chmodded or published: the inode proof refuses a foreign
@@ -263,18 +263,18 @@ func TestCtrlHandedHelper(t *testing.T) {
 func TestTheEndpointIsNeverAnotherInode(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(f.state, "control-socket")
-	os.Mkdir(dir, 0o700)
+	_ = os.Mkdir(dir, 0o700)
 	foreign := filepath.Join(dir, "foreign")
 	l, err := net.Listen("unix", foreign)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	l.(*net.UnixListener).SetUnlinkOnClose(false)
-	os.Chmod(foreign, 0o644)
+	_ = os.Chmod(foreign, 0o644)
 	defer func() { bindHook = nil }()
 	bindHook = func(tmp string) {
-		os.Rename(foreign, filepath.Join(dir, tmp)) // the foreign, listening socket takes the private name
+		_ = os.Rename(foreign, filepath.Join(dir, tmp)) // the foreign, listening socket takes the private name
 	}
 	if srv, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
 		srv.close()
@@ -291,10 +291,10 @@ func TestTheEndpointIsNeverAnotherInode(t *testing.T) {
 	}
 	// a link swapped in is refused the same way, its target untouched
 	target := filepath.Join(f.state, "victim")
-	os.WriteFile(target, []byte("x"), 0o644)
+	_ = os.WriteFile(target, []byte("x"), 0o644)
 	bindHook = func(tmp string) {
-		os.Remove(filepath.Join(dir, tmp))
-		os.Symlink(target, filepath.Join(dir, tmp))
+		_ = os.Remove(filepath.Join(dir, tmp))
+		_ = os.Symlink(target, filepath.Join(dir, tmp))
 	}
 	if srv, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
 		srv.close()
@@ -309,7 +309,7 @@ func TestTheEndpointIsNeverAnotherInode(t *testing.T) {
 func TestARefusedTapExpiresNoRefs(t *testing.T) {
 	f := newFixture(t)
 	run := t.TempDir()
-	os.WriteFile(filepath.Join(run, "rows.json"), []byte(`{"active":true}`), 0o600)
+	_ = os.WriteFile(filepath.Join(run, "rows.json"), []byte(`{"active":true}`), 0o600)
 	f.writeSession(t, map[string]any{"id": "test", "state": "ready", "t_up": 1.5, "frames": f.frames, "run": run})
 	f.start(t)
 	r := callV2(t, f, 1, "ping", map[string]any{})["result"].(map[string]any)
@@ -336,7 +336,7 @@ func TestRequestIDsIncreasePerConnection(t *testing.T) {
 func TestDirectoryEnumerationIsBounded(t *testing.T) {
 	dir := t.TempDir()
 	for i := range 40 {
-		os.WriteFile(filepath.Join(dir, "f"+strings.Repeat("x", i)), nil, 0o600)
+		_ = os.WriteFile(filepath.Join(dir, "f"+strings.Repeat("x", i)), nil, 0o600)
 	}
 	if n := len(readNamesCapped(dir, 7)); n != 7 {
 		t.Fatalf("%d names", n)
@@ -360,8 +360,8 @@ func TestThreadInspectionFailsClosed(t *testing.T) {
 	root := t.TempDir()
 	task := filepath.Join(root, "42", "task")
 	mk := func(tid, status string) {
-		os.MkdirAll(filepath.Join(task, tid), 0o755)
-		os.WriteFile(filepath.Join(task, tid, "status"), []byte(status), 0o644)
+		_ = os.MkdirAll(filepath.Join(task, tid), 0o755)
+		_ = os.WriteFile(filepath.Join(task, tid, "status"), []byte(status), 0o644)
 	}
 	mk("42", "Name:\tx\nNoNewPrivs:\t0\n")
 	mk("43", "Name:\tx\nNoNewPrivs:\t0\n")
@@ -371,7 +371,7 @@ func TestThreadInspectionFailsClosed(t *testing.T) {
 	if !nativeProcess(42) {
 		t.Fatal("a whole, stable, native task list was refused")
 	}
-	os.Remove(filepath.Join(task, "43", "status")) // a thread whose status vanished (or never could be read)
+	_ = os.Remove(filepath.Join(task, "43", "status")) // a thread whose status vanished (or never could be read)
 	if nativeProcess(42) {
 		t.Fatal("a thread without a readable status was skipped")
 	}
@@ -412,7 +412,7 @@ func TestAPanicUnderAMailboxLockReleasesIt(t *testing.T) {
 func TestAnObserverFailureAfterTheWriteSaysSent(t *testing.T) {
 	f := newFixture(t)
 	f.start(t)
-	os.Mkdir(filepath.Join(f.state, "text-test.n"), 0o700) // the counter cannot be replaced by a file
+	_ = os.Mkdir(filepath.Join(f.state, "text-test.n"), 0o700) // the counter cannot be replaced by a file
 	r := call(t, f.dial(t), 1, "tree", map[string]any{"all_nodes": false, "hit": false})
 	e, ok := r["error"].(map[string]any)
 	if !ok || e["data"].(map[string]any)["sent"] != true {
@@ -426,8 +426,8 @@ func TestAnObserverFailureAfterTheWriteSaysSent(t *testing.T) {
 // VERIFY-1422 M2, M5: the bounded scans observe the deadline and the cancellation.
 func TestScansObserveCancellation(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "frostline-input-plan-1.bin"), nil, 0o600)
-	os.WriteFile(filepath.Join(dir, "uis-initialization-1.json"), []byte(`{"scene_layers":[]}`), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "frostline-input-plan-1.bin"), nil, 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "uis-initialization-1.json"), []byte(`{"scene_layers":[]}`), 0o600)
 	stopped := func() bool { return true }
 	if _, err := probeFree(dir, []string{"frostline-input-plan-%d.bin"}, 1, time.Now().Add(time.Minute), stopped); code(err) != "no-session" {
 		t.Fatalf("probe: %v", err)
@@ -444,7 +444,7 @@ func TestScansObserveCancellation(t *testing.T) {
 func TestATapRefusedAtTheFinalCheckExpiresNoRefs(t *testing.T) {
 	f := newFixture(t)
 	run := t.TempDir()
-	os.WriteFile(filepath.Join(run, "rows.json"), []byte(`{"active":true}`), 0o600)
+	_ = os.WriteFile(filepath.Join(run, "rows.json"), []byte(`{"active":true}`), 0o600)
 	f.writeSession(t, map[string]any{"id": "test", "state": "ready", "t_up": 1.5, "frames": f.frames, "run": run, "context": 12})
 	f.start(t)
 	defer func() { publishHook = nil }()
@@ -464,8 +464,8 @@ func TestAThreadStartingDuringTheInspectionIsInspectedAgain(t *testing.T) {
 	root := t.TempDir()
 	task := filepath.Join(root, "42", "task")
 	mk := func(tid string) {
-		os.MkdirAll(filepath.Join(task, tid), 0o755)
-		os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t0\n"), 0o644)
+		_ = os.MkdirAll(filepath.Join(task, tid), 0o755)
+		_ = os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t0\n"), 0o644)
 	}
 	mk("42")
 	oldProcRoot := procRoot

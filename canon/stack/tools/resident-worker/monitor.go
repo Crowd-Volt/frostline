@@ -135,14 +135,14 @@ func monitorMain(args []string) int {
 		logf("monitor: no resume argv")
 		return 2
 	}
-	fd, okfd := argInt(args, "--handoff-fd")
+	fd, okfd := handoffFD(args)
 	sum := argStr(args, "--handoff-sha256")
 	var rec map[string]any
 	var raw []byte
 	var err error
 	if okfd {
 		rec, raw, err = readHandoff(fd, sum, "monitor")
-		setCloexec(fd, true)
+		_ = setCloexec(fd, true)
 	} else {
 		err = os.ErrInvalid
 	}
@@ -210,13 +210,14 @@ func safeNewMonitor(rec map[string]any, raw []byte, resume []string) (m *monitor
 	for k, v := range rMap(rec, "known_body") {
 		m.knownBody[k], _ = v.(string)
 	}
-	for _, x := range rec["markers"].([]any) {
-		pair := x.([]any)
-		b, e := hex.DecodeString(pair[0].(string))
+	// A record of the wrong shape panics here, and safeNewMonitor's recover makes that its error.
+	for _, x := range rec["markers"].([]any) { //nolint:forcetypeassert // safeNewMonitor recovers a wrong-shaped record
+		pair := x.([]any)                          //nolint:forcetypeassert // safeNewMonitor recovers a wrong-shaped record
+		b, e := hex.DecodeString(pair[0].(string)) //nolint:forcetypeassert // safeNewMonitor recovers a wrong-shaped record
 		if e != nil {
 			return nil, fmt.Errorf("marker: %v", e)
 		}
-		m.markers = append(m.markers, monMarker{b, pair[1].(string)})
+		m.markers = append(m.markers, monMarker{b, pair[1].(string)}) //nolint:forcetypeassert // safeNewMonitor recovers a wrong-shaped record
 	}
 	m.msRx = regexp.MustCompile(rStr(rec, "ms_rx"))
 	m.seenIdx = map[int]bool{}
@@ -247,7 +248,7 @@ func safeNewMonitor(rec map[string]any, raw []byte, resume []string) (m *monitor
 		st.UniqueFrames = map[string]monFrame{}
 	}
 	for _, k := range m.keepFds {
-		setCloexec(k, true)
+		_ = setCloexec(k, true)
 	}
 	m.watch = newPathWatch()
 	m.watch.add(st.Out, syscall.IN_CREATE|syscall.IN_MOVED_TO)
@@ -293,7 +294,7 @@ func (m *monitorPark) back(event, why string) int {
 		rec["why"] = why
 	}
 	if m.presentFd >= 0 {
-		syscall.Close(m.presentFd)
+		_ = syscall.Close(m.presentFd)
 	}
 	err := execBack(m.resume, rec, m.keepFds)
 	logf("cannot return to Python for %s: %v", event, err)
@@ -340,7 +341,7 @@ func pyValue(v any) string {
 		}
 		return jsonString(*x)
 	}
-	panic(fmt.Sprintf("pyValue %T", v))
+	panic(fmt.Sprintf("pyValue %T", v)) //nolint:forbidigo // a type monitor.py never writes is a bug in this file
 }
 
 // emit is monitor.py emit(): t and wall added, keys sorted, one line, flushed (the fd is O_APPEND).
@@ -487,7 +488,7 @@ func (m *monitorPark) scan() []*monProc {
 		return nil
 	}
 	names, _ := d.Readdirnames(-1) // getdents order, as os.listdir
-	d.Close()
+	_ = d.Close()
 	clear(m.live)
 	wallNow := wall()
 	var found []*monProc
@@ -543,7 +544,7 @@ func (m *monitorPark) scan() []*monProc {
 
 func (m *monitorPark) closePresent() {
 	if m.presentFd >= 0 {
-		syscall.Close(m.presentFd)
+		_ = syscall.Close(m.presentFd)
 		m.presentFd, m.presentIno = -1, 0
 	}
 }
@@ -564,7 +565,7 @@ func (m *monitorPark) presentKey() *string {
 		}
 		var fs syscall.Stat_t
 		if syscall.Fstat(fd, &fs) != nil {
-			syscall.Close(fd)
+			_ = syscall.Close(fd)
 			return nil
 		}
 		m.presentFd, m.presentIno = fd, fs.Ino
@@ -618,7 +619,7 @@ func (m *monitorPark) hashFrame(path string) (string, string, bool) {
 	if err != nil {
 		return "", "", false
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	all, body := sha256.New(), sha256.New()
 	var off int64
 	for {
@@ -685,8 +686,8 @@ var (
 )
 
 func (m *monitorPark) takeStderr(chunk []byte) {
-	m.st.StderrOffset += int64(len(chunk)) // not activity: see monitor.py's last_change
-	countData := append(m.countPending, chunk...)
+	m.st.StderrOffset += int64(len(chunk))        // not activity: see monitor.py's last_change
+	countData := append(m.countPending, chunk...) //nolint:gocritic // appendAssign: countPending is replaced by a copy below
 	lines := bytes.Split(countData, []byte{'\n'})
 	m.countPending = append([]byte(nil), lines[len(lines)-1]...)
 	for _, line := range lines[:len(lines)-1] {
@@ -741,14 +742,14 @@ func (m *monitorPark) loop() (code int) {
 			m.sigR, m.sigW = p[0], p[1]
 			go func() {
 				<-earlySig
-				syscall.Write(m.sigW, []byte{1})
+				_, _ = syscall.Write(m.sigW, []byte{1})
 			}()
 		}
 	} else { // no handler in monitor.py: SIGTERM keeps its default action (one that came already is taken now)
 		signal.Reset(syscall.SIGTERM)
 		select {
 		case <-earlySig:
-			syscall.Kill(syscall.Getpid(), syscall.SIGTERM)
+			_ = syscall.Kill(syscall.Getpid(), syscall.SIGTERM)
 		default:
 		}
 	}
@@ -761,7 +762,7 @@ func (m *monitorPark) loop() (code int) {
 			waitS = monIdleSleepS
 		}
 		var s syscall.Stat_t
-		if !lexists2(st.Out+"/release") && !(syscall.Fstat(m.stderrFd, &s) == nil && s.Size > st.StderrOffset) {
+		if !lexists2(st.Out+"/release") && (syscall.Fstat(m.stderrFd, &s) != nil || s.Size <= st.StderrOffset) {
 			if m.watch.wait(m.sigR, waitS, math.Min(waitS, monUnarmedS)) {
 				return m.back("terminate", "")
 			}
@@ -895,8 +896,6 @@ type pathWatch struct {
 	t  []*pwTarget
 }
 
-const pwReopen = syscall.IN_Q_OVERFLOW | syscall.IN_IGNORED | syscall.IN_MOVE_SELF | syscall.IN_DELETE_SELF | syscall.IN_UNMOUNT
-
 func newPathWatch() *pathWatch {
 	w := &pathWatch{fd: -1}
 	w.open()
@@ -928,7 +927,7 @@ func devIno(path string) (uint64, uint64, bool) {
 
 func (w *pathWatch) rm(t *pwTarget) {
 	if w.fd >= 0 && t.wd >= 0 {
-		syscall.RawSyscall(syscall.SYS_INOTIFY_RM_WATCH, uintptr(w.fd), uintptr(t.wd), 0)
+		_, _, _ = syscall.RawSyscall(syscall.SYS_INOTIFY_RM_WATCH, uintptr(w.fd), uintptr(t.wd), 0)
 	}
 	t.wd, t.has = -1, false
 }
@@ -993,7 +992,7 @@ func (w *pathWatch) drain() {
 			break
 		}
 		if err != nil {
-			syscall.Close(w.fd)
+			_ = syscall.Close(w.fd)
 			w.fd = -1
 			for _, t := range w.t {
 				t.wd, t.has = -1, false

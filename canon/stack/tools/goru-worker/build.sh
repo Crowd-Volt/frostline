@@ -14,6 +14,12 @@ test_binary=
 if [[ -n ${FROSTLINE_GORU_TEST_BINARY:-} ]]; then
     test_binary=$(realpath -m -- "$FROSTLINE_GORU_TEST_BINARY")
 fi
+# The Go gate lints this folder in place against goru as built here: with FROSTLINE_GORU_SOURCE set, goru and its QuickJS binary
+# are copied there and nothing is built (canon/go/tools/check.py).
+source_out=
+if [[ -n ${FROSTLINE_GORU_SOURCE:-} ]]; then
+    source_out=$(realpath -m -- "$FROSTLINE_GORU_SOURCE")
+fi
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -32,6 +38,10 @@ module_dir=$(go list -m -f '{{.Dir}}' github.com/caffeineduck/goru)
 cp -R -- "$module_dir" "$scratch/goru"
 find "$scratch/goru" -type d -exec chmod u+w {} +
 cp -- "$scratch/javascript.wasm" "$scratch/goru/language/javascript/"
+if [[ -n $source_out ]]; then
+    cp -R -- "$scratch/goru" "$source_out"
+    exit 0
+fi
 cp -- go.mod go.sum ./*.go "$scratch/"
 (
     cd -- "$scratch"

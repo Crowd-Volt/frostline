@@ -35,7 +35,7 @@ func lean() {
 // main may be moved to another one (MEASURED arm64 2026-12-04: named from main, 4 of 4,998 parked runners kept "N").
 func nameProcess() {
 	name := []byte("frostline-resid\x00")
-	syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_NAME, uintptr(unsafe.Pointer(&name[0])), 0)
+	_, _, _ = syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_NAME, uintptr(unsafe.Pointer(&name[0])), 0)
 }
 
 // earlySig: subscribe as early as Go code runs (init) to narrow the startup window after execve. The Go runtime still

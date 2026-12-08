@@ -54,18 +54,18 @@ func startNativeHost(t *testing.T, frames string, answer func(nonce, scale int) 
 			}
 			done[nonce] = true
 			h.seen <- nonce
-			os.Remove(filepath.Join(frames, "frostline-native-shot.req")) // DisplayHost takes the request
+			_ = os.Remove(filepath.Join(frames, "frostline-native-shot.req")) // DisplayHost takes the request
 			js, px, n := answer(nonce, scale)
 			if js == nil {
 				continue
 			}
 			if px != nil {
-				os.WriteFile(filepath.Join(frames, fmt.Sprintf("frostline-native-shot-%d.bgra", n)), px, 0o600)
+				_ = os.WriteFile(filepath.Join(frames, fmt.Sprintf("frostline-native-shot-%d.bgra", n)), px, 0o600)
 			}
 			b, _ = json.Marshal(js)
 			tmp := filepath.Join(frames, ".native.tmp")
-			os.WriteFile(tmp, b, 0o600)
-			os.Rename(tmp, filepath.Join(frames, fmt.Sprintf("frostline-native-shot-%d.json", n)))
+			_ = os.WriteFile(tmp, b, 0o600)
+			_ = os.Rename(tmp, filepath.Join(frames, fmt.Sprintf("frostline-native-shot-%d.json", n)))
 		}
 	}()
 	t.Cleanup(func() { close(h.stop); h.wg.Wait() })
@@ -101,7 +101,7 @@ func TestNativeCaptureReturnsTheRenderForItsNonce(t *testing.T) {
 	if !ok || fd < 0 {
 		t.Fatalf("%v fd=%d", r, fd)
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	nonce := <-nh.seen
 	rc := res["receipt"].(map[string]any)
 	if res["format"] != "bgra8" || res["width"] != float64(w) || rc["lane"] != "native" || rc["scale"] != 2.0 ||
@@ -132,7 +132,7 @@ func TestNativeCaptureIgnoresAnotherNoncesAnswer(t *testing.T) {
 	})
 	r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 300))
 	if fd >= 0 {
-		syscall.Close(fd)
+		_ = syscall.Close(fd)
 		t.Fatal("another request's render was delivered")
 	}
 	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "timeout" {
@@ -163,7 +163,7 @@ func TestNativeCaptureRefusesABadAnswer(t *testing.T) {
 			nh := startNativeHost(t, f.frames, c.answer)
 			r, fd := captureCall(t, f, 2, nativeParams(t, f, 1, 2000))
 			if fd >= 0 {
-				syscall.Close(fd)
+				_ = syscall.Close(fd)
 				t.Fatal("a bad answer was delivered")
 			}
 			e, ok := r["error"].(map[string]any)

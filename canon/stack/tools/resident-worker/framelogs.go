@@ -98,7 +98,7 @@ func (f *frameLogs) state() map[string]any {
 }
 
 func strerror(err error) string {
-	if e, ok := err.(*os.PathError); ok {
+	if e, ok := err.(*os.PathError); ok { //nolint:errorlint // err is os's or syscall's own, never wrapped; only its top level is reworded
 		err = e.Err
 	}
 	s := err.Error()
@@ -185,7 +185,7 @@ func (f *frameLogs) follow(name string) error {
 	if err != nil {
 		return err
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	var st syscall.Stat_t
 	if err := syscall.Fstat(fd, &st); err != nil {
 		return err
@@ -309,7 +309,7 @@ func (f *frameLogs) write(name string, data []byte, truncate bool) error {
 	if err != nil {
 		return err
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	for len(data) > 0 {
 		n, err := syscall.Write(fd, data)
 		if err != nil {

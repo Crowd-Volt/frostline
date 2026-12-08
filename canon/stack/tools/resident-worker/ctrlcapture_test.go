@@ -40,8 +40,8 @@ func startDisplayHost(t *testing.T, frames string, size int) *displayHost {
 	t.Helper()
 	d := &displayHost{frames: frames, stop: make(chan struct{})}
 	d.size.Store(int64(size))
-	os.WriteFile(filepath.Join(frames, "display.present"), make([]byte, 4096), 0o600)
-	os.WriteFile(filepath.Join(frames, "display.rgba"), make([]byte, size), 0o600)
+	_ = os.WriteFile(filepath.Join(frames, "display.present"), make([]byte, 4096), 0o600)
+	_ = os.WriteFile(filepath.Join(frames, "display.rgba"), make([]byte, size), 0o600)
 	d.prSeq.Store(2)
 	d.writePR()
 	d.publish(0)
@@ -80,8 +80,8 @@ func (d *displayHost) pwritePresent(b []byte, off int64) {
 	if err != nil {
 		return
 	}
-	defer f.Close()
-	f.WriteAt(b, off)
+	defer func() { _ = f.Close() }()
+	_, _ = f.WriteAt(b, off)
 }
 
 func (d *displayHost) writePR() {
@@ -102,8 +102,8 @@ func (d *displayHost) raster(frame []byte) {
 	d.prSeq.Add(1) // odd: a copy is in progress
 	d.writePR()
 	if f, err := os.OpenFile(filepath.Join(d.frames, "display.rgba"), os.O_RDWR, 0); err == nil {
-		f.WriteAt(frame, 0)
-		f.Close()
+		_, _ = f.WriteAt(frame, 0)
+		_ = f.Close()
 	}
 	d.prSeq.Add(1) // even again
 	d.writePR()
@@ -144,7 +144,7 @@ func captureCall(t *testing.T, f *fixture, id int, params map[string]any) (map[s
 		f.conn = f.dial(t)
 	}
 	c := f.conn.(*net.UnixConn)
-	c.SetDeadline(time.Now().Add(10 * time.Second))
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	if _, err := c.Write(b); err != nil {
 		return nil, -1
 	}
@@ -168,7 +168,7 @@ func captureCall(t *testing.T, f *fixture, id int, params map[string]any) (map[s
 		return nil, fd
 	}
 	var out map[string]any
-	json.Unmarshal(body, &out)
+	_ = json.Unmarshal(body, &out)
 	return out, fd
 }
 
@@ -197,7 +197,7 @@ func TestCaptureReturnsAFreshSealedFrameWithItsReceipt(t *testing.T) {
 	if !ok || fd < 0 {
 		t.Fatalf("%v fd=%d", r, fd)
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	rc := res["receipt"].(map[string]any)
 	if res["bytes"] != float64(size) || res["format"] != "rgba8" || rc["kind"] != captureKind || rc["lane"] != "presented" ||
 		rc["scale"] != 0.0 || rc["epoch"] != p["epoch"] ||
@@ -212,7 +212,7 @@ func TestCaptureReturnsAFreshSealedFrameWithItsReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := os.NewFile(uintptr(dup), "frame")
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(file)
 	if err != nil || len(data) != size {
 		t.Fatalf("%d bytes, %v", len(data), err)
@@ -235,7 +235,7 @@ func TestCaptureNeverReturnsAnOlderFrame(t *testing.T) {
 	dh.lag.Store(1) // DisplayHost answers, but only the previous request
 	r, fd := captureCall(t, f, 2, capParams(t, f, 300))
 	if fd >= 0 {
-		syscall.Close(fd)
+		_ = syscall.Close(fd)
 		t.Fatal("a descriptor came with a refusal")
 	}
 	if e, ok := r["error"].(map[string]any); !ok || e["code"] != "timeout" {
@@ -291,8 +291,8 @@ func TestCaptureRefusesAFrameOfTheWrongSizeOrKind(t *testing.T) {
 		func() { dh.size.Store(402*874*4 + 4) }, // one pixel long: never truncated into a "valid" frame
 		func() { // a FIFO in the frame's place: never waited on
 			dh.noDraw.Store(true)
-			os.Remove(filepath.Join(f.frames, "display.rgba"))
-			syscall.Mkfifo(filepath.Join(f.frames, "display.rgba"), 0o600)
+			_ = os.Remove(filepath.Join(f.frames, "display.rgba"))
+			_ = syscall.Mkfifo(filepath.Join(f.frames, "display.rgba"), 0o600)
 		},
 	} {
 		setup()
@@ -323,7 +323,7 @@ func TestATornCopyIsRetriedOnceThenRefused(t *testing.T) {
 	if fd < 0 || r["result"] == nil {
 		t.Fatalf("the retry did not deliver: %v", r)
 	}
-	syscall.Close(fd)
+	_ = syscall.Close(fd)
 	captureHook = func(int) { dh.raster(bytes.Repeat([]byte{0xee}, 402*874*4)) } // every copy overlapped
 	r, fd = captureCall(t, f, 3, p)
 	if fd >= 0 {
@@ -346,13 +346,13 @@ func TestAForeignPageIsRewrittenFromServed(t *testing.T) {
 	binary.LittleEndian.PutUint64(page[0:], uint64(demandMagic)|1<<32)
 	binary.LittleEndian.PutUint64(page[8:], 1000)
 	binary.LittleEndian.PutUint64(page[24:], 12345)
-	os.WriteFile(filepath.Join(f.frames, demandPage), page, 0o664)
+	_ = os.WriteFile(filepath.Join(f.frames, demandPage), page, 0o664)
 	dh.silent.Store(false)
 	r, fd := captureCall(t, f, 2, capParams(t, f, 2000))
 	if fd < 0 {
 		t.Fatal(r)
 	}
-	syscall.Close(fd)
+	_ = syscall.Close(fd)
 	if req := r["result"].(map[string]any)["receipt"].(map[string]any)["request"].(float64); req != 42 {
 		t.Fatalf("request %v, want served+1 = 42", req)
 	}
@@ -367,7 +367,7 @@ func TestCaptureLeaksNoDescriptors(t *testing.T) {
 	for i := range 20 {
 		_, fd := captureCall(t, f, i+2, p)
 		if fd >= 0 {
-			syscall.Close(fd)
+			_ = syscall.Close(fd)
 		}
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -393,7 +393,7 @@ func TestCaptureOfAHeldClockCopiesTheStandingFrame(t *testing.T) {
 		t.Fatalf("%v fd=%d", r, fd)
 	}
 	file := os.NewFile(uintptr(fd), "frame")
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(file)
 	if err != nil || len(data) != size || data[0] != 0x5a || data[size-1] != 0x5a {
 		t.Fatalf("%d bytes, %v", len(data), err)

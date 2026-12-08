@@ -52,7 +52,7 @@ const highFD = 40
 var startDeathSignal int32
 
 func init() {
-	unix.Prctl(unix.PR_GET_PDEATHSIG, uintptr(unsafe.Pointer(&startDeathSignal)), 0, 0, 0)
+	_ = unix.Prctl(unix.PR_GET_PDEATHSIG, uintptr(unsafe.Pointer(&startDeathSignal)), 0, 0, 0)
 }
 
 // TestMain is the worker itself when the launcher starts this binary with the
@@ -91,7 +91,7 @@ func workerWithProbes() {
 			if _, _, errno := unix.RawSyscall(unix.SYS_GETPPID, 0, 0, 0); errno == unix.EPERM {
 				break
 			}
-			unix.Nanosleep(&unix.Timespec{Nsec: 1e6}, nil)
+			_ = unix.Nanosleep(&unix.Timespec{Nsec: 1e6}, nil)
 		}
 		results := escapeProbes(tg)
 		for k, v := range facts {
@@ -106,7 +106,7 @@ func workerWithProbes() {
 // park moves fd to highFD or above and returns the new number.
 func park(fd int) int {
 	moved, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD, highFD)
-	unix.Close(fd)
+	_ = unix.Close(fd)
 	if err != nil {
 		return -1
 	}
@@ -211,16 +211,16 @@ func startPeer() int {
 	if unix.Pipe2(pipe[:], unix.O_CLOEXEC) != nil {
 		return 0
 	}
-	defer unix.Close(pipe[0])
+	defer func() { _ = unix.Close(pipe[0]) }()
 	null, err := unix.Open("/dev/null", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
-		unix.Close(pipe[1])
+		_ = unix.Close(pipe[1])
 		return 0
 	}
 	pid, err := syscall.ForkExec(self, []string{self, "-test.run=^TestPtracePeerHelper$", "-test.v=false"},
 		&syscall.ProcAttr{Env: []string{"FROSTLINE_GORU_PEER=hold"}, Files: []uintptr{uintptr(null), uintptr(pipe[1]), uintptr(null)}})
-	unix.Close(pipe[1])
-	unix.Close(null)
+	_ = unix.Close(pipe[1])
+	_ = unix.Close(null)
 	ready := make([]byte, 6)
 	if err != nil {
 		return 0
@@ -238,7 +238,7 @@ func rawRead(path string) []byte {
 	if err != nil {
 		return nil
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 	var data []byte
 	buf := make([]byte, 64<<10)
 	for len(data) < 4<<20 {
@@ -256,7 +256,7 @@ func rawList(dir string) []string {
 	if err != nil {
 		return nil
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 	var names []string
 	buf := make([]byte, 64<<10)
 	for {
@@ -355,7 +355,7 @@ func escapeProbes(tg *targets) map[string]string {
 		}
 		probe(results, name, unix.Prctl(int(option), value, 0, 0, 0))
 		if name == "set-dumpable" && results[name] == "allowed" { // a layer test without seccomp: undo it
-			unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
+			_ = unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
 		}
 	}
 	var limit unix.Rlimit
@@ -420,12 +420,12 @@ func escapeProbes(tg *targets) map[string]string {
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
 	probe(results, "socket-inet", err)
 	if err == nil {
-		unix.Close(fd)
+		_ = unix.Close(fd)
 	}
 	fd, err = unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	probe(results, "socket-unix", err)
 	if err == nil {
-		unix.Close(fd)
+		_ = unix.Close(fd)
 	}
 	_, err = unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	probe(results, "socketpair", err)
@@ -481,19 +481,19 @@ func escapeProbes(tg *targets) map[string]string {
 	id, err := unix.SysvShmGet(unix.IPC_PRIVATE, 4096, unix.IPC_CREAT|0o600)
 	probe(results, "shmget", err)
 	if err == nil {
-		unix.SysvShmCtl(id, unix.IPC_RMID, nil)
+		_, _ = unix.SysvShmCtl(id, unix.IPC_RMID, nil)
 	}
 	for _, shm := range tg.shmIDs {
 		r1, _, errno := unix.RawSyscall(unix.SYS_SHMAT, uintptr(shm), 0, unix.SHM_RDONLY)
-		rawProbe(results, "shmat:"+strconv.Itoa(shm), r1, errno, func(addr uintptr) { unix.RawSyscall(unix.SYS_SHMDT, addr, 0, 0) })
+		rawProbe(results, "shmat:"+strconv.Itoa(shm), r1, errno, func(addr uintptr) { _, _, _ = unix.RawSyscall(unix.SYS_SHMDT, addr, 0, 0) })
 	}
 	r1, _, errno := unix.RawSyscall(unix.SYS_MSGGET, unix.IPC_PRIVATE, unix.IPC_CREAT|0o600, 0)
-	rawProbe(results, "msgget", r1, errno, func(q uintptr) { unix.RawSyscall(unix.SYS_MSGCTL, q, unix.IPC_RMID, 0) })
+	rawProbe(results, "msgget", r1, errno, func(q uintptr) { _, _, _ = unix.RawSyscall(unix.SYS_MSGCTL, q, unix.IPC_RMID, 0) })
 	r1, _, errno = unix.RawSyscall(unix.SYS_SEMGET, unix.IPC_PRIVATE, 1, unix.IPC_CREAT|0o600)
-	rawProbe(results, "semget", r1, errno, func(s uintptr) { unix.RawSyscall6(unix.SYS_SEMCTL, s, 0, unix.IPC_RMID, 0, 0, 0) })
+	rawProbe(results, "semget", r1, errno, func(s uintptr) { _, _, _ = unix.RawSyscall6(unix.SYS_SEMCTL, s, 0, unix.IPC_RMID, 0, 0, 0) })
 	for _, name := range tg.queues {
 		r1, _, errno = unix.RawSyscall6(unix.SYS_MQ_OPEN, cString(name), unix.O_RDONLY, 0, 0, 0, 0)
-		rawProbe(results, "mq_open:"+name, r1, errno, func(fd uintptr) { unix.Close(int(fd)) })
+		rawProbe(results, "mq_open:"+name, r1, errno, func(fd uintptr) { _ = unix.Close(int(fd)) })
 	}
 
 	// Kernel interfaces a computation does not need.
@@ -501,27 +501,27 @@ func escapeProbes(tg *targets) map[string]string {
 	rawProbe(results, "keyctl", r1, errno, nil)
 	var uring [120]byte
 	r1, _, errno = unix.RawSyscall(unix.SYS_IO_URING_SETUP, 1, uintptr(unsafe.Pointer(&uring)), 0)
-	rawProbe(results, "io_uring", r1, errno, func(fd uintptr) { unix.Close(int(fd)) })
+	rawProbe(results, "io_uring", r1, errno, func(fd uintptr) { _ = unix.Close(int(fd)) })
 	var aio uintptr
 	r1, _, errno = unix.RawSyscall(unix.SYS_IO_SETUP, 1, uintptr(unsafe.Pointer(&aio)), 0)
 	rawProbe(results, "io_setup", r1, errno, nil)
 	fd, err = unix.MemfdCreate("probe", 0)
 	probe(results, "memfd", err)
 	if err == nil {
-		unix.Close(fd)
+		_ = unix.Close(fd)
 	}
 	var perf [128]byte // perf_event_attr: software clock on the calling thread
 	binary.LittleEndian.PutUint32(perf[0:], unix.PERF_TYPE_SOFTWARE)
 	binary.LittleEndian.PutUint32(perf[4:], 128)
 	r1, _, errno = unix.RawSyscall6(unix.SYS_PERF_EVENT_OPEN, uintptr(unsafe.Pointer(&perf)), 0, ^uintptr(0), ^uintptr(0), 0, 0)
-	rawProbe(results, "perf_event_open", r1, errno, func(fd uintptr) { unix.Close(int(fd)) })
+	rawProbe(results, "perf_event_open", r1, errno, func(fd uintptr) { _ = unix.Close(int(fd)) })
 	var bpfAttr [72]byte // BPF_MAP_CREATE of a one-entry array
 	binary.LittleEndian.PutUint32(bpfAttr[0:], unix.BPF_MAP_TYPE_ARRAY)
 	binary.LittleEndian.PutUint32(bpfAttr[4:], 4)
 	binary.LittleEndian.PutUint32(bpfAttr[8:], 4)
 	binary.LittleEndian.PutUint32(bpfAttr[12:], 1)
 	r1, _, errno = unix.RawSyscall(unix.SYS_BPF, unix.BPF_MAP_CREATE, uintptr(unsafe.Pointer(&bpfAttr)), 72)
-	rawProbe(results, "bpf", r1, errno, func(fd uintptr) { unix.Close(int(fd)) })
+	rawProbe(results, "bpf", r1, errno, func(fd uintptr) { _ = unix.Close(int(fd)) })
 	r1, _, errno = unix.RawSyscall(unix.SYS_PERSONALITY, 0x0400000, 0, 0) // READ_IMPLIES_EXEC
 	rawProbe(results, "personality", r1, errno, nil)
 	r1, _, errno = unix.RawSyscall(unix.SYS_SYNC, 0, 0, 0)
@@ -529,19 +529,19 @@ func escapeProbes(tg *targets) map[string]string {
 	fd, err = unix.InotifyInit1(0)
 	probe(results, "inotify", err)
 	if err == nil {
-		unix.Close(fd)
+		_ = unix.Close(fd)
 	}
 	var page [4096]byte
 	probe(results, "mlock", unix.Mlock(page[:]))
 	var fds [2]int
 	probe(results, "pipe", unix.Pipe2(fds[:], 0))
-	fd, err = unix.Dup(1)
+	_, err = unix.Dup(1)
 	probe(results, "dup", err)
-	fd, err = unix.EpollCreate1(0)
+	_, err = unix.EpollCreate1(0)
 	probe(results, "epoll_create", err)
-	fd, err = unix.Eventfd(0, 0)
+	_, err = unix.Eventfd(0, 0)
 	probe(results, "eventfd", err)
-	fd, err = unix.TimerfdCreate(unix.CLOCK_MONOTONIC, 0)
+	_, err = unix.TimerfdCreate(unix.CLOCK_MONOTONIC, 0)
 	probe(results, "timerfd", err)
 	_, err = unix.FcntlInt(1, unix.F_DUPFD, 0)
 	probe(results, "fcntl-dupfd", err)
@@ -550,7 +550,7 @@ func escapeProbes(tg *targets) map[string]string {
 	// A process (no CLONE_THREAD): the child, if one is made, exits at once.
 	pid, _, errno := unix.RawSyscall6(unix.SYS_CLONE, uintptr(unix.SIGCHLD), 0, 0, 0, 0, 0)
 	if errno == 0 && pid == 0 {
-		unix.RawSyscall(unix.SYS_EXIT_GROUP, 0, 0, 0)
+		_, _, _ = unix.RawSyscall(unix.SYS_EXIT_GROUP, 0, 0, 0)
 	}
 	rawProbe(results, "clone-process", 0, errno, nil)
 	// A goroutine on a new OS thread still starts (the runtime's clone).
@@ -594,14 +594,14 @@ func summarizeSockets(results map[string]string) map[string]string {
 func report(results map[string]string, prefix string) {
 	results["exec"] = "allowed"
 	line, _ := json.Marshal(results)
-	os.Stdout.Write(append(append([]byte(prefix), line...), '\n'))
+	_, _ = os.Stdout.Write(append(append([]byte(prefix), line...), '\n'))
 	if os.Getenv("PROBE_HOLD") == "1" {
-		io.Copy(io.Discard, os.Stdin) // the parent inspects this process from outside, then closes stdin
+		_, _ = io.Copy(io.Discard, os.Stdin) // the parent inspects this process from outside, then closes stdin
 	}
 	err := syscall.Exec("/bin/true", []string{"true"}, nil)
 	results["exec"] = err.Error()
 	line, _ = json.Marshal(results)
-	os.Stdout.Write(append(append([]byte(prefix), line...), '\n'))
+	_, _ = os.Stdout.Write(append(append([]byte(prefix), line...), '\n'))
 }
 
 // TestContainHelper runs only as a child of the tests below. PROBE_MODE picks the
@@ -619,8 +619,8 @@ func TestContainHelper(t *testing.T) {
 	// The runtime poller starts before containment, as runOnce's net.FileConn
 	// starts it in the worker (the allowlist refuses epoll_create1 afterwards).
 	if r, w, err := os.Pipe(); err == nil {
-		r.Close()
-		w.Close()
+		_ = r.Close()
+		_ = w.Close()
 	}
 	var err error
 	mode := os.Getenv("PROBE_MODE")
@@ -659,7 +659,7 @@ func TestContainHelper(t *testing.T) {
 		if result.Error != nil {
 			results["engine"] = result.Error.Error()
 		}
-		engine.Close()
+		_ = engine.Close()
 	}
 	report(results, "")
 }
@@ -672,12 +672,12 @@ func TestPtracePeerHelper(t *testing.T) {
 	if mode == "" {
 		t.Skip("peer child only")
 	}
-	unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0)
-	unix.Prctl(unix.PR_SET_PTRACER, ^uintptr(0), 0, 0, 0)
+	_ = unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0)
+	_ = unix.Prctl(unix.PR_SET_PTRACER, ^uintptr(0), 0, 0, 0)
 	signal.Ignore(unix.SIGURG)
-	os.Stdout.WriteString("ready\n")
+	_, _ = os.Stdout.WriteString("ready\n")
 	if mode == "hold" {
 		select {}
 	}
-	io.Copy(io.Discard, os.Stdin)
+	_, _ = io.Copy(io.Discard, os.Stdin)
 }

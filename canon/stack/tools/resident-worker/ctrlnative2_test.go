@@ -54,20 +54,20 @@ func TestNativeDimensionsAreStrictAndBoundByTheRequestedScale(t *testing.T) {
 	if fd < 0 {
 		t.Fatalf("scale 0 (the app's 3x) refused: %v", r)
 	}
-	syscall.Close(fd)
+	_ = syscall.Close(fd)
 }
 
 // F3: an answer file that is there but not a valid answer ends the call at once as device-failed, never a timeout.
 func TestABadNativeAnswerFileFailsFast(t *testing.T) {
 	cases := map[string]func(path string){
-		"duplicate keys": func(p string) { os.WriteFile(p, []byte(`{"ok":false,"ok":true,"w":402,"h":874}`), 0o600) },
-		"malformed":      func(p string) { os.WriteFile(p, []byte(`{"ok":true,`), 0o600) },
-		"oversized":      func(p string) { os.WriteFile(p, bytes.Repeat([]byte(" "), nativeAnswerLimit+1), 0o600) },
+		"duplicate keys": func(p string) { _ = os.WriteFile(p, []byte(`{"ok":false,"ok":true,"w":402,"h":874}`), 0o600) },
+		"malformed":      func(p string) { _ = os.WriteFile(p, []byte(`{"ok":true,`), 0o600) },
+		"oversized":      func(p string) { _ = os.WriteFile(p, bytes.Repeat([]byte(" "), nativeAnswerLimit+1), 0o600) },
 		"symlink": func(p string) {
-			os.WriteFile(p+".target", []byte(`{"ok":true,"w":402,"h":874}`), 0o600)
-			os.Symlink(p+".target", p)
+			_ = os.WriteFile(p+".target", []byte(`{"ok":true,"w":402,"h":874}`), 0o600)
+			_ = os.Symlink(p+".target", p)
 		},
-		"fifo": func(p string) { syscall.Mkfifo(p, 0o600) },
+		"fifo": func(p string) { _ = syscall.Mkfifo(p, 0o600) },
 	}
 	for name, plant := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -89,13 +89,13 @@ func TestABadNativeAnswerFileFailsFast(t *testing.T) {
 
 // F4: a linked .bgra is refused; a relaunch during the native copy is unavailable.
 func TestNativeFramesFollowTheGuestReadRules(t *testing.T) {
-	for name, mk := range map[string]func(src, dst string){"symlink": func(s, d string) { os.Symlink(s, d) }, "hardlink": func(s, d string) { os.Link(s, d) }} {
+	for name, mk := range map[string]func(src, dst string){"symlink": func(s, d string) { _ = os.Symlink(s, d) }, "hardlink": func(s, d string) { _ = os.Link(s, d) }} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.start(t)
 			startNativeHost(t, f.frames, func(n, s int) (map[string]any, []byte, int) {
 				src := filepath.Join(f.frames, "elsewhere")
-				os.WriteFile(src, bytes.Repeat([]byte{1}, 402*874*4), 0o600)
+				_ = os.WriteFile(src, bytes.Repeat([]byte{1}, 402*874*4), 0o600)
 				mk(src, filepath.Join(f.frames, fmt.Sprintf("frostline-native-shot-%d.bgra", n)))
 				return map[string]any{"ok": true, "w": 402, "h": 874}, nil, n
 			})
@@ -130,7 +130,7 @@ func TestConcurrentNativeCapturesAreSerialized(t *testing.T) {
 			_ = b
 			r, fd := captureCall(t, g, 1, p)
 			if fd >= 0 {
-				syscall.Close(fd)
+				_ = syscall.Close(fd)
 				results[i] = true
 			} else {
 				t.Logf("capture %d: %v", i, r)
@@ -198,11 +198,11 @@ func TestNativeLaneIsFencedSealedAndLeakFree(t *testing.T) {
 	if seals, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), fGetSeals, 0); e != 0 || seals&sealAll != sealAll {
 		t.Fatalf("native frame not sealed (%x)", seals)
 	}
-	syscall.Close(fd)
+	_ = syscall.Close(fd)
 	before := openFDs(t)
 	for i := range 10 {
 		if _, fd := captureCall(t, f, i+4, p); fd >= 0 {
-			syscall.Close(fd)
+			_ = syscall.Close(fd)
 		}
 	}
 	time.Sleep(50 * time.Millisecond)

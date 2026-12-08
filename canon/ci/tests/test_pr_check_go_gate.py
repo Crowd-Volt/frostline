@@ -85,6 +85,31 @@ class Plan(Tree):
         self.assertEqual(self.plan(['canon/docs/X.md'], {'FROSTLINE_KIT_RELEASE': '4.38'})[1]['FROSTLINE_GORU_TESTS'], '1')
         self.assertEqual(self.plan(None)[1]['FROSTLINE_GORU_TESTS'], '1')
 
+    def test_a_change_to_a_module_the_gate_only_lints_lints_the_modules_alone(self):
+        for path in ('canon/valtools/labctl/app.go', 'canon/valtools/abtool/go.mod'):
+            argv, env = self.plan([path])
+            self.assertEqual((argv[-1], env['FROSTLINE_GO_PINS'], env['FROSTLINE_GORU_TESTS']), ('modules', '0', '0'), path)
+            self.assertIsNone(self.plan([path], lint=False), path)   # their tests run in the Python suites
+        self.assertEqual(self.plan(['canon/valtools/labctl/app.go', 'canon/go/x.go'])[0][-1], 'all')
+        self.assertEqual(self.plan(['canon/valtools/labctl/app.go', 'canon/go/x.go'], lint=False)[0][-1], 'tests')
+
+    def test_the_modules_beside_canon_go_are_linted_only_when_their_own_inputs_changed(self):
+        resident, goru, labctl, abtool = 'stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool'
+        for paths, env, linted in (
+                (['canon/go/domain/x.go'], {}, ''),                    # canon/go alone: no network, none of the four
+                (['canon/ci/pr_check.py'], {}, ''),
+                (['canon/stack/tools/verbs.json'], {}, ''),
+                (['canon/stack/tools/resident-worker/main.go'], {}, resident),
+                (['canon/stack/tools/goru-worker/main.go'], {}, goru),
+                (['canon/stack/tools/frostline_run.py'], {}, goru),   # the goru lane runs, so goru-worker is linted
+                (['canon/valtools/labctl/app.go'], {}, labctl),
+                (['canon/valtools/abtool/go.mod', 'canon/go/x.go'], {}, abtool),
+                (['canon/go/.golangci.yml'], {}, f'{resident} {labctl} {abtool}'),
+                (['canon/go/tools/check.py'], {}, f'{resident} {labctl} {abtool}'),
+                (['canon/docs/X.md'], {'FROSTLINE_KIT_RELEASE': '4.38'}, f'{resident} {goru} {labctl} {abtool}'),
+                (None, {'FROSTLINE_GO_LINT_MODULES': ''}, f'{resident} {goru} {labctl} {abtool}')):
+            self.assertEqual(self.plan(paths, env)[1]['FROSTLINE_GO_LINT_MODULES'], linted, paths)
+
     def test_no_go_change_no_gate(self):
         for paths in ([], ['canon/docs/X.md'], ['canon/stack/tools/frostline.py']):
             self.assertIsNone(self.plan(paths), paths)
@@ -125,6 +150,10 @@ class Room(Tree):
         self.assertEqual(self.budget(paths=['canon/docs/X.md']), PC.MEM_MAX)    # no gate, nothing to overlap
         for argv in (['--tests'], ['--lint'], ['--suite', 's'], ['--suite=s'], ['--changed'], ['--affected']):
             self.assertEqual(self.budget(argv=argv), PC.MEM_MAX, argv)
+
+    def test_the_side_modules_lint_alone_keeps_the_ordinary_budget(self):
+        self.assertEqual(self.budget(paths=('canon/valtools/labctl/app.go',)), PC.MEM_MAX)
+        self.assertEqual(self.budget(paths=('canon/valtools/labctl/app.go', 'canon/go/x.go')), PC.OVERLAP_MEM_MAX)
 
     def test_the_gate_overlaps_only_with_cpus_for_every_running_check_and_room_in_the_budget(self):
         enough = PC.OVERLAP_NEEDS
@@ -273,15 +302,76 @@ class Gate(unittest.TestCase):
         """The commands `check.py MODE` runs, with every tool a stand-in."""
         ran = []
 
-        def run(*args, env, capture=False):
-            ran.append(' '.join(map(str, args)))
+        def run(*args, env, capture=False, cwd=None):
+            ran.append(' '.join(map(str, args)) + (f' @{cwd}' if cwd else ''))
+            if 'golangci-lint' in ran[-1] and '-modfile=' in env.get('GOFLAGS', ''):
+                ran[-1] += ' GOFLAGS=' + env['GOFLAGS']
             return self.goru_output if 'build.sh' in ran[-1] else ''
         with mock.patch.object(self.G, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
                 mock.patch.object(self.G, 'install_nilaway', return_value=Path('/cache/nilaway')), \
+                mock.patch.object(self.G, 'goru_source', return_value=Path('/cache/goru-source-x')), \
                 mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)), \
                 mock.patch.dict(os.environ, dict(env, XDG_CACHE_HOME=str(self.tmp)), clear=False):
+            if 'FROSTLINE_GO_LINT_MODULES' not in env:
+                os.environ.pop('FROSTLINE_GO_LINT_MODULES', None)   # patch.dict puts it back
             self.quiet(lambda: self.G.check(mode))
         return ran
+
+    def test_the_lint_lane_lints_only_the_modules_pr_check_names_and_builds_goru_only_for_goru_worker(self):
+        for named, linted in (('', ()), ('valtools/labctl', ('valtools/labctl',)),
+                              ('stack/tools/goru-worker valtools/abtool', ('stack/tools/goru-worker', 'valtools/abtool'))):
+            ran = self.gate({'FROSTLINE_GORU_TESTS': '0', 'FROSTLINE_GO_LINT_MODULES': named}, 'lint')
+            self.assertEqual(any('goru-source' in r for r in ran), 'goru' in named, named)   # goru's source needs the network
+            for module in self.G.LINT_MODULES:
+                folder = self.G.ROOT.parent / module
+                self.assertEqual(any(r.endswith(f'@{folder}') or f'@{folder} ' in r for r in ran), module in linted, (named, module))
+            self.assertTrue(any(r.endswith('golangci-lint run ./...') for r in ran), named)   # canon/go itself always
+        with self.assertRaisesRegex(ValueError, 'valtools/nope'):
+            self.gate({'FROSTLINE_GO_LINT_MODULES': 'valtools/nope'}, 'lint')
+
+    def test_a_new_goru_source_removes_all_but_the_newest_older_one(self):
+        cache = self.tmp / 'cache'
+        for age, name in enumerate(('goru-source-old3', 'goru-source-old2', 'goru-source-old1')):
+            (cache / name).mkdir(parents=True)
+            (cache / name / 'go.mod').write_text('module goru\n')
+            os.utime(cache / name, (1000 + age, 1000 + age))
+        (cache / '.goru-source-busy').mkdir()   # another check's build in progress
+
+        def build(*args, env):
+            Path(env['FROSTLINE_GORU_SOURCE']).mkdir(parents=True)
+            (Path(env['FROSTLINE_GORU_SOURCE']) / 'go.mod').write_text('module goru\n')
+        with mock.patch.object(self.G, 'run', side_effect=build):
+            made = self.G.goru_source(cache, {})
+        self.assertEqual(sorted(p.name for p in cache.iterdir()), sorted([made.name, 'goru-source-old1', '.goru-source-busy']))
+        os.utime(cache / 'goru-source-old1', (500, 500))
+        with mock.patch.object(self.G, 'run', side_effect=AssertionError('rebuilt')):
+            self.assertEqual(self.G.goru_source(cache, {}), made)    # a hit builds and removes nothing
+        self.assertTrue((cache / 'goru-source-old1').is_dir())
+
+    def test_the_lint_lane_lints_each_go_module_beside_canon_go_in_its_folder_with_the_one_config(self):
+        config = self.G.ROOT / '.golangci.yml'
+        for mode, canon_go in (('lint', True), ('all', True), ('modules', False)):
+            ran = self.gate({'FROSTLINE_GORU_TESTS': '0'}, mode)
+            for module in ('stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool'):
+                lines = [r for r in ran if r.endswith(f'@{self.G.ROOT.parent / module}') or f'@{self.G.ROOT.parent / module} ' in r]
+                self.assertEqual(len(lines), 1, (mode, module, ran))
+                self.assertIn(f'golangci-lint run -c {config} ', lines[0])
+            goru = next(r for r in ran if '/goru-worker' in r and 'golangci-lint' in r)
+            self.assertIn('--modules-download-mode=mod', goru)
+            self.assertIn('-modfile=', goru)
+            self.assertTrue(any(r.startswith('go mod edit -replace=github.com/caffeineduck/goru=/cache/goru-source-x ') for r in ran))
+            self.assertEqual(any(r.endswith('golangci-lint run ./...') for r in ran), canon_go, mode)   # canon/go itself
+            self.assertEqual(any('nilaway' in r for r in ran), canon_go, mode)
+            self.assertEqual(any('go test' in r or 'go vet' in r for r in ran), mode == 'all', mode)
+
+    def test_every_go_module_in_the_tree_is_linted(self):
+        repo = self.G.ROOT.parents[1]
+        listed = subprocess.run(['git', 'ls-files', '--', '*go.mod'], cwd=repo, capture_output=True, text=True)
+        if listed.returncode:
+            self.skipTest('not a git checkout: ' + listed.stderr.strip())
+        modules = {str(Path(p).parent) for p in listed.stdout.split() if '/vendor/' not in p}
+        # canon/go/tools holds the pinned tools (nilaway), built and not linted
+        self.assertEqual(modules - {'canon/go', 'canon/go/tools'}, {'canon/' + m for m in self.G.LINT_MODULES})
 
     goru_output = '--- SKIP: TestContainHelper (0.00s)\n--- PASS: TestRVGORUNoCodeFromString (0.3s)\nPASS\n'
 

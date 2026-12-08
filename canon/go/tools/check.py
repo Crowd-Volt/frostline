@@ -141,15 +141,15 @@ class Steps:
         self.failed = threading.Event()
         self.lock = threading.Lock()
 
-    def __call__(self, *args, env, capture=False):
-        line = " ".join(map(str, args))
+    def __call__(self, *args, env, capture=False, cwd=None):
+        line = " ".join(map(str, args)) + (f' (in {cwd})' if cwd else '')
         if self.failed.is_set():
             raise Skipped(line)
         self.say(f'Go gate: {line}\n')
         t0 = time.monotonic()
         with tempfile.TemporaryFile(mode='w+', errors='replace') as log:
             out = subprocess.PIPE if capture else log if self.buffered else None
-            result = subprocess.run(args, cwd=ROOT, env=env, stdout=out,
+            result = subprocess.run(args, cwd=cwd or ROOT, env=env, stdout=out,
                                     stderr=subprocess.STDOUT if self.buffered and not capture else None, text=True,
                                     errors='replace')
             log.seek(0)
@@ -234,6 +234,67 @@ def run_lanes(lanes, parallel):
         raise ValueError(f'a step was skipped with no failure: {errors[0]}')
 
 
+# The Go modules of their own beside this one, linted with this module's .golangci.yml (its rules scoped to them say why each
+# differs). Their tests run elsewhere: goru-worker's in this gate's goru lane, the others' in canon/ci/unrun_tests.json's runners.
+LINT_MODULES = ('stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool')
+GORU = ROOT.parent / 'stack/tools/goru-worker'
+
+
+GORU_SOURCES_KEPT = 2   # the newest one and the one before it, which a check of another branch may still be linting with
+
+
+def goru_source(cache, env):
+    """goru with its QuickJS binary, as goru-worker/build.sh builds the worker against it, kept in the cache. The folder name holds
+    every input: the worker's module graph, its build script, the Go version. Making a new one removes all but the
+    GORU_SOURCES_KEPT most recently used."""
+    inputs = b''.join((GORU / name).read_bytes() + b'\0' for name in ('go.mod', 'go.sum', 'build.sh'))
+    target = cache / f'goru-source-{hashlib.sha256(inputs + GO.encode()).hexdigest()[:16]}'
+    if (target / 'go.mod').is_file():
+        os.utime(target)
+        return target
+    with tempfile.TemporaryDirectory(prefix='.goru-source-', dir=cache) as tmp:
+        built = Path(tmp) / 'goru'
+        run('bash', GORU / 'build.sh', built, env=dict(env, GOFLAGS='-mod=mod', FROSTLINE_GORU_SOURCE=str(built)))
+        try:
+            built.rename(target)
+        except OSError:
+            if not (target / 'go.mod').is_file():
+                raise
+    os.utime(target)
+    older = sorted(cache.glob('goru-source-*'), key=lambda path: path.stat().st_mtime, reverse=True)[GORU_SOURCES_KEPT:]
+    for path in older:
+        shutil.rmtree(path, ignore_errors=True)
+    return target
+
+
+def lint_modules(lint, cache, env):
+    """golangci-lint over each of LINT_MODULES in its own folder, or over those FROSTLINE_GO_LINT_MODULES names when it is set
+    (pr_check sets it from the diff). The goru worker resolves goru through a go.mod of this run's (go -modfile) that replaces
+    it with goru_source; the others need no module but their own."""
+    config = ROOT / '.golangci.yml'
+    named = env.get('FROSTLINE_GO_LINT_MODULES')
+    chosen = LINT_MODULES if named is None else named.split()
+    unknown = sorted(set(chosen) - set(LINT_MODULES))
+    if unknown:
+        raise ValueError(f'FROSTLINE_GO_LINT_MODULES names {", ".join(unknown)}, not one of {", ".join(LINT_MODULES)}')
+    skipped = [module for module in LINT_MODULES if module not in chosen]
+    if skipped:
+        run.say(f'Go gate: {", ".join(skipped)} not linted: nothing it is linted from changed (pr_check decides; a release lints all)\n')
+    for module in (module for module in LINT_MODULES if module in chosen):
+        folder = ROOT.parent / module
+        if folder != GORU:
+            run(lint, 'run', '-c', config, './...', env=env, cwd=folder)
+            continue
+        source = goru_source(cache, env)
+        with tempfile.TemporaryDirectory(prefix='goru-lint-') as tmp:
+            modfile = Path(tmp) / 'go.mod'
+            shutil.copy(folder / 'go.mod', modfile)
+            shutil.copy(folder / 'go.sum', Path(tmp) / 'go.sum')
+            run('go', 'mod', 'edit', f'-replace=github.com/caffeineduck/goru={source}', modfile, env=env)
+            run(lint, 'run', '-c', config, '--modules-download-mode=mod', './...', cwd=folder,
+                env=dict(env, GOFLAGS=f'-mod=mod -modfile={modfile}'))
+
+
 # Tests that skip on purpose: each runs only as the child of another test, which carries the assertion.
 GORU_CHILD_TESTS = {'TestCloseInheritedHelper', 'TestContainHelper', 'TestPtracePeerHelper'}
 
@@ -261,7 +322,11 @@ def check(mode):
         lint = install(cache, release,
                        f'https://github.com/golangci/golangci-lint/releases/download/v{GOLANGCI}/{release}.tar.gz',
                        lint_sum, release)
-        run(lint / 'golangci-lint', 'run', './...', env=env)
+        if mode != 'modules':
+            run(lint / 'golangci-lint', 'run', './...', env=env)
+        lint_modules(lint / 'golangci-lint', cache, env)
+        if mode == 'modules':
+            return
         nilaway = install_nilaway(cache, host, env)
         # GOMEMLIMIT keeps nilaway under pr_check's 3 GB cap: MEASURED 2.50 -> 1.90 GiB on main b8a0e0616 and
         # 2.92 -> 2.02 GiB with net/http linked (PR #1489), +4 s wall (inbox/go-core/w2-serve-nilaway-peak.txt).
@@ -310,7 +375,7 @@ def check(mode):
 
     parallel = lanes_at_once(env)
     lanes = []
-    if mode in ('all', 'lint'):
+    if mode in ('all', 'lint', 'modules'):
         lanes.append(lint_lane)
     if mode in ('all', 'tests'):
         lanes += [pins_lane, test_lane]
@@ -364,8 +429,8 @@ def fuzz(env, execs, override='', at_once=1):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2 or sys.argv[1] not in ('all', 'lint', 'tests', 'fuzz'):
-        sys.exit('usage: check.py {all,lint,tests,fuzz}')
+    if len(sys.argv) != 2 or sys.argv[1] not in ('all', 'lint', 'modules', 'tests', 'fuzz'):
+        sys.exit('usage: check.py {all,lint,modules,tests,fuzz}   (modules: lint only the Go modules beside canon/go)')
     try:
         check(sys.argv[1])
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:

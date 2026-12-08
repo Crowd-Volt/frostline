@@ -41,14 +41,14 @@ func testEngine(t *testing.T) *executor.Executor {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { engine.Close() })
+	t.Cleanup(func() { _ = engine.Close() })
 	return engine
 }
 
 func writeFrame(w io.Writer, value any) {
 	body, _ := json.Marshal(value)
-	w.Write(binary.BigEndian.AppendUint32(nil, uint32(len(body))))
-	w.Write(body)
+	_, _ = w.Write(binary.BigEndian.AppendUint32(nil, uint32(len(body))))
+	_, _ = w.Write(body)
 }
 
 // runGuest runs SCRIPT through execute with a fake broker. ANSWER handles each
@@ -63,9 +63,9 @@ func runGuest(t *testing.T, script string, answer func(req map[string]any, conn 
 	workerFile, hostFile := os.NewFile(uintptr(fds[0]), "worker"), os.NewFile(uintptr(fds[1]), "host")
 	worker, _ := net.FileConn(workerFile)
 	host, _ := net.FileConn(hostFile)
-	workerFile.Close()
-	hostFile.Close()
-	defer host.Close()
+	_ = workerFile.Close()
+	_ = hostFile.Close()
+	defer func() { _ = host.Close() }()
 	calls := 0
 	done := make(chan struct{})
 	go func() {
@@ -78,9 +78,9 @@ func runGuest(t *testing.T, script string, answer func(req map[string]any, conn 
 			}
 			calls++
 			var req map[string]any
-			json.Unmarshal(body, &req)
+			_ = json.Unmarshal(body, &req)
 			if !answer(req, host) {
-				host.Close()
+				_ = host.Close()
 				return
 			}
 		}
@@ -88,7 +88,7 @@ func runGuest(t *testing.T, script string, answer func(req map[string]any, conn 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	result := execute(ctx, engine, worker, limits{WallMS: 10000, CPU: 10, Output: 4096})
-	worker.Close()
+	_ = worker.Close()
 	<-done
 	return result, calls
 }
@@ -199,7 +199,7 @@ func TestCallRefusedBeforeBrokerEndsTheRun(t *testing.T) {
 
 func TestBridgeFailureIsTerminalEvenWhenCaught(t *testing.T) {
 	partial := func(req map[string]any, conn net.Conn) bool {
-		conn.Write([]byte{0, 0, 1, 0, '{'}) // a header for 256 bytes, then one byte and hang up
+		_, _ = conn.Write([]byte{0, 0, 1, 0, '{'}) // a header for 256 bytes, then one byte and hang up
 		return false
 	}
 	result, calls := runGuest(t, `

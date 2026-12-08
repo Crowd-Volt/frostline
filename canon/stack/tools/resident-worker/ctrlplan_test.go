@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"os"
@@ -42,7 +43,7 @@ func TestAPlanIsPublishedOnceAndItsStepsReachTheMailbox(t *testing.T) {
 		t.Fatal(got)
 	}
 	plan, err := os.ReadFile(filepath.Join(f.frames, "frostline-input-plan-1.bin"))
-	if err != nil || len(plan) != 16+len(steps) || binary.LittleEndian.Uint32(plan[12:]) != 500 || string(plan[16:]) != string(steps) {
+	if err != nil || len(plan) != 16+len(steps) || binary.LittleEndian.Uint32(plan[12:]) != 500 || !bytes.Equal(plan[16:], steps) {
 		t.Fatalf("plan file %d bytes, %v", len(plan), err)
 	}
 	again := callPlan(t, f, 3, planParams("swipe-1", r["epoch"], r["generation"], 5000, steps))

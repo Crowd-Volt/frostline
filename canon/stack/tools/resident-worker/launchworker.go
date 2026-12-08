@@ -33,7 +33,7 @@ func selfDigestOK(pin string) bool {
 	if err != nil {
 		return false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return false
@@ -64,7 +64,7 @@ func pyJSON(keys []string, vals []any, indent bool) []byte {
 		var x bytes.Buffer
 		e := json.NewEncoder(&x)
 		e.SetEscapeHTML(false)
-		e.Encode(v)
+		_ = e.Encode(v)
 		b.Write(asciiJSON(bytes.TrimRight(x.Bytes(), "\n")))
 	}
 	b.WriteString("{")
@@ -137,7 +137,7 @@ func waitPidfd(pid int, timeout time.Duration) (int, bool) {
 	}
 	pfd, err := pidfdOpen(pid)
 	if err == nil {
-		defer syscall.Close(pfd)
+		defer func() { _ = syscall.Close(pfd) }()
 		end := time.Now().Add(timeout)
 		for {
 			rem := time.Until(end)
@@ -226,13 +226,13 @@ func launchWorkerMain(args []string) int {
 		Files: []*os.File{stdin, out, errf},
 		Sys:   &syscall.SysProcAttr{Setsid: true},
 	})
-	out.Close()
-	errf.Close()
+	_ = out.Close()
+	_ = errf.Close()
 	if devnull != nil {
-		devnull.Close()
+		_ = devnull.Close()
 	}
 	if stdin == os.Stdin {
-		os.Stdin.Close()
+		_ = os.Stdin.Close()
 	}
 	if err != nil {
 		logf("start: %v", err)
@@ -241,7 +241,7 @@ func launchWorkerMain(args []string) int {
 	pid := proc.Pid
 	code, ok := waitPidfd(pid, time.Duration(plan.Timeout*float64(time.Second)))
 	if !ok {
-		syscall.Kill(-pid, syscall.SIGKILL)
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		code, ok = waitPidfd(pid, 10*time.Second)
 		if !ok {
 			logf("the runner did not exit 10 s after SIGKILL")
@@ -274,6 +274,6 @@ func launchWorkerMain(args []string) int {
 		logf("completion.json: %v", err)
 		return 1
 	}
-	os.Stdout.Write(append(pyJSON(keys, vals, false), '\n'))
+	_, _ = os.Stdout.Write(append(pyJSON(keys, vals, false), '\n'))
 	return 0
 }

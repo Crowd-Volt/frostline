@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -46,7 +47,7 @@ func readStoredSession(socket, key string) (map[string]any, int64, bool, error) 
 	switch id := socket + "\x00" + key; {
 	case err != nil:
 		if v, ok := lastRecords.Load(id); ok {
-			held := v.(heldRecord)
+			held := v.(heldRecord) //nolint:forcetypeassert // lastRecords holds heldRecord values only
 			return held.doc, held.rev, true, nil
 		}
 	case found:
@@ -60,7 +61,7 @@ func readStoredSession(socket, key string) (map[string]any, int64, bool, error) 
 // lastSession is the held record for the resume handoff (nil: none): Python starts from it while the core is down.
 func lastSession(socket, key string) map[string]any {
 	if v, ok := lastRecords.Load(socket + "\x00" + key); ok {
-		return v.(heldRecord).doc
+		return v.(heldRecord).doc //nolint:forcetypeassert // lastRecords holds heldRecord values only
 	}
 	return nil
 }
@@ -79,11 +80,11 @@ func fetchSession(socket, key string) (doc map[string]any, rev int64, found bool
 	if err != nil {
 		return nil, 0, false, err
 	}
-	conn, err := net.DialTimeout("unix", socket, sessionCallTimeout)
+	conn, err := (&net.Dialer{Timeout: sessionCallTimeout}).DialContext(context.Background(), "unix", socket) // = net.DialTimeout
 	if err != nil {
 		return nil, 0, false, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(sessionCallTimeout))
 	head := make([]byte, 4)
 	binary.BigEndian.PutUint32(head, uint32(len(call)))
