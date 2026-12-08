@@ -21,6 +21,7 @@ import (
 	"frostline/api/https"
 	"frostline/api/wire"
 	"frostline/cli/remote"
+	"frostline/schema"
 	"frostline/session"
 )
 
@@ -101,6 +102,34 @@ func TestRemoteMCPIsAPipe(t *testing.T) {
 		if code := r.run(t, args...); code != 2 {
 			t.Errorf("%v: exit %d %s", args, code, r.stderr)
 		}
+	}
+}
+
+// BUG-skill-copies-never-refresh: on a laptop, `frostline mcp` through a context brings this machine's skill copy to the text of
+// this front, which `frostline update` replaced; the box is sent nothing about it.
+func TestRemoteMCPRefreshesThisMachinesSkill(t *testing.T) {
+	box := t.TempDir()
+	front := filepath.Join(box, "front")
+	if err := os.WriteFile(front, []byte("#!/bin/sh\nwhile read -r line; do printf '%s\\n' \"$line\"; done\n"), 0o700); err != nil { //nolint:gosec // a test's own program
+		t.Fatal(err)
+	}
+	r := newRig(t, "")
+	r.save(t, "box", "")
+	r.app.dial = remoteBox(t, front, box)
+	home := t.TempDir()
+	skill := writeOldSkill(t, home)
+	getenv := r.app.getenv
+	r.app.getenv = func(key string) string {
+		if key == "HOME" {
+			return home
+		}
+		return getenv(key)
+	}
+	if code := r.run(t, "mcp"); code != 0 {
+		t.Fatalf("exit %d: %s %s", code, r.stdout, r.stderr)
+	}
+	if got, err := os.ReadFile(skill); err != nil || string(got) != schema.AgentSkill() { //nolint:gosec // the test's own folder
+		t.Fatalf("%v %.60q %s", err, got, r.stderr)
 	}
 }
 

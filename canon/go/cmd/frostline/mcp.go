@@ -104,6 +104,7 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 		_, _ = fmt.Fprintf(app.stderr, "usage: frostline mcp [-h] [--device DEVICE] [--client-files]\nfrostline mcp: error: %s\n", problem)
 		return 2, true
 	}
+	mcpinstall.RefreshAtStart(app.getenv, app.configDir, app.uid, app.stderr)
 	surface, err := codemode.Load(codemode.KitCapabilities(kit))
 	if err != nil {
 		return writeFailure(app.stderr, err), true
@@ -111,16 +112,16 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 	return app.serveMCP(ctx, surface, options, device, kit), true
 }
 
-// contextMCP is `frostline mcp` through a context: `install` writes this machine's agent configs and sends the box nothing;
-// everything else is a pipe to the box's server. named is --device as the caller typed it.
+// contextMCP is `frostline mcp` through a context: `install` writes this machine's agent configs; the rest pipes to the box.
 func (app *frontend) contextMCP(ctx context.Context, tokens []string, rc *remote.Resolved, device, named wire.DeviceID, jsonMode bool) int {
 	if len(tokens) >= 2 && tokens[1] == "call" && !helpRequested(tokens[2:]) {
-		return app.mcpCall(ctx, tokens[2:], device, rc) // one tool call, through the same context's pipe to the box's server
+		return app.mcpCall(ctx, tokens[2:], device, rc)
 	}
 	if len(tokens) >= 2 && tokens[1] == "skill" {
 		return app.mcpSkill(tokens[2:], rc.Name, jsonMode)
 	}
 	if len(tokens) < 2 || tokens[1] != "install" || helpRequested(tokens[2:]) {
+		mcpinstall.RefreshAtStart(app.getenv, app.configDir, app.uid, app.stderr)
 		return app.remoteMCP(ctx, tokens, device, jsonMode)
 	}
 	dir, err := app.configDir()

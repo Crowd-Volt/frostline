@@ -145,7 +145,7 @@ func agents(getenv func(string) string) ([]agent, error) {
 	cursorDir := filepath.Join(home, ".cursor")
 	return []agent{
 		{name: "claude", title: "Claude Code", table: serversKey + "." + serverName, config: claude, edit: editJSON,
-			skill: &file{folder: claudeDir, name: filepath.Join("skills", serverName, "SKILL.md")},
+			skill: &file{folder: claudeDir, name: skillName},
 			here:  exists(claudeDir) || exists(claude.path())},
 		{name: "codex", title: "Codex", table: codexTable + "." + serverName, edit: editTOML,
 			config: file{folder: codexDir, name: "config.toml"}, here: exists(codexDir)},
@@ -277,6 +277,11 @@ func (m *Machine) Install(args []string) error {
 	if !o.dryRun {
 		if err := apply(writes); err != nil {
 			return err
+		}
+		for _, r := range results { // the text frostline put there: a later edit by the owner is kept (RefreshSkills)
+			if r.Kind == "skill" && r.Change != "skipped" {
+				noteSkillWritten(m.ContextDir, r.Path, []byte(schema.AgentSkill()))
+			}
 		}
 	}
 	return m.report(results, o.dryRun, len(writes) > 0)

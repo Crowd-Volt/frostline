@@ -87,7 +87,9 @@ as `not-found`, `expectation` or `scope`.
 - **Which device.** With `--device NAME` every call that names no device goes there, so you and the agent can look at the
   same screen. Without it, each connection gets its own device, which goes down 120 s after the agent disconnects.
 - **The skill.** `mcp install` gives it to Claude Code. For another agent: `frostline mcp skill --install --dir DIR`, or
-  `frostline mcp skill --print`.
+  `frostline mcp skill --print`. Each time `frostline mcp` starts, it updates the copies in Claude Code's and Codex's
+  `skills/frostline` folders to the text of the installed build (after `frostline update` or a kit upgrade); it adds none
+  and keeps a copy you edited.
 - **No laptop login?** Run the server over ssh: `claude mcp add frostline -- ssh you@BOX frostline mcp`. `execute` and
   `search` work; file paths are then on the box.
 - **One device only.** On the box, as yourself, make a token that is pinned to one device (it prints once; save it in a

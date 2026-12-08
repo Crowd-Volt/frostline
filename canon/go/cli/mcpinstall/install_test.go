@@ -116,6 +116,11 @@ func TestClaudeCodeFormat(t *testing.T) {
 	if got := l.get(t, ".claude/skills/frostline/SKILL.md"); got != schema.AgentSkill() {
 		t.Fatalf("skill: %.100q", got)
 	}
+	// the text frostline wrote there, so a later edit by its owner is kept (RefreshSkills)
+	skill := filepath.Join(l.home, ".claude", "skills", "frostline", "SKILL.md")
+	if got := readSkillRecord(filepath.Join(l.home, ".config", "frostline"))[skill]; got != textSum([]byte(schema.AgentSkill())) {
+		t.Fatalf("record %q", got)
+	}
 	info, err := os.Stat(filepath.Join(l.home, ".claude.json"))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("a new config must be private: %v %v", info.Mode(), err)

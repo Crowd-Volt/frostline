@@ -12,6 +12,7 @@ import (
 
 	"frostline/api/mcp"
 	"frostline/cli/frontdocs"
+	"frostline/schema"
 	"frostline/session"
 )
 
@@ -77,6 +78,52 @@ func TestServeMCPIsOneAgentSession(t *testing.T) {
 	if code := app.run(t.Context(), []string{"mcp", "--grace", "2"}); code != 2 || !strings.Contains(stderr.String(), "--grace takes 5 to 3600 seconds") {
 		t.Fatalf("bad grace %d %q", code, stderr.String())
 	}
+}
+
+// BUG-skill-copies-never-refresh: an agent's server start brings an installed skill copy to this build's text, also a member's
+// own copies on the box when serve starts the server for their laptop. Root has no agent's copies.
+func TestServeMCPRefreshesTheInstalledSkill(t *testing.T) {
+	for _, as := range []string{"agent", "piped", "served", "root"} {
+		home := t.TempDir()
+		skill := writeOldSkill(t, home)
+		app, _, stderr := mcpApp(t, t.TempDir(), "/bin/true", `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n")
+		getenv := app.getenv
+		app.getenv = func(key string) string {
+			switch {
+			case key == "HOME":
+				return home
+			case key == session.PipeEnv && as == "piped", key == "FROSTLINE_SERVE_CHILD" && as == "served":
+				return "1"
+			}
+			return getenv(key)
+		}
+		app.confDir = func() (string, error) { return filepath.Join(home, ".config", "frostline"), nil }
+		if as == "root" {
+			app.uid = func() int { return 0 }
+		}
+		app.run(t.Context(), []string{"mcp", "--name", "agent1"})
+		got, err := os.ReadFile(skill) //nolint:gosec // the test's own folder
+		if err != nil {
+			t.Fatal(err)
+		}
+		refreshed := string(got) == schema.AgentSkill() && strings.Contains(stderr.String(), skill+" now has this build's text")
+		if refreshed != (as != "root") {
+			t.Fatalf("%s: %.60q %q", as, got, stderr.String())
+		}
+	}
+}
+
+// writeOldSkill puts an older build's skill where Claude Code reads it under home and returns its path.
+func writeOldSkill(t *testing.T, home string) string {
+	t.Helper()
+	skill := filepath.Join(home, ".claude", "skills", "frostline", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skill), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skill, []byte("---\nname: frostline\n---\nRun `frostline add APP`.\n"), 0o644); err != nil { //nolint:gosec // not a secret
+		t.Fatal(err)
+	}
+	return skill
 }
 
 const fakeMCPServer = `#!/bin/sh
