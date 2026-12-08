@@ -3,6 +3,7 @@ import ast
 import hashlib
 import io
 import json
+import lzma
 import os
 from pathlib import Path
 import re
@@ -255,8 +256,14 @@ class KitArchive(unittest.TestCase):
                     'runtimes/ios-26.5-23F77.json'):
             self.put(f'stack/{rel}', STACK / rel)
         self.put('install/install.sh', text='# accepts --keep-prev\n')
-        source = self.root / 'darling-source.tar.xz'
-        source.write_bytes(b'fixture source')
+        source = self.root / 'darling-source.tar.xz'   # release_check.py reads it, with the kit's runtime manifest
+        with tarfile.open(source, 'w:xz') as t:
+            info = tarfile.TarInfo('./SOURCE.json')
+            info.size = 2
+            t.addfile(info, io.BytesIO(b'{}'))
+        manifest = self.root / 'manifest.jsonl.xz'
+        manifest.write_bytes(lzma.compress(b'{"path": "a", "sha256": "%s", "size": 1}\n' % (b'a' * 64)))
+        self.put('stack/setup/manifests/ios-99.1-99Z1-arm64.manifest.jsonl.xz', manifest)
         self.offer = {'tarball': source.name, 'sha256': update.sha256_file(source), 'bytes': source.stat().st_size}
         self.put('stack/SOURCE-OFFER.json', text=json.dumps(self.offer))
         transfer = self.put('infra/runtime-transfer/receipt.json', text='{"manifest": {}}\n')   # kit_verify pins its derived copy
