@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -137,6 +138,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	res := h.row(added)
 	older := h.retireCopies(ctx, added, keepCopies)
 	older.into(res)
+	bakedJS(res, added.Path)
 	extra := h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), Warm: !isSet(args.NoWarm)})
 	for k, v := range extra {
 		res[k] = v
@@ -226,6 +228,7 @@ func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, i
 	if launch := h.launch(info.Path); launch != nil {
 		res["launch"] = launch
 	}
+	bakedJS(res, info.Path)
 	for k, v := range h.warm(ctx, c, WarmApp{Path: info.Path, Name: info.Name, BundleID: deref0(info.BundleID)}) {
 		res[k] = v
 	}
@@ -275,8 +278,8 @@ func addLines(m status.Marks, o map[string]any) []string {
 		quoted = string(b)
 	}
 	if unchanged, _ := o["unchanged"].(bool); unchanged {
-		return []string{m.OK + " " + display + " is already added from this build; kept as it is  (frostline app add --force copies it again)",
-			"  Launch it:  frostline up " + quoted}
+		return append([]string{m.OK + " " + display + " is already added from this build; kept as it is  (frostline app add --force copies it again)"},
+			append(jsLoopLines(o), "  Launch it:  frostline up "+quoted)...)
 	}
 	version, _ := o["version"].(*string)
 	bundle, _ := o["bundle_id"].(*string)
@@ -316,7 +319,45 @@ func addLines(m status.Marks, o map[string]any) []string {
 			"  Next:  frostline up "+string(nameJSON)+" --doctor   (then frostline doctor)")
 	}
 	lines = append(lines, copiesLines(o)...)
+	lines = append(lines, jsLoopLines(o)...)
 	return append(lines, "  Launch it:  frostline up "+quoted)
+}
+
+// bakedJS marks the reply of an add whose app is a React Native or Expo build with its JS baked in and no dev client
+// (lifecycle.BakedJS) with the JS edit loop's two steps: add a dev build once under its own name (so this build stays), then rn up.
+func bakedJS(res map[string]any, path string) {
+	if path == "" {
+		return
+	}
+	bundle := lifecycle.BakedJS(os.DirFS(path))
+	if bundle == "" {
+		return
+	}
+	name, _ := res["name"].(string)
+	dev := quoteName(name + "-dev")
+	res["js_loop"] = map[string]any{"baked_js": true, "bundle": bundle, "dev_build": "a Debug simulator build or an expo-dev-client build",
+		"add": "frostline app add DEV_BUILD.app --name " + dev, "next": "frostline rn up " + dev}
+}
+
+// quoteName is an app name as a command line takes it: quoted when it has a space.
+func quoteName(name string) string {
+	if !strings.Contains(name, " ") {
+		return name
+	}
+	b, _ := json.Marshal(name)
+	return string(b)
+}
+
+// jsLoopLines is the one line that points a baked-JS build at rn up, from the reply's own steps.
+func jsLoopLines(o map[string]any) []string {
+	loop, ok := o["js_loop"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	bundle, _ := loop["bundle"].(string)
+	add, _ := loop["add"].(string)
+	next, _ := loop["next"].(string)
+	return []string{"  " + lifecycle.RNLoopHint(bundle, add, next)}
 }
 
 // humanBytes is frostline_ui.human_bytes.
