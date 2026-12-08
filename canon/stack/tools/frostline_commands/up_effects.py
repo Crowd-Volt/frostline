@@ -925,6 +925,8 @@ def stage_launch(
         gone = host._learned_forget(s["app"].get("bundle_id") or "")
         if gone:
             s["services_learned_cleared"] = gone.get("state")
+        if host._webgl_forget_learned(s["app"].get("bundle_id") or ""):
+            s["webgl_learned_cleared"] = True  # the WebGL it taught (DESIGN-webgl-06)
     want = cpu_want(a, host)
     slots = getattr(a, "slots", None) or int(
         os.environ.get("FROSTLINE_DEVICE_SLOTS", "0") or 0
