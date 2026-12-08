@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 7 Dec 2026 00:24:57 +0000
+Subject: [PATCH 1/2] fix(darlingserver): a new duct-tape thread starts with
+ every field zero (D307)
+
+dtape_thread_create() took the thread record from malloc() and set only some fields. pthread_handle, dispatch_qaddr,
+mutex_link, kevent_ctx and the uu_* fields kept recycled heap until set_thread_handles() ran, so thread_info
+(THREAD_IDENTIFIER_INFO) on a fresh workqueue thread could report garbage. Our own fields are in the same place:
+sigexc_enter reads lab3_block_wait, lab3_sigexc_gen and lab3_result_unread, so the result of a wait interrupted on a
+new thread could depend on what the heap held before. The record now comes from calloc().
+
+Evidence: host test run_dtape_thread_zero_init_test.sh (the real struct dtape_thread and dtape_thread_create() with
+malloc() poisoned 0x41), two runs per arm: before, FAIL th->pthread_handle == 0; after, PASS, lab3_* fields included.
+
+Origin: darlinghq/darlingserver b830267 (Cristian Magherusan-Stanciu, 2026-12-04, #136), whose test this one adapts.
+---
+ src/external/darlingserver/duct-tape/src/thread.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 8fc498b..67ddf67 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -78,7 +78,7 @@ static void dtape_wait_timer_cancel_locked(thread_t thread) {
+ }
+ 
+ dtape_thread_t* dtape_thread_create(dtape_task_t* task, uint64_t nsid, void* context) {
+-	dtape_thread_t* thread = malloc(sizeof(dtape_thread_t));
++	dtape_thread_t* thread = calloc(1, sizeof(dtape_thread_t));   // D307: every field starts zeroed (upstream b830267)
+ 	if (!thread) {
+ 		return NULL;
+ 	}
+-- 
+2.43.0
+

@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 7 Dec 2026 00:24:57 +0000
+Subject: [PATCH 2/2] fix(darlingserver): the stack cache keeps at most its
+ capacity (D308)
+
+StackPool::free() kept a returned stack while the cache held no more than its capacity (`>`), so a full cache grew by
+one, and a zero-sized cache kept stacks at all. Growing the vector allocates while a thread retires. The check is now
+`>=`, and the constructor reserves the vector before it takes any mapping, so neither a return nor the first fill
+allocates after a mapping exists.
+
+Evidence: host test run_stack_pool_test.sh (the real StackPool with native mappings, capacities 0, 1 and 8, with and
+without guard pages; C++ allocation refused during return and reuse), two runs per arm: before, 6 of 6 cases failed;
+after, 6 of 6 pass.
+
+Origin: darlinghq/darlingserver 5b8fd7d (Adam Burdett, 2026-12-03), whose test this one runs.
+---
+ src/external/darlingserver/src/stack-pool.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/src/stack-pool.cpp b/src/external/darlingserver/src/stack-pool.cpp
+index af895be..f0f365e 100644
+--- a/src/external/darlingserver/src/stack-pool.cpp
++++ b/src/external/darlingserver/src/stack-pool.cpp
+@@ -41,6 +41,9 @@ DarlingServer::StackPool::StackPool(size_t idleStackCount, size_t stackSize, boo
+ 	_stackSize(stackSize),
+ 	_useGuardPages(useGuardPages)
+ {
++	// D308: returning a stack must not grow the cache while a thread retires; reserve before taking any mapping, so a
++	// vector allocation cannot orphan one
++	_stacks.reserve(_idleStackCount);
+ 	for (size_t i = 0; i < _idleStackCount; ++i) {
+ 		_stacks.push_back(_allocate(_stackSize, _useGuardPages));
+ 	}
+@@ -109,8 +112,8 @@ void DarlingServer::StackPool::free(Stack& stack) {
+ 	assert(stack.size == _stackSize);
+ 	assert(stack.usesGuardPages == _useGuardPages);
+ 
+-	if (_stacks.size() > _idleStackCount) {
+-		// we have more stacks than we want;
++	if (_stacks.size() >= _idleStackCount) {
++		// D308: the cache is full (a zero-sized one included);
+ 		// just free this one
+ 		_free(stack.base, stack.size, stack.usesGuardPages);
+ 	} else {
+-- 
+2.43.0
+
