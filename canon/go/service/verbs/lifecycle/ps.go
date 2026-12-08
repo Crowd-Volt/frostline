@@ -204,7 +204,7 @@ func (h *Ps) table(live []*stored, procs []lifecycle.DeviceProc, now float64) ([
 		if t, ok := s.doc["bound_end"].(float64); ok && t != 0 {
 			row["remaining_s"] = round1(t - now)
 		}
-		if dname == bgDevice {
+		if dname == bgDevice || dname == lsDevice {
 			row["internal"] = true
 		}
 		devices = append(devices, row)

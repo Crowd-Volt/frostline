@@ -38,6 +38,7 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	}
 	h.addLeftover(ctx, res)
 	h.addUnused(ctx, res, c.Output != wire.OutputJSON)
+	h.addBackground(ctx, res)
 	return h.finish(c, "doctor", started, res, func(m status.Marks) []string { return hostLines(m, res) })
 }
 
@@ -103,6 +104,28 @@ func (h *Doctor) addUnused(ctx context.Context, res map[string]any, warn bool) {
 	if row["status"] == "warn" && res["status"] == "ok" {
 		res["status"] = "warn"
 	}
+}
+
+// addBackground names the runtime's own work that is up (the shared-cache build after an install or a kit update): it takes
+// CPU beside the caller's devices for minutes, and a measurement in that time is skewed (BUG-kit-swap-bgcache-core). It is
+// no fault, so the row stays ok; `background` has what `device list` shows of it.
+func (h *Doctor) addBackground(ctx context.Context, res map[string]any) {
+	if h.Sessions == nil || h.Judge == nil { // a core with no session store has no device of its own either
+		return
+	}
+	row := map[string]any{"name": "background work", "status": "ok", "saw": "none", "fix": nil}
+	if all, err := h.load(ctx); err != nil {
+		row["saw"] = "the session records could not be read"
+	} else if bg := (&Devices{Reads: h.Reads}).background(ctx, all); len(bg) > 0 {
+		lines := make([]string, 0, len(bg))
+		for _, b := range bg {
+			lines = append(lines, backgroundLine(b))
+		}
+		row["saw"] = strings.Join(lines, "; ") + " (measure after it ends: frostline device list shows it until then)"
+		res["background"] = bg
+	}
+	checks, _ := res["checks"].([]any)
+	res["checks"] = append(checks, row)
 }
 
 func intField(m map[string]any, key string) int {

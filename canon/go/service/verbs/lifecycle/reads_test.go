@@ -135,6 +135,92 @@ func TestDeviceListCarriesWhatPsToldOfEachLiveDevice(t *testing.T) {
 	}
 }
 
+// The lab 9 run of #2297: `limits` read the core's device cap as used=5 with 4 devices up. Its count is device list's live,
+// which counted the runtime's own background devices; the core's cap (frostline_core._holders) and `status` count neither.
+func TestDeviceListCountsOnlyTheCallersDevicesAsLive(t *testing.T) {
+	rec := func(id, device string) string {
+		return `{"id":"` + id + `","device":"` + device + `","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,` +
+			`"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
+	}
+	reads := psReads(t, map[string]string{"d1": rec("s1", "d1"), "bgcache": rec("bgcache-1", "bgcache"), "bgls": rec("bgls-1", "bgls")})
+	reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+	reads.HostCPUs = func() []int { return []int{0} }
+	h := &Devices{Reads: reads}
+	var buf bytes.Buffer
+	c := call(&buf)
+	c.Args = decoded(t, "device list", `{"all":true}`)
+	if out, err := h.Handle(context.Background(), c); err != nil || out.Err != nil {
+		t.Fatalf("%v %v", err, out.Err)
+	}
+	var reply map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+		t.Fatalf("%v %s", err, buf.String())
+	}
+	if reply["live"] != 1.0 || reply["status"] != "running" {
+		t.Fatalf("live %v status %v: %s", reply["live"], reply["status"], buf.String())
+	}
+	rows, _ := reply["devices"].([]any)
+	internal := map[any]any{}
+	for _, r := range rows {
+		row, _ := r.(map[string]any)
+		internal[row["device"]] = row["internal"]
+	}
+	if internal["d1"] != false || internal["bgcache"] != true || internal["bgls"] != true {
+		t.Fatalf("internal %v", internal)
+	}
+}
+
+// BUG-kit-swap-bgcache-core: after a kit swap the shared-cache work ran beside the user's device for minutes and no command
+// named it. device list and doctor name it, also to an agent that lists only the devices it holds.
+func TestDeviceListAndDoctorNameTheBackgroundWork(t *testing.T) {
+	rec := func(id, device string) string {
+		return `{"id":"` + id + `","device":"` + device + `","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,` +
+			`"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
+	}
+	reads := psReads(t, map[string]string{"d1": rec("s1", "d1"), "bgcache": rec("bgcache-1", "bgcache")})
+	reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+	reads.HostCPUs = func() []int { return []int{0} }
+	h := &Devices{Reads: reads}
+	var buf bytes.Buffer
+	c := call(&buf)
+	c.Args = decoded(t, "device list", `{}`)
+	if out, err := h.Handle(context.Background(), c); err != nil || out.Err != nil {
+		t.Fatalf("%v %v", err, out.Err)
+	}
+	var reply map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+		t.Fatalf("%v %s", err, buf.String())
+	}
+	bg, _ := reply["background"].([]any)
+	if len(bg) != 1 || reply["live"] != 1.0 {
+		t.Fatalf("background %v live %v: %s", reply["background"], reply["live"], buf.String())
+	}
+	row, _ := bg[0].(map[string]any)
+	if row["device"] != "bgcache" || row["what"] != "shared-cache work" || row["session"] != "bgcache-1" || row["age_s"] != 100.0 {
+		t.Fatalf("row %v", row)
+	}
+	lines := strings.Join(deviceLines(map[string]any{"devices": []map[string]any{}, "background": []map[string]any{row}}), "\n")
+	if !strings.Contains(lines, "No live devices") || !strings.Contains(lines, "Background  shared-cache work (bgcache), up 1m 40s") {
+		t.Fatalf("human: %q", lines)
+	}
+	res := map[string]any{"status": "ok"}
+	(&Doctor{Reads: reads}).addBackground(context.Background(), res)
+	checks, _ := res["checks"].([]any)
+	check, _ := checks[0].(map[string]any)
+	saw, _ := check["saw"].(string)
+	if check["name"] != "background work" || check["status"] != "ok" || !strings.Contains(saw, "shared-cache work (bgcache)") ||
+		res["background"] == nil || res["status"] != "ok" {
+		t.Fatalf("doctor %v", res)
+	}
+	quiet := psReads(t, map[string]string{"d1": rec("s1", "d1")})
+	res = map[string]any{}
+	(&Doctor{Reads: quiet}).addBackground(context.Background(), res)
+	checks, _ = res["checks"].([]any)
+	if check, _ = checks[0].(map[string]any); check["saw"] != "none" || res["background"] != nil {
+		t.Fatalf("no background work: %v", res)
+	}
+}
+
 func mustLive(t *testing.T, h *Ps) []*stored {
 	t.Helper()
 	all, err := h.load(context.Background())

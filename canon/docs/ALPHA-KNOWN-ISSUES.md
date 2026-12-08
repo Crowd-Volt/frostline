@@ -196,7 +196,8 @@ What applies to you now: `frostline status --json` gives the box's device cap as
 
 - Requirements, and the machines that are refused: INSTALL.md.
 - An update that changes the runtime rebuilds the shared cache once. Launches are slower until it is done
-  (`frostline wait --for cache-ready`).
+  (`frostline wait --for cache-ready`). While that work runs it takes CPU beside your devices (often a core for some
+  minutes): `frostline device list` and `frostline doctor` show it as Background. Time measurements after it ends.
 - The `--prefix` folder's parent folders must be owned by root and writable only by root, with no symlink in the path.
 - The first update to a release after alpha-4.38.17 builds a new runtime view. On an 8-CPU box `setup` then takes about
   3.5 minutes (usually under half a minute), the shared cache is rebuilt in the background (about 2-3 minutes; launches are

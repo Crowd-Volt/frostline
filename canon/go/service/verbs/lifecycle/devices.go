@@ -45,6 +45,8 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's session records could not be read; nothing was done")
 	}
+	// the account's runtime, also for an agent that lists only its own devices
+	background := h.background(ctx, all)
 	all = slices.DeleteFunc(all, func(s *stored) bool { _, _, mine := c.Holds(s.device()); return !mine }) // an agent lists its own
 	profiles, _ := h.Profiles()
 	extras := h.processFields(ctx, all)
@@ -60,13 +62,16 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		rows = append(rows, row)
 	}
 	h.pause(rows)
-	live := 0
+	live := 0 // the caller's devices up: the count `limits` sets against the core's device cap
 	for _, r := range rows {
-		if st := r["state"]; st != "ended" && st != "failed" && st != "orphaned" {
+		if st := r["state"]; st != "ended" && st != "failed" && st != "orphaned" && r["internal"] != true {
 			live++
 		}
 	}
 	res := map[string]any{"ok": true, "devices": nonNil(rows), "host_cpus": cpuText(h.HostCPUs()), "live": live}
+	if len(background) > 0 {
+		res["background"] = background
+	}
 	if args == nil || args.All == nil || !*args.All {
 		var shown []map[string]any
 		for _, r := range rows {
@@ -190,7 +195,7 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 		budget = map[string]any{"mode": b["mode"], "cpus": b["cpus"], "pool_cpus": b["pool_cpus"]}
 	}
 	row := map[string]any{"device": device, "session": nilIfEmpty(str(s.doc, "id")), "label": label, "owner": nil,
-		"internal": dname == bgDevice, "state": shown, "orphaned": !s.alive && !terminal(state), "app": app,
+		"internal": dname == bgDevice || dname == lsDevice, "state": shown, "orphaned": !s.alive && !terminal(state), "app": app,
 		"device_type": h.deviceType(s, profiles), "prefix": nilIfEmpty(str(s.doc, "prefix")), "run": nilIfEmpty(str(s.doc, "run")),
 		"profile": profile, "cpu_budget": budget}
 	if h.Usage != nil {
@@ -219,6 +224,54 @@ func (h *Devices) deviceType(s *stored, profiles []status.Profile) any {
 		return nil
 	}
 	return status.SessionDeviceType(&rec, profiles)
+}
+
+// background is the runtime's own devices that are up: bgcache (the shared-cache build after an install or a kit update, and
+// its order passes) and bgls (a LaunchServices prep). They are nobody's device and live does not count them, but each takes CPU
+// beside the caller's devices until it ends: minutes after a kit swap, which no command showed (BUG-kit-swap-bgcache-core).
+func (h *Devices) background(ctx context.Context, all []*stored) []map[string]any {
+	var up []*stored
+	for _, s := range all {
+		if d := s.device(); (d == bgDevice || d == lsDevice) && s.alive && !terminal(str(s.doc, "state")) {
+			up = append(up, s)
+		}
+	}
+	if len(up) == 0 {
+		return nil
+	}
+	extras := h.processFields(ctx, up)
+	var rows []map[string]any
+	for _, s := range up {
+		full := h.deviceRow(s, nil)
+		row := map[string]any{"device": s.device(), "what": backgroundWhat(s.device()), "session": full["session"],
+			"state": full["state"], "age_s": extras[s.key]["age_s"]}
+		if use, ok := full["usage"]; ok {
+			row["usage"] = use
+		}
+		rows = append(rows, row)
+	}
+	h.pause(rows)
+	return rows
+}
+
+func backgroundWhat(device string) string {
+	if device == lsDevice {
+		return "LaunchServices prep"
+	}
+	return "shared-cache work"
+}
+
+// backgroundLine is one background job as the human answers say it.
+func backgroundLine(b map[string]any) string {
+	up := ""
+	if age, ok := b["age_s"].(float64); ok {
+		up = ", up " + status.HumanTime(age)
+	}
+	paused := ""
+	if _, ok := b["paused"]; ok {
+		paused = ", paused while you use frostline"
+	}
+	return fmt.Sprintf("%s (%v)%s%s: it uses CPU beside your devices until it ends by itself", b["what"], b["device"], up, paused)
 }
 
 // pause adds the background build's pause note (canon4.16: the build waits while the user works).
@@ -294,10 +347,10 @@ func typeLines(types []lifecycle.DeviceType) []string {
 // deviceLines is the session half of frostline_human.r_devices.
 func deviceLines(res map[string]any) []string {
 	devs, _ := res["devices"].([]map[string]any)
-	if len(devs) == 0 {
-		return []string{"No live devices.  Start one: frostline up NAME   (types: frostline device types)"}
-	}
 	var lines []string
+	if len(devs) == 0 {
+		lines = append(lines, "No live devices.  Start one: frostline up NAME   (types: frostline device types)")
+	}
 	for _, d := range devs {
 		name := "solo"
 		if s, ok := d["device"].(string); ok {
@@ -314,8 +367,12 @@ func deviceLines(res map[string]any) []string {
 		state, _ := d["state"].(string)
 		lines = append(lines, fmt.Sprintf("  %-12s %-10s %s%s", name, state, app, size))
 	}
-	if nl, ok := res["not_listed"].(string); ok {
+	if nl, ok := res["not_listed"].(string); ok && len(devs) > 0 {
 		lines = append(lines, "  "+nl)
+	}
+	bg, _ := res["background"].([]map[string]any)
+	for _, b := range bg {
+		lines = append(lines, "  Background  "+backgroundLine(b))
 	}
 	return lines
 }

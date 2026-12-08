@@ -107,6 +107,23 @@ func TestDoctorAsTheServiceReadsTheMachine(t *testing.T) {
 	}
 }
 
+// BUG-kit-swap-bgcache-core: doctor names the runtime's own work that is up, beside the machine's own checks.
+func TestDoctorNamesTheBackgroundWork(t *testing.T) {
+	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}
+	reads := psReads(t, map[string]string{"bgcache": `{"id":"bgcache-1","device":"bgcache","state":"ready","prefix":"/s/dn-aaaaaa/p",` +
+		`"t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`})
+	reads.State, reads.BgFrozen = rec, func() *lifecycle.BgPause { return nil }
+	h := &Doctor{Reads: reads}
+	var out statusOut
+	if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{}`, "alice", &out, wire.OutputJSON)); err != nil {
+		t.Fatal(err)
+	}
+	obj := jsonOut(t, &out)
+	if bg, _ := obj["background"].([]any); len(bg) != 1 {
+		t.Fatalf("%v", obj)
+	}
+}
+
 // doctor carries ps's leftover processes as a host check (SURFACE-V2 2b, 2d): a warning row, and the fields ps had.
 func TestDoctorNamesTheLeftoverProcesses(t *testing.T) {
 	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}

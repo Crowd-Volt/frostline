@@ -31,7 +31,9 @@ const lifecycleOracleDir = "../../service/verbs/lifecycle/testdata"
 // names, which `down` and `stats` read.
 var lifecycleExtras = map[string]bool{"cmd": true, "ms": true, "pids": true, "prefix": true,
 	// what `device list` carries of what `ps` told of each live device (the devices oracle is `devices`, from before the merge)
-	"age_s": true, "remaining_s": true, "supervisor_pid": true, "processes": true, "forwards": true, "status": true, "next": true, "launch_failure": true}
+	"age_s": true, "remaining_s": true, "supervisor_pid": true, "processes": true, "forwards": true, "status": true, "next": true, "launch_failure": true,
+	// the runtime's own work that is up (bgcache), which no Python reply named (BUG-kit-swap-bgcache-core)
+	"background": true}
 
 func loadLifecycleOracle(t *testing.T, name string, into any) {
 	t.Helper()
@@ -157,6 +159,8 @@ func TestDeviceTypesMatchPythonOracle(t *testing.T) {
 //   - device_type is resolved from the session record and the kit's profiles only. Python also reads result.json and
 //     display.present of the run, which the guest writes: the status route already refuses them (domain/status), and a
 //     forged value could only mislabel a row.
+//   - live counts the caller's devices only. Python counted the internal bgcache too (the recorded cases' 2 is now 1), and
+//     `limits` set that count against the core's device cap, which counts no internal device (lab 9, #2297).
 func TestDevicesMatchPythonOracle(t *testing.T) {
 	var o struct {
 		Sessions map[string]json.RawMessage `json:"sessions"`

@@ -112,7 +112,7 @@
     }
    ],
    "host_cpus": "0-2,5",
-   "live": 2,
+   "live": 1,
    "ok": true
   },
   "all_launching": {
@@ -223,7 +223,7 @@
     }
    ],
    "host_cpus": "0-2,5",
-   "live": 2,
+   "live": 1,
    "ok": true
   },
   "default": {
@@ -282,7 +282,7 @@
     }
    ],
    "host_cpus": "0-2,5",
-   "live": 2,
+   "live": 1,
    "not_listed": "2 ended or internal (--all lists them)",
    "ok": true
   }

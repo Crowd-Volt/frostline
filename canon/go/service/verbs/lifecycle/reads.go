@@ -53,8 +53,12 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	ServiceUID uint32
 }
 
-// bgDevice is the runtime's own background device.
-const bgDevice = "bgcache"
+// bgDevice is the runtime's own background device: the shared-cache build and its order passes; lsDevice its LaunchServices
+// prep. Both are internal: neither is the caller's, and the core's device cap counts neither (frostline_core._holders).
+const (
+	bgDevice = "bgcache"
+	lsDevice = "bgls"
+)
 
 func (r *Reads) now() time.Time {
 	if r.Now != nil {
