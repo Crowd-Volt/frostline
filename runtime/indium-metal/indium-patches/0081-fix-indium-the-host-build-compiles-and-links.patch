@@ -1,0 +1,141 @@
+From 87bcb1f8d52f0726ae2db1ae3ba5a9e86477b955 Mon Sep 17 00:00:00 2001
+From: Frostline parity-ui <noreply@frostline.invalid>
+Date: Mon, 7 Dec 2026 02:42:24 +0000
+Subject: [PATCH 2/2] fix(indium): the host build compiles and links
+
+A CMake build on a Linux host failed: Iridium's limit-hit line called
+getprogname(), which glibc does not have, and the source lists had drifted from
+the shipped layer build (runtime/indium-metal/build.sh compiles every .cpp of
+src/indium and src/iridium), leaving out the translation cache and the ASTC
+decoder, so nothing linked. Every host test build needed local workarounds.
+
+The source lists are now those globs, the ASTC decoder builds with ARM's
+astc-encoder from INDIUM_ASTCENC_DIR (configuration stops with a message when it
+is not set: this tree does not carry it), and off Darwin the process name is
+glibc's program_invocation_short_name.
+
+Measured: a clean configure with INDIUM_ASTCENC_DIR set builds every target with
+no workaround, and the 38 test binaries give the same results as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt          | 42 ++++++++++++++---------------------------
+ src/iridium/iridium.cpp | 13 ++++++++++++-
+ test/run-air-tests.sh   |  2 +-
+ 3 files changed, 27 insertions(+), 30 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index cb4f668..271281e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -47,35 +47,20 @@ else()
+ 	set(INDIUM_TARGETS indium indium_kit indium_private indium_kit_private iridium mtl2spv)
+ endif()
+ 
+-set(indium_sources
+-	src/indium/blit-command-encoder.cpp
+-	src/indium/buffer.cpp
+-	src/indium/command-buffer.cpp
+-	src/indium/command-encoder.cpp
+-	src/indium/command-queue.cpp
+-	src/indium/compute-command-encoder.cpp
+-	src/indium/compute-pipeline.cpp
+-	src/indium/counter.cpp
+-	src/indium/depth-stencil.cpp
+-	src/indium/device.cpp
+-	src/indium/drawable.cpp
+-	src/indium/dynamic-vk.cpp
+-	src/indium/indium.cpp
+-	src/indium/library.cpp
+-	src/indium/memory-pool.cpp
+-	src/indium/render-command-encoder.cpp
+-	src/indium/render-pipeline.cpp
+-	src/indium/resource.cpp
+-	src/indium/sampler.cpp
+-	src/indium/texture.cpp
+-)
++# Every source of src/indium and src/iridium, as the shipped layer build compiles them (a listed set drifted: the
++# translation cache and the ASTC decoder were left out, so a host build did not link)
++file(GLOB indium_sources CONFIGURE_DEPENDS src/indium/*.cpp)
++file(GLOB iridium_sources CONFIGURE_DEPENDS src/iridium/*.cpp)
+ 
+-set(iridium_sources
+-	src/iridium/air.cpp
+-	src/iridium/dynamic-llvm.cpp
+-	src/iridium/iridium.cpp
+-	src/iridium/spirv.cpp
+-)
++# src/indium/astc.cpp decodes ASTC with ARM's astc-encoder (Apache-2.0), which this tree does not carry
++set(INDIUM_ASTCENC_DIR "" CACHE PATH "ARM astc-encoder's Source directory (astcenc.h and astcenc_*.cpp)")
++if (NOT EXISTS "${INDIUM_ASTCENC_DIR}/astcenc.h")
++	message(FATAL_ERROR "Set INDIUM_ASTCENC_DIR to ARM astc-encoder's Source directory (Frostline: runtime/indium-metal/third_party/astcenc)")
++endif()
++file(GLOB indium_astcenc_sources "${INDIUM_ASTCENC_DIR}/astcenc_*.cpp")
++add_library(indium_astcenc OBJECT ${indium_astcenc_sources})
++set_target_properties(indium_astcenc PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
++list(APPEND indium_sources $<TARGET_OBJECTS:indium_astcenc>)
+ 
+ if (DARLING)
+ 	set(DYLIB_INSTALL_NAME "/usr/lib/darling/libindium.dylib")
+@@ -143,6 +128,7 @@ if (NOT DARLING)
+ endif()
+ 
+ target_include_directories(indium PRIVATE
++	${INDIUM_ASTCENC_DIR}
+ 	${Vulkan_INCLUDE_DIRS}
+ 	private-include
+ )
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index 427a6d8..966370b 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <llvm-c/Core.h>
+ 
++#include <cerrno>
+ #include <cstdio>
+ #include <cstring>
+ #include <ctime>
+@@ -16,6 +17,16 @@
+ 
+ // lab 3 v63 (L3-0348): translations parse bitcode in LLVM's global context, which is not thread-safe. The embedder used to
+ // translate only under its GPU lock; a deferred library translates on the calling thread without it.
++
++// the process name for limit-hit lines: getprogname() on Darwin, glibc's program_invocation_short_name on a Linux host
++static const char* iridiumProgramName() {
++#if defined(__APPLE__)
++	return getprogname();
++#else
++	return program_invocation_short_name;
++#endif
++}
++
+ static std::mutex& translationLock() {
+ 	static std::mutex lock;
+ 	return lock;
+@@ -181,7 +192,7 @@ static void reportStub(const std::string& name, int stage) {
+ 	clock_gettime(CLOCK_MONOTONIC, &ts);
+ 	const char* stages[] = { "vertex", "fragment", "kernel" };
+ 	fprintf(stderr, "frostline-limit-hit name=metal-shader-untranslatable lane=lab3 pid=%d proc=%s value=%zu limit=0 real=unbounded "
+-		"action=stub n=%zu t_us=%lld function=%s stage=%s reason=%s\n", (int)getpid(), getprogname(), seen.size(), seen.size(),
++		"action=stub n=%zu t_us=%lld function=%s stage=%s reason=%s\n", (int)getpid(), iridiumProgramName(), seen.size(), seen.size(),
+ 		(long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000, name.c_str(), stages[stage], why.c_str());
+ }
+ 
+diff --git a/test/run-air-tests.sh b/test/run-air-tests.sh
+index eee71eb..369033b 100755
+--- a/test/run-air-tests.sh
++++ b/test/run-air-tests.sh
+@@ -3,7 +3,7 @@
+ # named, llvm-as (LLVM 19) assembles shadersrc/*.ll, air-ops/make-metallib.py wraps every kernel of it, and the test's
+ # .cpp runs them on the default Vulkan device (a test without shadersrc is only built and run). Where spirv-val is installed, every kernel's translated module must also
+ # validate (lavapipe runs many invalid ones). Needs INDIUM_BUILD (a host build with libindium.so); further arguments
+-# after "--" go to the compiler (sources a host CMake build leaves out, such as the translation cache).
++# after "--" go to the compiler.
+ #   INDIUM_BUILD=... sh test/run-air-tests.sh quad-functions funnel-shifts -- extra.cpp
+ here=$(cd "$(dirname "$0")" && pwd)
+ : "${INDIUM_BUILD:?}"
+-- 
+2.43.0
+
