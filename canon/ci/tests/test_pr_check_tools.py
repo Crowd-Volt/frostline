@@ -89,6 +89,51 @@ class Tools(unittest.TestCase):
         with mock.patch.object(TOOLS, 'go_gate', side_effect=AssertionError('fetched again')):
             self.assertIs(TOOLS.provide(env), env)
 
+    def provided(self, suites):
+        class Gate:
+            def cache_dir(self, env):
+                return Path('/cache')
+
+            def toolchain(self, cache):
+                return Path('/go/bin')
+        built = []
+        with mock.patch.object(TOOLS, 'go_gate', return_value=Gate()), \
+                mock.patch.object(TOOLS, 'node_bin', return_value=Path('/node/bin')), \
+                mock.patch.object(TOOLS, 'worker', return_value=Path('/goru')), \
+                mock.patch.object(TOOLS.shutil, 'which', return_value='/usr/bin/bwrap'), \
+                mock.patch.object(TOOLS.platform, 'system', return_value='Linux'), \
+                mock.patch.object(TOOLS, 'msl', side_effect=lambda cache, env: built.append(cache) or Path('/msl')):
+            return TOOLS.provide({'PATH': '/bin'}, suites), built
+
+    def test_the_msl_tools_come_with_a_run_of_the_msl_suite_only(self):
+        env, built = self.provided(['canon/ci'])
+        self.assertEqual(built, [])
+        self.assertNotIn('FL_METAL_IRTIME', env)
+        env, built = self.provided(['canon/ci', TOOLS.MSL_SUITE])
+        self.assertEqual(built, [Path('/cache')])
+        self.assertEqual((env['FLMSL_PLUGIN'], env['FL_METAL_IRTIME'], env['FL_METAL_MSLRUN'], env['FLMSL_DIAG_MERGER']),
+                         ('/msl/flmsl-plugin.so', '/msl/irtime', '/msl/mslrun', '/msl/merge-diagnostics'))
+        self.assertEqual(env['VK_ICD_FILENAMES'], str(TOOLS.LAVAPIPE))
+
+    def test_a_box_without_llvm_19_cannot_run_the_msl_suite_and_is_told_what_to_install(self):
+        with tempfile.TemporaryDirectory() as cache, mock.patch.object(TOOLS.shutil, 'which', return_value=None), \
+                self.assertRaisesRegex(TOOLS.Missing, r'clang\+\+-19.*spirv-val.*apt-get install -y clang-19 llvm-19-dev'):
+            TOOLS.msl(Path(cache), {})
+
+    def test_the_msl_suite_is_in_the_check(self):
+        if (TOOLS.REPO / 'canon/valtools').is_dir():   # the private tree; an export's suites.json has only `public`
+            self.assertIn(TOOLS.MSL_SUITE, PC.SUITES)
+
+    def test_a_tree_step_that_fails_is_the_tree_not_the_box(self):
+        with self.assertRaisesRegex(TOOLS.Broken, 'mslrun failed'):
+            TOOLS._run(['false'], what='mslrun', tree=True)
+        with self.assertRaisesRegex(TOOLS.Missing, 'git fetch of Indium failed'):
+            TOOLS._run(['false'], what='git fetch of Indium')
+
+    def test_the_msl_tools_key_covers_their_recipe(self):
+        src = Path(TOOLS.__file__).read_text()   # a recipe-only change (flags, link lines, git apply) must rebuild the tools
+        self.assertIn("Path(__file__).read_bytes()", src.split('def msl(', 1)[1].split('target = cache', 1)[0])
+
 
 if __name__ == '__main__':
     unittest.main()

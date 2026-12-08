@@ -74,7 +74,9 @@ its last line says it is not the check of record). Use it instead of `python3 -m
 folders in /tmp when it is interrupted.
 
 Nothing is skipped quietly (2026-12-03). Go, node and the Code Mode worker come with the check (canon/ci/test_tools.py:
-pinned, in the Go gate's cache), so no test lacks them; without one the check exits 2. Every test that skips is counted
+pinned, in the Go gate's cache), so no test lacks them; without one the check exits 2. So do the msl suite's shader tools
+(the LLVM pass plugin, irtime and mslrun on a host Indium build with this tree's patches), built from this tree on the
+runner's LLVM 19 into the same cache when the run includes runtime/indium-metal/msl. Every test that skips is counted
 with its reason, and on a check runner a reason that canon/ci/expected_skips.json does not list fails the check.
 
 What it runs
@@ -3063,10 +3065,13 @@ def main(argv=None):
         tools = test_tools() if do_tests else None
         if tools:
             try:
-                test_env = tools.provide(env)   # before the Go gate: a check that cannot run says so at once
+                test_env = tools.provide(env, suites)   # before the Go gate: a check that cannot run says so at once
             except tools.Missing as e:
                 say(f'PR-CHECK CANNOT RUN: {e}. Nothing was tested.')
                 return 2
+            except tools.Broken as e:   # this tree's sources, not the box: a product failure the canary bisects
+                say(f'PR-CHECK FAIL: a test tool built from this tree: {e}. Nothing else was tested.')
+                return 1
         beside = None
         if (do_lint or do_tests) and not (a.suite or a.only or a.changed or a.affected):
             plan = go_plan(env, do_lint=do_lint, do_tests=do_tests) if do_lint and do_tests and a.record_impact is None else None

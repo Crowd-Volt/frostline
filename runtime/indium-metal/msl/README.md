@@ -115,6 +115,11 @@ flmslc.py serve <cache>                          (host process, outside the app)
   Apple's `air.simd_*`; vector forms apply the scalar one per component. No quad-group forms, ballots or votes.
 - **`threadgroup T*` parameters** are AIR threadgroup arguments, sized by `setThreadgroupMemoryLength:atIndex:`, with
   narrow `air.arg_type_name` preserved and duplicate or out-of-range (`0..30`) slots refused.
+- **The tests run in every pr_check** (suite `runtime/indium-metal/msl`): canon/ci/test_tools.py builds the plugin, the
+  diagnostics merger, and `tests/irtime.cpp` and `tests/mslrun.cpp` on a host Indium build (upstream `15e3a7b` with
+  `../indium-patches/`) into the check's tool cache, and sets `FLMSL_PLUGIN`, `FLMSL_DIAG_MERGER`, `FL_METAL_IRTIME`,
+  `FL_METAL_MSLRUN` and lavapipe as the Vulkan driver. A box without LLVM 19, spirv-tools, cmake, ninja and Mesa's
+  Vulkan drivers cannot run the suite; the check names the packages.
 - `tests/test_compute_execution.py` runs kernels on the host Indium build through `tests/mslrun.cpp`
   (`FL_METAL_MSLRUN`) and checks values; `tests/test_ggml_ir.py` checks IR and refusals with clang-19 alone.
 - **`short`/`ushort` are computed as 32-bit integers.** lavapipe's aarch64 JIT (LLVM 20) aborts on 16-bit integer
