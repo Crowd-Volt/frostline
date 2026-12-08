@@ -442,23 +442,6 @@
     "ruff:unformatted": 1,
     "ty:import-not-found": 2
   },
-  "canon/stack/tools/frostline_rate.py": {
-    "ruff:ANN001": 32,
-    "ruff:ANN201": 12,
-    "ruff:ANN202": 3,
-    "ruff:ANN204": 2,
-    "ruff:I001": 1,
-    "ruff:UP031": 2,
-    "ruff:unformatted": 1,
-    "ty:missing-union-attribute": 1,
-    "ty:unsupported-operator": 3
-  },
-  "canon/stack/tools/frostline_rate_page.py": {
-    "ruff:ANN001": 14,
-    "ruff:ANN201": 7,
-    "ruff:ANN204": 2,
-    "ruff:unformatted": 1
-  },
   "canon/stack/tools/frostline_record.py": {
     "ruff:ANN001": 175,
     "ruff:ANN003": 2,
@@ -800,14 +783,6 @@
     "ruff:ANN202": 4,
     "ruff:I001": 1,
     "ruff:UP031": 11,
-    "ruff:unformatted": 1
-  },
-  "canon/stack/tools/tests/test_adaptive_rate.py": {
-    "ruff:ANN001": 5,
-    "ruff:ANN201": 17,
-    "ruff:ANN202": 5,
-    "ruff:I001": 1,
-    "ruff:UP031": 2,
     "ruff:unformatted": 1
   },
   "canon/stack/tools/tests/test_add_load.py": {
@@ -2015,18 +1990,6 @@
     "ty:invalid-argument-type": 1,
     "ty:missing-attribute": 9,
     "ty:missing-union-attribute": 2
-  },
-  "canon/stack/tools/tests/test_rate_page.py": {
-    "ruff:ANN001": 9,
-    "ruff:ANN201": 13,
-    "ruff:ANN204": 1,
-    "ruff:ANN206": 3,
-    "ruff:F401": 1,
-    "ruff:F841": 1,
-    "ruff:I001": 1,
-    "ruff:UP031": 3,
-    "ruff:unformatted": 1,
-    "ty:no-matching-overload": 1
   },
   "canon/stack/tools/tests/test_read_copy.py": {
     "ruff:ANN001": 4,

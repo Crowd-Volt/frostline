@@ -462,7 +462,6 @@ def _record(
     old_int = host.signal.signal(
         host.signal.SIGINT, lambda *x: setattr(rec, "stop", True)
     )
-    rate_hold = host._record_rate_hold(s, False)  # lane active-density r3
     try:
         authorize(wait=True)
         # active-density r7: a recording consumes every frame, so DisplayHost draws them while it runs. The lease is taken here,
@@ -471,7 +470,6 @@ def _record(
         with host.pixel_lease(s):
             summ = rec.run()
         authorize(wait=True)
-        summ["frame_rate"] = host._record_rate_end(s, rate_hold)
         if crop:
             import frostline_motion as MO
 
@@ -551,9 +549,6 @@ def _record(
     finally:
         host.signal.signal(host.signal.SIGTERM, old)
         host.signal.signal(host.signal.SIGINT, old_int)
-        if rate_hold.get("marker"):
-            with contextlib.suppress(OSError):
-                os.unlink(rate_hold["marker"])
         if work is not None:
             if motion_on:
                 with contextlib.suppress(host.Fail, OSError):

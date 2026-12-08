@@ -378,7 +378,6 @@ def crop_take(
     }
     meta["time_scale"] = capture.get("time_scale", meta.get("time_scale"))
     meta["pace"] = capture.get("pace", meta.get("pace"))
-    meta["frame_rate"] = capture.get("frame_rate")
     meta.update(result)
     (output / "frames.json").write_text(json.dumps(meta))
     return result
@@ -442,9 +441,8 @@ def contact_strip(
     if isinstance(timescale, dict):
         timescale = timescale.get("n", 1)
     pace = meta.get("pace") or {}
-    rate = meta.get("frame_rate") or {}
     expected, basis = pace.get("expected"), pace.get("line")
-    if expected is None and rate.get("held_60hz"):
+    if expected is None:
         expected = round((stop - start) * 60 / 1000)
         basis = "60 Hz presentation opportunities over the capture window, including idle time"
     result = {

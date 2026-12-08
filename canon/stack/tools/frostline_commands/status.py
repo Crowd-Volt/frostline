@@ -93,12 +93,6 @@ def extras(host: Host) -> Result:
         # is the box's planning value (on an installed kit it can show the capped 2-5 while the app runs on 2-7).
         with contextlib.suppress(Exception):
             out["app_cpus"] = host.app_cpus_stated(s)
-        with contextlib.suppress(
-            Exception
-        ):  # lane active-density r3: the adaptive frame rate
-            out["frame_rate"] = host.frame_rate_status(
-                s, host.frames(s) if pid and alive else None
-            )
     if s.get("ready_at") and s.get("exec_host"):  # canon4.25 goal 6
         left = host.exec_idle_left(s)
         out["exec_host"] = dict(

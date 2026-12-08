@@ -288,8 +288,6 @@ class Regions(unittest.TestCase):
                 frames=lambda _: self.raw,
                 record_frame_mb=lambda *a: (1.405, 1),
                 _record_identity=lambda *a: {},
-                _record_rate_hold=lambda *a: {},
-                _record_rate_end=lambda *a: {},
                 _motion_state=lambda *a: state / "motion-live.json",
             ),
             mock.patch.object(F, "motion_start") as start_motion,

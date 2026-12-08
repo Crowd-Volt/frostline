@@ -165,12 +165,6 @@
     "digest": "efae97ec63bb6468ebda9942c82d2d8c9a250327191e54bc75b72bfb0f3a37af"
    }
   },
-  "canon/stack/tools/frostline_rate_page.py": {
-   "offset": {
-    "count": 2,
-    "digest": "d75f540c066fd21bfaf01bed9028a2489aa3512c973505f4dcf7166154a1f603"
-   }
-  },
   "canon/stack/tools/frostline_record.py": {
    "offset": {
     "count": 3,
@@ -505,8 +499,8 @@
   },
   "runtime/arm-genuine-ca/genuine_ca_output.m": {
    "offset": {
-    "count": 94,
-    "digest": "a6b128b03b38968530578c3840044e2e542d8c6174490c2b6d91b4a54901b635"
+    "count": 92,
+    "digest": "7c7586febd9d5d9891c37b36c2102e0b6d61d91fa981b3e982c6a15d523f9f2e"
    },
    "version": {
     "count": 5,

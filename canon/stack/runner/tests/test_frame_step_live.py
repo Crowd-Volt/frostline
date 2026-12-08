@@ -9,8 +9,6 @@ without them has the reason in CONTROL/frostline-frame-step.off.json. This file 
   launch.py   the box setting and the variant tokens -> run.py flags (framestep strict; noframestep neither)
   run.py      frame_step_auto_refusal's reasons, its flags, the wiring, the all-or-nothing setup before any guest, the fall
               back to a plain device (setup errors, darlingserver's exit 70), and what the state file says during a hold
-  DisplayHost the REAL cvrate_cap and cvstep_take_running compiled on the host: the adaptive-rate cap no longer turns off for a
-              device that merely has FROSTLINE_FRAME_STEP, only while a take runs
 
 Run under pr_check (--suite canon/stack/runner --only test_frame_step_live)."""
 import argparse
@@ -29,7 +27,6 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 RUN = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
 LAUNCH = (ROOT / 'canon/stack/runner/launch.py').read_text()
-GCA = (ROOT / 'runtime/arm-genuine-ca/genuine_ca_output.m').read_text()
 
 
 def launch_flags(tokens, time_scale=1, box='auto'):
@@ -538,104 +535,6 @@ class FallsBackToAPlainDevice(unittest.TestCase):
         self.assertIsNotNone(ns['frame_step_fallback'](S(True, False)))
         self.assertIsNone(ns['frame_step_fallback'](S(True, True)))
         self.assertIsNone(ns['frame_step_fallback'](S(False, False)))
-
-
-PRELUDE = r'''
-#include <stdatomic.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-struct cvrate {int unused;};
-struct cvratebeat {int unused;};
-static uint32_t cvrate_decide(struct cvratebeat *st, const struct cvrate *pg, uint64_t now) {(void)st;(void)pg;(void)now;return 30;}
-static const struct cvrate *cvRatePage;static struct cvratebeat cvRateBeat;static int cvRateOn=-1;static uint64_t cvRateNextOpenNS;
-static uint64_t cvstep_host_ns(void) {return 1;}
-'''
-
-# the REAL page decoder and cvrate_cap, with a device clock that runs behind the host clock the beat is on
-LAG_PRELUDE = PRELUDE[:PRELUDE.index('struct cvrate {')]
-LAG_STATE = r'''
-static const struct cvrate *cvRatePage;static struct cvratebeat cvRateBeat;static int cvRateOn=-1;static uint64_t cvRateNextOpenNS;
-static uint64_t hostNow;
-static uint64_t cvstep_host_ns(void) {return hostNow;}
-'''
-LAG_MAIN = r'''
-static void beat(struct cvrate *p, uint64_t at) {
-    p->magic=CV_FOURCC("FLRT");p->version=1;p->capHz=30;p->reason=0;p->seq++;p->changedNS=at;p->beatNS=at;
-    p->check=cvrate_check((const uint64_t *)p);
-}
-int main(void) {
-    static struct cvrate page;
-    cvRatePage=&page;
-    const uint64_t s=1000000000ull;
-    const uint64_t lag[4]={0,s/2,3*s/2,70*s};   /* the time the device was held */
-    for(int i=0;i<4;i++){memset(&cvRateBeat,0,sizeof cvRateBeat);hostNow=100*s;beat(&page,hostNow-s/10);printf("%u ",cvrate_cap(hostNow-lag[i]));}
-    /* a publisher that stopped still gives 60 on a lagging device */
-    hostNow+=11*s;printf("%u\n",cvrate_cap(hostNow-70*s));
-    return 0;
-}
-'''
-
-
-def lag_program(cap_source):
-    region = re.search(r'/\* flrate-page-begin\n.*?/\* flrate-page-end \*/\n', GCA, re.S)
-    assert region, 'genuine_ca_output.m lost the flrate-page region'
-    return LAG_PRELUDE + region.group(0) + LAG_STATE + cap_source + LAG_MAIN
-
-MAIN = r'''
-int main(void) {
-    static struct cvrate page; static struct cvstepctl ctl;
-    cvRatePage=&page;   /* the supervisor's page is open; cvrate_decide says 30 Hz */
-    setenv("FROSTLINE_FRAME_STEP","/frames/display.step",1);
-    unsetenv("FROSTLINE_ADAPTIVE_RATE");
-    printf("%u", cvrate_cap(1));                            /* the env alone: the cap still applies */
-    cvStepCtl=&ctl; atomic_store(&ctl.take,0); printf(" %u", cvrate_cap(2));   /* control page, no take */
-    atomic_store(&ctl.take,1); printf(" %u", cvrate_cap(3));                   /* a take: 60, the take owns pacing */
-    atomic_store(&ctl.take,0); printf(" %u", cvrate_cap(4));                   /* after it: the cap again */
-    cvRateOn=-1; setenv("FROSTLINE_ADAPTIVE_RATE","0",1); printf(" %u\n", cvrate_cap(5));   /* the off switch */
-    return 0;
-}
-'''
-
-
-def real_c():
-    ctl = re.search(r'^struct cvstepctl \{.*\};\n', GCA, re.M)
-    cap = re.search(r'^static int cvstep_take_running\(void\);\nstatic uint32_t cvrate_cap\(uint64_t now\) \{\n(?:.*\n)*?\}\n', GCA, re.M)
-    run = re.search(r'^static int cvstep_take_running\(void\) \{.*\n(?:.*\n)*?\}\n', GCA, re.M)
-    assert ctl and cap and run, 'genuine_ca_output.m lost cvstepctl, cvrate_cap or cvstep_take_running'
-    return ctl.group(0) + 'static const struct cvstepctl *cvStepCtl;\n' + cap.group(0) + run.group(0)
-
-
-@unittest.skipUnless(shutil.which('cc'), 'needs a host C compiler')
-class DisplayHostRateCap(unittest.TestCase):
-    def build_and_run(self, body, program=None):
-        with tempfile.TemporaryDirectory() as d:
-            src, exe = Path(d) / 't.c', Path(d) / 't'
-            src.write_text(program or PRELUDE + body + MAIN)
-            subprocess.run(['cc', '-std=c11', '-D_GNU_SOURCE', '-Wall', '-Werror', '-Wno-unused-function',
-                            '-Wno-unused-variable', '-o', str(exe), str(src)], check=True, capture_output=True, text=True)
-            return subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()
-
-    def test_the_cap_yields_only_during_a_take(self):
-        self.assertEqual(self.build_and_run(real_c()), ['30', '30', '60', '30', '60'])
-
-    def test_the_cap_survives_a_device_clock_behind_the_host(self):
-        want = ['30', '30', '30', '30', '60']
-        self.assertEqual(self.build_and_run(None, lag_program(real_c())), want)
-        old = real_c().replace('cvrate_decide(&cvRateBeat,cvRatePage,cvstep_host_ns())', 'cvrate_decide(&cvRateBeat,cvRatePage,now)')
-        self.assertNotEqual(old, real_c())
-        self.assertEqual(self.build_and_run(None, lag_program(old))[:4], ['30', '30', '60', '60'])   # the review's repro
-
-    def test_the_old_env_gate_would_fail(self):
-        """mutation: the pre-live gate (FROSTLINE_FRAME_STEP in the environment turns the cap off for the device's life)"""
-        old = real_c().replace('cvRateOn=!(e && !strcmp(e,"0"));', 'cvRateOn=!(e && !strcmp(e,"0")) && !getenv("FROSTLINE_FRAME_STEP");')
-        self.assertNotEqual(old, real_c())
-        self.assertNotEqual(self.build_and_run(old), ['30', '30', '60', '30', '60'])
 
 
 if __name__ == '__main__':
