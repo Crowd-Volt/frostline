@@ -1,55 +1,39 @@
 package main
 
-// The device control server (replaces frostline_ctrl_sock.Server): one endpoint per device session under
-// STATE/control-socket/<sha256(key)[:24]>.sock, mode 0600, in a 0700 directory of the service user. Only a native peer of
-// the service uid gets in: kernel credentials, no NoNewPrivs on any thread, a live pidfd. Peers are authenticated before
-// anything is reserved; MAX_CLIENTS connections, MAX_PER_PEER per process; observer and tap calls hold one of MAX_WORK
-// slots per device (WORK_WAIT, then a typed busy) and run under one CALL_BUDGET deadline; shutdown cancels and drains.
+// The device control server: the core reaches a device only through the channel it handed this supervisor at spawn (an
+// AF_UNIX SOCK_SEQPACKET socketpair end: the step that started the supervisor passed it, the core kept the other end). There
+// is no listening socket and no /proc check on either side: the channel is the authentication. Each message the core sends
+// on it is one byte and exactly one descriptor, a connected AF_UNIX stream socket, which this server serves as one control
+// connection; anything else is dropped. MAX_CLIENTS connections; observer and tap calls hold one of MAX_WORK slots per
+// device (WORK_WAIT, then a typed busy) and run under one CALL_BUDGET deadline; shutdown cancels and drains. The server tells
+// the core when it serves (ctrlServing) and when it stops (ctrlStopped), so a call never waits on a supervisor in Python.
 
 import (
-	"bufio"
 	"bytes"
-	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
-	"unsafe"
 )
 
-// ctrlStaleAge: an endpoint changed (bound, chmod) this recently may belong to a supervisor still starting. A var so
-// tests can reach the reclaim path; ctime cannot be set back.
-var ctrlStaleAge = 30 * time.Second
-
-// Settable by tests only: the per-frame idle timeout, the stale endpoints removed per start, and the uid a peer must have
-// (the service user: this process's euid).
-var (
-	ctrlIdleTimeout = 5 * time.Second
-	ctrlStaleRemove = 16
-	ctrlPeerUID     = os.Geteuid
-)
+// Settable by tests only: the per-frame idle timeout.
+var ctrlIdleTimeout = 5 * time.Second
 
 const (
 	ctrlMaxClients   = 8
-	ctrlMaxPerPeer   = 5
 	ctrlMaxWork      = 2
 	ctrlWorkWait     = 3 * time.Second
 	ctrlCallBudget   = 25 * time.Second
 	ctrlDrainTimeout = 3 * time.Second
-	ctrlStaleScan    = 64
-	soPeerPidfd      = 77
+	ctrlAttach       = 'A' // core -> supervisor: the one descriptor of this message is a new connection
+	ctrlServing      = 'U' // supervisor -> core: connections attached from now on are served
+	ctrlStopped      = 'D' // supervisor -> core: this server stopped (an exec back to Python); attach nothing until 'U'
 )
 
 // ctrlDispatch runs one observer or tap call: deadline covers every lock wait and mailbox search; cancelled turns true
@@ -60,23 +44,14 @@ type ctrlServer struct {
 	dispatch ctrlDispatch
 	sample   func() (uint64, bool) // the activity count now (present_wait), or false: none
 	tick     func() *tickWatch     // a watch on the file DisplayHost writes after each count bump (present_wait), or nil: poll
-	ln       *net.UnixListener
-	conns    map[net.Conn]int32 // connection -> peer pid
+	channel  *net.UnixConn         // this server's own duplicate of the channel: closing it leaves the supervisor's fd open
+	conns    map[net.Conn]struct{}
 	work     chan struct{}
 	cancel   chan struct{}
 	session  string
-	dirFd    int
-	name     string
-	owned    syscall.Stat_t
 	wg       sync.WaitGroup
 	mu       sync.Mutex
-	uid      int
 	closed   bool
-}
-
-func ctrlEndpointName(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:])[:24] + ".sock"
 }
 
 // openDirNoFollow anchors an absolute directory without following any symlink component.
@@ -111,269 +86,145 @@ func splitPath(p string) []string {
 
 func fdPath(fd int) string { return "/proc/self/fd/" + strconv.Itoa(fd) }
 
-// startCtrlServer publishes the endpoint for key under socketRoot/control-socket (the state root: one directory that
-// nsguard hides from every guarded tree) and serves until close.
-func startCtrlServer(socketRoot, key, session string, dispatch ctrlDispatch, sample func() (uint64, bool), tick func() *tickWatch) (*ctrlServer, error) {
-	if !kernelHasPeerPidfd() {
-		return nil, errors.New("the kernel has no SO_PEERPIDFD")
-	}
-	// A supervisor an extension started inherits NoNewPrivs (frostline_ext.py): every client refuses such a server, so an
-	// endpoint would only tell a native peer about a listener nothing can use (review of #1135).
+// startCtrlServer serves the connections the core attaches on channel (the supervisor's channel descriptor, which stays
+// open and close-on-exec after close) until close.
+func startCtrlServer(channel int, session string, dispatch ctrlDispatch, sample func() (uint64, bool), tick func() *tickWatch) (*ctrlServer, error) {
+	// A supervisor an extension started inherits NoNewPrivs (frostline_ext.py): it may run inside a device's sandbox, and
+	// never serves the core (review of #1135).
 	if selfNoNewPrivs() {
 		return nil, errors.New("this supervisor runs with NoNewPrivs")
 	}
-	parent, err := openDirNoFollow(filepath.Clean(socketRoot))
+	if err := socketIs(channel, syscall.SOCK_SEQPACKET); err != nil {
+		return nil, fmt.Errorf("control channel: %w", err)
+	}
+	dup, err := dupCloexec(channel)
 	if err != nil {
-		return nil, fmt.Errorf("state directory: %w", err)
+		return nil, fmt.Errorf("control channel: %w", err)
 	}
-	defer func() { _ = syscall.Close(parent) }()
-	if err := syscall.Mkdirat(parent, "control-socket", 0o700); err != nil && !errors.Is(err, syscall.EEXIST) {
-		return nil, err
-	}
-	dirFd, err := syscall.Openat(parent, "control-socket", oPath|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	f := os.NewFile(uintptr(dup), "control-channel")
+	c, err := net.FileConn(f) // its own descriptor: f's is closed below
+	_ = f.Close()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("control channel: %w", err)
 	}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(dirFd, &st); err != nil || int(st.Uid) != os.Geteuid() || st.Mode&0o7777 != 0o700 {
-		_ = syscall.Close(dirFd)
-		return nil, errors.New("control socket directory must be owned by the service user and mode 0700")
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		_ = c.Close()
+		return nil, errors.New("control channel is not a unix socket")
 	}
-	s := &ctrlServer{dispatch: dispatch, sample: sample, tick: tick, conns: map[net.Conn]int32{}, work: make(chan struct{}, ctrlMaxWork),
-		cancel: make(chan struct{}), session: session, dirFd: dirFd, name: ctrlEndpointName(key), uid: ctrlPeerUID()}
-	address := fdPath(dirFd) + "/" + s.name
-	if len(address) > 107 {
-		_ = syscall.Close(dirFd)
-		return nil, errors.New("control socket address exceeds Linux sun_path")
+	s := &ctrlServer{dispatch: dispatch, sample: sample, tick: tick, channel: uc, conns: map[net.Conn]struct{}{},
+		work: make(chan struct{}, ctrlMaxWork), cancel: make(chan struct{}), session: session}
+	if _, err := uc.Write([]byte{ctrlServing}); err != nil {
+		_ = uc.Close()
+		return nil, fmt.Errorf("control channel: %w", err)
 	}
-	s.reclaimStale()
-	ln, err := s.bindEndpoint(address)
-	if err != nil {
-		_ = syscall.Close(dirFd)
-		return nil, err
-	}
-	s.ln = ln
 	s.wg.Add(1)
-	go s.accept()
+	go s.attach()
 	return s, nil
 }
 
-// bindEndpoint publishes the endpoint so that its name can only ever refer to this listener's inode, already 0600
-// (REVIEW-1422 M3, VERIFY-1422 M3):
-//  1. bind under a private random name in the 0700 directory and open that name O_PATH;
-//  2. listen, and prove the opened inode is this socket: a connection made through the descriptor must arrive here;
-//  3. set the mode through the descriptor;
-//  4. link the public name to that descriptor's inode (linkat, never by a pathname that could have been swapped), and
-//     remove the private name.
-//
-// SO_PASSCRED is set before listen, so every accepted connection carries each frame's sender.
-func (s *ctrlServer) bindEndpoint(_ string) (*net.UnixListener, error) {
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return nil, err
-	}
-	tmp := "." + hex.EncodeToString(rnd[:]) + ".tmp"
-	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	node := -1
-	fail := func(e error) error {
-		_ = syscall.Close(fd)
-		if node >= 0 {
-			_ = syscall.Close(node)
-		}
-		s.unlinkName(tmp)
-		return e
-	}
-	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_PASSCRED, 1); err != nil {
-		return nil, fail(err)
-	}
-	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: fdPath(s.dirFd) + "/" + tmp}); err != nil {
-		return nil, fail(err)
-	}
-	if bindHook != nil {
-		bindHook(tmp)
-	}
-	if node, err = syscall.Openat(s.dirFd, tmp, oPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0); err != nil {
-		return nil, fail(errors.New("control socket was replaced during startup"))
-	}
-	if err := syscall.Fstat(node, &s.owned); err != nil || s.owned.Mode&syscall.S_IFMT != syscall.S_IFSOCK {
-		return nil, fail(errors.New("control socket was replaced during startup"))
-	}
-	if err := syscall.Listen(fd, ctrlMaxClients); err != nil {
-		return nil, fail(err)
-	}
-	if !ownsInode(fd, node) {
-		return nil, fail(errors.New("control socket was replaced during startup"))
-	}
-	if err := syscall.Chmod(fdPath(node), 0o600); err != nil { // the inode the descriptor holds
-		return nil, fail(err)
-	}
-	if err := linkAt(fdPath(node), s.dirFd, s.name); err != nil { // EEXIST leaves a foreign entry alone
-		return nil, fail(err)
-	}
-	_ = syscall.Close(node)
-	node = -1
-	s.unlinkName(tmp)
-	f := os.NewFile(uintptr(fd), "control-socket")
-	defer func() { _ = f.Close() }()
-	l, err := net.FileListener(f)
-	if err != nil {
-		s.unlink()
-		return nil, err
-	}
-	ul, ok := l.(*net.UnixListener)
-	if !ok {
-		_ = l.Close()
-		s.unlink()
-		return nil, errors.New("control socket is not a unix listener")
-	}
-	ul.SetUnlinkOnClose(false)
-	return ul, nil
-}
-
-// ownsInode: a connection made through node (an O_PATH descriptor of the bound name) arrives at the listening socket
-// fd, so node is fd's inode.
-func ownsInode(fd, node int) bool {
-	c, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, 0)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = syscall.Close(c) }()
-	if err := syscall.Connect(c, &syscall.SockaddrUnix{Name: fdPath(node)}); err != nil {
-		return false
-	}
-	if err := syscall.SetNonblock(fd, true); err != nil {
-		return false
-	}
-	defer func() { _ = syscall.SetNonblock(fd, false) }()
-	a, _, err := syscall.Accept4(fd, syscall.SOCK_CLOEXEC)
-	if err != nil {
-		return false // nothing arrived here: the name was another socket
-	}
-	_ = syscall.Close(a)
-	return true
-}
-
-// linkAt makes dirfd/name another name for the inode behind path (a /proc/self/fd magic link), following it.
-func linkAt(path string, dirfd int, name string) error {
-	p, err := syscall.BytePtrFromString(path)
+// socketIs: fd is an AF_UNIX socket of type typ.
+func socketIs(fd, typ int) error {
+	domain, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, soDomain)
 	if err != nil {
 		return err
 	}
-	n, err := syscall.BytePtrFromString(name)
+	t, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE)
 	if err != nil {
 		return err
 	}
-	const atSymlinkFollow = 0x400
-	atFdcwd := -100 // AT_FDCWD
-	_, _, e := syscall.Syscall6(syscall.SYS_LINKAT, uintptr(atFdcwd), uintptr(unsafe.Pointer(p)), uintptr(dirfd),
-		uintptr(unsafe.Pointer(n)), atSymlinkFollow, 0)
-	if e != 0 {
-		return e
+	if domain != syscall.AF_UNIX || t != typ {
+		return fmt.Errorf("descriptor %d is not an AF_UNIX socket of type %d", fd, typ)
 	}
 	return nil
 }
 
-// unlinkName removes name only while it is still this server's inode.
-func (s *ctrlServer) unlinkName(name string) {
-	var cur syscall.Stat_t
-	if lstatAt(s.dirFd, name, &cur) == nil && cur.Dev == s.owned.Dev && cur.Ino == s.owned.Ino {
-		_ = syscall.Unlinkat(s.dirFd, name)
-	}
-}
+const soDomain = 39 // SO_DOMAIN
 
-// bindHook (tests) runs between bind (of the private name, passed) and opening that name.
-var bindHook func(tmp string)
-
-const (
-	oPath = 0x200000 // O_PATH on linux/arm64 and linux/amd64
-)
-
-func kernelHasPeerPidfd() bool {
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = syscall.Close(fds[0]) }()
-	defer func() { _ = syscall.Close(fds[1]) }()
-	pfd, err := getPeerPidfd(fds[0])
-	if err != nil {
-		return false
-	}
-	_ = syscall.Close(pfd)
-	return true
-}
-
-func getPeerPidfd(fd int) (int, error) {
-	var v int32 = -1
-	size := uint32(4)
-	_, _, e := syscall.Syscall6(syscall.SYS_GETSOCKOPT, uintptr(fd), syscall.SOL_SOCKET, soPeerPidfd,
-		uintptr(unsafe.Pointer(&v)), uintptr(unsafe.Pointer(&size)), 0)
+func dupCloexec(fd int) (int, error) {
+	r, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_DUPFD_CLOEXEC, 3)
 	if e != 0 {
 		return -1, e
 	}
-	return int(v), nil
+	return int(r), nil
 }
 
-// unlink removes the endpoint only when it is still the socket this server bound.
-func (s *ctrlServer) unlink() {
-	var cur syscall.Stat_t
-	if lstatAt(s.dirFd, s.name, &cur) == nil && cur.Dev == s.owned.Dev && cur.Ino == s.owned.Ino {
-		_ = syscall.Unlinkat(s.dirFd, s.name)
+// receiveAttach reads one channel message: its bytes and every descriptor it carried, received close-on-exec
+// (MSG_CMSG_CLOEXEC: no fork in another goroutine can inherit one). err is final (the core's end is gone, or close).
+func receiveAttach(c *net.UnixConn) (body []byte, fds []int, truncated bool, err error) {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return nil, nil, false, err
 	}
-}
-
-// reclaimStale removes endpoints of supervisors that died hard: only this user's 0600 sockets named like an endpoint,
-// older than ctrlStaleAge, that refuse a connection; bounded per start.
-func (s *ctrlServer) reclaimStale() {
-	names := readNamesCapped(fdPath(s.dirFd), ctrlScanNames)
-	sort.Strings(names)
-	examined, removed := 0, 0
-	for _, n := range names {
-		if examined >= ctrlStaleScan || removed >= ctrlStaleRemove {
-			break
-		}
-		if n == s.name || !endpointName(n) {
-			continue
-		}
-		examined++
-		var st syscall.Stat_t
-		if lstatAt(s.dirFd, n, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFSOCK ||
-			int(st.Uid) != s.uid || st.Mode&0o7777 != 0o600 {
-			continue
-		}
-		newest := max(st.Mtim.Nano(), st.Ctim.Nano())
-		if time.Since(time.Unix(0, newest)) < ctrlStaleAge {
-			continue
-		}
-		c, err := (&net.Dialer{Timeout: 200 * time.Millisecond}).DialContext(context.Background(), "unix", fdPath(s.dirFd)+"/"+n) // = net.DialTimeout
-		if err == nil {
-			_ = c.Close() // a listener answered: live
-			continue
-		}
-		if !errors.Is(err, syscall.ECONNREFUSED) {
-			continue // busy or unknown: not ours to judge
-		}
-		var again syscall.Stat_t
-		if lstatAt(s.dirFd, n, &again) == nil && again.Ino == st.Ino && again.Dev == st.Dev {
-			if syscall.Unlinkat(s.dirFd, n) == nil {
-				removed++
+	buf := make([]byte, 16)
+	oob := make([]byte, syscall.CmsgSpace(4*4)) // room for more than one: a message with two is seen whole and refused
+	var n, oobn, flags int
+	var rerr error
+	if err := raw.Read(func(fd uintptr) bool {
+		n, oobn, flags, _, rerr = syscall.Recvmsg(int(fd), buf, oob, syscall.MSG_CMSG_CLOEXEC)
+		return rerr != syscall.EAGAIN
+	}); err != nil {
+		return nil, nil, false, err
+	}
+	if rerr != nil {
+		return nil, nil, false, rerr
+	}
+	if n == 0 && oobn == 0 {
+		return nil, nil, false, errors.New("the core closed the control channel")
+	}
+	if msgs, perr := syscall.ParseSocketControlMessage(oob[:oobn]); perr == nil {
+		for i := range msgs {
+			if got, rerr := syscall.ParseUnixRights(&msgs[i]); rerr == nil {
+				fds = append(fds, got...)
 			}
 		}
 	}
+	return buf[:n], fds, flags&(syscall.MSG_CTRUNC|syscall.MSG_TRUNC) != 0, nil
 }
 
-// endpointName: a published endpoint (<24 hex>.sock) or a private name a server died holding (.<16 hex>.tmp).
-func endpointName(n string) bool {
-	switch {
-	case len(n) == 29 && strings.HasSuffix(n, ".sock"):
-		return isHex(n[:24])
-	case len(n) == 21 && n[0] == '.' && strings.HasSuffix(n, ".tmp"):
-		return isHex(n[1:17])
+// attach serves every well-formed attach message: one byte ctrlAttach and exactly one descriptor, a connected AF_UNIX
+// stream socket. Any other message is dropped with every descriptor it carried.
+func (s *ctrlServer) attach() {
+	defer s.wg.Done()
+	defer func() {
+		if r := recover(); r != nil { // the device's supervisor outlives a control server fault
+			logf("control channel failed: %v", r)
+		}
+	}()
+	for {
+		body, fds, truncated, err := receiveAttach(s.channel)
+		if err != nil {
+			return
+		}
+		if truncated || len(body) != 1 || body[0] != ctrlAttach || len(fds) != 1 || socketIs(fds[0], syscall.SOCK_STREAM) != nil {
+			for _, fd := range fds {
+				_ = syscall.Close(fd)
+			}
+			logf("control channel: dropped a malformed message (%d bytes, %d descriptors)", len(body), len(fds))
+			continue
+		}
+		f := os.NewFile(uintptr(fds[0]), "control-connection")
+		nc, err := net.FileConn(f)
+		_ = f.Close()
+		if err != nil {
+			continue
+		}
+		c, ok := nc.(*net.UnixConn)
+		if !ok {
+			_ = nc.Close()
+			continue
+		}
+		s.mu.Lock()
+		if s.closed || len(s.conns) >= ctrlMaxClients {
+			s.mu.Unlock()
+			_ = c.Close()
+			continue
+		}
+		s.conns[c] = struct{}{}
+		s.wg.Add(1)
+		s.mu.Unlock()
+		go s.serve(c)
 	}
-	return false
 }
 
 // ctrlScanNames bounds every directory enumeration (endpoint reclaim, context rows): a directory with more entries is read
@@ -407,217 +258,14 @@ func isHex(s string) bool {
 	return true
 }
 
-// verifyPeer: the peer is this service user, a native process (no NoNewPrivs on any thread, every thread's status
-// readable), not in a device app's cgroup, and still alive after the checks (its pidfd polled last, so the pid could not
-// have been reused meanwhile). It returns the peer's pid and its pidfd, which the connection keeps: every frame must
-// come from that process while it lives (REVIEW-1422 M1).
-func (s *ctrlServer) verifyPeer(c *net.UnixConn) (int32, int, bool) {
-	raw, err := c.SyscallConn()
-	if err != nil {
-		return 0, -1, false
-	}
-	var pid int32
-	pfd := -1
-	_ = raw.Control(func(fd uintptr) {
-		cred, err := syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
-		if err != nil || int(cred.Uid) != s.uid || cred.Pid <= 0 {
-			return
-		}
-		p, err := getPeerPidfd(int(fd))
-		if err != nil {
-			return
-		}
-		if !nativeProcess(int(cred.Pid)) || inAppCgroup(int(cred.Pid)) || pidfdExited(p) {
-			_ = syscall.Close(p)
-			return
-		}
-		pid, pfd = cred.Pid, p
-	})
-	return pid, pfd, pfd >= 0
-}
-
-// procRoot is /proc (tests point it at a fixture).
-var procRoot = "/proc"
-
-// nativeProcess: every thread of pid has NoNewPrivs 0 (a Landlocked device process inherits 1). It fails closed
-// (VERIFY-1422 M1, CTRL-SPEC.md "Peers"): an enumeration or read error, a task list at the cap (possibly truncated), or a
-// status that is missing its NoNewPrivs line, cut off or not 0 refuses at once. A thread that ended during the
-// inspection, or a list that changed between the enumerations, makes that inspection unstable: up to 5 inspections, and
-// only a complete, stable, native one admits.
-func nativeProcess(pid int) bool {
-	// A peer that is starting or ending threads can show a changing list: up to 5 whole inspections, and only a complete,
-	// stable, native one admits (an unstable list on every try still refuses).
-	for attempt := range 5 {
-		switch inspectThreads(pid) {
-		case threadsNative:
-			return true
-		case threadsRefused:
-			return false // never inspected again
-		}
-		if retryHook != nil {
-			retryHook(attempt)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	return false
-}
+const (
+	oPath = 0x200000 // O_PATH on linux/arm64 and linux/amd64
+)
 
 // selfNoNewPrivs: this process carries NoNewPrivs (an extension-started supervisor inherits it on every thread).
 func selfNoNewPrivs() bool {
 	r, _, e := syscall.RawSyscall6(syscall.SYS_PRCTL, 39, 0, 0, 0, 0, 0) // PR_GET_NO_NEW_PRIVS
 	return e != 0 || r != 0
-}
-
-const (
-	threadsNative = iota
-	threadsRefused
-	threadsUnstable
-)
-
-// inspectThreads is one inspection: refused on any read error, a list at the cap, a non-native or cut-off status;
-// unstable when the task list changed between the enumerations around the status reads.
-func inspectThreads(pid int) int {
-	dir := procRoot + "/" + strconv.Itoa(pid) + "/task"
-	before, err := listTasks(dir)
-	if err != nil {
-		return threadsRefused
-	}
-	for _, t := range before {
-		b, err := os.ReadFile(dir + "/" + t + "/status")
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-				return threadsUnstable // a thread ended meanwhile: inspect again
-			}
-			return threadsRefused
-		}
-		i := bytes.Index(b, []byte("\nNoNewPrivs:"))
-		if i < 0 {
-			return threadsRefused
-		}
-		line := b[i+len("\nNoNewPrivs:"):]
-		j := bytes.IndexByte(line, '\n')
-		if j < 0 {
-			return threadsRefused // a short read: the line is not whole
-		}
-		if string(bytes.TrimSpace(line[:j])) != "0" {
-			return threadsRefused
-		}
-	}
-	if taskHook != nil {
-		taskHook()
-	}
-	after, err := listTasks(dir)
-	if err != nil {
-		return threadsRefused
-	}
-	if len(after) != len(before) {
-		return threadsUnstable
-	}
-	for i := range after {
-		if after[i] != before[i] {
-			return threadsUnstable
-		}
-	}
-	return threadsNative
-}
-
-// ctrlMaxThreads bounds a peer's task list; a peer with more threads is refused (its list could not be read whole).
-var (
-	ctrlMaxThreads = 4096
-	taskHook       func()            // tests: runs between the status reads and the second enumeration
-	retryHook      func(attempt int) // tests: runs after an unstable inspection, before the next
-)
-
-// listTasks is the complete, sorted task list of dir, or an error (a read error, or a list at the cap).
-func listTasks(dir string) ([]string, error) {
-	f, err := os.Open(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	var out []string
-	for {
-		batch, err := f.Readdirnames(256)
-		out = append(out, batch...)
-		if len(out) >= ctrlMaxThreads {
-			return nil, errors.New("too many threads to inspect")
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(out) == 0 {
-		return nil, errors.New("no threads")
-	}
-	sort.Strings(out)
-	return out, nil
-}
-
-// inAppCgroup: the process runs in a device app's cgroup (ios-linux-app-*), or its cgroup cannot be read (fail closed).
-func inAppCgroup(pid int) bool {
-	b, err := os.ReadFile(procRoot + "/" + strconv.Itoa(pid) + "/cgroup")
-	if err != nil {
-		return true
-	}
-	return bytes.Contains(b, []byte("ios-linux-app-"))
-}
-
-func pidfdExited(pfd int) bool {
-	type pollFd struct {
-		fd             int32
-		events, revent int16
-	}
-	for {
-		fds := []pollFd{{fd: int32(pfd), events: 1}}
-		ts := syscall.Timespec{}
-		n, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&fds[0])), 1, uintptr(unsafe.Pointer(&ts)), 0, 0, 0) //nolint:gosec // G602: fds has one element
-		if e == syscall.EINTR {
-			continue
-		}
-		return e != 0 || n > 0
-	}
-}
-
-func (s *ctrlServer) accept() {
-	defer s.wg.Done()
-	defer func() {
-		if r := recover(); r != nil { // the device's supervisor outlives a control server fault
-			logf("control socket accept failed: %v", r)
-			_ = s.ln.Close()
-		}
-	}()
-	for {
-		c, err := s.ln.AcceptUnix()
-		if err != nil {
-			return
-		}
-		// Authenticate before anything is reserved: a refused peer costs a close().
-		pid, pfd, ok := s.verifyPeer(c)
-		if !ok {
-			_ = c.Close()
-			continue
-		}
-		s.mu.Lock()
-		per := 0
-		for _, p := range s.conns {
-			if p == pid {
-				per++
-			}
-		}
-		if s.closed || len(s.conns) >= ctrlMaxClients || per >= ctrlMaxPerPeer {
-			s.mu.Unlock()
-			_ = syscall.Close(pfd)
-			_ = c.Close()
-			continue
-		}
-		s.conns[c] = pid
-		s.wg.Add(1)
-		s.mu.Unlock()
-		go s.serve(c, pid, pfd)
-	}
 }
 
 func (s *ctrlServer) cancelled() bool {
@@ -629,7 +277,7 @@ func (s *ctrlServer) cancelled() bool {
 	}
 }
 
-func (s *ctrlServer) serve(c *net.UnixConn, pid int32, pfd int) {
+func (s *ctrlServer) serve(c *net.UnixConn) {
 	defer s.wg.Done()
 	defer func() { _ = recover() }() // one connection's fault closes that connection only
 	defer func() {
@@ -637,12 +285,10 @@ func (s *ctrlServer) serve(c *net.UnixConn, pid int32, pfd int) {
 		delete(s.conns, c)
 		s.mu.Unlock()
 		_ = c.Close()
-		_ = syscall.Close(pfd)
 	}()
-	in := &senderConn{UnixConn: c, pid: pid, uid: uint32(s.uid), pfd: pfd}
 	var last int64
 	for !s.cancelled() {
-		body, err := readFrame(in, ctrlMaxPlanRequest, time.Now().Add(ctrlIdleTimeout))
+		body, err := readFrame(c, ctrlMaxPlanRequest, time.Now().Add(ctrlIdleTimeout))
 		if err != nil {
 			return
 		}
@@ -666,33 +312,6 @@ func (s *ctrlServer) serve(c *net.UnixConn, pid int32, pfd int) {
 			return
 		}
 	}
-}
-
-// senderConn reads only bytes the accepted peer itself wrote: each read carries the kernel's SCM_CREDENTIALS of its
-// writer (SO_PASSCRED on the listener), which must be the peer's pid and uid, and the peer's pidfd (opened at accept)
-// must still be live. A connection handed to another process stops at its first frame (REVIEW-1422 M1).
-type senderConn struct {
-	*net.UnixConn
-	pid int32
-	uid uint32
-	pfd int
-}
-
-func (c *senderConn) Read(p []byte) (int, error) {
-	oob := make([]byte, syscall.CmsgSpace(syscall.SizeofUcred))
-	n, oobn, _, _, err := c.ReadMsgUnix(p, oob)
-	if n == 0 {
-		return n, err
-	}
-	msgs, perr := syscall.ParseSocketControlMessage(oob[:oobn])
-	if perr != nil || len(msgs) != 1 {
-		return 0, errors.New("a frame without its sender's credentials")
-	}
-	cred, perr := syscall.ParseUnixCredentials(&msgs[0])
-	if perr != nil || cred.Pid != c.pid || cred.Uid != c.uid || pidfdExited(c.pfd) {
-		return 0, errors.New("a frame from another process than the peer")
-	}
-	return n, err
 }
 
 // writeReply writes one framed reply; a descriptor goes with its first byte (SCM_RIGHTS).
@@ -818,8 +437,9 @@ func (s *ctrlServer) presentWait(after uint64, timeout time.Duration) any {
 	}
 }
 
-// close stops accepting, cancels calls in flight (they see cancelled() at their next lock wait or mailbox step), waits for
-// them up to ctrlDrainTimeout, then removes the endpoint.
+// close stops attaching, tells the core (ctrlStopped), cancels calls in flight (they see cancelled() at their next lock wait
+// or mailbox step) and waits for them up to ctrlDrainTimeout. The supervisor's channel descriptor stays open: only this
+// server's duplicate closes.
 func (s *ctrlServer) close() {
 	s.mu.Lock()
 	if s.closed {
@@ -832,7 +452,9 @@ func (s *ctrlServer) close() {
 		_ = c.(*net.UnixConn).CloseRead() //nolint:forcetypeassert // every conn comes from the server's UnixListener
 	}
 	s.mu.Unlock()
-	_ = s.ln.Close()
+	_ = s.channel.SetWriteDeadline(time.Now().Add(time.Second))
+	_, _ = s.channel.Write([]byte{ctrlStopped})
+	_ = s.channel.SetReadDeadline(time.Now()) // ends attach's read; Close of the duplicate alone would not
 	done := make(chan struct{})
 	go func() { s.wg.Wait(); close(done) }()
 	select {
@@ -850,57 +472,5 @@ func (s *ctrlServer) close() {
 		case <-time.After(time.Second):
 		}
 	}
-	s.unlink()
-	_ = syscall.Close(s.dirFd)
-}
-
-// lstatAt stats name in dirfd without following a link (an O_PATH open, which never blocks and opens a socket inode too).
-func lstatAt(dirfd int, name string, st *syscall.Stat_t) error {
-	fd, err := syscall.Openat(dirfd, name, oPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = syscall.Close(fd) }()
-	return syscall.Fstat(fd, st)
-}
-
-// ctrlServeMain serves one control record until stdin reaches EOF: the Python CLI's tests drive the Go server through it.
-// The record's path is the first line on stdin (the key holds this process's PID, known to the caller only once it
-// started). It prints "ready" once the endpoint is published.
-func ctrlServeMain(args []string) int {
-	if len(args) != 0 {
-		return usage()
-	}
-	in := bufio.NewReader(os.Stdin)
-	line, err := in.ReadString('\n')
-	if err != nil {
-		logf("ctrl-serve: no record path on stdin")
-		return 2
-	}
-	b, err := os.ReadFile(strings.TrimSpace(line))
-	if err != nil {
-		logf("ctrl-serve: %v", err)
-		return 2
-	}
-	var rec map[string]any
-	if err := json.Unmarshal(b, &rec); err != nil {
-		logf("ctrl-serve: %v", err)
-		return 2
-	}
-	dev, err := newCtrlDevice(rec)
-	if err != nil {
-		logf("ctrl-serve: %v", err)
-		return 3
-	}
-	srv, err := startCtrlServer(dev.socketRoot, rStr(rec, "key"), rStr(rec, "key"), dev.dispatch, dev.sample, dev.tickWatch)
-	if err != nil {
-		dev.close()
-		logf("ctrl-serve: %v", err)
-		return 3
-	}
-	fmt.Println("ready")
-	_, _ = io.Copy(io.Discard, in)
-	srv.close()
-	dev.close()
-	return 0
+	_ = s.channel.Close()
 }

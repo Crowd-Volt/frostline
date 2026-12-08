@@ -60,15 +60,30 @@ class StuckExec(unittest.TestCase):
         holder, tool = self.start_holder()
         rec = self.state / 'exec-slots' / '0.json'
         r = json.loads(rec.read_text())
-        r['start'] = r['start'] + 1   # a reused PID: start time no longer matches
-        rec.write_text(json.dumps(r))
         try:
-            with patch.object(F, 'STATE', self.state):
-                rows = F.stop_execs(grace=0.2)
-            self.assertEqual(rows[0]['error'], 'holder-changed')
-            self.assertIsNone(holder.poll())
+            for name, changed in (('a reused PID: another pidfs inode', dict(r, ino=r['ino'] + 1)),
+                                  ('a record that names no inode', {k: v for k, v in r.items() if k != 'ino'})):
+                with self.subTest(name):
+                    rec.write_text(json.dumps(changed))
+                    with patch.object(F, 'STATE', self.state):
+                        rows = F.stop_execs(grace=0.2)
+                    self.assertEqual(rows[0]['error'], 'holder-changed')
+                    self.assertIsNone(holder.poll())
         finally:
             holder.kill(); os.kill(tool, 9); holder.wait(5)
+
+    def test_the_record_names_the_holder_by_its_pidfs_inode_not_proc(self):
+        """#2134 B': the holder is a hidden core step under hidepid: its record carries no /proc start time to read back"""
+        import frostline_sessions as SS
+        holder, tool = self.start_holder()
+        try:
+            r = json.loads((self.state / 'exec-slots' / '0.json').read_text())
+            self.assertEqual((r['pid'], r['ino']), (holder.pid, SS.pidfs_inode(holder.pid)))
+            self.assertNotIn('start', r)
+        finally:
+            holder.kill()
+            os.kill(tool, 9)
+            holder.wait(5)
 
     def test_free_slots_are_left_alone(self):
         (self.state / 'exec-slots').mkdir(parents=True)

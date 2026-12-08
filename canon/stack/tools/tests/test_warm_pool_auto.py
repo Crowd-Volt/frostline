@@ -643,16 +643,16 @@ class Refill(unittest.TestCase):
 
     def request(
         self, ns: Record | None = None, **kw: object
-    ) -> tuple[Record, list[list[str]]]:
+    ) -> tuple[Record, list[Record]]:
+        """a down step's refill request, with a return socket: the requests the core got on it"""
+        import socket
+
         ns = ns or self.ns
-        spawned = []
-
-        class P:
-            pid = 4242
-
-        ns["subprocess"] = SimpleNamespace(
-            Popen=lambda argv, **k: spawned.append(argv) or P(), DEVNULL=-3, STDOUT=-2
-        )
+        guard = ns["GUARD"]
+        core, step = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(core.close)
+        self.addCleanup(guard._RETURN.clear)
+        guard._RETURN[:] = [step]
         epoch = kw.pop("_epoch", None)
         s, read_epoch = ns["_pool_down_cancel"]()
         out = ns["_pool_request_refill"](
@@ -660,18 +660,73 @@ class Refill(unittest.TestCase):
             {"ok": True},
             read_epoch if epoch is None else epoch,
         )
-        return out, spawned
+        core.setblocking(False)
+        asked = []
+        while True:
+            try:
+                body, anc, _, _ = core.recvmsg(256, socket.CMSG_SPACE(4 * 4))
+            except BlockingIOError:
+                return out, asked
+            self.assertEqual(anc, [])
+            asked.append(json.loads(body))
 
-    def test_down_writes_a_request_and_spawns_the_refill(self) -> None:
-        out, spawned = self.request()
+    def test_down_writes_a_request_and_asks_the_core_for_the_refill(self) -> None:
+        # one way to start a supervisor: the refill runs as the core's own step (pyruntime refill_linux_test.go), never
+        # spawned by the down, so the standby it boots gets a control channel like any other
+        spawned: list[object] = []
+        self.ns["subprocess"] = SimpleNamespace(
+            Popen=lambda *a, **k: spawned.append(a), DEVNULL=-3, STDOUT=-2
+        )
+        out, asked = self.request()
         req = json.loads((self.box.state / "pool-refill.json").read_text())
         self.assertEqual(
             (out["requested"], req["app"]), (req["token"], str(self.box.app))
         )
-        self.assertEqual(
-            spawned[0][-4:], ["a-1", "_supervise", req["token"], "--pool-refill"]
-        )
+        self.assertEqual(asked, [{"refill": req["token"], "device": "a-1"}])
+        self.assertEqual(spawned, [])
         self.assertIsNone(self.ns["_pool_refill_decision"](req["token"])[0])
+
+    def test_a_step_with_no_return_socket_asks_for_no_refill(self) -> None:
+        self.ns["GUARD"]._RETURN.clear()
+        s, read_epoch = self.ns["_pool_down_cancel"]()
+        out = self.ns["_pool_request_refill"](
+            dict(self.session), {"ok": True}, read_epoch
+        )
+        self.assertIn("no core", out["skipped"])
+        self.assertFalse((self.box.state / "pool-refill.json").exists())
+
+    def test_only_the_core_runs_the_refill(self) -> None:
+        import subprocess
+
+        here = Path(__file__).resolve().parent
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FROSTLINE_")}
+        env.update(
+            FROSTLINE_HOME=str(here.parent.parent.parent),
+            FROSTLINE_STATE=str(self.box.agent),
+            FROSTLINE_OUTPUT="json",
+            FL_FAKE_SESSIONS=str(self.box.root / "fake-sessions.json"),
+            PYTHONPATH=str(here / "fake_core"),
+        )
+        p = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(here.parent / "frostline.py"),
+                "--device",
+                "a-1",
+                "_pool-refill",
+                "18c2f-0a1b2c3d",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=120,
+            cwd="/",
+            check=False,
+        )
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("unknown command _pool-refill", p.stdout + p.stderr)
+        self.assertEqual(list(self.box.root.rglob("pool-refill.log")), [])
 
     def test_ineligible_downs_ask_for_nothing(self) -> None:
         cases: tuple[Record, ...] = (
@@ -686,9 +741,9 @@ class Refill(unittest.TestCase):
             {"app": None},
         )
         for kw in cases:
-            out, spawned = self.request(**kw)
+            out, asked = self.request(**kw)
             self.assertIsNone(out, kw)
-            self.assertEqual(spawned, [])
+            self.assertEqual(asked, [])
         out, _ = self.request(
             standby={"claimed_at": 1.0}
         )  # a claimed standby is an ordinary session
@@ -697,11 +752,11 @@ class Refill(unittest.TestCase):
     def test_pool_off(self) -> None:
         os.environ["FROSTLINE_WARM_POOL"] = "0"
         try:
-            out, spawned = self.request()
+            out, asked = self.request()
         finally:
             del os.environ["FROSTLINE_WARM_POOL"]
         self.assertIn("pool off", out["skipped"])
-        self.assertEqual(spawned, [])
+        self.assertEqual(asked, [])
 
     def test_config(self) -> None:
         cfg = self.ns["warm_pool_config"]
@@ -763,7 +818,7 @@ class Refill(unittest.TestCase):
             parser=lambda: Parser(),
             launch_up=lambda a: booted.append(a) or {"ok": True, "session": "sb-2"},
         )
-        res = ns["_pool_refill"](SimpleNamespace(sid=out["requested"]))
+        res = ns["_pool_refill"](SimpleNamespace(token=out["requested"]))
         self.assertTrue(res["refilled"])
         argv = booted[0].argv
         self.assertEqual(argv[:4], ["up", "--standby", "--app", str(self.box.app)])
@@ -774,7 +829,7 @@ class Refill(unittest.TestCase):
         self.assertFalse((self.box.state / "pool-refill.json").exists())
         out, _ = self.request()
         self.box.mem = (False, {"why": "memory: low"})
-        res = ns["_pool_refill"](SimpleNamespace(sid=out["requested"]))
+        res = ns["_pool_refill"](SimpleNamespace(token=out["requested"]))
         self.assertEqual((res["refilled"], res["why"]), (False, "memory: low"))
         self.assertFalse(
             (self.box.state / "pool-refill.json").exists()

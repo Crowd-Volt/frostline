@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -261,7 +262,9 @@ func (r *recordCall) custodyFailure(err error) service.Reply {
 	case errors.Is(err, ErrTakeSession):
 		return r.refuse(cliFail("session", "the recording's source session changed or is not running", nil))
 	}
-	// the custody's own words name the box's private folders: the caller is told what to do, not where
+	// the custody's own words name the box's private folders: the caller is told what to do, not where; the core's journal keeps
+	// them for the account's administrator
+	slog.Warn("record: the take custody refused", "call", r.c.ID, "err", err)
 	return r.refuse(cliFail("publication", "the recording could not be prepared on the box", nil))
 }
 

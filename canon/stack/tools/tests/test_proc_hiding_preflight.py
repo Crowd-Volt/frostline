@@ -1,5 +1,6 @@
-"""The installer refuses a /proc whose hidepid hides this kit's own steps from the account's core (sec-hardening-08), unless the account
-is in the mount's gid= group; `frostline doctor`'s row is canon/go/adapters/pyruntime/prochiding.go."""
+"""The installer refuses a /proc whose hidepid makes the account's core refuse this kit's own steps (noaccess, ptraceable; invisible is
+served through the namespace service, #2134 B'), unless the account is in the mount's gid= group; `frostline doctor`'s row is
+canon/go/adapters/pyruntime/prochiding.go."""
 
 import re
 import subprocess
@@ -88,14 +89,19 @@ class ProcHidingPreflight(unittest.TestCase):
             "",
         )
 
-    def test_the_installer_refuses_with_the_fix(self) -> None:
+    def test_the_installer_takes_invisible_and_refuses_the_others_with_the_fix(
+        self,
+    ) -> None:
         text = INSTALL.read_text()
         self.assertIn(
             'hide=$(proc_hiding /proc/self/mountinfo $(id -G "$ACCOUNT"', text
         )
+        self.assertIn(
+            'invisible|2) ok "proc hiding"', text
+        )  # #2134 B': the core asks the namespace service about its hidden steps
         self.assertRegex(
             text,
-            r'else bad "proc hiding" "/proc is mounted hidepid=\$hide: .*hidepid=off',
+            r'\*\) bad "proc hiding" "/proc is mounted hidepid=\$hide: .*remount,hidepid=invisible',
         )
 
 

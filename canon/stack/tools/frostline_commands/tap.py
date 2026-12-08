@@ -71,25 +71,14 @@ def tap_point(args: TapArgs, host: Host) -> Result:
     )
     if args.count == 2:
         return double_tap(args, host, session, (dx, dy), where, hold)
-    control = None
-    control_eligible = (
-        0 <= hold <= CONTROL_HOLD_MAX_MS
-        # frame-step: while a take holds the clock the plan is queued for its next step (send_plan), never the socket's 10 s wait
-        and not host.FRAME.frame_step_hold(host._frame_cli(), session)
-    )
-    if control_eligible:
-        control = host._control_socket_call(session, "tap", x=dx, y=dy, hold_ms=hold)
-    if control is None:
-        if hold > CONTROL_HOLD_MAX_MS:
-            raise host.Fail(
-                "usage",
-                "a hold over 10 s is a long press, which the Go core sends: use the installed frostline command",
-                next="frostline tap X Y --hold-ms 20000",
-            )
-        number, reply = host.send_plan(session, host.plan_tap(dx, dy, hold))
-        state = reply.get("status")
-    else:
-        number, state = control["plan"], control["injector"]
+    if hold > CONTROL_HOLD_MAX_MS:
+        raise host.Fail(
+            "usage",
+            "a hold over 10 s is a long press, which the Go core sends: use the installed frostline command",
+            next="frostline tap X Y --hold-ms 20000",
+        )
+    number, reply = host.send_plan(session, host.plan_tap(dx, dy, hold))
+    state = reply.get("status")
     return dict(where, ok=state in ("done", "queued"), plan=number, injector=state)
 
 

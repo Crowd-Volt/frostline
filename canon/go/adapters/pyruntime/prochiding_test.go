@@ -2,6 +2,8 @@ package pyruntime
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -46,12 +48,13 @@ func TestProcHidingNamesTheModesThatHideTheSteps(t *testing.T) {
 	}
 }
 
-// Under hidepid doctor answers the row without starting its step (the core would refuse that step); without, it runs the step.
+// Under hidepid noaccess or ptraceable doctor answers the row without starting its step (the core would refuse that step); in the
+// mount's gid= group it runs the step.
 func TestDoctorNamesAHidingProcInsteadOfRunningItsStep(t *testing.T) {
 	cli := &recorder{answers: []string{`{"ok":true,"status":"ok","checks":[]}`}}
 	r := Runtime{CLI: cli}
 	as := ports.RunAs{Device: "a1"}
-	rep, err := r.doctor(t.Context(), as, &ports.DoctorQuery{}, mountinfo("rw,hidepid=invisible"), []int{1000})
+	rep, err := r.doctor(t.Context(), as, &ports.DoctorQuery{}, mountinfo("rw,hidepid=noaccess"), []int{1000}, false)
 	if err != nil || len(cli.stdin) != 0 {
 		t.Fatalf("%v %v: a step ran", err, cli.stdin)
 	}
@@ -60,14 +63,72 @@ func TestDoctorNamesAHidingProcInsteadOfRunningItsStep(t *testing.T) {
 		t.Fatalf("%s %v", rep["checks"], err)
 	}
 	if string(rep["ok"]) != "false" || string(rep["status"]) != `"fail"` || checks[0]["status"] != "fail" ||
-		!strings.Contains(checks[0]["saw"], "hidepid=invisible") || !strings.Contains(checks[0]["fix"], "hidepid=off") {
+		!strings.Contains(checks[0]["saw"], "hidepid=noaccess") || !strings.Contains(checks[0]["fix"], "remount,hidepid=") {
 		t.Fatalf("%v %v", rep, checks)
 	}
-	rep, err = r.doctor(t.Context(), as, &ports.DoctorQuery{}, mountinfo("rw,gid=986,hidepid=invisible"), []int{986})
+	rep, err = r.doctor(t.Context(), as, &ports.DoctorQuery{}, mountinfo("rw,gid=986,hidepid=noaccess"), []int{986}, false)
 	if err != nil || string(rep["status"]) != `"ok"` || len(cli.stdin) != 1 {
 		t.Fatalf("%v %v %v", rep, err, cli.stdin)
 	}
 	if method, _ := request(t, cli.stdin[0]); method != "state.doctor" {
 		t.Fatalf("%s", method)
+	}
+}
+
+// hidepid=invisible hides the steps too, but the core asks the namespace service about them (#2134 B'): doctor runs its step. On a
+// team box doctor warns while /proc does not hide members from each other, and not once it does.
+func TestDoctorRunsUnderInvisibleAndWarnsOnAnOpenTeamBox(t *testing.T) {
+	as := ports.RunAs{Device: "a1"}
+	for _, c := range []struct {
+		opts   string
+		status string
+		rows   int
+		team   bool
+	}{
+		{"rw,gid=986,hidepid=invisible", `"ok"`, 0, true},
+		{"rw,hidepid=2", `"ok"`, 0, false},
+		{"rw", `"warn"`, 1, true},
+		{"rw", `"ok"`, 0, false},
+		{"rw,gid=986,hidepid=noaccess", `"warn"`, 1, true}, // the account is in the group: its steps run, members do not hide
+	} {
+		cli := &recorder{answers: []string{`{"ok":true,"status":"ok","checks":[]}`}}
+		rep, err := Runtime{CLI: cli}.doctor(t.Context(), as, &ports.DoctorQuery{}, mountinfo(c.opts), []int{986}, c.team)
+		var checks []map[string]string
+		if err == nil {
+			err = json.Unmarshal(rep["checks"], &checks)
+		}
+		if err != nil || len(cli.stdin) != 1 || string(rep["status"]) != c.status || len(checks) != c.rows ||
+			c.rows == 1 && (checks[0]["status"] != "warn" || !strings.Contains(checks[0]["fix"], "team sync")) {
+			t.Errorf("%+v: %v %v %v", c, rep, checks, err)
+		}
+	}
+}
+
+// In the account's namespace, where the core runs, /etc/frostline holds no team.json: the namespace record's `team` is how
+// doctor tells a team box (frostline_config.team_box), so its open-team-box warning reaches a real team box (lab, sec-hardening-12:
+// with hidepid off on a team box, doctor said nothing).
+func TestDoctorKnowsATeamBoxFromTheNamespaceRecord(t *testing.T) {
+	dir := t.TempDir()
+	record, team := filepath.Join(dir, "userns.json"), filepath.Join(dir, "team.json") // no team.json, as in a namespace
+	oldRecord, oldTeam := teamRecords[0], teamRecords[1]
+	t.Cleanup(func() { teamRecords[0], teamRecords[1] = oldRecord, oldTeam })
+	teamRecords[0], teamRecords[1] = record, team
+	as := ports.RunAs{Device: "a1"}
+	for _, c := range []struct {
+		record string
+		rows   int
+	}{{`{"team":true}`, 1}, {`{"team":false}`, 0}} {
+		if err := os.WriteFile(record, []byte(c.record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cli := &recorder{answers: []string{`{"ok":true,"status":"ok","checks":[]}`}}
+		rep, err := Runtime{CLI: cli}.doctorWith(t.Context(), as, &ports.DoctorQuery{}, mountinfo("rw"), []int{986})
+		var checks []map[string]string
+		if err == nil {
+			err = json.Unmarshal(rep["checks"], &checks)
+		}
+		if err != nil || len(checks) != c.rows {
+			t.Errorf("record %s: %v %v %v", c.record, rep, checks, err)
+		}
 	}
 }

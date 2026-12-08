@@ -25,6 +25,11 @@ TimeoutStopSec=15
 MemoryMax=3G
 TasksMax=512
 KillMode=process
+# The control channels to the devices' supervisors (one per device; go/adapters/ctrlchan): kept by systemd while the core is
+# restarted or stopped (an update), handed back on its next start; a channel is dropped once its supervisor ends. At most 248:
+# the stand-in hands nsd stdio, the socket and every stored channel in one message (SCM_MAX_FD 253, frostline_nsd.read_request).
+FileDescriptorStoreMax=248
+FileDescriptorStorePreserve=yes
 
 [Install]
 WantedBy=default.target

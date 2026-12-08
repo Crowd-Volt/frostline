@@ -11,12 +11,13 @@ import math
 import os
 import re
 import subprocess
-import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+
+import frostline_guard as GUARD
 
 Record = dict[str, Any]
 
@@ -773,8 +774,8 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
 
 # lab 3 v197: the warm pool manager. Every `up` on a named device takes that device's
 # standby when one is ready and the launch settings match, with no flag; otherwise it discards the standby and launches plain
-# (`up --no-warm` forces plain). After an eligible `down`, a short-lived refill (`frostline _supervise TOKEN --pool-refill`, spawned detached by
-# `down`) boots a new standby on the same device for the app that just ran, when the host's pool has room (N standbys per host,
+# (`up --no-warm` forces plain). After an eligible `down`, a short-lived refill (`frostline _pool-refill TOKEN`, which the
+# core runs as its own step once the `down` step that asked for it has ended) boots a new standby on the same device for the app that just ran, when the host's pool has room (N standbys per host,
 # /etc/frostline/warm-pool or FROSTLINE_WARM_POOL = "N [IDLE_MIN]", 0 = off) and memory to spare. A standby belongs to its
 # device name (its trust roots, identifierForVendor seed and owner are fixed at boot), so it is never handed to another device
 # or another member. Each standby's supervisor stays its owner (lifecycle ruling): it expires it when idle or under memory
@@ -860,7 +861,6 @@ WARM_ENV_IGNORED = (
     "FROSTLINE_WARM_POOL",
     "FROSTLINE_OUTPUT",
     "FROSTLINE_LOCK_FD",
-    "FROSTLINE_POOL_REFILL",
 )
 
 
@@ -1390,8 +1390,8 @@ def _pool_staged_app(fl: ModuleType, path: str | Path) -> bool:
 def _pool_request_refill(
     fl: ModuleType, s: dict[str, Any], out: dict[str, Any], epoch: int | None
 ) -> Record | None:
-    """`down` ended an eligible session: ask for a standby on this device (written under the device's pool lock, then a detached
-    refill reads it back under the host pool lock). Advisory: never fails the down."""
+    """`down` ended an eligible session: ask for a standby on this device (written under the device's pool lock, then the
+    refill the core runs after this step reads it back under the host pool lock). Advisory: never fails the down."""
     cfg = fl.warm_pool_config()
     if cfg.get(
         "error"
@@ -1422,38 +1422,12 @@ def _pool_request_refill(
         os.replace(tmp, fl._pool_request_path())
     finally:
         os.close(fd)
-    log = open(fl.STATE / "pool-refill.log", "ab")
-    try:
-        env = {k: v for k, v in os.environ.items() if k != "FROSTLINE_LOCK_FD"}
-        env["FROSTLINE_POOL_REFILL"] = token
-        argv = [
-            sys.executable,
-            "-B",
-            str(Path(__file__).with_name("frostline.py").resolve()),
-            "--device",
-            fl.DEVICE,
-            "_supervise",
-            token,
-            "--pool-refill",
-        ]
-        try:
-            proc = subprocess.Popen(
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                env=env,
-                start_new_session=True,
-                close_fds=True,
-            )
-        except OSError as error:  # lab 3 v198 (REVIEW-1266 P2-8): no refill runs, so no request stays
-            fl._pool_withdraw(token)
-            return {
-                "skipped": "the refill could not start (%s)" % (error.strerror or error)
-            }
-    finally:
-        log.close()
-    return {"requested": token, "refill_pid": proc.pid, "pool": cfg}
+    # one way to start a supervisor: the core runs the refill as its own step once this down step has ended, so the
+    # standby's supervisor gets a control channel like any other (frostline_guard.request_refill, pyruntime refill)
+    if not GUARD.request_refill(fl.DEVICE, token):
+        fl._pool_withdraw(token)
+        return {"skipped": "no core runs this step, so none can run the refill"}
+    return {"requested": token, "pool": cfg}
 
 
 def _pool_withdraw(fl: ModuleType, token: str, wait: float | None = None) -> bool:
@@ -1493,13 +1467,14 @@ def _proc_start_wall(fl: ModuleType, pid: str | int = "self") -> float | None:
 
 
 def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
-    """internal `_supervise TOKEN --pool-refill` (spawned by down): boot this device's standby if the request still stands and the host
-    has room. One decision under the host pool lock, so two refills never both take the last slot."""
+    """internal `_pool-refill TOKEN` (the core's own step after a down asked for it): boot this device's standby if the
+    request still stands and the host has room. One decision under the host pool lock, so two refills never both take the last
+    slot. The CLI sends what it prints to the device's pool-refill.log (the core keeps no output of it)."""
     t0 = time.time()
     host_fd = fl._pool_lock(fl.AGENT_ROOT / "devices" / "pool.lock", POOL_LOCK_WAIT_S)
     if host_fd is None:
         fl._pool_withdraw(
-            a.sid
+            a.token
         )  # lab 3 v198 (REVIEW-1266 P2-8): its own request only, never a newer one
         return {"ok": True, "refilled": False, "why": "the host pool lock stayed held"}
     try:
@@ -1511,9 +1486,9 @@ def _pool_refill(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "why": "an up or down holds this device",
             }
         try:
-            why, req = fl._pool_refill_decision(a.sid)
+            why, req = fl._pool_refill_decision(a.token)
             if why:
-                if req is not None and req.get("token") == a.sid:
+                if req is not None and req.get("token") == a.token:
                     fl._pool_cancel_request()  # a skip withdraws its own request: none outlives its refill (pool.py)
                 return {"ok": True, "refilled": False, "why": why, "device": fl.DEVICE}
             fl._pool_cancel_request()

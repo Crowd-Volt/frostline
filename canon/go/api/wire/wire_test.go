@@ -106,7 +106,7 @@ type vectorFile struct {
 	} `json:"vectors"`
 }
 
-// The ctrl_sock vectors are frames the Python control-socket codec wrote or judged (testdata/gen_ctrl_vectors.py). The Go
+// The ctrl_sock vectors are frames the Python control-socket codec wrote or judged before it was deleted (they stay as fixtures). The Go
 // codec accepts and refuses the same payloads, except lone surrogates, which it refuses on purpose, and re-encodes what
 // Python encoded to the same bytes.
 func TestCtrlSockVectors(t *testing.T) {

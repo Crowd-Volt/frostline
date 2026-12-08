@@ -298,7 +298,7 @@ func (h *LogReads) LaunchAlias(ctx context.Context) bool {
 }
 
 // Liveness is what the host knows of a session's supervisor.
-func (h *LogReads) Liveness(pid int, id string) status.Liveness { return SupervisorLiveness(pid, id) }
+func (h *LogReads) Liveness(pid int, ino uint64) status.Liveness { return SupervisorLiveness(pid, ino) }
 
 // Secrets are the secret values of the lab fixtures (stack/scoreboard/fixtures/**/secrets.json, string values), which a lab box has
 // and an ordinary kit does not.

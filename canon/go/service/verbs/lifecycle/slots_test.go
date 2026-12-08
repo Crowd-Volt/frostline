@@ -88,7 +88,7 @@ func TestAGateWithRoomOrNoAnswerLetsTheLaunchGoOn(t *testing.T) {
 	for name, gate := range map[string]*gateStub{"room": {}, "unreachable": {err: errors.New("the namespace service is not reachable")}} {
 		boot := &recLauncher{Runtime: &fake.Runtime{}}
 		h := &Up{Runtime: boot, Sessions: emptySessions{}, Slots: gate}
-		h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
+		h.Judge = func() service.Judge { return service.Judge{} }
 		c := &service.Request{Output: wire.OutputJSON, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Args: upArgs(t)}
 		if _, err := h.Handle(t.Context(), c); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -129,7 +129,7 @@ func TestAnUpOnASliceUnderPressureWarnsAndStillLaunches(t *testing.T) {
 	} {
 		boot := &recLauncher{Runtime: &fake.Runtime{}}
 		h := &Up{Runtime: boot, Sessions: emptySessions{}, Slots: tc.gate}
-		h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
+		h.Judge = func() service.Judge { return service.Judge{} }
 		var out strings.Builder
 		c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &strings.Builder{}, Args: upArgs(t)}
 		if _, err := h.Handle(t.Context(), c); err != nil {

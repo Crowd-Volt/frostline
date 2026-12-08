@@ -4,15 +4,12 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -391,13 +388,12 @@ func TestDeviceBrokerBoundsConcurrentAdmission(t *testing.T) {
 func TestDeviceBrokerTransportAndResidentFence(t *testing.T) {
 	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
-	resident := brokerResident(t)
+	resident, ino := testResident(t)
 	methods := make(chan string, 16)
 	replies := make(chan string, 16)
 	go serveTestResident(resident, methods, replies)
 	endpoint := hostfacts.ControlEndpoint{
-		Root: filepath.Dir(filepath.Dir(resident.Addr().String())),
-		Key:  testBrokerSession, UID: uid,
+		Root: t.TempDir(), Key: testBrokerSession, UID: uid, Ino: ino,
 		PID: hostfacts.SupervisorPID(os.Getpid()), //nolint:gosec // Linux process IDs fit an int32
 	}
 	resolver := func(ctx context.Context, device wire.DeviceID, session ctrl.SessionKey) (hostfacts.ControlEndpoint, error) {
@@ -477,7 +473,7 @@ func TestDeviceBrokerTransportAndResidentFence(t *testing.T) {
 func TestDeviceBrokerWriteDeadline(t *testing.T) {
 	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
-	resident := brokerResident(t)
+	resident, ino := testResident(t)
 	methods := make(chan string, 3)
 	replies := make(chan string, 3)
 	go serveTestResident(resident, methods, replies)
@@ -497,8 +493,7 @@ func TestDeviceBrokerWriteDeadline(t *testing.T) {
 	}
 	b := deviceBroker{coreUID: uid, deviceUID: uid, resolve: func(context.Context, wire.DeviceID, ctrl.SessionKey) (hostfacts.ControlEndpoint, error) {
 		return hostfacts.ControlEndpoint{
-			Root: filepath.Dir(filepath.Dir(resident.Addr().String())),
-			Key:  testBrokerSession, UID: uid,
+			Root: t.TempDir(), Key: testBrokerSession, UID: uid, Ino: ino,
 			PID: hostfacts.SupervisorPID(os.Getpid()), //nolint:gosec // Linux process IDs fit an int32
 		}, nil
 	}}
@@ -600,28 +595,10 @@ func requireBrokerFailure(t *testing.T, got wire.Exit, code wire.Code) {
 	}
 }
 
-func brokerResident(t *testing.T) *net.UnixListener {
-	t.Helper()
-	dir := filepath.Join(filepath.Dir(shortSocket(t)), "control-socket")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	key := sha256.Sum256([]byte(testBrokerSession))
-	path := filepath.Join(dir, fmt.Sprintf("%x.sock", key[:12]))
-	listener := testUnixListener(t, path)
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return listener
-}
-
-func serveTestResident(listener *net.UnixListener, methods chan<- string, replies <-chan string) {
-	for {
-		conn, err := listener.AcceptUnix()
-		if err != nil {
-			return
-		}
+func serveTestResident(conns <-chan *net.UnixConn, methods chan<- string, replies <-chan string) {
+	for conn := range conns {
 		func() {
+			var err error
 			defer conn.Close() //nolint:errcheck // one reply per connection
 			_ = conn.SetDeadline(brokerGuard())
 			var header [4]byte

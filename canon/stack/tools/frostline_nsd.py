@@ -123,6 +123,7 @@ ADMIN_FILES = (
     "frame-step",
     "ksm",
     "ksm-team",
+    "warm-pool",
 )  # root's settings, copied (when root-owned and 0644-or-tighter) into the namespace
 HEX64 = re.compile(r"[0-9a-f]{64}")
 STORE_FIXED = ("cache/runtimes", "derived")
@@ -1183,35 +1184,46 @@ def peer_of(conn: socket.socket) -> Peer:
     peer.start = start_time(pid)  # read while the pidfd can still say it is the caller
     if uid == 0:
         return peer
+    classify(peer)
+    return peer
+
+
+def classify(peer: Peer) -> None:
+    """Read the peer's class facts afresh: its cgroup, NoNewPrivs on any thread, whether it is a device process and alone in its
+    cgroup. Raises Refused when it has exited (its pid may have named another process during the reads)."""
     # fail closed: a process is a device process until every fact that says otherwise has been read
-    peer.device = True
+    peer.device, peer.alone = True, False
     try:
-        with open(f"/proc/{pid}/cgroup") as f:
-            for line in f.read().splitlines():
-                if line.startswith("0::"):
-                    peer.cgroup = line[3:]
-        nnp = False
-        for tid in sorted(os.listdir(f"/proc/{pid}/task")):
-            try:
-                with open(f"/proc/{pid}/task/{tid}/status") as f:
-                    for line in f:
-                        if line.startswith("NoNewPrivs:") and line.split()[1] == "1":
-                            nnp = True
-            except FileNotFoundError:
-                continue  # a thread that ended while the list was read
-        peer.nnp = nnp
-        peer.device = nnp or any(
+        peer.cgroup, peer.nnp = cgroup_and_nnp(peer.pid)
+        peer.device = peer.nnp or any(
             c.startswith("ios-linux-app-") for c in peer.cgroup.split("/")
         )
         if peer.device and peer.cgroup:
             with open(cgroup_dir(peer.cgroup) + "/cgroup.procs") as f:
-                peer.alone = f.read().split() == [str(pid)]
+                peer.alone = f.read().split() == [str(peer.pid)]
     except OSError:
         peer.alone = False  # whatever could not be read: a device process, not alone
         peer.device = True
     if not peer.alive():
         raise Refused("the caller has already exited")
-    return peer
+
+
+def cgroup_and_nnp(pid: int) -> tuple[str, bool]:
+    """process pid's cgroup (its 0:: line) and whether any of its threads has NoNewPrivs. Raises OSError when it cannot be read."""
+    cgroup, nnp = "", False
+    with open(f"/proc/{pid}/cgroup") as f:
+        for line in f.read().splitlines():
+            if line.startswith("0::"):
+                cgroup = line[3:]
+    for tid in sorted(os.listdir(f"/proc/{pid}/task")):
+        try:
+            with open(f"/proc/{pid}/task/{tid}/status") as f:
+                for line in f:
+                    if line.startswith("NoNewPrivs:") and line.split()[1] == "1":
+                        nnp = True
+        except FileNotFoundError:
+            continue  # a thread that ended while the list was read
+    return cgroup, nnp
 
 
 def cgroup_dir(path: str) -> str:
@@ -1414,6 +1426,10 @@ def prepare_tree(uid: int, home: str) -> list[str]:
     os.unshare(
         CLONE_NEWIPC
     )  # the account session's SysV shared memory and queues (X, a browser) are not the device's
+    # #2134: a procfs of the tree's own, without the host's hidepid. A device keeps the view of /proc it always had (mldr checks
+    # darlingserver's /proc entry before it grants ptrace, D253, and darlingserver is in an outer Landlock domain, which hidepid
+    # would hide); the host's /proc, which members' shells use, stays hidepid=invisible on a team box. Before the hides below.
+    mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
     hidden = ng.hide(lc, uid, home, STATE_TARGET)
     hidden = hidden + hide_group_access(ng)
     mount_private_ptys()
@@ -1544,6 +1560,8 @@ class Spawn:
         ):
             raise Refused("env must be a map of strings")
         nfds = req.get("nfds", 0)
+        if len(fds) > (proto.SCM_MAX_FD if kind == "core" else proto.MAX_FDS):
+            raise Refused(f"a {kind} spawn carries too many descriptors")
         if not isinstance(nfds, int) or nfds < 0 or len(fds) != 3 + nfds:
             raise Refused(
                 "a spawn carries stdin, stdout, stderr and nfds more descriptors"
@@ -2012,6 +2030,144 @@ def relay(conn: socket.socket, pid: int, watch: int) -> dict[str, Any]:
                 pass
 
 
+FACTS_IDLE_S = 300  # a facts connection unused this long ends; the core dials again at its next question
+SERVER_PID = 0  # the accept loop's pid (serve): a worker whose parent is no longer it serves no further facts request
+
+
+def op_facts(
+    conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
+) -> None:
+    """What the core's admission reads of a caller in /proc, for a caller hidepid=invisible hides from its own account (a non-dumpable
+    process: a core step, a supervisor). Root ruling 12-07 (#2134 B'): asked only of the asker's own processes.
+
+    The connection is the core's facts connection (root ruling 12-07, option a): this worker answers the first request and then every
+    further `facts` request on it, each one read afresh (no answer is kept, so a caller that sandboxed itself since an earlier answer
+    is seen with NoNewPrivs on the next), with no fork per request. Before each further answer the asker is classified again as
+    peer_of did (alive, an account process, a member on a team box); a request that is not `facts`, an asker that changed class,
+    FACTS_IDLE_S without a request, a service that was stopped or restarted since (the worker outlives it) or a closed connection
+    ends it. A target that is not the asker's (not-found) is one refusal and
+    the connection stays."""
+    while True:
+        try:
+            reply: Reply = facts_of(peer, req)
+        except Refused as e:
+            if e.code != "not-found":
+                raise  # handle() sends it; the connection ends
+            reply = {"ok": False, "err": str(e), "code": e.code}
+        proto.send_frame(conn, reply)
+        next_req = next_facts_request(conn, peer)
+        if next_req is None:
+            return None
+        req = next_req
+
+
+def next_facts_request(conn: socket.socket, peer: Peer) -> dict[str, Any] | None:
+    """The next request on a facts connection, with its asker checked again; None when the connection ends quietly (closed, idle
+    FACTS_IDLE_S, the asker gone, the service stopped or restarted since). Anything but a `facts` request of this protocol is refused, which ends the connection."""
+    if not select.select([conn], [], [], FACTS_IDLE_S)[0]:
+        return None
+    signal.alarm(10)  # a request is sent at once, as the first one was
+    try:
+        req, _ = proto.recv_frame(conn)
+    except EOFError:
+        return None
+    finally:
+        signal.alarm(0)
+    if os.getppid() != SERVER_PID:
+        # the service was stopped or restarted (KillMode=process keeps its workers): the request is read and not answered, so the
+        # core sees the connection end and dials the running service, or fails
+        return None
+    if req.get("v") != proto.PROTOCOL or req.get("op") != "facts":
+        raise Refused("a facts connection takes only facts requests", "protocol")
+    if not peer.alive():
+        return None
+    classify(peer)
+    if not OPS["facts"].who(peer):
+        raise Refused(f"a {peer.klass} process may not ask for facts", "permission")
+    ARB.admit(peer, "facts")
+    return req
+
+
+FACTS_VIEW_MAX = (
+    48 * 1024
+)  # a mount table larger than this is refused (the reply must fit one frame): the asker refuses too
+PIDFD_THREAD = (
+    os.O_EXCL
+)  # linux/pidfd.h: pidfd_open of any task, a thread too (Linux 6.9)
+
+
+def facts_of(peer: Peer, req: dict[str, Any]) -> Reply:
+    """One answer: the target task (a process or one of its threads) is pinned by its pidfs inode (pid + ino, as the asker's
+    SO_PEERPIDFD or its own pidfd_open names it), read as root, and answered only when its real, effective, saved and filesystem
+    uids and gids are all the asker's, and it was still that task after the reads; anything else is the same refusal, so it says
+    nothing of another account's processes. With view: true the answer also has what the core's check of device threads reads of a
+    thread hidepid hides from it (workspace.CheckNamespaces): its process id (tgid), its state letter, its process's start time
+    (stat field 22, as the stand-in vouches name it) and its mount table."""
+    import frostline_sessions as SS  # the one pidfs inode rule (supervisor liveness uses it too)
+
+    pid, ino, view = req.get("pid"), req.get("ino"), req.get("view", False)
+    gone = Refused("no such process of yours", "not-found")
+    if (
+        type(pid) is not int
+        or type(ino) is not int
+        or pid <= 0
+        or ino <= 0
+        or type(view) is not bool
+    ):
+        raise Refused("facts takes pid and ino (its pidfs inode), and view", "protocol")
+    try:
+        pidfd = os.pidfd_open(pid, PIDFD_THREAD)
+    except OSError:
+        raise gone from None
+    try:
+        if SS.fd_inode(pidfd) != ino:
+            raise gone
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                status = dict(
+                    line.rstrip("\n").split(":\t", 1) for line in f if ":\t" in line
+                )
+            uids = [int(x) for x in status["Uid"].split()]
+            gids = [int(x) for x in status["Gid"].split()]
+            cgroup, nnp = cgroup_and_nnp(pid)
+            extra: Reply = {}
+            if view:
+                tgid = int(status["Tgid"])
+                with open(f"/proc/{tgid}/stat") as f:
+                    start = f.read().rsplit(") ", 1)[1].split()[19]
+                with open(f"/proc/{pid}/mountinfo") as f:
+                    mounts = f.read(FACTS_VIEW_MAX + 1)
+                extra = {
+                    "tgid": tgid,
+                    "state": status["State"][:1],
+                    "start": start,
+                    "mountinfo": mounts,
+                }
+        except (OSError, KeyError, ValueError, IndexError):
+            if select.select([pidfd], [], [], 0)[0]:
+                raise gone from None
+            raise Refused(  # alive but unreadable: not an ended task (pidfd_open already tells anyone that it lives)
+                "that process could not be read", "unreadable"
+            ) from None
+        if uids != [peer.uid] * 4 or gids != [peer.gid] * 4:
+            raise gone
+        if select.select([pidfd], [], [], 0)[
+            0
+        ]:  # it exited during the reads: pid may have named another task
+            raise gone
+    finally:
+        os.close(pidfd)
+    if len(extra.get("mountinfo", "")) > FACTS_VIEW_MAX:
+        raise Refused("the mount table is too large to answer", "too-large")
+    return {
+        "ok": True,
+        "uids": uids,
+        "gids": gids,
+        "nnp": nnp,
+        "cgroup": cgroup,
+    } | extra
+
+
 class Op:
     def __init__(
         self,
@@ -2028,6 +2184,7 @@ def _not_root(p: Peer) -> bool:
 
 OPS: dict[str, Op] = {
     "hello": Op(op_hello, lambda p: True),
+    "facts": Op(op_facts, lambda p: _not_root(p) and not p.device),
     "ns.up": Op(op_up, lambda p: _not_root(p) and not p.device),
     "ns.down": Op(op_down, lambda p: p.uid == 0 or not p.device),
     "ns.refresh": Op(op_refresh, lambda p: p.uid == 0 or not p.device),
@@ -2045,6 +2202,12 @@ ARB.bind(sys.modules[__name__])
 # ---- the server -----------------------------------------------------------------------------------------------------------------
 
 
+def read_request(conn: socket.socket) -> tuple[dict[str, Any], list[int]]:
+    """one request and its descriptors: as many as one message may carry, since a core restart hands on its socket and every
+    stored control channel (frostline-core.service FileDescriptorStoreMax); Spawn bounds every other kind to proto.MAX_FDS"""
+    return proto.recv_frame(conn, want_fds=True, max_fds=proto.SCM_MAX_FD)
+
+
 def handle(conn: socket.socket, root_socket: bool = False) -> None:
     """One connection, in its own worker process. ROOT_SOCKET: it came in on the root socket (0600): root's operations are asked here
     and nowhere else, and nothing but root may use it."""
@@ -2056,7 +2219,7 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
             signal.alarm(
                 10
             )  # a request is sent at once: ten seconds in all, however slowly it comes (the default action ends this worker)
-            req, fds = proto.recv_frame(conn, want_fds=True)
+            req, fds = read_request(conn)
             signal.alarm(0)
             conn.settimeout(None)
             if req.get("v") != proto.PROTOCOL:
@@ -2222,6 +2385,8 @@ def serve(path: str | None = None, root_path: str | None = None) -> int:
         raise Refused("the namespace service runs as root")
     listeners = listening_sockets(path, root_path)
     workers: dict[int, int] = {}  # worker pid -> uid
+    global SERVER_PID
+    SERVER_PID = os.getpid()
 
     def reap(*_signal_args: object) -> None:
         while True:

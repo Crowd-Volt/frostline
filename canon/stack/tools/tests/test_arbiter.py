@@ -698,8 +698,11 @@ class Add(unittest.TestCase):
             box(None),
             mock.patch.object(ARB, "account", return_value=pwd.getpwuid(ME)),
             mock.patch.object(ARB, "prepare_member", return_value="a" * 64),
+            mock.patch.object(ARB, "hide_processes", return_value="hidden") as hide,
         ):
             r = ARB.op_team_set(None, peer(uid=0), {"box_slots": 5, "init": MYNAME}, [])
+            hide.assert_called_once()  # #2134: a new team box hides its processes between members
+            self.assertEqual(r["processes"], "hidden")
             self.assertEqual(
                 (
                     r["box_slots"],
@@ -795,6 +798,7 @@ class Add(unittest.TestCase):
             ),
             mock.patch.object(ARB, "counts", return_value=(0, 0)),
             mock.patch.object(ARB, "start_first_setup"),
+            mock.patch.object(ARB, "hide_processes", return_value="already"),
             mock.patch.object(ARB.os.path, "exists", return_value=True),
         ):
             reply = ARB.op_team_sync(None, peer(uid=0), {}, [])
@@ -1036,6 +1040,142 @@ class Add(unittest.TestCase):
             ):
                 with self.assertRaises(N.Refused, msg=str(req)):
                     ARB.op_team_enroll(None, peer(uid=0), req, [])
+
+
+class HideProcesses(unittest.TestCase):
+    """#2134: a team box's /proc is hidepid=invisible,gid=frostline-proc, changed only while no member runs a device"""
+
+    MOUNTS = (
+        "22 1 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw\n"
+        "25 22 0:23 / /proc/sys/fs/binfmt_misc rw,relatime shared:13 - autofs systemd-1 rw,fd=29\n"
+    )
+
+    def test_the_proc_options_are_the_last_proc_mount_on_proc(self) -> None:
+        self.assertEqual(ARB.proc_options(self.MOUNTS), {"rw"})
+        hidden = (
+            self.MOUNTS
+            + "90 22 0:21 / /proc rw,relatime shared:12 - proc proc rw,gid=997,hidepid=invisible\n"
+        )
+        opts = ARB.proc_options(hidden)
+        self.assertTrue(ARB.proc_hidden(opts, 997))
+        self.assertFalse(
+            ARB.proc_hidden(opts, 998)
+        )  # another group shows the core nothing more
+        self.assertFalse(ARB.proc_hidden({"rw", "gid=997", "hidepid=ptraceable"}, 997))
+
+    def test_fstab_gets_one_proc_line_with_the_admins_options(self) -> None:
+        text = "# comment proc /proc proc\nUUID=x / ext4 defaults 0 1\nproc /proc proc nosuid,nodev,noexec,hidepid=2,gid=5 0 0\n"
+        out = ARB.fstab_hiding(text, 997)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "# comment proc /proc proc",
+                "UUID=x / ext4 defaults 0 1",
+                "proc /proc proc nosuid,nodev,noexec,hidepid=invisible,gid=997 0 0",
+            ],
+        )
+        self.assertEqual(ARB.fstab_hiding(out, 997), out)
+        self.assertEqual(
+            ARB.fstab_hiding("UUID=x / ext4 defaults 0 1\n", 997).splitlines()[-1],
+            "proc /proc proc defaults,hidepid=invisible,gid=997 0 0",
+        )
+
+    def hide(
+        self,
+        mounts: str,
+        fstab: str,
+        remount_rc: int = 0,
+        members: tuple[str, ...] = (),
+        primary: tuple[str, ...] = (),
+    ) -> tuple[str, list[str], str]:
+        """hide_processes on a box with these mounts and fstab; -> (its answer, what ran in order, fstab after)"""
+        ran: list[str] = []
+        with tempfile.TemporaryDirectory() as d:
+            tab, info = os.path.join(d, "fstab"), os.path.join(d, "mountinfo")
+            with open(tab, "w") as f:
+                f.write(fstab)
+            with open(info, "w") as f:
+                f.write(mounts)
+
+            def root_run(argv: list[str], timeout: float = 600) -> mock.Mock:
+                with open(tab) as f:
+                    ran.append(
+                        f"{argv[0]} (fstab {'hidden' if 'hidepid' in f.read() else 'plain'})"
+                    )
+                return mock.Mock(
+                    returncode=remount_rc if argv[0].endswith("mount") else 0,
+                    stdout="",
+                    stderr="device busy",
+                )
+
+            with (
+                mock.patch.object(ARB, "root_run", root_run),
+                mock.patch.object(ARB, "FSTAB", tab),
+                mock.patch.object(ARB, "MOUNTINFO", info),
+                mock.patch.object(
+                    ARB.grp,
+                    "getgrnam",
+                    return_value=mock.Mock(gr_gid=997, gr_mem=list(members)),
+                ),
+                mock.patch.object(
+                    ARB.pwd,
+                    "getpwall",
+                    return_value=[mock.Mock(pw_name="rowan", pw_gid=1000)]
+                    + [mock.Mock(pw_name=n, pw_gid=997) for n in primary],
+                ),
+                mock.patch.object(
+                    ARB,
+                    "systemctl_user",
+                    side_effect=AssertionError("no core restarts"),
+                ),
+                mock.patch.object(
+                    ARB,
+                    "counts",
+                    side_effect=AssertionError("devices up do not matter"),
+                ),
+            ):
+                said = ARB.hide_processes()
+            with open(tab) as f:
+                return said, ran, f.read()
+
+    FSTAB = "UUID=x / ext4 defaults 0 1\n"
+
+    def test_the_mount_changes_first_then_fstab_and_nothing_restarts(self) -> None:
+        said, ran, tab = self.hide(self.MOUNTS, self.FSTAB)
+        self.assertEqual(said, "hidden")
+        self.assertEqual(
+            ran, ["/usr/sbin/groupadd (fstab plain)", "/usr/bin/mount (fstab plain)"]
+        )
+        self.assertIn("proc /proc proc defaults,hidepid=invisible,gid=997 0 0", tab)
+
+    def test_a_failed_remount_is_said_and_leaves_fstab(self) -> None:
+        said, ran, tab = self.hide(self.MOUNTS, self.FSTAB, remount_rc=32)
+        self.assertEqual(said, "failed: could not remount /proc: device busy")
+        self.assertEqual(tab, self.FSTAB)
+
+    def test_a_group_with_members_is_refused(self) -> None:
+        said, ran, tab = self.hide(self.MOUNTS, self.FSTAB, members=("eve",))
+        self.assertTrue(
+            said.startswith("failed: frostline-proc has members (eve)"), said
+        )
+        self.assertEqual(ran, ["/usr/sbin/groupadd (fstab plain)"])
+        self.assertEqual(tab, self.FSTAB)
+
+    def test_an_account_whose_primary_group_it_is_is_refused(self) -> None:
+        said, ran, tab = self.hide(self.MOUNTS, self.FSTAB, primary=("mallory",))
+        self.assertTrue(
+            said.startswith("failed: frostline-proc has members (mallory)"), said
+        )
+        self.assertEqual(tab, self.FSTAB)
+
+    def test_an_already_hidden_mount_still_gets_its_fstab_line(self) -> None:
+        hidden = (
+            self.MOUNTS
+            + "90 22 0:21 / /proc rw,relatime shared:12 - proc proc rw,gid=997,hidepid=invisible\n"
+        )
+        said, ran, tab = self.hide(hidden, self.FSTAB)
+        self.assertEqual((said, ran), ("already", ["/usr/sbin/groupadd (fstab plain)"]))
+        self.assertIn("hidepid=invisible,gid=997", tab)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -244,8 +245,11 @@ class Who(unittest.TestCase):
             "ns.selftest",
             "mount",
             "spawn",
+            "facts",
         ):
             self.assertTrue(self.allowed(op, peer()), op)
+        self.assertFalse(self.allowed("facts", peer(device=True)))
+        self.assertFalse(self.allowed("facts", peer(uid=0)))
 
     def test_a_device_process_may_not_make_or_end_a_namespace(self) -> None:
         for op in ("ns.up", "ns.down", "ns.refresh", "ns.selftest", "store.prune"):
@@ -318,6 +322,41 @@ class Programs(unittest.TestCase):
         ):
             with self.assertRaises(N.Refused):
                 N.allowed_program(bad)
+
+    def test_a_core_restart_carries_every_stored_channel(self) -> None:
+        """the core's stand-in hands nsd the socket and every control channel systemd stored (FileDescriptorStoreMax): nsd reads
+        them all in one request and spawns the core with them; any other spawn carries at most proto.MAX_FDS"""
+        unit = (TOOLS.parent / "kit/systemd/frostline-core.service").read_text()
+        (store,) = [
+            int(line.split("=", 1)[1])
+            for line in unit.splitlines()
+            if line.startswith("FileDescriptorStoreMax=")
+        ]
+        listen = (
+            TOOLS.parent.parent / "go/api/local/listen.go"
+        ).read_text()  # the core's own bound on LISTEN_FDS
+        self.assertIn(f"const maxPassed = 1 + {store}\n", listen)
+        nfds = 1 + store  # the socket and every stored channel
+        self.assertLessEqual(3 + nfds, proto.SCM_MAX_FD)
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        sent = [os.open("/dev/null", os.O_RDONLY) for _ in range(3 + nfds)]
+        try:
+            proto.send_frame(a, {"op": "spawn"}, sent)
+        finally:
+            for fd in sent:
+                os.close(fd)
+        _, fds = N.read_request(b)
+        try:
+            self.assertEqual(len(fds), 3 + nfds)
+            N.Spawn("core", {"argv": ["serve"], "nfds": nfds}, fds, peer())
+            for kind in ("supervise", "tree"):
+                with self.assertRaises(N.Refused):
+                    N.Spawn(kind, {"argv": ["a"], "nfds": nfds}, fds, peer())
+        finally:
+            for fd in fds:
+                os.close(fd)
 
     def test_a_spawn_request_has_a_shape(self) -> None:
         p = peer()
@@ -921,6 +960,301 @@ class StandInFolder(unittest.TestCase):
             self.assertEqual(Path(path).read_text(), "777\n")
             N.register_standin(1001, 1, 2)
             self.assertEqual(os.stat(os.path.join(tmp, "1001")).st_mode & 0o777, 0o711)
+
+
+class TreeProc(unittest.TestCase):
+    """#2134: a tree gets a procfs of its own (no host hidepid) before anything is hidden in it"""
+
+    def test_the_tree_mounts_its_own_proc_first(self) -> None:
+        order: list[str] = []
+        uid, home = 1000, "/home/someone"
+        required = [
+            f"/run/user/{uid}",
+            N.STATE_TARGET + "/view",
+            N.STATE_TARGET + "/control-socket",
+            N.proto.RUN_DIR,
+        ]
+        ng = mock.Mock()
+        ng.landlock_abi.return_value = N.LANDLOCK_SCOPES_ABI
+        ng.MANDATORY_STATE_HIDES = ()
+        ng.hide.side_effect = lambda *a: order.append("hide") or list(required)
+
+        def mount(
+            src: str,
+            target: str,
+            fstype: str | None,
+            flags: int,
+            data: str | None = None,
+        ) -> None:
+            order.append(f"mount {fstype} {target}")
+
+        with (
+            mock.patch.object(N, "ng", ng),
+            mock.patch.object(N, "mount", mount),
+            mock.patch.object(N, "hide_group_access", return_value=[]),
+            mock.patch.object(N, "mount_private_ptys"),
+            mock.patch.object(N, "set_ro_recursive"),
+            mock.patch.object(N, "mountinfo_rows", return_value=[(home, "", "", "")]),
+            mock.patch.object(N.os, "unshare"),
+            mock.patch.object(N.os.path, "isdir", return_value=False),
+        ):
+            N.prepare_tree(uid, home)
+        self.assertEqual(order[:2], ["mount proc /proc", "hide"])
+
+
+class Facts(unittest.TestCase):
+    """op facts: what /proc says of the asker's own process that hidepid hides from it, pinned by its pidfs inode (#2134 B')"""
+
+    def ask(self, pid: object, ino: object, uid: int | None = None) -> N.Reply:
+        me = N.Peer(
+            os.getpid(),
+            os.getuid() if uid is None else uid,
+            os.getgid(),
+            os.pidfd_open(os.getpid()),
+        )
+        self.addCleanup(os.close, me.pidfd)
+        return N.facts_of(me, {"pid": pid, "ino": ino})
+
+    def test_own_process_by_its_inode(self) -> None:
+        import frostline_sessions as SS
+
+        ino = SS.pidfs_inode(os.getpid())
+        assert ino is not None
+        got = self.ask(os.getpid(), ino)
+        self.assertEqual(got["uids"], [os.getuid()] * 4)
+        self.assertEqual(got["gids"], [os.getgid()] * 4)
+        self.assertFalse(got["nnp"])
+        with open("/proc/self/cgroup") as f:
+            self.assertIn(f"0::{got['cgroup']}", f.read().splitlines())
+
+    def test_another_task_another_account_or_an_ended_one_is_the_same_refusal(
+        self,
+    ) -> None:
+        import frostline_sessions as SS
+
+        ino = SS.pidfs_inode(os.getpid())
+        assert ino is not None
+        child = subprocess.Popen(["true"])
+        child_ino = SS.pidfs_inode(child.pid)
+        child.wait()
+        cases = {
+            "another task": (os.getpid(), ino + 1, None),
+            "another account": (os.getpid(), ino, os.getuid() + 1),
+            "pid 1 under its own inode": (1, SS.pidfs_inode(1) or 1, None),
+            "ended": (child.pid, child_ino or 1, None),
+        }
+        for name, (pid, i, uid) in cases.items():
+            with self.subTest(name), self.assertRaises(N.Refused) as e:
+                self.ask(pid, i, uid)
+            self.assertEqual(
+                (str(e.exception), e.exception.code),
+                ("no such process of yours", "not-found"),
+            )
+        for bad in (
+            {"pid": "1", "ino": 2},
+            {"pid": 1, "ino": True},
+            {"pid": 0, "ino": 2},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(N.Refused) as e:
+                self.ask(bad["pid"], bad["ino"])
+            self.assertEqual(e.exception.code, "protocol")
+
+    def test_a_live_task_that_cannot_be_read_is_not_an_ended_one(self) -> None:
+        """a read that fails on a task still alive is its own answer (the core's thread check refuses on it), never "not-found",
+        which the check takes as a thread that ended"""
+        import builtins
+
+        import frostline_sessions as SS
+
+        ino = SS.pidfs_inode(os.getpid())
+        real = builtins.open
+
+        def failing(path: Any, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+            if str(path).endswith("/status"):
+                raise PermissionError("nsproxy gone")
+            return real(path, *a, **k)
+
+        with mock.patch("builtins.open", failing), self.assertRaises(N.Refused) as e:
+            self.ask(os.getpid(), ino)
+        self.assertEqual(e.exception.code, "unreadable")
+
+    def test_view_of_a_thread_by_its_own_inode(self) -> None:
+        """what the core's device-thread check reads of a thread hidepid hides from it: process id, state, process start, mounts"""
+        ready, done = threading.Event(), threading.Event()
+        tid: list[int] = []
+
+        def run() -> None:
+            tid.append(threading.get_native_id())
+            ready.set()
+            done.wait(10)
+
+        t = threading.Thread(target=run)
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(done.set)
+        ready.wait(10)
+        fd = os.pidfd_open(tid[0], N.PIDFD_THREAD)
+        ino = os.fstat(fd).st_ino
+        os.close(fd)
+        me = N.Peer(os.getpid(), os.getuid(), os.getgid(), os.pidfd_open(os.getpid()))
+        self.addCleanup(os.close, me.pidfd)
+        got = N.facts_of(me, {"pid": tid[0], "ino": ino, "view": True})
+        with open("/proc/self/stat") as f:
+            start = f.read().rsplit(") ", 1)[1].split()[19]
+        with open(f"/proc/{tid[0]}/mountinfo") as f:
+            mounts = f.read()
+        self.assertEqual(
+            (got["tgid"], got["state"], got["start"], got["mountinfo"]),
+            (os.getpid(), got["state"][:1], start, mounts),
+        )
+        self.assertIn(got["state"], ("R", "S"))
+        self.assertNotIn("mountinfo", N.facts_of(me, {"pid": tid[0], "ino": ino}))
+        with (
+            mock.patch.object(N, "FACTS_VIEW_MAX", 10),
+            self.assertRaises(N.Refused) as e,
+        ):
+            N.facts_of(me, {"pid": tid[0], "ino": ino, "view": True})
+        self.assertEqual(e.exception.code, "too-large")
+        with self.assertRaises(N.Refused) as e:
+            N.facts_of(me, {"pid": tid[0], "ino": ino, "view": 1})
+        self.assertEqual(e.exception.code, "protocol")
+
+
+class FactsConnection(unittest.TestCase):
+    """the core's facts connection (root ruling 12-07, option a): one worker serves every facts request on it, each read afresh,
+    the asker classified again before each; another operation, an asker turned device, idleness or a close end it"""
+
+    def setUp(self) -> None:
+        import frostline_sessions as SS
+
+        self.SS = SS
+
+    def serve(self, **patches: object) -> tuple[socket.socket, int]:
+        """the service's worker for one connection (N.handle, in a forked child as the accept loop runs it); the test is the asker"""
+        mine, theirs = socket.socketpair()
+        worker = os.fork()
+        if worker == 0:  # pragma: no cover - the child
+            mine.close()
+            code = 0
+            try:
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(N.ARB, "admit"))
+                    stack.enter_context(
+                        mock.patch.object(N, "SERVER_PID", os.getppid())
+                    )  # the test is the accept loop
+                    for name, value in patches.items():
+                        stack.enter_context(mock.patch.object(N, name, value))
+                    N.handle(theirs)
+            except BaseException:  # noqa: BLE001
+                code = 1
+            finally:
+                os._exit(code)
+        theirs.close()
+        self.addCleanup(mine.close)
+        return mine, worker
+
+    def ask(self, conn: socket.socket, pid: int, op: str = "facts") -> dict[str, Any]:
+        ino = self.SS.pidfs_inode(pid) or 1
+        proto.send_frame(conn, {"v": proto.PROTOCOL, "op": op, "pid": pid, "ino": ino})
+        return proto.recv_frame(conn)[0]
+
+    def ended(self, conn: socket.socket, worker: int) -> int:
+        """the connection is closed by the worker, which exits; its exit code"""
+        conn.settimeout(10)
+        with self.assertRaises(EOFError):
+            proto.recv_frame(conn)
+        return os.waitstatus_to_exitcode(os.waitpid(worker, 0)[1])
+
+    def target(self) -> subprocess.Popen[str]:
+        """a process of the asker's account that sets NoNewPrivs on itself when told (as goru-worker sandboxes itself)"""
+        code = "import ctypes,sys\nsys.stdin.readline()\nctypes.CDLL(None).prctl(38,1,0,0,0)\nprint('set',flush=True)\nsys.stdin.readline()\n"
+        p = subprocess.Popen(
+            [sys.executable, "-c", code],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        assert p.stdin is not None and p.stdout is not None
+        self.addCleanup(p.wait)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.stdin.close)
+        return p
+
+    def test_a_target_that_set_no_new_privs_since_is_seen_with_it_on_the_same_connection(
+        self,
+    ) -> None:
+        t = self.target()
+        stdin, stdout = t.stdin, t.stdout
+        assert stdin is not None and stdout is not None
+        conn, worker = self.serve()
+        first = self.ask(conn, t.pid)
+        self.assertEqual((first["ok"], first["nnp"]), (True, False))
+        stdin.write("\n")
+        stdin.flush()
+        self.assertEqual(stdout.readline().strip(), "set")
+        second = self.ask(conn, t.pid)
+        self.assertEqual((second["ok"], second["nnp"]), (True, True))
+        self.assertEqual(
+            os.waitpid(worker, os.WNOHANG), (0, 0)
+        )  # the one worker answered both: no fork per request
+        conn.shutdown(socket.SHUT_WR)
+        self.assertEqual(self.ended(conn, worker), 0)
+
+    def test_a_process_that_is_not_yours_is_one_refusal_and_the_connection_stays(
+        self,
+    ) -> None:
+        conn, worker = self.serve()
+        self.assertEqual(self.ask(conn, 1)["code"], "not-found")
+        self.assertTrue(self.ask(conn, os.getpid())["ok"])
+        conn.shutdown(socket.SHUT_WR)
+        self.assertEqual(self.ended(conn, worker), 0)
+
+    def test_another_operation_ends_the_connection(self) -> None:
+        conn, worker = self.serve()
+        self.assertTrue(self.ask(conn, os.getpid())["ok"])
+        self.assertEqual(self.ask(conn, os.getpid(), op="hello")["code"], "protocol")
+        self.assertEqual(self.ended(conn, worker), 0)
+
+    def test_an_asker_that_became_a_device_process_is_refused_and_the_connection_ends(
+        self,
+    ) -> None:
+        asker, real, seen = os.getpid(), N.cgroup_and_nnp, []
+
+        def nnp_from_the_second_reading(pid: int) -> tuple[str, bool]:
+            cgroup, nnp = real(pid)
+            if pid == asker:
+                seen.append(pid)
+                return cgroup, len(seen) > 1
+            return cgroup, nnp
+
+        conn, worker = self.serve(cgroup_and_nnp=nnp_from_the_second_reading)
+        self.assertTrue(self.ask(conn, os.getpid())["ok"])
+        self.assertEqual(self.ask(conn, os.getpid())["code"], "permission")
+        self.assertEqual(self.ended(conn, worker), 0)
+
+    def test_a_worker_whose_service_ended_serves_no_further_request(self) -> None:
+        conn, worker = self.serve(SERVER_PID=1)  # its accept loop is gone
+        self.assertTrue(
+            self.ask(conn, os.getpid())["ok"]
+        )  # the first request was taken while the service ran
+        proto.send_frame(
+            conn, {"v": proto.PROTOCOL, "op": "facts", "pid": os.getpid(), "ino": 1}
+        )
+        self.assertEqual(self.ended(conn, worker), 0)
+
+    def test_an_idle_connection_ends(self) -> None:
+        conn, worker = self.serve(FACTS_IDLE_S=0.2)
+        self.assertTrue(self.ask(conn, os.getpid())["ok"])
+        self.assertEqual(self.ended(conn, worker), 0)
+
+
+class AdminSettings(unittest.TestCase):
+    def test_the_warm_pool_policy_reaches_the_account_namespace(self) -> None:
+        # the runtime reads root's pool policy inside the namespace, whose /etc/frostline holds only what nsd copies
+        import frostline_warm_pool as W
+
+        self.assertEqual(W.WARM_POOL_FILE.parent, Path(N.ETC))
+        self.assertIn(W.WARM_POOL_FILE.name, N.ADMIN_FILES)
 
 
 if __name__ == "__main__":

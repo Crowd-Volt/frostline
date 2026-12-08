@@ -405,6 +405,9 @@ def build_parser(
             "_cache-kick"
         )  # canon4.24 (hidden): setup on an already set-up state starts the shared-cache build
         ck.add_argument("--app", required=True)
+    # (hidden) the warm pool's refill: the core's own step after a down asked for it
+    if wanted("_pool-refill"):
+        sub.add_parser("_pool-refill").add_argument("token")
     if wanted("_warm-app"):
         wa = sub.add_parser(
             "_warm-app"
@@ -448,7 +451,6 @@ def build_parser(
         )  # go-device-worker: back from the parked Go supervisor
         sv.add_argument("--resume-sha256", default=None)
         sv.add_argument("overlay_source", nargs="?", help=argparse.SUPPRESS)
-        sv.add_argument("--pool-refill", action="store_true", help=argparse.SUPPRESS)
     # tooling lane: every verb takes --timeout. A path verb takes it itself (`device list --deadline 2`), not the word that introduces it.
     parents = {"app", "state", "device", "net", "artifacts"}
     G.add_timeouts(

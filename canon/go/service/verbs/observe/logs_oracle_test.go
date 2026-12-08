@@ -189,8 +189,8 @@ func (h *worldHost) Where(dir model.GuestPath, name string) string {
 	return path.Join(dir.UnsafeGuestPath(), name)
 }
 
-func (h *worldHost) Liveness(int, string) status.Liveness {
-	return status.Liveness{BootID: h.w.Boot, Matches: h.alive}
+func (h *worldHost) Liveness(int, uint64) status.Liveness {
+	return status.Liveness{BootID: h.w.Boot, Runs: h.alive}
 }
 
 func (h *worldHost) Secrets() [][]byte {

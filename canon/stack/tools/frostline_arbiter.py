@@ -17,6 +17,7 @@ the member with no capability.
 
 import contextlib
 import fcntl
+import grp
 import json
 import os
 import pwd
@@ -1589,9 +1590,93 @@ def op_team_set(
         out["member"] = describe(created.pw_name, team["members"][created.pw_name]) | {
             "pin": prepare_member(created)
         }
+        out["processes"] = hide_processes()
     elif name is not None:
         out["member"] = describe(name, team["members"][name])
     return out
+
+
+# #2134: on a team box /proc is hidepid=invisible,gid=frostline-proc, so a member sees only its own dumpable processes. No account
+# and no process of a member holds the group (not even the core: root ruling 12-07, B'), and hide_processes refuses a group that has
+# members. The change is safe while devices run, so it needs no idle box and restarts nothing (MEASURED, sec-hardening-08: hidepid
+# off and on again under a live device, then look, tap, record, down): a device tree has its own procfs (D314) and the core asks the
+# namespace service about what the host mount hides from it.
+FSTAB = "/etc/fstab"
+MOUNTINFO = "/proc/self/mountinfo"
+PROC_GROUP = "frostline-proc"
+HIDEPID = "hidepid=invisible"  # with the group's gid=, what hide_processes sets
+
+
+def proc_options(mountinfo: str) -> set[str]:
+    """the super options of the host's /proc (the last mount on /proc wins)"""
+    found: set[str] = set()
+    for line in mountinfo.splitlines():
+        pre, sep, post = line.partition(" - ")
+        fields = pre.split()
+        if (
+            sep
+            and len(fields) > 4
+            and fields[4] == "/proc"
+            and post.split()[:1] == ["proc"]
+        ):
+            found = set(post.split()[2].split(",")) if len(post.split()) > 2 else set()
+    return found
+
+
+def proc_hidden(options: set[str], gid: int) -> bool:
+    return (
+        bool({"hidepid=invisible", "hidepid=2"} & options) and f"gid={gid}" in options
+    )
+
+
+def fstab_hiding(text: str, gid: int) -> str:
+    """fstab with one /proc line: the last /proc line's own options (nosuid, nodev, noexec...) kept, hidepid=invisible and the
+    group's gid set (any other /proc line goes)"""
+    keep, kept = [], ["defaults"]
+    for ln in text.splitlines():
+        if not ln.lstrip().startswith("#") and ln.split()[1:3] == ["/proc", "proc"]:
+            kept = [
+                o
+                for o in (ln.split() + ["defaults"])[3].split(",")
+                if not o.startswith(("hidepid=", "gid="))
+            ] or ["defaults"]
+        else:
+            keep.append(ln)
+    keep.append(f"proc /proc proc {','.join([*kept, HIDEPID, f'gid={gid}'])} 0 0")
+    return "\n".join(keep) + "\n"
+
+
+def hide_processes() -> str:
+    """Root: the box's /proc hidden between members (#2134), the mount first, then fstab, so a box never boots into a mount it
+    could not make. -> 'hidden' | 'already' | 'failed: WHY' (said, never raised: the team change it rides on is already saved)."""
+    if root_run(["/usr/sbin/groupadd", "--system", "-f", PROC_GROUP], 60).returncode:
+        return f"failed: could not make the {PROC_GROUP} group"
+    group = grp.getgrnam(PROC_GROUP)
+    members = [
+        *group.gr_mem,
+        *(p.pw_name for p in pwd.getpwall() if p.pw_gid == group.gr_gid),
+    ]
+    if members:  # a member of the group, supplementary or by its passwd entry, sees every process of the box
+        return f"failed: {PROC_GROUP} has members ({', '.join(members)}): each would see every process; remove them"
+    with open(MOUNTINFO) as f:
+        already = proc_hidden(proc_options(f.read()), group.gr_gid)
+    if not already:
+        done = root_run(
+            ["/usr/bin/mount", "-o", f"remount,{HIDEPID},gid={group.gr_gid}", "/proc"],
+            60,
+        )
+        if done.returncode:
+            return f"failed: could not remount /proc: {_last(done)}"
+    with open(FSTAB) as f:
+        text = f.read()
+    new = fstab_hiding(text, group.gr_gid)
+    if new != text:
+        tmp = FSTAB + ".frostline.tmp"
+        with open(tmp, "w") as f:
+            f.write(new)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, FSTAB)
+    return "already" if already else "hidden"
 
 
 def op_team_sync(
@@ -1663,7 +1748,12 @@ def op_team_sync(
             )  # a manager that does not answer is that member's, not the install's, to fix
             continue
         done.append(name)
-    return {"ok": True, "restarted": done, "skipped": skipped}
+    return {
+        "ok": True,
+        "restarted": done,
+        "skipped": skipped,
+        "processes": hide_processes(),
+    }
 
 
 ENROLL_ACTIONS = ("mint", "revoke")

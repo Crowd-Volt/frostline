@@ -42,11 +42,14 @@ anything of theirs. It does **not** hold for what a member can **see** about the
 Measured on a team box with one member as the victim and another as the observer (`canon/valtools/common/xaccount.py`, a
 canary-lite step), these are open in 0.1:
 
-- **Processes and command lines** (#2134). `/proc` is mounted without `hidepid`, so every account can list every other account's
-  processes and read their command lines and status: which apps a member runs, their run folders, and the launcher's arguments,
-  including the `--env NAME=VALUE` settings a launch passes to the app. Launch secrets (`up --secret-env`, `--secret-arg`,
-  `--secrets`) travel in a file the launcher reads and deletes, never on a command line. A `hidepid` mount
-  for team boxes is planned after 0.1; it needs changes in Frostline first, because the core also finds its own processes in `/proc`.
+- **Processes and command lines** (#2134), closed on team boxes. Making a team box (and every install on one) mounts `/proc` with
+  `hidepid=invisible,gid=frostline-proc`: a member lists and reads only its own processes, never another member's apps, run folders
+  or the launcher's arguments. The `frostline-proc` group has no member and no process holds it, not even the core: the core asks the
+  namespace service about its own processes the mount hides from it. The mount changes at once, with devices up or not, and nothing
+  restarts; `team box` says so when it could not. A device keeps a procfs of its own without `hidepid` (the runtime checks its own server's `/proc` entry, which `hidepid` would hide across Landlock domains), so app code inside a device can still list other members' processes; members' shells cannot. On a personal box `/proc` is left as the host has it: other host accounts can still list its processes. Launch secrets
+  (`up --secret-env`, `--secret-arg`, `--secrets`) travel in a file the launcher reads and deletes, never on a command line. A host
+  daemon that must list every account's processes and lacks `CAP_SYS_PTRACE` needs `SupplementaryGroups=frostline-proc` in a
+  drop-in; logind and polkit need none (measured: a member's ssh login gets its logind session, and polkit checks its processes).
 - **Resource usage** (#2124). The cgroup counters of every account's devices (CPU time, memory, pressure) and the device unit names
   are readable by every account, so a member can tell when another member's devices run and how hard. No one can change them.
 - **A device's mDNS listener** (#2135). Each device's `mdnsd` listens on UDP 5353 and two other ports on all interfaces. It answers

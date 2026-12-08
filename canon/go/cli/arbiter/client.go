@@ -280,18 +280,24 @@ func (c *Client) TeamSetMember(ctx context.Context, name string, slots *int, adm
 	return out, err
 }
 
-// TeamSetBox changes the box's slot cap (root) and returns the cap now in force. With first set, a personal box becomes a team
-// box: team.json is made with that account as its first administrator (`team box --slots N --admin NAME`).
-func (c *Client) TeamSetBox(ctx context.Context, boxSlots int, first string) (int, error) {
+// Box is the answer to a box change: the slot cap now in force and, when the box just became a team box, what became of its /proc
+// hiding (#2134: "hidden", "already" or "failed: WHY"; "" when the change made no team box).
+type Box struct {
+	Processes string `json:"processes"`
+	Slots     int    `json:"box_slots"`
+}
+
+// TeamSetBox changes the box's slot cap (root). With first set, a personal box becomes a team box: team.json is made with that
+// account as its first administrator (`team box --slots N --admin NAME`), and the box's /proc hides each member's processes from
+// the others.
+func (c *Client) TeamSetBox(ctx context.Context, boxSlots int, first string) (Box, error) {
 	fields := Fields{"box_slots": Int(boxSlots)}
 	if first != "" {
 		fields["init"] = String(first)
 	}
-	var out struct {
-		BoxSlots int `json:"box_slots"`
-	}
+	var out Box
 	err := c.decodeRoot(ctx, "team.set", fields, &out)
-	return out.BoxSlots, err
+	return out, err
 }
 
 func decodeInto(raw json.RawMessage, out any) error {

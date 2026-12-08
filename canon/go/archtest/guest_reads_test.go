@@ -31,7 +31,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/autopsy/folder_linux.go:mountID",                       // host: /proc says which mount a descriptor of the run folder is on
 		"adapters/autopsy/folder_linux.go:walk",                          // host: a path of a retained run, opened name by name without links
 		"adapters/hostfacts/report_linux.go:Stage",                       // host: a private temp file of the service, unlinked at once, handed back read-only
-		"adapters/hostfacts/control_linux.go:Dial",                       // host: the resident worker's host control socket
 		"adapters/hostfacts/control_linux.go:openControlDirectory",       // host: pins host state folders component by component, no links
 		"adapters/hostfacts/control_linux.go:nativeSupervisor",           // host: /proc of the host supervisor
 		"adapters/hostfacts/ref_frame_linux.go:refFrameDir",              // host: pins the host-recorded run directory
@@ -105,6 +104,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/workspacetest/proc.go:Cgroups",               // host: a test's own procfs fixture
 		"adapters/workspace/units_linux.go:hold",                         // host: /proc mount namespace and root of a device thread, held open for the check
 		"adapters/workspace/namespace_linux.go:standInVouched",           // host: the namespace service's vouch file and /proc of a device-unit process
+		"adapters/workspace/namespace_linux.go:vouchedStandIn",           // host: the namespace service's vouch file of the account's own stand-in
 		"adapters/workspace/written.go:Stamp",                            // host: lists a --same-path copy the core staged, before any device sees it
 		"adapters/workspace/written.go:Add",                              // host: a staged copy the device wrote (test --same-path-rw), through os.Root: no link leads out, plain one-name files
 		"adapters/workspace/workspace.go:sweepFolders",                   // host: lists the core-owned device root to remove what a stopped core left
@@ -335,9 +335,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadApps",           // host: the app registry folder (STATE/apps), bundle names only
 		"adapters/hostfacts/lifecycle_reads_linux.go:readRegistryPlist",  // host: a registry app Info.plist: no link, regular, at most 1 MiB, parsed by observe.ParseAppInfo (ruling 38 bounded parse)
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadDeviceTypes",    // host: the kit own device profiles
-		"adapters/appstore/install.go:teamBox",                           // host: root's namespace record of this account, a fixed path
+		"internal/teambox/teambox.go:Is",                                 // host: root's namespace record of this account, a fixed path
 		"adapters/hostfacts/settle_hold_linux.go:SettleHolder",           // host: the lock file a settle watch holds in its device's folder (the Python CLI waits on it)
-		"service/reconcile.go:procFiles",                                 // host: /proc of the host supervisor
 		"service/reconcile.go:HostBootID",                                // host: the kernel's boot id
 		"service/verbs.go:LoadManifest",                                  // host: the kit's verb manifests
 		"cli/serve/builds.go:LoadBuilds",                                 // host: the kit's own client-build pin files

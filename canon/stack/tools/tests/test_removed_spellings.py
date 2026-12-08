@@ -184,7 +184,6 @@ class SamePlans(unittest.TestCase):
             ],
         )
         self.assertEqual((result["ok"], result["count"]), (True, 2))
-        host._control_socket_call.assert_not_called()
         host.reset_mock()
         tap.run(tap.TapArgs(x=1.0, y=2.0, count=2, hold_ms=60), host)
         self.assertEqual(

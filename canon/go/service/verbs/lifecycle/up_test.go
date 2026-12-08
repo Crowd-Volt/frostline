@@ -14,6 +14,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/status"
+	"frostline/internal/events"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
@@ -148,7 +149,7 @@ func TestTheWaitEndsAtItsDeadlineWhenNothingChanges(t *testing.T) {
 	t.Parallel()
 	h := &Up{Sessions: emptySessions{}}
 	h.Now = time.Now
-	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc", Now: time.Now()} }
+	h.Judge = func() service.Judge { return service.Judge{Now: time.Now()} }
 	started := time.Now()
 	running, _ := h.follow(t.Context(), "d", &ports.Launch{Session: "s", WaitS: 0.3}, nil)
 	if running || time.Since(started) > 5*time.Second {
@@ -303,13 +304,17 @@ func (c *changingSessions) write(doc string) {
 func TestTheWaitEndsWhenTheRecordSaysReadyAndNotLater(t *testing.T) {
 	t.Parallel()
 	tUp := float64(time.Now().UnixNano()) / 1e9 // a launch with no supervisor yet is alive for a while: the wait follows it
-	sessions := &changingSessions{doc: fmt.Sprintf(`{"id":"s","state":"launching","t_up":%f,"supervisor_pid":%d,"supervisor_t":%f}`, tUp, os.Getpid(), tUp), changed: make(chan struct{})}
+	ino, ok := events.Inode(os.Getpid())        // the test process stands in for the supervisor
+	if !ok {
+		t.Fatal("no pidfs inode for the test process")
+	}
+	sessions := &changingSessions{doc: fmt.Sprintf(`{"id":"s","state":"launching","t_up":%f,"supervisor_pid":%d,"supervisor_ino":%d}`, tUp, os.Getpid(), ino), changed: make(chan struct{})}
 	h := &Up{Sessions: sessions}
 	h.Now = time.Now
-	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc", Now: time.Now()} }
+	h.Judge = func() service.Judge { return service.Judge{Now: time.Now()} }
 	go func() {
 		time.Sleep(40 * time.Millisecond)
-		sessions.write(fmt.Sprintf(`{"id":"s","state":"ready","t_up":%f,"supervisor_pid":%d,"supervisor_t":%f}`, tUp, os.Getpid(), tUp))
+		sessions.write(fmt.Sprintf(`{"id":"s","state":"ready","t_up":%f,"supervisor_pid":%d,"supervisor_ino":%d}`, tUp, os.Getpid(), ino))
 	}()
 	began := time.Now()
 	h.follow(t.Context(), "d", &ports.Launch{Session: "s", WaitS: 30}, nil)

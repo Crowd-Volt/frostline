@@ -5,13 +5,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +24,7 @@ type fixture struct {
 	core                              *fakeCore
 	textWait                          float64
 	conn                              net.Conn // shared by callV2
+	coreEnd                           int      // the core's end of the control channel
 	srv                               *ctrlServer
 	dev                               *ctrlDevice
 }
@@ -62,26 +60,83 @@ func (f *fixture) start(t *testing.T) { f.startScreen(t, 402, 874) }
 // startScreen starts the fixture's server for a display of w x h points.
 func (f *fixture) startScreen(t *testing.T, w, h float64) {
 	t.Helper()
-	dev, err := newCtrlDevice(map[string]any{"state": f.state, "socket_root": f.state, "key": f.key, "session_key": f.session, "core_socket": f.sock, "sid": "test", "t_up": 1.5,
+	dev, err := newCtrlDevice(map[string]any{"state": f.state, "key": f.key, "session_key": f.session, "core_socket": f.sock, "sid": "test", "t_up": 1.5,
 		"frames": f.frames, "text_timeout_s": f.textWait, "screen_w": w, "screen_h": h, "app_scale": 3.0})
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := startCtrlServer(f.state, f.key, f.key, dev.dispatch, dev.sample, dev.tickWatch)
+	f.dev = dev
+	t.Cleanup(dev.close)
+	f.serve(t, dev.dispatch, dev.sample, dev.tickWatch)
+}
+
+// serve starts a server on a new channel; the fixture keeps the core's end.
+func (f *fixture) serve(t *testing.T, dispatch ctrlDispatch, sample func() (uint64, bool), tick func() *tickWatch) *ctrlServer {
+	t.Helper()
+	channel := newChannel(t)
+	srv, err := startCtrlServer(channel[1], f.key, dispatch, sample, tick)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.srv, f.dev = srv, dev
-	t.Cleanup(func() { srv.close(); dev.close() })
+	f.coreEnd = channel[0]
+	if got := readStatus(t, f.coreEnd); got != ctrlServing {
+		t.Fatalf("the server's first channel message = %q, want serving", got)
+	}
+	f.srv = srv
+	t.Cleanup(srv.close)
+	return srv
 }
 
-func (f *fixture) address() string {
-	return filepath.Join(f.state, "control-socket", ctrlEndpointName(f.key))
+// newChannel is a control channel as the step makes it: [core end, supervisor end], both close-on-exec.
+func newChannel(t *testing.T) [2]int {
+	t.Helper()
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(fds[0]); _ = syscall.Close(fds[1]) })
+	return [2]int{fds[0], fds[1]}
 }
 
+// readStatus reads the server's next status byte on the core's end (2 s at most).
+func readStatus(t *testing.T, coreEnd int) byte {
+	t.Helper()
+	tv := syscall.NsecToTimeval(int64(2 * time.Second))
+	_ = syscall.SetsockoptTimeval(coreEnd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv)
+	var b [4]byte
+	n, _, err := syscall.Recvfrom(coreEnd, b[:], 0)
+	if err != nil || n != 1 {
+		t.Fatalf("no status byte on the channel: n=%d err=%v", n, err)
+	}
+	return b[0]
+}
+
+// attachOn sends one attach message on the core's end: body and the descriptors fds (closed here after sending).
+func attachOn(t *testing.T, coreEnd int, body []byte, fds ...int) {
+	t.Helper()
+	var oob []byte
+	if len(fds) > 0 {
+		oob = syscall.UnixRights(fds...)
+	}
+	if err := syscall.Sendmsg(coreEnd, body, oob, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, fd := range fds {
+		_ = syscall.Close(fd)
+	}
+}
+
+// dial is the core's Dial: a new stream socketpair, one end attached through the channel, the other returned.
 func (f *fixture) dial(t *testing.T) net.Conn {
 	t.Helper()
-	c, err := net.DialTimeout("unix", f.address(), 2*time.Second)
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachOn(t, f.coreEnd, []byte{ctrlAttach}, fds[1])
+	file := os.NewFile(uintptr(fds[0]), "ctrl-client")
+	c, err := net.FileConn(file)
+	_ = file.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,84 +390,11 @@ func TestWorkBeyondTheCapIsBusyBeforeAnythingRan(t *testing.T) {
 	wg.Wait()
 }
 
-func TestAPeerWithNoNewPrivsIsRefused(t *testing.T) {
-	f := newFixture(t)
-	f.start(t)
-	cmd := exec.Command(os.Args[0], "-test.run=^TestCtrlHelper$")
-	cmd.Env = append(os.Environ(), "FROSTLINE_CTRL_HELPER="+f.address())
-	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "refused") {
-		t.Fatalf("%v %s", err, out)
-	}
-}
-
-// TestCtrlHelper: in helper mode, set no_new_privs and ping; print whether it was answered.
-func TestCtrlHelper(t *testing.T) {
-	addr := os.Getenv("FROSTLINE_CTRL_HELPER")
-	if addr == "" {
-		t.Skip("helper mode only")
-	}
-	_, _, _ = syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0)
-	c, err := net.Dial("unix", addr)
-	if err != nil {
-		fmt.Println("refused (dial)")
-		return
-	}
-	if r := call(t, c, 1, "ping", map[string]any{}); r != nil {
-		fmt.Println("answered")
-		return
-	}
-	fmt.Println("refused")
-}
-
-func TestStaleEndpointsAreReclaimedAndForeignOnesKept(t *testing.T) {
-	f := newFixture(t)
-	dir := filepath.Join(f.state, "control-socket")
-	_ = os.Mkdir(dir, 0o700)
-	stale := filepath.Join(dir, strings.Repeat("a", 24)+".sock")
-	l, _ := net.Listen("unix", stale)
-	l.(*net.UnixListener).SetUnlinkOnClose(false)
-	_ = l.Close()
-	_ = os.Chmod(stale, 0o600)
-	old := time.Now().Add(-time.Minute)
-	_ = os.Chtimes(stale, old, old)
-	defer func(age time.Duration) { ctrlStaleAge = age }(ctrlStaleAge)
-	ctrlStaleAge = 0 // chmod set the ctime to now
-	foreign := filepath.Join(dir, "notes.txt")
-	_ = os.WriteFile(foreign, nil, 0o600)
-	f.start(t)
-	if _, err := os.Lstat(stale); err == nil {
-		t.Fatal("the dead supervisor's endpoint was kept")
-	}
-	if _, err := os.Lstat(foreign); err != nil {
-		t.Fatal("a foreign entry was removed")
-	}
-	f.srv.close()
-	if _, err := os.Lstat(f.address()); err == nil {
-		t.Fatal("the endpoint outlived the server")
-	}
-}
-
-func TestASymlinkedStateDirectoryIsRefused(t *testing.T) {
-	f := newFixture(t)
-	link := f.state + "-link"
-	_ = os.Symlink(f.state, link)
-	if _, err := startCtrlServer(link, f.key, f.key, nil, nil, nil); err == nil {
-		t.Fatal("served through a symlinked state directory")
-	}
-}
-
 // --- ported from the Python server's tests (test_ctrl_sock.py ControlSocket) ------------------------------------------
 
 func serveWith(t *testing.T, f *fixture, dispatch ctrlDispatch, sample func() (uint64, bool)) *ctrlServer {
 	t.Helper()
-	srv, err := startCtrlServer(f.state, f.key, f.key, dispatch, sample, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.srv = srv
-	t.Cleanup(srv.close)
-	return srv
+	return f.serve(t, dispatch, sample, nil)
 }
 
 func echo(method string, p map[string]json.RawMessage, _ time.Time, _ func() bool) (map[string]any, error) {
@@ -431,60 +413,6 @@ func ping(t *testing.T, f *fixture) {
 	t.Helper()
 	if r := call(t, f.dial(t), 99, "ping", map[string]any{}); r == nil || r["result"] == nil {
 		t.Fatalf("ping: %v", r)
-	}
-}
-
-func TestAPeerOfAnotherUIDIsRefused(t *testing.T) {
-	oldPeerUID := ctrlPeerUID
-	t.Cleanup(func() { ctrlPeerUID = oldPeerUID })
-	ctrlPeerUID = func() int { return os.Geteuid() + 1 }
-	f := newFixture(t)
-	serveWith(t, f, echo, nil)
-	refused(t, f.dial(t))
-}
-
-func TestStartupKeepsASymlinkOrForeignSocketAtItsName(t *testing.T) {
-	f := newFixture(t)
-	dir := filepath.Join(f.state, "control-socket")
-	_ = os.Mkdir(dir, 0o700)
-	target := filepath.Join(f.state, "protected")
-	_ = os.WriteFile(target, []byte("keep"), 0o600)
-	_ = os.Symlink(target, f.address())
-	if _, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
-		t.Fatal("replaced a symlink")
-	}
-	if b, _ := os.ReadFile(target); string(b) != "keep" {
-		t.Fatal("the symlink target changed")
-	}
-	_ = os.Remove(f.address())
-	l, err := net.Listen("unix", f.address())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = l.Close() }()
-	before, _ := os.Lstat(f.address())
-	if _, err := startCtrlServer(f.state, f.key, f.key, echo, nil, nil); err == nil {
-		t.Fatal("replaced a foreign socket")
-	}
-	if after, _ := os.Lstat(f.address()); !os.SameFile(before, after) {
-		t.Fatal("the foreign socket was replaced")
-	}
-}
-
-func TestTeardownKeepsAForeignReplacement(t *testing.T) {
-	f := newFixture(t)
-	srv := serveWith(t, f, echo, nil)
-	_ = os.Remove(f.address())
-	l, err := net.Listen("unix", f.address())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = l.Close() }()
-	l.(*net.UnixListener).SetUnlinkOnClose(false)
-	replacement, _ := os.Lstat(f.address())
-	srv.close()
-	if after, err := os.Lstat(f.address()); err != nil || !os.SameFile(replacement, after) {
-		t.Fatal("teardown removed a foreign replacement")
 	}
 }
 
@@ -525,59 +453,6 @@ func TestPartialFramesAndIdlePeersDoNotPoisonOthers(t *testing.T) {
 	_, _ = stalled.Write([]byte{0})
 	refused(t, stalled)
 	ping(t, f)
-}
-
-func TestRefusedPeersCostNoSlot(t *testing.T) {
-	f := newFixture(t)
-	srv := serveWith(t, f, echo, nil)
-	cmd := exec.Command(os.Args[0], "-test.run=^TestCtrlFlood$")
-	cmd.Env = append(os.Environ(), "FROSTLINE_CTRL_FLOOD="+f.address(), "FROSTLINE_CTRL_FLOOD_N="+strconv.Itoa(ctrlMaxClients*3))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
-	srv.mu.Lock()
-	held := len(srv.conns)
-	srv.mu.Unlock()
-	if held != 0 {
-		t.Fatalf("%d slots held by refused peers", held)
-	}
-	ping(t, f)
-}
-
-// TestCtrlFlood: in helper mode, set no_new_privs and open N connections, each waiting to be closed.
-func TestCtrlFlood(t *testing.T) {
-	addr := os.Getenv("FROSTLINE_CTRL_FLOOD")
-	if addr == "" {
-		t.Skip("helper mode only")
-	}
-	_, _, _ = syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0)
-	n, _ := strconv.Atoi(os.Getenv("FROSTLINE_CTRL_FLOOD_N"))
-	for range n {
-		c, err := net.Dial("unix", addr)
-		if err != nil {
-			continue
-		}
-		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
-		_, _ = c.Read(make([]byte, 1))
-		_ = c.Close()
-	}
-}
-
-func TestOnePeerCannotHoldEverySlot(t *testing.T) {
-	if ctrlMaxPerPeer >= ctrlMaxClients {
-		t.Fatal("the per-peer cap must leave slots for others")
-	}
-	f := newFixture(t)
-	serveWith(t, f, echo, nil)
-	held := make([]net.Conn, ctrlMaxPerPeer)
-	for i := range held {
-		held[i] = f.dial(t)
-		call(t, held[i], i+1, "ping", map[string]any{}) // accepted and counted before the next dial
-	}
-	refused(t, f.dial(t))
-	if r := call(t, held[0], 50, "ping", map[string]any{}); r == nil {
-		t.Fatal("a held connection stopped working")
-	}
 }
 
 func TestCallsGetADeadlineAndCloseWaitsForThem(t *testing.T) {
@@ -629,45 +504,6 @@ func TestGuestShapedResultsAreRefused(t *testing.T) {
 	}
 }
 
-func TestAFreshEndpointIsKeptAndTheReclaimIsBounded(t *testing.T) {
-	f := newFixture(t)
-	dir := filepath.Join(f.state, "control-socket")
-	_ = os.Mkdir(dir, 0o700)
-	stale := func(name string) string {
-		p := filepath.Join(dir, name)
-		l, err := net.Listen("unix", p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		l.(*net.UnixListener).SetUnlinkOnClose(false)
-		_ = l.Close()
-		_ = os.Chmod(p, 0o600)
-		return p
-	}
-	young := stale(strings.Repeat("a", 24) + ".sock")
-	serveWith(t, f, echo, nil).close() // the default age: just bound, too young to judge
-	if _, err := os.Lstat(young); err != nil {
-		t.Fatal("a fresh endpoint was reclaimed")
-	}
-	_ = os.Remove(young)
-	many := []string{}
-	for n := 10; n < 20; n++ {
-		many = append(many, stale(fmt.Sprintf("%024x.sock", n)))
-	}
-	defer func(age time.Duration, rm int) { ctrlStaleAge, ctrlStaleRemove = age, rm }(ctrlStaleAge, ctrlStaleRemove)
-	ctrlStaleAge, ctrlStaleRemove = 0, 3
-	serveWith(t, f, echo, nil)
-	gone := 0
-	for _, p := range many {
-		if _, err := os.Lstat(p); err != nil {
-			gone++
-		}
-	}
-	if gone != 3 {
-		t.Fatalf("%d removed, want the bound 3", gone)
-	}
-}
-
 // --- present_wait ends on DisplayHost's display.tick (E0c r2) ---------------------------------------------------------
 
 // tickFixture serves a device whose present page holds count 10 and whose display.tick exists; the sample calls are counted.
@@ -686,18 +522,15 @@ func tickFixture(t *testing.T) (*fixture, *atomic.Int64, func(count uint64)) {
 	if err := os.WriteFile(tickPath, make([]byte, 8), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dev, err := newCtrlDevice(map[string]any{"state": f.state, "socket_root": f.state, "key": f.key, "session_key": f.session, "core_socket": f.sock, "sid": "test", "t_up": 1.5,
+	dev, err := newCtrlDevice(map[string]any{"state": f.state, "key": f.key, "session_key": f.session, "core_socket": f.sock, "sid": "test", "t_up": 1.5,
 		"frames": f.frames, "text_timeout_s": f.textWait, "screen_w": 402.0, "screen_h": 874.0, "app_scale": 3.0})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int64
-	srv, err := startCtrlServer(f.state, f.key, f.key, dev.dispatch, func() (uint64, bool) { calls.Add(1); return dev.sample() }, dev.tickWatch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.srv, f.dev = srv, dev
-	t.Cleanup(func() { srv.close(); dev.close() })
+	f.dev = dev
+	t.Cleanup(dev.close)
+	f.serve(t, dev.dispatch, func() (uint64, bool) { calls.Add(1); return dev.sample() }, dev.tickWatch)
 	bump := func(count uint64) { // DisplayHost: the count into the page, then the hint
 		pg, err := os.OpenFile(presentPath, os.O_RDWR, 0)
 		if err != nil {

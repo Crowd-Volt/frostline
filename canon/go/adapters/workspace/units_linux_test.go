@@ -57,7 +57,7 @@ func (b *deviceBox) cgroupFile(group, name string) string {
 	return filepath.Join(b.proc, "self", "root", "sys", "fs", "cgroup", group, name)
 }
 
-func (b *deviceBox) check() error { return CheckNamespaces(b.proc, "/state/core-io", 1000) }
+func (b *deviceBox) check() error { return CheckNamespaces(b.proc, "/state/core-io", 1000, nil) }
 
 func (b *deviceBox) admits() {
 	b.t.Helper()
@@ -182,13 +182,13 @@ func TestAClosedCgroupRefusesOnlyWhereItCouldHideADevice(t *testing.T) {
 			must(t, os.MkdirAll(path, 0o700))
 			must(t, os.Chmod(path, 0))
 			t.Cleanup(func() { must(t, os.Chmod(path, 0o700)) }) //nolint:gosec // restore the fixture directory
-			err := CheckNamespaces(box.proc, "/state/core-io", uid)
+			err := CheckNamespaces(box.proc, "/state/core-io", uid, nil)
 			if tc.refused && !errors.Is(err, errUnmaskedCoreIO) || !tc.refused && err != nil {
 				t.Fatalf("refused=%t, got %v", tc.refused, err)
 			}
 			// The fixture's directories are another account's to a core of any other: one member of a box cannot refuse every
 			// other's staging with what it closes.
-			must(t, CheckNamespaces(box.proc, "/state/core-io", uid+1))
+			must(t, CheckNamespaces(box.proc, "/state/core-io", uid+1, nil))
 		})
 	}
 }

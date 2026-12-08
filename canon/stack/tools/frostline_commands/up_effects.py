@@ -15,7 +15,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+import frostline_guard as GUARD
 import frostline_labels as LBL
+import frostline_sessions as SS
 import frostline_stats as ST
 
 from . import up_plan as plan
@@ -1105,16 +1107,25 @@ def start_supervisor(
         assert overlay_expected is not None
         env.update(overlay.worker_environment(overlay_expected))
         supervisor_argv.append(str(overlay_source))
-    proc = subprocess.Popen(
-        supervisor_argv,
-        stdin=subprocess.DEVNULL,
-        stdout=log,
-        stderr=log,
-        start_new_session=True,
-        pass_fds=(lock_fd,) + ((host_fd,) if host_fd is not None else ()),
-        env=env,
-        preexec_fn=pin,
-    )
+    channel = (
+        GUARD.new_channel()
+    )  # the core's control channel to this supervisor (frostline_guard)
+    try:
+        proc = subprocess.Popen(
+            supervisor_argv,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+            pass_fds=(lock_fd,)
+            + ((host_fd,) if host_fd is not None else ())
+            + GUARD.supervisor_spawn(channel, env),
+            env=env,
+            preexec_fn=pin,
+        )
+    except BaseException:
+        GUARD.return_channel(channel, 0, None)
+        raise
     a._pending_launch_secrets = None  # the supervisor owns the file from here
     os.close(
         lock_fd
@@ -1124,9 +1135,20 @@ def start_supervisor(
     a._locks.clear()
     a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (_trace_abort)
     s["supervisor_pid"] = proc.pid
+    s["supervisor_ino"] = SS.pidfs_inode(
+        proc.pid
+    )  # an unreaped child keeps its pid: no other task can hold it yet
+    GUARD.return_channel(channel, proc.pid, s["supervisor_ino"])
     s["supervisor_t"] = time.time()
     host.write_session(
-        s, fields=("supervisor_pid", "bg_frozen", "supervisor_t", "bg_stopped")
+        s,
+        fields=(
+            "supervisor_pid",
+            "supervisor_ino",
+            "bg_frozen",
+            "supervisor_t",
+            "bg_stopped",
+        ),
     )
     return proc, cache_warning
 

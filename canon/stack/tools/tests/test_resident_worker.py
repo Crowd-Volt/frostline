@@ -317,10 +317,15 @@ os.environ['T_LOCK_FD'] = str(lock)
 runsh = subprocess.Popen(['sh', '-c', 'cd %s; while :; do if [ -e GO ]; then rm GO; sleep 2.5 & a=$!; echo $a > frames/client-pid.txt; '
                           'wait $a; rm -f frames/client-pid.txt; fi; sleep 0.05; done' % T])
 open(os.path.join(T, 'runsh.pid'), 'w').write(str(runsh.pid))
-# r4: a frame monitor stand-in (stop_run's exact argv elements) and one that only shares two of them
-MON = [os.path.join(T, 'tools/monitor.py'), os.path.join(T, 'p'), os.path.join(T, 'run/run')]
-mon = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', *MON])
-other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', *MON[:2], MON[2] + 'x'])
+# r4: a frame monitor stand-in that names itself in the run folder (pid + pidfs inode, as monitor.py does), and a process the
+# file does not name
+MON = os.path.join(T, 'run', 'run')
+os.makedirs(MON, exist_ok=True)
+mon = subprocess.Popen([sys.executable, '-c', 'import sys, time; sys.path.insert(0, sys.argv[1]); import frostline_sessions as SS; '
+                        'SS.write_identity(sys.argv[2]); time.sleep(60)', os.path.dirname(FR.__file__), MON])
+other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+while not os.path.exists(os.path.join(MON, 'monitor.id')):
+    time.sleep(0.01)
 open(os.path.join(T, 'monitor.pid'), 'w').write(str(mon.pid))
 open(os.path.join(T, 'other.pid'), 'w').write(str(other.pid))
 frames = os.path.join(T, 'frames')

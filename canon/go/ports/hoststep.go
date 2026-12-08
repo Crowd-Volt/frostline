@@ -29,13 +29,13 @@ type RunLimitsResult struct {
 	GuestPartial bool
 }
 
-// StatusHost is what status reads of the host: the selected session, the supervisor's /proc entry, the bounds
+// StatusHost is what status reads of the host: the selected session, the supervisor's liveness (its pidfs inode), the bounds
 // the run hit, the kit's release and whether a caller's locale is installed.
 type StatusHost interface {
 	// Session is the session of a device ("solo" is the solo one). An absent session wraps os.ErrNotExist.
 	Session(ctx context.Context, device string) (StatusSession, error)
-	// Liveness is the supervisor's /proc entry and the boot's id.
-	Liveness(pid int, id string) status.Liveness
+	// Liveness is the supervisor's liveness by its pidfs inode (events.Runs) and the boot's id.
+	Liveness(pid int, ino uint64) status.Liveness
 	// Limits reads the bounds the run hit.
 	Limits(ctx context.Context, run string, appRun, frames model.GuestPath) (RunLimitsResult, error)
 	// Kit is the kit's release, nil when it names none.

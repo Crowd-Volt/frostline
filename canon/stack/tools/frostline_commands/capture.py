@@ -290,10 +290,15 @@ def _record(
         entry = sys.argv[1:step]  # the global flags the step was given
         cli = [sys.executable, "-B", str(Path(host.entry_file).resolve())]
         argv = [*cli, *entry, "_record-capture", "run", "--argv", json.dumps(words)]
-        worker_env = dict(
-            os.environ,
-            FROSTLINE_RECORD_WORKER="1",
-            FROSTLINE_RECORD_SESSION=s["id"],
+        import frostline_guard as G
+
+        worker_env = G.worker_env(  # a worker of its own: dumpable, holding only its take (frostline_guard)
+            "record",
+            dict(
+                os.environ,
+                FROSTLINE_RECORD_WORKER="1",
+                FROSTLINE_RECORD_SESSION=s["id"],
+            ),
         )
         if core_work:
             worker_env["FROSTLINE_CORE_IO_DIR"] = core_work

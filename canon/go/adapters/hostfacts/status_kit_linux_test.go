@@ -9,13 +9,25 @@ import (
 	"time"
 
 	"frostline/domain/status"
+	"frostline/internal/events"
 )
 
-func TestSupervisorLivenessReadsProc(t *testing.T) {
-	if l := SupervisorLiveness(os.Getpid(), "no-such-session"); !l.Running || l.Matches || l.InExec || l.BootID == "" {
+// TestSupervisorLivenessKnowsTheTaskByItsInode: this process runs under its own pidfs inode, under no other and not as pid 0.
+func TestSupervisorLivenessKnowsTheTaskByItsInode(t *testing.T) {
+	ino, ok := events.Inode(os.Getpid())
+	if !ok {
+		t.Fatal("no pidfs inode for this process")
+	}
+	if l := SupervisorLiveness(os.Getpid(), ino); !l.Runs || l.BootID == "" {
 		t.Fatalf("this process: %+v", l)
 	}
-	if l := SupervisorLiveness(0, "s1"); l.Running || l.Matches || l.InExec {
+	if l := SupervisorLiveness(os.Getpid(), ino+1); l.Runs {
+		t.Fatalf("another inode: %+v", l)
+	}
+	if l := SupervisorLiveness(os.Getpid(), 0); l.Runs { // a record with a pid and no inode names no supervisor
+		t.Fatalf("inode 0: %+v", l)
+	}
+	if l := SupervisorLiveness(0, ino); l.Runs {
 		t.Fatalf("pid 0: %+v", l)
 	}
 }
@@ -89,34 +101,41 @@ func TestReadProfilesPastTheBoundStillAnswers(t *testing.T) {
 }
 
 // BUG-up-failed-no-reason, on the host: a supervisor that goes through execve (as it does when it parks as the Go worker, just
-// after ready) is alive in every read of /proc, including the reads that land inside an execve, where its command line is
-// empty. The fake supervisor is a script named frostline.py that execs itself in a loop with `_supervise SID`.
+// after ready) is alive in every read, including the reads that land inside an execve: the pidfs inode its record names is
+// the same before, during and after one. The fake supervisor is a script that execs itself in a loop.
 func TestASupervisorInExecveIsAliveInEveryRead(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "frostline.py")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec \"$0\" \"$@\"\n"), 0o700); err != nil { //nolint:gosec // the test's own script
+	execs := filepath.Join(dir, "execs")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho >> \"$EXECS\"\nexec \"$0\" \"$@\"\n"), 0o700); err != nil { //nolint:gosec // the test's own script
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), script, "_supervise", "s1") //nolint:gosec // the test's own script
+	cmd.Env = append(os.Environ(), "EXECS="+execs)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	sess := &status.Session{ID: "s1", State: "ready", PID: cmd.Process.Pid, Run: "/r"} // no supervisor_t: past the grace window
-	inExec, reads := 0, 0
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline) && inExec < 20; reads++ {
-		l := SupervisorLiveness(cmd.Process.Pid, "s1")
+	ino, ok := events.Inode(cmd.Process.Pid)
+	if !ok {
+		t.Fatal("no pidfs inode for the fake supervisor")
+	}
+	sess := &status.Session{ID: "s1", State: "ready", PID: cmd.Process.Pid, Ino: ino, Run: "/r"}
+	reads := 0
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); reads++ {
+		l := SupervisorLiveness(cmd.Process.Pid, ino)
 		sess.BootID = l.BootID
 		now := float64(time.Now().UnixNano()) / 1e9
-		if l.InExec {
-			inExec++
-		}
 		if got := status.Build(&status.Inputs{Session: sess, Liveness: l, Now: now}); got.State != "ready" {
 			t.Fatalf("read %d (%+v): state %s reason %s", reads, l, got.State, got.Reason)
 		}
 	}
-	t.Logf("%d reads, %d inside an execve", reads, inExec)
-	if inExec == 0 {
-		t.Skipf("no read landed inside an execve in %d reads; the race was not exercised", reads)
+	n := 0
+	if b, err := os.ReadFile(execs); err == nil { //nolint:gosec // the test's own file
+		n = len(b)
+	}
+	t.Logf("%d reads over %d execs", reads, n)
+	if n < 10 {
+		t.Fatalf("only %d execs in the window: the reads did not race an execve", n)
 	}
 }

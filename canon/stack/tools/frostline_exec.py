@@ -66,26 +66,22 @@ _SLOT_RECORD = {}
 
 
 def slot_record(statedir, i, **fields):
-    """lab 4 t86: who holds exec slot I (pid + its /proc start time), so `down` can end a stuck exec by exact PID.
-    No fields: the record is removed (the slot is being released)."""
+    """lab 4 t86: who holds exec slot I (pid + its pidfs inode), so `down` can end a stuck exec by a pidfd of that very process:
+    the holder is a core step, not dumpable, and a team box's hidepid=invisible hides it from every /proc read of its account
+    (#2134 B'). No fields: the record is removed (the slot is being released)."""
+    import frostline_sessions as SS  # here: the CLI's start does not pay for it
+
     p = Path(statedir) / 'exec-slots' / ('%d.json' % i)
     if not fields:
         _SLOT_RECORD.pop(i, None)
         with contextlib.suppress(OSError):
             p.unlink()
         return
-    rec = _SLOT_RECORD.setdefault(i, {'pid': os.getpid(), 'start': proc_start(os.getpid())})
+    rec = _SLOT_RECORD.setdefault(i, {'pid': os.getpid(), 'ino': SS.pidfs_inode(os.getpid())})
     rec.update(fields)
     tmp = p.with_name('.%d.json.%d' % (i, os.getpid()))
     tmp.write_text(json.dumps(rec))
     os.replace(tmp, p)
-
-
-def proc_start(pid):
-    try:
-        return int(open('/proc/%d/stat' % pid).read().rsplit(')', 1)[1].split()[19])
-    except (OSError, ValueError, IndexError):
-        return None
 
 
 SPAWN_SUMMARY = 'run one simulator command-line tool on an up device'

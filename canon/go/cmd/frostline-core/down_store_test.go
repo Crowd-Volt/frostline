@@ -8,9 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -75,22 +73,19 @@ func realStore(t *testing.T, ready bool) (down *lifecycleverbs.Down, sessions *l
 			t.Fatalf("the runner's ready: %v %v", wrote, err)
 		}
 	}
-	proc := t.TempDir() // a supervisor is alive while its command line is there
-	if err := os.MkdirAll(filepath.Join(proc, "4242"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(proc, "4242", "cmdline"), []byte("python\x00frostline.py\x00_supervise\x00s1\x00"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	gone := false // the supervisor (pid 4242) runs until down sees it exit
 	steps = &stopsOnly{}
 	down = &lifecycleverbs.Down{Stopper: steps, Sessions: sessions,
 		Reads: lifecycleverbs.Reads{
-			Judge: func() service.Judge { return service.Judge{Procfs: proc, Now: time.Unix(1100, 0)} },
-			Now:   func() time.Time { return time.Unix(1100, 0) },
+			Judge: func() service.Judge {
+				return service.Judge{Runs: func(pid int, _ uint64) bool { return pid == 4242 && !gone }, Now: time.Unix(1100, 0)}
+			},
+			Now: func() time.Time { return time.Unix(1100, 0) },
 		},
 		Claim: func(context.Context, string, time.Duration) (func(), error) { return func() {}, nil },
-		Exit: func(_ context.Context, pid int, _ time.Duration) (bool, error) {
-			return true, os.RemoveAll(filepath.Join(proc, strconv.Itoa(pid)))
+		Exit: func(context.Context, int, time.Duration) (bool, error) {
+			gone = true
+			return true, nil
 		}}
 	return down, sessions, steps
 }

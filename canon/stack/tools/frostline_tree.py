@@ -26,13 +26,31 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from frostline_ctrl_sock import directory_fd
-
 LIMIT = 128 * 1024
 MAX_JSON_DEPTH = 8
 PR_SET_DUMPABLE = 4
 PR_SET_NO_NEW_PRIVS = 38
 HANDOFF_LIMIT = 1 << 20
+
+
+@contextlib.contextmanager
+def directory_fd(path: str | os.PathLike[str]) -> Generator[int, None, None]:
+    """Anchor an absolute directory without resolving any symlink component."""
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("expected an absolute directory")
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        for component in path.parts[1:]:
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
 HANDOFF_SEALS = fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
 TOOLS = Path(__file__).resolve().parent
 TEST_ENV = (

@@ -150,52 +150,6 @@ func TestRefusedCapturesLeakNoDescriptors(t *testing.T) {
 
 // --- #1422 thread inspection (VERIFY-1434 check 2) ---
 
-func threadFixture(t *testing.T) (string, func(tid, nnp string)) {
-	root := t.TempDir()
-	task := filepath.Join(root, "42", "task")
-	mk := func(tid, nnp string) {
-		_ = os.MkdirAll(filepath.Join(task, tid), 0o755)
-		_ = os.WriteFile(filepath.Join(task, tid, "status"), []byte("Name:\tx\nNoNewPrivs:\t"+nnp+"\n"), 0o644)
-	}
-	mk("42", "0")
-	old := procRoot
-	procRoot = root
-	t.Cleanup(func() { procRoot, taskHook, retryHook = old, nil, nil })
-	return task, mk
-}
-
-func TestPersistentThreadChurnIsRefusedAfterFiveInspections(t *testing.T) {
-	_, mk := threadFixture(t)
-	n := 0
-	taskHook = func() { n++; mk(fmt.Sprint(100+n), "0") } // a new thread during every inspection
-	if nativeProcess(42) {
-		t.Fatal("a task list that never settled was admitted")
-	}
-	if n != 5 {
-		t.Fatalf("%d inspections, want 5", n)
-	}
-}
-
-func TestAVanishedThreadIsInspectedAgainAndAdmitted(t *testing.T) {
-	task, mk := threadFixture(t)
-	_ = os.MkdirAll(filepath.Join(task, "43"), 0o755) // listed, but its status is gone (the thread ended)
-	retryHook = func(int) { _ = os.RemoveAll(filepath.Join(task, "43")) }
-	if !nativeProcess(42) {
-		t.Fatal("a peer whose ended thread disappeared on the next inspection was refused")
-	}
-	_ = mk
-}
-
-func TestARefusedInspectionIsNotRetried(t *testing.T) {
-	_, mk := threadFixture(t)
-	mk("43", "1") // a sandboxed thread
-	retries := 0
-	retryHook = func(int) { retries++ }
-	if nativeProcess(42) || retries != 0 {
-		t.Fatalf("admitted=%v after %d retries; a refusal must end the check", !true, retries)
-	}
-}
-
 // selfNoNewPrivs reads true in a process that set NoNewPrivs (the server's own check; not stubbable).
 func TestSelfNoNewPrivsSeesTheFlag(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestSelfNNPHelper$")

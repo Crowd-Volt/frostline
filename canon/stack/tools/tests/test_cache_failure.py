@@ -177,9 +177,9 @@ class CacheFailure(unittest.TestCase):
         session_id = 'bgcache-20261125T102600'
         session = self.root / 'devices' / F.BG_DEVICE / 'session.json'
         session.parent.mkdir(parents=True)
-        prior = dict({'id': session_id, 'state': 'ready', 'supervisor_pid': 42, 'variant': '', 'app': {'source': CANARY_WARM_APP}},
-                     **(session_extra or {}))
         cli = supervisor_cli or str(Path(F.CLI_FILE).resolve()).encode()
+        prior = dict({'id': session_id, 'state': 'ready', 'supervisor_pid': 42, 'variant': '', 'app': {'source': CANARY_WARM_APP},
+                      'supervisor_cli': cli.decode()}, **(session_extra or {}))
         busy = {'ok': False, 'cmd': 'up', 'error': 'busy', 'session': session_id, 'message': CANARY_BUSY}
         looks = iter(alive)
         pending = [during]
@@ -199,8 +199,7 @@ class CacheFailure(unittest.TestCase):
 
         if early:
             SSF.put(session, prior)
-        with (mock.patch.object(F, 'pid_argv', return_value=[cli, b'_supervise', session_id.encode()]),
-              mock.patch.object(F, 'supervisor_alive', side_effect=look),
+        with (mock.patch.object(F, 'supervisor_alive', side_effect=look),
               mock.patch.object(F, 'ADOPT_POLL_S', 0.01),
               mock.patch.object(F, '_bg_launch', side_effect=launch) as launched,
               mock.patch.object(F, '_launch_caches', return_value={'dyld_cache': cache} if cache else {}),
@@ -540,7 +539,8 @@ class CacheFailure(unittest.TestCase):
             ran.append('up')
             ups[0] += 1
             if orphan_after is not None and ups[0] >= orphan_after:
-                SSF.put(session, {'id': orphan, 'state': 'ready', 'supervisor_pid': 42, 'variant': '', 'app': {'source': CANARY_WARM_APP},
+                SSF.put(session, {'id': orphan, 'state': 'ready', 'supervisor_pid': 42, 'supervisor_cli': cli.decode(), 'variant': '',
+                                  'app': {'source': CANARY_WARM_APP},
                                   'bound_end': F.time.time() + 1380})
             reply = next(answers, None)
             if reply is not None:
@@ -550,7 +550,6 @@ class CacheFailure(unittest.TestCase):
 
         cli = str(Path(F.CLI_FILE).resolve()).encode()
         with (mock.patch.object(F, '_bg_launch', side_effect=launch), mock.patch.object(F, 'own_app_run', return_value=runtime_run),
-              mock.patch.object(F, 'pid_argv', return_value=[cli, b'_supervise']),
               mock.patch.object(F, 'supervisor_alive', return_value=True), mock.patch.object(F, 'ADOPT_POLL_S', 0.01),
               mock.patch.object(F, '_launch_caches', return_value={'dyld_cache': cache or {'state': 'admitted', 'key': 'k1'}}),
               mock.patch.object(F, '_ls_pending', return_value=False), mock.patch.object(F, '_bg_restale_drain', return_value=None),

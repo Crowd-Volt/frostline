@@ -991,9 +991,10 @@ if [ "$arch" = aarch64 ]; then
   elif [ -n "$cpumiss" ]; then bad "cpu features" "CPU part ${cpupart:-?} lacks:$cpumiss (needs ARMv8.4 at Apple M1 level: Neoverse N2/V2 or newer, e.g. Azure Dpsv6, AWS Graviton4; Graviton2, Ampere Altra and Cortex-A7x boards cannot run Frostline)"
   else ok "cpu features" "ilrcpc jscvt (part ${cpupart:-?})"; fi
 fi
-# /proc hidepid (noaccess, invisible, ptraceable) hides this kit's non-dumpable steps from the account's own core, which then refuses
-# them: setup, up, look, record and down fail (MEASURED, sec-hardening-08). The mount's gid= group is exempt. `frostline doctor` has
-# the same row (canon/go/adapters/pyruntime/prochiding.go). proc_hiding MOUNTINFO GID...: the hidepid value that hides, or nothing.
+# /proc hidepid (noaccess, invisible, ptraceable) hides this kit's non-dumpable steps from the account's own core. Under invisible the
+# core asks the namespace service about them (#2134 B'); under noaccess or ptraceable it refuses them: setup, up, look, record and
+# down fail. The mount's gid= group is exempt. `frostline doctor` has the same row (canon/go/adapters/pyruntime/prochiding.go).
+# proc_hiding MOUNTINFO GID...: the hidepid value that hides, or nothing.
 proc_hiding() {
   local info=$1; shift
   awk -v groups=" $* " '$5 == "/proc" { split($0, p, " - "); split(p[2], f, " "); if (f[1] == "proc") o = f[3] }
@@ -1003,8 +1004,11 @@ proc_hiding() {
           if (h != "" && h != "0" && h != "off" && (h == "ptraceable" || h == "4" || index(groups, " " g " ") == 0)) print h }' "$info"
 }
 hide=$(proc_hiding /proc/self/mountinfo $(id -G "$ACCOUNT" 2>/dev/null) 2>/dev/null || true)   # unreadable: doctor says it later
-if [ -z "$hide" ]; then ok "proc hiding" "none for $ACCOUNT"
-else bad "proc hiding" "/proc is mounted hidepid=$hide: it hides this kit's own steps from $ACCOUNT's core, which refuses them (setup, up, look, record and down fail): sudo mount -o remount,hidepid=off /proc and take hidepid off the /proc line in /etc/fstab (every account then lists every process), or (not for ptraceable) add $ACCOUNT to the mount's gid= group and restart its user manager (it then sees every process)"; fi
+case "$hide" in
+  "") ok "proc hiding" "none for $ACCOUNT" ;;
+  invisible|2) ok "proc hiding" "hidepid=$hide" ;;
+  *) bad "proc hiding" "/proc is mounted hidepid=$hide: it hides this kit's own steps from $ACCOUNT's core, which refuses them (setup, up, look, record and down fail): sudo mount -o remount,hidepid=invisible /proc and use hidepid=invisible on the /proc line in /etc/fstab, or (not for ptraceable) add $ACCOUNT to the mount's gid= group and restart its user manager (it then sees every process)" ;;
+esac
 ps=$(getconf PAGESIZE); [ "$ps" = 4096 ] && ok "page size" "$ps" || bad "page size" "$ps (needs 4 KiB pages; 16K/64K kernels can't run Darling arm64)"
 ncpu=$(nproc --all)
 if [ "$ncpu" -ge 4 ]; then ok "cpus" "$ncpu"
@@ -1457,6 +1461,38 @@ CORE_HOLD_SH='set -e
 install -d -o root -g root -m 0755 /etc/frostline
 install -o root -g root -m 0644 /dev/null /etc/frostline/core-switch.lock'
 hold_core() { sh -c "$CORE_HOLD_SH" && { user_ctl stop frostline-core.socket frostline-core.service >/dev/null 2>&1 || true; }; }
+# An update from a kit that knew a session's supervisor by pid alone (before #2134): the new core judges such a record's supervisor
+# gone, so it would mark a running device failed and give its slot away. Prints the account's devices that run on such a record.
+# With own-jobs (the account whose old warm-up stop_old_cache_session stops, below): the kit's own jobs on bgcache are not devices.
+PRE_INODE_LIVE_PY='
+import json, os, re, sqlite3, sys
+path = os.path.join(sys.argv[1], "control-socket/tap-state.sqlite")
+own_jobs = sys.argv[2:] == ["own-jobs"]
+if not os.path.exists(path):
+    sys.exit(0)
+db = sqlite3.connect("file:%s?mode=ro" % path, uri=True)   # any failure exits non-zero: the switch is refused
+if not db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", ("session_docs",)).fetchone():
+    sys.exit(0)
+with open("/proc/sys/kernel/random/boot_id") as f:
+    boot = f.read().strip()
+for device, doc in db.execute("SELECT device, doc FROM session_docs ORDER BY device"):
+    try:
+        s = json.loads(doc)
+    except ValueError:
+        continue
+    if not isinstance(s, dict) or s.get("state") in ("ended", "failed") or s.get("supervisor_ino"):
+        continue
+    if own_jobs and device == "bgcache" and re.fullmatch(r"(?:bgcache|lsprep)-\d{8}T\d{6}|prewarm-\d{8}T\d{6}-[0-9a-f]{6}|prewarm-order(?:-again)?-[0-9a-f]{8}-\d{1,12}", str(s.get("id"))):
+        continue   # the same pattern as STOP_BG_SESSION_PY: the installer stops it before the switch
+    pid = s.get("supervisor_pid")
+    if (s.get("boot_id") and s["boot_id"] != boot) or not isinstance(pid, int) or pid <= 1:
+        continue
+    try:
+        os.close(os.pidfd_open(pid))
+    except OSError:
+        continue
+    print(device)
+'
 # The old service-user layout moves only with every device down: the records of its state store, judged by the rule the core uses
 # (service.Judge; frostline_core.read_session and supervisor_alive). Read as the account that owns them, read-only. Prints the
 # devices that are live.
@@ -1582,6 +1618,19 @@ if [ "$OLD_LAYOUT" = 1 ] && [ "$PHASE" = apply ]; then   # the old service user'
 fi
 # The kit being replaced runs, and keeps its records, in the state of whoever owns the box now: the old service user on the old layout.
 RUN_STATE=${OLD_STATE:-$STATE}; RUN_ACCOUNT=${OLD_SVC:-$ACCOUNT}; RUN_UID=$(id -u "$RUN_ACCOUNT" 2>/dev/null || echo "$ACCOUNT_UID")
+if [ -n "$old_kit" ] && ! grep -q supervisor_ino "$old_kit/stack/tools/frostline_core.py" 2>/dev/null; then   # once: to pidfs inodes
+  inode_accounts=$RUN_ACCOUNT
+  if [ -f /etc/frostline/team.json ]; then
+    inode_accounts=$(python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["members"]))' /etc/frostline/team.json) || { bad "devices up" "/etc/frostline/team.json could not be read: the switch to pidfs-inode records is refused"; exit 1; }
+  fi
+  while IFS= read -r acct; do
+    [ -n "$acct" ] || continue
+    st="$(getent passwd "$acct" | cut -d: -f6)/.local/state/frostline"; own=""; [ "$acct" != "$RUN_ACCOUNT" ] || { st=$RUN_STATE; own=own-jobs; }
+    if live=$(as_user "$acct" python3 -I -c "$PRE_INODE_LIVE_PY" "$st" ${own:+"$own"} 2>/dev/null); then
+      [ -z "$live" ] || { bad "devices up" "$acct's devices were launched by a kit that knew their supervisor by pid alone; this kit would judge them gone: run frostline down --all as $acct, then this installer again; up now: ${live//$'\n'/ }"; exit 1; }
+    else bad "devices up" "$acct's session records could not be read ($st): the switch to pidfs-inode records is refused"; exit 1; fi
+  done <<< "$inode_accounts"
+fi
 if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, on an unversioned kit, its devices)
   # canon4.34: the background shared-cache job setup starts runs outside that manager and outlived it: after an update it kept the
   # background lock (reorder passes, ~30 min), so the new kit's cache never built and every launch ran uncached beside its launches

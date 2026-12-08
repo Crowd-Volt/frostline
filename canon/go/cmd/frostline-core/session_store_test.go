@@ -15,6 +15,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/principal"
+	"frostline/internal/events"
 	"frostline/service"
 )
 
@@ -164,11 +165,9 @@ func TestCoreStartReconcileAfterACrashedUp(t *testing.T) {
 	now := time.Now()
 	boot := service.HostBootID()
 	seedSession(t, store, "crashed", []byte(fmt.Sprintf(`{"id":"up1","state":"launching","boot_id":%q,"t_up":%f}`, boot, float64(now.Add(-20*time.Minute).UnixNano())/1e9)))
-	seedSession(t, store, "running", []byte(fmt.Sprintf(`{"id":"live1","state":"ready","boot_id":%q,"supervisor_pid":%d,"t_up":1}`, boot, os.Getpid())))
-	proc := filepath.Join(t.TempDir(), fmt.Sprint(os.Getpid()))
-	must(t, os.MkdirAll(proc, 0o700))
-	must(t, os.WriteFile(filepath.Join(proc, "cmdline"), []byte("python3\x00/kit/frostline.py\x00_supervise\x00live1\x00"), 0o600))
-	judge := service.Judge{Procfs: filepath.Dir(proc), BootID: boot, Now: now}
+	seedSession(t, store, "running", []byte(fmt.Sprintf(`{"id":"live1","state":"ready","boot_id":%q,"supervisor_pid":%d,"supervisor_ino":%d,"t_up":1}`,
+		boot, os.Getpid(), selfIno(t))))
+	judge := service.Judge{BootID: boot, Now: now}
 	for pass := range 2 { // the second start finds nothing more to end
 		live, ended, rerr := service.Reconcile(context.Background(), store, store, judge, time.Second)
 		want := 1
@@ -272,4 +271,14 @@ func mustMarshal(t *testing.T, v any) []byte {
 	b, err := json.Marshal(v)
 	must(t, err)
 	return b
+}
+
+// selfIno is the test process's pidfs inode: a record naming the test process as its supervisor runs.
+func selfIno(t *testing.T) uint64 {
+	t.Helper()
+	ino, ok := events.Inode(os.Getpid())
+	if !ok {
+		t.Fatal("no pidfs inode for the test process")
+	}
+	return ino
 }

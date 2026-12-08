@@ -32,7 +32,7 @@ func newWaitRig(t *testing.T, session map[string]any, sessErr error, steps map[s
 			}
 			return statusSession(t, session), nil
 		},
-		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
+		liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: true} },
 	}
 	r.h = &Wait{
 		Files: &fakeFileWatch{},

@@ -11,24 +11,74 @@ import (
 	"syscall"
 )
 
-// SystemdListener returns the one stream socket systemd passed (LISTEN_PID, LISTEN_FDS=1, fd 3), as the user unit
-// frostline-core.socket does. The listening fd stays with systemd across service restarts, so callers queue in its backlog
-// instead of being refused while the service is down.
+// Stored is a descriptor systemd handed back from the unit's fd store, with its FDNAME.
+type Stored = struct {
+	Name string
+	FD   int
+}
+
+// SystemdListener returns the one stream socket systemd passed (LISTEN_PID, LISTEN_FDS, from fd 3), as the user unit
+// frostline-core.socket does, and the descriptors systemd handed back from the unit's fd store (the core's control
+// channels, named sv-PID-INO: ctrlchan). The listening fd stays with systemd across service restarts, so callers queue in
+// its backlog instead of being refused while the service is down. Every descriptor is close-on-exec.
 //
 // The socket inode must belong to the core's own account and be private to it, and every directory on its way must belong to
 // that account or to root and be writable by nobody else: no other account can replace, redirect or re-mode the endpoint.
-func SystemdListener() (*net.UnixListener, error) {
+func SystemdListener() (*net.UnixListener, []Stored, error) {
 	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) {
-		return nil, errors.New("no socket passed by systemd (LISTEN_PID does not name this process)")
+		return nil, nil, errors.New("no socket passed by systemd (LISTEN_PID does not name this process)")
 	}
-	if os.Getenv("LISTEN_FDS") != "1" {
-		return nil, fmt.Errorf("want exactly one socket from systemd, got LISTEN_FDS=%q", os.Getenv("LISTEN_FDS"))
+	count, err := strconv.Atoi(os.Getenv("LISTEN_FDS"))
+	if err != nil || count < 1 || count > maxPassed {
+		return nil, nil, fmt.Errorf("want one socket from systemd and its stored channels, got LISTEN_FDS=%q", os.Getenv("LISTEN_FDS"))
 	}
+	names := strings.Split(os.Getenv("LISTEN_FDNAMES"), ":")
 	for _, k := range []string{"LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"} {
 		_ = os.Unsetenv(k) // not inherited by what the service starts
 	}
-	syscall.CloseOnExec(3)
-	f := os.NewFile(3, "frostline-core.socket")
+	socket := -1
+	var stored []Stored
+	for i := range count {
+		fd := 3 + i
+		syscall.CloseOnExec(fd)
+		name := ""
+		if i < len(names) {
+			name = names[i]
+		}
+		switch {
+		case strings.HasPrefix(name, "sv-"):
+			stored = append(stored, Stored{Name: name, FD: fd})
+		case socket < 0:
+			socket = fd
+		default:
+			_ = syscall.Close(fd) // a second socket: not ours to serve
+		}
+	}
+	l, err := listenerOn(socket)
+	if err != nil {
+		for _, s := range stored {
+			_ = syscall.Close(s.FD)
+		}
+		return nil, nil, err
+	}
+	return l, stored, nil
+}
+
+// CloseStored closes descriptors from a unit's fd store that the caller does not keep.
+func CloseStored(stored []Stored) {
+	for _, s := range stored {
+		_ = syscall.Close(s.FD)
+	}
+}
+
+// maxPassed bounds LISTEN_FDS: the socket and the unit's FileDescriptorStoreMax.
+const maxPassed = 1 + 248
+
+func listenerOn(fd int) (*net.UnixListener, error) {
+	if fd < 0 {
+		return nil, errors.New("systemd passed no socket")
+	}
+	f := os.NewFile(uintptr(fd), "frostline-core.socket")
 	defer func() { _ = f.Close() }() // FileListener holds its own descriptor
 	l, err := net.FileListener(f)
 	if err != nil {

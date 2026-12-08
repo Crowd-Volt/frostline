@@ -14,10 +14,11 @@ import (
 )
 
 // A host /proc mounted with hidepid (noaccess, invisible or ptraceable) hides a process from its own account when that process is
-// non-dumpable. This kit's core runs its steps non-dumpable and admits a caller only after it reads the caller's /proc entry, so
-// under hidepid the core refuses its own steps: setup, up, look, tap, record, down and doctor's own checks all fail (MEASURED on a
-// lab, sec-hardening-08). The mount's gid= group is exempt from hidepid. Doctor names the mount before it runs the step that would
-// fail, so an admin who turned hidepid on reads why, not "this process may not use Frostline"; the installer has the same check.
+// non-dumpable, as the core's steps are. Under hidepid=invisible the core asks the namespace service about a caller /proc hides
+// (#2134 B'); under noaccess or ptraceable it still refuses its own steps: setup, up, look, tap, record, down and doctor's own
+// checks all fail. The mount's gid= group is exempt from hidepid. Doctor names such a mount before it runs the step that would fail,
+// so an admin reads why, not "this process may not use Frostline"; the installer has the same check. On a team box doctor also
+// warns while /proc does not hide each member's processes from the others (the arbiter's hide_processes did not take).
 
 // procHiding is the hidepid value under which the host's /proc hides processes from this account ("" when it hides none): the last
 // mount on /proc in mountinfo, unless one of groups is the mount's gid= (the kernel shows no gid= for group 0, and weighs no group
@@ -50,10 +51,21 @@ func procHiding(mountinfo []byte, groups []int) string {
 	return hide
 }
 
+// stepsHidden: a /proc hidepid value under which the core cannot admit its own steps (all but invisible).
+func stepsHidden(hide string) bool { return hide != "" && hide != "invisible" && hide != "2" }
+
+// teamProcRow is doctor's warning on a team box whose /proc shows each member every other member's processes.
+func teamProcRow() map[string]any {
+	return map[string]any{
+		"name": "proc hiding", "status": "warn",
+		"saw": "this is a team box and /proc has no hidepid=invisible: members can list each other's processes and command lines",
+		"fix": "run the kit's installer again: its team sync mounts /proc hidepid=invisible,gid=frostline-proc and says why when it cannot",
+	}
+}
+
 // procHidingRow is doctor's row for a /proc that hides this kit's steps, with the fix.
 func procHidingRow(hide string) map[string]any {
-	fix := "sudo mount -o remount,hidepid=off /proc, and take hidepid off the /proc line in /etc/fstab (every account then lists " +
-		"every process)"
+	fix := "sudo mount -o remount,hidepid=invisible /proc, and use hidepid=invisible on the /proc line in /etc/fstab"
 	if hide != "ptraceable" && hide != "4" { // ptraceable weighs no group
 		fix += ", or add this account to the mount's gid= group and restart its user manager (it then sees every process)"
 	}
@@ -72,15 +84,43 @@ func accountGroups() []int {
 	return append(groups, os.Getegid())
 }
 
-// doctor runs doctor's step unless mountinfo shows a /proc that hides the step from the core: then the report is that row alone.
-func (r Runtime) doctor(ctx context.Context, as ports.RunAs, q *ports.DoctorQuery, mountinfo []byte, groups []int) (ports.Report, error) {
+// doctor runs doctor's step unless mountinfo shows a /proc that hides the step from the core: then the report is that row alone. On
+// a team box (team) whose /proc does not hide members from each other, the step's report gets teamProcRow.
+func (r Runtime) doctor(ctx context.Context, as ports.RunAs, q *ports.DoctorQuery, mountinfo []byte, groups []int, team bool) (ports.Report, error) {
 	hide := procHiding(mountinfo, groups)
-	if hide == "" {
-		return r.report(r.state(ctx, as, "state.doctor", q))
+	if !stepsHidden(hide) {
+		rep, err := r.report(r.state(ctx, as, "state.doctor", q))
+		if all := procHiding(mountinfo, nil); err != nil || !team || all == "invisible" || all == "2" {
+			return rep, err
+		}
+		return withRow(rep, teamProcRow())
 	}
 	checks, err := json.Marshal([]any{procHidingRow(hide)})
 	if err != nil {
 		return nil, fmt.Errorf("doctor's /proc row: %w", err)
 	}
 	return ports.Report{"ok": json.RawMessage(`false`), "status": json.RawMessage(`"fail"`), "checks": checks}, nil
+}
+
+// withRow is rep with row added to its checks, its status no better than the row's.
+func withRow(rep ports.Report, row map[string]any) (ports.Report, error) {
+	var checks []json.RawMessage
+	if len(rep["checks"]) > 0 {
+		if err := json.Unmarshal(rep["checks"], &checks); err != nil {
+			return nil, fmt.Errorf("doctor's checks: %w", err)
+		}
+	}
+	raw, err := json.Marshal(row)
+	if err != nil {
+		return nil, fmt.Errorf("doctor's row: %w", err)
+	}
+	all, err := json.Marshal(append(checks, raw))
+	if err != nil {
+		return nil, fmt.Errorf("doctor's checks: %w", err)
+	}
+	rep["checks"] = all
+	if string(rep["status"]) == `"ok"` {
+		rep["status"] = json.RawMessage(`"warn"`)
+	}
+	return rep, nil
 }

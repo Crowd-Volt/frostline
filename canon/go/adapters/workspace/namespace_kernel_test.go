@@ -62,7 +62,7 @@ func TestMaskedPeerDoesNotFallBackWhenNamespaceLinkIsMissing(t *testing.T) {
 		}
 	}
 	workspacetest.Cgroups(t, proc)
-	if err := CheckNamespaces(proc, "/state/core-io", 1000); !errors.Is(err, errUnmaskedCoreIO) {
+	if err := CheckNamespaces(proc, "/state/core-io", 1000, nil); !errors.Is(err, errUnmaskedCoreIO) {
 		t.Fatalf("missing namespace link was treated as protected: %v", err)
 	}
 }
@@ -447,10 +447,10 @@ done`
 	gidMap, err := os.ReadFile("/proc/self/gid_map")
 	must(t, err)
 	row := strings.Fields(lines[0])[0]
-	if procHides([]byte(lines[0]), row, gidMap, func(int) bool { return false }) == "" {
+	if procHidesWhy([]byte(lines[0]), row, gidMap, func(int) bool { return false }) == "" {
 		t.Errorf("the check did not see hidepid in %q", lines[0])
 	}
-	if why := procHides([]byte(lines[0]), row, gidMap, func(gid int) bool { return gid == group }); why != "" {
+	if why := procHidesWhy([]byte(lines[0]), row, gidMap, func(gid int) bool { return gid == group }); why != "" {
 		t.Errorf("the check did not see the gid= exemption in %q: %s", lines[0], why)
 	}
 	want := []string{

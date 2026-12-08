@@ -56,3 +56,9 @@ func (*Watch) Fd() int                  { return -1 }
 func (*Watch) Changes() <-chan struct{} { return nil }
 func (*Watch) Drain()                   {}
 func (*Watch) Close()                   {}
+
+// Inode is unsupported: no pidfs off Linux.
+func Inode(int) (uint64, bool) { return 0, false }
+
+// Runs is unsupported: no process is known by a pidfs inode off Linux.
+func Runs(int, uint64) bool { return false }

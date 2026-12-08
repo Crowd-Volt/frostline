@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -101,20 +102,12 @@ func runLifecycleVerb(t *testing.T, h service.Handler, c *service.Request) map[s
 func fixtureReads(t *testing.T, sessions map[string]json.RawMessage, now float64, alive []int) lifecycleverbs.Reads {
 	t.Helper()
 	state, kit := filepath.Join(lifecycleOracleDir, "state"), filepath.Join(lifecycleOracleDir, "kit")
-	proc := t.TempDir()
-	for _, pid := range alive {
-		dir := filepath.Join(proc, strconv.Itoa(pid))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(strconv.Itoa(pid)+" (x) S 1"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	at := time.Unix(int64(now), 0)
 	return lifecycleverbs.Reads{
 		Sessions: func(context.Context) (map[string]json.RawMessage, error) { return sessions, nil },
-		Judge:    func() service.Judge { return service.Judge{Procfs: proc, Now: at} },
+		Judge: func() service.Judge {
+			return service.Judge{Runs: func(pid int, _ uint64) bool { return slices.Contains(alive, pid) }, Now: at}
+		},
 		Profiles: func() ([]status.Profile, error) { return hostfacts.ReadProfiles(kit) },
 		Types:    func() ([]lifecycle.DeviceType, error) { return hostfacts.ReadDeviceTypes(kit) },
 		Apps: func() ([]lifecycle.App, error) {
