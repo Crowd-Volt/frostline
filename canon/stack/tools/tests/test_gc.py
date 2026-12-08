@@ -1,6 +1,7 @@
 """tooling lane (TOOLING-GAP-AUDIT rows 12 and 15): `frostline gc` (plan, pins, safe removal), the disk floor and the host
 tools in `frostline doctor`.
 Run: python3 -m unittest canon/stack/tools/tests/test_gc.py"""
+import argparse
 import json
 import os
 import sys
@@ -8,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -23,6 +25,13 @@ import frostline_gc as GC  # noqa: E402
 from _names import STATE_RUN_DIR
 
 BASELINE = '20261031T113315Z-9c74'
+
+
+def run_gc(args: argparse.Namespace) -> dict[str, Any]:
+    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
+    from frostline_commands import host_reads
+
+    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
 
 
 class Box(unittest.TestCase):
@@ -121,15 +130,15 @@ class Remove(Box):
         sess = {'@solo': {'run': str(self.runs / 'agent-live'), 'app_run': str(self.lr / '20261117T000000Z-bbbb')}}
         with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), \
                 mock.patch.object(F, 'stored_sessions', lambda: sess):
-            o = F.cmd_gc(p.parse_args(['gc', '--keep', '0']))
+            o = run_gc(p.parse_args(['gc', '--keep', '0']))
             self.assertEqual((o['dry_run'], o['count']), (True, 3))
             self.assertTrue((self.runs / 'agent-old1').is_dir())
             self.assertIn('frostline gc --yes', o['next'])
             self.assertIn(BASELINE, o['kept']['pinned_names'])
             self.assertIn('floor_gb', o)
-            o = F.cmd_gc(p.parse_args(['gc', '--dry-run', '--keep', '0']))
+            o = run_gc(p.parse_args(['gc', '--dry-run', '--keep', '0']))
             self.assertTrue(o['dry_run'])
-            o = F.cmd_gc(p.parse_args(['gc', '--yes', '--keep', '0']))
+            o = run_gc(p.parse_args(['gc', '--yes', '--keep', '0']))
             self.assertEqual((o['dry_run'], o['removed'], o['refused']), (False, 3, []))
             self.assertFalse((self.runs / 'agent-old1').exists())
             self.assertTrue((self.lr / BASELINE).is_dir())

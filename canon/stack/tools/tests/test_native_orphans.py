@@ -1,6 +1,7 @@
 """a killed native recorder (inbox/tooling/FROM-root-killed-recorder-raw-leak.md): the switch does not outlive its recorder, gc reclaims the
 scratch folder it left, status and doctor count it, and `record --stop` returns the video already encoded.
 Run: python3 -m unittest canon/stack/tools/tests/test_native_orphans.py"""
+import argparse
 import os
 import signal
 import subprocess
@@ -8,6 +9,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -19,6 +21,14 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-orphans-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_record as REC  # noqa: E402
+
+
+def run_gc(args: argparse.Namespace) -> dict[str, Any]:
+    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
+    import frostline_core as F
+    from frostline_commands import host_reads
+
+    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
 
 
 def dead_pid():
@@ -105,14 +115,14 @@ class Orphans(unittest.TestCase):
         p = F.parser()
         with mock.patch.object(F, 'RUNS', runs), mock.patch.object(F, 'R', self.t), \
                 mock.patch.object(F, 'stored_sessions', lambda: {}):
-            o = F.cmd_gc(p.parse_args(['gc']))
+            o = run_gc(p.parse_args(['gc']))
             self.assertEqual((o['native_raw']['count'], o['dry_run']), (1, True))
             self.assertIn('frostline gc --yes', o['next'])
             self.assertTrue(gone.exists())
-            o = F.cmd_gc(p.parse_args(['gc', '--yes']))
+            o = run_gc(p.parse_args(['gc', '--yes']))
             self.assertEqual(o['native_raw_removed'], 1)
             self.assertFalse(gone.exists())
-            self.assertNotIn('native_raw', F.cmd_gc(p.parse_args(['gc'])))
+            self.assertNotIn('native_raw', run_gc(p.parse_args(['gc'])))
 
     def test_status_says_how_much_a_killed_take_left(self):
         import frostline_core as F

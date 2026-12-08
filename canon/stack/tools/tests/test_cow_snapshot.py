@@ -1,5 +1,6 @@
 """App-data snapshot security, consistency and clone-mode coverage."""
 
+import argparse
 import concurrent.futures
 import errno
 import json
@@ -13,11 +14,19 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from test_app_data_fork import BUNDLE, F, appdata, seed
 import frostline_cow as cow
 import frostline_gc as GC
+
+
+def run_gc(args: argparse.Namespace) -> dict[str, Any]:
+    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
+    from frostline_commands import host_reads
+
+    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
 
 # The check of record runs under the labs' umask (002). These tests never force one: a test that needs a mask sets its own.
 
@@ -510,12 +519,12 @@ class SnapshotCommand(unittest.TestCase):
         runs.mkdir(parents=True, exist_ok=True)
         with (mock.patch.object(F, 'RUNS', runs), mock.patch.object(F, 'R', F.APP_DATA.parent),
               mock.patch.object(F, 'stored_sessions', lambda: {})):
-            dry = F.cmd_gc(F.parser().parse_args(['gc', '--dry-run']))
+            dry = run_gc(F.parser().parse_args(['gc', '--dry-run']))
             self.assertEqual([r['name'] for r in dry['snapshots']['stale']], ['old-login'])
             self.assertIn('--snapshots', dry['snapshots']['next'])
-            F.cmd_gc(F.parser().parse_args(['gc', '--yes']))
+            run_gc(F.parser().parse_args(['gc', '--yes']))
             self.assertTrue((member / 'old-login').exists())   # a member's saved login needs the explicit flag
-            F.cmd_gc(F.parser().parse_args(['gc', '--yes', '--snapshots']))
+            run_gc(F.parser().parse_args(['gc', '--yes', '--snapshots']))
             self.assertFalse((member / 'old-login').exists())
 
 

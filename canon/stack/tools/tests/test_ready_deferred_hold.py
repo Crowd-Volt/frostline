@@ -574,7 +574,6 @@ class PresentedDeferredContent(unittest.TestCase):
         host.RECIPE = folder / "recipe.json"
         host.session_time_scale.return_value = 1
         host.dur.return_value = 3
-        host.watch_home.return_value = self.watch
         carry = {
             "session": "fixture",
             "run": str(folder),
@@ -597,30 +596,6 @@ class PresentedDeferredContent(unittest.TestCase):
         # status reads the same record in the Go core (service/verbs/lifecycle status_golden_test)
         self.assertEqual(result["ready_wait_ms"], 3000)
         self.assertEqual(result["ready_reason"], self.watch.reason)
-
-    def test_wait_home_does_not_confirm_a_late_watch_of_the_original_frame(
-        self,
-    ) -> None:
-        self.log.write_text(self.mount + self.candidate)
-
-        def find(watch: core.ReadyWatch) -> Path:
-            watch.path = self.log
-            return self.log
-
-        def sleep(seconds: float) -> None:
-            self.assertLess(self.now, 104)
-            self.now += seconds
-
-        with (
-            mock.patch.object(core.ReadyWatch, "_find", find),
-            mock.patch.object(core, "fixture", return_value=None),
-            mock.patch.object(core, "app_pid", return_value=42),
-            mock.patch.object(core.time, "sleep", side_effect=sleep),
-        ):
-            result = core.watch_home(self.watch.s, 0.5)
-        self.assertEqual(result.ready(), 103)
-        self.assertEqual(result.ready_wait_ms, 3000)
-        self.assertEqual(result.reason, "static")
 
     def test_both_relaunch_paths_report_confirmation_past_the_launch_deadline(
         self,

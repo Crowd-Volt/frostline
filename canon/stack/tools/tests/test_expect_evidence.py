@@ -27,6 +27,7 @@ sys.argv = _argv
 import frostline_client as C  # noqa: E402
 import frostline_human as H  # noqa: E402
 import frostline_ui as U  # noqa: E402
+from frostline_commands import observation  # noqa: E402
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'x' * 32
 TREE = json.dumps([{'label': 'Home'}]).encode()
@@ -45,7 +46,7 @@ class Service(unittest.TestCase):
         buf = io.BytesIO()
         with mock.patch.object(fl, 'live_session', lambda *a, **k: {'run': str(run)}), \
                 mock.patch.object(fl.sys, 'stdout', mock.Mock(buffer=buf)):
-            fl.cmd_evidence(argparse.Namespace(name=name))
+            observation.evidence(argparse.Namespace(name=name), fl.CommandHost(vars(fl), entry_file=fl.CLI_FILE))
         return buf.getvalue()
 
     def test_the_two_files_of_the_callers_session_and_nothing_else(self):

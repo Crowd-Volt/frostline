@@ -584,7 +584,7 @@ type TimeLeft struct {
 	AppS  float64 `json:"app_s"`
 }
 
-// Limits is frostline_core.status_limits with the geometry status already resolved.
+// Limits is what a take and the session can still do (status limits), with the geometry status already resolved.
 type Limits struct {
 	Kit       *string   `json:"kit"`
 	TimeLeft  *TimeLeft `json:"time_left,omitempty"`
@@ -592,7 +592,7 @@ type Limits struct {
 	TimeScale int       `json:"time_scale"`
 }
 
-// Limit is frostline_core.status_limits(s, points=...). A nil session is the no-session form.
+// Limit computes Limits for a session and its screen points. A nil session is the no-session form.
 func Limit(s *Session, recordedState string, pts Points, kit *string, now float64) Limits {
 	n := TimeScaleN(s, recordedState)
 	px := float64(pts[0] * pts[1] * 4)

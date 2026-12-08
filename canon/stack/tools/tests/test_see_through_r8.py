@@ -4,6 +4,7 @@ code signature says; (c) `gc` scans every launch-record folder, says what each h
 (d) a launch that failed in a helper daemon names the daemon's own stderr line; (e) the session limit is said in help and
 first-hour, and refused at `up`, for as long as the kit's DNS daemon has it.
 Run: cd canon/stack/tools/tests; python3 -m unittest test_see_through_r8"""
+import argparse
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -42,6 +44,13 @@ BITWARDEN = (
     "later line\n")
 ARGPARSE = ('usage: serve.py [-h] --build-record BUILD_RECORD --seconds {1,2,3}\n'
             'serve.py: error: argument --seconds: invalid choice: 7220 (choose from ' + ', '.join(str(i) for i in range(1, 3621)) + ', 86420)\n')
+
+
+def run_gc(args: argparse.Namespace) -> dict[str, Any]:
+    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
+    from frostline_commands import host_reads
+
+    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
 
 
 class LoaderLine(unittest.TestCase):
@@ -234,29 +243,29 @@ class GcBox(unittest.TestCase):
         for i in range(4):
             self.mk(lr / ('r%d' % i), 10 + i, size=1 << 20)
         p = F.parser()
-        # the box's free space is fixed for the test: the real one moved between the first read and cmd_gc's own (other lanes write to it)
+        # the box's free space is fixed for the test: the real one moved between the first read and gc's own (other lanes write to it)
         free_gb = 100.0
         vfs = types.SimpleNamespace(f_bavail=int(free_gb * 1e9 / 4096), f_frsize=4096)
         with mock.patch.object(F.os, 'statvfs', return_value=vfs), mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), \
                 mock.patch.object(F, 'stored_sessions', lambda: {}):
-            o = F.cmd_gc(p.parse_args(['gc', '--keep', '0']))
+            o = run_gc(p.parse_args(['gc', '--keep', '0']))
             self.assertEqual(o['count'], 0)
             self.assertEqual([(r['kind'], r['records']) for r in o['records']], [('run', 0), ('launch', 4)])
             self.assertIn('older-than 24', o['next'])   # 4 MB: not worth a --free-to
             with mock.patch.object(GC, 'tree_bytes', lambda path, cap=0: (13 * 10 ** 9, True)):   # lab 3: 52 GB, none 72 h old
-                o = F.cmd_gc(p.parse_args(['gc', '--keep', '0']))
+                o = run_gc(p.parse_args(['gc', '--keep', '0']))
                 self.assertEqual(o['count'], 0)
                 self.assertIn('the records hold 52.0 GB', o['next'])
                 self.assertIn('frostline gc --dry-run --free-to', o['next'])
-                o = F.cmd_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 20)]))
+                o = run_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 20)]))
                 self.assertEqual([x['name'] for x in o['candidates']], ['r3', 'r2'])   # 26 GB covers the 20 asked: the two oldest
                 self.assertIn('frostline gc --free-to', o['next'])
                 self.assertNotIn('warning', o)
-                o = F.cmd_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 500)]))
+                o = run_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 500)]))
                 self.assertEqual(o['count'], 4)
                 self.assertIn('less than --free-to', o['warning'])
             self.assertTrue((lr / 'r3').is_dir())   # every call above was a dry run
-            o = F.cmd_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 0.001), '--yes']))
+            o = run_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 0.001), '--yes']))
             self.assertEqual((o['removed'], o['refused']), (1, []))
             self.assertFalse((lr / 'r3').exists())
             self.assertTrue((lr / 'r2').is_dir())

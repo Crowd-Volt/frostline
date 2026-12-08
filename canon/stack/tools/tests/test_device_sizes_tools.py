@@ -260,17 +260,6 @@ class CliAndStatusContracts(unittest.TestCase):
         self.assertEqual(cm.exception.kind, 'usage')
         self.assertIn('device types', cm.exception.extra.get('next', ''))
 
-    def test_status_limits_scales_frame_mb_from_device_profile(self):
-        # Default 402x874
-        lim17 = F.status_limits(None)['take']['frame_mb']
-        self.assertEqual(lim17, {'presented': 1.41, 'native_2x': 5.6, 'native_3x': 12.6})
-        # 393x852
-        lim16 = F.status_limits({'variant': 'devicetype.iphone-16'})['take']['frame_mb']
-        self.assertEqual(lim16, {'presented': 1.34, 'native_2x': 5.4, 'native_3x': 12.1})
-        # 440x956 (DESIGN-device-sizes.md: 15.1 MB at 3x)
-        lim_pm = F.status_limits({'variant': 'devicetype.iphone-17-pro-max'})['take']['frame_mb']
-        self.assertEqual(lim_pm, {'presented': 1.68, 'native_2x': 6.7, 'native_3x': 15.1})
-
     def test_up_and_test_parsers_accept_device_type(self):
         p = F.parser()
         self.assertEqual(p.parse_args(['up', 'settings', '--device-type', 'iphone-16']).device_type, 'iphone-16')
