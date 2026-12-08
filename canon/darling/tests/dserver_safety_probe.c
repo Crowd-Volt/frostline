@@ -5,6 +5,11 @@
  *   interrupt_exit   an interrupt exit with no matching enter (D289: frees the embedded sigexc state; D290: pops an empty stack).
  *                    The server must answer it and keep answering a fresh checkin.
  *   sigprocess       a signal with no interrupt context (D291): the call answers 0 and the server survives.
+ *   parked_call      a call from a thread parked with a continuation (D305): a contended psynch mutexwait parks the thread, the same
+ *                    thread then sends another call and another contended wait. The server used to throw "Thread has both a pending
+ *                    call and a pending continuation" and abort. Both must be answered -EBUSY with the parked wait left alone, a
+ *                    second thread's mutexdrop (which may wake that wait) must not take the server down, and the first thread
+ *                    must still get answers.
  *   exec_checkin     an exec whose pipe hang-up is handled AFTER the new image's main thread checked in (the server drains
  *                    queued messages first): the new image's first extra thread must still get its check-in answered. Without
  *                    the fix that thread takes the exec branch of the check-in and is marked dead, so it never gets a reply.
@@ -104,9 +109,55 @@ static void* second_thread(void* arg)
     return NULL;
 }
 
-static const char* word(int code) { static char b[32]; if (code == NOREPLY) return "noreply"; snprintf(b, sizeof b, "%d", code); return b; }
+static uint64_t g_parked_mutex[2];
+static int g_drop = NOREPLY, g_drop_checkin = NOREPLY;
+static void* dropper_thread(void* arg)
+{
+    (void)arg;
+    int t = sock_new();
+    g_drop_checkin = checkin(t);
+    dserver_rpc_call_psynch_mutexdrop_t d;
+    memset(&d, 0, sizeof d);
+    hdr(&d.header, dserver_callnum_psynch_mutexdrop);
+    d.body.mutex = (uint64_t)(uintptr_t)g_parked_mutex;
+    d.body.mgen = 0x200u;
+    d.body.ugen = 0x100u;
+    d.body.tid = (uint64_t)syscall(SYS_gettid);
+    d.body.flags = 0;
+    dserver_rpc_reply_psynch_mutexdrop_t r;
+    memset(&r, 0, sizeof r);
+    g_drop = call(t, &d, sizeof d, &r, sizeof r);
+    close(t);
+    return NULL;
+}
+
+static int cvclrprepost(int s)
+{
+    uint64_t cv[2] = { 0, 0 };
+    dserver_rpc_call_psynch_cvclrprepost_t k;
+    memset(&k, 0, sizeof k);
+    hdr(&k.header, dserver_callnum_psynch_cvclrprepost);
+    k.body.cv = (uint64_t)(uintptr_t)cv;
+    dserver_rpc_reply_psynch_cvclrprepost_t rk;
+    memset(&rk, 0, sizeof rk);
+    return call(s, &k, sizeof k, &rk, sizeof rk);
+}
+
+/* a ring of buffers: one printf may format several codes */
+static const char* word(int code) { static char b[4][32]; static unsigned n; char* w = b[n++ % 4]; if (code == NOREPLY) return "noreply"; snprintf(w, 32, "%d", code); return w; }
 
 static int alive(void) { int s = sock_new(); int c = checkin(s); close(s); return c; }
+
+/* alive() from a thread of its own: a check-in on the calling thread's tid would be refused while that thread is parked (D305) */
+static void* alive_thread(void* out) { *(int*)out = alive(); return NULL; }
+static int alive_elsewhere(void)
+{
+    int c = NOREPLY;
+    pthread_t th;
+    pthread_create(&th, NULL, alive_thread, &c);
+    pthread_join(th, NULL);
+    return c;
+}
 
 int main(int argc, char** argv)
 {
@@ -158,6 +209,52 @@ int main(int argc, char** argv)
         printf("ROW sigprocess=%s alive_after=%s\n", word(code), word(a));
         if (code != 0 || a != 0) { printf("VERDICT sigprocess FAIL (a signal with no interrupt context is refused or kills the server)\n"); return 1; }
         printf("VERDICT sigprocess PASS\n");
+        return 0;
+    }
+
+    if (strcmp(scenario, "parked_call") == 0) {
+        /* a contended mutexwait: the server parks the thread with a continuation */
+        dserver_rpc_call_psynch_mutexwait_t w;
+        memset(&w, 0, sizeof w);
+        hdr(&w.header, dserver_callnum_psynch_mutexwait);
+        w.body.mutex = (uint64_t)(uintptr_t)g_parked_mutex;
+        w.body.mgen = 0x100u;
+        w.body.ugen = 0;
+        w.body.tid = (uint64_t)syscall(SYS_gettid);
+        w.body.flags = 0;
+        dserver_rpc_reply_psynch_mutexwait_t rw;
+        memset(&rw, 0, sizeof rw);
+        int c1 = call(s, &w, sizeof w, &rw, sizeof rw);   /* NOREPLY after 5 s = parked */
+        printf("ROW mutexwait=%s\n", word(c1));
+        if (c1 != NOREPLY) { printf("VERDICT parked_call INCONCLUSIVE (the mutexwait did not park: %s)\n", word(c1)); return 0; }
+        int c2 = cvclrprepost(s);
+        usleep(300000);
+        int a1 = alive_elsewhere();
+        printf("ROW second_call=%s alive_after=%s\n", word(c2), word(a1));
+        if (a1 != 0) { printf("VERDICT parked_call FAIL (a call from a parked thread takes the server down)\n"); return 1; }
+        if (c2 != -EBUSY) { printf("VERDICT parked_call FAIL (the parked thread's new call was not refused -EBUSY)\n"); return 1; }
+        /* a second contended wait from the parked thread (with the parked wait dropped instead, this one corrupts the kwq) */
+        uint64_t other_mutex[2] = { 0, 0 };
+        w.body.mutex = (uint64_t)(uintptr_t)other_mutex;
+        memset(&rw, 0, sizeof rw);
+        int c2b = call(s, &w, sizeof w, &rw, sizeof rw);
+        usleep(300000);
+        int a1b = alive_elsewhere();
+        printf("ROW second_wait=%s alive_after=%s\n", word(c2b), word(a1b));
+        if (a1b != 0) { printf("VERDICT parked_call FAIL (a second wait from a parked thread takes the server down)\n"); return 1; }
+        if (c2b != -EBUSY) { printf("VERDICT parked_call FAIL (the parked thread's second wait was not refused -EBUSY)\n"); return 1; }
+        pthread_t th;
+        pthread_create(&th, NULL, dropper_thread, NULL);
+        pthread_join(th, NULL);
+        usleep(300000);
+        int a2 = alive_elsewhere();
+        printf("ROW drop_checkin=%s mutexdrop=%s alive_after=%s\n", word(g_drop_checkin), word(g_drop), word(a2));
+        if (a2 != 0) { printf("VERDICT parked_call FAIL (waking the parked waiter takes the server down)\n"); return 1; }
+        /* the first thread still gets answers (the woken wait's own reply may be the one read here: any answer counts) */
+        int c3 = cvclrprepost(s);
+        printf("ROW third_call=%s\n", word(c3));
+        if (c3 == NOREPLY) { printf("VERDICT parked_call FAIL (the thread gets no answer after its parked call was dropped)\n"); return 1; }
+        printf("VERDICT parked_call PASS\n");
         return 0;
     }
 

@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Sun, 6 Dec 2026 21:56:04 +0000
+Subject: [PATCH] fix(darlingserver): a call from a thread that is not waiting
+ for one is refused -EBUSY instead of aborting the server (D305)
+
+What: Thread::setPendingCall answers a client call -EBUSY, and leaves every slot of the thread as it was, when the thread
+already has a call pending or is parked in a wait with a continuation (psynch, kevent, ...). interrupt_enter keeps its two
+existing paths (queued behind a pending call; taken by a parked thread). The refusal applies under a pending call override
+too (a second Opus review: a call resumed under the override can park again with a continuation, D229).
+
+Why: a client thread blocked in a call never sends another one, so such a call comes from a broken or hostile client, and
+both cases threw. In doWork, "Thread has both a pending call and a pending continuation" was thrown with _rwlock held and
+outside every per-call catch (D183, D187): darlingserver aborted and every process of the prefix died with it. One contended
+psynch wait followed by any call from the same thread reaches it (FROM-darling-ports-r2 finding 4: the raw psynch pair kills
+the server in both cores). In setPendingCall, "pending call overwritten while active" was caught by D183, which dropped
+the message without a reply, so the client waited for good. Upstream (darlinghq/darlingserver 8c2fc72) lets the new call
+win and drops the continuation instead. An Opus security review of that port blocked it: the continuation is the only code
+that unlinks the thread's kwe, releases the kwq reference, returns the donated turnstile and cancels the wait timer, so a
+guest could follow the drop with a second wait (turnstile assert or "thread already waiting" panic, so still an abort) or
+take the thread off its waitq and wait again (a kwe linked into two queues: kwq list corruption, a server hang under the
+spinlock, or a use after free at thread exit). Refusing the call leaves none of that reachable. Upstream's eedc854 answers
+the overwrite case -EAGAIN through its own slot bookkeeping. Here both cases share one refusal, sent straight to the call's
+reply address because the refused call never takes a slot.
+
+Evidence: real-server scenario parked_call (run_dserver_safety_test.sh, in the core build gate). A contended mutexwait parks
+the thread. The same thread then sends psynch_cvclrprepost and a second contended mutexwait: both must be answered -EBUSY,
+with the server alive after each. A second thread then drops the mutex, which may wake the parked wait, and the first
+thread must still get an answer.
+
+From darlinghq/darlingserver@8c2fc7207e753ddb67bbc93d0d910179933b83b2 and @eedc854545a6f62be8408093383a5983fd82b961 (the
+cases they fix; the fix differs, see Why)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/external/darlingserver/src/thread.cpp | 35 ++++++++++++++++-------
+ 1 file changed, 25 insertions(+), 10 deletions(-)
+
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 9d61e5d..fde99bb 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -545,16 +545,31 @@ bool DarlingServer::Thread::setPendingCall(std::shared_ptr<Call> newPendingCall)
+ 		_lab3DeferInterruptLocked(newPendingCall);
+ 		return false;
+ 	}
+-	if (newPendingCall && _pendingCall) {
+-		if (newPendingCall->number() == Call::Number::InterruptEnter) {
+-			// InterruptEnter calls can occur after we receive a call but before we start processing it,
+-			// so we need to handle this case gracefully. we do so by saving the interrupt and scheduling
+-			// it to be processed once the pending call becomes active and suspends or exits.
+-			_pendingInterrupts.push(newPendingCall);
+-			return true;
+-		} else {
+-			throw std::runtime_error("Thread's pending call overwritten while active");
+-		}
++	if (newPendingCall && _pendingCall && newPendingCall->number() == Call::Number::InterruptEnter) {
++		// InterruptEnter calls can occur after we receive a call but before we start processing it,
++		// so we need to handle this case gracefully. we do so by saving the interrupt and scheduling
++		// it to be processed once the pending call becomes active and suspends or exits.
++		_pendingInterrupts.push(newPendingCall);
++		return true;
++	}
++	// D305: a thread that is not waiting for a call cannot take one: it already has a call pending, or it is parked in a wait
++	// with a continuation (psynch, kevent, ...). A client thread blocked in a call never sends another (a signal goes through
++	// interrupt_enter, which may reach a parked thread and is taken as before), so such a call comes from a broken or hostile
++	// client. It used to throw: here ("pending call overwritten while active", caught by D183, which dropped the message and
++	// left the client waiting for good) and in doWork ("Thread has both a pending call and a pending continuation", with
++	// _rwlock held and outside every catch: darlingserver aborted and the whole prefix with it). Dropping the parked wait
++	// instead (upstream 8c2fc72) leaves its kwe, kwq reference, turnstile and timer live with no continuation to undo them
++	// (Opus review of D305), so the new call is answered -EBUSY and the parked wait stays exactly as it was. This holds while
++	// _pendingCallOverride is set too: every call here is client traffic (callFromMessage is the only caller), and a call
++	// resumed under the override may park again with a continuation (D229), where a client call would reach doWork's throw.
++	if (newPendingCall && newPendingCall->number() != Call::Number::InterruptEnter &&
++	    (_pendingCall || (_suspended && _continuationCallback))) {
++		bool hadPending = static_cast<bool>(_pendingCall);
++		lock.unlock();
++		threadLog.error() << _tid << "(" << _nstid << "): call " << static_cast<int>(newPendingCall->number()) << " refused -EBUSY: the thread "
++			<< (hadPending ? "already has a pending call" : "is parked with a continuation") << " (D305)" << threadLog.endLog;
++		Server::sharedInstance().sendMessage(newPendingCall->lab3FailureReply(-EBUSY));
++		return false;
+ 	}
+ 	_pendingCall = newPendingCall;
+ 	return true;
+-- 
+2.43.0
+
