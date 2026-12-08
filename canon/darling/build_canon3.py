@@ -223,6 +223,14 @@ for out, args in plan['compiles'].items():
         a.insert(first, '-I' + str(SHADOW_EC))
         header_units.append(out)
         used.update(ec_hits)
+    # D311 (12-07): o2's .d lists only what the plan's source included, so a tree source that newly includes a changed
+    # header got o2's copy of it (MEASURED lab 9: tpidrro_emulation.c saw the pre-D311 ucontext, mcontext at 48 not 176,
+    # and every guest probe died of SIGSEGV). Every kernel unit rebuilt from the tree sees the tree's changed headers.
+    if out.startswith(KERNEL):
+        first = min(i for i, x in enumerate(a) if x.startswith('-I'))
+        for shadow, names in ((SHADOW, KH_SUFFIX), (SHADOW_EC, MLDR_EC)):
+            if names and '-I' + str(shadow) not in a:
+                a.insert(first, '-I' + str(shadow))
     tgt = build / out
     a[a.index('-o') + 1] = str(tgt)
     if '-MF' in a:
@@ -321,6 +329,23 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
 (owner / 'compile-results.json').write_text(json.dumps(results, indent=2))
 bad = [r for r in results if r['exit']]
 assert not bad, [(r['output'].split('/')[-1], (logs / (r['output'].replace('/', '__') + '.log')).read_text()[-600:]) for r in bad[:3]]
+# D311 (12-07): no recompiled kernel or libkqueue unit may have read the plan's copy of a header the tree changed. The
+# compiler's own dependency file says which copy each one read; the tree's comes from the shadow dirs, the canon overlay
+# or the tree.
+TREE_SIDE = tuple(str(p) + '/' for p in (SHADOW, SHADOW_EC, build / 'canon-include-overlay', T))
+stale = []
+for out, a in list(compiles.items()) + list(checks.items()):
+    if not out.startswith((KERNEL, LIBKQ)) or '-MF' not in a or not (KH_SUFFIX or MLDR_EC):
+        continue
+    for dep in Path(a[a.index('-MF') + 1]).read_text(errors='replace').replace('\\\n', ' ').split():
+        path = os.path.normpath(os.path.join(B, dep))
+        if path.startswith(TREE_SIDE):
+            continue
+        plan_copies = [k + suf for suf in KH_SUFFIX for k in ('/emulation/include/', '/darling/emulation/')]
+        plan_copies += [k + n for n in MLDR_EC for k in ('/mldr/elfcalls/', '/usr/include/')]
+        if any(path.endswith(c) for c in plan_copies):
+            stale.append((out.split('/')[-1], path))
+assert not stale, ('recompiled units read the plan copy of a header the tree changed', len(stale), stale[:5])
 
 # libsystem_kernel.dylib
 cmd = shlex.split(plan['links'][DYLIB])
