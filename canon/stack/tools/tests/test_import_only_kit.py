@@ -408,6 +408,7 @@ class TheVariant(unittest.TestCase):
         (self.stage / "stack/setup/vendor/ipsw").mkdir(parents=True)
         (self.stage / "stack/setup/vendor/ipsw/ipsw").write_bytes(b"elf")
         shutil.copy(STACK / "setup/tools.json", self.stage / "stack/setup/tools.json")
+        shutil.copy(KV.LEGAL / KV.NOTICES, self.stage / KV.NOTICES)
         (self.stage / "stack/tools").mkdir()
         for n in (
             "frostline_fetch.py",
@@ -557,6 +558,41 @@ class TheVariant(unittest.TestCase):
                 shutil.copytree(snapshot, self.stage, symlinks=True)
                 change()
                 self.assertEqual(len(self.problems()), 1, name)
+
+    def test_the_variant_carries_its_own_notices(self) -> None:
+        """io4: the import-only kit carried the download kit's notices (the manifest, the layout, ipsw, "setup downloads")"""
+        notice = (self.stage / KV.NOTICES).read_text()
+        self.assertEqual(
+            notice, (KV.LEGAL / "THIRD-PARTY-NOTICES.import-only").read_text()
+        )
+        self.assertIn("--import-from", notice)
+        for word in ("ipsw", "manifest.jsonl.xz", "apfs-layout", "setup downloads"):
+            self.assertNotIn(word, notice)
+        shutil.copy(KV.LEGAL / KV.NOTICES, self.stage / KV.NOTICES)
+        found = self.problems()
+        self.assertTrue(found)
+        self.assertTrue(all(p.startswith(KV.NOTICES + ": ") for p in found), found)
+        self.assertTrue(any("part of the download route" in p for p in found), found)
+        self.assertTrue(any("is in the kit: setup" in p for p in found), found)
+        (self.stage / KV.NOTICES).unlink()
+        self.assertEqual(self.problems(), [KV.NOTICES + ": missing"])
+
+    def test_a_kit_with_another_checkouts_notices_is_refused(self) -> None:
+        stage = self.top / "other"
+        shutil.copytree(self.stage, stage, symlinks=True)
+        (stage / KV.NOTICES).write_text("an older release's notices\n")
+        with self.assertRaises(SystemExit):
+            KV.import_only_notices(stage)
+        # REVIEW F7: refused before anything in the kit changes
+        (stage / "stack/tools/frostline_fetch.py").write_text("# download route\n")
+        with self.assertRaises(SystemExit):
+            KV.make_import_only(stage, self.inventory)
+        self.assertTrue((stage / "stack/tools/frostline_fetch.py").is_file())
+        # REVIEW r2 N4: a run that failed after the pairing check can run again
+        shutil.copy(KV.LEGAL / KV.NOTICES, stage / KV.NOTICES)
+        with self.assertRaises(FileNotFoundError):
+            KV.make_import_only(stage, self.top / "no-inventory.jsonl.xz")
+        KV.import_only_notices(stage, write=False)
 
     def test_the_variant_writes_no_bytecode_into_the_kit(self) -> None:
         self.assertEqual(list(self.stage.rglob("__pycache__")), [])

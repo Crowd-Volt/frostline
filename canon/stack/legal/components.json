@@ -62,7 +62,7 @@
   },
   {
    "name": "Indium (with its Iridium shader translator)",
-   "version": "darlinghq/indium 15e3a7b + Frostline patches 0001-0067",
+   "version": "darlinghq/indium 15e3a7b + Frostline patches 0001-0074 (0071-0073 carry changes and tests from darlinghq/indium commits up to 9e23852)",
    "url": "https://github.com/darlinghq/indium",
    "licence": "0BSD",
    "paths": [
@@ -143,7 +143,10 @@
    ],
    "note": "Legacy AEA decryption only. Setup fetches the pinned upstream release when needed. Kits built with --include-ipsw bundle the executable.",
    "copyright": "Copyright (c) 2018-2026 blacktop",
-   "text": "MIT"
+   "text": "MIT",
+   "routes": [
+    "download"
+   ]
   },
   {
    "name": "7-Zip (7zzs)",
@@ -190,14 +193,26 @@
   "./THIRD-PARTY-NOTICES",
   "./KIT-MANIFEST.sha256"
  ],
- "apple_derived_data": [
-  "./stack/setup/manifests/ios-26.5-23F77-arm64.manifest.jsonl.xz: the pinned manifest of Apple's iOS 26.5 (23F77) simulator runtime (paths, sizes, sha256, symlink targets) that setup checks every downloaded file against",
-  "./stack/setup/layouts/ios-26.5-23F77-arm64.apfs-layout.xz: where each of those files sits in Apple's APFS image (structural metadata for the streaming unpack)",
-  "./infra/runtime-transfer/manifest.jsonl.xz: the subset of that runtime bundle's file metadata (paths, modes, sizes, sha256) the launch infrastructure transfers",
-  "./stack/setup/images.json: the sha256 of a squashfs image of that runtime (the image itself is never shipped)",
-  "./derive/additions*/files/resources/Library/Frostline/DeviceTypes/iPhone-17/capabilities.plist: an iPhone 17 device-type capabilities record from a Mac's CoreSimulator, with Frostline's own screen values",
-  "measured numbers in Frostline code: CoreGlyphs metrics (frostline/runtime/ui-runtime-inputs/metadata/CoreGlyphs-23F77.json), the iPhone 17 class screen geometry (402 x 874 pt), byte-pattern checks of Apple binaries (original bytes are checked, never shipped)"
- ],
+ "apple_derived_data": {
+  "_doc": "Section B of THIRD-PARTY-NOTICES: \"both\" in every kit, then the lines of the kit's route (download, or import-only: kit_variant.py); \"apple_runtime\" ends the section",
+  "both": [
+   "./stack/setup/images.json: the sha256 of a squashfs image of that runtime (the image itself is never shipped)",
+   "./derive/additions*/files/resources/Library/Frostline/DeviceTypes/iPhone-17/capabilities.plist: an iPhone 17 device-type capabilities record from a Mac's CoreSimulator, with Frostline's own screen values",
+   "measured numbers in Frostline code: CoreGlyphs metrics (frostline/runtime/ui-runtime-inputs/metadata/CoreGlyphs-23F77.json), the iPhone 17 class screen geometry (402 x 874 pt)",
+   "./stack/runtimes/*.json and ./frostline/runtime/ui-runtime-inputs/dh_cache_pins/: compatibility anchors of Apple binaries that Frostline's patches compare before they apply (Mach-O UUIDs, symbol names, offsets, and short instruction-byte patterns copied from Apple binaries, about 0.3 KB in all)",
+   "single-file sha256 checksums of Apple runtime files that Frostline's compatibility code, test fixtures and recorded outputs name, each the identity pin of one file (also as raw bytes in the Darling core's libsystem_kernel)"
+  ],
+  "download": [
+   "./stack/setup/manifests/ios-26.5-23F77-arm64.manifest.jsonl.xz: the pinned manifest of Apple's iOS 26.5 (23F77) simulator runtime (paths, sizes, sha256, symlink targets) that setup checks every downloaded file against",
+   "./stack/setup/layouts/ios-26.5-23F77-arm64.apfs-layout.xz: where each of those files sits in Apple's APFS image (structural metadata for the streaming unpack)",
+   "./infra/runtime-transfer/manifest.jsonl.xz: the subset of that runtime bundle's file metadata (paths, modes, sizes, sha256) the launch infrastructure transfers",
+   "./derive/*/layout.json, ./derive/*/files/receipt.json, ./derive/runtime/receipt.template.json, ./infra/runtime-transfer/receipt.json: where each Frostline overlay file comes from in the runtime, with each runtime file's path, mode, size and sha256, and the values of the runtime's Info.plist, RestoreVersion.plist and SystemVersion.plist (version numbers, build identifiers, Apple's copyright lines)"
+  ],
+  "import-only": [
+   "./infra/runtime-transfer/manifest.jsonl: the subset of the runtime bundle's file metadata (paths, modes, sizes) the launch infrastructure transfers; every sha256 in it is a placeholder that setup fills in from the user's own copy of the runtime",
+   "./derive/*/layout.json, ./derive/*/files/receipt.json, ./derive/runtime/receipt.template.json, ./infra/runtime-transfer/receipt.json: where each Frostline overlay file comes from in the runtime (paths, modes, sizes); their runtime file checksums are placeholders filled in the same way (./derive/TOKENS.json records each result's sha256). The receipts copy the values of the runtime's Info.plist, RestoreVersion.plist and SystemVersion.plist (version numbers, build identifiers, Apple's copyright lines)"
+  ]
+ },
  "build_kit": [
   {
    "name": "swift-build (swbuild)",
@@ -257,5 +272,9 @@
   "./stack/setup/manifests/*",
   "./stack/setup/layouts/*",
   "./infra/runtime-transfer/manifest.jsonl.xz"
- ]
+ ],
+ "apple_runtime": {
+  "download": "No Apple binary, framework, font, SDK file or runtime file is in the kit: setup downloads Apple's simulator runtime\nfrom Apple on the user's machine and checks it against the manifest above.",
+  "import-only": "No Apple binary, framework, font, SDK file or runtime file is in the kit, and the kit never contacts Apple: the user\nobtains Apple's simulator runtime with Apple's own tools and brings it to setup (frostline setup --import-from), which\nchecks the copy against the runtime's fingerprint before use."
+ }
 }

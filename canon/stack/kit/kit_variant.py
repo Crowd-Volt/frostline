@@ -16,6 +16,8 @@ descriptor's pins.base_layer.inventory_sha256) and seals it; DESIGN-import-only.
   * removes the download route: frostline_fetch.py, frostline_stream.py, frostline_apfs.py, kit_native_prebuilt.py (build time
     only; it reads frostline_stream), the vendored ipsw, the pinned manifests and APFS layouts, tools.json's ipsw and Apple root
     CA rows, and each runtime descriptor's download facts (runtime_descriptor.DOWNLOAD_FIELDS);
+  * carries its own THIRD-PARTY-NOTICES (canon/stack/legal/THIRD-PARTY-NOTICES.import-only, which gen_legal.py writes beside
+    the download kit's from components.json): no download-route component, file or claim;
   * tokenises the files that list Apple files with their hashes (TOKENISED): every sha256 of a file of the sealed runtime
     becomes `@L<n>@`, n its row in the runtime's canonical inventory, or `@U<n>@` where it is written in upper case (the
     trust store's certificates are named by their own sha256: Certificates.bundle/Anchors/<SHA256>.cer). frostline_derive puts the hashes back from the user's own
@@ -46,6 +48,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ALLOW = HERE / 'import_only_allow.json'
+LEGAL = HERE.parent / 'legal'
+NOTICES = 'THIRD-PARTY-NOTICES'   # the download kit's; gen_legal.py writes this kit's own beside it (NOTICES.import-only)
 
 DROP_FILES = ('stack/tools/frostline_fetch.py', 'stack/tools/frostline_stream.py', 'stack/tools/frostline_apfs.py',
               'stack/tools/kit_native_prebuilt.py', 'infra/runtime-transfer/manifest.jsonl.xz')
@@ -154,6 +158,7 @@ def strip_xcode(stage: Path) -> None:
 
 
 def make_import_only(stage: Path, layer_inventory: Path) -> dict:
+    import_only_notices(stage, write=False)   # first: a kit of another checkout is refused before anything in it changes
     hashes = inventory_hashes(layer_inventory)
     index = {}
     for n, h in enumerate(hashes):
@@ -200,7 +205,25 @@ def make_import_only(stage: Path, layer_inventory: Path) -> dict:
                 tokens[rel] = {'sha256': sha(data), 'tokens': len(TOKEN.findall(out))}
     (stage / TOKENS).write_text(json.dumps({'kind': 'frostline-kit-tokens', 'route': 'import-only',
                                             'inventory_rows': len(hashes), 'files': tokens}, indent=1, sort_keys=True) + '\n')
+    import_only_notices(stage)   # last: a run that failed before this can run again
     return {'removed': len(removed), 'tokenised': len(tokens), 'tokens': sum(t['tokens'] for t in tokens.values())}
+
+
+def import_only_notices(stage: Path, write: bool = True) -> None:
+    """The kit's THIRD-PARTY-NOTICES become this kit's own (gen_legal.py writes both from components.json). The kit must carry
+    this checkout's download notice (or, run again, its import-only one): the import-only one is then of the same release."""
+    if (stage / NOTICES).read_bytes() not in ((LEGAL / NOTICES).read_bytes(), (LEGAL / (NOTICES + '.import-only')).read_bytes()):
+        raise SystemExit('kit_variant: the kit\'s %s is not this checkout\'s: make the variant from the release\'s own checkout' % NOTICES)
+    if write:
+        (stage / NOTICES).write_bytes((LEGAL / (NOTICES + '.import-only')).read_bytes())
+
+
+def download_notice_lines() -> list[str]:
+    """What only the download kit's notice says (components.json): its own section B lines, its closing sentence, and the
+    headers of the components only it holds."""
+    d = json.loads((LEGAL / 'components.json').read_text())
+    return (d['apple_derived_data']['download'] + d['apple_runtime']['download'].splitlines()
+            + ['%s  %s' % (c['name'], c['version']) for c in d['run_kit'] if c.get('routes') == ['download']])
 
 
 PIN_FILES = ('stack/KIT-FILES.json', 'stack/core.json', 'stack/KIT-VERSION.json', 'KIT-MANIFEST.sha256')
@@ -275,6 +298,13 @@ def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-on
     problems += ['stack/setup/tools.json: has the %s row' % n for n in DROP_TOOLS if n in table]
     if not (kit / TOKENS).is_file():
         problems.append(TOKENS + ': missing (frostline_derive cannot put the hashes back)')
+    notice = (kit / NOTICES).read_text(errors='replace') if (kit / NOTICES).is_file() else ''
+    if not notice:
+        problems.append(NOTICES + ': missing')
+    problems += ['%s: says what only the download kit holds or does: %s' % (NOTICES, line[:80])
+                 for line in download_notice_lines() if line in notice]
+    problems += ['%s: names %s, part of the download route' % (NOTICES, rel) for rel in DROP_FILES + DROP_TREES
+                 if './' + rel in notice]
     apple = set()
     if apple_manifest is None:
         problems.append('no --apple-manifest: the Apple file hashes left in the kit cannot be counted')
