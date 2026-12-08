@@ -93,6 +93,8 @@ func TestCheckTypesHaveOneSignaturePerMethod(t *testing.T) {
 			want = 2
 		case "FrostlineDevice.on": // the two forms that create a name must not widen the names the others take
 			want = 3
+		case "FrostlineDevice.when": // each event's handler gets its own event's type
+			want = 5
 		}
 		if count != want {
 			t.Errorf("%s has %d signatures, want %d", name, count, want)

@@ -191,8 +191,7 @@ def append_journal(row):
 # ------------------------------------------------------------------------------------------------ policy & admin verb
 
 def _root_owned(st, path) -> bool:
-    """root's file: uid 0, or (inside the account's launcher namespace, where root's files show as the overflow uid) on a read-only
-    mount the launcher recorded as trusted"""
+    """root's file: uid 0, or the overflow uid (root seen from the launcher namespace) on a read-only mount it recorded as trusted"""
     if st.st_uid == 0:
         return True
     import frostline_config
@@ -491,8 +490,7 @@ WATCH_VIDEO_ENV = 'FROSTLINE_WATCH_VIDEO'   # set by `frostline watch --video`: 
 
 
 def _keep_watch_video(directory: Path, dest: Path) -> str | None:
-    """the video the recorder encoded (video.mkv) as video.mp4 in DEST (a remux, no re-encode), or as it is where ffmpeg is missing;
-    the name it was kept under, or None when the recorder made none"""
+    """the recorder's video.mkv kept in DEST as video.mp4 (a remux), or as it is without ffmpeg: the name kept, or None if none"""
     source = directory / 'video.mkv'
     if not source.is_file():
         return None
@@ -558,8 +556,7 @@ class Broker:
         self._lock = threading.Lock()
 
     def teardown(self):
-        """Stop what this run started on the device side (a watch still open) and close the broker. Idempotent; runs after the
-        guest is gone, on timeout and kill too."""
+        """Stop what this run started on the device (a watch still open) and close the broker; idempotent, also on timeout and kill."""
         with self._lock:
             self.closed = True
             idle = [name for name in self._member_locks if not self._member_calls.get(name)]
@@ -834,7 +831,7 @@ class Broker:
             argv = ['logs', '--' + source, '--tail', str(tail)]
             if 'grep' in args:
                 argv.append('--grep=' + _str(args['grep'], 'grep', 256))
-            cursor = self.log_cursors.get(source, '') if args.get('since_last') else ''
+            cursor = self.log_cursors.get(f"{getattr(self._local, 'cursor', None)}:{source}", '') if args.get('since_last') else ''
             return [*argv, '--broker-window=' + cursor], source, 'logs'
 
         raise ValueError('operation %r is not allowed by the run broker' % (op,))
@@ -918,7 +915,7 @@ class Broker:
                 break
             newest.append(line)
         out['lines'] = list(reversed(newest))
-        self.log_cursors[source] = cursor
+        self.log_cursors[f"{getattr(self._local, 'cursor', None)}:{source}"] = cursor   # a d.when("log") handler's own, or the script's (None)
         return out
 
     def _diagnose(self, op: object, res: dict[str, Any]) -> None:
@@ -1430,8 +1427,7 @@ class Broker:
         self._device = name
 
     def _bound(self, req: object) -> tuple[object, str | None, dict[str, Any] | None]:
-        """a typed call made through d.on(NAME) carries its device: take it off the envelope. That name alone is checked against
-        the pin and sent"""
+        """a typed call made through d.on(NAME) carries its device: take it off the envelope; that name alone is checked"""
         if not (isinstance(req, dict) and req.get('op') == 'device' and isinstance(req.get('args'), dict)
                 and 'device' in req['args']):
             return req, None, None
@@ -1443,6 +1439,12 @@ class Broker:
                 (NAMES.device_name_error(name, allow_auto=False) or 'not empty') if isinstance(name, str) else 'a string')}
         return {**req, 'args': args}, None if name == self._device else name, None
 
+    @staticmethod
+    def _log_cursor(req: object) -> tuple[object, str | None]:   # a d.when("log") handler's logs read names its cursor (events-N)
+        if isinstance(req, dict) and req.get('op') == 'device' and isinstance(a := req.get('args'), dict) and a.get('path') == 'logs' and re.fullmatch(r'events-[1-9][0-9]{0,5}', str(a.get('cursor'))):
+            return {**req, 'args': {k: v for k, v in a.items() if k != 'cursor'}}, a['cursor']
+        return req, None
+
     def handle(self, req: object) -> dict[str, Any]:
         """One guest envelope -> one reply, stamped with the run's elapsed time (the sandbox has no clock of its own). The one
         clock: time.monotonic, in app time (SKILL.md: durations are app time) so a --time-scale N device reads 1/N of the wall,
@@ -1450,11 +1452,12 @@ class Broker:
         t0 = time.monotonic()
         before = self.time_scale
         req, bound, refused = self._bound(req)
+        req, self._local.cursor = self._log_cursor(req)
         self._local.device = bound
         try:
             reply = refused if refused is not None else self._handle(req)
         finally:
-            self._local.device = None
+            self._local.device = self._local.cursor = None
         if isinstance(reply, dict):
             if not (reply.get('ok') and self._pages(req)):   # only a successful page's `next` is an offset or cursor
                 self.clean_next(reply)   # the one choke point: every reply a script can read, direct calls included, passes here
@@ -1522,8 +1525,7 @@ class Broker:
                            'security stop, ends the run; no later call runs.' % (call.get('verb') or 'a call', first.get('error'), why)}
 
     def _group_names(self, given: object) -> list[str]:
-        """a group's device names, in its order: the script's list, where null is the run's device (the prelude resolves d.all()
-        to this session's devices that are up)"""
+        """a group's device names in its order; null is the run's device (the prelude resolves d.all() to the session's devices up)"""
         if not isinstance(given, list) or not 1 <= len(given) <= GROUP_MAX:
             raise ValueError(f'd.all takes 1 to {GROUP_MAX} devices')
         import frostline_names as NAMES
@@ -1572,8 +1574,7 @@ class Broker:
             locks.release()
 
     def _group_slot(self) -> int | None:
-        """one of the account's GROUP_SLOTS member-call slots (a lock file each, shared by every run), waited for until the run's
-        deadline -> its descriptor, or None"""
+        """one of the account's GROUP_SLOTS member-call slots (a lock file each, for every run), until the deadline -> its fd, or None"""
         while True:
             for k in range(GROUP_SLOTS):
                 if (fd := _try_flock(state_dir() / f'group-slot-{k}.lock')) is not None:
@@ -1721,7 +1722,7 @@ class Broker:
                     raise MalformedCall('expected a typed device method and its options')
                 path = args['path'] if isinstance(args['path'], str) else None
                 spec = CODE.methods().get(path or '')
-                if path is None or spec is None or path in ('watch', 'on'):   # both run in the prelude
+                if path is None or spec is None or path in ('watch', 'on', 'when'):   # all three run in the prelude
                     raise MalformedCall('operation is not allowed by the run broker')
                 typed_path = path   # only a validated method makes its refusals the script's to catch
                 args = args['options']
@@ -1936,8 +1937,7 @@ CUSTODY_PROBE_S = 15.0                     # a group member's custody check (a s
 
 
 def ends_run(op: object, res: dict[str, Any], from_verb: bool) -> bool:
-    """Does this failed reply end the run? FROM_VERB: the reply is the verb's own (it carries `cmd`) and the broker did not
-    replace it."""
+    """Does this failed reply end the run? FROM_VERB: the reply is the verb's own (it carries `cmd`), not the broker's."""
     error = res.get('error')
     if error in RUN_ENDING_ERRORS or (error in AMBIGUOUS_ERRORS and not from_verb):
         return True

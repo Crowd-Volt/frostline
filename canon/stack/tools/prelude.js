@@ -207,7 +207,184 @@ Object.defineProperties(globalThis, {
 });
 
 function invoke(path, args, device = null) {
-    return settled(checked(path, rpc("device", device === null ? {path, options: args} : {path, options: args, device})));
+    const send = () => {
+        const done = settled(checked(path, rpc("device", device === null ? {path, options: args} : {path, options: args, device})));
+        if (device === null && (path === "up" || path === "relaunch")) events.crashed = false;   // a new launch can crash again
+        return done;
+    };
+    events.calls++;
+    if (device !== null || !events.subs.length || events.busy) return send();
+    let reply;
+    try {
+        reply = send();
+    } catch (error) {
+        if (!(error instanceof FrostlineError)) throw error;
+        const seen = dispatch(path, null, error);
+        if (!(seen.alertActed && retried(path, args))) {
+            if (seen.fired.length) error.events = seen.fired;
+            if (seen.failed.length) error.event_failures = seen.failed;
+            throw error;
+        }
+        // an alert handler acted after a read-only call failed: once more, after the alert's dismissal has settled (measured on
+        // lab 9: a wait retried at once still found the alert on screen, mid-animation)
+        quietly(settle);
+        reply = send();
+    }
+    const seen = dispatch(path, reply, null);
+    if (seen.failed.length && !Object.isFrozen(reply)) reply.event_failures = seen.failed;   // the call itself succeeded: it returns
+    return reply;
+}
+
+// a wait, or an expect whose answer the handler's own dismissal cannot fake (not change or navigated)
+function retried(path, args) {
+    return path === "wait" || (path === "expect" && !(plainObject(args) && (args.change || args.navigated)));
+}
+
+// run fn with events off (a handler's or an event read's calls raise none), restoring the state it found
+function quietly(fn) {
+    const was = events.busy;
+    events.busy = true;
+    try { return fn(); } finally { events.busy = was; }
+}
+
+// d.when(event, handler): a script has no event loop (every d.* call blocks), so events are checked after each call on the run's own
+// device returns and their handlers run there, before the script's next line, never during a call. A handler's own calls raise no
+// events. Nothing is read for an event nobody subscribed to; an alert read and a status read follow only a screen change or a
+// failure, a log read follows every call while a log handler is on. Each read is an ordinary call, in the budget and the journal.
+const EVENTS = Object.freeze(["alert", "screen", "log", "crash"]);
+const RETRIED = new Set(["wait", "expect"]);   // read-only: safe to ask again after an alert handler dismissed what hid the answer
+const SCREEN_PATHS = new Set(["up", "relaunch", "device.openUrl"]);   // a lifecycle call that succeeded shows a new screen
+const events = {subs: [], busy: false, calls: 0, alerts: new Set(), crashed: false, cursors: 0};
+
+const ACTIONS = new Set(["tap", "type", "swipe", "key", "gesture"]);   // an action whose settle went on in the background has no effect
+// an action's effect is in its own reply when it settled, else in the next call's previous_input
+const saysChanged = carrier => plainObject(carrier) && plainObject(carrier.effect) && carrier.effect.screen_changed === true;
+function screenChanged(path, reply) {
+    return reply !== null && (SCREEN_PATHS.has(path) || saysChanged(reply) || saysChanged(reply.previous_input));
+}
+function screenMayHaveChanged(path, reply) {
+    return reply !== null && ACTIONS.has(path) && !(plainObject(reply.effect) && reply.effect.screen_changed === false);
+}
+
+// ONLY: the one new subscription a priming read is for (d.when), so what is already on screen does not fire the others again
+function dispatch(path, reply, error, only = null) {
+    const seen = {fired: [], alertActed: false, failed: []};
+    const wanted = event => events.subs.some(sub => sub.active && sub.event === event && (only === null || sub === only));
+    // an event read that fails is reported on the call (event_failures), never instead of the call's own result
+    const read = (event, fn) => {
+        try { return fn(); } catch (failure) {
+            if (!(failure instanceof FrostlineError)) throw failure;
+            seen.failed.push({event, code: failure.code, message: failure.message});
+            return null;
+        }
+    };
+    // TO: which subscriptions hear it (default: the priming one alone, or all)
+    const fire = (event, payload, to = sub => only === null || sub === only) => {
+        for (const sub of events.subs.slice()) {
+            if (!sub.active || sub.event !== event || !to(sub)) continue;
+            if (sub.once) off(sub);
+            sub.fired++;
+            const before = events.calls;
+            sub.handler(Object.freeze({event, call: path, ...payload}));
+            if (event === "alert" && events.calls > before) seen.alertActed = true;
+        }
+        seen.fired.push(event);
+    };
+    const changed = screenChanged(path, reply);
+    const look = changed || screenMayHaveChanged(path, reply) || error !== null || path === "when";   // when alert and crash read
+    quietly(() => {
+        if (changed && wanted("screen")) fire("screen", {});
+        if (wanted("alert") && look) {
+            if (error !== null) read("alert", settle);   // an alert that failed this call may still be animating in; a tap then is ignored
+            // a priming read gives the new handler every alert on screen, and the others only those they have not seen
+            const {all, fresh} = read("alert", newAlerts) || {all: [], fresh: []};
+            for (const alert of only === null ? fresh : all) {
+                const payload = {alert, tap: label => d.tap({ref: alert.action(label).ref()})};
+                fire("alert", payload, sub => only === null || sub === only || fresh.includes(alert));
+            }
+        }
+        if (wanted("crash") && !events.crashed && look) {
+            // only a status that says the app is gone is a crash; one that cannot say (before the first frame) is none
+            if (read("crash", appAlive) === false) {
+                events.crashed = true;
+                fire("crash", {app_alive: false, ...(error === null ? {} : {code: error.code, message: error.message})}, () => true);   // every crash handler
+            }
+        }
+        for (const sub of events.subs.slice()) {
+            if (!sub.active || sub.event !== "log" || (only !== null && sub !== only)) continue;
+            for (const line of read("log", () => logLines(sub)) || []) {
+                if (!sub.active) break;
+                fire("log", {source: sub.source, line});
+            }
+        }
+    });
+    return seen;
+}
+
+// wait for a still screen (an alert's entrance or dismissal), at most 5 s; a screen that never stills is the next call's to report
+function settle() {
+    try { invoke("wait", {still: true, timeout: 5}); } catch (error) { if (!(error instanceof FrostlineError)) throw error; }
+}
+
+// every alert on screen, and the fresh ones not there at the last read: an alert fires once per appearance (same kind, title, buttons)
+function newAlerts() {
+    const all = fl.snapshot().alerts(10);
+    const keys = all.map(alert => JSON.stringify([alert.kind, alert.title, alert.actions.map(action => action.label)]));
+    const fresh = all.filter((_, i) => !events.alerts.has(keys[i]));
+    events.alerts = new Set(keys);
+    return {all, fresh};
+}
+
+// true, false, or null when the status cannot say (before the app's first frame)
+function appAlive() {
+    const alive = invoke("status", {}).app_alive;
+    return typeof alive === "boolean" ? alive : null;
+}
+
+// a log handler reads with a cursor of its own (the broker keeps it apart from d.logs({sinceLast: true})), so it sees each line once
+function logLines(sub) {
+    const options = {source: sub.source, sinceLast: true, ...(sub.grep === undefined ? {} : {grep: sub.grep})};
+    const reply = checked("logs", rpc("device", {path: "logs", options, cursor: sub.cursor}));
+    return reply.lines;
+}
+
+function off(sub) {
+    sub.active = false;
+    events.subs = events.subs.filter(one => one !== sub);
+}
+
+function when(...given) {
+    const named = given.length === 1 && plainObject(given[0]);
+    const [event, handler, extra] = named ? [given[0].event, given[0].handler, (({event, handler, ...rest}) => rest)(given[0])] : given;
+    if (!named && typeof event === "string" && typeof handler !== "function" && !EVENTS.includes(event)) {
+        throw usage("when", "takes an event and a handler; another device is d.on(" + JSON.stringify(event) + ")");
+    }
+    if (!EVENTS.includes(event)) {
+        const near = typeof event === "string" ? EVENTS.filter(name => distance(event.toLowerCase(), name) <= 2) : [];
+        throw usage("when", "takes an event: " + EVENTS.map(name => JSON.stringify(name)).join(", ") +
+            (near.length ? "; did you mean " + JSON.stringify(near[0]) + "?" : ""));
+    }
+    if (typeof handler !== "function") throw usage("when", "takes a handler function second: d.when(" + JSON.stringify(event) + ", e => { ... })");
+    if (handler.constructor && handler.constructor.name === "AsyncFunction") throw usage("when", "runs its handler synchronously: pass a plain function");
+    const opts = extra === undefined ? {} : extra;
+    if (!plainObject(opts)) throw usage("when", "takes options {once} (and source, grep for log) third");
+    const allowed = event === "log" ? ["once", "source", "grep"] : ["once"];
+    const unknown = Object.keys(opts).find(key => !allowed.includes(key));
+    if (unknown !== undefined) throw usage("when", "refused " + unknown + " for " + JSON.stringify(event));
+    if (opts.once !== undefined && typeof opts.once !== "boolean") throw usage("when", "takes once: true or false");
+    const source = opts.source === undefined ? "js" : opts.source;
+    if (event === "log" && !["js", "native", "app-stdout"].includes(source)) throw usage("when", "takes source js, native or app-stdout");
+    if (opts.grep !== undefined && (typeof opts.grep !== "string" || !opts.grep || opts.grep.length > 256)) {
+        throw usage("when", "takes grep as text of 1 to 256 characters");
+    }
+    const sub = {event, handler, once: opts.once === true, active: true, fired: 0, source, grep: opts.grep};
+    if (event === "log") {
+        sub.cursor = "events-" + ++events.cursors;
+        quietly(() => logLines(sub));   // from now on: the lines already written are not events
+    }
+    events.subs.push(sub);
+    if (event === "alert" || event === "crash") dispatch("when", null, null, sub);   // an alert already up, or an app gone, fires at once
+    return Object.freeze({event, get fired() { return sub.fired; }, off: () => off(sub)});
 }
 
 function watch(...given) {
@@ -398,6 +575,10 @@ function makeDevice(device, extra = {}) {
             method = (...given) => wait(device, given);
         } else if (path === "on") {
             method = on;
+        } else if (path === "when") {
+            method = device === null ? when : () => {
+                throw usage("when", "runs on the run's own device: use d.when, or run execute with device " + JSON.stringify(device));
+            };
         } else if (path === "fork") {   // a handle on the new device, its reply as forked (DESIGN-multidev 2a)
             method = (...given) => {
                 const reply = invoke(path, shaped(path, given), device);

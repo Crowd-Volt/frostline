@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -332,5 +333,43 @@ func TestAChangedCompilerDoesNotRun(t *testing.T) {
 	_, _, err := Pinned{Folder: folder, Self: "/nonexistent", Jail: jailArgument, Unscoped: true}.Run(t.Context(), t.TempDir(), []string{})
 	if err == nil || !strings.Contains(err.Error(), "pin") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// d.on gives each event's handler its own payload type, and a misspelt event is refused before the run.
+func TestEachEventHandlerGetsItsOwnPayloadType(t *testing.T) {
+	tsc, surface := compiler(t), kitSurface(t)
+	for script, refused := range map[string]bool{
+		`d.when("alert", e => { e.tap(e.alert.actions[0].label); console.log(e.alert.title) })`: false,
+		`d.when("log", e => console.log(e.source, e.line), {source: "native", grep: "boom"})`:   false,
+		`d.when("crash", e => console.log(e.app_alive, e.code)).off()`:                          false,
+		`d.when({event: "screen", handler: e => console.log(e.call), once: true})`:              false,
+		`d.when("alret", e => {})`:              true,
+		`d.when("alert", e => {}, {grep: "x"})`: true,
+		`d.when("buyer")`:                       true,
+	} {
+		report := checkScript(t, surface, tsc, "js", script, "pdev")
+		if (report.Verdict == Refused) != refused {
+			t.Errorf("%s: %s %+v", script, report.Verdict, report.Diagnostics)
+		}
+	}
+	// a field another event has is a finding: a screen event has no alert
+	if report := checkScript(t, surface, tsc, "js", `d.when("screen", e => console.log(e.alert.title))`, "pdev"); len(report.Warnings)+len(report.Diagnostics) == 0 {
+		t.Errorf("e.alert on a screen event: no finding")
+	}
+}
+
+// The agent-facing examples for events and gestures pass the check as written.
+func TestTheEventAndGestureExamplesCheck(t *testing.T) {
+	tsc, surface := compiler(t), kitSurface(t)
+	examples := os.DirFS(filepath.Join("..", "..", "..", "stack", "tools", "examples", "run"))
+	for _, name := range []string{"allow-prompts.js", "report-a-crash.js", "pinch-rotate-swipe.js"} {
+		script, err := fs.ReadFile(examples, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report := checkScript(t, surface, tsc, "js", string(script), "pdev"); report.Verdict == Refused || len(report.Warnings) != 0 {
+			t.Errorf("%s: %s %+v %+v", name, report.Verdict, report.Diagnostics, report.Warnings)
+		}
 	}
 }

@@ -1,4 +1,6 @@
 // Generated from verbs.json for the pre-run type check: one signature per method. fl.d.ts is the documented surface.
+type EventName = "alert" | "screen" | "log" | "crash";
+type EventHandler = (e: FrostlineEvent) => void;
 type Appearance = "light" | "dark";
 type ForkEnds = "run" | "session";
 type Orientation = "portrait" | "upside-down" | "landscape-left" | "landscape-right" | "face-up" | "face-down";
@@ -60,7 +62,7 @@ interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?
 interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }
 interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
 interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
-interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown }
+interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number }
 interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }
 interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moves?: FrostlineMotionMove[]; samples?: number; timeline?: { t: number; [field: string]: number | boolean | null }[]; hitch_count?: number; hitches?: { t_s: number; gap_ms: number; missed: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
@@ -79,6 +81,7 @@ type UpOptions = { minutes?: number; appearance?: Appearance; clearState?: boole
 type ForkOptions = { name?: string; url?: string; ends?: ForkEnds; wait?: number };
 type RelaunchOptions = { clearState?: boolean };
 type OnArguments = { name: DeviceName };
+type WhenOptions = { event: EventName; handler: EventHandler; once?: boolean };
 type AllArguments = { devices?: DeviceName[] };
 type LookOptions = { image?: boolean; labels?: number; allLabels?: boolean; raw?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean };
 type WatchOptions = { target: RegionTarget; during: () => void; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect };
@@ -149,6 +152,11 @@ interface FrostlineDevice {
   on(name: string, options: { create: true }): FrostlineDevice;
   on(options: { name: string; create: true }): FrostlineDevice;
   on(name: OnArguments | DeviceName): FrostlineDevice;
+  when(event: "alert", handler: (e: FrostlineAlertEvent) => void, options?: { once?: boolean }): FrostlineSubscription;
+  when(event: "screen", handler: (e: FrostlineScreenEvent) => void, options?: { once?: boolean }): FrostlineSubscription;
+  when(event: "crash", handler: (e: FrostlineCrashEvent) => void, options?: { once?: boolean }): FrostlineSubscription;
+  when(event: "log", handler: (e: FrostlineLogEvent) => void, options?: { once?: boolean; source?: "js" | "native" | "app-stdout"; grep?: string }): FrostlineSubscription;
+  when(options: WhenOptions): FrostlineSubscription;
   all(devices?: AllArguments | ((DeviceName | FrostlineDevice)[])): FrostlineGroup;
   look(options?: LookOptions): FrostlineLook;
   watch(options: WatchOptions): FrostlineWatch;
@@ -273,6 +281,12 @@ interface FrostlineDeltaRow { role: string; label: string; id?: string; selected
 interface FrostlineMatch { role: string; label: string; c: number[]; id: string | null; selected: boolean; checked: boolean | null; heading: boolean; disabled: boolean; value: string | null; placeholder: string | null; keyboard: boolean }
 interface FrostlineAlertAction { label: string; c: number[]; ref(): string }
 interface FrostlineAlert { kind: "dialog" | "system"; title: string; error: boolean; text: FrostlineSelection<string>; actions: FrostlineSelection<FrostlineAlertAction>; action(label: string): FrostlineAlertAction }
+interface FrostlineAlertEvent { event: "alert"; call: string; alert: FrostlineAlert; tap(label: string): FrostlineAction }
+interface FrostlineScreenEvent { event: "screen"; call: string }
+type FrostlineLogEvent = { event: "log"; call: string } & ({ source: "js"; line: FrostlineJsLog } | { source: "native" | "app-stdout"; line: string });
+interface FrostlineCrashEvent { event: "crash"; call: string; app_alive: false; code?: string; message?: string }
+type FrostlineEvent = FrostlineAlertEvent | FrostlineScreenEvent | FrostlineLogEvent | FrostlineCrashEvent;
+interface FrostlineSubscription { readonly event: EventName; readonly fired: number; off(): void }
 interface FrostlineDiff { complete: boolean; changed: {before: FrostlineDeltaRow; after: FrostlineDeltaRow}[]; added: FrostlineDeltaRow[]; removed: FrostlineDeltaRow[] | null; omitted: { changed: number; added: number; removed: number | null } }
 interface FrostlineSnapshot {
   readonly complete: boolean; readonly source_truncated: boolean; readonly ax_skipped: number; readonly ax_budget_hit: boolean;

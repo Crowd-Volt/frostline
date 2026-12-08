@@ -12,6 +12,8 @@
 // Typing. d.type types key by key by default only when the text is lower-case letters, digits, spaces and -; its time grows with the length of the text. Any other text (capitals, punctuation, emoji, accents) is set in one step through via: "text". For a masked or formatted field (a password, an e-mail address, a phone number with brackets) pass via: "hid" to type it key by key.
 // Images. d.look({ image: true }) and d.watch attach an image only when the caller can receive one (MCP execute). Otherwise the reply says image_attached: false and image_reason: "no-image-channel", and d.watch still returns its measurements.
 type DeviceName = string;
+type EventName = "alert" | "screen" | "log" | "crash";
+type EventHandler = (e: FrostlineEvent) => void;
 type Appearance = "light" | "dark";
 type ForkEnds = "run" | "session";
 type Orientation = "portrait" | "upside-down" | "landscape-left" | "landscape-right" | "face-up" | "face-down";
@@ -73,7 +75,7 @@ interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?
 interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }
 interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
 interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
-interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown }
+interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown; events?: EventName[]; event_failures?: { event: EventName; code: string; message: string }[] }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number }
 interface FrostlineFrame extends FrostlineResult { frozen?: boolean | "unknown"; available?: boolean; index?: number; frame?: number; changed?: boolean; presented?: number; expected?: number; artifact?: FrostlineArtifact }
 interface FrostlineMotion extends FrostlineResult { on?: boolean; time_scale?: number; frames?: number; layers?: number; moves?: FrostlineMotionMove[]; samples?: number; timeline?: { t: number; [field: string]: number | boolean | null }[]; hitch_count?: number; hitches?: { t_s: number; gap_ms: number; missed: number }[]; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
@@ -107,6 +109,12 @@ interface FrostlineDevice {
   on(name: DeviceName): FrostlineDevice;
   on(name: string, options: { create: true }): FrostlineDevice;
   on(options: { name: string; create: true }): FrostlineDevice;
+  /** Run handler when something happens on the run's device: "alert" (a dialog or system alert appeared; e.alert, e.tap(label) taps one of its buttons), "screen" (a call changed the screen), "log" (a new log line; options source and grep), "crash" (the app is no longer running). Events are checked after each d.* call returns and the handler runs there, before the script's next line, never in the middle of a call; its own calls raise no events. After a wait or expect fails while an alert handler acted, that wait or expect is tried once more. alert and crash cost a screen read and a status read after each call that changed the screen, log one log read per call; nothing is read for an event with no handler; an event read that fails is listed in the call's event_failures, never instead of its result; an exception a handler throws is thrown by the call that raised the event. An alert already up fires at once. once: true removes the handler after its first event; sub.off() removes it; sub.fired counts its events. Another device: run execute with that device. */
+  when(options: { event: EventName; handler: EventHandler; once?: boolean }): FrostlineSubscription;
+  when(event: "alert", handler: (e: FrostlineAlertEvent) => void, options?: { once?: boolean }): FrostlineSubscription;
+  when(event: "screen", handler: (e: FrostlineScreenEvent) => void, options?: { once?: boolean }): FrostlineSubscription;
+  when(event: "crash", handler: (e: FrostlineCrashEvent) => void, options?: { once?: boolean }): FrostlineSubscription;
+  when(event: "log", handler: (e: FrostlineLogEvent) => void, options?: { once?: boolean; source?: "js" | "native" | "app-stdout"; grep?: string }): FrostlineSubscription;
   /** The same call on several devices at once: d.all([d, d.on("b")]).tap("Sign in") taps on both in parallel, and d.all() is every device of this session that is up. Each method answers {ok, failed, devices: [{device, ...that device's reply}]} in the group's order, and never throws for one device's failure: ok is false and failed names them. A failure that leaves a device unverified stops that device alone (its later calls answer run-stopped with stopped: true); the others go on. A call costs one call plus one per device. g.members[i] is one member, for a call that is not a group method (watch, a wait with a predicate). A device another run drives answers busy in its slot. */
   all(options?: { devices?: DeviceName[] }): FrostlineGroup;
   all(devices?: (DeviceName | FrostlineDevice)[]): FrostlineGroup;
@@ -325,6 +333,12 @@ interface FrostlineDeltaRow { role: string; label: string; id?: string; selected
 interface FrostlineMatch { role: string; label: string; c: number[]; id: string | null; selected: boolean; checked: boolean | null; heading: boolean; disabled: boolean; value: string | null; placeholder: string | null; keyboard: boolean }
 interface FrostlineAlertAction { label: string; c: number[]; ref(): string }
 interface FrostlineAlert { kind: "dialog" | "system"; title: string; error: boolean; text: FrostlineSelection<string>; actions: FrostlineSelection<FrostlineAlertAction>; action(label: string): FrostlineAlertAction }
+interface FrostlineAlertEvent { event: "alert"; call: string; alert: FrostlineAlert; tap(label: string): FrostlineAction }
+interface FrostlineScreenEvent { event: "screen"; call: string }
+type FrostlineLogEvent = { event: "log"; call: string } & ({ source: "js"; line: FrostlineJsLog } | { source: "native" | "app-stdout"; line: string });
+interface FrostlineCrashEvent { event: "crash"; call: string; app_alive: false; code?: string; message?: string }
+type FrostlineEvent = FrostlineAlertEvent | FrostlineScreenEvent | FrostlineLogEvent | FrostlineCrashEvent;
+interface FrostlineSubscription { readonly event: EventName; readonly fired: number; off(): void }
 interface FrostlineDiff { complete: boolean; changed: {before: FrostlineDeltaRow; after: FrostlineDeltaRow}[]; added: FrostlineDeltaRow[]; removed: FrostlineDeltaRow[] | null; omitted: { changed: number; added: number; removed: number | null } }
 interface FrostlineSnapshot {
   readonly complete: boolean; readonly source_truncated: boolean; readonly ax_skipped: number; readonly ax_budget_hit: boolean;

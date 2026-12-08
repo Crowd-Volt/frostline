@@ -91,6 +91,10 @@ Density, on an 8-vCPU, 31 GiB ARM64 Linux host (`Standard_D8ps_v6`, Ubuntu 24.04
 - **Text in apps often holds no-break spaces.** Match with `--contains`, or a regular expression in a script. A
   Maestro flow's `text:` compares a no-break space as itself, as Maestro does on the Mac: write `[\u00a0 ]`
   where the label may hold one.
+- **Code Mode events (`d.when`) are checked between calls, never during one.** An alert that appears in the middle of a
+  long `d.wait("Done")` is seen when the wait ends; if an alert handler then acts, that wait or `expect` runs once more
+  (a tap is never repeated). Alert and crash checks read the screen and status after each action, log handlers read the
+  log after every call: each read counts toward the run's 2000 calls. Events are on the run's own device only.
 - **`outcome-unknown`** means an input may or may not have arrived. It is not sent again: look before you repeat it.
 
 ## Devices and sessions
