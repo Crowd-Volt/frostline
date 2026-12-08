@@ -444,6 +444,14 @@ class TheVariant(unittest.TestCase):
                     "src": "layer:a/0",
                 },
                 {"p": "resources/x.dylib", "k": "f", "h": ours, "s": 9, "src": "kit"},
+                # a trust-store certificate: named by its own sha256, in upper case
+                {
+                    "p": f"resources/Anchors/{self.hashes[1].upper()}.cer",
+                    "k": "f",
+                    "h": self.hashes[1],
+                    "s": 7,
+                    "src": f"layer:Anchors/{self.hashes[1].upper()}.cer",
+                },
             ],
         }
         self.transfer = (f'{{"path": "a/2", "sha256": "{self.hashes[2]}"}}\n').encode()
@@ -453,7 +461,13 @@ class TheVariant(unittest.TestCase):
             ).encode()
             + b"\n",
             "derive/additions/files/receipt.json": json.dumps(
-                {"resources": [{"relative": "a/1", "sha256": self.hashes[1]}]}, indent=1
+                {
+                    "resources": [
+                        {"relative": "a/1", "sha256": self.hashes[1]},
+                        {"relative": f"Anchors/{self.hashes[1].upper()}.cer"},
+                    ]
+                },
+                indent=1,
             ).encode()
             + b"\n",
             "infra/runtime-transfer/receipt.json": json.dumps(
@@ -517,6 +531,9 @@ class TheVariant(unittest.TestCase):
             self.result["tokenised"], 3
         )  # the two lists and the transfer manifest
 
+    def test_the_variant_writes_no_bytecode_into_the_kit(self) -> None:
+        self.assertEqual(list(self.stage.rglob("__pycache__")), [])
+
     def test_no_download_route_is_left(self) -> None:
         for rel in KV.DROP_FILES + KV.DROP_TREES:
             self.assertFalse((self.stage / rel).exists(), rel)
@@ -541,11 +558,10 @@ class TheVariant(unittest.TestCase):
             if rel in tokens:
                 shipped = (self.stage / rel).read_bytes()
                 self.assertEqual(
-                    KV.HEX64.findall(shipped)
-                    and [
+                    [
                         h
                         for h in KV.HEX64.findall(shipped)
-                        if h.decode() in self.hashes
+                        if h.decode().lower() in self.hashes
                     ],
                     [],
                 )
@@ -553,6 +569,41 @@ class TheVariant(unittest.TestCase):
                 self.assertEqual(
                     hashlib.sha256(data).hexdigest(), tokens[rel]["sha256"]
                 )
+
+    def test_a_hash_written_in_upper_case_is_tokenised_and_counted(self) -> None:
+        """Root 12-07: the trust store's certificates are named by their sha256 in upper case; the kit ships them as
+        placeholders, and the check counts a hash in any case (main's check saw lower case only)"""
+        rel = "derive/additions/layout.json"
+        shipped = (self.stage / rel).read_bytes()
+        self.assertNotIn(self.hashes[1].upper().encode(), shipped)
+        self.assertEqual(shipped.count(b"@U2@"), 2)  # the path and the source
+        # today's kit: the layout as sealed, its hashes tokenised but the certificate names left
+        today = self.originals[rel].replace(self.hashes[0].encode(), b"@L1@")
+        today = today.replace(self.hashes[1].encode(), b"@L2@")
+        (self.stage / rel).write_bytes(today)
+        self.assertEqual(
+            self.problems(),
+            [f"{rel}: 1 Apple file hashes, 0 allowed (import_only_allow.json)"],
+        )
+        # a mixed-case hash cannot come back byte for byte: it is left, and counted
+        mixed = self.hashes[2][:32] + self.hashes[2][32:].upper()
+        self.assertEqual(
+            KV.tokenise(mixed.encode(), {self.hashes[2]: 3}), mixed.encode()
+        )
+        (self.stage / rel).write_bytes(shipped)
+        (self.stage / "stack/tools/x.py").write_text(f"PIN = {mixed!r}\n")
+        self.assertEqual(
+            self.problems(),
+            [
+                "stack/tools/x.py: 1 Apple file hashes, 0 allowed (import_only_allow.json)"
+            ],
+        )
+        # an upper-case token goes back upper case, a lower-case one lower case
+        hashes = KV.inventory_hashes(self.inventory)
+        self.assertEqual(
+            KV.hydrate(b"@U2@ @L2@", hashes),
+            (self.hashes[1].upper() + " " + self.hashes[1]).encode(),
+        )
 
     def test_derive_puts_the_hashes_back_from_the_sealed_layer_and_refuses_another(
         self,

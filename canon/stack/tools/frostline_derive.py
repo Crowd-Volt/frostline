@@ -44,11 +44,11 @@ def sha(p):
     return h.hexdigest()
 
 
-# The import-only kit (canon/stack/kit/kit_variant.py) ships the files that list runtime files with every runtime file's sha256
-# replaced by `@L<n>@`, n its row in the runtime's canonical inventory. They get their hashes back here from this machine's
-# sealed layer, whose inventory setup checked against the runtime's fingerprint, and must then hash as derive/TOKENS.json
-# records. In the download kit nothing is tokenised and TOKENS.json is absent.
-TOKEN = re.compile(rb'@L([0-9]+)@')
+# The import-only kit (canon/stack/kit/kit_variant.py) ships the files that list runtime files with each runtime file's sha256
+# replaced by `@L<n>@` (`@U<n>@`: written in upper case, as a certificate's file name), n its row in the runtime's inventory.
+# They get their hashes back here from this machine's sealed layer, whose inventory setup checked against the fingerprint,
+# and must then hash as derive/TOKENS.json records. In the download kit nothing is tokenised and TOKENS.json is absent.
+TOKEN = re.compile(rb'@([LU])([0-9]+)@')
 _HYDRATE: dict = {}
 
 
@@ -67,10 +67,10 @@ def kit_bytes(rel: str) -> bytes:
     hashes = _HYDRATE['hashes']
 
     def one(m):
-        n = int(m.group(1))
+        n = int(m.group(2))
         if n >= len(hashes) or not hashes[n]:
             raise SystemExit(f'derive: {rel} names row {n} of the runtime inventory, which is no file')
-        return hashes[n].encode()
+        return (hashes[n].upper() if m.group(1) == b'U' else hashes[n]).encode()
 
     data = TOKEN.sub(one, data)
     if hashlib.sha256(data).hexdigest() != rec['sha256']:

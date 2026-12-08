@@ -17,12 +17,13 @@ descriptor's pins.base_layer.inventory_sha256) and seals it; DESIGN-import-only.
     only; it reads frostline_stream), the vendored ipsw, the pinned manifests and APFS layouts, tools.json's ipsw and Apple root
     CA rows, and each runtime descriptor's download facts (runtime_descriptor.DOWNLOAD_FIELDS);
   * tokenises the files that list Apple files with their hashes (TOKENISED): every sha256 of a file of the sealed runtime
-    becomes `@L<n>@`, n its row in the runtime's canonical inventory. frostline_derive puts the hashes back from the user's own
+    becomes `@L<n>@`, n its row in the runtime's canonical inventory, or `@U<n>@` where it is written in upper case (the
+    trust store's certificates are named by their own sha256: Certificates.bundle/Anchors/<SHA256>.cer). frostline_derive puts the hashes back from the user's own
     sealed layer (whose inventory matched the fingerprint, so it holds exactly these hashes) and checks every result against
     the sha256 recorded here in derive/TOKENS.json; the transfer manifest ships uncompressed for the same reason.
 
 `check` fails on anything of the download route or an Apple download address in KIT. With the runtime's manifest (the build
-lab has it; an import-only check without it fails) it also counts every Apple file hash left in every file: no file or count
+lab has it; an import-only check without it fails) it also counts every Apple file hash left in every file, in either case: no file or count
 beyond import_only_allow.json (single identity pins of Apple files: in our runtime code, and the two simruntime bundle plists
 outside RuntimeRoot that the tokenised receipts name; listed for the lawyer). A recorded build output (RECORDED) is counted
 under its step's name (its `steps` entry prebuilt:<name>/out0, every record of the step together), since its path changes with every rebuild,
@@ -60,8 +61,9 @@ TOKENISED = re.compile(r'^(derive/[^/]+/layout\.json|derive/[^/]+/files/receipt\
 FORBIDDEN = re.compile(rb'gdmf\.apple\.com|cdn-apple\.com|mesu\.apple\.com|swcdn\.apple\.com|download\.developer\.apple\.com|'
                        rb'devimages[a-z-]*\.apple\.com|apple\.com/appleca|ArchiveDecryptionKey|AssetAudience|'
                        rb'02d8e57e-dd1c-4090-aa50-b4ed2aef0062|dvtdownloadableindex')
-HEX64 = re.compile(rb'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
-TOKEN = re.compile(rb'@L([0-9]+)@')
+# a sha256 in hex, either case: the check counts both and tokenise replaces both (a hash used as a file name is upper case)
+HEX64 = re.compile(rb'(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])')
+TOKEN = re.compile(rb'@([LU])([0-9]+)@')
 # a compressed member's first bytes, and how to open it
 LAYERS = ((re.compile(rb'\xfd7zXZ\x00'), lzma.decompress), (re.compile(rb'\x1f\x8b\x08'), gzip.decompress),
           (re.compile(rb'BZh[1-9]1AY&SY'), bz2.decompress), (re.compile(rb'\x28\xb5\x2f\xfd'), None))
@@ -75,7 +77,11 @@ def descriptor_module(kit: Path):
     p = kit / 'stack/runtimes/runtime_descriptor.py'
     spec = importlib.util.spec_from_file_location('kit_variant_runtime_descriptor', p)
     m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
+    was, sys.dont_write_bytecode = sys.dont_write_bytecode, True   # no __pycache__ in the kit, which repin would then pin
+    try:
+        spec.loader.exec_module(m)
+    finally:
+        sys.dont_write_bytecode = was
     return m
 
 
@@ -100,16 +106,24 @@ def unwrapped(data: bytes) -> bytes | None:
 
 
 def tokenise(data: bytes, index: dict) -> bytes:
-    return HEX64.sub(lambda m: b'@L%d@' % index[m.group().decode()] if m.group().decode() in index else m.group(), data)
+    """Each runtime file's sha256 in DATA becomes @L<row>@, or @U<row>@ where it is written in upper case. A mixed-case one stays
+    (hydrate could not give it back) and check counts it."""
+    def one(m):
+        h = m.group()
+        n = index.get(h.lower().decode())
+        if n is None or h not in (h.lower(), h.upper()):
+            return h
+        return b'@%s%d@' % (b'L' if h == h.lower() else b'U', n)
+    return HEX64.sub(one, data)
 
 
 def hydrate(data: bytes, hashes: list) -> bytes:
     """Put a tokenised file's hashes back (frostline_derive does the same from the user's sealed layer)."""
     def one(m):
-        n = int(m.group(1))
+        n = int(m.group(2))
         if n >= len(hashes) or not hashes[n]:
-            raise ValueError('token @L%d@ names no file of the runtime' % n)
-        return hashes[n].encode()
+            raise ValueError('token %s names no file of the runtime' % m.group().decode())
+        return (hashes[n].upper() if m.group(1) == b'U' else hashes[n]).encode()
     return TOKEN.sub(one, data)
 
 
@@ -290,7 +304,7 @@ def check(kit: Path, apple_manifest: Path | None = None, route: str = 'import-on
                     problems.append('%s: %s keeps the hash of a runtime file' % (rel, e.get('p') or e.get('path')))
                     break
         if apple:
-            pins = {h for h in HEX64.findall(data) if h in apple}
+            pins = {h.lower() for h in HEX64.findall(data) if h.lower() in apple}
             key = recorded_key(kit, rel)
             if key:
                 recorded[rel] = pins
