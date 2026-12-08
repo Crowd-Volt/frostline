@@ -1,0 +1,212 @@
+From d9534b3dc7fb038c1c5daffce11ae0a33e497210 Mon Sep 17 00:00:00 2001
+From: Frostline parity-ui <noreply@frostline.invalid>
+Date: Mon, 7 Dec 2026 01:04:09 +0000
+Subject: [PATCH] fix(indium): a render pass writes its attachment's level and
+ slice
+
+Metal renders into colorAttachments[i].level and .slice (and the depth and
+stencil attachments' level and slice), at that level's size. Indium attached the
+texture's own image view, which starts at level 0 and covers every level and
+layer, and sized the framebuffer to level 0, so the attachment's level and slice
+were ignored: a pass for mip 1 wrote level 0 (or nothing), a pass for slice 1
+wrote slice 0.
+
+MoltenVK draws each level of a scaled vkCmdBlitImage with level = i, so a Vulkan
+app that builds its mipmaps with blits (RetroArch's menu icons) got levels 1+
+that stayed transparent black, and its icons were drawn faded wherever they are
+minified.
+
+An attachment of a texture with more than one level, or one that names a level
+or a slice, is now attached through a view of exactly that level (and that
+slice; at level 0 and slice 0 all layers stay, for layered rendering). The
+framebuffer, render area, default viewport and scissor take that level's size.
+3D textures keep the old view (depth-plane rendering is unchanged).
+
+Test: render-pass-attachments gains two passes, a clear of level 1 of a
+mipmapped texture (level 1 red, level 0 untouched) and a clear of slice 1 of a
+2D array (slice 1 red, slice 0 untouched). Both fail before this change (level 1
+stays 0; the slice 1 clear lands in slice 0).
+---
+ .../indium/render-command-encoder.private.hpp |  2 +
+ src/indium/render-command-encoder.cpp         | 52 +++++++++++++++----
+ .../render-pass-attachments.cpp               | 41 +++++++++++++--
+ 3 files changed, 81 insertions(+), 14 deletions(-)
+
+diff --git a/private-include/indium/render-command-encoder.private.hpp b/private-include/indium/render-command-encoder.private.hpp
+index d212693..a228a61 100644
+--- a/private-include/indium/render-command-encoder.private.hpp
++++ b/private-include/indium/render-command-encoder.private.hpp
+@@ -29,6 +29,8 @@ namespace Indium {
+ 		std::shared_ptr<PrivateDevice> _privateDevice;
+ 		std::shared_ptr<PrivateRenderPipelineState> _privatePSO;
+ 		VkFramebuffer _framebuffer = VK_NULL_HANDLE;
++		// views of one level and one slice for attachments that name a subresource (held as long as the framebuffer)
++		std::vector<std::shared_ptr<Texture>> _attachmentViews;
+ 		VkRenderPass _renderPass = VK_NULL_HANDLE;
+ 		// whether _renderPass is shared through the device's render pass cache
+ 		bool _renderPassDeviceOwned = false;
+diff --git a/src/indium/render-command-encoder.cpp b/src/indium/render-command-encoder.cpp
+index a62f36e..1886b33 100644
+--- a/src/indium/render-command-encoder.cpp
++++ b/src/indium/render-command-encoder.cpp
+@@ -246,14 +246,44 @@ Indium::PrivateRenderCommandEncoder::PrivateRenderCommandEncoder(std::shared_ptr
+ 
+ 	std::vector<VkImageView> framebufferAttachments;
+ 
++	// Metal renders into the attachment's `level` and `slice`. A Vulkan framebuffer attachment is an image view of one
++	// level, so a texture with more than one level, or an attachment that names a level or a slice, is attached through a
++	// view of exactly that subresource (MoltenVK's scaled vkCmdBlitImage draws mip i with level = i: without this every
++	// level past 0 stayed empty). Other attachments keep the texture's own view (layered rendering keeps all its layers).
++	size_t passLevel = 0;
++	bool passSubresource = false;
++	auto attachmentView = [&](const std::shared_ptr<Texture>& texture, size_t level, size_t slice, bool first) -> VkImageView {
++		auto privateTexture = std::dynamic_pointer_cast<PrivateTexture>(texture);
++		bool is3D = texture->textureType() == TextureType::e3D;
++		if (is3D || (level == 0 && slice == 0 && texture->mipmapLevelCount() == 1)) {
++			return privateTexture->imageView();
++		}
++		bool isArray = texture->textureType() != TextureType::e2D && texture->textureType() != TextureType::e2DMultisample;
++		bool isMultisample = texture->sampleCount() > 1;
++		auto viewType = isMultisample ? TextureType::e2DMultisample : TextureType::e2D;
++		size_t layerCount = isArray && level == 0 && slice == 0 ? privateTexture->vulkanArrayLength() : 1;   // all layers (cube faces too), as before
++		if (layerCount > 1) {
++			viewType = isMultisample ? TextureType::e2DMultisampleArray : TextureType::e2DArray;
++		}
++		auto view = privateTexture->newTextureView(texture->pixelFormat(), viewType, Range<size_t> { level, 1 }, Range<size_t> { slice, layerCount });
++		_attachmentViews.push_back(view);
++		if (first) {
++			passLevel = level;
++			passSubresource = layerCount == 1;
++		}
++		return std::dynamic_pointer_cast<PrivateTexture>(view)->imageView();
++	};
++
+ 	for (const auto& colorAttachment: descriptor.colorAttachments) {
+ 		if (colorAttachment.texture) {
+-			framebufferAttachments.push_back(std::dynamic_pointer_cast<PrivateTexture>(colorAttachment.texture)->imageView());
++			framebufferAttachments.push_back(attachmentView(colorAttachment.texture, colorAttachment.level, colorAttachment.slice, colorAttachment.texture == firstTexture));
+ 		}
+ 	}
+ 
+ 	if (depthStencilTexture) {
+-		framebufferAttachments.push_back(std::dynamic_pointer_cast<PrivateTexture>(depthStencilTexture)->imageView());
++		const RenderPassAttachmentDescriptor& ds = descriptor.depthAttachment ? static_cast<const RenderPassAttachmentDescriptor&>(*descriptor.depthAttachment) :
++			static_cast<const RenderPassAttachmentDescriptor&>(*descriptor.stencilAttachment);
++		framebufferAttachments.push_back(attachmentView(depthStencilTexture, ds.level, ds.slice, depthStencilTexture == firstTexture));
+ 	}
+ 
+ 	for (const auto& color : descriptor.colorAttachments) {
+@@ -262,14 +292,18 @@ Indium::PrivateRenderCommandEncoder::PrivateRenderCommandEncoder(std::shared_ptr
+ 		}
+ 	}
+ 
++	// the render area is the attachment level's size (Metal: the width and height of that level)
++	size_t passWidth = std::max<size_t>(1, firstTexture->width() >> passLevel);
++	size_t passHeight = std::max<size_t>(1, firstTexture->height() >> passLevel);
++
+ 	VkFramebufferCreateInfo framebufferInfo {};
+ 	framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+ 	framebufferInfo.renderPass = _renderPass;
+ 	framebufferInfo.attachmentCount = framebufferAttachments.size();
+ 	framebufferInfo.pAttachments = framebufferAttachments.data();
+-	framebufferInfo.width = firstTexture->width();
+-	framebufferInfo.height = firstTexture->height();
+-	framebufferInfo.layers = std::dynamic_pointer_cast<PrivateTexture>(firstTexture)->vulkanArrayLength();
++	framebufferInfo.width = passWidth;
++	framebufferInfo.height = passHeight;
++	framebufferInfo.layers = passSubresource ? 1 : std::dynamic_pointer_cast<PrivateTexture>(firstTexture)->vulkanArrayLength();
+ 	if (DynamicVK::vkCreateFramebuffer(vkDevice, &framebufferInfo, nullptr, &_framebuffer) != VK_SUCCESS) {
+ 		// TODO
+ 		abort();
+@@ -279,16 +313,16 @@ Indium::PrivateRenderCommandEncoder::PrivateRenderCommandEncoder(std::shared_ptr
+ 	renderPassBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+ 	renderPassBeginInfo.renderPass = _renderPass;
+ 	renderPassBeginInfo.framebuffer = _framebuffer;
+-	renderPassBeginInfo.renderArea.extent.width = firstTexture->width();
+-	renderPassBeginInfo.renderArea.extent.height = firstTexture->height();
++	renderPassBeginInfo.renderArea.extent.width = passWidth;
++	renderPassBeginInfo.renderArea.extent.height = passHeight;
+ 	renderPassBeginInfo.clearValueCount = clearValues.size();
+ 	renderPassBeginInfo.pClearValues = clearValues.data();
+ 	DynamicVK::vkCmdBeginRenderPass(vkCmdBuf, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+ 
+ 	// set default values
+ 
+-	setViewport(Viewport { 0, 0, static_cast<double>(firstTexture->width()), static_cast<double>(firstTexture->height()), 0, 1 });
+-	setScissorRect(ScissorRect { firstTexture->height(), firstTexture->width(), 0, 0 });
++	setViewport(Viewport { 0, 0, static_cast<double>(passWidth), static_cast<double>(passHeight), 0, 1 });
++	setScissorRect(ScissorRect { passHeight, passWidth, 0, 0 });
+ 	setCullMode(CullMode::None);
+ 	setFrontFacingWinding(Winding::Clockwise);
+ 
+diff --git a/test/render-pass-attachments/render-pass-attachments.cpp b/test/render-pass-attachments/render-pass-attachments.cpp
+index 78e3686..7d6eae8 100644
+--- a/test/render-pass-attachments/render-pass-attachments.cpp
++++ b/test/render-pass-attachments/render-pass-attachments.cpp
+@@ -4,7 +4,9 @@
+ //  - an attachment is only discarded by a Clear; after a DontCare pass its contents are whatever
+ //    the earlier pass left (Metal leaves them undefined, so preserving them is conforming);
+ //  - a pass may have only a depth attachment, or a gap in its color attachments;
+-//  - depth and stencil may be attached together from one combined-format texture.
++//  - depth and stencil may be attached together from one combined-format texture;
++//  - an attachment's level and slice name the subresource the pass writes (MoltenVK's scaled vkCmdBlitImage
++//    renders each mip with level = i), and the render area is that level's size.
+ 
+ #include <indium/indium.hpp>
+ 
+@@ -53,12 +55,12 @@ Indium::RenderPassColorAttachmentDescriptor colorAttachment(std::shared_ptr<Indi
+ 	return attachment;
+ }
+ 
+-bool allPixels(Indium::Texture* texture, uint32_t rgba) {
+-	std::vector<uint32_t> pixels(16, 0);
+-	texture->getBytes(Indium::Region::make2D(0, 0, 4, 4), 0, pixels.data(), 4 * 4);
++bool allPixels(Indium::Texture* texture, uint32_t rgba, size_t size = 4, size_t level = 0, size_t slice = 0) {
++	std::vector<uint32_t> pixels(size * size, 0);
++	texture->getBytes(Indium::Region::make2D(0, 0, size, size), level, slice, pixels.data(), 4 * size, 4 * size * size);
+ 	for (auto pixel: pixels) {
+ 		if (pixel != rgba) {
+-			std::printf("     pixel %08x, expected %08x\n", pixel, rgba);
++			std::printf("     level %zu slice %zu: pixel %08x, expected %08x\n", level, slice, pixel, rgba);
+ 			return false;
+ 		}
+ 	}
+@@ -122,6 +124,35 @@ int main() {
+ 		combined.stencilAttachment->clearStencil = 0x80;
+ 		report(runPass(queue.get(), combined, "depth and stencil"), "depth and stencil from one texture");
+ 
++		// a pass that names level 1 writes level 1 (4x4) only; level 0 (8x8) keeps its contents
++		auto mipmapped = Indium::TextureDescriptor::texture2DDescriptor(Indium::PixelFormat::RGBA8Unorm, 8, 8, true);
++		mipmapped.usage = Indium::TextureUsage::RenderTarget | Indium::TextureUsage::ShaderRead;
++		auto mips = device->newTexture(mipmapped);
++		Indium::RenderPassDescriptor clearLevel0 {};
++		clearLevel0.colorAttachments.push_back(colorAttachment(mips, Indium::LoadAction::Clear, Indium::StoreAction::Store));
++		clearLevel0.colorAttachments[0].clearColor = Indium::ClearColor(0, 0, 0, 0);
++		Indium::RenderPassDescriptor level1 {};
++		level1.colorAttachments.push_back(colorAttachment(mips, Indium::LoadAction::Clear, Indium::StoreAction::Store));
++		level1.colorAttachments[0].level = 1;
++		report(runPass(queue.get(), clearLevel0, "level 0") && runPass(queue.get(), level1, "level 1") &&
++			allPixels(mips.get(), red, 4, 1) && allPixels(mips.get(), 0, 8, 0), "a pass writes the attachment's level, at that level's size");
++
++		// a pass that names slice 1 of a 2D array writes that slice only
++		auto arrayDescriptor = Indium::TextureDescriptor::texture2DDescriptor(Indium::PixelFormat::RGBA8Unorm, 4, 4, false);
++		arrayDescriptor.textureType = Indium::TextureType::e2DArray;
++		arrayDescriptor.arrayLength = 2;
++		arrayDescriptor.usage = Indium::TextureUsage::RenderTarget | Indium::TextureUsage::ShaderRead;
++		auto layers = device->newTexture(arrayDescriptor);
++		Indium::RenderPassDescriptor clearAll {};
++		clearAll.colorAttachments.push_back(colorAttachment(layers, Indium::LoadAction::Clear, Indium::StoreAction::Store));
++		clearAll.colorAttachments[0].clearColor = Indium::ClearColor(0, 0, 0, 0);
++		clearAll.renderTargetArrayLength = 2;
++		Indium::RenderPassDescriptor slice1 {};
++		slice1.colorAttachments.push_back(colorAttachment(layers, Indium::LoadAction::Clear, Indium::StoreAction::Store));
++		slice1.colorAttachments[0].slice = 1;
++		report(runPass(queue.get(), clearAll, "all slices") && runPass(queue.get(), slice1, "slice 1") &&
++			allPixels(layers.get(), red, 4, 0, 1) && allPixels(layers.get(), 0, 4, 0, 0), "a pass writes the attachment's slice");
++
+ 		keepPollingDevice = false;
+ 		device->wakeupEventLoop();
+ 		devicePollingThread.join();
+-- 
+2.43.0
+

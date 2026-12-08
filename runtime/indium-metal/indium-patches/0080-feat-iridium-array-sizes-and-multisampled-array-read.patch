@@ -1,0 +1,115 @@
+From e04cbc56d0364d7ad8d4f0e5f6cbfa3325dc4b5e Mon Sep 17 00:00:00 2001
+From: Frostline parity-ui <noreply@frostline.invalid>
+Date: Mon, 7 Dec 2026 02:42:24 +0000
+Subject: [PATCH 1/2] feat(iridium): array sizes and multisampled array reads
+
+air.get_array_size_<texture>(texture) answers an array texture's layer count
+(1D, 2D, 2D multisampled and cube arrays, color and depth): the last component
+of the size query, at level 0. texture2d_ms_array is a multisampled arrayed 2D
+image; air.read_texture_2d_ms_array(texture, coord, layer, sample) fetches with
+the sample index after the layer, and its width, height and sample count
+queries are those of texture2d_ms.
+
+MoltenVK's command library (built from MSL source) loops over an array image's
+layers with get_array_size in its clear and resolve kernels, and resolves
+multisampled arrays through texture2d_ms_array. With this, 23 of its 27 entry
+points translate and validate (17 before); the rest are its DXTn decompressors
+(a local array indexed past its start) and the indirect-draw conversions
+(llvm.memcpy between buffers).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/iridium/air.cpp | 34 ++++++++++++++++++++++++++--------
+ 1 file changed, 26 insertions(+), 8 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index bd89a65..78cc30f 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -3586,16 +3586,24 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	// lab 3 v131 (Iridium 0059): and of a 3D texture, with its depth (DemoApp's venue-pack look reads a 3D light volume's size)
+ 	bool width = name == "air.get_width_texture_2d" || name == "air.get_width_texture_2d_array" || name == "air.get_width_texture_cube" ||
+ 		name == "air.get_width_texture_3d" || name == "air.get_width_texture_2d_ms" || name == "air.get_width_depth_2d_ms" ||
++		name == "air.get_width_texture_2d_ms_array" ||
+ 		// lab 3 v144 (Iridium 0065): and of a depth texture (RealityKit fsRealityPbr: air.get_width_depth_2d(texture, i32 lod))
+ 		name == "air.get_width_depth_2d" || name == "air.get_width_depth_2d_array" || name == "air.get_width_depth_cube";
+ 	bool height = name == "air.get_height_texture_2d" || name == "air.get_height_texture_2d_array" || name == "air.get_height_texture_cube" ||
+ 		name == "air.get_height_texture_3d" || name == "air.get_height_texture_2d_ms" || name == "air.get_height_depth_2d_ms" ||
++		name == "air.get_height_texture_2d_ms_array" ||
+ 		name == "air.get_height_depth_2d" || name == "air.get_height_depth_2d_array" || name == "air.get_height_depth_cube";
+ 	bool depthSize = name == "air.get_depth_texture_3d";
++	// air.get_array_size_<texture>(texture): the layer count, the last component of the size query. MoltenVK's clear and
++	// resolve kernels loop over an array image's layers with it (its command library, built from MSL source).
++	bool arraySize = name == "air.get_array_size_texture_1d_array" || name == "air.get_array_size_texture_2d_array" ||
++		name == "air.get_array_size_texture_2d_ms_array" || name == "air.get_array_size_texture_cube_array" ||
++		name == "air.get_array_size_depth_2d_array" || name == "air.get_array_size_depth_cube_array";
+ 	// lab 3 v79: air.get_num_mip_levels_texture_<dim>(texture): OpImageQueryLevels (RealityKit's fsRealityPbr)
+ 	bool levels = name.rfind("air.get_num_mip_levels_texture_", 0) == 0;
+ 	// webgl lane: air.get_num_samples_texture_2d_ms(texture) / _depth_2d_ms: OpImageQuerySamples
+-	bool samples = name == "air.get_num_samples_texture_2d_ms" || name == "air.get_num_samples_depth_2d_ms";
++	bool samples = name == "air.get_num_samples_texture_2d_ms" || name == "air.get_num_samples_depth_2d_ms" ||
++		name == "air.get_num_samples_texture_2d_ms_array";
+ 	// lab 3 v52: gather. The one call shape measured (Rive's library in Habo, LLVM 19 disassembly):
+ 	//   { <4 x T>, i8 } air.gather_texture_2d.v4T(texture, sampler, float2 coord, i1, int2 offset, i32, i32)
+ 	// called with (true, zeroinitializer, 0, 0). Which i32 is the component is not settled by that call, so only a
+@@ -3608,7 +3616,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	bool gatherDepth = name.substr(0, 25) == "air.gather_depth_2d.v4f32";
+ 	bool gather = name.substr(0, 26) == "air.gather_texture_2d.v4f1" || name.substr(0, 26) == "air.gather_texture_2d.v4f3" ||
+ 		name.substr(0, 26) == "air.gather_texture_2d.v4i3" || name.substr(0, 26) == "air.gather_texture_2d.v4i1" || gatherDepth;
+-	if (!sample && !read && !write && !width && !height && !depthSize && !gather && !levels && !samples) {
++	if (!sample && !read && !write && !width && !height && !depthSize && !arraySize && !gather && !levels && !samples) {
+ 		return false;
+ 	}
+ 
+@@ -3721,16 +3729,21 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		return true;
+ 	}
+ 
+-	if (width || height || depthSize) {
++	if (width || height || depthSize || arraySize) {
++		if (arraySize && !arrayed) {
++			throw ImpossibleResultID("array size of a texture that is not an array");
++		}
+ 		builder.requireCapability(Capability::ImageQuery);
+ 		// a cube face is 2D: OpImageQuerySizeLod on a Cube image has two components (three when arrayed)
+ 		unsigned sizeDims = imageType.imageDimensionality == Dim::eCube ? 2 : dims;
+ 		auto sizeType = builder.declareType(Type(Type::VectorTag {}, sizeDims + (arrayed ? 1 : 0), int32Type));
+-		// a storage image has no levels to choose from, nor does a multisampled one
++		// a storage image has no levels to choose from, nor does a multisampled one; the layer count is the same at
++		// every level, so the array size asks level 0 (it has no level operand)
+ 		auto sizes = storage || multisampled
+ 			? builder.encodeOp(Opcode::ImageQuerySize, sizeType, { image })
+-			: builder.encodeOp(Opcode::ImageQuerySizeLod, sizeType, { image, operand(1) });
+-		resID = builder.encodeCompositeExtract(resultType, sizes, { depthSize ? 2u : height ? 1u : 0u });
++			: builder.encodeOp(Opcode::ImageQuerySizeLod, sizeType, { image, arraySize ? builder.declareConstantScalar<int32_t>(0) : operand(1) });
++		// the layer count follows the spatial components (for a cube array: the number of cubes)
++		resID = builder.encodeCompositeExtract(resultType, sizes, { arraySize ? sizeDims : depthSize ? 2u : height ? 1u : 0u });
+ 		return true;
+ 	}
+ 
+@@ -3975,8 +3988,9 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	} else {
+ 		std::vector<uint32_t> arguments { image, coordinates };
+ 		if (multisampled) {
+-			// OpImageFetch with the Sample image operand (0x40); a multisampled image has no levels
+-			unsigned sampleIndex = 2 + readShift;
++			// OpImageFetch with the Sample image operand (0x40); a multisampled image has no levels. The sample index
++			// follows the layer of a multisampled array (air.read_texture_2d_ms_array: coord, layer, sample)
++			unsigned sampleIndex = 2 + layerOperands + readShift;
+ 			arguments.push_back(0x40);
+ 			arguments.push_back(widenImageInteger(builder, operand(sampleIndex), llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, sampleIndex)))));
+ 		} else if (!storage) {
+@@ -5406,6 +5420,10 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			} else if (colorClassName == "texture2d_ms") {
+ 				dimensionality = SPIRV::Dim::e2D;
+ 				isMultisampled = true;
++			} else if (colorClassName == "texture2d_ms_array") {
++				dimensionality = SPIRV::Dim::e2D;
++				isMultisampled = true;
++				isArrayed = true;
+ 			} else if (colorClassName == "texture2d_array") {
+ 				dimensionality = SPIRV::Dim::e2D;
+ 				isArrayed = true;
+-- 
+2.43.0
+

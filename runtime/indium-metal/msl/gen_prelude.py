@@ -391,6 +391,11 @@ for c in (2, 3, 4):
 
 # textures and samplers
 w("""
+// Metal's indirect-argument layouts (MoltenVK's indirect-draw conversion kernels read and write them)
+struct MTLDrawPrimitivesIndirectArguments { uint vertexCount; uint instanceCount; uint vertexStart; uint baseInstance; };
+struct MTLDrawIndexedPrimitivesIndirectArguments { uint indexCount; uint instanceCount; uint indexStart; int baseVertex; uint baseInstance; };
+struct MTLDrawPatchIndirectArguments { uint patchCount; uint instanceCount; uint patchStart; uint baseInstance; };
+struct MTLDispatchThreadgroupsIndirectArguments { uint threadgroupsPerGrid[3]; };
 struct _texture_1d_t; struct _texture_2d_t; struct _texture_2d_array_t; struct _texture_3d_t; struct _texture_cube_t; struct _depth_2d_t;
 struct _depth_cube_t; struct _depth_2d_array_t; struct _depth_cube_array_t;
 struct _sampler_t;
@@ -471,8 +476,10 @@ for t in ["float", "int", "uint"]:
   FLMSL_INLINE {t}4 read(uint c, uint lod = 0) const {{ static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_1d_{t}(t, c, lod); }}
 }};""")
 w("template<class T, access A = access::sample> struct texture1d_array;")
+w('uint __air_array_size_1da(__global _texture_1d_t*) __asm__("air.get_array_size_texture_1d_array");')
 for t in ["float", "int", "uint"]:
     w(f"""template<access A> struct texture1d_array<{t}, A> {{ __global _texture_1d_t* t;
+  FLMSL_INLINE uint get_array_size() const {{ return __air_array_size_1da(t); }}
   FLMSL_INLINE {t}4 sample(sampler s, float c, uint layer) const {{ return __air_sample_1da_{t}(t, s.ptr(), c, (int)layer, false, 0, false, 0.0f, 0.0f, 0); }}
 }};""")
 # device atomics (Rive's pixel local storage in atomic mode): AIR's air.atomic.global.* on 32-bit integers, relaxed
@@ -537,11 +544,13 @@ template<access A> struct texturecube<float, A> { __global _texture_cube_t* t;
 };""")
 # MSL 6.13.4: array coordinates contain spatial coordinates plus a separate layer.
 w("template<class T, access A = access::sample> struct texture2d_array;")
+w('uint __air_array_size_2da(__global _texture_2d_t*) __asm__("air.get_array_size_texture_2d_array");')
 for t, tt in [("float", "f32"), ("int", "i32"), ("uint", "i32")]:
     w(f"{t}4 __air_sample_2da_{t}(__global _texture_2d_t*, __constant _sampler_t*, float2, int, bool, int2, bool, float, float, int) __asm__(\"air.sample_texture_2d_array.v4{tt}\");")
     w(f"{t}4 __air_read_2da_{t}(__global _texture_2d_t*, uint2, uint, uint) __asm__(\"air.read_texture_2d_array.v4{tt}\");")
     w(f"void __air_write_2da_{t}(__global _texture_2d_t*, uint2, uint, {t}4, uint) __asm__(\"air.write_texture_2d_array.v4{tt}\");")
     w(f"""template<access A> struct texture2d_array<{t}, A> {{ __global _texture_2d_t* t;
+  FLMSL_INLINE uint get_array_size() const {{ return __air_array_size_2da(t); }}
   FLMSL_INLINE uint get_width(uint lod = 0) const {{ return (uint)__air_tex_width_2d(t, lod); }}
   FLMSL_INLINE uint get_height(uint lod = 0) const {{ return (uint)__air_tex_height_2d(t, lod); }}
   FLMSL_INLINE uint get_num_mip_levels() const {{ return (uint)__air_tex_levels_2d(t); }}   // lab 3 v118: the 2D query, as get_width (SceneKit probe arrays)
@@ -550,6 +559,68 @@ for t, tt in [("float", "f32"), ("int", "i32"), ("uint", "i32")]:
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, uint layer) const {{ static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_{t}(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }}
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, uint layer, level l) const {{ static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_{t}(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }}
 }};""")
+w(r"""// texture2d_ms / texture2d_ms_array: read-only multisampled 2D images (MoltenVK's resolve kernels take both). The read
+// is air.read_texture_2d_ms[_array].v4T(texture, coord, [layer,] sample); a multisampled image has no levels.
+uint __air_width_2dms(__global _texture_2d_t*) __asm__("air.get_width_texture_2d_ms");
+uint __air_height_2dms(__global _texture_2d_t*) __asm__("air.get_height_texture_2d_ms");
+uint __air_samples_2dms(__global _texture_2d_t*) __asm__("air.get_num_samples_texture_2d_ms");
+uint __air_width_2dmsa(__global _texture_2d_t*) __asm__("air.get_width_texture_2d_ms_array");
+uint __air_height_2dmsa(__global _texture_2d_t*) __asm__("air.get_height_texture_2d_ms_array");
+uint __air_samples_2dmsa(__global _texture_2d_t*) __asm__("air.get_num_samples_texture_2d_ms_array");
+uint __air_array_size_2dmsa(__global _texture_2d_t*) __asm__("air.get_array_size_texture_2d_ms_array");
+template<class T, access A = access::read> struct texture2d_ms;
+template<class T, access A = access::read> struct texture2d_ms_array;
+float4 __air_read_2dms_float(__global _texture_2d_t*, uint2, uint) __asm__("air.read_texture_2d_ms.v4f32");
+float4 __air_read_2dmsa_float(__global _texture_2d_t*, uint2, uint, uint) __asm__("air.read_texture_2d_ms_array.v4f32");
+template<access A> struct texture2d_ms<float, A> { __global _texture_2d_t* t;
+  static_assert(A == access::read, "a multisampled texture can only be read");
+  FLMSL_INLINE float4 read(uint2 coord, uint sample) const { return __air_read_2dms_float(t, coord, sample); }
+  FLMSL_INLINE uint get_width() const { return __air_width_2dms(t); }
+  FLMSL_INLINE uint get_height() const { return __air_height_2dms(t); }
+  FLMSL_INLINE uint get_num_samples() const { return __air_samples_2dms(t); }
+};
+template<access A> struct texture2d_ms_array<float, A> { __global _texture_2d_t* t;
+  static_assert(A == access::read, "a multisampled texture can only be read");
+  FLMSL_INLINE float4 read(uint2 coord, uint layer, uint sample) const { return __air_read_2dmsa_float(t, coord, layer, sample); }
+  FLMSL_INLINE uint get_width() const { return __air_width_2dmsa(t); }
+  FLMSL_INLINE uint get_height() const { return __air_height_2dmsa(t); }
+  FLMSL_INLINE uint get_num_samples() const { return __air_samples_2dmsa(t); }
+  FLMSL_INLINE uint get_array_size() const { return __air_array_size_2dmsa(t); }
+};
+int4 __air_read_2dms_int(__global _texture_2d_t*, uint2, uint) __asm__("air.read_texture_2d_ms.v4i32");
+int4 __air_read_2dmsa_int(__global _texture_2d_t*, uint2, uint, uint) __asm__("air.read_texture_2d_ms_array.v4i32");
+template<access A> struct texture2d_ms<int, A> { __global _texture_2d_t* t;
+  static_assert(A == access::read, "a multisampled texture can only be read");
+  FLMSL_INLINE int4 read(uint2 coord, uint sample) const { return __air_read_2dms_int(t, coord, sample); }
+  FLMSL_INLINE uint get_width() const { return __air_width_2dms(t); }
+  FLMSL_INLINE uint get_height() const { return __air_height_2dms(t); }
+  FLMSL_INLINE uint get_num_samples() const { return __air_samples_2dms(t); }
+};
+template<access A> struct texture2d_ms_array<int, A> { __global _texture_2d_t* t;
+  static_assert(A == access::read, "a multisampled texture can only be read");
+  FLMSL_INLINE int4 read(uint2 coord, uint layer, uint sample) const { return __air_read_2dmsa_int(t, coord, layer, sample); }
+  FLMSL_INLINE uint get_width() const { return __air_width_2dmsa(t); }
+  FLMSL_INLINE uint get_height() const { return __air_height_2dmsa(t); }
+  FLMSL_INLINE uint get_num_samples() const { return __air_samples_2dmsa(t); }
+  FLMSL_INLINE uint get_array_size() const { return __air_array_size_2dmsa(t); }
+};
+uint4 __air_read_2dms_uint(__global _texture_2d_t*, uint2, uint) __asm__("air.read_texture_2d_ms.v4i32");
+uint4 __air_read_2dmsa_uint(__global _texture_2d_t*, uint2, uint, uint) __asm__("air.read_texture_2d_ms_array.v4i32");
+template<access A> struct texture2d_ms<uint, A> { __global _texture_2d_t* t;
+  static_assert(A == access::read, "a multisampled texture can only be read");
+  FLMSL_INLINE uint4 read(uint2 coord, uint sample) const { return __air_read_2dms_uint(t, coord, sample); }
+  FLMSL_INLINE uint get_width() const { return __air_width_2dms(t); }
+  FLMSL_INLINE uint get_height() const { return __air_height_2dms(t); }
+  FLMSL_INLINE uint get_num_samples() const { return __air_samples_2dms(t); }
+};
+template<access A> struct texture2d_ms_array<uint, A> { __global _texture_2d_t* t;
+  static_assert(A == access::read, "a multisampled texture can only be read");
+  FLMSL_INLINE uint4 read(uint2 coord, uint layer, uint sample) const { return __air_read_2dmsa_uint(t, coord, layer, sample); }
+  FLMSL_INLINE uint get_width() const { return __air_width_2dmsa(t); }
+  FLMSL_INLINE uint get_height() const { return __air_height_2dmsa(t); }
+  FLMSL_INLINE uint get_num_samples() const { return __air_samples_2dmsa(t); }
+  FLMSL_INLINE uint get_array_size() const { return __air_array_size_2dmsa(t); }
+};""")
 # MSL depth reads return the depth scalar; the underlying AIR fetch returns four lanes.
 w("""float4 __air_gather_depth_2d(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, int, int) __asm__("air.gather_texture_2d.v4f32");
 float __air_compare_2d(__global _texture_2d_t*, __constant _sampler_t*, int, float2, float, bool, int2, bool, float, float, int) __asm__("air.sample_compare_depth_2d.f32");
@@ -782,6 +853,7 @@ float4 __air_unpack_unorm4x8(uint) __asm__("air.unpack.unorm4x8.v4f32"); float4 
 float2 __air_unpack_unorm2x16(uint) __asm__("air.unpack.unorm2x16.v2f32"); float2 __air_unpack_snorm2x16(uint) __asm__("air.unpack.snorm2x16.v2f32");
 uint __air_pack_unorm4x8(float4) __asm__("air.pack.unorm4x8.v4f32"); uint __air_pack_snorm4x8(float4) __asm__("air.pack.snorm4x8.v4f32");
 uint __air_pack_unorm2x16(float2) __asm__("air.pack.unorm2x16.v2f32"); uint __air_pack_snorm2x16(float2) __asm__("air.pack.snorm2x16.v2f32");
+FLMSL_INLINE float3 unpack_unorm565_to_float(ushort x) { return (float3)((float)((x >> 11) & 31u) / 31.0f, (float)((x >> 5) & 63u) / 63.0f, (float)(x & 31u) / 31.0f); }
 FLMSL_INLINE float4 unpack_unorm4x8_to_float(uint x) { return __air_unpack_unorm4x8(x); } FLMSL_INLINE float4 unpack_unorm4x8_to_half(uint x) { return __air_unpack_unorm4x8(x); }
 FLMSL_INLINE float4 unpack_snorm4x8_to_float(uint x) { return __air_unpack_snorm4x8(x); } FLMSL_INLINE float4 unpack_snorm4x8_to_half(uint x) { return __air_unpack_snorm4x8(x); }
 FLMSL_INLINE float2 unpack_unorm2x16_to_float(uint x) { return __air_unpack_unorm2x16(x); } FLMSL_INLINE float2 unpack_unorm2x16_to_half(uint x) { return __air_unpack_unorm2x16(x); }

@@ -1350,8 +1350,10 @@ def texel_name(t):
 def _buffer_arg(ty, asp, loc, name, access, gen):
     """Build one air.buffer metadata descriptor keeping the un-widened Metal type name for reflection_type_name."""
     base = re.sub(r'\b(metal|simd)::', '', ty)
-    return dict(kind='buffer', ty=f'ptr addrspace({asp})', asp=asp, loc=gen.ev(loc), size=gen.ev(f'sizeof({ty})'),
-                align=gen.ev(f'alignof({ty})'), tname=base, name=name, access=access)
+    # an untyped buffer (`device void *`, MoltenVK's index kernels): sizeof(void) does not compile, so size and alignment 1
+    untyped = re.fullmatch(r'(?:const\s+)?void', base.strip())
+    return dict(kind='buffer', ty=f'ptr addrspace({asp})', asp=asp, loc=gen.ev(loc), size=gen.ev('1' if untyped else f'sizeof({ty})'),
+                align=gen.ev('1' if untyped else f'alignof({ty})'), tname=base, name=name, access=access)
 
 
 def resource_param(e, an, ty, quals, name, gen):
