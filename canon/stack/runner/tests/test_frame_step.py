@@ -304,6 +304,20 @@ class TakeTests(Base):
         self.assertTrue(reply['ok'], reply)
         self.assertEqual(reply['busy_steps'], 2)
 
+    def test_a_busy_step_spends_one_quiet_budget_not_one_per_wait(self):
+        """density-07/density-3 (MEASURED 4.38.33, a one-core spinner in the launch cgroup): a step on a device that never goes quiet
+        took 8.1 s, its glass-tick, vsync, hold and post-render waits each spending the whole 2 s budget. Once a wait of a step is busy,
+        its later waits get one quiet window: a busy step costs about one budget (waits that go quiet are not capped)."""
+        Busy = self.busy()
+        reply, _ = self.take({'frames': 2, 'quiet_budget_ms': 300, 'warmup_max': 5, 'start_quiet_s': 0.05, 'hz': 60}, cls=Busy, rid='bb')
+        self.assertTrue(reply['ok'], reply)
+        self.assertEqual(reply['busy_steps'], 2, reply)
+        rows = [json.loads(x) for x in (self.ctl_dir / 'frostline-frame-step-bb.jsonl').read_text().splitlines()]
+        for row in rows:
+            waited = sum(row.get(f, 0) for f in ('hint_ms', 'vsync_ms', 'quiet_ms', 'gate_ms', 'post_ms'))
+            self.assertGreater(row['quiet_ms'] + row.get('vsync_ms', 0) + row.get('hint_ms', 0), 250, row)   # the budget was spent
+            self.assertLess(waited, 300 + 4 * 60, row)   # one budget, plus at most one short window per later wait
+
     # -- density-07: a device that never goes quiet, and a late warm-up link --
     def busy(self, **attrs):
         return type('Busy', (QuietFrameStep,), dict(attrs, busy_until=time.monotonic() + 3600))
