@@ -4199,7 +4199,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "multitouch: the plan itself, {\"fingers\": [...], \"frame_ms\": N} or the list of fingers",
+     "help": "multitouch: the plan itself, {\"fingers\": [...], \"frame_ms\": N} or the list of fingers, at most 32 KiB (a larger plan: PATHS.json or -)",
      "metavar": "JSON",
      "const": null,
      "reach": "none"
@@ -4302,7 +4302,7 @@
    "agent": {
     "path": "gesture",
     "fanout": true,
-    "doc": "Pinch, drag after a hold, rotate with two fingers, or play a multi-touch plan. rotate: degrees > 0 turns clockwise; the fingers are distance points apart (default 120). multitouch: plan is the object itself, never JSON.stringify of it: {fingers: [[sample, ...], ...]} or just that list; a sample is {t, x, y} (t in ms) or [t_ms, x, y]; up to 5 fingers and 64 KiB. planFile instead names a staged file.",
+    "doc": "Pinch, drag after a hold, rotate with two fingers, or play a multi-touch plan. rotate: degrees > 0 turns clockwise; the fingers are distance points apart (default 120). multitouch: plan is the object itself, never JSON.stringify of it: {fingers: [[sample, ...], ...]} or just that list; a sample is {t, x, y} (t in ms) or [t_ms, x, y]; up to 5 fingers and 32 KiB of JSON. planFile instead names a staged file (up to 16 MiB).",
     "keywords": "pinch zoom drag drop rotate twist turn multitouch two three finger long press",
     "args": [
      {"kind": "\"pinch\"", "center": "Point", "scale": "number", "durationMs?": "integer", "expect?": "Conditions"},

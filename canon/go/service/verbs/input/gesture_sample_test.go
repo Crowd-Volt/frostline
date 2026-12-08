@@ -60,3 +60,17 @@ func TestTheGestureShapeNamesBothSampleForms(t *testing.T) {
 		}
 	}
 }
+
+// A sample is one value: bytes after it are refused, as json.Valid would refuse them (REVIEW-1986b N2).
+func TestASampleWithTrailingBytesIsRefused(t *testing.T) {
+	for _, raw := range []string{`[0,1,2] trailing`, `{"t":0,"x":1,"y":2} trailing`, `[0,1,2][3,4,5]`, `[0,1,2]]`} {
+		if _, ok := gesture.ParseSample([]byte(raw)); ok {
+			t.Errorf("ParseSample(%s) = ok", raw)
+		}
+	}
+	for _, raw := range []string{`[0,1,2]`, ` {"t":0,"x":1,"y":2} `} {
+		if _, ok := gesture.ParseSample([]byte(raw)); !ok {
+			t.Errorf("ParseSample(%s) refused", raw)
+		}
+	}
+}

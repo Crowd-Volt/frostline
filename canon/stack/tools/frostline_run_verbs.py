@@ -812,9 +812,9 @@ script_json = functools.partial(json.dumps, allow_nan=False)
 
 
 def inline_plan(raw: str) -> dict[str, Any] | list[Any]:
-    """a watch step's --plan-json: within the 64 KiB one request carries, shallow, and every number finite"""
-    if len(raw.encode()) > 64 * 1024:
-        raise ValueError("--plan-json is larger than 64 KiB")
+    """a watch step's --plan-json: at most 32 KiB (gesture.MaxInline), shallow, and every number finite"""
+    if len(raw.encode()) > 32 * 1024:
+        raise ValueError("--plan-json is over 32 KiB: put a larger plan in a file")
     try:
         plan = json.loads(raw)
     except RecursionError as error:

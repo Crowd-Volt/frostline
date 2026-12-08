@@ -3,6 +3,8 @@ package gesture
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"math"
 	"slices"
 	"strings"
@@ -314,6 +316,14 @@ func Frames(steps []Step) int {
 	return n
 }
 
+// MaxInline bounds a plan given inline (--plan-json, a watch step, Code Mode plan): it travels as an escaped string inside one
+// 64 KiB call frame, which 32 KiB of plan leaves room for (the CLI also bounds the escaped size). A file, stdin or planFile take
+// up to 16 MiB.
+const MaxInline = 32 << 10
+
+// InlineTooLarge is the refusal for a larger inline plan, the same words on every inline path.
+const InlineTooLarge = "an inline plan is at most 32 KiB of JSON: pass a larger one as a file, - (stdin), or planFile in Code Mode"
+
 // Shape is what a gesture file looks like, as every usage refusal about one says.
 const Shape = `A gesture is {"fingers": [FINGER, ...], "frame_ms": 16} or just the list of fingers; a finger is its samples in time order, ` +
 	`each [t_ms, x, y] or {"t": t_ms, "x": x, "y": y}: for example {"fingers": [[[0, 100, 300], [300, 100, 200]]]} is one finger moving up 100 points in 300 ms.`
@@ -411,6 +421,9 @@ func ParseSample(raw []byte) (Sample, bool) {
 		}
 	}
 	if _, err := dec.Token(); err != nil || values[0] == nil || values[1] == nil || values[2] == nil {
+		return Sample{}, false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) { // one sample and nothing after it
 		return Sample{}, false
 	}
 	return Sample{TMS: *values[0], X: *values[1], Y: *values[2]}, true

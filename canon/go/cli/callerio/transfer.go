@@ -95,6 +95,9 @@ func PrepareRemote(ctx context.Context, grammar *schema.Grammar, args schema.Raw
 }
 
 func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, home string, strict, bundles bool) (*Transfer, error) {
+	if inlinePlanTooLarge(args["plan_json"]) {
+		return nil, errInlinePlan
+	}
 	result := &Transfer{destinations: make(map[wire.SlotName]*destination), bundles: bundles}
 	if grammar == nil {
 		return result, nil

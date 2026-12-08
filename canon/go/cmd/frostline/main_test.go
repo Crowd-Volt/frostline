@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"frostline/domain/gesture"
 	"io"
 	"net"
 	"os"
@@ -1087,5 +1088,18 @@ func TestAWaitForAFileIsLookedAtByThePerson(t *testing.T) {
 	code, handled := app.routeCaller(t.Context(), "/kit", []string{"wait", "--for", "file", path, "--json"}, []string{"wait", "--for", "file", path, "--json"}, "", true)
 	if code != 0 || !handled || !strings.Contains(out.String(), `"ok":true`) {
 		t.Fatalf("the person's front did not look at their file: %d %t %s", code, handled, out.String())
+	}
+}
+
+// A --plan-json over 32 KiB is refused on the caller before the call is encoded (REVIEW-1986b N1); callerio tests the rule.
+func TestAnInlinePlanOver32KiBIsRefusedBeforeTheFrame(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
+		lookupEnv: func(string) (string, bool) { return "", false },
+		client:    local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
+	over := `[[[0,1,1],[1,2,2]]` + strings.Repeat(" ", gesture.MaxInline) + `]`
+	if code := app.run(t.Context(), []string{"gesture", "multitouch", "--plan-json", over}); code != 2 ||
+		!strings.Contains(stderr.String(), gesture.InlineTooLarge) {
+		t.Fatalf("exit %d, stderr %.300s", code, stderr.String())
 	}
 }

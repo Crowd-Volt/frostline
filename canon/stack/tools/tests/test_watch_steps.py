@@ -82,11 +82,16 @@ class WatchSteps(unittest.TestCase):
                 self.compile(text)
 
     def test_an_inline_plan_is_capped_before_it_is_parsed(self) -> None:
-        with self.assertRaisesRegex(ValueError, "larger than 64 KiB"):
-            self.compile("gesture multitouch --plan-json '[" + "x" * 65536 + "'")
+        with self.assertRaisesRegex(ValueError, "over 32 KiB"):
+            self.compile("gesture multitouch --plan-json '[" + "x" * 32768 + "'")
+
+    def test_an_inline_plan_of_32_kib_is_taken(self) -> None:
+        body = "[[[0,100,200],[50,110,200]]]"
+        plan = body[:-1] + " " * (32 * 1024 - len(body)) + "]"
+        self.compile("gesture multitouch --plan-json '" + plan + "'")
 
     def test_a_deeply_nested_plan_is_refused_without_a_recursion_error(self) -> None:
-        for depth in (9, 900, 10000, 32000):
+        for depth in (9, 900, 10000, 16000):
             with (
                 self.subTest(depth=depth),
                 self.assertRaisesRegex(ValueError, "nests too deeply"),

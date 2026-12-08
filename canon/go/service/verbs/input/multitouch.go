@@ -28,11 +28,12 @@ func (v *Verbs) Multitouch() *Multitouch { return &Multitouch{verbs: v} }
 
 const multitouchUsage = "gesture multitouch takes PATHS.json, - (stdin) or --plan-json JSON"
 
-// maxGestureBytes bounds a gesture, from a file or inline.
+// maxGestureBytes bounds a gesture from a file or stdin (an inline one is gesture.MaxInline).
 const maxGestureBytes = 16 << 20
 
-// readGesture is the bytes of the gesture the call carries, at most maxGestureBytes and checked to be a gesture before anything
-// parses it: --plan-json's text, stdin for "-", else the file the caller handed over. Only the last reads a file.
+// readGesture is the bytes of the gesture the call carries, at most gesture.MaxInline inline else maxGestureBytes, and checked to
+// be a gesture before anything parses it: --plan-json's text, stdin for "-", else the file the caller handed over. Only the last
+// reads a file.
 func (v *Verbs) readGesture(ctx context.Context, call *service.Request, args *schema.GestureArgs) ([]byte, error) {
 	inline := args.PlanJson != nil
 	if err := onePlan(args); err != nil {
@@ -42,11 +43,10 @@ func (v *Verbs) readGesture(ctx context.Context, call *service.Request, args *sc
 	var err error
 	switch {
 	case inline:
-		if len(*args.PlanJson) > maxGestureBytes {
-			err = wire.ErrInputTooLarge
-		} else {
-			raw = []byte(*args.PlanJson)
+		if len(*args.PlanJson) > gesture.MaxInline {
+			return nil, refusal("frostline help gesture", "gesture multitouch: %s", gesture.InlineTooLarge)
 		}
+		raw = []byte(*args.PlanJson)
 	case args.Values[0] == "-":
 		raw, err = readStdinGesture(call.Stdin)
 	default:

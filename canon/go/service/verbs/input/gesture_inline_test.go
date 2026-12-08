@@ -38,11 +38,37 @@ func TestAnInlinePlanIsRefusedAsTheFileIs(t *testing.T) {
 		piped.piped = strings.NewReader(c.body)
 		runs := map[*box][]string{piped: {"gesture", "multitouch", "-"}, newBox(t): {"gesture", "multitouch", "--plan-json", c.body}}
 		for b, argv := range runs {
+			want := c.want
+			if argv[2] == "--plan-json" && len(c.body) > gesture.MaxInline {
+				want = gesture.InlineTooLarge
+			}
 			got := b.run("r", argv...)
-			if got.outcome.Code != 2 || len(b.sent) != 0 || !strings.Contains(got.raw, c.want) {
+			if got.outcome.Code != 2 || len(b.sent) != 0 || !strings.Contains(got.raw, want) {
 				t.Errorf("%v %.20s: %d plans, %s", argv[:3], c.body, len(b.sent), got.raw)
 			}
 		}
+	}
+}
+
+// An inline plan is at most 32 KiB however it is spelled; the same plan from stdin plays (REVIEW-1986b N1).
+func TestAnInlinePlanIsAtMost32KiBAndStdinTakesMore(t *testing.T) {
+	plan := func(size int) string { // a valid two-finger plan padded with spaces to exactly size bytes
+		body := `{"fingers":[[{"t":0,"x":100,"y":200},{"t":50,"x":110,"y":200}],[[0,200,200],[50,190,200]]]}`
+		return body[:len(body)-1] + strings.Repeat(" ", size-len(body)) + "}"
+	}
+	at, over := plan(gesture.MaxInline), plan(gesture.MaxInline+1)
+	if b := newBox(t); b.run("r", "gesture", "multitouch", "--plan-json", at).outcome.Code != 0 || len(b.sent) != 1 {
+		t.Fatalf("a %d-byte inline plan should play: %d plans", len(at), len(b.sent))
+	}
+	b := newBox(t)
+	if got := b.run("r", "gesture", "multitouch", "--plan-json", over); got.outcome.Code != 2 || len(b.sent) != 0 ||
+		!strings.Contains(got.raw, gesture.InlineTooLarge) {
+		t.Fatalf("a %d-byte inline plan: %d plans, %s", len(over), len(b.sent), got.raw)
+	}
+	piped := newBox(t)
+	piped.piped = strings.NewReader(over)
+	if got := piped.run("r", "gesture", "multitouch", "-"); got.outcome.Code != 0 || len(piped.sent) != 1 {
+		t.Fatalf("the same plan from stdin should play: %d plans, %s", len(piped.sent), got.raw)
 	}
 }
 

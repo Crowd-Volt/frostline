@@ -1092,7 +1092,7 @@ class GestureArgs:
         None,
         "--plan-json",
         metavar="JSON",
-        help='multitouch: the plan itself, {"fingers": [...], "frame_ms": N} or the list of fingers',
+        help='multitouch: the plan itself, {"fingers": [...], "frame_ms": N} or the list of fingers, at most 32 KiB (a larger plan: PATHS.json or -)',
     )
     no_settle: bool = flag(
         False,
