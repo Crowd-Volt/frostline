@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 7 Dec 2026 00:22:19 +0000
+Subject: [PATCH] fix(libkqueue): copyout drops an event another waiter took
+ instead of blocking under the kqueue lock (D306)
+
+A timer's timerfd and an EVFILT_USER knote's eventfd are level-triggered in the kqueue's epoll set, so two threads waiting
+on one kqueue both wake for the same expiration or trigger. The first one's copyout reads the fd and resets it; the second
+one's copyout, under the same kqueue lock, read the drained blocking fd and waited there: for the next period of a
+repeating timer, forever for a one-shot timer, and forever for a user event, since triggering it again needs that lock.
+Every other thread using the kqueue then hung on the lock.
+
+Now both fds are created nonblocking (TFD_NONBLOCK, EFD_NONBLOCK). A copyout that finds nothing to read reports
+EVFILT_DROP: the other waiter delivered the event. EINTR is retried. For EVFILT_USER the eventfd is lowered before the
+knote's fflags are touched, so a dropped copyout changes nothing.
+
+Evidence: host test run_libkqueue_copyout_test.sh (the real user.c and timer.c with a minimal knote/filter environment,
+real fds and epoll set; two copyouts after one wake), two runs per arm: before, the second copyout blocked and alarm()
+killed the probe; after, PASSED (EV_CLEAR, EV_DISPATCH, EV_ONESHOT user events, one-shot and periodic timers).
+
+Origin: darlinghq/darling-libkqueue b0c901f and 9f762df (Lubos Dolezel, 2026-11-19), ported onto our timer.c (D251 live
+time scale) and user.c by hand.
+---
+ src/external/libkqueue/src/linux/timer.c | 13 +++++-
+ src/external/libkqueue/src/linux/user.c  | 56 ++++++++++++------------
+ 2 files changed, 39 insertions(+), 30 deletions(-)
+
+diff --git a/src/external/libkqueue/src/linux/timer.c b/src/external/libkqueue/src/linux/timer.c
+index 9348d54..91fca42 100644
+--- a/src/external/libkqueue/src/linux/timer.c
++++ b/src/external/libkqueue/src/linux/timer.c
+@@ -245,7 +245,16 @@ evfilt_timer_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+     /* On return, data contains the number of times the
+        timer has been trigered.
+      */
+-    n = read(src->data.pfd, &expired, sizeof(expired));
++    do {
++        n = read(src->data.pfd, &expired, sizeof(expired));
++    } while (n < 0 && errno == EINTR);
++    if (n < 0 && errno == EAGAIN) {
++        /* D306: another thread waiting on this kqueue saw the same expiration and delivered it (or the timer was
++           re-armed since). Report nothing rather than wait for the next expiration with the kqueue locked: a one-shot
++           timer never expires again, and re-arming one needs that lock. */
++        dst->filter = EVFILT_DROP;
++        return (0);
++    }
+     if (n != sizeof(expired)) {
+         dbg_puts("invalid read from timerfd");
+         if(n>=0)errno=EIO;
+@@ -294,7 +303,7 @@ evfilt_timer_knote_create(struct filter *filt, struct knote *kn)
+ 
+     kn->kev.flags |= EV_CLEAR;
+ 
+-    tfd = timerfd_create((kn->kev.fflags&NOTE_MACH_CONTINUOUS_TIME)?LINUX_CLOCK_BOOTTIME:LINUX_CLOCK_MONOTONIC, 0);
++    tfd = timerfd_create((kn->kev.fflags&NOTE_MACH_CONTINUOUS_TIME)?LINUX_CLOCK_BOOTTIME:LINUX_CLOCK_MONOTONIC, TFD_NONBLOCK);
+     if (tfd < 0) {
+         dbg_printf("timerfd_create(2): %s", strerror(errno));
+         return (-1);
+diff --git a/src/external/libkqueue/src/linux/user.c b/src/external/libkqueue/src/linux/user.c
+index f109ce4..4f31939 100644
+--- a/src/external/libkqueue/src/linux/user.c
++++ b/src/external/libkqueue/src/linux/user.c
+@@ -56,42 +56,47 @@ eventfd_raise(int evfd)
+     return (rv);
+ }
+ 
+-/* NOTE: copy+pasted from linux_eventfd_lower() */
++/* D306: resets the counter of the (nonblocking) eventfd. Returns 1 if it was raised, 0 if it was not, -1 on error. */
+ static int
+ eventfd_lower(int evfd)
+ {
+     uint64_t cur;
+     ssize_t n;
+-    int rv = 0;
+ 
+-    /* Reset the counter */
+     dbg_puts("lowering event level");
+-    n = read(evfd, &cur, sizeof(cur));
+-    if (n < 0) {
+-        switch (errno) {
+-            case EAGAIN:    
+-                /* Not considered an error */
+-                break;
++    do {
++        n = read(evfd, &cur, sizeof(cur));
++    } while (n < 0 && errno == EINTR);
+ 
+-            case EINTR:
+-                rv = -EINTR;
+-                break;
+-
+-            default:
+-                dbg_printf("read(2): %s", strerror(errno));
+-                rv = -1;
+-        }
+-    } else if (n != sizeof(cur)) {
++    if (n < 0) {
++        if (errno == EAGAIN)
++            return (0);
++        dbg_printf("read(2): %s", strerror(errno));
++        return (-1);
++    }
++    if (n != sizeof(cur)) {
+         dbg_puts("short read");
+-        rv = -1;
++        return (-1);
+     }
+-
+-    return (rv);
++    return (1);
+ }
+ 
+ int
+ linux_evfilt_user_copyout(struct kevent64_s *dst, struct knote *src, void *ptr UNUSED)
+ {
++    if (src->kev.flags & (EV_DISPATCH | EV_CLEAR | EV_ONESHOT)) {
++        int rv = eventfd_lower(src->kdata.kn_eventfd);
++
++        if (rv < 0)
++            return (-1);
++        if (rv == 0) {
++            /* D306: another thread waiting on this kqueue saw the same trigger and delivered it. Report nothing, and
++               do not wait for the eventfd with the kqueue locked: triggering it again needs that lock. */
++            dst->filter = EVFILT_DROP;
++            return (0);
++        }
++    }
++
+     kevent_int_to_64(&src->kev, dst);
+     dst->fflags &= ~NOTE_FFCTRLMASK;     //FIXME: Not sure if needed
+     dst->fflags &= ~NOTE_TRIGGER;
+@@ -102,11 +107,6 @@ linux_evfilt_user_copyout(struct kevent64_s *dst, struct knote *src, void *ptr U
+     }
+     if (src->kev.flags & EV_CLEAR)
+         src->kev.fflags &= ~NOTE_TRIGGER;
+-    if (src->kev.flags & (EV_DISPATCH | EV_CLEAR | EV_ONESHOT)) {
+-        if (eventfd_lower(src->kdata.kn_eventfd) < 0)
+-            return (-1);
+-    }
+-
+     if (src->kev.flags & EV_DISPATCH)
+         src->kev.fflags &= ~NOTE_TRIGGER;
+ 
+@@ -119,8 +119,8 @@ linux_evfilt_user_knote_create(struct filter *filt, struct knote *kn)
+     struct epoll_event ev;
+     int evfd;
+ 
+-    /* Create an eventfd */
+-    evfd = eventfd(0, 0);
++    /* Create an eventfd; copyout must never block on it (D306) */
++    evfd = eventfd(0, EFD_NONBLOCK);
+     if (evfd < 0) {
+         dbg_perror("eventfd");
+         goto errout;
+-- 
+2.43.0
+

@@ -18,6 +18,7 @@ probes=(
     run_madvise_zero_test.sh
     run_getdirentries_test.sh
     run_libkqueue_dirwatch_test.sh
+    run_libkqueue_copyout_test.sh
     run_rpc_retry_controllen_test.sh
     run_semaphore_restart_test.sh
     run_rpc_sender_test.sh

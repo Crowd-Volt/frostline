@@ -76,6 +76,8 @@ Darling (modified)  upstream kkHAIKE/darling b91f0948 + series D01-D251 and D253
   Patch source: D304 darlinghq/darling-xnu@8019327cfab1691bd904078440635cfc43aa8b70 (GPL-3.0)
   Patch source: D305 darlinghq/darlingserver@8c2fc7207e753ddb67bbc93d0d910179933b83b2 (GPL-3.0)
   Patch source: D305 darlinghq/darlingserver@eedc854545a6f62be8408093383a5983fd82b961 (GPL-3.0)
+  Patch source: D306 darlinghq/darling-libkqueue@b0c901f62b2a59fed01f2edd9d23dbcfd11853e7 (ISC)
+  Patch source: D306 darlinghq/darling-libkqueue@9f762dfb37a68638891dc765cf385959b5da4cf6 (ISC)
   Patch source: D312 darlinghq/darling@a03e0c314c1da879c85dad833245a90c0992c974 (GPL-3.0)
   Patch source: D313 darlinghq/darling@431481d59cf78653b77e8ffdd5dc673bda4c03fb (GPL-3.0)
   Patch source: D315 darlinghq/darlingserver@a373de93d047964fce3a27c9a77ec0db8f0e58db (GPL-3.0)
