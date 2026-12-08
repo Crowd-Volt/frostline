@@ -273,6 +273,18 @@
    "repository": "darlinghq/darling",
    "commit": "431481d59cf78653b77e8ffdd5dc673bda4c03fb",
    "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D315",
+   "repository": "darlinghq/darlingserver",
+   "commit": "a373de93d047964fce3a27c9a77ec0db8f0e58db",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D315",
+   "repository": "darlinghq/darlingserver",
+   "commit": "4518bcd4147d10baab5f69642a2c62e8f4efd64c",
+   "licence": "GPL-3.0"
   }
  ]
 }

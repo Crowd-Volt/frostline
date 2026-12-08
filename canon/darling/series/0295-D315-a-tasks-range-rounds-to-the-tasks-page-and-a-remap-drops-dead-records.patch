@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Mon, 7 Dec 2026 22:18:47 +0000
+Subject: [PATCH] fix(darlingserver): a task's range rounds to the task's page,
+ not XNU's, and a remap drops dead records first (D315)
+
+duct-tape compiles XNU with 16 KiB pages (VMAPPLE sets __ARM_16K_PG__), while a task's pages are the host's
+(4 KiB on our labs). mach_vm_protect of another task and the shared mach_vm_remap rounded with mach_vm_round_page,
+XNU's page:
+- a parent making page 5 of 8 read-only in its child made pages 4-7 read-only;
+- a remap of page 1 of a child's 16 KiB block returned page 0, and shared and replaced the block's other pages.
+Both now round with VM_MAP_PAGE_MASK(map), as mach_make_memory_entry and mach_vm_map already do (upstream
+darlingserver#167 a373de9 for the remap, #169 4518bcd for mach_vm_protect). A remap to a fixed address truncates
+that address to the target's page too.
+
+With exact pages, a remap of new memory at an address of a child that was shared and deallocated found the old
+record and shared the old object (the copy read the old page). Before the lookup, a remap now drops the overlapping
+records whose object the task no longer maps in their range (#167's check before a lookup, with our sweep's
+liveness test); the growth and age sweeps (D13, D201) only run on inserts.
+
+With exact pages, a remap of part of a range shared before (a child's four pages, then its page 1) reached the
+"Cannot complexly remap" stub, which aborted darlingserver and with it every process on the device; before, both
+rounded to the same 16 KiB block and took the one-record case. That case now serves any range inside one record
+whose object the task still maps over every page of the range at the record's offsets (checked VMA by VMA), at the
+range's page in the object (it used to map the object's first page, whatever the range or the record's offset);
+any other overlap returns KERN_NOT_SUPPORTED, as upstream does, and is logged (first 16).
+
+Same-task remaps that libsystem_kernel serves itself (4 KiB-aligned, L4-D06 ANYWHERE and D223 FIXED into a free
+range) are unchanged. The same-task remaps it passes to darlingserver (unaligned or overlapping ranges, an occupied
+FIXED destination) now round to the 4 KiB page and take the record check, as cross-task remaps do.
+mach_vm_protect(self) stays in the task. misc.c's PAGE_SHIFT_CONST comment said XNU's page here was 4 KiB; it now
+says it isn't.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/memory.c      | 104 ++++++++++++++++--
+ .../darlingserver/duct-tape/src/misc.c        |   3 +-
+ 2 files changed, 94 insertions(+), 13 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index a634418..bd203e7 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -610,6 +610,33 @@ static size_t dtape_map_find_shared_entries_locked(dtape_map_t* map, uint64_t ad
+ 	return count;
+ };
+ 
++/* Darling D315 (upstream darlingserver#167): drop the records overlapping [address, address + size) whose object the task
++ * no longer maps anywhere in the record's range, before a lookup uses them. darlingserver is not told when a task unmaps,
++ * so a remap of new memory at an address that was shared and unmapped found the old record (the "what LLDB does with dyld
++ * info" path) and shared the old object instead of the task's memory (cross-task remap: the copy read the old page). The
++ * growth and age sweeps only run on inserts. One read of the task's shared regions, and only when a record overlaps.
++ * Runs with shared_entry_lock held, as the sweep does. */
++static void dtape_map_drop_unmapped_entries_in_range_locked(dtape_map_t* map, uint64_t address, uint64_t size) {
++	dtape_map_shared_entry_t* found[8];
++	size_t count = dtape_map_find_shared_entries_locked(map, address, size, found, sizeof(found) / sizeof(*found));
++	if (count == 0 || !map->dtape_task || !dtape_hooks->task_iterate_shared_regions) {
++		return;
++	}
++	dtape_shared_region_list_t list = {0};
++	if (!dtape_hooks->task_iterate_shared_regions(map->dtape_task->context, dtape_shared_region_collect, &list) || list.failed) {
++		free(list.regions);
++		return;   /* could not read the maps: keep the records, as the sweep does */
++	}
++	qsort(list.regions, list.count, sizeof(*list.regions), dtape_shared_region_compare);
++	for (size_t i = 0; i < count; ++i) {
++		if (!dtape_shared_entry_still_mapped(&list, found[i])) {
++			dtape_map_remove_shared_entry_locked(map, found[i]);
++			dtape_map_shared_entry_destroy(found[i]);
++		}
++	}
++	free(list.regions);
++};
++
+ /* Record a range this call has just mapped afresh at an address the host chose. A recorded entry overlapping it
+  * describes pages the process has unmapped since, because the process unmaps without telling us (see below), so it
+  * is dropped first; a port or alias that still names it keeps its own descriptor reference. Without this, an import
+@@ -1364,6 +1391,39 @@ static bool dtape_memory_entry_is_live(const dtape_map_shared_entry_t* entry, co
+ 		region->map_offset <= ~(uint64_t)0 - displacement && region->map_offset + displacement == offset;
+ };
+ 
++/* Darling D315: the task maps `entry`'s object over all of [start, start + size), which lies inside the record, at the
++ * record's offsets (VMA by VMA: a protect may have split the mapping). A record kept because some other page of it is
++ * still mapped (the sweep's test) does not vouch for these pages: one may have been deallocated and reused. Reads the
++ * task's maps (no S2C), as the sweep does; called with shared_entry_lock held. */
++static bool dtape_shared_entry_maps_range(vm_map_t map, const dtape_map_shared_entry_t* entry, uint64_t start, uint64_t size) {
++	uint64_t page_size = dtape_page_size();
++	if (!size || start < entry->address || start - entry->address > entry->size || size > entry->size - (start - entry->address) ||
++		entry->page_offset > entry->descriptor->size / page_size) {
++		return false;
++	}
++	uint64_t offset = entry->page_offset * page_size + (start - entry->address);
++	if (offset > entry->descriptor->size || size > entry->descriptor->size - offset) {
++		return false;
++	}
++	for (uint64_t done = 0; done < size;) {
++		uint64_t address = start + done;
++		dtape_memory_region_info_t region;
++		if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, address, &region) || !region.shared ||
++			region.start_address > address || region.page_count > ~(uint64_t)0 / page_size ||
++			!dtape_memory_backing_equal(&region.backing_identity, &entry->descriptor->backing_identity)) {
++			return false;
++		}
++		uint64_t displacement = address - region.start_address;
++		uint64_t length = region.page_count * page_size;
++		if (displacement >= length || region.map_offset > ~(uint64_t)0 - displacement ||
++			region.map_offset + displacement != offset + done) {
++			return false;
++		}
++		done += length - displacement < size - done ? length - displacement : size - done;
++	}
++	return true;
++};
++
+ /* The actual mutex is never held across copyinmap, an S2C callback or a yield. A nested or concurrent export of this
+  * map is explicitly unsupported until the owner clears the reservation; even unrelated ranges are refused for now. */
+ static bool dtape_memory_entry_export_begin(vm_map_t map) {
+@@ -2386,8 +2446,11 @@ kern_return_t mach_vm_protect(vm_map_t map, mach_vm_offset_t start, mach_vm_size
+ 
+ 	int prot = 0;
+ 
+-	uintptr_t end_memaddr = mach_vm_round_page(start + size);
+-	uintptr_t start_memaddr = mach_vm_trunc_page(start);
++	// Darling D315 (upstream darlingserver#169): the task's pages are the host's (the map's page size), smaller than XNU's
++	// PAGE_SIZE (16 KiB, __ARM_16K_PG__) on a 4 KiB arm64 host; rounding to XNU's changed the protection of the three
++	// neighbouring pages in the same 16 KiB block as well (a parent making page 5 of 8 read-only in its child: pages 4-7).
++	uintptr_t end_memaddr = vm_map_round_page(start + size, VM_MAP_PAGE_MASK(map));
++	uintptr_t start_memaddr = vm_map_trunc_page(start, VM_MAP_PAGE_MASK(map));
+ 	size_t protect_size = end_memaddr - start_memaddr;
+ 
+ 	if (new_protection & VM_PROT_READ) {
+@@ -2579,9 +2642,15 @@ static kern_return_t mach_vm_remap_external_shared(vm_map_t target_map, mach_vm_
+ 	dtape_map_shared_entry_t* target_shared_entry = NULL;
+ 	dtape_map_shared_entry_t* src_existing_entries[8];
+ 	size_t src_existing_entry_count = 0;
+-
+-	uintptr_t end_memaddr = mach_vm_round_page(memory_address + size);
+-	uintptr_t start_memaddr = mach_vm_trunc_page(memory_address);
++	uint64_t src_page_offset = 0;   // the shared object's page at start_memaddr
++
++	// Darling D315 (upstream darlingserver#167): round to the map's (host) page, as mach_make_memory_entry and mach_vm_map do.
++	// XNU's 16 KiB page shared and replaced the three neighbouring 4 KiB pages too, and a remap of a page that is not on a
++	// 16 KiB boundary returned the block's first page. Same-task 4 KiB remaps are served in the task (L4-D06, D223); this
++	// path takes a remap from or into another task, and the same-task remaps libsystem_kernel passes on (unaligned or
++	// overlapping ranges, an occupied FIXED destination), which now round to the 4 KiB page as well.
++	uintptr_t end_memaddr = vm_map_round_page(memory_address + size, VM_MAP_PAGE_MASK(src_map));
++	uintptr_t start_memaddr = vm_map_trunc_page(memory_address, VM_MAP_PAGE_MASK(src_map));
+ 	size_t map_size = end_memaddr - start_memaddr;
+ 
+ 	if (!dtape_hooks->task_get_memory_region_info(src_map->dtape_task->context, memory_address, &region_info)) {
+@@ -2604,17 +2673,28 @@ static kern_return_t mach_vm_remap_external_shared(vm_map_t target_map, mach_vm_
+ 
+ 	dtape_mutex_lock(&src_map->shared_entry_lock);
+ 
++	dtape_map_drop_unmapped_entries_in_range_locked(src_map, start_memaddr, map_size);   /* D315 */
+ 	src_existing_entry_count = dtape_map_find_shared_entries_locked(src_map, start_memaddr, map_size, src_existing_entries, sizeof(src_existing_entries) / sizeof(*src_existing_entries));
+ 
+-	if (src_existing_entry_count == 1 && src_existing_entries[0]->address == start_memaddr && src_existing_entries[0]->size >= map_size) {
+-		// special case for what LLDB does with dyld info
++	if (src_existing_entry_count == 1 && dtape_shared_entry_maps_range(src_map, src_existing_entries[0], start_memaddr, map_size)) {
++		// the range lies in one record whose object the task still maps there (what LLDB does with dyld info): share it
++		// at the range's own offset in the object (D315: was its first page, whatever the range and the record's offset)
+ 		dtape_map_shared_descriptor_retain(src_existing_entries[0]->descriptor);
+ 		descriptor = src_existing_entries[0]->descriptor;
++		src_page_offset = src_existing_entries[0]->page_offset + (start_memaddr - src_existing_entries[0]->address) / dtape_page_size();
+ 		dtape_mutex_unlock(&src_map->shared_entry_lock);
+ 		goto src_setup_done;
+ 	} else if (src_existing_entry_count != 0) {
+-		// TODO: handle this case gracefully
+-		dtape_stub_unsafe("Cannot complexly remap existing shared regions yet");
++		// Darling D315: refuse, as upstream does (was dtape_stub_unsafe: abort, every process on the device died). With the
++		// task's 4 KiB page a sub-range of a recorded range lands here (it used to round to the record's 16 KiB block).
++		static unsigned complex_logged;
++		if (complex_logged++ < 16) {
++			dtape_log_error("d315 shared remap refused: range=0x%llx+0x%llx overlaps %zu record(s) it is not wholly mapped from",
++				(unsigned long long)start_memaddr, (unsigned long long)map_size, src_existing_entry_count);
++		}
++		dtape_mutex_unlock(&src_map->shared_entry_lock);
++		kr = KERN_NOT_SUPPORTED;
++		goto out;
+ 	}
+ 
+ 	dtape_mutex_unlock(&src_map->shared_entry_lock);
+@@ -2689,13 +2769,13 @@ src_setup_done:
+ 		dtape_memory_flags_t target_flags = dtape_memory_flag_none;
+ 		vm_map_address_t wanted = 0;
+ 		if (honour_fixed && !(flags & VM_FLAGS_ANYWHERE)) {
+-			wanted = mach_vm_trunc_page(*address);
++			wanted = vm_map_trunc_page(*address, VM_MAP_PAGE_MASK(target_map));   /* D315 */
+ 			target_flags = dtape_memory_flag_fixed;
+ 			if (flags & VM_FLAGS_OVERWRITE) {
+ 				target_flags |= dtape_memory_flag_overwrite;
+ 			}
+ 		}
+-		target_addr = dtape_hooks->task_map_file(target_map->dtape_task->context, descriptor->memfd, dtape_byte_count_to_page_count_round_up(map_size), prot, wanted, 0, target_flags);
++		target_addr = dtape_hooks->task_map_file(target_map->dtape_task->context, descriptor->memfd, dtape_byte_count_to_page_count_round_up(map_size), prot, wanted, src_page_offset, target_flags);
+ 		if (target_addr && wanted && target_addr != wanted) {
+ 			// the host placed it elsewhere: refuse rather than hand back an address the caller did not ask for
+ 			dtape_hooks->task_free_pages(target_map->dtape_task->context, target_addr, dtape_byte_count_to_page_count_round_up(map_size));
+@@ -2707,7 +2787,7 @@ src_setup_done:
+ 		}
+ 	}
+ 
+-	target_shared_entry = dtape_map_shared_entry_create(target_addr, map_size, 0, descriptor);
++	target_shared_entry = dtape_map_shared_entry_create(target_addr, map_size, src_page_offset, descriptor);
+ 	if (!target_shared_entry) {
+ 		kr = KERN_RESOURCE_SHORTAGE;
+ 		goto out;
+diff --git a/src/external/darlingserver/duct-tape/src/misc.c b/src/external/darlingserver/duct-tape/src/misc.c
+index a04f22f..98d1f16 100644
+--- a/src/external/darlingserver/duct-tape/src/misc.c
++++ b/src/external/darlingserver/duct-tape/src/misc.c
+@@ -158,7 +158,8 @@ fls(unsigned int mask)
+ #include <kern/simple_lock.h>
+ 
+ // PAGE_SHIFT_CONST is extern on ARM64 (variable page size support in XNU).
+-// Darling uses a fixed 4K page size.
++// It is not XNU's page here: the VMAPPLE board sets __ARM_16K_PG__, so PAGE_SHIFT (and mach_vm_round_page) is
++// ARM_PGSHIFT, 16 KiB. A task's pages are the host's: round a task's range with VM_MAP_PAGE_MASK(map) (D315).
+ int PAGE_SHIFT_CONST = 12;
+ 
+ // ARM simple lock init (normally in arm/locks_arm.c).
+-- 
+2.43.0
+

@@ -29,9 +29,11 @@ PROBES = (
     "workloop_fd_reuse",
     "commpage_cache_line",
     "commpage_cpu_fields",
+    "vm_task_pages",
 )
 # probes that rest past the pumps' and dispatchers' own retirement times need longer than the 45 s default
 SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120}
+ROW_LIMIT = 40
 
 
 def load_hello():
@@ -39,6 +41,16 @@ def load_hello():
     hello = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hello)
     return hello
+
+
+def print_rows(work, name):
+    """The probe's own result rows go to the build log, on a pass too: its work directory is removed afterwards."""
+    rows = [line for line in (work / "guest.log").read_text(errors="replace").splitlines()
+            if line.startswith(("ROW ", "VERDICT "))]
+    for line in rows[:ROW_LIMIT]:
+        print(f"Darling guest probe {name}: {line}", flush=True)
+    if len(rows) > ROW_LIMIT:
+        print(f"Darling guest probe {name}: {len(rows) - ROW_LIMIT} more rows in guest.log", flush=True)
 
 
 def run_probe(hello, build, runtime, work, name, extra_environment):
@@ -81,7 +93,10 @@ def run_probe(hello, build, runtime, work, name, extra_environment):
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
-                raise RuntimeError(f"{name} timed out, see {work / 'guest.log'}") from None
+                print_rows(work, name)
+                server_state = "still running" if server.proc.poll() is None else f"exited {server.proc.returncode}"
+                raise RuntimeError(f"{name} timed out (darlingserver {server_state}), see {work / 'guest.log'}") from None
+        print_rows(work, name)
         if status or server.proc.poll() is not None:
             raise RuntimeError(f"{name} exited {status}, see {work / 'guest.log'} and {work / 'server.log'}")
     print(f"Darling guest probe {name}: PASS", flush=True)
