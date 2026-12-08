@@ -14,7 +14,9 @@ import (
 
 // ReadsOf is the read verbs' view of one host: its store, kit, state folder and cgroups.
 func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
+	seen, _ := host.(ports.AppSeen) // a host on the core's store keeps when each app was launched and shown unused
 	return &Reads{
+		AppSeen:     seen,
 		Sessions:    host.Sessions,
 		Profiles:    host.Profiles,
 		Types:       host.DeviceTypes,
@@ -90,7 +92,8 @@ type Deps struct {
 }
 
 // Family is the verbs of the lifecycle family for the core's registry. ps, devices and apps answer from the stored session records
-// and the host's own facts, and change nothing. add files a caller's app in the registry: an add of the same name converges on one registry
+// and the host's own facts, and change nothing (apps but the record that a person was shown an unused app, unused.go, which a
+// repeat leaves as it is). add files a caller's app in the registry: an add of the same name converges on one registry
 // entry (one atomic exchange under the install lock), so a repeat is safe. remove takes an app out by one rename under the
 // same lock; removing what is gone answers not-found as the first time did, so a repeat is safe too. down stops a caller's device or devices.
 // push-file puts a caller's files in an app's home: one rename or swap per source, so a repeat leaves the same files. up starts an app on a device and waits for it (a second up of the same app answers busy or already, so a repeat is safe), and relaunch

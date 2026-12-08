@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 // DefaultDeviceType is frostline_devices.DEFAULT_ID: the device type `devices types` marks as the default.
@@ -11,19 +12,37 @@ const DefaultDeviceType = "iphone-17"
 // App is one registry app as `frostline app list` lists it (frostline_human.list_apps). The fields are the order Python
 // wrote them in; Owner is "" for an app with no recorded adder.
 type App struct {
-	BundleID   *string         `json:"bundle_id"`
-	Version    *string         `json:"version"`
-	Executable *string         `json:"executable"`
-	Owner      *string         `json:"owner"`
-	Up         *string         `json:"up"`
-	WebGL      *WebGLSetting   `json:"webgl,omitempty"`
-	Name       string          `json:"name"`
-	Path       string          `json:"path"`
-	Display    string          `json:"display"`
-	Note       string          `json:"note,omitempty"`
-	Platforms  []string        `json:"platforms"`
-	Launch     json.RawMessage `json:"launch,omitempty"`
-	Shared     bool            `json:"shared,omitempty"`
+	BundleID   *string       `json:"bundle_id"`
+	Version    *string       `json:"version"`
+	Executable *string       `json:"executable"`
+	Owner      *string       `json:"owner"`
+	Up         *string       `json:"up"`
+	WebGL      *WebGLSetting `json:"webgl,omitempty"`
+	// Unused is set on an account's app no `up` started for 14 days (lifecycleverbs/unused.go); nil otherwise.
+	Unused *UnusedApp `json:"unused,omitempty"`
+	// Clock is what decides Unused: when the app was filed, last launched and last shown as unused; nil when unknown. Not listed.
+	Clock     *AppClock       `json:"-"`
+	Name      string          `json:"name"`
+	Path      string          `json:"path"`
+	Display   string          `json:"display"`
+	Note      string          `json:"note,omitempty"`
+	Platforms []string        `json:"platforms"`
+	Launch    json.RawMessage `json:"launch,omitempty"`
+	Shared    bool            `json:"shared,omitempty"`
+}
+
+// AppClock is when a registry app was filed (its folder's time), last started by an `up` and last shown as unused; zero for never.
+type AppClock struct {
+	Filed, Launched, Warned time.Time
+}
+
+// UnusedApp is the `unused` of an app row: days since it was filed or last launched, the time from which an `app add` removes it,
+// and what keeps it.
+type UnusedApp struct {
+	Since     time.Time `json:"since"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Next      string    `json:"next"`
+	Days      int       `json:"days"`
 }
 
 // DeviceType is one row of `frostline device types` (frostline_devices.list_types).

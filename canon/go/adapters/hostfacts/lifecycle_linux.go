@@ -45,6 +45,34 @@ func (l *Lifecycle) Sessions(ctx context.Context) (map[string]json.RawMessage, e
 	return docs, nil
 }
 
+// The verbs find these through ReadsOf: an up stamps the app's launch, a list that shows it unused the warning.
+var _ ports.AppSeen = (*Lifecycle)(nil)
+
+// PutAppLaunched implements ports.AppSeen on the store.
+func (l *Lifecycle) PutAppLaunched(ctx context.Context, entry string, at time.Time) error {
+	if err := l.Book.PutAppLaunched(ctx, entry, at); err != nil {
+		return fmt.Errorf("lifecycle: app launched: %w", err)
+	}
+	return nil
+}
+
+// AppLaunched implements ports.AppSeen on the store.
+func (l *Lifecycle) AppLaunched(ctx context.Context, entry string) (time.Time, error) {
+	at, err := l.Book.AppLaunched(ctx, entry)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("lifecycle: app launched: %w", err)
+	}
+	return at, nil
+}
+
+// PutAppWarned implements ports.AppSeen on the store.
+func (l *Lifecycle) PutAppWarned(ctx context.Context, entries []string, at time.Time) error {
+	if err := l.Book.PutAppWarned(ctx, entries, at); err != nil {
+		return fmt.Errorf("lifecycle: app warned: %w", err)
+	}
+	return nil
+}
+
 // Profiles implements ports.LifecycleHost.
 func (l *Lifecycle) Profiles() ([]status.Profile, error) { return ReadProfiles(l.Home) }
 

@@ -18,7 +18,8 @@ import (
 // the caller named, as every request runs). A run is explained by autopsy. The check of the contained worker as the member is not part of it.
 type Doctor struct{ Reads }
 
-// Native is doctor, ready to register: it reads and changes nothing.
+// Native is doctor, ready to register: it reads, and changes nothing but the record that a person was shown an unused app
+// (unused.go), which a repeat leaves as it is.
 func (h *Doctor) Native() service.Native {
 	return service.Native{Name: "doctor", Handle: h.Handle, Repeat: service.ReadOnly}
 }
@@ -36,6 +37,7 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		return replyOr(refused), err
 	}
 	h.addLeftover(ctx, res)
+	h.addUnused(ctx, res, c.Output != wire.OutputJSON)
 	return h.finish(c, "doctor", started, res, func(m status.Marks) []string { return hostLines(m, res) })
 }
 
@@ -60,6 +62,42 @@ func (h *Doctor) addLeftover(ctx context.Context, res map[string]any) {
 		res["leftover"] = leftover
 	}
 	res["clean"] = row["status"] == "ok"
+	checks, _ := res["checks"].([]any)
+	res["checks"] = append(checks, row)
+	if row["status"] == "warn" && res["status"] == "ok" {
+		res["status"] = "warn"
+	}
+}
+
+// addUnused adds the check of the caller's unused apps (unused.go): a warning that names them and when an add removes them, and
+// their rows as `unused`. Shown to a person (human output), this is their owner's warning, as in app list.
+func (h *Doctor) addUnused(ctx context.Context, res map[string]any, warn bool) {
+	if h.Apps == nil {
+		return
+	}
+	apps, err := h.Apps()
+	if err != nil {
+		return // the registry check is app list's; doctor adds no row it cannot fill
+	}
+	h.markUnused(ctx, apps, warn)
+	row := map[string]any{"name": "unused apps", "status": "ok", "saw": "none", "fix": nil}
+	var unused []map[string]any
+	first := time.Time{}
+	for i := range apps {
+		if u := apps[i].Unused; u != nil {
+			unused = append(unused, map[string]any{"name": apps[i].Name, "days": u.Days, "since": u.Since, "expires_at": u.ExpiresAt, "next": u.Next})
+			if first.IsZero() || u.ExpiresAt.Before(first) {
+				first = u.ExpiresAt
+			}
+		}
+	}
+	if len(unused) > 0 {
+		row["status"] = "warn"
+		row["saw"] = fmt.Sprintf("%d app(s) not launched for 14 days: %s", len(unused), listed(unusedNames(apps)))
+		row["fix"] = "frostline up NAME keeps one. An app add removes each a week after it was first shown unused (the first after " +
+			first.UTC().Format("2006-01-02 15:04Z") + ")"
+		res["unused"] = unused
+	}
 	checks, _ := res["checks"].([]any)
 	res["checks"] = append(checks, row)
 	if row["status"] == "warn" && res["status"] == "ok" {

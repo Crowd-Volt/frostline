@@ -51,6 +51,9 @@ It prints what it changed. `--dry-run` only shows it, and `--client claude|codex
 TestFlight and App Store builds do not run. Adding a build of an app you already added (the same bundle id) under another
 `--name` replaces the older copies and keeps the 2 newest for rollback (`--keep N` or `--keep all` keeps more). For JS-only
 changes of a React Native or Expo app, use one dev build and `frostline rn up` instead of a new add per change.
+Your apps that no `frostline up` started for 14 days are marked unused in `frostline app list` and `frostline doctor`; an
+`app add` removes them a week after you were first shown so (JSON answers do not count), and says which. An `up` keeps an
+app; `--keep all` removes none.
 
 ```sh
 frostline app add MyApp.app                  # .app, .zip or .tar.gz; uploaded from the laptop

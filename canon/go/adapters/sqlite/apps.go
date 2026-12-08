@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"frostline/ports"
 )
@@ -78,7 +79,7 @@ func (s *Store) AppRecord(ctx context.Context, entry string) (rec ports.AppRecor
 	if verr := ValidAppEntry(entry); verr != nil {
 		return ports.AppRecord{}, false, verr
 	}
-	row := s.db.QueryRowContext(ctx, `SELECT entry, added_by, source, launch FROM app_records WHERE entry = ?`, entry)
+	row := s.db.QueryRowContext(ctx, `SELECT entry, added_by, source, launch, launched, warned FROM app_records WHERE entry = ?`, entry)
 	rec, err = scanApp(row)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -94,7 +95,8 @@ type rowScanner interface{ Scan(dest ...any) error }
 func scanApp(row rowScanner) (ports.AppRecord, error) {
 	var rec ports.AppRecord
 	var by, source, launch sql.NullString
-	if err := row.Scan(&rec.Entry, &by, &source, &launch); err != nil {
+	var launched, warned sql.NullInt64
+	if err := row.Scan(&rec.Entry, &by, &source, &launch, &launched, &warned); err != nil {
 		return ports.AppRecord{}, err //nolint:wrapcheck // the callers wrap with the entry
 	}
 	if by.Valid {
@@ -106,6 +108,12 @@ func scanApp(row rowScanner) (ports.AppRecord, error) {
 	if launch.Valid {
 		rec.Launch = []byte(launch.String)
 	}
+	if launched.Valid {
+		rec.Launched = time.UnixMilli(launched.Int64)
+	}
+	if warned.Valid {
+		rec.Warned = time.UnixMilli(warned.Int64)
+	}
 	if err := validApp(&rec); err != nil {
 		return ports.AppRecord{}, corrupt("app record %s: %v", rec.Entry, err)
 	}
@@ -114,7 +122,7 @@ func scanApp(row rowScanner) (ports.AppRecord, error) {
 
 // AppRecords returns every entry's records, by entry.
 func (s *Store) AppRecords(ctx context.Context) (out map[string]ports.AppRecord, err error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT entry, added_by, source, launch FROM app_records`)
+	rows, err := s.db.QueryContext(ctx, `SELECT entry, added_by, source, launch, launched, warned FROM app_records`)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: list app records: %w", err)
 	}
@@ -177,6 +185,51 @@ func (s *Store) PutAppLaunch(ctx context.Context, entry string, launch []byte) e
 		return fmt.Errorf("sqlite: put app launch %s: %w", entry, err)
 	}
 	return nil
+}
+
+// PutAppLaunched records that an `up` started the entry's app at at (ports.AppSeen).
+func (s *Store) PutAppLaunched(ctx context.Context, entry string, at time.Time) error {
+	if err := ValidAppEntry(entry); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO app_records (entry, launched, updated) VALUES (?, ?, ?)
+		ON CONFLICT (entry) DO UPDATE SET launched = excluded.launched, updated = excluded.updated`,
+		entry, at.UnixMilli(), s.opts.Now().UnixMilli()); err != nil {
+		return fmt.Errorf("sqlite: put app launched %s: %w", entry, err)
+	}
+	return nil
+}
+
+// AppLaunched is when an `up` last started the entry's app (ports.AppSeen); zero when never or there is no row.
+func (s *Store) AppLaunched(ctx context.Context, entry string) (time.Time, error) {
+	rec, _, err := s.AppRecord(ctx, entry)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return rec.Launched, nil
+}
+
+// PutAppWarned records that the owner of each entry's app was told at at that it is unused (ports.AppSeen), in one transaction.
+func (s *Store) PutAppWarned(ctx context.Context, entries []string, at time.Time) error {
+	for _, entry := range entries {
+		if err := ValidAppEntry(entry); err != nil {
+			return err
+		}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	now := s.opts.Now().UnixMilli()
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, entry := range entries {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO app_records (entry, warned, updated) VALUES (?, ?, ?)
+				ON CONFLICT (entry) DO UPDATE SET warned = excluded.warned, updated = excluded.updated`,
+				entry, at.UnixMilli(), now); err != nil {
+				return fmt.Errorf("sqlite: put app warned %s: %w", entry, err)
+			}
+		}
+		return nil
+	})
 }
 
 // DeleteApp forgets every record of an entry (the app was removed).

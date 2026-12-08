@@ -139,6 +139,8 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	older := h.retireCopies(ctx, added, keepCopies)
 	older.into(res)
 	bakedJS(res, added.Path)
+	unused := h.expireUnused(ctx, added, keepCopies, c.Output != wire.OutputJSON)
+	unused.into(res)
 	extra := h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), Warm: !isSet(args.NoWarm)})
 	for k, v := range extra {
 		res[k] = v
@@ -320,6 +322,7 @@ func addLines(m status.Marks, o map[string]any) []string {
 	}
 	lines = append(lines, copiesLines(o)...)
 	lines = append(lines, jsLoopLines(o)...)
+	lines = append(lines, expiredLines(o)...)
 	return append(lines, "  Launch it:  frostline up "+quoted)
 }
 

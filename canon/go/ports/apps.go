@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/room"
@@ -136,14 +137,27 @@ type AppStore interface {
 // of the build it was copied from and its stored launch recipe. They are rows of the core's store (adapters/sqlite), never files
 // beside the app, which a device or another account could swap.
 type AppRecord struct {
-	AddedBy *string // the account that added a shared app; nil when none is recorded
-	Entry   string  // "NAME" for a shared app, "OWNER/NAME" for an account's own
-	Source  []byte  // {"sig":..., "copy":..., "at":..., "via"?:...}; nil when the app was not added from a signed build
-	Launch  []byte  // {"recipe": {...}}; nil when none is stored
+	// Launched is when an `up` last started the app, Warned when its owner was last told it is unused (app list, doctor or an
+	// add); zero when never. They decide which of an account's apps an add removes as unused (lifecycleverbs/unused.go).
+	Launched, Warned time.Time
+	AddedBy          *string // the account that added a shared app; nil when none is recorded
+	Entry            string  // "NAME" for a shared app, "OWNER/NAME" for an account's own
+	Source           []byte  // {"sig":..., "copy":..., "at":..., "via"?:...}; nil when the app was not added from a signed build
+	Launch           []byte  // {"recipe": {...}}; nil when none is stored
+}
+
+// AppSeen keeps the two times of an app's record that expire unused apps: an `up` stamps Launched, a list that shows the app
+// as unused stamps Warned. A row is made for an app that has none.
+type AppSeen interface {
+	PutAppLaunched(ctx context.Context, entry string, at time.Time) error
+	// AppLaunched is the entry's Launched now (zero when never or no row): an add re-reads it under the install lock.
+	AppLaunched(ctx context.Context, entry string) (time.Time, error)
+	PutAppWarned(ctx context.Context, entries []string, at time.Time) error
 }
 
 // AppBook is the registry's records in the core's store.
 type AppBook interface {
+	AppSeen
 	AppRecord(ctx context.Context, entry string) (rec AppRecord, found bool, err error)
 	AppRecords(ctx context.Context) (map[string]AppRecord, error)
 	PutAppAdded(ctx context.Context, entry string, addedBy *string, source []byte) error

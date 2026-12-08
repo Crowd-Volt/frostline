@@ -17,13 +17,14 @@ import (
 type Apps struct{ Reads }
 
 // Handle answers one apps call.
-func (h *Apps) Handle(_ context.Context, c *service.Request) (service.Reply, error) {
+func (h *Apps) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
 	apps, err := h.Apps()
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the app registry could not be read")
 	}
 	apps = h.withWebGL(withUpNames(apps))
+	h.markUnused(ctx, apps, c.Output != wire.OutputJSON)
 	if apps == nil {
 		apps = []lifecycle.App{}
 	}
@@ -73,6 +74,9 @@ func appsLines(apps []lifecycle.App) []string {
 			line += "  " + a.WebGL.Brief()
 		}
 		lines = append(lines, line)
+		if a.Unused != nil {
+			lines = append(lines, unusedLine(a))
+		}
 	}
 	return append(lines, "Launch one: frostline up NAME")
 }

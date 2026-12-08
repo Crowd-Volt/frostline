@@ -190,6 +190,17 @@ func migrations() []migration {
 				) WITHOUT ROWID`,
 			},
 		},
+		{
+			// When an `up` last started each registry app and when its owner was last told it is unused (apps.go PutAppLaunched,
+			// PutAppWarned): an add removes an account's app unused for 14 days a week after the warning. Older cores never read
+			// the columns and their upserts leave them alone, so the floor stays 3.
+			version:     12,
+			compatFloor: 3,
+			statements: []string{
+				`ALTER TABLE app_records ADD COLUMN launched INTEGER`,
+				`ALTER TABLE app_records ADD COLUMN warned INTEGER`,
+			},
+		},
 	}
 }
 

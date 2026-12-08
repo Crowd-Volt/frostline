@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"frostline/adapters/sqlite"
 	"frostline/ports"
@@ -84,5 +85,31 @@ func TestAppRecordsImport(t *testing.T) {
 	demo, _, _ := store.AppRecord(ctx, "Demo")
 	if demo.AddedBy == nil || *demo.AddedBy != "alice" || string(demo.Source) != `{"sig":"new"}` {
 		t.Fatalf("an import replaces the fields the file set and keeps the rest: %+v", demo)
+	}
+}
+
+// An up's launch time and an unused-app warning are kept on the app's record (a row is made for an app with none); an add of
+// the same name leaves them, and the warning of several apps is one write.
+func TestAppRecordsKeepLaunchedAndWarned(t *testing.T) {
+	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	ctx := t.Context()
+	at := time.UnixMilli(1_765_000_000_000)
+	must(t, store.PutAppLaunched(ctx, "alice/cv", at))
+	must(t, store.PutAppAdded(ctx, "alice/cv", nil, []byte(`{"sig":"s"}`)))
+	must(t, store.PutAppWarned(ctx, []string{"alice/cv", "alice/old"}, at.Add(time.Hour)))
+	all, err := store.AppRecords(ctx)
+	must(t, err)
+	cv, old := all["alice/cv"], all["alice/old"]
+	if !cv.Launched.Equal(at) || !cv.Warned.Equal(at.Add(time.Hour)) || string(cv.Source) != `{"sig":"s"}` {
+		t.Fatalf("alice/cv %+v", cv)
+	}
+	if !old.Launched.IsZero() || !old.Warned.Equal(at.Add(time.Hour)) {
+		t.Fatalf("alice/old %+v", old)
+	}
+	if err := store.PutAppWarned(ctx, []string{"alice/ok", "../x"}, at); !errors.Is(err, sqlite.ErrAppRecord) {
+		t.Fatalf("a bad entry: %v", err)
+	}
+	if _, found, _ := store.AppRecord(ctx, "alice/ok"); found {
+		t.Fatal("a refused warning wrote a row")
 	}
 }

@@ -1148,7 +1148,7 @@ class AddArgs:
         None,
         "--keep",
         metavar="N",
-        help="older copies of this app (same bundle id, other names) to keep for rollback, newest first: a number, or all (default 2; the rest are removed)",
+        help="older copies of this app (same bundle id, other names) to keep for rollback, newest first: a number, or all (default 2; the rest are removed). all also keeps your apps not launched for 14 days, which an add otherwise removes a week after app list, doctor or an add first showed them unused to you",
     )
     force: bool = flag(
         False,

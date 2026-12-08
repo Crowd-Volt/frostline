@@ -61,7 +61,9 @@ func names(s []string) []string {
 
 // olderCopy is an app of the same registry folder with the new app's bundle id under another name, filed before it.
 type olderCopy struct {
-	info            os.FileInfo
+	info os.FileInfo
+	// still is asked under the install lock, after the folder check: false leaves the app (nil: no further check).
+	still           func() bool
 	name, path, rel string
 }
 
@@ -97,14 +99,13 @@ func (h *Add) retireCopies(ctx context.Context, added *ports.AppAdded, keep int)
 		if !listed || a.Path == added.Path || deref0(a.BundleID) != out.BundleID {
 			continue
 		}
-		rel, ok := strings.CutPrefix(a.Path, h.AppsDir+"/")
+		rel, ok := relOf(h.AppsDir, a.Path)
 		if !ok || !info.IsDir() || !info.ModTime().Before(mine.ModTime()) {
 			continue // a link is no copy here, and a copy filed after this one (a concurrent add) is not older
 		}
-		olds = append(olds, olderCopy{info: info, name: a.Name, path: a.Path, rel: strings.TrimSuffix(rel, ".app")})
+		olds = append(olds, olderCopy{info: info, name: a.Name, path: a.Path, rel: rel})
 	}
 	sort.SliceStable(olds, func(i, j int) bool { return olds[i].info.ModTime().After(olds[j].info.ModTime()) })
-	remover := &Remove{Reads: h.Reads, Store: h.Store}
 	for i := range olds {
 		old := &olds[i]
 		if ctx.Err() != nil { // the caller is gone: what is left stays until the next add
@@ -114,29 +115,63 @@ func (h *Add) retireCopies(ctx context.Context, added *ports.AppAdded, keep int)
 			out.Kept = append(out.Kept, old.name)
 			continue
 		}
-		busy := false
-		_, err := h.Store.Remove(&ports.AppRemoval{
-			Pick: func() (string, bool) { return old.rel, sameFolder(old.path, old.info) },
-			Busy: func(isApp func(string) bool) *ports.AppError {
-				refusal, loadErr := remover.running(ctx, isApp, path.Base(old.rel))
-				if loadErr != nil {
-					return &ports.AppError{Class: "device-failed", What: "the session records could not be read"}
-				}
-				busy = refusal != nil
-				return refusal
-			},
-		})
-		switch {
-		case err == nil:
+		switch h.removeListed(ctx, *old) {
+		case removedIt:
 			out.Removed = append(out.Removed, old.name)
-		case busy:
+		case keptRunning:
 			out.Running = append(out.Running, old.name)
-		case errors.Is(err, ports.ErrNoApp): // gone or filed again since the listing: not this copy any more
-		default:
+		case removeFailed:
 			out.Failed = append(out.Failed, old.name)
+		case goneSince:
 		}
 	}
 	return out
+}
+
+// removal is what removeListed did with one app.
+type removal int
+
+const (
+	removedIt    removal = iota
+	keptRunning          // a live session runs it
+	goneSince            // gone or filed again since the listing: not this app any more
+	removeFailed         // anything else
+)
+
+// removeListed takes old out of the registry under the install lock, only when its folder is still the one listed, old.still
+// (when set) still holds and no live session runs it.
+func (h *Add) removeListed(ctx context.Context, old olderCopy) removal {
+	remover := &Remove{Reads: h.Reads, Store: h.Store}
+	busy := false
+	_, err := h.Store.Remove(&ports.AppRemoval{
+		Pick: func() (string, bool) {
+			return old.rel, sameFolder(old.path, old.info) && (old.still == nil || old.still())
+		},
+		Busy: func(isApp func(string) bool) *ports.AppError {
+			refusal, loadErr := remover.running(ctx, isApp, path.Base(old.rel))
+			if loadErr != nil {
+				return &ports.AppError{Class: "device-failed", What: "the session records could not be read"}
+			}
+			busy = refusal != nil
+			return refusal
+		},
+	})
+	switch {
+	case err == nil:
+		return removedIt
+	case busy:
+		return keptRunning
+	case errors.Is(err, ports.ErrNoApp):
+		return goneSince
+	default:
+		return removeFailed
+	}
+}
+
+// relOf is the registry entry ("NAME" or "OWNER/NAME") of the app folder at p, false when p is not in the registry folder.
+func relOf(appsDir, p string) (string, bool) {
+	rel, ok := strings.CutPrefix(p, appsDir+"/")
+	return strings.TrimSuffix(rel, ".app"), ok
 }
 
 // folderIdentities is the identity (lstat) of every app of the registry folder dir that the registry lists now, by path.

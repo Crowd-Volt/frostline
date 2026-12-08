@@ -325,9 +325,15 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 			}
 		}()
 	}
+	if h.Add != nil { // before the launch copies the app: an add that runs meanwhile no longer finds it unused (unused.go)
+		h.stampLaunch(ctx, h.Add.Store, "", deref(args.Target), spec.AppPath)
+	}
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
 	if err == nil { // before a down that waits for this launch step reads the record
 		h.keepContinued(ctx, cmp.Or(begun.Device, soloKey), begun.Session)
+		if h.Add != nil { // started, answered early (--no-wait) or already running: the app is in use (unused.go)
+			h.stampLaunch(ctx, h.Add.Store, cmp.Or(begun.Device, soloKey), deref(args.Target), spec.AppPath)
+		}
 	}
 	h.ups.finish(pending, err == nil && begun.Done == nil)
 	if err != nil {
@@ -597,6 +603,9 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	res, err := h.Runtime.Relaunch(ctx, tgt, &spec)
 	if err != nil {
 		return h.refuseLaunch(c, "relaunch", started, failureOf(err)), nil
+	}
+	if h.Add != nil {
+		h.stampLaunch(ctx, h.Add.Store, cmp.Or(tgt.Device, soloKey), "", spec.AppPath)
 	}
 	return h.answerLaunch(c, "relaunch", started, h.sayHeldWebGL(ctx, sessions, tgt.Device, held, plain(res)), relaunchLines)
 }

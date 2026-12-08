@@ -86,6 +86,10 @@ func readApp(owner, dir string, records map[string]ports.AppRecord) (lifecycle.A
 		app.Shared = true
 	}
 	app.Launch = launchSettings(records[entry].Launch)
+	app.Clock = &lifecycle.AppClock{Launched: records[entry].Launched, Warned: records[entry].Warned}
+	if st, err := os.Lstat(dir); err == nil {
+		app.Clock.Filed = st.ModTime() // what an add's rename filed: nothing writes at the top of a registry app after that
+	}
 	return app, true
 }
 

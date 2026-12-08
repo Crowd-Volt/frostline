@@ -46,7 +46,10 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	// WebGL keeps each app's saved WebGL setting, which `up` saves and status and `app list` show (nil: none kept).
 	WebGL ports.WebGLSettings
 	// Usage is a device's use of the host (cpu, memory, time up) for its `device list` row; nil: none shown.
-	Usage      func(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsage
+	Usage func(of lifecycle.UsageOf, now time.Time) *lifecycle.DeviceUsage
+	// AppSeen keeps when each registry app was last launched and last shown as unused (unused.go); nil: neither is kept, so an
+	// app is shown as unused but never removed as one.
+	AppSeen    ports.AppSeen
 	ServiceUID uint32
 }
 
