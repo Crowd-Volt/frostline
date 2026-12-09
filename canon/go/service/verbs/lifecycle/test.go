@@ -570,14 +570,16 @@ type testSummary struct {
 		FailedStep string   `json:"failed_step"`
 		Failures   []string `json:"failures"`
 	} `json:"tests"`
-	Seconds    float64 `json:"seconds"`
-	Run        int     `json:"run"`
-	Passed     int     `json:"passed"`
-	Failed     int     `json:"failed"`
-	Skipped    int     `json:"skipped"`
-	Crashed    int     `json:"crashed"`
-	Iterations int     `json:"iterations"`
-	Finished   bool    `json:"finished"`
+	Seconds float64 `json:"seconds"`
+	Run     int     `json:"run"`
+	Passed  int     `json:"passed"`
+	Failed  int     `json:"failed"`
+	Skipped int     `json:"skipped"`
+	Crashed int     `json:"crashed"`
+	// ExpectedFailure counts Swift Testing tests whose every issue was a known one (Xcode's "Expected Failure"); they do not fail a run.
+	ExpectedFailure int  `json:"expected_failure"`
+	Iterations      int  `json:"iterations"`
+	Finished        bool `json:"finished"`
 }
 
 // failureResult is frostline_test.failure_result: the first failed case and its evidence, or the runner stage when no case
@@ -647,7 +649,7 @@ func (h *Test) answer(ctx context.Context, c *service.Request, started time.Time
 	handed := h.hand(ctx, c, args.Junit, args.EvidenceDir, st)
 	ok := sum.Run > 0 && sum.Failed == 0 && sum.Crashed == 0 && sum.Finished && len(sum.SkippedClasses) == 0
 	out := map[string]any{"ok": ok, "target": sum.Target, "mode": sum.Mode, "run": sum.Run, "passed": sum.Passed, "failed": sum.Failed,
-		"skipped": sum.Skipped, "crashed": sum.Crashed, "iterations": sum.Iterations, "finished": sum.Finished, "seconds": sum.Seconds,
+		"skipped": sum.Skipped, "crashed": sum.Crashed, "expected_failure": sum.ExpectedFailure, "iterations": sum.Iterations, "finished": sum.Finished, "seconds": sum.Seconds,
 		"skipped_classes": strs(sum.SkippedClasses), "device": res["device"], "same_paths": strs(viewAll(st, anyStrings(res["same_paths"])))}
 	if !ok {
 		for k, v := range failureResult(sum, filepath.Join(dest, "summary.json"), filepath.Join(dest, "test.log")) {

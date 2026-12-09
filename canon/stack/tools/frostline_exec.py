@@ -1241,7 +1241,7 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
     finished = bool(iterations) and iterations[-1]['stop'] == 'suite'
     junit_path = Path(a.junit or out / 'junit.xml')
     junit_path.write_text(FT.junit(summary, name))
-    counts = {k: summary.get(k) for k in ('run', 'passed', 'failed', 'skipped', 'crashed')}
+    counts = {k: summary.get(k) for k in ('run', 'passed', 'failed', 'skipped', 'crashed', 'expected_failure')}
     rep.update(exit=rc, wall_s=round(time.time() - t_start, 3), junit=str(junit_path), logs=str(out), finished=finished,
                iterations=len(iterations), stops=[x['stop'] for x in iterations],
                skipped_classes=[x['skipped_class'] for x in iterations if x.get('skipped_class')], **counts)

@@ -44,7 +44,11 @@ ST_RUN = re.compile(r'Test run with (\d+) tests? (?:in \d+ suites? )?(passed|fai
 # MEASURED in NetNewsWire RSCore): the quoted name runs lazily to the '"' that the rest of the result line follows; it was
 # `"[^"]*"`, so such a test had no result and was missing from the JUnit and the count
 ST_NAME = r'(\S.*?\)|"[^\n]*?")'
-ST_CASE = re.compile(r"^\S* ?Test (?!case passing )" + ST_NAME + r"(?: with \d+ test cases?)? (passed|failed|skipped)(?: after (\d+(?:\.\d+)?) seconds)?", re.M)
+# "passed after 1 seconds with [1 warning and ]1 known issue." = Xcode's expected failure (x86sim 78ea857a #211, GPL-3.0-or-later,
+# reimplemented). A parameterized test stays passed: only verbose output prints the per-case lines that would show every case
+# had one. Wording as read in swift-testing: NEEDS A MAC CONFIRMATION RUN.
+ST_CASE = re.compile(r"^\S* ?Test (?!case passing )" + ST_NAME + r"(?: with (\d+) test cases?)? (passed|failed|skipped)"
+                     r"(?: after (\d+(?:\.\d+)?) seconds)?(?: with (?:\d+ warnings? and )?(\d+) known issues?)?", re.M)
 ST_ISSUE = re.compile(r"^\S* ?Test " + ST_NAME + r" recorded an issue at (\S+?):? (.*)$", re.M)
 ST_START = re.compile(r"Test run started\.")
 # lab 3 v46: Swift Testing prints "◇ Test name() started." for each test (hosted runs too); a started test with no result line
@@ -98,7 +102,7 @@ def open_class(txt):
 
 def st_open(txt):
     """lab 3 v46: Swift Testing tests that started and have no result line yet, in start order."""
-    done = {nm for nm, _, _ in ST_CASE.findall(txt)}
+    done = {m[0] for m in ST_CASE.findall(txt)}
     return [nm for nm in dict.fromkeys(ST_TEST_START.findall(txt)) if nm not in done]
 
 
@@ -866,7 +870,7 @@ def logs(app_run):
 def st_seen(txt):
     """lab 3 v62 (L3-0337): Swift Testing tests that started or reported in one iteration (relaunch progress: Swift Testing
     tests are not in the skip list, so a relaunch that reached tests no earlier iteration reached made progress)."""
-    return set(ST_TEST_START.findall(txt)) | {nm for nm, _, _ in ST_CASE.findall(txt)}
+    return set(ST_TEST_START.findall(txt)) | {m[0] for m in ST_CASE.findall(txt)}
 
 
 CHILD = re.compile(r'launched actual-child pid=(\d+)')
@@ -1001,7 +1005,7 @@ def xctest_failures(txt):
 
 def aggregate(iterations):
     """iterations: [{'name', 'app_run', 'stop'}...] in order -> summary (lab 3 xct_agg semantics)."""
-    seen, res = {}, {'passed': 0, 'failed': 0, 'skipped': 0, 'crashed': 0}
+    seen, res = {}, {'passed': 0, 'failed': 0, 'skipped': 0, 'crashed': 0, 'expected_failure': 0}
     failures, steps, st_runs, nf, st_incomplete_its = {}, {}, [], 0, []
     for it in iterations:
         txt = logs(it['app_run']) if it.get('app_run') else ''
@@ -1031,13 +1035,17 @@ def aggregate(iterations):
         # its own test case ("name #n" from the second); a relaunch that runs it again matches the same n and is not counted
         # twice. (The suite is not in these lines; naming by the full Swift Testing ID needs the event stream.)
         nth = {}
-        for nm, r, sec in ST_CASE.findall(txt):
+        for nm, n_cases, r, sec, known in ST_CASE.findall(txt):
             nth[nm] = nth.get(nm, 0) + 1
             k = ('SwiftTesting', nm, nth[nm])
             if k in seen:
                 continue
+            if r == 'passed' and known and not n_cases:
+                r = 'expected_failure'
             seen[k] = {'class': 'SwiftTesting', 'name': nm if nth[nm] == 1 else '%s #%d' % (nm, nth[nm]), 'result': r,
                        'seconds': float(sec) if sec else None, 'iteration': it['name'], 'stop': it.get('stop'), 'framework': 'swift-testing'}
+            if known:
+                seen[k]['known_issues'] = int(known)
             if nm in issues:
                 seen[k]['failures'] = issues[nm][:8]
             res[r] += 1
@@ -1144,6 +1152,8 @@ def junit(summary, suite_name):
                 attrs += ' time="%.3f"' % t['seconds']
             if t['result'] == 'passed':
                 out.append('    <testcase %s/>' % attrs)
+            elif t['result'] == 'expected_failure':   # no JUnit verdict: a pass that says so
+                out.append('    <testcase %s><system-out>expected failure: %d known issue(s)</system-out></testcase>' % (attrs, t.get('known_issues', 0)))
             elif t['result'] == 'skipped':
                 out.append('    <testcase %s><skipped/></testcase>' % attrs)
             elif t['result'] == 'failed':
