@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"frostline/api/wire"
@@ -59,28 +58,6 @@ type Fork struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 	names namedLocks // one fork at a time to a target name, from its name check to its launch (REVIEW-2028b G3)
 	Reads
-}
-
-// namedLocks are mutexes by name, made on first use.
-type namedLocks struct {
-	locks map[string]*sync.Mutex
-	mu    sync.Mutex
-}
-
-// lock holds name's mutex and answers what lets it go.
-func (n *namedLocks) lock(name string) func() {
-	n.mu.Lock()
-	if n.locks == nil {
-		n.locks = map[string]*sync.Mutex{}
-	}
-	m := n.locks[name]
-	if m == nil {
-		m = &sync.Mutex{}
-		n.locks[name] = m
-	}
-	n.mu.Unlock()
-	m.Lock()
-	return m.Unlock
 }
 
 // newFork is the core's fork: up's arguments from the built-in catalog, the account's session book, and open-url as observe lent it.
@@ -236,8 +213,8 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		return refuse("unsupported", "this core cannot open a deep link on a fork", ""), nil
 	}
 	name, kind, refused, release := h.forkName(ctx, c, parent, bundle, given)
-	if refused != "" {
-		return refuse(kind, refused, ""), nil
+	if refused != "" { // before the claim: nothing was copied or started
+		return h.refuseUnstarted(c, "fork", started, cliFail(kind, refused, nil)), nil
 	}
 	defer release() // no other fork to this name until this one has launched or failed (REVIEW-2028b G3)
 	waited, recentMissing, err := h.awaitPrefs(ctx, model.DeviceID(parent), args.Wait)
@@ -370,7 +347,10 @@ func (h *Fork) forkName(ctx context.Context, c *service.Request, parent, bundle,
 	}
 	busy := func(device string) bool { return h.busy(ctx, device) }
 	if name != "" {
-		unlock := h.names.lock(name)
+		unlock, err := h.names.lock(ctx, name, "the fork name "+name, holderOf(c))
+		if err != nil {
+			return "", "timeout", err.Error() + "; nothing was copied or started", none
+		}
 		if stores, err = h.Saved.Stores(ctx); err != nil { // read again under the lock: a fork that held it may have published
 			unlock()
 			return "", "device-failed", "the saved app data cannot be read: " + err.Error(), none
@@ -399,7 +379,10 @@ func (h *Fork) forkName(ctx context.Context, c *service.Request, parent, bundle,
 		if _, named := agentsession.NamedOwner(candidate); named || busy(candidate) || !h.reachable(ctx, c, candidate) || keeps(candidate) {
 			continue
 		}
-		unlock := h.names.lock(candidate)
+		unlock, err := h.names.lock(ctx, candidate, "the fork name "+candidate, holderOf(c))
+		if err != nil {
+			return "", "timeout", err.Error() + "; nothing was copied or started", none
+		}
 		if stores, err = h.Saved.Stores(ctx); err != nil || busy(candidate) || keeps(candidate) { // taken while this one waited
 			unlock()
 			continue

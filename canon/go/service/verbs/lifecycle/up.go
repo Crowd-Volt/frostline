@@ -98,7 +98,14 @@ var launchNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
 // refuseLaunch is frostline_core's Fail for a launch's verbs (up, relaunch, test, record, wait, stats and the steps' own refusals): the JSON
 // object on stdout (the human lines on stderr), the exit of its class.
 func (r *Reads) refuseLaunch(c *service.Request, cmd string, started time.Time, f *service.Failure) service.Reply {
-	f.Cmd, f.Started = cmd, true
+	f.Started = true
+	return r.refuseUnstarted(c, cmd, started, f)
+}
+
+// refuseUnstarted is refuseLaunch for a call that did nothing before it failed (f.Started stays false): past the call's deadline
+// the pipeline's settle answers a started launch "it may have taken effect", and this one plainly.
+func (r *Reads) refuseUnstarted(c *service.Request, cmd string, started time.Time, f *service.Failure) service.Reply {
+	f.Cmd = cmd
 	if next := f.Text("next"); next != "" {
 		f.Next = next
 	}
@@ -591,7 +598,12 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 		// a request no look has read yet: the generation this relaunch ends takes its log with it
 		h.Down.WebGL.Check(ctx, tgt.Device, "")
 	}
-	unlock := h.restarts.lock(cmp.Or(tgt.Device, soloKey))
+	unlock, err := h.restarts.lock(ctx, cmp.Or(tgt.Device, soloKey), "the relaunch of "+cmp.Or(tgt.Device, "the solo device"), holderOf(c))
+	if err != nil { // another relaunch of this device is still running
+		f := service.Fail(service.ClassTimeout, err.Error()+"; nothing was stopped or started")
+		f.Next = "frostline status   (is the other relaunch done?), then repeat"
+		return h.refuseUnstarted(c, "relaunch", started, f), nil
+	}
 	defer unlock() // a relaunch that waited here reads the launch the other one made
 	plan, held := h.restartFor(ctx, c, args, cmp.Or(tgt.Device, soloKey))
 	if plan != nil {
