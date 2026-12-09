@@ -24,11 +24,16 @@ type revocable struct {
 	fakeAuth
 	revoked atomic.Bool
 	checks  atomic.Int32
+	denied  atomic.Int32 // the checks that answered false
 }
 
 func (r *revocable) Valid(context.Context, Grant) bool {
 	r.checks.Add(1)
-	return !r.revoked.Load()
+	if r.revoked.Load() {
+		r.denied.Add(1)
+		return false
+	}
+	return true
 }
 
 type auditLog struct {
@@ -74,8 +79,9 @@ func newRevocable(grant Grant) *revocable {
 	return &revocable{fakeAuth: testTokens(grant)}
 }
 
-// A revoked token's live call stream ends within the revalidation interval, the core's call is cancelled, and the audit line
-// says why.
+// A revoked token's live call stream ends at the first revalidation that sees the revoke, the core's call is cancelled, and the
+// audit line says why. The first denial is the measure, not the wall clock: the cut used to be bound at 2 s from the revoke, and
+// a stalled process (a loaded check, or a 1-3 s SIGSTOP of the test process) overran that with the cut still on the first denial.
 func TestRevokeCutsALiveCall(t *testing.T) {
 	auth, log := newRevocable(Grant{Name: "laptop"}), &auditLog{}
 	started, coreClosed := make(chan struct{}), make(chan struct{})
@@ -95,7 +101,11 @@ func TestRevokeCutsALiveCall(t *testing.T) {
 		_, err := h.client.Call(context.Background(), testCall("alice"), nil, Streams{Stdout: io.Discard, Stderr: io.Discard}, nil, nil)
 		done <- err
 	}()
-	<-started
+	select { // a call that fails before the core has it ends the test; it must not wait on started for ever
+	case <-started:
+	case err := <-done:
+		t.Fatalf("the call ended before the core took it: %v", err)
+	}
 	begin := time.Now()
 	auth.revoked.Store(true)
 	select {
@@ -111,8 +121,8 @@ func TestRevokeCutsALiveCall(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the core's call was not cancelled")
 	}
-	if took := time.Since(begin); took > 2*time.Second {
-		t.Fatalf("the cut took %s with a 50 ms interval", took)
+	if n := auth.denied.Load(); n != 1 {
+		t.Fatalf("the call was cut after %d denials, not at the first (%s)", n, time.Since(begin))
 	}
 	log.wait(t)
 	ev := log.only(t)
@@ -140,7 +150,11 @@ func TestRevokeWithTheDefaultIntervalCutsWithinFiveSeconds(t *testing.T) {
 		_, err := h.client.Call(context.Background(), testCall("alice"), nil, Streams{Stdout: io.Discard, Stderr: io.Discard}, nil, nil)
 		done <- err
 	}()
-	<-started
+	select { // as in TestRevokeCutsALiveCall: a call that fails before the core has it must not hang the test
+	case <-started:
+	case err := <-done:
+		t.Fatalf("the call ended before the core took it: %v", err)
+	}
 	begin := time.Now()
 	auth.revoked.Store(true)
 	select {
@@ -395,7 +409,11 @@ func TestRevokeIsSeenAtOnceWhenTheStoreSaysItChanged(t *testing.T) {
 		_, err := h.client.Call(context.Background(), testCall("alice"), nil, Streams{Stdout: io.Discard, Stderr: io.Discard}, nil, nil)
 		done <- err
 	}()
-	<-started
+	select { // as in TestRevokeCutsALiveCall: a call that fails before the core has it must not hang the test
+	case <-started:
+	case err := <-done:
+		t.Fatalf("the call ended before the core took it: %v", err)
+	}
 	begin := time.Now()
 	auth.revoke()
 	select {
