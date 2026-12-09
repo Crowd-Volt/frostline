@@ -49,8 +49,10 @@ It prints what it changed. `--dry-run` only shows it, and `--client claude|codex
 
 **4. First look and tap.** Build your app for the arm64 iOS simulator (`-sdk iphonesimulator -arch arm64`). Device,
 TestFlight and App Store builds do not run. Adding a build of an app you already added (the same bundle id) under another
-`--name` replaces the older copies and keeps the 2 newest for rollback (`--keep N` or `--keep all` keeps more). For JS-only
-changes of a React Native or Expo app, use one dev build and `frostline rn up` instead of a new add per change.
+`--name` replaces the older copies and keeps the 2 newest for rollback (`--keep N` or `--keep all` keeps more). A copy
+launched in the last 14 days stays. A React Native or Expo dev build is never a copy of a release build with its JS baked
+in, or the reverse; a native app's Debug and Release builds are copies of each other, so add those with `--keep all`. For
+JS-only changes of a React Native or Expo app, use one dev build and `frostline rn up` instead of a new add per change.
 Your apps that no `frostline up` started for 14 days are marked unused in `frostline app list` and `frostline doctor`; an
 `app add` removes them a week after you were first shown so (JSON answers do not count), and says which. An `up` keeps an
 app, and so does `frostline test flow FLOW.yaml --app NAME`; `--keep all` removes none. After an update from a kit that

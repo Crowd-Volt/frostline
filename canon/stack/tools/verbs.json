@@ -8797,7 +8797,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "older copies of this app (same bundle id, other names) to keep for rollback, newest first: a number, or all (default 2; the rest are removed). all also keeps your apps not launched for 14 days, which an add otherwise removes a week after app list, doctor or an add first showed them unused to you",
+     "help": "older copies of this app (same bundle id and kind of build, other names: a dev build that loads its JS is no copy of a build with its JS baked in) to keep for rollback, newest first: a number, or all (default 2; the rest are removed, but never one launched in the last 14 days). all also keeps your apps not launched for 14 days, which an add otherwise removes a week after app list, doctor or an add first showed them unused to you",
      "metavar": "N",
      "const": null,
      "reach": "none"

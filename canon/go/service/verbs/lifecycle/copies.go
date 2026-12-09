@@ -4,17 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
+	"frostline/domain/lifecycle"
 	"frostline/ports"
 )
 
-// keepCopiesDefault is how many older copies of an app (the same bundle id under other names) an `add` keeps for rollback.
+// keepCopiesDefault is how many older copies of an app (the same bundle id and kind of build under other names) an `add` keeps
+// for rollback.
 const keepCopiesDefault = 2
 
 // keepAll is --keep all: no older copy is removed.
@@ -36,20 +40,21 @@ func keepArg(given *string) (int, string) {
 }
 
 // retired is what an add did with the older copies of the app it filed: the ones it removed, the newest it kept for rollback,
-// and the ones a live session runs, which are kept whatever --keep says.
+// and the ones a live session runs or an up started within unusedAfter, which are kept whatever --keep says.
 type retired struct {
 	BundleID        string
 	Removed, Kept   []string
 	Running, Failed []string
+	Launched        []string
 }
 
 // into puts the copies in the add's reply, when there were any.
 func (r *retired) into(res map[string]any) {
-	if len(r.Removed)+len(r.Kept)+len(r.Running)+len(r.Failed) == 0 {
+	if len(r.Removed)+len(r.Kept)+len(r.Running)+len(r.Failed)+len(r.Launched) == 0 {
 		return
 	}
 	res["older_copies"] = map[string]any{"bundle_id": r.BundleID, "removed": names(r.Removed), "kept": names(r.Kept),
-		"running": names(r.Running), "not_removed": names(r.Failed)}
+		"running": names(r.Running), "launched_recently": names(r.Launched), "not_removed": names(r.Failed)}
 }
 
 func names(s []string) []string {
@@ -67,14 +72,57 @@ type olderCopy struct {
 	name, path, rel string
 }
 
+// listedCopy is an older copy with when an up last started it, as listed (zero: never or unknown).
+type listedCopy struct {
+	launched time.Time
+	olderCopy
+}
+
+// buildKind is the kind of build an app folder holds, as far as an add can tell from its tree: a React Native or Expo release
+// build with its JS baked in (lifecycle.BakedJS), any other build (a Debug or expo-dev-client build, a native app), or unknown
+// when the folder cannot be read.
+type buildKind int
+
+const (
+	kindUnknown buildKind = iota
+	kindBakedJS
+	kindOther
+)
+
+func buildKindOf(appPath string) buildKind {
+	dir, err := os.Open(appPath) //nolint:gosec // an app folder of the registry listing, read for its kind only
+	if err != nil {
+		return kindUnknown
+	}
+	_, err = dir.Readdirnames(1)
+	_ = dir.Close()
+	if err != nil && !errors.Is(err, io.EOF) { // io.EOF: an empty folder, no baked JS
+		return kindUnknown
+	}
+	if lifecycle.BakedJS(os.DirFS(appPath)) != "" {
+		return kindBakedJS
+	}
+	return kindOther
+}
+
+// launchedWithin says an up started the app at at, within unusedAfter of now: the app is in use. A time after now (a clock
+// step) counts as within.
+func launchedWithin(at, now time.Time) bool {
+	return !at.IsZero() && now.Sub(at) < unusedAfter
+}
+
 // retireCopies replaces the older copies of the app just added: an app of the same registry folder (the caller's own apps) with
-// the same bundle id under another name, filed before it, is a copy of it, kept for rollback when it is one of the keep newest,
-// removed otherwise. "Filed" is the app folder's own time: an add unpacks a new tree (extraction sets no archive times) and renames
-// it in, and nothing writes at the top of a registry app after that (the registry is never written in place). A copy a live
-// session runs is kept and said so; a launch still copying one holds the install lock (stage_app, shared), so the remove waits
-// for it. A copy that is no longer the folder the listing saw (removed, or filed again since) is left alone. A team member filed a new name for each change
-// of one app and held 43 copies (8.5 GB); now an add keeps the new one and the last two unless --keep says more. keep is
-// keepAll for none removed.
+// the same bundle id and the same kind of build (buildKind) under another name, filed before it, is a copy of it, kept for
+// rollback when it is one of the keep newest, removed otherwise. A build of another kind is no copy: a React Native dev build
+// added as NAME-dev (the JS loop tip's advice, bakedJS) shares the release build's bundle id and is the one the user edits with. A
+// kind that cannot be told, of either side, makes no copy either: removal takes user data, so doubt keeps. A copy an up started
+// within unusedAfter is in use and kept beyond the count (said so); the launch record is read again under the lock. "Filed" is the
+// app folder's own time: an add unpacks a new tree (extraction sets no archive times) and renames it in, and nothing writes at the
+// top of a registry app after that (the registry is never written in place). A copy a live session runs is kept and said so; a
+// launch still copying one holds the install lock (stage_app, shared), so the remove waits for it. A copy that is no longer the
+// folder the listing saw (removed, or filed again since) is left alone. A team member filed a new name for each change of one app
+// and held 43 copies (8.5 GB); now an add keeps the new one and the last two unless --keep says more. keep is keepAll for none
+// removed.
 func (h *Add) retireCopies(ctx context.Context, added *ports.AppAdded, keep int) retired {
 	out := retired{}
 	if added == nil || added.Info == nil || added.Info.BundleID == nil || *added.Info.BundleID == "" || h.Apps == nil {
@@ -85,6 +133,10 @@ func (h *Add) retireCopies(ctx context.Context, added *ports.AppAdded, keep int)
 	if err != nil {
 		return out
 	}
+	kind := buildKindOf(added.Path)
+	if kind == kindUnknown {
+		return out
+	}
 	// Each folder's identity is taken before its bundle id is read: a folder filed again under a name between the two reads is
 	// then not the one the lock finds, and is left alone (sameFolder).
 	folders := h.folderIdentities(filepath.Dir(added.Path))
@@ -92,7 +144,7 @@ func (h *Add) retireCopies(ctx context.Context, added *ports.AppAdded, keep int)
 	if err != nil {
 		return out
 	}
-	var olds []olderCopy
+	var olds []listedCopy
 	for i := range apps {
 		a := apps[i]
 		info, listed := folders[a.Path]
@@ -103,7 +155,14 @@ func (h *Add) retireCopies(ctx context.Context, added *ports.AppAdded, keep int)
 		if !ok || !info.IsDir() || !info.ModTime().Before(mine.ModTime()) {
 			continue // a link is no copy here, and a copy filed after this one (a concurrent add) is not older
 		}
-		olds = append(olds, olderCopy{info: info, name: a.Name, path: a.Path, rel: rel})
+		if buildKindOf(a.Path) != kind {
+			continue // another kind of build (or one that cannot be told): not a copy of this one
+		}
+		old := listedCopy{olderCopy: olderCopy{info: info, name: a.Name, path: a.Path, rel: rel}}
+		if a.Clock != nil {
+			old.launched = a.Clock.Launched
+		}
+		olds = append(olds, old)
 	}
 	sort.SliceStable(olds, func(i, j int) bool { return olds[i].info.ModTime().After(olds[j].info.ModTime()) })
 	for i := range olds {
@@ -115,7 +174,22 @@ func (h *Add) retireCopies(ctx context.Context, added *ports.AppAdded, keep int)
 			out.Kept = append(out.Kept, old.name)
 			continue
 		}
-		switch h.removeListed(ctx, *old) {
+		if launchedWithin(old.launched, h.now()) {
+			out.Launched = append(out.Launched, old.name)
+			continue
+		}
+		// Under the install lock, the launch record is read again: an up that stamped the copy since the listing (it stamps before
+		// it copies the app, and its copy holds the lock shared) keeps it. A record that cannot be read keeps it too.
+		launchedSince := false
+		old.still = func() bool {
+			if h.AppSeen == nil {
+				return true
+			}
+			at, readErr := h.AppSeen.AppLaunched(ctx, old.rel)
+			launchedSince = readErr != nil || launchedWithin(at, h.now())
+			return !launchedSince
+		}
+		switch h.removeListed(ctx, old.olderCopy) {
 		case removedIt:
 			out.Removed = append(out.Removed, old.name)
 		case keptRunning:
@@ -123,6 +197,9 @@ func (h *Add) retireCopies(ctx context.Context, added *ports.AppAdded, keep int)
 		case removeFailed:
 			out.Failed = append(out.Failed, old.name)
 		case goneSince:
+			if launchedSince {
+				out.Launched = append(out.Launched, old.name)
+			}
 		}
 	}
 	return out
@@ -212,6 +289,7 @@ func copiesLines(o map[string]any) []string {
 	kept, _ := copies["kept"].([]string)
 	running, _ := copies["running"].([]string)
 	failed, _ := copies["not_removed"].([]string)
+	launched, _ := copies["launched_recently"].([]string)
 	bundle, _ := copies["bundle_id"].(string)
 	var lines []string
 	if len(removed) > 0 {
@@ -222,6 +300,9 @@ func copiesLines(o map[string]any) []string {
 	}
 	if len(running) > 0 {
 		lines = append(lines, "  Kept while running: "+listed(running)+"   (frostline app remove NAME once it is down)")
+	}
+	if len(launched) > 0 {
+		lines = append(lines, "  Kept, launched in the last 14 days: "+listed(launched)+"   (frostline app remove NAME)")
 	}
 	if len(failed) > 0 {
 		lines = append(lines, "  Not removed: "+listed(failed)+"   (frostline app remove NAME)")

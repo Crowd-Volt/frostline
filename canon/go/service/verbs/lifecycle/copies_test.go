@@ -206,3 +206,148 @@ func TestKeepTakesANumberOrAll(t *testing.T) {
 		t.Fatalf("exit %d: %v", reply.Code, o)
 	}
 }
+
+// bake gives each named copy a release build's baked JS bundle (lifecycle.BakedJS) and keeps its folder's time, the order it was
+// filed in.
+func (s *copiesStore) bake(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		path := filepath.Join(s.dir, name+".app")
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "main.jsbundle"), []byte("// js"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A Debug or expo-dev-client build added as NAME-dev (the add tip's own advice) shares the release build's bundle id. An add of a
+// release build with its JS baked in keeps it whatever --keep says: it is another kind of build, not an older copy, and it does
+// not take a rollback place either.
+func TestAnAddOfAReleaseBuildKeepsTheDevBuild(t *testing.T) {
+	s := newCopies(t, [2]string{"App-dev", cv}, [2]string{"App-2", cv}, [2]string{"App-3", cv}, [2]string{"App-4", cv})
+	s.bake(t, "App-2", "App-3", "App-4")
+	got := s.handler(t, nil).retireCopies(t.Context(), s.added("App-4"), keepCopiesDefault)
+	if !slices.Equal(got.Kept, []string{"App-3", "App-2"}) || len(got.Removed) != 0 || len(s.removed) != 0 {
+		t.Fatalf("kept %v, removed %v, the store removed %v", got.Kept, got.Removed, s.removed)
+	}
+	if got := s.handler(t, nil).retireCopies(t.Context(), s.added("App-4"), 0); !slices.Equal(got.Removed, []string{"App-3", "App-2"}) {
+		t.Fatalf("--keep 0 removes the release copies only: %+v", got)
+	}
+	if !slices.Equal(s.removed, []string{"App-3", "App-2"}) {
+		t.Fatalf("the store removed %v", s.removed)
+	}
+}
+
+// Release copies beyond the count are still replaced with a dev build in the folder, and an add of a dev build replaces older dev
+// builds only, never a release build.
+func TestTheCountStillHoldsWithinOneKindOfBuild(t *testing.T) {
+	s := newCopies(t, [2]string{"App-1", cv}, [2]string{"App-dev", cv}, [2]string{"App-2", cv}, [2]string{"App-3", cv},
+		[2]string{"App-4", cv}, [2]string{"App-dev2", cv}, [2]string{"App-dev3", cv})
+	s.bake(t, "App-1", "App-2", "App-3", "App-4")
+	got := s.handler(t, nil).retireCopies(t.Context(), s.added("App-4"), keepCopiesDefault)
+	if !slices.Equal(got.Kept, []string{"App-3", "App-2"}) || !slices.Equal(got.Removed, []string{"App-1"}) {
+		t.Fatalf("release add: kept %v, removed %v", got.Kept, got.Removed)
+	}
+	got = s.handler(t, nil).retireCopies(t.Context(), s.added("App-dev3"), 1)
+	if !slices.Equal(got.Kept, []string{"App-dev2"}) || !slices.Equal(got.Removed, []string{"App-dev"}) {
+		t.Fatalf("dev add: kept %v, removed %v", got.Kept, got.Removed)
+	}
+	if !slices.Equal(s.removed, []string{"App-1", "App-dev"}) {
+		t.Fatalf("the store removed %v", s.removed)
+	}
+}
+
+// Filing a release build again under its own name keeps the dev build too, and --keep all keeps everything.
+func TestAnAddAgainUnderItsNameAndKeepAllKeepTheDevBuild(t *testing.T) {
+	s := newCopies(t, [2]string{"App-dev", cv}, [2]string{"App-1", cv}, [2]string{"App-2", cv}, [2]string{"App-3", cv})
+	s.bake(t, "App-1", "App-2", "App-3")
+	now := time.Now()
+	if err := os.Chtimes(filepath.Join(s.dir, "App-1.app"), now, now); err != nil { // App-1 filed again: the newest folder
+		t.Fatal(err)
+	}
+	got := s.handler(t, nil).retireCopies(t.Context(), s.added("App-1"), 1)
+	if !slices.Equal(got.Kept, []string{"App-3"}) || !slices.Equal(got.Removed, []string{"App-2"}) {
+		t.Fatalf("again: kept %v, removed %v", got.Kept, got.Removed)
+	}
+	got = s.handler(t, nil).retireCopies(t.Context(), s.added("App-1"), keepAll)
+	if !slices.Equal(got.Kept, []string{"App-3"}) || len(got.Removed) != 0 {
+		t.Fatalf("--keep all: kept %v, removed %v", got.Kept, got.Removed)
+	}
+	if !slices.Equal(s.removed, []string{"App-2"}) {
+		t.Fatalf("the store removed %v", s.removed)
+	}
+}
+
+// A copy an up started within unusedAfter is in use: an add keeps it beyond the count and says so. The reviewer's case (no
+// baked JS anywhere, so no kind tells the dev build apart) is kept that way once the dev build was launched.
+func TestAnAddKeepsACopyLaunchedRecently(t *testing.T) {
+	s := newCopies(t, [2]string{"App-old", cv}, [2]string{"App-dev", cv}, [2]string{"App-2", cv}, [2]string{"App-3", cv},
+		[2]string{"App-4", cv})
+	stamps := &seen{}
+	for name, ago := range map[string]time.Duration{"App-dev": 2 * day, "App-old": unusedAfter + day} {
+		at := unusedNow().Add(-ago)
+		_ = stamps.PutAppLaunched(t.Context(), name, at)
+		for i := range s.apps {
+			if s.apps[i].Name == name {
+				s.apps[i].Clock = &lifecycle.AppClock{Launched: at}
+			}
+		}
+	}
+	h := s.handler(t, nil)
+	h.Now, h.AppSeen = unusedNow, stamps
+	got := h.retireCopies(t.Context(), s.added("App-4"), keepCopiesDefault)
+	if !slices.Equal(got.Kept, []string{"App-3", "App-2"}) || !slices.Equal(got.Removed, []string{"App-old"}) ||
+		!slices.Equal(got.Launched, []string{"App-dev"}) {
+		t.Fatalf("%+v", got)
+	}
+	res := map[string]any{}
+	got.into(res)
+	if lines := strings.Join(copiesLines(res), "\n"); !strings.Contains(lines, "Kept, launched in the last 14 days: App-dev") {
+		t.Fatalf("lines:\n%s", lines)
+	}
+}
+
+// A copy launched since the listing (an up stamps it before it copies the app) is kept: the record is read again under the lock.
+func TestACopyLaunchedSinceTheListingIsKept(t *testing.T) {
+	s := newCopies(t, [2]string{"App-1", cv}, [2]string{"App-2", cv})
+	stamps := &seen{}
+	h := s.handler(t, nil)
+	h.Now, h.AppSeen = unusedNow, stamps
+	s.beforePick = func(string) { _ = stamps.PutAppLaunched(t.Context(), "App-1", unusedNow()) }
+	if got := h.retireCopies(t.Context(), s.added("App-2"), 0); len(got.Removed)+len(got.Failed) != 0 || len(s.removed) != 0 {
+		t.Fatalf("%+v, the store removed %v", got, s.removed)
+	}
+}
+
+// A build whose kind cannot be told (its folder cannot be read) is no copy of the new one, and a new build whose kind cannot be
+// told replaces nothing: doubt keeps.
+func TestABuildOfUnknownKindIsKept(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	s := newCopies(t, [2]string{"App-1", cv}, [2]string{"App-2", cv}, [2]string{"App-3", cv}, [2]string{"App-4", cv})
+	lock := func(name string) {
+		path := filepath.Join(s.dir, name+".app")
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o700) }) //nolint:gosec // a folder: its owner's x bit
+	}
+	lock("App-1")
+	if got := s.handler(t, nil).retireCopies(t.Context(), s.added("App-3"), 0); !slices.Equal(got.Removed, []string{"App-2"}) {
+		t.Fatalf("an unreadable copy: %+v", got)
+	}
+	lock("App-4")
+	if got := s.handler(t, nil).retireCopies(t.Context(), s.added("App-4"), 0); len(got.Removed)+len(got.Kept) != 0 {
+		t.Fatalf("an unreadable new build: %+v", got)
+	}
+	if !slices.Equal(s.removed, []string{"App-2"}) {
+		t.Fatalf("the store removed %v", s.removed)
+	}
+}

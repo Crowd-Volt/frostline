@@ -155,6 +155,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/dedupe.go:shareSources",                       // host: lists the account's registry folder and pins each app folder, O_NOFOLLOW|O_DIRECTORY, openat2 beneath it
 		"adapters/appstore/dedupe.go:shareOne",                           // host: the staged file (O_NOFOLLOW|O_NONBLOCK) and the registry file at its path, openat2 beneath a pinned app folder, no link, no mount
 		"service/verbs/lifecycle/add.go:bakedJS",                         // host: the registered app's top folder (one listing and four stats), to tell a baked-JS build
+		"service/verbs/lifecycle/copies.go:buildKindOf",                  // host: a registry app's top folder (one listing and four stats), to tell its kind of build
 		"domain/lifecycle/rnbuild.go:BakedJS",                            // host: reads only the app tree it is handed (an fs.FS)
 		"adapters/appstore/push.go:fill",                                 // host: the private staging folder's input copy (O_EXCL) and its unpacked list
 		"adapters/appstore/push_publish.go:openResolving",                // host: the one open of a push: openat2 beneath a pinned folder, no link, no magic link, and for a tree no mount
