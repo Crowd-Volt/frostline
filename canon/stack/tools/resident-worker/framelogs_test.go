@@ -21,7 +21,7 @@ func TestFrameLogsHeadTailRestart(t *testing.T) {
 	if string(head) != "0123456789" || string(tail) != "ghijKLMNOP" {
 		t.Fatalf("head %q tail %q", head, tail)
 	}
-	x := f.Files["notifyd.stderr"]
+	x := flFileOf(t, f, "notifyd.stderr")
 	if x.Seen != 26 || x.Kept != 20 || !x.Truncated || f.Kept != 20 {
 		t.Fatalf("counters %+v kept %d", *x, f.Kept)
 	}
@@ -39,7 +39,7 @@ func TestFrameLogsHeadTailRestart(t *testing.T) {
 	_ = os.Remove(p)
 	_ = os.WriteFile(p, []byte("new"), 0o644)
 	f.sync(true)
-	if f.Files["notifyd.stderr"].Restarts != 1 {
+	if flFileOf(t, f, "notifyd.stderr").Restarts != 1 {
 		t.Fatal("restart not counted")
 	}
 	tail, _ = os.ReadFile(filepath.Join(out, "notifyd.stderr.tail"))
@@ -50,4 +50,14 @@ func TestFrameLogsHeadTailRestart(t *testing.T) {
 	if !bytes.Contains(idx, []byte("\"updated\": 120.0,")) || !bytes.Contains(idx, []byte("\"restarts\": 1")) {
 		t.Fatalf("index %s", idx)
 	}
+}
+
+// flFileOf is the counters frameLogs keeps for NAME, or the test fails.
+func flFileOf(t *testing.T, f *frameLogs, name string) *flFile {
+	t.Helper()
+	x, ok := f.Files[name]
+	if !ok || x == nil {
+		t.Fatalf("no file %q in %v", name, f.Files)
+	}
+	return x
 }

@@ -87,7 +87,7 @@ func TestAFullLogNeverForgetsAnID(t *testing.T) {
 		}
 		l.finish(1, id, map[string]any{"plan": i + 1, "injector": "done"})
 	}
-	if err := l.admit(1, 1, "r3"); code(err) != "busy" ||
+	if err := l.admit(1, 1, "r3"); err == nil || code(err) != "busy" ||
 		!strings.Contains(err.Error(), "relaunch the device: its input log is full; nothing was sent") {
 		t.Fatalf("a full log took a new ID, or did not say what to do: %v", err)
 	}

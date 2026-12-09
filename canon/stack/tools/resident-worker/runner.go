@@ -85,31 +85,30 @@ func runnerMain(args []string) int {
 	} else {
 		err = os.ErrInvalid
 	}
-	var p *runnerPark
 	if err == nil {
-		p, err = safeNewRunner(rec, resume, fd, sum)
+		var p *runnerPark
+		if p, err = safeNewRunner(rec, resume, fd, sum); err == nil {
+			return p.loop()
+		}
 	}
-	if err != nil {
-		logf("fallback: %v", err)
-		// as dnssd-hold (#1184 review 1): run.py's own sealed record goes back untouched; it names the state file
-		back := map[string]any{"kind": "runner-resume", "v": 1, "event": "stay", "why": err.Error()}
-		var keep []int
-		if okfd && fd > 2 {
-			back["handoff_fd"], back["handoff_sha256"] = fd, sum
-			keep = append(keep, fd)
-		}
-		if rec != nil {
-			keep = append(keep, rInts(rec, "keep_fds")...)
-		}
-		if rec != nil {
-			back["run_dir"] = rStr(rec, "run_dir")
-		}
-		holdSignals(nil, syscall.SIGINT)
-		e := execBack(resume, back, keep)
-		logf("cannot return to Python: %v", e)
-		return 1
+	logf("fallback: %v", err)
+	// as dnssd-hold (#1184 review 1): run.py's own sealed record goes back untouched; it names the state file
+	back := map[string]any{"kind": "runner-resume", "v": 1, "event": "stay", "why": err.Error()}
+	var keep []int
+	if okfd && fd > 2 {
+		back["handoff_fd"], back["handoff_sha256"] = fd, sum
+		keep = append(keep, fd)
 	}
-	return p.loop()
+	if rec != nil {
+		keep = append(keep, rInts(rec, "keep_fds")...)
+	}
+	if rec != nil {
+		back["run_dir"] = rStr(rec, "run_dir")
+	}
+	holdSignals(nil, syscall.SIGINT)
+	e := execBack(resume, back, keep)
+	logf("cannot return to Python: %v", e)
+	return 1
 }
 
 func safeNewRunner(rec map[string]any, resume []string, fd int, sum string) (p *runnerPark, err error) {

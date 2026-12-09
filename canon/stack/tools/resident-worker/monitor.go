@@ -146,32 +146,31 @@ func monitorMain(args []string) int {
 	} else {
 		err = os.ErrInvalid
 	}
-	var m *monitorPark
 	if err == nil {
-		m, err = safeNewMonitor(rec, raw, resume)
+		var m *monitorPark
+		if m, err = safeNewMonitor(rec, raw, resume); err == nil {
+			return m.loop()
+		}
 	}
-	if err != nil {
-		logf("fallback: %v", err)
-		// monitor.py's own sealed record goes back untouched: it holds the state it parked with
-		back := map[string]any{"kind": "monitor-resume", "v": 1, "event": "stay", "why": err.Error()}
-		select { // a SIGTERM that came meanwhile is not lost: monitor.py exits through its handler path
-		case <-earlySig:
-			back["event"] = "terminate"
-		default:
-		}
-		var keep []int
-		if okfd && fd > 2 {
-			back["handoff_fd"], back["handoff_sha256"] = fd, sum
-			keep = append(keep, fd)
-		}
-		if rec != nil {
-			keep = append(keep, rInts(rec, "keep_fds")...)
-		}
-		e := execBack(resume, back, keep)
-		logf("cannot return to Python: %v", e)
-		return 1
+	logf("fallback: %v", err)
+	// monitor.py's own sealed record goes back untouched: it holds the state it parked with
+	back := map[string]any{"kind": "monitor-resume", "v": 1, "event": "stay", "why": err.Error()}
+	select { // a SIGTERM that came meanwhile is not lost: monitor.py exits through its handler path
+	case <-earlySig:
+		back["event"] = "terminate"
+	default:
 	}
-	return m.loop()
+	var keep []int
+	if okfd && fd > 2 {
+		back["handoff_fd"], back["handoff_sha256"] = fd, sum
+		keep = append(keep, fd)
+	}
+	if rec != nil {
+		keep = append(keep, rInts(rec, "keep_fds")...)
+	}
+	e := execBack(resume, back, keep)
+	logf("cannot return to Python: %v", e)
+	return 1
 }
 
 func safeNewMonitor(rec map[string]any, raw []byte, resume []string) (m *monitorPark, err error) {

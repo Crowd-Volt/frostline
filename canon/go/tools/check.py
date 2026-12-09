@@ -239,7 +239,7 @@ def run_lanes(lanes, parallel):
 LINT_MODULES = ('stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/labctl', 'valtools/abtool')
 # Those of them nilaway checks too, after their lint, each over its own module path (module_path). It grows to LINT_MODULES one
 # group at a time, each group's findings fixed first.
-NILAWAY_MODULES = ('stack/tools/goru-worker', 'valtools/abtool')
+NILAWAY_MODULES = ('stack/tools/resident-worker', 'stack/tools/goru-worker', 'valtools/abtool')
 GORU = ROOT.parent / 'stack/tools/goru-worker'
 
 

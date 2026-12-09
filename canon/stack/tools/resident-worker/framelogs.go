@@ -166,7 +166,10 @@ func (f *frameLogs) sync(final bool) {
 	}
 	sort.Strings(keys)
 	for _, name := range keys {
-		x := f.Files[name]
+		x, ok := f.Files[name]
+		if !ok {
+			continue // a key listed above
+		}
 		if x.TailDirty && (final || now >= x.TailNext) {
 			if err := f.flushTail(name, x); err != nil {
 				f.addError(name + ".tail: " + strerror(err))
@@ -359,7 +362,10 @@ func (f *frameLogs) index() {
 	} else {
 		b.WriteString(" \"files\": {\n")
 		for i, n := range names {
-			x := f.Files[n]
+			x, ok := f.Files[n]
+			if !ok {
+				continue // a key listed above
+			}
 			b.WriteString("  " + q(n) + ": {\n   \"seen\": " + strconv.FormatInt(x.Seen, 10) + ",\n   \"kept\": " +
 				strconv.FormatInt(x.Kept, 10) + ",\n   \"truncated\": " + strconv.FormatBool(x.Truncated) +
 				",\n   \"restarts\": " + strconv.FormatInt(x.Restarts, 10) + "\n  }")

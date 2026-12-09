@@ -93,7 +93,8 @@ func dnssdMain(args []string) int {
 		}
 	}
 	// never reaped here: serve.py's own wait reads the exit status after the exec back
-	rec["kind"], rec["event"] = "dnssd-hold-resume", event
+	// rec is set: without a record (no handoff fd, or a `null` one, which readHandoff refuses by its kind) the fallback above ran
+	rec["kind"], rec["event"] = "dnssd-hold-resume", event //nolint:nilaway // set, as the line above says
 	holdSignals(intr, syscall.SIGINT, syscall.SIGTERM)
 	e := execBack(resume, rec, nil)
 	logf("cannot return to Python: %v", e)

@@ -307,7 +307,9 @@ func TestTheEndpointIsNeverAnotherInode(t *testing.T) {
 		srv.close()
 		t.Fatal("a swapped-in link was published")
 	}
-	if st, _ := os.Stat(target); st.Mode().Perm() != 0o644 {
+	if st, err := os.Stat(target); err != nil {
+		t.Fatal(err)
+	} else if st.Mode().Perm() != 0o644 {
 		t.Fatalf("the link target's mode changed to %v", st.Mode().Perm())
 	}
 }

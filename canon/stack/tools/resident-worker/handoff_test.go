@@ -23,6 +23,18 @@ func TestHandoffRoundTrip(t *testing.T) {
 	}
 }
 
+// dnssd-hold writes the event into the record it read: that record is never nil, since a `null` one is refused here.
+func TestANullHandoffRecordIsRefused(t *testing.T) {
+	fd, sum, err := writeHandoff(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	if rec, _, err := readHandoff(fd, sum, "dnssd-hold"); err == nil {
+		t.Fatalf("accepted a null record: %v", rec)
+	}
+}
+
 func TestHandoffRefusals(t *testing.T) {
 	fd, sum, err := writeHandoff(map[string]any{"kind": "supervise", "v": 1})
 	if err != nil {

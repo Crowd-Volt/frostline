@@ -76,7 +76,7 @@ func pyJSON(keys []string, vals []any, indent bool) []byte {
 		}
 		enc(k)
 		b.WriteString(": ")
-		enc(vals[i])
+		enc(vals[i]) //nolint:nilaway // every caller passes one value per key; nilaway reads append(vals, nil) as a nil slice
 		if i < len(keys)-1 {
 			b.WriteString(",")
 		}

@@ -1077,8 +1077,8 @@ func expireRows(cur map[string]any) error {
 		return nil //nolint:nilerr // no rows file to read: nothing to expire
 	}
 	var doc map[string]json.RawMessage
-	if json.Unmarshal(b, &doc) != nil {
-		return nil //nolint:nilerr // not a rows file this worker can rewrite: nothing to expire
+	if json.Unmarshal(b, &doc) != nil || doc == nil {
+		return nil //nolint:nilerr // not a rows file this worker can rewrite (or `null`): nothing to expire
 	}
 	var active bool
 	if json.Unmarshal(doc["active"], &active) != nil || !active {

@@ -378,7 +378,10 @@ func TestStaleEndpointsAreReclaimedAndForeignOnesKept(t *testing.T) {
 	dir := filepath.Join(f.state, "control-socket")
 	_ = os.Mkdir(dir, 0o700)
 	stale := filepath.Join(dir, strings.Repeat("a", 24)+".sock")
-	l, _ := net.Listen("unix", stale)
+	l, err := net.Listen("unix", stale)
+	if err != nil {
+		t.Fatal(err)
+	}
 	l.(*net.UnixListener).SetUnlinkOnClose(false)
 	_ = l.Close()
 	_ = os.Chmod(stale, 0o600)

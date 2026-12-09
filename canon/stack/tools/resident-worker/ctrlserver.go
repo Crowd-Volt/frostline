@@ -654,10 +654,9 @@ func (s *ctrlServer) serve(c *net.UnixConn, pid int32, pfd int) {
 		rep := s.reply(req)
 		out, err := frame(rep, ctrlMaxResponse)
 		if err == nil {
-			err = c.SetWriteDeadline(time.Now().Add(ctrlIdleTimeout))
-		}
-		if err == nil {
-			err = writeReply(c, out, rep.fd)
+			if err = c.SetWriteDeadline(time.Now().Add(ctrlIdleTimeout)); err == nil {
+				err = writeReply(c, out, rep.fd)
+			}
 		}
 		if rep.fd >= 0 {
 			_ = syscall.Close(rep.fd) // sent (the peer holds its own copy) or not: ours is done
