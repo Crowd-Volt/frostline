@@ -36,6 +36,7 @@ probes=(
     run_getentropy_errors_test.sh
     run_siginfo_layout_test.sh
     run_s2c_death_test.sh
+    run_dserver_send_stall_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in

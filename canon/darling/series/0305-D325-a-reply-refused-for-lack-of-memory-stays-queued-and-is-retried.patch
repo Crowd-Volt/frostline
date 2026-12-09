@@ -1,0 +1,526 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Tue, 8 Dec 2026 23:10:20 +0000
+Subject: [PATCH] fix(darlingserver): a reply refused with ENOBUFS, ENOMEM or
+ ETOOMANYREFS stays queued and is retried on a timer (D325)
+
+D202 handled those errors inside MessageQueue::sendMany: usleep(1000) and resend, up to 50 times, holding the queue lock
+on the calling thread (the epoll loop for the server's replies, the pushing thread or the epoll loop for a kqchan),
+then drop the head message. Under memory pressure one episode froze the device's whole server for 50 ms per message,
+every worker that wanted to reply waited on the queue lock meanwhile, and the reply was then lost: its client waits in
+recvmsg (or a kqueue copyout) for ever.
+
+Now sendMany never sleeps. On those errors it keeps the message at the head, records the stall, sets when the retry is
+due (2 ms after the first refusal, doubling to 16 ms while refusals go on) and returns false. Until then a call makes
+no send attempt and returns false at once: a refused attempt raises an EPOLLOUT edge by itself (the kernel frees the
+skb it allocated before the descriptor attach failed), so an owner that retried on that edge spun its thread. The new
+MessageQueue::retryTimeoutMs() answers the milliseconds left until the retry (0 once due) during such a stall, else -1:
+- Server: the main loop's epoll_wait uses that timeout, and 10 ms while the outbox is blocked on EAGAIN (no edge is
+  promised there either: replies to mldr's connected clients are charged to the listener's send buffer, whose writer
+  is woken only once it is three quarters free, and a full receiver not connected to the listener raises an edge on
+  each refused attempt, none when it drains; the wait was bounded only by the 1 s idle tick). Any wake-up lets the next pass call sendMany. D246's EPOLLOUT arming is
+  unchanged; while a retry keeps failing no epoll_ctl runs.
+- Kqchan: _sendQueued() replaces the two copies of the send loop and arms a one-shot timerfd, made when a channel
+  stalls and watched by a Monitor, whose expiry sends the outbox again; once the outbox drains the timer is removed
+  and its descriptor closed. _stopMonitoring() removes the socket and timer monitors together on hang-up; ~Kqchan
+  removes the timer monitor of a channel freed without one.
+- ENOBUFS and ENOMEM are kept until memory returns (upstream). ETOOMANYREFS stays in the retry set (D202). Linux
+  counts it for our user's descriptors in flight, not for the recipient, so it can last as long as some client leaves
+  our descriptors unread, and the one outbox serves every client: a head that fails with it for 200 ms in a row (4x
+  D202's budget) is dropped, logged as before (d202-send-dropped why=transient-exhausted).
+- A stall is logged once per episode: "darlingserver: d325-send-stall errno=N n=K" (first 16, then powers of two).
+The C23 direct send is unchanged: behind a stalled head a new reply queues (order kept) and leaves with the retry.
+
+Evidence: host test run_dserver_send_stall_test.sh, two runs per arm. The real message.cpp with sendmmsg wrapped
+(-Wl,--wrap=sendmmsg) to fail on request, and the real Kqchan::setup()/~Kqchan()/send methods with the real Monitor
+and monitor registry under a native epoll loop. Before: one sendMany took 120-594 ms (box under load; at least 50 ms by design) with 102 sendmmsg
+calls and both replies were dropped; the kqchan's messages were dropped and never arrived (33 of 55 checks fail).
+After: one sendmmsg call, 0.0 ms, the replies stay queued, retryTimeoutMs() is 2, the next call delivers them in
+order; an ETOOMANYREFS head is kept across calls for 200 ms, then dropped alone; the kqchan timer delivers its
+outbox, and its monitor goes on hang-up or free (55 of 55 checks pass).
+
+Security read (MED-1, LOW-4) evidence, same test, two rounds of two runs per arm against this patch's previous
+revision, with a real kernel ETOOMANYREFS (64 descriptors in flight against a soft RLIMIT_NOFILE of 32): an owner that
+calls sendMany on every wake-up made 11,763-40,655 passes and as many send attempts in 400 ms, and a kqchan
+7,542-26,963 attempts and event callbacks; now 29-33 passes and 14-16 attempts, and a kqchan 14-17 attempts and 25-31
+callbacks, the head dropped and the next message sent at 201-226 ms. A 1.3 s ENOBUFS stall polled every 2 ms: 467-571
+attempts before, 51-78 now. A drained kqchan keeps no retry timer (failed before). 67 of 67 checks pass; the previous
+revision fails 7, base D317 37.
+
+Origin: darlinghq/darlingserver d50967d (server reply queue) and 80c71af (kqchan outbox), Cristian Magherusan-Stanciu,
+2026-12-07, whose tests ours adapt; ported onto our D202/D172 sendMany (ETOOMANYREFS kept, with the 200 ms give-up), our
+epoll loop (D246, C33, 1 s idle tick) and our kqchan.cpp by hand. Upstream's log-level changes in call.cpp and
+server.cpp are not ported (our D183/D202 drop counters cover those paths).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../internal-include/darlingserver/kqchan.hpp |  16 +++
+ .../darlingserver/message.hpp                 |  29 ++++
+ src/external/darlingserver/src/kqchan.cpp     | 125 ++++++++++++++++--
+ src/external/darlingserver/src/message.cpp    |  98 +++++++++++---
+ src/external/darlingserver/src/server.cpp     |  22 ++-
+ 5 files changed, 261 insertions(+), 29 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp b/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
+index 20c69ec..df5127d 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
+@@ -45,6 +45,11 @@ namespace DarlingServer {
+ 		std::optional<Message> _deferredNotification = std::nullopt;
+ 		std::mutex _sendingMutex;
+ 		uint64_t _notificationCount = 0;
++		/* D325: one-shot timer that calls _sendQueued() again after ENOBUFS, ENOMEM or ETOOMANYREFS (see
++		 * MessageQueue::retryTimeoutMs()); made the first time it is needed. These three are guarded by _sendingMutex. */
++		std::shared_ptr<FD> _retryTimer;
++		std::shared_ptr<Monitor> _retryMonitor;
++		bool _monitoringStopped = false;   // see _stopMonitoring()
+ 		/* D228 (lab 3 v130): each notification carries its origin and sequence in the header's unused pid/tid (the client
+ 		 * prints them when a reply wait meets a notification). _d228LastAck: what last allowed a notification: 1 a read
+ 		 * request (the client took the previous one), 2 a modify request, 3 none yet. Guarded by _notificationMutex. */
+@@ -62,6 +67,17 @@ namespace DarlingServer {
+ 		void _sendNotification();
+ 		void _sendDeferredNotification();
+ 
++		/**
++		 * D325: sends the outbox until it is empty or the socket refuses a message. When the socket refused with ENOBUFS,
++		 * ENOMEM or ETOOMANYREFS it arms the retry timer: those errors promise no writable event, so without the timer
++		 * the client would wait for ever for what is left in the outbox.
++		 */
++		void _sendQueued();
++		void _armSendRetry(int milliseconds);
++
++		// D325: the peer is gone: stop watching the socket and the retry timer
++		void _stopMonitoring(std::shared_ptr<Monitor> socketMonitor);
++
+ 		/* lab 3 0220: a kqchan's client requests (Mach port modify/read) run one at a time, in arrival order; notifications
+ 		 * stay deferred until no request is outstanding. Guarded by _notificationMutex. */
+ 		std::deque<std::function<void()>> _requestQueue;
+diff --git a/src/external/darlingserver/internal-include/darlingserver/message.hpp b/src/external/darlingserver/internal-include/darlingserver/message.hpp
+index de80701..74598d5 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/message.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/message.hpp
+@@ -169,6 +169,18 @@ namespace DarlingServer {
+ 		// replaced. Before, every call built 16 messages per recvmmsg round (two rounds per wake-up: the data, then EAGAIN),
+ 		// about 32 constructions and 96 allocations for one RPC.
+ 		std::unique_ptr<std::array<Message, 16>> _receiveSlots;
++		// D325: the last sendMany() stopped with messages left on ENOBUFS, ENOMEM or ETOOMANYREFS (see retryTimeoutMs())
++		bool _stalled = false;
++		// D325: the head message has failed that way since its last send attempt that did not (one log line per episode)
++		bool _headStalled = false;
++		// D325: CLOCK_MONOTONIC ms when the head's current run of ETOOMANYREFS failures began; 0 outside such a run
++		uint64_t _tooManyRefsSinceMs = 0;
++		// D325 (security read MED-1): while _stalled, sendMany() makes no send attempt before this CLOCK_MONOTONIC ms. A
++		// refused send can itself raise an EPOLLOUT edge (the kernel frees the skb it had allocated before the descriptor
++		// attach failed), so an owner that retried on every wake-up would spin.
++		uint64_t _retryAtMs = 0;
++		// D325: consecutive refused attempts for the current stall; the retry delay doubles from 2 ms up to 16 ms
++		unsigned _stallAttempts = 0;
+ 
+ 	public:
+ 		void setMessageArrivalNotificationCallback(std::function<void()> messageArrivalNotificationCallback);
+@@ -176,7 +188,24 @@ namespace DarlingServer {
+ 		void push(Message&& message);
+ 		std::optional<Message> pop();
+ 
++		/**
++		 * Sends queued messages from the head until the queue is empty or the socket refuses one. Returns false when it
++		 * stopped with messages left. After EAGAIN the owner waits for the socket to become writable; after ENOBUFS,
++		 * ENOMEM or ETOOMANYREFS it must call again on a timer (retryTimeoutMs()). It never sleeps. During such a stall a
++		 * call made before the retry is due returns false at once without a send attempt, so it is safe to call on any
++		 * wake-up.
++		 */
+ 		bool sendMany(int socket);
++
++		/**
++		 * D325: how soon the owner has to call sendMany() again, as an epoll_wait() timeout: the milliseconds left until
++		 * the retry is due (2 ms after the first refusal, doubling up to 16 ms while refusals go on; 0 once due) when the
++		 * last sendMany() stopped on ENOBUFS, ENOMEM or ETOOMANYREFS and messages are still queued, otherwise -1 (no
++		 * limit). Those errors are not tied to anything that later makes the socket writable, so no EPOLLOUT edge is
++		 * promised, and every client waits for its reply with no time limit.
++		 */
++		int retryTimeoutMs() const;
++
+ 		bool receiveMany(int socket);
+ 
+ 		// lab 2 C23: send at once from the calling thread when nothing is queued; otherwise queue (keeps the order)
+diff --git a/src/external/darlingserver/src/kqchan.cpp b/src/external/darlingserver/src/kqchan.cpp
+index 7ea352a..00c327b 100644
+--- a/src/external/darlingserver/src/kqchan.cpp
++++ b/src/external/darlingserver/src/kqchan.cpp
+@@ -5,9 +5,12 @@
+ #include <darlingserver/logging.hpp>
+ 
+ #include <sys/socket.h>
++#include <sys/timerfd.h>
+ #include <fcntl.h>
++#include <unistd.h>
+ #include <atomic>
+ #include <algorithm>
++#include <cstring>
+ 
+ static DarlingServer::Log kqchanLog("kqchan");
+ static DarlingServer::Log kqchanMachPortLog("kqchan:mach_port");
+@@ -27,6 +30,15 @@ DarlingServer::Kqchan::Kqchan(std::shared_ptr<DarlingServer::Process> process):
+ 
+ DarlingServer::Kqchan::~Kqchan() {
+ 	kqchanLog.debug() << *this << ": Destroying kqchan" << kqchanLog.endLog;
++
++	// D325: a channel freed without its peer hanging up (its process died) never reaches _stopMonitoring()
++	if (_retryMonitor) {
++		try {
++			Server::sharedInstance().removeMonitor(_retryMonitor);
++		} catch (const std::exception& e) {
++			kqchanLog.error() << "Failed to remove the send retry monitor of a destroyed kqchan: " << e.what() << kqchanLog.endLog;
++		}
++	}
+ };
+ 
+ uintptr_t DarlingServer::Kqchan::_idForProcess() const {
+@@ -77,15 +89,11 @@ int DarlingServer::Kqchan::setup() {
+ 			return;
+ 		}
+ 
+-		std::unique_lock lock(self->_sendingMutex);
+-
+ 		kqchanLog.debug() << *self << ": Got messages to send, attempting to send them" << kqchanLog.endLog;
+ 
+ 		// we probably won't be sending very many messages at once;
+ 		// we can send all the messages in the same context that they were pushed
+-		do {
+-			self->_canSend = self->_outbox.sendMany(self->_socket->fd());
+-		} while (self->_canSend && !self->_outbox.empty());
++		self->_sendQueued();
+ 	});
+ 
+ 	_monitor = std::make_shared<Monitor>(_socket, Monitor::Event::Readable | Monitor::Event::Writable | Monitor::Event::HangUp, true, false, [weakThis](std::shared_ptr<Monitor> monitor, Monitor::Event event) {
+@@ -102,8 +110,8 @@ int DarlingServer::Kqchan::setup() {
+ 
+ 			kqchanLog.debug() << *self << ": Peer hung up their socket; cleaning up monitor and kqchan" << kqchanLog.endLog;
+ 
+-			// stop monitoring the socket (we're not gonna get any more events out of it)
+-			Server::sharedInstance().removeMonitor(monitor);
++			// stop monitoring the socket (we're not gonna get any more events out of it), and the retry timer (D325)
++			self->_stopMonitoring(monitor);
+ 
+ 			// and unregister ourselves from the process (if it still exists)
+ 			// (which means the instance should be freed once we return)
+@@ -131,12 +139,8 @@ int DarlingServer::Kqchan::setup() {
+ 			// we can now send messages again;
+ 			// send as many messages as we can
+ 
+-			std::unique_lock lock(self->_sendingMutex);
+-
+ 			kqchanLog.debug() << *self << ": socket is now writable; sending all pending outgoing messages" << kqchanLog.endLog;
+-			do {
+-				self->_canSend = self->_outbox.sendMany(self->_socket->fd());
+-			} while (self->_canSend  && !self->_outbox.empty());
++			self->_sendQueued();
+ 		}
+ 	});
+ 
+@@ -145,6 +149,103 @@ int DarlingServer::Kqchan::setup() {
+ 	return fds[1];
+ };
+ 
++void DarlingServer::Kqchan::_sendQueued() {
++	std::unique_lock lock(_sendingMutex);
++
++	do {
++		_canSend = _outbox.sendMany(_socket->fd());
++	} while (_canSend && !_outbox.empty());
++
++	int retryMs = _outbox.retryTimeoutMs();
++
++	if (retryMs >= 0) {
++		try {
++			_armSendRetry(retryMs);
++		} catch (const std::exception& e) {
++			// nothing else wakes us for these errors: the outbox now waits for the next message pushed or writable event
++			// that comes after the retry is due (earlier ones make no attempt)
++			kqchanLog.error() << *this << ": Cannot arm the send retry timer (" << e.what() << "); queued messages wait for the next send" << kqchanLog.endLog;
++		}
++	} else if (_retryMonitor) {
++		// the stall is over: give the timer's descriptor back (security read LOW-4); a later stall makes a new one
++		auto retryMonitor = std::move(_retryMonitor);
++		_retryTimer = nullptr;
++		try {
++			Server::sharedInstance().removeMonitor(retryMonitor);
++		} catch (const std::exception& e) {
++			kqchanLog.error() << *this << ": Failed to remove the send retry monitor: " << e.what() << kqchanLog.endLog;
++		}
++	}
++};
++
++// the caller holds _sendingMutex
++void DarlingServer::Kqchan::_armSendRetry(int milliseconds) {
++	if (_monitoringStopped) {
++		// the peer is gone; nobody needs the rest of the outbox
++		return;
++	}
++
++	if (!_retryTimer) {
++		int fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
++
++		if (fd < 0) {
++			throw std::system_error(errno, std::generic_category(), "Failed to create the send retry timer");
++		}
++
++		auto timer = std::make_shared<FD>(fd);
++		std::weak_ptr<Kqchan> weakThis = sharedFromRoot();
++
++		auto monitor = std::make_shared<Monitor>(timer, Monitor::Event::Readable, false, false, [weakThis](std::shared_ptr<Monitor> timerMonitor, Monitor::Event event) {
++			auto self = weakThis.lock();
++
++			if (!self) {
++				return;
++			}
++
++			// clear the expiration so the level-triggered monitor stops firing
++			uint64_t expirations;
++			if (read(timerMonitor->fd()->fd(), &expirations, sizeof(expirations)) < 0 && errno != EAGAIN) {
++				kqchanLog.error() << *self << ": Failed to read the send retry timer: " << strerror(errno) << kqchanLog.endLog;
++			}
++
++			kqchanLog.debug() << *self << ": send retry timer expired; sending the outbox again" << kqchanLog.endLog;
++			self->_sendQueued();
++		});
++
++		Server::sharedInstance().addMonitor(monitor);
++
++		_retryTimer = std::move(timer);
++		_retryMonitor = std::move(monitor);
++	}
++
++	// a zero delay would disarm the timer instead of firing it
++	milliseconds = std::max(milliseconds, 1);
++
++	struct itimerspec spec = {};
++	spec.it_value.tv_sec = milliseconds / 1000;
++	spec.it_value.tv_nsec = (milliseconds % 1000) * 1000000L;
++
++	if (timerfd_settime(_retryTimer->fd(), 0, &spec, NULL) < 0) {
++		throw std::system_error(errno, std::generic_category(), "Failed to arm the send retry timer");
++	}
++};
++
++void DarlingServer::Kqchan::_stopMonitoring(std::shared_ptr<Monitor> socketMonitor) {
++	std::shared_ptr<Monitor> retryMonitor;
++
++	{
++		std::unique_lock lock(_sendingMutex);
++		_monitoringStopped = true;
++		retryMonitor = std::move(_retryMonitor);
++	}
++
++	Server::sharedInstance().removeMonitor(socketMonitor);
++
++	if (retryMonitor) {
++		Server::sharedInstance().removeMonitor(retryMonitor);
++	}
++};
++
+ void DarlingServer::Kqchan::_sendNotification() {
+ 	std::unique_lock lock(_notificationMutex);
+ 
+diff --git a/src/external/darlingserver/src/message.cpp b/src/external/darlingserver/src/message.cpp
+index d33f1fd..50bd33b 100644
+--- a/src/external/darlingserver/src/message.cpp
++++ b/src/external/darlingserver/src/message.cpp
+@@ -26,6 +26,8 @@
+ #include <new>
+ #include <mutex>
+ #include <system_error>
++#include <ctime>
++#include <algorithm>
+ 
+ DarlingServer::Address::Address() {
+ 	_address.sun_family = AF_UNIX;
+@@ -615,11 +617,42 @@ static void dserverSendDropped(const char* why, int err) {
+ 	}
+ }
+ 
++/* D325: a stall is logged once per episode (when the head first fails), first 16 then powers of two */
++static void dserverSendStall(int err) {
++	static std::atomic<unsigned> stalls{0};
++	unsigned n = ++stalls;
++	if (n <= 16 || !(n & (n - 1))) {
++		dprintf(2, "darlingserver: d325-send-stall errno=%d n=%u\n", err, n);
++	}
++}
++
++static uint64_t dserverMonotonicMs() {
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	return (uint64_t)now.tv_sec * 1000ull + (uint64_t)now.tv_nsec / 1000000ull;
++}
++
++/* D325: a head that keeps failing with ETOOMANYREFS is dropped after this long (see sendMany) */
++static constexpr uint64_t dserverTooManyRefsGiveUpMs = 200;
++
+ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 	bool canSendMore = true;
+-	unsigned transientRetries = 0;   // D202
+ 	bool resetRetried = false;   // D172
+ 	std::scoped_lock lock(_lock);
++	if (_stalled && !_messages.empty() && dserverMonotonicMs() < _retryAtMs) {
++		/* D325 (security read MED-1): the retry is not due. No attempt: a refused attempt can raise an EPOLLOUT edge by
++		 * itself (ETOOMANYREFS frees an allocated skb), and an owner that called back on that edge spun the epoll thread
++		 * at ~100k passes/s for the whole stall (MEASURED). */
++		return false;
++	}
++	_stalled = false;   // D325
++	// D325: the head leaves the queue without being sent; the next head has not failed yet
++	auto dropHead = [this]() {
++		_messages.pop_front();
++		_headStalled = false;
++		_tooManyRefsSinceMs = 0;
++		_stallAttempts = 0;
++	};
+ 	struct mmsghdr mmsgs[16];
+ 	size_t len = 0;
+ 	int ret = 0;
+@@ -655,6 +688,9 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 
+ 		if (ret < 0) {
+ 			if (errno == EAGAIN) {
++				// D325: a full socket ends a run of refusals; a later refusal starts its delay and give-up afresh
++				_tooManyRefsSinceMs = 0;
++				_stallAttempts = 0;
+ 				canSendMore = false;
+ 				break;
+ 			} else if (errno == EINTR) {
+@@ -668,22 +704,41 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 				 * reset is a server error), instead of D187's generic drop catching it. */
+ 				throw std::system_error(errno, std::generic_category(), "Failed to send messages through socket");
+ 			} else if (errno == ENOBUFS || errno == ENOMEM || errno == ETOOMANYREFS) {
+-				/* D202: transient resource shortage (no buffer space, memory, too many in-flight descriptors): nothing was
+-				 * sent, the recipient is alive and waits for this reply. Back off and resend the same messages, up to
+-				 * 50 x 1 ms per call; only then drop and log, so a live waiter is not abandoned on the first ENOBUFS. */
+-				if (++transientRetries <= 50) {
+-					usleep(1000);
+-					ret = 0;
+-					continue;
++				/* D202 + D325: transient resource shortage (no buffer space, memory, too many in-flight descriptors):
++				 * nothing was sent, the recipient is alive and waits for this reply. D202 slept 1 ms and resent up to 50
++				 * times here, holding the queue lock on the epoll thread (or a kqchan's sender), then dropped the reply.
++				 * Now the message stays at the head and sendMany returns; the owner calls again after retryTimeoutMs()
++				 * (2 ms, doubling to 16 ms while they go on), since these errors promise no writable edge. ENOBUFS/ENOMEM are kept until memory returns.
++				 * ETOOMANYREFS (descriptors in flight beyond our RLIMIT_NOFILE, counted for our user, not the recipient)
++				 * can last as long as some client leaves our descriptors unread, and the one outbox serves every client:
++				 * a head that fails with it for 200 ms in a row (4x D202's budget) is dropped and logged. */
++				const int err = errno;
++				if (!_headStalled) {
++					_headStalled = true;
++					dserverSendStall(err);
+ 				}
+-				dserverSendDropped("transient-exhausted", errno);
+-				_messages.pop_front();
+-				transientRetries = 0;
+-				ret = 0;
++				if (err != ETOOMANYREFS) {
++					_tooManyRefsSinceMs = 0;
++				} else {
++					const uint64_t now = dserverMonotonicMs();
++					if (_tooManyRefsSinceMs == 0) {
++						_tooManyRefsSinceMs = now ? now : 1;
++					} else if (now - _tooManyRefsSinceMs >= dserverTooManyRefsGiveUpMs) {
++						dserverSendDropped("transient-exhausted", err);
++						dropHead();
++						ret = 0;
++						continue;
++					}
++				}
++				_stalled = true;
++				_retryAtMs = dserverMonotonicMs() + (2u << std::min(_stallAttempts, 3u));   // 2, 4, 8, 16, 16, ... ms
++				++_stallAttempts;
++				canSendMore = false;
++				break;
+ 			} else if (errno == EPIPE || errno == ECONNREFUSED || errno == ECONNRESET) {
+ 				// this means that peer of the first message we tried to send has died.
+ 				// we'll just drop that message and try the others.
+-				_messages.pop_front();
++				dropHead();
+ 				ret = 0;
+ 			} else if (errno == ENOTCONN || errno == ENOENT || errno == EMSGSIZE || errno == EDESTADDRREQ || errno == EINVAL || errno == EPERM) {
+ 				/* lab 3 v82 (D187, review 4.35 F1) + D202: errors that belong to the first message's recipient, not to the
+@@ -696,7 +751,7 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 					throw std::system_error(errno, std::generic_category(), "Failed to send messages through socket");
+ 				}
+ 				dserverSendDropped("bad-recipient", errno);
+-				_messages.pop_front();
++				dropHead();
+ 				ret = 0;
+ 			} else {
+ 				/* D202: an errno not classified above. The server still survives (D187), but it is logged as unknown so a
+@@ -705,14 +760,16 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 					throw std::system_error(errno, std::generic_category(), "Failed to send messages through socket");
+ 				}
+ 				dserverSendDropped("unknown", errno);
+-				_messages.pop_front();
++				dropHead();
+ 				ret = 0;
+ 			}
+ 		}
+ 
+ 		if (ret > 0) {
+ 			resetRetried = false;   // D172: progress; a later reset is another peer's
+-			transientRetries = 0;   // D202
++			_headStalled = false;   // D325: the stalled head went out
++			_tooManyRefsSinceMs = 0;
++			_stallAttempts = 0;
+ 		}
+ 		for (size_t i = 0; i < ret; ++i) {
+ 			auto cb = _messages.front().sendNotificationCallback();
+@@ -726,6 +783,15 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 	return canSendMore;
+ };
+ 
++int DarlingServer::MessageQueue::retryTimeoutMs() const {
++	std::scoped_lock lock(_lock);
++	if (!_stalled || _messages.empty()) {
++		return -1;
++	}
++	const uint64_t now = dserverMonotonicMs();
++	return now >= _retryAtMs ? 0 : static_cast<int>(_retryAtMs - now);
++};
++
+ bool DarlingServer::MessageQueue::receiveMany(int socket) {
+ 	bool canReadMore = true;
+ 	bool resetRetried = false;   // D172
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 04fcf4b..f215700 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -987,8 +987,28 @@ void DarlingServer::Server::start() {
+ 			}
+ 		}
+ 
++		/* D325: while the outbox is blocked the loop waits for an EPOLLOUT edge (D246). After ENOBUFS, ENOMEM or
++		 * ETOOMANYREFS no edge is promised, so retryTimeoutMs() (the time left until the retry, 2 ms doubling to 16 ms)
++		 * bounds the wait. Any wake-up then lets the next pass call sendMany, which makes no attempt before the retry is
++		 * due: a refused attempt raises an EPOLLOUT edge by itself, and retrying on it spun this thread (security read
++		 * MED-1, MEASURED). After EAGAIN the edge is not promised either: for clients connected to the listener (mldr's)
++		 * the kernel charges replies to the listener's send buffer and wakes the writer only once that buffer is three
++		 * quarters free, and a full receiver not connected to the listener raises an edge on every refused attempt (the
++		 * kernel frees the skb it allocated) but none when it drains (a pre-existing spin: security read P3). So that
++		 * wait is bounded too (10 ms; it was up to the 1 s idle tick). While the retry keeps failing _canWrite ends each pass false, as it began, so no
++		 * epoll_ctl runs. */
++		static constexpr int unwritableRetryMs = 10;
++		int sendRetryMs = _outbox.retryTimeoutMs();
++		if (sendRetryMs < 0 && !_canWrite) {
++			sendRetryMs = unwritableRetryMs;
++		}
++
+ 		struct epoll_event events[16];
+-		int ret = epoll_wait(_epollFD, events, 16, 1000);
++		int ret = epoll_wait(_epollFD, events, 16, sendRetryMs >= 0 ? sendRetryMs : 1000);
++
++		if (sendRetryMs >= 0) {
++			_canWrite = true;
++		}
+ 
+ 		if (ret < 0) {
+ 			if (errno == EINTR) {
+-- 
+2.43.0
+
